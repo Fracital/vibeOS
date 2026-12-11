@@ -36,9 +36,38 @@ export interface CoverageHost {
 	readonly screenWidth: number;
 	readonly screenHeight: number;
 	currentDir: string;
+	// user32 state read by coverageUser32.ts
+	readonly messageQueue: Array<{ hwnd: number; message: number; wParam: number; lParam: number; time: number }>;
+	readonly keyState: Uint8Array;
+	readonly accelTables: Map<number, Array<{ fVirt: number; key: number; cmd: number }>>;
+	readonly clipboardFormats: Map<string, number>;
+	readonly windowProps: Map<number, Map<string, number>>;
+	captureHwnd: number;
+	focusHwnd: number;
+	activeHwnd: number;
+	cursorX: number;
+	cursorY: number;
+	currentCursor: number;
+	// gdi32 state read by coverageGdi32.ts
+	readonly gdi: CoverageGdi;
+	readonly brushOrgs: Map<number, { x: number; y: number }>;
 	dispatch(cpu: X86Cpu, thunkAddr: number): Promise<void>;
 	tryDispatchSync(cpu: X86Cpu, thunkAddr: number): boolean;
 	isX64Cpu(cpu: X86Cpu): boolean;
+}
+
+export interface CoverageGdi {
+	getDc(
+		hdc: number
+	):
+		| {
+				hdc: number;
+				hwnd: number;
+				curX: number;
+				curY: number;
+				clipRect: { left: number; top: number; right: number; bottom: number } | null;
+		  }
+		| undefined;
 }
 
 export interface CoverageWindow {
@@ -310,6 +339,16 @@ export class CoverageCall {
 		if (!this.host.tryDispatchSync(this.cpu, thunk)) await this.host.dispatch(this.cpu, thunk);
 	}
 
+	// runs a guest stdcall callback; HLE calls it makes are dispatched as usual
+	callGuest(addr: number, args: readonly number[], cdecl = false): Promise<number> {
+		const onThunk = async (thunk: number): Promise<void> => {
+			if (!this.host.tryDispatchSync(this.cpu, thunk)) await this.host.dispatch(this.cpu, thunk);
+		};
+		return cdecl
+			? this.cpu.callGuestCdeclAsync(addr, [...args], onThunk)
+			: this.cpu.callGuestStdcallAsync(addr, [...args], onThunk);
+	}
+
 	// a scratch guest buffer, freed by the caller with mem.heapFree
 	scratch(bytes: number): number {
 		return this.mem.heapAlloc(Math.max(4, bytes), true);
@@ -380,4 +419,115 @@ function normalizeDots(p: string): string {
 	let r = out.join('\\');
 	if (/^[a-zA-Z]:$/.test(r)) r += '\\';
 	return r;
+}
+
+// ---------------------------------------------------------------------------
+// COM objects implemented here: a vtable of HLE thunks (module vibe-com.dll)
+// over a guest object [vtable, refcount]. State lives on the JS side by address.
+
+const E_NOINTERFACE = 0x8000_4002;
+const E_POINTER = 0x8000_4003;
+export const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
+
+export function readGuid(mem: GuestMemory, p: number): string {
+	const h = (v: number, n: number): string => v.toString(16).toUpperCase().padStart(n, '0');
+	const b = (i: number): string => h(mem.readU8(p + i), 2);
+	return `{${h(mem.readU32(p), 8)}-${h(mem.readU16(p + 4), 4)}-${h(mem.readU16(p + 6), 4)}-${b(8)}${b(9)}-${b(10)}${b(11)}${b(12)}${b(13)}${b(14)}${b(15)}}`;
+}
+
+export function writeGuid(mem: GuestMemory, p: number, guid: string): boolean {
+	const m = /^\{?([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})\}?$/i.exec(guid.trim());
+	if (!m) return false;
+	mem.writeU32(p, parseInt(m[1], 16) >>> 0);
+	mem.writeU16(p + 4, parseInt(m[2], 16));
+	mem.writeU16(p + 6, parseInt(m[3], 16));
+	const tail = m[4] + m[5];
+	for (let i = 0; i < 8; i++) mem.writeU8(p + 8 + i, parseInt(tail.slice(i * 2, i * 2 + 2), 16));
+	return true;
+}
+
+export interface ComMethod<S> {
+	name: string;
+	// stack arguments after `this`
+	argc: number;
+	fn: (c: CoverageCall, self: number, state: S) => void | Promise<void>;
+}
+
+export class ComClass<S> {
+	readonly name: string;
+	private readonly iids: Set<string>;
+	private readonly methods: ComMethod<S>[];
+	private vtable = 0;
+	private readonly states = new Map<number, S>();
+	onFinalRelease: ((c: CoverageCall, self: number, state: S) => void | Promise<void>) | null = null;
+	// extra QueryInterface answers (another object for a second interface)
+	onQueryInterface: ((c: CoverageCall, self: number, state: S, iid: string) => number) | null = null;
+
+	constructor(name: string, iids: readonly string[], methods: ComMethod<S>[]) {
+		this.name = name;
+		this.iids = new Set([IID_IUNKNOWN, ...iids.map((s) => s.toUpperCase())]);
+		this.methods = methods;
+		const dll = 'vibe-com.dll';
+		def(dll, `${name}::QueryInterface`, 3, (c) => {
+			const [self, riid, ppv] = [c.arg(0), c.arg(1), c.arg(2)];
+			if (ppv === 0) return c.ret(E_POINTER);
+			const iid = riid !== 0 ? readGuid(c.mem, riid) : '';
+			let out = this.iids.has(iid) ? self : 0;
+			const st = this.states.get(self);
+			if (out === 0 && this.onQueryInterface && st !== undefined) out = this.onQueryInterface(c, self, st, iid);
+			c.mem.writeU32(ppv, out);
+			if (out === 0) return c.ret(E_NOINTERFACE);
+			if (out === self) c.mem.writeU32(self + 4, c.mem.readU32(self + 4) + 1);
+			c.ret(0);
+		});
+		def(dll, `${name}::AddRef`, 1, (c) => {
+			const self = c.arg(0);
+			const n = c.mem.readU32(self + 4) + 1;
+			c.mem.writeU32(self + 4, n);
+			c.ret(n);
+		});
+		def(dll, `${name}::Release`, 1, async (c) => {
+			const self = c.arg(0);
+			const n = Math.max(0, c.mem.readU32(self + 4) - 1);
+			c.mem.writeU32(self + 4, n);
+			if (n === 0) {
+				const st = this.states.get(self);
+				if (st !== undefined && this.onFinalRelease) await this.onFinalRelease(c, self, st);
+				this.states.delete(self);
+				c.mem.writeU32(self, 0);
+			}
+			c.ret(n);
+		});
+		for (const m of methods) {
+			def(dll, `${name}::${m.name}`, m.argc + 1, async (c) => {
+				const self = c.arg(0);
+				const st = this.states.get(self);
+				if (st === undefined) return c.ret(0x8000_ffff); // E_UNEXPECTED: released object
+				await m.fn(c, self, st);
+			});
+		}
+	}
+
+	create(c: CoverageCall, state: S): number {
+		if (this.vtable === 0) {
+			const names = ['QueryInterface', 'AddRef', 'Release', ...this.methods.map((m) => m.name)];
+			this.vtable = c.mem.heapAlloc(names.length * 4, true);
+			names.forEach((n, i) => c.mem.writeU32(this.vtable + i * 4, c.host.imports.register('vibe-com.dll', `${this.name}::${n}`).thunkAddr));
+		}
+		const obj = c.mem.heapAlloc(16, true);
+		c.mem.writeU32(obj, this.vtable);
+		c.mem.writeU32(obj + 4, 1);
+		this.states.set(obj, state);
+		return obj;
+	}
+
+	stateOf(obj: number): S | undefined {
+		return this.states.get(obj);
+	}
+}
+
+// calls method `slot` of a guest COM interface pointer
+export function callComMethod(c: CoverageCall, obj: number, slot: number, args: readonly number[]): Promise<number> {
+	const vtbl = c.mem.readU32(obj);
+	return c.callGuest(c.mem.readU32(vtbl + slot * 4), [obj, ...args]);
 }

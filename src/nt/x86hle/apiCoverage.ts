@@ -3,6 +3,10 @@
 
 import './coverageKernel32';
 import './coverageShlwapi';
+import './coverageUser32';
+import './coverageGdi32';
+import './coverageOle32';
+import './coverageAdvapi32';
 import './coverageForwards';
 
 export { listCoverage, lookupCoverage, runCoverage, setCoverageEnabled } from './apiCoverageCore';

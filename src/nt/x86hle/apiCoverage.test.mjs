@@ -102,6 +102,16 @@ async function createSubsystem() {
 		assert.equal(cpu.eip >>> 0, 0xdead_beef, `${fn} returns to caller`);
 		return { eax: cpu.eax >>> 0, edx: cpu.edx >>> 0, popped: (cpu.esp - espBefore - 4) >>> 0 };
 	}
+	async function callThunk(thunk, args = []) {
+		cpu.esp = (stackTop - (args.length + 1) * 4) >>> 0;
+		mem.writeU32(cpu.esp, 0xdead_beef);
+		for (let i = 0; i < args.length; i++) mem.writeU32(cpu.esp + 4 + i * 4, args[i] >>> 0);
+		await win32.dispatch(cpu, thunk);
+		assert.equal(cpu.eip >>> 0, 0xdead_beef);
+		return cpu.eax >>> 0;
+	}
+	// method `slot` of a COM object, `this` first
+	const comCall = (obj, slot, args = []) => callThunk(mem.readU32(mem.readU32(obj) + slot * 4), [obj, ...args]);
 	const strA = (s) => {
 		const p = mem.heapAlloc(s.length + 1, true);
 		mem.writeCString(p, s, s.length + 1);
@@ -112,7 +122,7 @@ async function createSubsystem() {
 		mem.writeWString(p, s, s.length + 1);
 		return p;
 	};
-	return { kernel, mem, cpu, win32, imports, call, strA, strW };
+	return { kernel, mem, cpu, win32, imports, call, callThunk, comCall, strA, strW };
 }
 
 // every member CoverageHost (apiCoverageCore.ts) reads through its cast
@@ -130,6 +140,19 @@ const HOST_MEMBERS = [
 	'screenWidth',
 	'screenHeight',
 	'currentDir',
+	'messageQueue',
+	'keyState',
+	'accelTables',
+	'clipboardFormats',
+	'windowProps',
+	'captureHwnd',
+	'focusHwnd',
+	'activeHwnd',
+	'cursorX',
+	'cursorY',
+	'currentCursor',
+	'gdi',
+	'brushOrgs',
 ];
 const HOST_METHODS = ['dispatch', 'tryDispatchSync', 'isX64Cpu'];
 
@@ -313,4 +336,164 @@ test('shlwapi coverage: in-place path calls through the dispatcher', async () =>
 	const r = await call('shlwapi.dll', 'Ordinal#83', [0]);
 	assert.equal(r.popped, 4);
 	assert.ok(r.eax !== 0);
+});
+
+test('user32 coverage: key scans, character classes, DDE packing, icon directories', async () => {
+	const { vkKeyScan } = await import('./coverageUser32.ts');
+	assert.equal(vkKeyScan('a'), 0x41);
+	assert.equal(vkKeyScan('A'), 0x141);
+	assert.equal(vkKeyScan('!'), 0x131);
+	assert.equal(vkKeyScan(';'), 0xba);
+	assert.equal(vkKeyScan(':'), 0x1ba);
+	const { call, mem } = await createSubsystem();
+	assert.equal((await call('user32.dll', 'IsCharAlphaA', [0xe9])).eax, 1);
+	assert.equal((await call('user32.dll', 'IsCharAlphaW', [0x31])).eax, 0);
+	assert.equal((await call('user32.dll', 'IsCharUpperW', [0x0391])).eax, 1);
+	const packed = (await call('user32.dll', 'PackDDElParam', [0x3e4, 0x1234_5678, 0x9abc_def0])).eax;
+	const lo = mem.heapAlloc(8, true);
+	await call('user32.dll', 'UnpackDDElParam', [0x3e4, packed, lo, lo + 4]);
+	assert.equal(mem.readU32(lo), 0x1234_5678);
+	assert.equal(mem.readU32(lo + 4), 0x9abc_def0);
+	// two icon entries: 16x16 (id 7) and 32x32 (id 9)
+	const dir = mem.heapAlloc(6 + 28, true);
+	mem.writeU16(dir + 2, 1);
+	mem.writeU16(dir + 4, 2);
+	mem.writeU8(dir + 6, 16);
+	mem.writeU8(dir + 7, 16);
+	mem.writeU16(dir + 6 + 6, 8);
+	mem.writeU16(dir + 6 + 12, 7);
+	mem.writeU8(dir + 20, 32);
+	mem.writeU8(dir + 21, 32);
+	mem.writeU16(dir + 20 + 6, 8);
+	mem.writeU16(dir + 20 + 12, 9);
+	const r = await call('user32.dll', 'LookupIconIdFromDirectory', [dir, 1]);
+	assert.equal(r.popped, 8);
+	assert.equal(r.eax, 9);
+	assert.equal((await call('user32.dll', 'LookupIconIdFromDirectoryEx', [dir, 1, 16, 16, 0])).eax, 7);
+});
+
+test('gdi32 coverage: DC attributes, transforms, regions from rectangle lists', async () => {
+	const { call, mem } = await createSubsystem();
+	const hdc = (await call('gdi32.dll', 'CreateCompatibleDC', [0])).eax;
+	assert.ok(hdc !== 0);
+	assert.equal((await call('gdi32.dll', 'SetPolyFillMode', [hdc, 2])).eax, 1);
+	assert.equal((await call('gdi32.dll', 'GetPolyFillMode', [hdc])).eax, 2);
+	assert.equal((await call('gdi32.dll', 'SetPolyFillMode', [hdc, 7])).eax, 0);
+	// a scale by 2 then a move by (3, 4)
+	const a = mem.heapAlloc(24, true);
+	const b = mem.heapAlloc(24, true);
+	const out = mem.heapAlloc(24, true);
+	[2, 0, 0, 2, 0, 0].forEach((v, i) => mem.writeF32(a + i * 4, v));
+	[1, 0, 0, 1, 3, 4].forEach((v, i) => mem.writeF32(b + i * 4, v));
+	assert.equal((await call('gdi32.dll', 'CombineTransform', [out, a, b])).eax, 1);
+	assert.deepEqual(
+		[0, 4, 8, 12, 16, 20].map((o) => mem.readF32(out + o)),
+		[2, 0, 0, 2, 3, 4]
+	);
+	// RGNDATA with two rectangles
+	const rd = mem.heapAlloc(32 + 32, true);
+	mem.writeU32(rd, 32);
+	mem.writeU32(rd + 4, 1);
+	mem.writeU32(rd + 8, 2);
+	[0, 0, 10, 10, 20, 0, 30, 5].forEach((v, i) => mem.writeU32(rd + 32 + i * 4, v));
+	const rgn = (await call('gdi32.dll', 'ExtCreateRegion', [0, 64, rd])).eax;
+	assert.ok(rgn !== 0);
+	const box = mem.heapAlloc(16, true);
+	await call('gdi32.dll', 'GetRgnBox', [rgn, box]);
+	assert.deepEqual(
+		[0, 4, 8, 12].map((o) => mem.readI32(box + o)),
+		[0, 0, 30, 10]
+	);
+});
+
+test('user32 coverage: OEM and ANSI conversions keep byte lengths', async () => {
+	const { oemToAnsiByte, ansiToOemByte } = await import('./coverageUser32.ts');
+	assert.equal(oemToAnsiByte(0x82), 0xe9); // e acute
+	assert.equal(ansiToOemByte(0xe9), 0x82);
+	assert.equal(oemToAnsiByte(0xc4), 0x2d); // box horizontal
+	assert.equal(oemToAnsiByte(0xda), 0x2b); // box corner
+	const { call, mem } = await createSubsystem();
+	const buf = mem.heapAlloc(8, true);
+	mem.writeBytes(buf, new Uint8Array([0x41, 0x82, 0x84, 0]));
+	assert.equal((await call('user32.dll', 'OemToCharA', [buf, buf])).eax, 1);
+	assert.deepEqual([...mem.readBytes(buf, 4)], [0x41, 0xe9, 0xe4, 0]);
+});
+
+test('ole32 coverage: IStream on an HGLOBAL, IMalloc, in-process marshaling', async () => {
+	const { call, comCall, mem } = await createSubsystem();
+	const pp = mem.heapAlloc(16, true);
+	assert.equal((await call('ole32.dll', 'CreateStreamOnHGlobal', [0, 1, pp])).eax, 0);
+	const stm = mem.readU32(pp);
+	const data = mem.heapAlloc(16, true);
+	mem.writeBytes(data, new Uint8Array([1, 2, 3, 4, 5]));
+	const n = mem.heapAlloc(8, true);
+	assert.equal(await comCall(stm, 4, [data, 5, n]), 0); // Write
+	assert.equal(mem.readU32(n), 5);
+	assert.equal(await comCall(stm, 5, [1, 0, 0, 0]), 0); // Seek(1, STREAM_SEEK_SET)
+	const out = mem.heapAlloc(16, true);
+	assert.equal(await comCall(stm, 3, [out, 8, n]), 1); // Read past the end: S_FALSE
+	assert.equal(mem.readU32(n), 4);
+	assert.deepEqual([...mem.readBytes(out, 4)], [2, 3, 4, 5]);
+	const stat = mem.heapAlloc(72, true);
+	assert.equal(await comCall(stm, 12, [stat, 1]), 0);
+	assert.equal(mem.readU32(stat + 8), 5);
+	const hg = mem.heapAlloc(4, true);
+	assert.equal((await call('ole32.dll', 'GetHGlobalFromStream', [stm, hg])).eax, 0);
+	const p = (await call('kernel32.dll', 'GlobalLock', [mem.readU32(hg)])).eax;
+	assert.deepEqual([...mem.readBytes(p, 5)], [1, 2, 3, 4, 5]);
+	assert.equal(await comCall(stm, 2), 0); // final Release
+
+	assert.equal((await call('ole32.dll', 'CoGetMalloc', [1, pp])).eax, 0);
+	const block = await comCall(mem.readU32(pp), 3, [64]); // IMalloc::Alloc
+	assert.ok(block !== 0);
+	assert.ok((await comCall(mem.readU32(pp), 6, [block])) >= 64); // GetSize
+
+	// the interface pointer itself crosses the stream
+	assert.equal((await call('ole32.dll', 'CreateBindCtx', [0, pp])).eax, 0);
+	const bc = mem.readU32(pp);
+	const ms = mem.heapAlloc(4, true);
+	assert.equal((await call('ole32.dll', 'CoMarshalInterThreadInterfaceInStream', [0, bc, ms])).eax, 0);
+	const iid = mem.heapAlloc(16, true);
+	mem.writeU32(iid, 0x0e);
+	mem.writeU16(iid + 4, 0);
+	mem.writeU16(iid + 6, 0);
+	mem.writeBytes(iid + 8, new Uint8Array([0xc0, 0, 0, 0, 0, 0, 0, 0x46]));
+	const back = mem.heapAlloc(4, true);
+	assert.equal((await call('ole32.dll', 'CoGetInterfaceAndReleaseStream', [mem.readU32(ms), iid, back])).eax, 0);
+	assert.equal(mem.readU32(back), bc);
+});
+
+test('advapi32 coverage: well-known SIDs, descriptor accessors, ACL edits', async () => {
+	const { sidBytes } = await import('./coverageAdvapi32.ts');
+	assert.deepEqual([...sidBytes('S-1-5-32-544')], [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0]);
+	const { call, mem, strW, kernel } = await createSubsystem();
+	const sid = mem.heapAlloc(68, true);
+	const cb = mem.heapAlloc(4, true);
+	mem.writeU32(cb, 68);
+	assert.equal((await call('advapi32.dll', 'CreateWellKnownSid', [26, 0, sid, cb])).eax, 1);
+	assert.equal(mem.readU32(cb), 16);
+	assert.equal(mem.readU8((await call('advapi32.dll', 'GetSidSubAuthorityCount', [sid])).eax), 2);
+	assert.equal(mem.readU32((await call('advapi32.dll', 'GetSidSubAuthority', [sid, 1])).eax), 544);
+	await kernel.fs.writeFileBytes(kernel.objectManager.windowsToPosix('C:\\x.txt'), new Uint8Array(1));
+	const need = mem.heapAlloc(4, true);
+	assert.equal((await call('advapi32.dll', 'GetFileSecurityW', [strW('C:\\x.txt'), 4, 0, 0, need])).eax, 0);
+	const sd = mem.heapAlloc(mem.readU32(need), true);
+	assert.equal(
+		(await call('advapi32.dll', 'GetFileSecurityW', [strW('C:\\x.txt'), 4, sd, mem.readU32(need), need])).eax,
+		1
+	);
+	assert.equal((await call('advapi32.dll', 'GetSecurityDescriptorLength', [sd])).eax, mem.readU32(need));
+	const present = mem.heapAlloc(12, true);
+	assert.equal(
+		(await call('advapi32.dll', 'GetSecurityDescriptorDacl', [sd, present, present + 4, present + 8])).eax,
+		1
+	);
+	assert.equal(mem.readU32(present), 1);
+	const acl = mem.readU32(present + 4);
+	const info = mem.heapAlloc(12, true);
+	assert.equal((await call('advapi32.dll', 'GetAclInformation', [acl, info, 12, 2])).eax, 1);
+	assert.equal(mem.readU32(info), 1);
+	const ace = mem.heapAlloc(4, true);
+	assert.equal((await call('advapi32.dll', 'GetAce', [acl, 0, ace])).eax, 1);
+	assert.equal(mem.readU32(mem.readU32(ace) + 4), 0x1f01ff);
 });
