@@ -154,6 +154,9 @@ export const STATIC_VIBEDOS_PREVIEWS = new Set([
 	'vibedos-winnt4',
 	'vibedos-win2k',
 	'vibedos-winxp',
+	// the Tiny presets ship /vibedos-previews/<key>.png too; without them here the manager showed
+	// the empty black "No preview" box for Windows 2000 SMP, Tiny 7 and Tiny 10
+	...TINY_WINDOWS_PRESETS.filter((p) => p.previewUrl === `/vibedos-previews/${p.key}.png`).map((p) => p.key),
 ]);
 
 export interface VmSerialPort {
