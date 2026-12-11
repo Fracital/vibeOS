@@ -435,12 +435,12 @@ export class DosMemory {
 	smcVersion = 0;
 	onSmcWrite: ((physAddr: number, width: number) => void) | null = null;
 
+	// guest requested a machine reset through the 8042 (0xFE) or port 0x92 bit 0
+	onSystemReset: (() => void) | null = null;
+
 	readonly picMaster = new Pic8259(0x08);
 	readonly picSlave = new Pic8259(0x70);
 	readonly pit = new Pit8253();
-
-	// guest requested a machine reset through the 8042 (0xFE) or port 0x92 bit 0
-	onSystemReset: (() => void) | null = null;
 
 	video: VideoMemoryDevice | null = null;
 	onIrq: ((irq: number) => void) | null = null;
@@ -1629,6 +1629,13 @@ export class DosMemory {
 		}
 		if (port === 0x64) {
 			this.kbdPendingCommand = 0;
+
+			// 0xF0..0xFF pulse the output port lines, and a pulse with bit 0 clear drives the cpu
+			// reset line (0xFE is the classic reboot that Windows HalpReboot falls back to)
+			if ((v & 0xF0) === 0xF0 && (v & 0x01) === 0) {
+				this.onSystemReset?.();
+				return;
+			}
 			switch (v) {
 				case 0x20: // Read command byte
 					this.enqueue8042(this.kbdCommandByte, false);
@@ -1667,13 +1674,6 @@ export class DosMemory {
 				case 0xAD: // Disable keyboard
 					this.kbdCommandByte |= 0x10;
 					break;
-
-			// 0xF0..0xFF pulse the output port lines, and a pulse with bit 0 clear drives the cpu
-			// reset line (0xFE is the classic reboot that Windows HalpReboot falls back to)
-			if ((v & 0xF0) === 0xF0 && (v & 0x01) === 0) {
-				this.onSystemReset?.();
-				return;
-			}
 				case 0xAE: // Enable keyboard
 					this.kbdCommandByte &= ~0x10;
 					if (this.kbdQueue.length > 0 && !this.kbdQueue[0].isAux) {
@@ -1708,6 +1708,9 @@ export class DosMemory {
 		// Fast A20 gate
 		if (port === 0x92) {
 			this.a20Enabled = (v & 0x02) !== 0;
+
+			// bit 0 is the fast init (cpu reset) line of system control port a
+			if ((v & 0x01) !== 0) this.onSystemReset?.();
 			return;
 		}
 
@@ -1746,9 +1749,6 @@ export class DosMemory {
 		if (io !== null && io.out16) {
 			io.out16(port, v);
 			return;
-
-			// bit 0 is the fast init (cpu reset) line of system control port a
-			if ((v & 0x01) !== 0) this.onSystemReset?.();
 		}
 		this.out8(port, v & 0xFF);
 		this.out8((port + 1) & 0xFFFF, (v >> 8) & 0xFF);
