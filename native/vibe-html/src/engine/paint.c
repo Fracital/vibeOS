@@ -1193,8 +1193,51 @@ static void paint_background_layers(Painter *p, const Box *b, DlRect border_rect
     if (need_clip) emit_simple(p, DL_POP_CLIP);
 }
 
+/* border-collapse: collapse. Each border between two cells is painted once, at its full
+ * width centred on the grid line and pixel snapped, by the cell above or to the left (with
+ * the wider of the two borders' color); a cell paints its top and left borders only on the
+ * table's edge. Layout gave each cell half of every shared border (layout_block.c), which
+ * painted alone is a faint half-pixel line where Chrome draws a solid 1px rule. */
+static void paint_collapsed_cell_borders(Painter *p, const Box *b)
+{
+    static const int opposite[4] = { CSS_BOTTOM, CSS_LEFT, CSS_TOP, CSS_RIGHT };
+    float x, y;
+    pos_rel(p, b, &x, &y);
+    for (int side = 0; side < 4; side++) {
+        const Box *n = layout_cell_neighbor(b, side);
+        if (n && (side == CSS_TOP || side == CSS_LEFT)) continue;   /* the neighbour paints it */
+        const CssComputed *s = b->style;
+        int own_st = s->border_style[side];
+        float own = (own_st == CSS_BORDER_STYLE_NONE || own_st == CSS_BORDER_STYLE_HIDDEN) ? 0.0f : s->border_width[side];
+        CssColor color = border_edge_color(s, side, 1);
+        if (n && n->style) {
+            const int o = opposite[side];
+            const int st = n->style->border_style[o];
+            const float w = (st == CSS_BORDER_STYLE_NONE || st == CSS_BORDER_STYLE_HIDDEN) ? 0.0f : n->style->border_width[o];
+            if (w > own) { own = w; color = border_edge_color(n->style, o, 1); }
+        }
+        if (own <= 0.0f || color.a == 0) continue;
+        DlRect line;
+        if (side == CSS_TOP) line = dl_rect(x, y - own * 0.5f, b->w, own);
+        else if (side == CSS_BOTTOM) line = dl_rect(x, y + b->h - own * 0.5f, b->w, own);
+        else if (side == CSS_LEFT) line = dl_rect(x - own * 0.5f, y, own, b->h);
+        else line = dl_rect(x + b->w - own * 0.5f, y, own, b->h);
+        line = snap_rect(p, line);
+        if (line.w <= 0 || line.h <= 0) continue;
+        emit_rrect(p, line, dl_radii_all(0.0f), color);
+    }
+}
+
 static void paint_decorations_rect(Painter *p, const Box *b, DlRect rect, unsigned edge_mask)
 {
+    if (layout_cell_collapsed(b) && edge_mask == 0xfu) {
+        DlRadii radii = radii_for_rect(b->style, rect.w, rect.h);
+        paint_box_shadow(p, b, rect, radii, 0);
+        paint_background(p, b, rect, radii);
+        paint_box_shadow(p, b, rect, radii, 1);
+        paint_collapsed_cell_borders(p, b);
+        return;
+    }
     /* A cut-out box also paints its background inside the hole: same
      * device-pixel rect as the shadow's hole, or the two leave a seam. */
     const CssComputed *cs = b->style;

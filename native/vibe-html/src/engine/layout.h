@@ -481,6 +481,11 @@ void layout_dump(const Box *root, KnStrBuf *out);
  * child's; NULL when it has none.  *len receives the length (not NUL-terminated). */
 const char *layout_media_src(const Box *b, size_t *len);
 
+/* border-collapse: collapse. The cell sharing `side` (CSS_TOP..CSS_LEFT) of a table cell,
+ * NULL on the table's edge; and 1 when the cell is in a collapsed-borders table. */
+const Box *layout_cell_neighbor(const Box *cell, int side);
+int layout_cell_collapsed(const Box *cell);
+
 #ifdef __cplusplus
 }
 #endif

@@ -105,16 +105,33 @@ static const Box *adjacent_row(const Box *row, int dir)
  * their two borders, and each cell takes half of it; on the table's outside a cell keeps
  * half of its own. Chrome's rows are then content + padding + half of each shared border
  * (the vibeBox manager's table: 0.5px per row more than halving each cell's own border). */
+const Box *layout_cell_neighbor(const Box *cell, int side)
+{
+    if (!cell || cell->type != BOX_TABLE_CELL || !cell->parent) return NULL;
+    if (side == CSS_TOP || side == CSS_BOTTOM)
+        return row_cell_at(adjacent_row(cell->parent, side == CSS_TOP ? -1 : 1), cell_index(cell));
+    const Box *n = NULL;
+    if (side == CSS_LEFT) { for (const Box *k = cell->prev; k && !n; k = k->prev) if (k->type == BOX_TABLE_CELL) n = k; }
+    else { for (const Box *k = cell->next; k && !n; k = k->next) if (k->type == BOX_TABLE_CELL) n = k; }
+    return n;
+}
+
+int layout_cell_collapsed(const Box *cell)
+{
+    if (!cell || cell->type != BOX_TABLE_CELL || !cell->parent) return 0;
+    const Box *table = cell->parent->parent;
+    while (table && table->type == BOX_TABLE_ROW) table = table->parent;
+    return table && table->type == BOX_TABLE && table->style->border_collapse == CSS_BORDER_COLLAPSE_COLLAPSE;
+}
+
 static void collapse_cell_borders(Box *b)
 {
     float full[4];
     for (int i = 0; i < 4; i++) full[i] = cell_border_full(b, i);
-    const int idx = cell_index(b);
-    const Box *above = row_cell_at(adjacent_row(b->parent, -1), idx);
-    const Box *below = row_cell_at(adjacent_row(b->parent, 1), idx);
-    const Box *left = NULL, *right = NULL;
-    for (const Box *k = b->prev; k && !left; k = k->prev) if (k->type == BOX_TABLE_CELL) left = k;
-    for (const Box *k = b->next; k && !right; k = k->next) if (k->type == BOX_TABLE_CELL) right = k;
+    const Box *above = layout_cell_neighbor(b, CSS_TOP);
+    const Box *below = layout_cell_neighbor(b, CSS_BOTTOM);
+    const Box *left = layout_cell_neighbor(b, CSS_LEFT);
+    const Box *right = layout_cell_neighbor(b, CSS_RIGHT);
     if (above) full[CSS_TOP] = kn_maxf(full[CSS_TOP], cell_border_full(above, CSS_BOTTOM));
     if (below) full[CSS_BOTTOM] = kn_maxf(full[CSS_BOTTOM], cell_border_full(below, CSS_TOP));
     if (left) full[CSS_LEFT] = kn_maxf(full[CSS_LEFT], cell_border_full(left, CSS_RIGHT));
