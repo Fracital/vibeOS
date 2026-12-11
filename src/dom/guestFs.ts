@@ -413,6 +413,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 		}
 		inodes = next;
 		generation = token;
+		dirHandles.clear();
 	};
 	const publish = async (): Promise<void> => {
 		const token = crypto.randomUUID();
@@ -425,13 +426,35 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 
 	type Entry =
 		{ kind: 'file'; handle: FileSystemFileHandle } | { kind: 'directory'; handle: FileSystemDirectoryHandle };
+	// Directory handles by path. Every lookup walked OPFS from the root, one
+	// getDirectoryHandle per component: a stat in a prefix's System32 is 7 of
+	// them, 0.59 ms in Chromium against 0.095 ms from a cached parent. rm and
+	// rename forget the subtree they remove; a journal reload (another context
+	// published) forgets all, since only a publishing mutation removes directories.
+	const dirHandles = new Map<string, FileSystemDirectoryHandle>();
+	const forgetDirs = (path: string): void => {
+		for (const key of [...dirHandles.keys()]) if (within(key, path)) dirHandles.delete(key);
+	};
+	const rememberDir = (path: string, handle: FileSystemDirectoryHandle): void => {
+		if (dirHandles.size >= 8192) dirHandles.clear();
+		dirHandles.set(path, handle);
+	};
+	// the deepest cached directory at or above PATH, root when none is
+	const cachedAncestor = (path: string): { handle: FileSystemDirectoryHandle; walked: string } => {
+		for (let end = path.length; end > 0; end = path.lastIndexOf('/', end - 1)) {
+			const handle = dirHandles.get(path.slice(0, end));
+			if (handle) return { handle, walked: path.slice(0, end) };
+		}
+		return { handle: root, walked: '' };
+	};
 	const directoryAt = async (path: string, syscall: string, create = false): Promise<FileSystemDirectoryHandle> => {
-		let current = root;
-		let walked = '';
-		for (const part of path.split('/').filter(Boolean)) {
+		let { handle: current, walked } = cachedAncestor(path);
+		if (walked === path) return current;
+		for (const part of path.slice(walked.length).split('/').filter(Boolean)) {
 			walked += '/' + part;
 			if (walked === path && create) {
 				current = await current.getDirectoryHandle(part, { create: true });
+				rememberDir(walked, current);
 				continue;
 			}
 			try {
@@ -441,6 +464,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 					throw fsError('ENOTDIR', syscall, path);
 				throw translate(error, syscall, path);
 			}
+			rememberDir(walked, current);
 		}
 		return current;
 	};
@@ -465,7 +489,9 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 				throw translate(error, 'stat', path);
 		}
 		try {
-			return { kind: 'directory', handle: await parent.getDirectoryHandle(name) };
+			const handle = await parent.getDirectoryHandle(name);
+			rememberDir(path, handle);
+			return { kind: 'directory', handle };
 		} catch (error) {
 			if (error instanceof DOMException && (error.name === 'NotFoundError' || error.name === 'TypeMismatchError'))
 				return null;
@@ -547,15 +573,14 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 		path: string,
 		syscall: string
 	): Promise<{ directory: FileSystemDirectoryHandle; changed: boolean }> => {
-		let current = root;
-		let walked = '';
+		let { handle: current, walked } = cachedAncestor(parentOf(path));
 		let changed = false;
-		const parts = path.split('/').filter(Boolean);
-		parts.pop();
+		const parts = parentOf(path).slice(walked.length).split('/').filter(Boolean);
 		for (const part of parts) {
 			walked += '/' + part;
 			try {
 				current = await current.getDirectoryHandle(part);
+				rememberDir(walked, current);
 				continue;
 			} catch (error) {
 				if (error instanceof DOMException && error.name === 'TypeMismatchError')
@@ -564,6 +589,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 					throw translate(error, syscall, path);
 			}
 			current = await current.getDirectoryHandle(part, { create: true });
+			rememberDir(walked, current);
 			dropInodes(walked);
 			touchDirectory(walked);
 			changed = true;
@@ -784,6 +810,8 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 					throw translate(error, 'rename', source);
 				});
 			} else {
+				forgetDirs(source);
+				forgetDirs(destination);
 				if (existing) await targetParent.removeEntry(baseOf(destination), { recursive: true });
 				await copyTree(
 					entry.handle,
@@ -975,6 +1003,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 				} else if (quota !== null && !isLink(target, entry)) {
 					freed = (await entry.handle.getFile()).size;
 				}
+				forgetDirs(target);
 				try {
 					await parent.removeEntry(baseOf(target), { recursive: entry.kind === 'directory' });
 				} catch (error) {
