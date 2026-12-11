@@ -9,11 +9,20 @@
 //
 // Targets are premultiplied RGBA8, like the GL framebuffer and FBO pool; blending is
 // source-over on premultiplied colors (GL_ONE, GL_ONE_MINUS_SRC_ALPHA).
+//
+// Threads: each submit is split into horizontal bands that worker backends draw in parallel,
+// every band replaying the whole list under a band scissor (culling drops what misses it).
+// A group's layer is sized to the band plus its filter reach, so blurs and shadows match the
+// single-threaded result. The image resolvers and mip chain builds run under one lock. A
+// backdrop-filter reads pixels across its band edge that a neighbour may still be drawing.
 #include "sw_backend.h"
 
 #include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "css_values.h"
 #include "vh_tex.h"
@@ -25,6 +34,8 @@
 #define SWB_GRADIENT_W 256
 #define SWB_CULL_PAD 2.0f
 #define SWB_PROJ_MAX 4096
+#define SWB_MAX_THREADS 32
+#define SWB_BAND_ROWS 48
 
 typedef struct {
     uint8_t *px;
@@ -35,11 +46,13 @@ typedef struct {
 
 // Mutable clip state; frames snapshot it so POP restores it. The scissor is a float rect in
 // target px applied with floor / ceil (GL glScissor); `mask` is the anti-aliased coverage of
-// every non-rect clip so far, one byte per target pixel, NULL when there is none.
+// every non-rect clip so far, one byte per pixel of the scissor box it was made for (origin
+// mx, my, row length mw; later scissors only shrink inside it), NULL when there is none.
 typedef struct {
     int sc_on;
     float sc[4];
     uint8_t *mask;
+    int mx, my, mw;
 } ClipState;
 
 typedef struct {
@@ -74,7 +87,11 @@ typedef struct {
     VhTexData *tex;
     int nearest;
     const uint8_t *lut;         // gradient: SWB_GRADIENT_W premultiplied RGBA8 texels
+    const uint8_t (*gamma)[256]; // glyphs: the text gamma table
     float dudx, dudy, dvdx, dvdy;
+    float lpx;                  // local units per pixel (html_ui.frag local_px), per triangle
+    int aniso;                  // anisotropic map: edge AA from the distance gradient
+    int lod;                    // image mip level, per triangle
 } Prim;
 
 enum {
@@ -115,7 +132,15 @@ struct SwBackend {
 
     uint8_t lut[SWB_GRADIENT_W * 4];
     SwbStats stats, frame;
+
+    int threads;                // raster threads (1 = draw on the caller's thread)
+    int is_worker;
+    SwBackend *workers[SWB_MAX_THREADS];
 };
+
+// Serializes what the bands share: the engine's image cache (resolvers decode, rasterize and
+// touch entries) and lazily built mip chains.
+static pthread_mutex_t g_shared_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // ---------------------------------------------------------------------------
 // small math
@@ -265,10 +290,11 @@ static inline void blend_px(uint8_t *d, const float s[4]) {
 
 // Clip coverage (0..1) of a target pixel already inside the scissor box.
 static inline float clip_cov(const SwBackend *b, int x, int y) {
-    return b->clip.mask ? (float) b->clip.mask[(size_t) y * (size_t) b->target.w + (size_t) x] / 255.0f : 1.0f;
+    return b->clip.mask ? (float) b->clip.mask[(size_t) (y - b->clip.my) * (size_t) b->clip.mw + (size_t) (x - b->clip.mx)] / 255.0f : 1.0f;
 }
 
 static inline void put_px(SwBackend *b, int x, int y, float s[4]) {
+    if (s[3] <= 0.0f && s[0] <= 0.0f && s[1] <= 0.0f && s[2] <= 0.0f) return;
     float k = clip_cov(b, x, y);
     if (k <= 0.0f) return;
     if (k < 1.0f) for (int c = 0; c < 4; c++) s[c] *= k;
@@ -285,6 +311,7 @@ static float sd_rrect(float px, float py, float hx, float hy, const float r[4]) 
     float rr = px < 0.0f ? (py < 0.0f ? r[0] : r[3]) : (py < 0.0f ? r[1] : r[2]);
     rr = minf(rr, minf(hx, hy));
     const float qx = fabsf(px) - hx + rr, qy = fabsf(py) - hy + rr;
+    if (qx <= 0.0f && qy <= 0.0f) return maxf(qx, qy) - rr;   // inside: no square root
     const float mx = maxf(qx, 0.0f), my = maxf(qy, 0.0f);
     return minf(maxf(qx, qy), 0.0f) + sqrtf(mx * mx + my * my) - rr;
 }
@@ -400,7 +427,7 @@ static int image_lod(const Prim *p) {
     return lod > maxl ? maxl : lod;
 }
 
-static float local_px(const Prim *p) { return maxf(sqrtf(p->dudx * p->dudx + p->dudy * p->dudy), 1e-4f); }
+static float local_px(const Prim *p) { return p->lpx; }
 
 // html_ui.frag edge_px: under an anisotropic map, the screen gradient of the distance field.
 static int anisotropic(const Prim *p) {
@@ -432,13 +459,12 @@ static float border_id(const Prim *p, float u, float v) {
 typedef float (*DistFn)(const Prim *p, float u, float v);
 
 static float edge_px_of(const Prim *p, DistFn fn, float d, float u, float v, float px) {
-    if (!anisotropic(p)) return px;
+    if (!p->aniso) return px;
     const float gx = fn(p, u + p->dudx, v + p->dvdx) - d;
     const float gy = fn(p, u + p->dudy, v + p->dvdy) - d;
     return maxf(sqrtf(gx * gx + gy * gy), 1e-4f);
 }
 
-static const SwBackend *g_shade_backend;   // gamma table of the frame being shaded
 
 // Premultiplied color with coverage at target point (x, y), local parameters (u, v).
 static void shade(const Prim *p, float x, float y, float u, float v, float out[4]) {
@@ -452,7 +478,7 @@ static void shade(const Prim *p, float x, float y, float u, float v, float out[4
         }
         case MODE_IMAGE: {
             float t[4];
-            tex_sample(p->tex, image_lod(p), p->nearest, u, v, t);
+            tex_sample(p->tex, p->lod, p->nearest, u, v, t);
             if (p->p0[0] > 0.5f) { t[0] *= t[3]; t[1] *= t[3]; t[2] *= t[3]; }
             for (int c = 0; c < 4; c++) out[c] = t[c] * p->col[c];
             if (p->p0[1] > 0.5f) cov = rect_coverage(p->p2, x, y);
@@ -467,7 +493,7 @@ static void shade(const Prim *p, float x, float y, float u, float v, float out[4
             const int row = (int) floorf(clampf(lum, 0.0f, 1.0f) * 7.0f + 0.5f);
             int idx = (int) (t[0] * 255.0f + 0.5f);
             idx = idx < 0 ? 0 : idx > 255 ? 255 : idx;
-            cov = (float) g_shade_backend->gamma[row][idx] / 255.0f;
+            cov = (float) p->gamma[row][idx] / 255.0f;
             break;
         }
         case MODE_GRADIENT: {
@@ -493,10 +519,13 @@ static void shade(const Prim *p, float x, float y, float u, float v, float out[4
         case MODE_SHADOW:
         case MODE_SHADOW_INSET: {
             const float px = local_px(p);
-            const float s = shadow_coverage(u, v, p->p1[0], p->p1[1], p->p0, p->p1[2], px);
             float br[4];
             for (int i = 0; i < 4; i++) br[i] = maxf(p->p0[i] + p->p1[3], 0.0f);
             const float inside = aa(sd_rrect(u - p->p2[0], v - p->p2[1], p->p2[2], p->p2[3], br), px);
+            // the element box cuts an outset shadow out (and bounds an inset one): skip the
+            // Gaussian where that alone decides the pixel
+            if (p->mode == MODE_SHADOW ? inside >= 1.0f : inside <= 0.0f) { cov = 0.0f; break; }
+            const float s = shadow_coverage(u, v, p->p1[0], p->p1[1], p->p0, p->p1[2], px);
             cov = p->mode == MODE_SHADOW ? s * (1.0f - inside) : (1.0f - s) * inside;
             break;
         }
@@ -555,6 +584,16 @@ static void raster_tri(SwBackend *b, Prim *pr, SwVert a, SwVert bb, SwVert c) {
     pr->dudy = (du2 * e1x - du1 * e2x) * inv;
     pr->dvdx = (dv1 * e2y - dv2 * e1y) * inv;
     pr->dvdy = (dv2 * e1x - dv1 * e2x) * inv;
+    pr->lpx = maxf(sqrtf(pr->dudx * pr->dudx + pr->dudy * pr->dudy), 1e-4f);
+    pr->aniso = anisotropic(pr);
+    pr->lod = pr->mode == MODE_IMAGE && pr->tex ? image_lod(pr) : 0;
+    if (pr->lod > 0) {
+        // build the chain once, under the lock, before the pixels read it
+        int lw, lh;
+        pthread_mutex_lock(&g_shared_lock);
+        vh_tex_level(pr->tex, pr->lod, &lw, &lh);
+        pthread_mutex_unlock(&g_shared_lock);
+    }
 
     int box[4];
     clip_box(b, box);
@@ -577,21 +616,34 @@ static void raster_tri(SwBackend *b, Prim *pr, SwVert a, SwVert bb, SwVert c) {
         ec[i] = -(ex[i] * p.x + ey[i] * p.y);
         tl[i] = edge_top_left(q.x, q.y, p.x, p.y);
     }
+    // per row, the span of pixel centres inside all three edges
     for (int y = y0; y < y1; y++) {
         const float py = (float) y + 0.5f;
-        for (int x = x0; x < x1; x++) {
-            const float px = (float) x + 0.5f;
-            int in = 1;
-            for (int i = 0; i < 3 && in; i++) {
-                const float e = ex[i] * px + ey[i] * py + ec[i];
-                in = e < 0.0f || (e == 0.0f && tl[i]);
+        int lo = x0, hi = x1;
+        for (int i = 0; i < 3 && lo < hi; i++) {
+            const float c = ey[i] * py + ec[i];
+            if (ex[i] == 0.0f) {
+                if (!(c < 0.0f || (c == 0.0f && tl[i]))) hi = lo;
+                continue;
             }
-            if (!in) continue;
-            const float u = a.u + pr->dudx * (px - a.x) + pr->dudy * (py - a.y);
-            const float vv = a.v + pr->dvdx * (px - a.x) + pr->dvdy * (py - a.y);
+            const float t = -c / ex[i] - 0.5f;   // x where the centre lies on the edge
+            if (ex[i] > 0.0f) {
+                const int h = tl[i] ? (int) floorf(t) + 1 : (int) ceilf(t);
+                if (h < hi) hi = h;
+            } else {
+                const int l = tl[i] ? (int) ceilf(t) : (int) floorf(t) + 1;
+                if (l > lo) lo = l;
+            }
+        }
+        if (lo >= hi) continue;
+        float u = a.u + pr->dudx * ((float) lo + 0.5f - a.x) + pr->dudy * (py - a.y);
+        float vv = a.v + pr->dvdx * ((float) lo + 0.5f - a.x) + pr->dvdy * (py - a.y);
+        for (int x = lo; x < hi; x++) {
             float s[4];
-            shade(pr, px, py, u, vv, s);
+            shade(pr, (float) x + 0.5f, py, u, vv, s);
             put_px(b, x, y, s);
+            u += pr->dudx;
+            vv += pr->dvdx;
         }
     }
 }
@@ -663,8 +715,10 @@ static unsigned image_draw_texture(SwBackend *b, const DlItem *it) {
     const float k = group_device_scale(b);
     const float w = roundf(d.w * k / su), h = roundf(d.h * k / sv);
     int tw = 0, th = 0;
+    pthread_mutex_lock(&g_shared_lock);
     const unsigned tex = b->image_resolver(b->image_resolver_user, it->u.image.vector, it->u.image.nearest, w < 1 ? 1 : w,
                                            h < 1 ? 1 : h, 0.0f, 0.0f, 0.0f, 0.0f, &tw, &th);
+    pthread_mutex_unlock(&g_shared_lock);
     return tex ? tex : it->u.image.tex;
 }
 
@@ -681,8 +735,10 @@ static int draw_vector_image(SwBackend *b, const DlItem *it, const float col[4])
     const float vw = it->u.image.fit_w > 0.0f ? it->u.image.fit_w * tw / d.w : 0.0f;
     const float vh = it->u.image.fit_h > 0.0f ? it->u.image.fit_h * th / d.h : 0.0f;
     int w = 0, h = 0;
+    pthread_mutex_lock(&g_shared_lock);
     const unsigned tex = b->image_resolver(b->image_resolver_user, it->u.image.vector, it->u.image.nearest, tw, th, r[0] - ix,
                                            r[1] - iy, vw, vh, &w, &h);
+    pthread_mutex_unlock(&g_shared_lock);
     VhTexData *t = vh_tex_data(tex);
     if (!t || w <= 0 || h <= 0) return 0;
     const float sx = d.w / tw, sy = d.h / th;
@@ -700,7 +756,11 @@ static void draw_image(SwBackend *b, const DlItem *it) {
     const float op = it->u.image.opacity * b->opacity_mul;
     if (op <= 0.0f) return;
     unsigned tex = it->u.image.tex;
-    if (it->u.image.lazy) tex = b->lazy_resolver ? b->lazy_resolver(b->lazy_resolver_user, it->u.image.lazy, it->u.image.nearest) : 0;
+    if (it->u.image.lazy) {
+        pthread_mutex_lock(&g_shared_lock);
+        tex = b->lazy_resolver ? b->lazy_resolver(b->lazy_resolver_user, it->u.image.lazy, it->u.image.nearest) : 0;
+        pthread_mutex_unlock(&g_shared_lock);
+    }
     if (!tex) return;
     const CssColor white = {255, 255, 255, 255, CSS_COLOR_RGBA};
     float col[4];
@@ -733,6 +793,7 @@ static void draw_glyphs(SwBackend *b, const DlGlyphQuad *quads, int n, CssColor 
     color_premul(color, b->opacity_mul, col);
     Prim p;
     prim_init(&p, MODE_GLYPH, col);
+    p.gamma = (const uint8_t (*)[256]) b->gamma;
     const int snap_y = xform_axis_aligned(b) && fabsf(b->xform.d * b->scale) > 1e-6f;
     for (int i = 0; i < n; i++) {
         const DlGlyphQuad *q = &quads[i];
@@ -1027,26 +1088,46 @@ static ClipFrame *clip_frame_begin(SwBackend *b) {
 static int radii_zero(DlRadii r) { return r.tl <= 0.0f && r.tr <= 0.0f && r.br <= 0.0f && r.bl <= 0.0f; }
 
 typedef float (*CovFn)(const void *shape, float x, float y);
+// Pixel columns [*x0, *x1) of row y (centre py) that the shape fully covers; 0 when unknown.
+typedef int (*SpanFn)(const void *shape, float py, int *x0, int *x1);
 
 // New mask = parent mask x shape coverage over the scissor box (outside it the scissor
 // rejects every pixel, so the bytes there stay 0).
-static void clip_apply_mask(SwBackend *b, ClipFrame *f, CovFn fn, const void *shape) {
-    const size_t n = (size_t) b->target.w * (size_t) b->target.h;
-    uint8_t *m = calloc(n ? n : 1, 1);
-    if (!m) return;
+static void clip_apply_mask(SwBackend *b, ClipFrame *f, CovFn fn, SpanFn span, const void *shape) {
     int box[4];
     clip_box(b, box);
+    const int bw = box[2] - box[0], bh = box[3] - box[1];
+    uint8_t *m = calloc(bw > 0 && bh > 0 ? (size_t) bw * (size_t) bh : 1, 1);
+    if (!m) return;
+    const ClipState *pc = &b->clip;
     for (int y = box[1]; y < box[3]; y++) {
+        uint8_t *row = m + (size_t) (y - box[1]) * (size_t) bw - box[0];   // indexed by x
+        const uint8_t *prow = pc->mask ? pc->mask + (size_t) (y - pc->my) * (size_t) pc->mw - pc->mx : NULL;
+        int s0 = 0, s1 = 0;
+        if (span && span(shape, (float) y + 0.5f, &s0, &s1)) {
+            if (s0 < box[0]) s0 = box[0];
+            if (s1 > box[2]) s1 = box[2];
+        }
+        if (s1 > s0) {
+            // fully covered columns: the parent's coverage as is
+            if (prow) memcpy(row + s0, prow + s0, (size_t) (s1 - s0));
+            else memset(row + s0, 255, (size_t) (s1 - s0));
+        } else {
+            s0 = s1 = box[2];
+        }
         for (int x = box[0]; x < box[2]; x++) {
-            const size_t i = (size_t) y * (size_t) b->target.w + (size_t) x;
-            const float parent = b->clip.mask ? (float) b->clip.mask[i] / 255.0f : 1.0f;
+            if (x == s0) { x = s1 - 1; continue; }
+            const float parent = prow ? (float) prow[x] / 255.0f : 1.0f;
             if (parent <= 0.0f) continue;
             const float c = fn(shape, (float) x + 0.5f, (float) y + 0.5f) * parent;
-            m[i] = (uint8_t) (clampf(c, 0.0f, 1.0f) * 255.0f + 0.5f);
+            row[x] = (uint8_t) (clampf(c, 0.0f, 1.0f) * 255.0f + 0.5f);
         }
     }
     f->own_mask = m;
     b->clip.mask = m;
+    b->clip.mx = box[0];
+    b->clip.my = box[1];
+    b->clip.mw = bw;
 }
 
 typedef struct {
@@ -1062,9 +1143,39 @@ static float rrect_local_d(const RRectShape *s, float x, float y) {
 
 static float rrect_cov(const void *shape, float x, float y) {
     const RRectShape *s = shape;
+    if (s->ib == 0.0f && s->ic == 0.0f && s->ia > 0.0f && s->id > 0.0f) {
+        // axis-aligned: points well inside the straight part are covered, the rest uses the
+        // distance with the map's own pixel size
+        const float lx = s->ia * x + s->ie - s->cx, ly = s->id * y + s->iff - s->cy;
+        const float ax = fabsf(lx), ay = fabsf(ly);
+        const float rmax = maxf(maxf(s->r[0], s->r[1]), maxf(s->r[2], s->r[3]));
+        const float mx = s->hx - s->ia, my = s->hy - s->id;
+        if (ax <= mx && ay <= my && (ax <= s->hx - rmax || ay <= s->hy - rmax)) return 1.0f;
+        if (ax >= s->hx + s->ia || ay >= s->hy + s->id) return 0.0f;
+        const float d = sd_rrect(lx, ly, s->hx, s->hy, s->r);
+        return aa(d, maxf(s->ia, s->id));
+    }
     const float d = rrect_local_d(s, x, y);
     const float gx = rrect_local_d(s, x + 1.0f, y) - d, gy = rrect_local_d(s, x, y + 1.0f) - d;
     return aa(d, maxf(sqrtf(gx * gx + gy * gy), 1e-4f));
+}
+
+// Axis-aligned rounded rects: the columns between the corner zones are covered on rows
+// inside the rect by more than a pixel.
+static int rrect_span(const void *shape, float py, int *x0, int *x1) {
+    const RRectShape *s = shape;
+    if (s->ib != 0.0f || s->ic != 0.0f || s->ia <= 0.0f || s->id <= 0.0f) return 0;
+    const float ly = s->id * py + s->iff - s->cy;
+    const float ay = fabsf(ly);
+    if (ay > s->hy - s->id) return 0;
+    const float rmax = maxf(maxf(s->r[0], s->r[1]), maxf(s->r[2], s->r[3]));
+    const float inset = ay <= s->hy - rmax ? s->ia : maxf(rmax, s->ia);
+    // local x range [cx - hx + inset, cx + hx - inset] -> pixel centres
+    const float lx0 = s->cx - s->hx + inset, lx1 = s->cx + s->hx - inset;
+    const float px0 = (lx0 - s->ie) / s->ia, px1 = (lx1 - s->ie) / s->ia;
+    *x0 = (int) ceilf(px0 - 0.5f);
+    *x1 = (int) floorf(px1 - 0.5f) + 1;
+    return *x1 > *x0;
 }
 
 static void push_clip_rrect(SwBackend *b, DlRect rect, DlRadii radii) {
@@ -1094,7 +1205,7 @@ static void push_clip_rrect(SwBackend *b, DlRect rect, DlRadii radii) {
     sh.hx = rect.w * 0.5f;
     sh.hy = rect.h * 0.5f;
     sh.r[0] = radii.tl; sh.r[1] = radii.tr; sh.r[2] = radii.br; sh.r[3] = radii.bl;
-    clip_apply_mask(b, f, rrect_cov, &sh);
+    clip_apply_mask(b, f, rrect_cov, rrect_span, &sh);
 }
 
 typedef struct {
@@ -1172,7 +1283,7 @@ static void push_clip_poly(SwBackend *b, const float *pts, int n, int evenodd) {
         intersect_scissor(b, empty);
         return;
     }
-    clip_apply_mask(b, f, poly_cov, &sh);
+    clip_apply_mask(b, f, poly_cov, NULL, &sh);
 }
 
 static void pop_clip(SwBackend *b) {
@@ -1840,22 +1951,42 @@ static int item_culled(const SwBackend *b, const DlItem *it) {
     return t[2] + SWB_CULL_PAD < lim[0] || t[0] - SWB_CULL_PAD > lim[2] || t[3] + SWB_CULL_PAD < lim[1] || t[1] - SWB_CULL_PAD > lim[3];
 }
 
+static int default_threads(void) {
+    const char *env = getenv("VIBE_HTML_RASTER_THREADS");
+    long n = env && *env ? atol(env) : sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1) n = 1;
+    if (n > 16) n = 16;
+    return (int) n;
+}
+
 SwBackend *swb_create(void) {
     SwBackend *b = calloc(1, sizeof(SwBackend));
     if (!b) return NULL;
     for (int r = 0; r < 8; r++)
         for (int i = 0; i < 256; i++) b->gamma[r][i] = (uint8_t) i;
+    b->threads = default_threads();
     return b;
 }
 
-void swb_destroy(SwBackend *b) {
-    if (!b) return;
+static void backend_reset_frame(SwBackend *b) {
     while (b->n_clips) pop_clip(b);
     for (int i = 0; i < b->n_groups; i++) {
         target_free(&b->groups[i].content);
         target_free(&b->groups[i].mask);
     }
+    b->n_groups = 0;
+}
+
+void swb_destroy(SwBackend *b) {
+    if (!b) return;
+    backend_reset_frame(b);
+    for (int i = 0; i < SWB_MAX_THREADS; i++) swb_destroy(b->workers[i]);
     free(b);
+}
+
+void swb_set_threads(SwBackend *b, int n) {
+    if (!b) return;
+    b->threads = n < 1 ? 1 : n > SWB_MAX_THREADS ? SWB_MAX_THREADS : n;
 }
 
 void swb_set_text_gamma(SwBackend *b, const uint8_t lut[8][256]) {
@@ -1892,12 +2023,11 @@ void swb_begin(SwBackend *b, const SwSurface *target, float device_scale) {
     b->n_groups = 0;
     b->opacity_mul = 1.0f;
     b->skip_depth = 0;
-    g_shade_backend = b;
 }
 
-void swb_submit(SwBackend *b, const DisplayList *list) {
-    if (!b || !b->in_frame || !list) return;
-    g_shade_backend = b;
+// Draws `list` under the current clip (the whole target, or a worker's band).
+static void submit_items(SwBackend *b, const DisplayList *list) {
+    const ClipState base = b->clip;
     for (int i = 0; i < list->n; i++) {
         const DlItem *it = &list->items[i];
         if (b->skip_depth) {
@@ -1953,11 +2083,80 @@ void swb_submit(SwBackend *b, const DisplayList *list) {
     while (b->n_groups) pop_group(b);
     while (b->n_clips) pop_clip(b);
     b->target = b->root;
-    memset(&b->clip, 0, sizeof(b->clip));
+    b->clip = base;
     b->xform = dl_mat2d_identity();
     b->n_xform = 0;
     b->skip_depth = 0;
     b->opacity_mul = 1.0f;
+}
+
+typedef struct {
+    SwBackend *worker;
+    const DisplayList *list;
+    atomic_int *next_band;
+    int bands, band_rows;
+} BandJob;
+
+static void *band_main(void *arg) {
+    BandJob *job = arg;
+    SwBackend *w = job->worker;
+    for (;;) {
+        const int band = atomic_fetch_add(job->next_band, 1);
+        if (band >= job->bands) break;
+        const float y0 = (float) (band * job->band_rows);
+        const float y1 = minf((float) ((band + 1) * job->band_rows), (float) w->root.h);
+        memset(&w->clip, 0, sizeof(w->clip));
+        const float r[4] = {0.0f, y0, (float) w->root.w, y1};
+        intersect_scissor(w, r);
+        submit_items(w, job->list);
+    }
+    return NULL;
+}
+
+void swb_submit(SwBackend *b, const DisplayList *list) {
+    if (!b || !b->in_frame || !list) return;
+    const int bands = (b->root.h + SWB_BAND_ROWS - 1) / SWB_BAND_ROWS;
+    int nt = b->threads < bands ? b->threads : bands;
+    if (nt <= 1 || b->is_worker) {
+        submit_items(b, list);
+        return;
+    }
+    pthread_t tids[SWB_MAX_THREADS];
+    BandJob jobs[SWB_MAX_THREADS];
+    atomic_int next_band = 0;
+    int started = 0;
+    for (int t = 0; t < nt; t++) {
+        SwBackend *w = b->workers[t];
+        if (!w) {
+            w = b->workers[t] = calloc(1, sizeof(SwBackend));
+            if (!w) break;
+            w->is_worker = 1;
+            w->threads = 1;
+        }
+        w->image_resolver = b->image_resolver;
+        w->image_resolver_user = b->image_resolver_user;
+        w->lazy_resolver = b->lazy_resolver;
+        w->lazy_resolver_user = b->lazy_resolver_user;
+        memcpy(w->gamma, b->gamma, sizeof(w->gamma));
+        w->in_frame = 0;
+        const SwSurface surf = {b->root.px, b->root.w, b->root.h, b->root.stride};
+        swb_begin(w, &surf, b->scale);
+        jobs[t] = (BandJob){w, list, &next_band, bands, SWB_BAND_ROWS};
+        if (t == 0) continue;   // band 0's worker runs on this thread
+        if (pthread_create(&tids[t], NULL, band_main, &jobs[t]) != 0) break;
+        started = t;
+    }
+    if (b->workers[0]) band_main(&jobs[0]);
+    for (int t = 1; t <= started; t++) pthread_join(tids[t], NULL);
+    for (int t = 0; t <= started && t < nt; t++) {
+        SwBackend *w = b->workers[t];
+        if (!w) continue;
+        b->frame.items += w->frame.items;
+        b->frame.culled += w->frame.culled;
+        b->frame.layers += w->frame.layers;
+        b->frame.pixels += w->frame.pixels;
+        w->in_frame = 0;
+    }
 }
 
 void swb_end(SwBackend *b) {

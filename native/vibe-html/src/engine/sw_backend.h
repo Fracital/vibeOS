@@ -28,7 +28,7 @@ typedef struct SwSurfaceTag {
 } SwSurface;
 
 typedef struct {
-    int items;          // display-list items drawn in the last frame
+    int items;          // display-list items drawn in the last frame (summed over bands)
     int layers;         // offscreen layers (groups, blurs, masks, backdrops)
     int culled;         // primitives outside the clip / surface
     uint64_t pixels;    // pixels shaded
@@ -42,6 +42,9 @@ typedef unsigned (*SwbLazyImageResolver)(void *user, const void *lazy, int neare
 SwBackend *swb_create(void);
 void swb_destroy(SwBackend *b);
 void swb_set_text_gamma(SwBackend *b, const uint8_t lut[8][256]);
+// Raster threads (default: the online CPUs up to 16, or VIBE_HTML_RASTER_THREADS); 1 draws on
+// the calling thread only.
+void swb_set_threads(SwBackend *b, int n);
 void swb_set_image_resolver(SwBackend *b, SwbImageResolver fn, void *user);
 void swb_set_lazy_image_resolver(SwBackend *b, SwbLazyImageResolver fn, void *user);
 

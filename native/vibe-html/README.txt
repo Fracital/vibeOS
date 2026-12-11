@@ -19,7 +19,9 @@ Build (no system libraries beyond libc and libm)
 
 Render
   vibe-html-render page.html out.png --size 1280x800 [--dpr 1] [--bg #ffffff] [--clock 0]
-    [--frames 2] [--css extra.css] [--repeat 10]
+    [--frames 2] [--css extra.css] [--repeat 10] [--hide-scrollbars] [--rects "sel;sel"]
+  The raster runs in horizontal bands on every online CPU up to 16
+  (VIBE_HTML_RASTER_THREADS=N overrides); output is identical for any thread count.
 
 Pixel diff against Chromium
   Serve a build (python3 -m http.server 4461 in dist/), then in a browser slot:

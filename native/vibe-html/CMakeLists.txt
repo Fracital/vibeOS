@@ -57,7 +57,8 @@ target_include_directories(vibe_html
     PUBLIC include
     PRIVATE src/engine src/core
         third_party/stb third_party/nanosvg third_party/simplewebp)
-target_link_libraries(vibe_html PUBLIC lexbor freetype m)
+find_package(Threads REQUIRED)
+target_link_libraries(vibe_html PUBLIC lexbor freetype Threads::Threads m)
 target_compile_options(vibe_html PRIVATE -Wall -Wno-unused-function -Wno-missing-braces)
 if (VIBE_HTML_GL)
     target_sources(vibe_html PRIVATE src/engine/gl_backend.c src/engine/vh_tex_gl.c)
