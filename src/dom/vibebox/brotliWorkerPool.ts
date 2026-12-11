@@ -16,7 +16,10 @@ interface PoolWorker {
 	busy: number;
 }
 
-const POOL_MAX = 3;
+// a resume working set arrives from CacheStorage all at once: winxp's 41 packs (88 MB in,
+// 289 MB out) decode in 645 ms on 3 workers, 410 ms on 6 and 355 ms on 8, where the largest
+// packs become the long pole (16 workers: 386 ms)
+const POOL_MAX = 8;
 const pending = new Map<number, { resolve: (b: Uint8Array) => void; reject: (e: Error) => void; owner: PoolWorker }>();
 const pool: PoolWorker[] = [];
 let nextId = 1;
