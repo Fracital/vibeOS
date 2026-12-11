@@ -469,6 +469,18 @@ export async function decompressCatalogPayload(
 		const viaStream =
 			(await decompressWithStream(bytes, 'brotli')) ?? (await decompressWithStream(bytes, 'br'));
 		if (viaStream) return viaStream;
+		// in a page the worker pool decodes it: programs/explorer.vpack.br alone is 6.5 MB
+		// to 22.7 MB, 356 ms of main thread time that the Windows desktop launch spent
+		// beside prefix provisioning on the same thread (Chromium 159, winxp-hle-desktop);
+		// without Worker (node) the pool decodes inline
+		if (typeof Worker !== 'undefined') {
+			try {
+				const { decodeBrotliOffThread } = await import('../dom/vibebox/brotliWorkerPool');
+				return await decodeBrotliOffThread(bytes);
+			} catch {
+				// decode inline below
+			}
+		}
 		try {
 			return brotliDecode(bytes);
 		} catch {
