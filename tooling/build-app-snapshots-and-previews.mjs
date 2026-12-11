@@ -32,6 +32,39 @@ const {
 	APP_SNAPSHOT_BASE_URL,
 	captureAppSnapshot,
 } = await import(join(repoRoot, 'src/nt/x86hle/appSnapshot.ts'));
+const fontEngine = await import(join(repoRoot, 'src/nt/fontEngine.ts'));
+
+// every era table is decoded before any app warms up, so GDI measures and
+// draws with the Windows metrics from the first instruction and the PNG
+// chrome below uses the same fonts
+{
+	const t0 = Date.now();
+	const faces = await fontEngine.initFontEngine();
+	const glyphs = fontEngine.warmBundledGlyphs();
+	console.log(`Font engine: ${faces.length} faces, ${glyphs} outlines decoded in ${Date.now() - t0} ms`);
+}
+
+// preview chrome fonts per era, realized like the Windows nonclient metrics
+function previewFonts(osId) {
+	const ctx = new fontEngine.FontContext();
+	const era = fontEngine.fontEraForProfile(osId);
+	ctx.setEra(era);
+	const modern = fontEngine.eraAtLeast(era, 'win2k');
+	const r = (faceName, height, weight = 400) => ctx.realize({ height, weight, faceName });
+	if (era === 'win31') {
+		return { era, title: r('System', 16, 700), menu: r('System', 16, 700), control: r('MS Sans Serif', -11), console: r('Terminal', 12), marlett: r('Marlett', -11) };
+	}
+	return {
+		era,
+		title: modern ? r('Tahoma', -11, 700) : r('MS Sans Serif', -11, 700),
+		menu: modern ? r('Tahoma', -11) : r('MS Sans Serif', -11),
+		control: r('MS Shell Dlg', -11),
+		console: r('Terminal', 12),
+		marlett: r('Marlett', -11),
+	};
+}
+
+let activeFonts = previewFonts('win2k');
 
 const FLAGSHIP_APPS = [
 	'calc',
@@ -155,100 +188,6 @@ function selectBestX86Version(versions) {
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-// Crisp 5x7 ASCII bitmap font for PNG chrome/control text rendering.
-const FONT_5X7 = {
-	' ': [0, 0, 0, 0, 0, 0, 0],
-	'!': [4, 4, 4, 4, 4, 0, 4],
-	'"': [10, 10, 0, 0, 0, 0, 0],
-	'#': [10, 31, 10, 10, 31, 10, 0],
-	'$': [4, 15, 20, 14, 5, 30, 4],
-	'%': [24, 25, 2, 4, 8, 19, 3],
-	'&': [12, 18, 20, 8, 21, 18, 13],
-	"'": [4, 4, 0, 0, 0, 0, 0],
-	'(': [2, 4, 8, 8, 8, 4, 2],
-	')': [8, 4, 2, 2, 2, 4, 8],
-	'*': [0, 4, 21, 14, 21, 4, 0],
-	'+': [0, 4, 4, 31, 4, 4, 0],
-	',': [0, 0, 0, 0, 0, 4, 8],
-	'-': [0, 0, 0, 31, 0, 0, 0],
-	'.': [0, 0, 0, 0, 0, 4, 0],
-	'/': [1, 2, 4, 8, 16, 0, 0],
-	'0': [14, 17, 19, 21, 25, 17, 14],
-	'1': [4, 12, 4, 4, 4, 4, 14],
-	'2': [14, 17, 1, 6, 8, 16, 31],
-	'3': [31, 1, 2, 14, 1, 17, 14],
-	'4': [2, 6, 10, 18, 31, 2, 2],
-	'5': [31, 16, 30, 1, 1, 17, 14],
-	'6': [6, 8, 16, 30, 17, 17, 14],
-	'7': [31, 1, 2, 4, 8, 8, 8],
-	'8': [14, 17, 17, 14, 17, 17, 14],
-	'9': [14, 17, 17, 15, 1, 2, 12],
-	':': [0, 4, 0, 0, 0, 4, 0],
-	';': [0, 4, 0, 0, 0, 4, 8],
-	'<': [2, 4, 8, 16, 8, 4, 2],
-	'=': [0, 0, 31, 0, 31, 0, 0],
-	'>': [8, 4, 2, 1, 2, 4, 8],
-	'?': [14, 17, 1, 6, 4, 0, 4],
-	'@': [14, 17, 23, 21, 23, 16, 14],
-	'A': [14, 17, 17, 31, 17, 17, 17],
-	'B': [30, 17, 17, 30, 17, 17, 30],
-	'C': [14, 17, 16, 16, 16, 17, 14],
-	'D': [28, 18, 17, 17, 17, 18, 28],
-	'E': [31, 16, 16, 30, 16, 16, 31],
-	'F': [31, 16, 16, 30, 16, 16, 16],
-	'G': [14, 17, 16, 23, 17, 17, 15],
-	'H': [17, 17, 17, 31, 17, 17, 17],
-	'I': [14, 4, 4, 4, 4, 4, 14],
-	'J': [7, 2, 2, 2, 2, 18, 12],
-	'K': [17, 18, 20, 24, 20, 18, 17],
-	'L': [16, 16, 16, 16, 16, 16, 31],
-	'M': [17, 27, 21, 21, 17, 17, 17],
-	'N': [17, 17, 25, 21, 19, 17, 17],
-	'O': [14, 17, 17, 17, 17, 17, 14],
-	'P': [30, 17, 17, 30, 16, 16, 16],
-	'Q': [14, 17, 17, 17, 21, 18, 13],
-	'R': [30, 17, 17, 30, 20, 18, 17],
-	'S': [15, 16, 16, 14, 1, 1, 30],
-	'T': [31, 4, 4, 4, 4, 4, 4],
-	'U': [17, 17, 17, 17, 17, 17, 14],
-	'V': [17, 17, 17, 17, 17, 10, 4],
-	'W': [17, 17, 17, 21, 21, 27, 17],
-	'X': [17, 17, 10, 4, 10, 17, 17],
-	'Y': [17, 17, 10, 4, 4, 4, 4],
-	'Z': [31, 1, 2, 4, 8, 16, 31],
-	'[': [14, 8, 8, 8, 8, 8, 14],
-	'\\': [16, 8, 4, 2, 1, 0, 0],
-	']': [14, 2, 2, 2, 2, 2, 14],
-	'_': [0, 0, 0, 0, 0, 0, 31],
-	'|': [4, 4, 4, 4, 4, 4, 4],
-	'a': [0, 0, 14, 1, 15, 17, 15],
-	'b': [16, 16, 22, 25, 17, 17, 30],
-	'c': [0, 0, 14, 16, 16, 17, 14],
-	'd': [1, 1, 13, 19, 17, 17, 15],
-	'e': [0, 0, 14, 17, 31, 16, 14],
-	'f': [6, 9, 8, 28, 8, 8, 8],
-	'g': [0, 0, 15, 17, 15, 1, 14],
-	'h': [16, 16, 22, 25, 17, 17, 17],
-	'i': [4, 0, 12, 4, 4, 4, 14],
-	'j': [2, 0, 6, 2, 2, 18, 12],
-	'k': [16, 16, 18, 20, 24, 20, 18],
-	'l': [12, 4, 4, 4, 4, 4, 14],
-	'm': [0, 0, 26, 21, 21, 17, 17],
-	'n': [0, 0, 22, 25, 17, 17, 17],
-	'o': [0, 0, 14, 17, 17, 17, 14],
-	'p': [0, 0, 30, 17, 30, 16, 16],
-	'q': [0, 0, 13, 19, 15, 1, 1],
-	'r': [0, 0, 22, 25, 16, 16, 16],
-	's': [0, 0, 14, 16, 14, 1, 30],
-	't': [8, 8, 28, 8, 8, 9, 6],
-	'u': [0, 0, 17, 17, 17, 19, 13],
-	'v': [0, 0, 17, 17, 17, 10, 4],
-	'w': [0, 0, 17, 17, 21, 21, 10],
-	'x': [0, 0, 17, 10, 4, 10, 17],
-	'y': [0, 0, 17, 17, 15, 1, 14],
-	'z': [0, 0, 31, 2, 4, 8, 31],
-};
-
 // Pure-JS PNG encoder & decoder using Node zlib + CRC32.
 const CRC_TABLE = new Uint32Array(256);
 for (let n = 0; n < 256; n++) {
@@ -332,6 +271,83 @@ function decodePngRgba(pngBytes) {
 	return { width, height, rgba };
 }
 
+// Toolbar button images arrive as PNG data URLs sliced from the app's own TB_ADDBITMAP or image
+// list bitmap (win32Hle sliceToolbarSurfaceToIcons); those use every PNG row filter, which
+// decodePngRgba above does not undo. Returns null for anything but 8-bit RGB or RGBA.
+const toolbarIconCache = new Map();
+function decodeToolbarIcon(url) {
+	if (typeof url !== 'string' || !url.startsWith('data:image/png;base64,')) return null;
+	if (toolbarIconCache.has(url)) return toolbarIconCache.get(url);
+	let out = null;
+	try {
+		const png = Buffer.from(url.slice('data:image/png;base64,'.length), 'base64');
+		const dv = new DataView(png.buffer, png.byteOffset, png.byteLength);
+		let pos = 8;
+		let w = 0;
+		let h = 0;
+		let depth = 0;
+		let ctype = -1;
+		let interlace = 0;
+		const parts = [];
+		while (pos + 8 <= png.byteLength) {
+			const len = dv.getUint32(pos, false);
+			const type = png.toString('ascii', pos + 4, pos + 8);
+			if (type === 'IHDR') {
+				w = dv.getUint32(pos + 8, false);
+				h = dv.getUint32(pos + 12, false);
+				depth = png[pos + 16];
+				ctype = png[pos + 17];
+				interlace = png[pos + 20];
+			} else if (type === 'IDAT') parts.push(png.subarray(pos + 8, pos + 8 + len));
+			else if (type === 'IEND') break;
+			pos += 12 + len;
+		}
+		const bpp = ctype === 6 ? 4 : ctype === 2 ? 3 : 0;
+		if (bpp && depth === 8 && interlace === 0 && w > 0 && h > 0 && w <= 256 && h <= 256) {
+			const raw = new Uint8Array(inflateSync(Buffer.concat(parts)));
+			const stride = w * bpp;
+			const cur = new Uint8Array(stride);
+			const prev = new Uint8Array(stride);
+			const rgba = new Uint8Array(w * h * 4);
+			for (let y = 0; y < h; y++) {
+				const base = y * (stride + 1);
+				const filter = raw[base];
+				for (let i = 0; i < stride; i++) {
+					const x = raw[base + 1 + i];
+					const a = i >= bpp ? cur[i - bpp] : 0;
+					const b = prev[i];
+					const c = i >= bpp ? prev[i - bpp] : 0;
+					let p = 0;
+					if (filter === 1) p = a;
+					else if (filter === 2) p = b;
+					else if (filter === 3) p = (a + b) >> 1;
+					else if (filter === 4) {
+						const e = a + b - c;
+						const pa = Math.abs(e - a);
+						const pb = Math.abs(e - b);
+						const pc = Math.abs(e - c);
+						p = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+					}
+					cur[i] = (x + p) & 0xff;
+				}
+				for (let px = 0; px < w; px++) {
+					const d = (y * w + px) * 4;
+					rgba[d] = cur[px * bpp];
+					rgba[d + 1] = cur[px * bpp + 1];
+					rgba[d + 2] = cur[px * bpp + 2];
+					rgba[d + 3] = bpp === 4 ? cur[px * bpp + 3] : 255;
+				}
+				prev.set(cur);
+			}
+			out = { width: w, height: h, rgba };
+		}
+	} catch {
+		out = null;
+	}
+	toolbarIconCache.set(url, out);
+	return out;
+}
+
 class RgbaCanvas {
 	constructor(width, height) {
 		this.width = Math.max(1, Math.min(2048, Math.round(width)));
@@ -361,33 +377,15 @@ class RgbaCanvas {
 		this.fillRect(x, y + h - 1, w, 1, br[0], br[1], br[2]);
 		this.fillRect(x + w - 1, y, 1, h, br[0], br[1], br[2]);
 	}
-	drawText(text, x, y, r, g, b, maxW = 9999) {
-		const clean = String(text ?? '').replace(/&/g, '').replace(/\r?\n/g, ' ');
-		let cx = Math.round(x);
-		const cy = Math.round(y);
-		for (let i = 0; i < clean.length; i++) {
-			if (cx + 6 > x + maxW) break;
-			const ch = clean[i];
-			const glyph = FONT_5X7[ch] ?? FONT_5X7[ch.toUpperCase()] ?? FONT_5X7[' '];
-			for (let row = 0; row < 7; row++) {
-				const bits = glyph[row] ?? 0;
-				const py = cy + row;
-				if (py < 0 || py >= this.height) continue;
-				for (let col = 0; col < 5; col++) {
-					if ((bits >> (4 - col)) & 1) {
-						const px = cx + col;
-						if (px >= 0 && px < this.width) {
-							const idx = (py * this.width + px) * 4;
-							this.data[idx] = r;
-							this.data[idx + 1] = g;
-							this.data[idx + 2] = b;
-							this.data[idx + 3] = 255;
-						}
-					}
-				}
-			}
-			cx += 6;
-		}
+	// y is the top of the capital letters (the old 5x7 cell); the baseline sits 8 px below it
+	drawText(text, x, y, r, g, b, maxW = 9999, font = activeFonts.control) {
+		const clean = String(text ?? '').replace(/&&/g, '\u0001').replace(/&/g, '').replace(/\u0001/g, '&').replace(/\r?\n/g, ' ');
+		const top = Math.round(y) + 8 - font.tm.tmAscent;
+		const clip = { left: Math.max(0, Math.round(x)), top: 0, right: Math.min(this.width, Math.round(x + maxW)), bottom: this.height };
+		return fontEngine.drawTextRun({ width: this.width, height: this.height, rgba: this.data }, clip, font, Math.round(x), top, clean, { color: [r, g, b] });
+	}
+	measureText(text, font = activeFonts.control) {
+		return font.measure(String(text ?? '').replace(/&&/g, '\u0001').replace(/&/g, '')).width;
 	}
 	blitRgba(src, srcW, srcH, dstX, dstY, maxW, maxH) {
 		const w = Math.min(srcW, maxW, this.width - dstX);
@@ -522,10 +520,21 @@ function renderChildControl(canvas, winMap, child, originX, originY, scaleX, sca
 					const bh = Math.max(14, Math.min(ch - 4, 20));
 					canvas.fillRect(bx, cy + 2, bw, bh, 212, 208, 200);
 					canvas.strokeBevel(bx, cy + 2, bw, bh, false);
-					if (btn.text) {
+					// the button's own bitmap cell; a button whose image the HLE could not resolve stays
+					// blank instead of getting a made-up glyph
+					const icon = decodeToolbarIcon(btn.iconUrl);
+					if (icon) {
+						canvas.blitRgba(
+							icon.rgba,
+							icon.width,
+							icon.height,
+							bx + Math.floor((bw - icon.width) / 2),
+							cy + 2 + Math.floor((bh - icon.height) / 2),
+							bw - 2,
+							bh - 2,
+						);
+					} else if (btn.text) {
 						canvas.drawText(btn.text, bx + 4, cy + Math.floor((bh - 7) / 2) + 2, 0, 0, 0, bw - 6);
-					} else {
-						canvas.fillRect(bx + 5, cy + 6, Math.min(10, bw - 10), Math.min(10, bh - 8), 58, 110, 165);
 					}
 					bx += bw + 2;
 				}
@@ -640,7 +649,9 @@ function renderChildControl(canvas, winMap, child, originX, originY, scaleX, sca
 			const btnW = Math.min(16, Math.max(10, cw - 4));
 			canvas.fillRect(cx + cw - btnW - 1, cy + 1, btnW, Math.min(ch, 20) - 2, 212, 208, 200);
 			canvas.strokeBevel(cx + cw - btnW - 1, cy + 1, btnW, Math.min(ch, 20) - 2, false);
-			canvas.drawText('v', cx + cw - btnW + 4, cy + 6, 0, 0, 0, btnW);
+			// combo box drop button: the Marlett down arrow, as DrawFrameControl(DFCS_SCROLLCOMBOBOX) draws it
+			const arrowW = canvas.measureText('6', activeFonts.marlett);
+			canvas.drawText('6', cx + cw - btnW - 1 + Math.floor((btnW - arrowW) / 2), cy + 5, 0, 0, 0, btnW, activeFonts.marlett);
 			if (child.text) canvas.drawText(child.text, cx + 4, cy + 6, 0, 0, 0, cw - btnW - 8);
 		} else if (cls.includes('button')) {
 			const btnType = (child.style ?? 0) & 0x0f;
@@ -696,7 +707,8 @@ function renderChildControl(canvas, winMap, child, originX, originY, scaleX, sca
 	}
 }
 
-function renderAppPreviewPng(hle, tree, displayName) {
+function renderAppPreviewPng(hle, tree, displayName, osId = 'win2k') {
+	activeFonts = previewFonts(osId);
 	const primary = selectPrimaryWin32Window(tree.windows) ?? tree.windows[0];
 	const rawW = primary ? Math.max(1, primary.rect.right - primary.rect.left) : 640;
 	const rawH = primary ? Math.max(1, primary.rect.bottom - primary.rect.top) : 420;
@@ -742,14 +754,16 @@ function renderAppPreviewPng(hle, tree, displayName) {
 	canvas.fillRect(7, 7, 10, 3, 10, 36, 106);
 
 	const title = (primary?.text?.trim() || displayName || 'Windows Application').slice(0, 72);
-	canvas.drawText(title, 22, 9, 255, 255, 255, width - 78);
+	canvas.drawText(title, 22, 9, 255, 255, 255, width - 78, activeFonts.title);
 
-	// Titlebar buttons (_, [], X)
+	// caption buttons draw the Marlett minimize, maximize and close glyphs like DrawFrameControl
 	for (let i = 0; i < 3; i++) {
-		const bx = width - 52 + i * 16;
-		canvas.fillRect(bx, 5, 14, 14, 212, 208, 200);
-		canvas.strokeBevel(bx, 5, 14, 14, false);
-		canvas.drawText(['_', 'O', 'X'][i], bx + 4, 8, 0, 0, 0);
+		const bx = width - 52 + i * 16 + (i === 2 ? 2 : 0);
+		canvas.fillRect(bx, 5, 16, 14, 212, 208, 200);
+		canvas.strokeBevel(bx, 5, 16, 14, false);
+		const glyph = ['0', '1', 'r'][i];
+		const gw = canvas.measureText(glyph, activeFonts.marlett);
+		canvas.drawText(glyph, bx + Math.floor((16 - gw) / 2), 6, 0, 0, 0, 16, activeFonts.marlett);
 	}
 
 	let clientTop = 24;
@@ -761,8 +775,8 @@ function renderAppPreviewPng(hle, tree, displayName) {
 		for (const item of menuItems.slice(0, 12)) {
 			const lbl = String(item.text ?? '').replace(/&/g, '').trim();
 			if (!lbl) continue;
-			canvas.drawText(lbl, mx, clientTop + 5, 0, 0, 0, width - mx - 6);
-			mx += lbl.length * 6 + 12;
+			canvas.drawText(lbl, mx, clientTop + 5, 0, 0, 0, width - mx - 6, activeFonts.menu);
+			mx += canvas.measureText(lbl, activeFonts.menu) + 12;
 			if (mx > width - 20) break;
 		}
 		clientTop += 18;
@@ -968,7 +982,7 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 		};
 	}
 
-	const preview = renderAppPreviewPng(hle, tree, indexEntry.displayName);
+	const preview = renderAppPreviewPng(hle, tree, indexEntry.displayName, x86Ver.osId);
 	const previewPath = join(outDir, 'previews', `${appId}.png`);
 	writeFileSync(previewPath, preview.png);
 
@@ -1110,6 +1124,7 @@ function buildShowcaseContactSheet(outDir, catalog, showcasePath) {
 	const sheetW = pad + cols * (tileW + pad);
 	const sheetH = headerH + pad + rows * (tileH + labelH + pad);
 	const sheet = new RgbaCanvas(sheetW, sheetH);
+	activeFonts = previewFonts('win2k');
 
 	// Classic Win2k teal desktop backdrop (#008080)
 	sheet.fillRect(0, 0, sheetW, sheetH, 16, 42, 68);
@@ -1195,7 +1210,8 @@ function extractDomPreview(tree, primary, hasPaintedSurface) {
 	};
 }
 
-function renderConsolePreviewPng(hle, fallbackTitle) {
+function renderConsolePreviewPng(hle, fallbackTitle, osId = 'win2k') {
+	activeFonts = previewFonts(osId);
 	const width = 640;
 	const height = 400;
 	const canvas = new RgbaCanvas(width, height);
@@ -1204,7 +1220,7 @@ function renderConsolePreviewPng(hle, fallbackTitle) {
 	canvas.fillRect(3, 3, width - 6, 21, 10, 36, 106);
 	const snap = hle.win32?.conhost?.getSnapshot?.();
 	const title = (snap?.title && String(snap.title).trim()) || fallbackTitle || 'Command Prompt';
-	canvas.drawText(title, 9, 10, 255, 255, 255, width - 60);
+	canvas.drawText(title, 9, 10, 255, 255, 255, width - 60, activeFonts.title);
 	// Classic black console client area below the 24px titlebar/bevel.
 	canvas.fillRect(3, 24, width - 6, height - 27, 0, 0, 0);
 	const lines = [];
@@ -1224,7 +1240,7 @@ function renderConsolePreviewPng(hle, fallbackTitle) {
 	for (const line of drawLines) {
 		if (cy + 10 > height - 6) break;
 		if (line.length > 0) {
-			canvas.drawText(line, 10, cy, 192, 192, 192, width - 20);
+			canvas.drawText(line, 10, cy, 192, 192, 192, width - 20, activeFonts.console);
 		}
 		cy += 12;
 	}
@@ -1333,8 +1349,8 @@ async function warmSystemCatalogApp(spec, publicPreviewsDir) {
 	}
 
 	const preview = isConsole
-		? renderConsolePreviewPng(hle, spec.displayName)
-		: renderAppPreviewPng(hle, tree, spec.displayName);
+		? renderConsolePreviewPng(hle, spec.displayName, resolvedProfile)
+		: renderAppPreviewPng(hle, tree, spec.displayName, resolvedProfile);
 	mkdirSync(publicPreviewsDir, { recursive: true });
 	const previewPath = join(publicPreviewsDir, `${spec.id}.png`);
 	writeFileSync(previewPath, preview.png);
