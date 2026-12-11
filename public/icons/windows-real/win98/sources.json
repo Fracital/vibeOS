@@ -1,0 +1,721 @@
+{
+	"image": "images/win98.img",
+	"sources": {
+		"computer-32.png": {
+			"module": "WINDOWS\\EXPLORER.EXE",
+			"groupIndex": 0,
+			"groupId": 100,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"computer-16.png": {
+			"module": "WINDOWS\\EXPLORER.EXE",
+			"groupIndex": 0,
+			"groupId": 100,
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"explorer-32.png": {
+			"module": "WINDOWS\\EXPLORER.EXE",
+			"groupIndex": 1,
+			"groupId": 101,
+			"iconId": 9,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"explorer-16.png": {
+			"module": "WINDOWS\\EXPLORER.EXE",
+			"groupIndex": 1,
+			"groupId": 101,
+			"iconId": 8,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"network-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 17,
+			"groupId": 18,
+			"iconId": 93,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"network-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 17,
+			"groupId": 18,
+			"iconId": 94,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"recycle-bin-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 31,
+			"groupId": 32,
+			"iconId": 165,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"recycle-bin-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 31,
+			"groupId": 32,
+			"iconId": 166,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"recycle-bin-full-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 32,
+			"groupId": 33,
+			"iconId": 171,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"recycle-bin-full-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 32,
+			"groupId": 33,
+			"iconId": 172,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"document-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 0,
+			"groupId": 1,
+			"iconId": 6,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"document-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 0,
+			"groupId": 1,
+			"iconId": 7,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"text-document-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 1,
+			"groupId": 2,
+			"iconId": 9,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"text-document-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 1,
+			"groupId": 2,
+			"iconId": 10,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"application-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 2,
+			"groupId": 3,
+			"iconId": 11,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"application-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 2,
+			"groupId": 3,
+			"iconId": 12,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"folder-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 3,
+			"groupId": 4,
+			"iconId": 13,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"folder-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 3,
+			"groupId": 4,
+			"iconId": 15,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"folder-open-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 4,
+			"groupId": 5,
+			"iconId": 19,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"folder-open-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 4,
+			"groupId": 5,
+			"iconId": 21,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"hard-disk-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 8,
+			"groupId": 9,
+			"iconId": 43,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"hard-disk-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 8,
+			"groupId": 9,
+			"iconId": 44,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"printer-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 16,
+			"groupId": 17,
+			"iconId": 92,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"printer-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 16,
+			"groupId": 17,
+			"iconId": 91,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"documents-menu-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 20,
+			"groupId": 21,
+			"iconId": 107,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"documents-menu-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 20,
+			"groupId": 21,
+			"iconId": 108,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"settings-menu-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 21,
+			"groupId": 22,
+			"iconId": 113,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"settings-menu-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 21,
+			"groupId": 22,
+			"iconId": 114,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"find-menu-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 22,
+			"groupId": 23,
+			"iconId": 119,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"find-menu-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 22,
+			"groupId": 23,
+			"iconId": 120,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"help-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 23,
+			"groupId": 24,
+			"iconId": 125,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"help-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 23,
+			"groupId": 24,
+			"iconId": 126,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"run-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 24,
+			"groupId": 25,
+			"iconId": 131,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"run-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 24,
+			"groupId": 25,
+			"iconId": 132,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"shut-down-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 27,
+			"groupId": 28,
+			"iconId": 149,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"shut-down-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 27,
+			"groupId": 28,
+			"iconId": 150,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"desktop-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 34,
+			"groupId": 35,
+			"iconId": 290,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"desktop-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 34,
+			"groupId": 35,
+			"iconId": 293,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"control-panel-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 35,
+			"groupId": 36,
+			"iconId": 177,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"control-panel-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 35,
+			"groupId": 36,
+			"iconId": 178,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"program-group-32.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 36,
+			"groupId": 37,
+			"iconId": 183,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"program-group-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 36,
+			"groupId": 37,
+			"iconId": 182,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"progman-32.png": {
+			"module": "WINDOWS\\PROGMAN.EXE",
+			"groupIndex": 0,
+			"groupId": 3,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"progman-16.png": {
+			"module": "WINDOWS\\PROGMAN.EXE",
+			"groupIndex": 0,
+			"groupId": 3,
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image (no native 16x16)"
+		},
+		"notepad-32.png": {
+			"module": "WINDOWS\\NOTEPAD.EXE",
+			"groupIndex": 0,
+			"groupId": 1,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"notepad-16.png": {
+			"module": "WINDOWS\\NOTEPAD.EXE",
+			"groupIndex": 0,
+			"groupId": 1,
+			"iconId": 1,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"wordpad-32.png": {
+			"module": "Program Files\\Accessories\\WORDPAD.EXE",
+			"groupIndex": 0,
+			"groupId": 128,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"wordpad-16.png": {
+			"module": "Program Files\\Accessories\\WORDPAD.EXE",
+			"groupIndex": 0,
+			"groupId": 128,
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"paint-32.png": {
+			"module": "Program Files\\Accessories\\MSPAINT.EXE",
+			"groupIndex": 0,
+			"groupId": 2,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"paint-16.png": {
+			"module": "Program Files\\Accessories\\MSPAINT.EXE",
+			"groupIndex": 0,
+			"groupId": 2,
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"calc-32.png": {
+			"module": "WINDOWS\\CALC.EXE",
+			"groupIndex": 0,
+			"groupId": "SC",
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"calc-16.png": {
+			"module": "WINDOWS\\CALC.EXE",
+			"groupIndex": 0,
+			"groupId": "SC",
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"charmap-32.png": {
+			"module": "WINDOWS\\CHARMAP.EXE",
+			"groupIndex": 0,
+			"groupId": 111,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"charmap-16.png": {
+			"module": "WINDOWS\\CHARMAP.EXE",
+			"groupIndex": 0,
+			"groupId": 111,
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"solitaire-32.png": {
+			"module": "WINDOWS\\SOL.EXE",
+			"groupIndex": 0,
+			"groupId": "SOL",
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"solitaire-16.png": {
+			"module": "WINDOWS\\SOL.EXE",
+			"groupIndex": 0,
+			"groupId": "SOL",
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"minesweeper-32.png": {
+			"module": "WINDOWS\\WINMINE.EXE",
+			"groupIndex": 0,
+			"groupId": 100,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"minesweeper-16.png": {
+			"module": "WINDOWS\\WINMINE.EXE",
+			"groupIndex": 0,
+			"groupId": 100,
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"freecell-32.png": {
+			"module": "WINDOWS\\FREECELL.EXE",
+			"groupIndex": 0,
+			"groupId": 401,
+			"iconId": 3,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"freecell-16.png": {
+			"module": "WINDOWS\\FREECELL.EXE",
+			"groupIndex": 0,
+			"groupId": 401,
+			"iconId": 3,
+			"size": "16x16",
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image (no native 16x16)"
+		},
+		"skifree-32.png": {
+			"module": "Program Files\\SkiFree\\ski32.exe",
+			"groupIndex": 0,
+			"groupId": "ICONSKI",
+			"iconId": 3,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"skifree-16.png": {
+			"module": "Program Files\\SkiFree\\ski32.exe",
+			"groupIndex": 0,
+			"groupId": "ICONSKI",
+			"iconId": 3,
+			"size": "16x16",
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image (no native 16x16)"
+		},
+		"regedit-32.png": {
+			"module": "WINDOWS\\REGEDIT.EXE",
+			"groupIndex": 0,
+			"groupId": 100,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"regedit-16.png": {
+			"module": "WINDOWS\\REGEDIT.EXE",
+			"groupIndex": 0,
+			"groupId": 100,
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"add-remove-programs-32.png": {
+			"module": "WINDOWS\\SYSTEM\\APPWIZ.CPL",
+			"groupIndex": 0,
+			"groupId": 1500,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"add-remove-programs-16.png": {
+			"module": "WINDOWS\\SYSTEM\\APPWIZ.CPL",
+			"groupIndex": 0,
+			"groupId": 1500,
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"date-time-32.png": {
+			"module": "WINDOWS\\SYSTEM\\TIMEDATE.CPL",
+			"groupIndex": 0,
+			"groupId": 200,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"date-time-16.png": {
+			"module": "WINDOWS\\SYSTEM\\TIMEDATE.CPL",
+			"groupIndex": 0,
+			"groupId": 200,
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"display-32.png": {
+			"module": "WINDOWS\\SYSTEM\\DESK.CPL",
+			"groupIndex": 1,
+			"groupId": 40,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"display-16.png": {
+			"module": "WINDOWS\\SYSTEM\\DESK.CPL",
+			"groupIndex": 1,
+			"groupId": 40,
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"mplayer-32.png": {
+			"module": "WINDOWS\\MPLAYER.EXE",
+			"groupIndex": 0,
+			"groupId": 10,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"mplayer-16.png": {
+			"module": "WINDOWS\\MPLAYER.EXE",
+			"groupIndex": 0,
+			"groupId": 10,
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"volume-32.png": {
+			"module": "WINDOWS\\SNDVOL32.EXE",
+			"groupIndex": 0,
+			"groupId": 300,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"volume-16.png": {
+			"module": "WINDOWS\\SNDVOL32.EXE",
+			"groupIndex": 0,
+			"groupId": 300,
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"ms-dos-32.png": {
+			"module": "WINDOWS\\SYSTEM\\PIFMGR.DLL",
+			"groupIndex": 0,
+			"groupId": 1,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"ms-dos-16.png": {
+			"module": "WINDOWS\\SYSTEM\\PIFMGR.DLL",
+			"groupIndex": 0,
+			"groupId": 1,
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image (no native 16x16)"
+		},
+		"taskmgr-32.png": {
+			"module": "WINDOWS\\TASKMAN.EXE",
+			"groupIndex": 0,
+			"groupId": 100,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"taskmgr-16.png": {
+			"module": "WINDOWS\\TASKMAN.EXE",
+			"groupIndex": 0,
+			"groupId": 100,
+			"iconId": 1,
+			"size": "16x16",
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image (no native 16x16)"
+		},
+		"hearts-32.png": {
+			"module": "WINDOWS\\MSHEARTS.EXE",
+			"groupIndex": 0,
+			"groupId": 2,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"hearts-16.png": {
+			"module": "WINDOWS\\MSHEARTS.EXE",
+			"groupIndex": 0,
+			"groupId": 2,
+			"iconId": 1,
+			"size": "16x16",
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image (no native 16x16)"
+		},
+		"information-32.png": {
+			"module": "WINDOWS\\SYSTEM\\USER.EXE",
+			"groupIndex": 4,
+			"groupId": 104,
+			"iconId": 13,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"information-16.png": {
+			"module": "WINDOWS\\SYSTEM\\USER.EXE",
+			"groupIndex": 4,
+			"groupId": 104,
+			"iconId": 13,
+			"size": "16x16",
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image (no native 16x16)"
+		},
+		"clipboard-32.png": {
+			"module": "WINDOWS\\CLIPBRD.EXE",
+			"groupIndex": 0,
+			"groupId": "CLIPBOARD",
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"clipboard-16.png": {
+			"module": "WINDOWS\\CLIPBRD.EXE",
+			"groupIndex": 0,
+			"groupId": "CLIPBOARD",
+			"iconId": 2,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"my-documents-32.png": {
+			"module": "WINDOWS\\SYSTEM\\MYDOCS.DLL",
+			"groupIndex": 0,
+			"groupId": 100,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"my-documents-16.png": {
+			"module": "WINDOWS\\SYSTEM\\MYDOCS.DLL",
+			"groupIndex": 0,
+			"groupId": 100,
+			"iconId": 3,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"iexplore-32.png": {
+			"module": "Program Files\\Internet Explorer\\IEXPLORE.EXE",
+			"groupIndex": 0,
+			"groupId": 32528,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"iexplore-16.png": {
+			"module": "Program Files\\Internet Explorer\\IEXPLORE.EXE",
+			"groupIndex": 0,
+			"groupId": 32528,
+			"iconId": 4,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"start-flag.png": {
+			"module": "WINDOWS\\EXPLORER.EXE",
+			"bitmapId": 143,
+			"size": "16x16"
+		}
+	}
+}

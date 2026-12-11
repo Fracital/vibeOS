@@ -1,0 +1,357 @@
+{
+	"image": "images/win31.img",
+	"sources": {
+		"computer.png": {
+			"module": "WINDOWS\\SETUP.EXE",
+			"groupIndex": 0,
+			"groupId": 4700,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"network.png": {
+			"module": "WINDOWS\\SYSTEM\\MAIN.CPL",
+			"groupIndex": 9,
+			"groupId": 34,
+			"iconId": 20,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"folder.png": {
+			"module": "WINDOWS\\PROGMAN.EXE",
+			"groupIndex": 33,
+			"groupId": 31944,
+			"iconId": 68,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"file-manager.png": {
+			"module": "WINDOWS\\WINFILE.EXE",
+			"groupIndex": 0,
+			"groupId": 200,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"directory-window.png": {
+			"module": "WINDOWS\\WINFILE.EXE",
+			"groupIndex": 1,
+			"groupId": 201,
+			"iconId": 4,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"progman.png": {
+			"module": "WINDOWS\\PROGMAN.EXE",
+			"groupIndex": 0,
+			"groupId": 3,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"progman-group.png": {
+			"module": "WINDOWS\\PROGMAN.EXE",
+			"groupIndex": 7,
+			"groupId": 1,
+			"iconId": 16,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"dos-app.png": {
+			"module": "WINDOWS\\PROGMAN.EXE",
+			"groupIndex": 1,
+			"groupId": 6,
+			"iconId": 4,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"windows-app.png": {
+			"module": "WINDOWS\\PROGMAN.EXE",
+			"groupIndex": 2,
+			"groupId": 7,
+			"iconId": 6,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"ms-dos.png": {
+			"module": "WINDOWS\\PROGMAN.EXE",
+			"groupIndex": 9,
+			"groupId": "MSDOSICON",
+			"iconId": 20,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"blank-page.png": {
+			"module": "WINDOWS\\PROGMAN.EXE",
+			"groupIndex": 26,
+			"groupId": 31944,
+			"iconId": 54,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"exit-door.png": {
+			"module": "WINDOWS\\PROGMAN.EXE",
+			"groupIndex": 38,
+			"groupId": 31944,
+			"iconId": 78,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"control-panel.png": {
+			"module": "WINDOWS\\CONTROL.EXE",
+			"groupIndex": 0,
+			"groupId": 1001,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"printer.png": {
+			"module": "WINDOWS\\PRINTMAN.EXE",
+			"groupIndex": 0,
+			"groupId": 1,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"clipboard.png": {
+			"module": "WINDOWS\\CLIPBRD.EXE",
+			"groupIndex": 0,
+			"groupId": "CLIPBOARD",
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"notepad.png": {
+			"module": "WINDOWS\\NOTEPAD.EXE",
+			"groupIndex": 0,
+			"groupId": 1,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"write.png": {
+			"module": "WINDOWS\\WRITE.EXE",
+			"groupIndex": 0,
+			"groupId": "MW_ICON",
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"paintbrush.png": {
+			"module": "WINDOWS\\PBRUSH.EXE",
+			"groupIndex": 0,
+			"groupId": "PBRUSH",
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"calc.png": {
+			"module": "WINDOWS\\CALC.EXE",
+			"groupIndex": 0,
+			"groupId": "SC",
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"calendar.png": {
+			"module": "WINDOWS\\CALENDAR.EXE",
+			"groupIndex": 0,
+			"groupId": 1,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"cardfile.png": {
+			"module": "WINDOWS\\CARDFILE.EXE",
+			"groupIndex": 0,
+			"groupId": 1,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"clock.png": {
+			"module": "WINDOWS\\CLOCK.EXE",
+			"groupIndex": 0,
+			"groupId": "CCKK",
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"charmap.png": {
+			"module": "WINDOWS\\CHARMAP.EXE",
+			"groupIndex": 0,
+			"groupId": 111,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"solitaire.png": {
+			"module": "WINDOWS\\SOL.EXE",
+			"groupIndex": 0,
+			"groupId": "SOL",
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"minesweeper.png": {
+			"module": "WINDOWS\\WINMINE.EXE",
+			"groupIndex": 0,
+			"groupId": 100,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"skifree.png": {
+			"module": "Program Files\\SkiFree\\ski32.exe",
+			"groupIndex": 0,
+			"groupId": "ICONSKI",
+			"iconId": 3,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"regedit.png": {
+			"module": "WINDOWS\\REGEDIT.EXE",
+			"groupIndex": 0,
+			"groupId": 4097,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"setup.png": {
+			"module": "WINDOWS\\SETUP.EXE",
+			"groupIndex": 0,
+			"groupId": 4700,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"hard-disk.png": {
+			"module": "WINDOWS\\SETUP.EXE",
+			"groupIndex": 3,
+			"groupId": "HARDDRIVE",
+			"iconId": 9,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"mplayer.png": {
+			"module": "WINDOWS\\MPLAYER.EXE",
+			"groupIndex": 0,
+			"groupId": 10,
+			"iconId": 3,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"sound.png": {
+			"module": "WINDOWS\\SYSTEM\\SND.CPL",
+			"groupIndex": 0,
+			"groupId": 100,
+			"iconId": 3,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"soundrec.png": {
+			"module": "WINDOWS\\SOUNDREC.EXE",
+			"groupIndex": 0,
+			"groupId": 1,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"recorder.png": {
+			"module": "WINDOWS\\RECORDER.EXE",
+			"groupIndex": 0,
+			"groupId": "RECORDER",
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"terminal.png": {
+			"module": "WINDOWS\\TERMINAL.EXE",
+			"groupIndex": 0,
+			"groupId": 255,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"packager.png": {
+			"module": "WINDOWS\\PACKAGER.EXE",
+			"groupIndex": 0,
+			"groupId": 1,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"pifedit.png": {
+			"module": "WINDOWS\\PIFEDIT.EXE",
+			"groupIndex": 0,
+			"groupId": 1,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"winhelp.png": {
+			"module": "WINDOWS\\WINHELP.EXE",
+			"groupIndex": 0,
+			"groupId": 4000,
+			"iconId": 1,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"information.png": {
+			"module": "WINDOWS\\SYSTEM\\SVGA256.DRV",
+			"groupIndex": 3,
+			"groupId": 32516,
+			"iconId": 23,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"windows-logo.png": {
+			"module": "WINDOWS\\SYSTEM\\USER.EXE",
+			"groupIndex": 0,
+			"groupId": 32647,
+			"iconId": 3,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"color.png": {
+			"module": "WINDOWS\\SYSTEM\\MAIN.CPL",
+			"groupIndex": 0,
+			"groupId": 24,
+			"iconId": 2,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"international.png": {
+			"module": "WINDOWS\\SYSTEM\\MAIN.CPL",
+			"groupIndex": 1,
+			"groupId": 27,
+			"iconId": 4,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"desktop.png": {
+			"module": "WINDOWS\\SYSTEM\\MAIN.CPL",
+			"groupIndex": 2,
+			"groupId": 32,
+			"iconId": 6,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"qbasic.png": {
+			"module": "WINDOWS\\MORICONS.DLL",
+			"groupIndex": 15,
+			"groupId": 16,
+			"iconId": 32,
+			"size": "32x32",
+			"bitCount": 4
+		},
+		"ms-dos-editor.png": {
+			"module": "WINDOWS\\MORICONS.DLL",
+			"groupIndex": 11,
+			"groupId": 12,
+			"iconId": 24,
+			"size": "32x32",
+			"bitCount": 4
+		}
+	}
+}
