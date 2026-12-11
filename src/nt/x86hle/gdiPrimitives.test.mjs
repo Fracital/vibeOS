@@ -265,31 +265,36 @@ test('gradientFill interpolates 16-bit TRIVERTEX channels horizontally and verti
 	assert.equal(gdi.getPixel(hdc, 10, 65), gdi.getPixel(hdc, 39, 65));
 });
 
-test('getTextExtentExPoint returns cumulative dx array, fitCount, width, and height', () => {
+test('getTextExtentExPoint returns cumulative dx array, fitCount, width, and height', async () => {
+	// the native font engine measures with the real era fonts once its tables load
+	const { initFontEngine } = await import('../fontEngine.ts');
+	await initFontEngine();
 	const { gdi, hdc } = createTestDc(100, 100);
 	const text = 'Hello!';
 
+	// stock SYSTEM_FONT: the 16 px Windows System raster font
 	const full = gdi.getTextExtentExPoint(hdc, text, 1000);
 	assert.equal(full.fitCount, 6);
-	assert.equal(full.width, 6 * FONT_CELL_W);
-	assert.equal(full.height, FONT_CELL_H);
-	assert.deepEqual(full.dx, [6, 12, 18, 24, 30, 36]);
+	assert.equal(full.width, 38);
+	assert.equal(full.height, 16);
+	assert.deepEqual(full.dx, [10, 18, 22, 26, 34, 38]);
 
 	const partial = gdi.getTextExtentExPoint(hdc, text, 20);
-	assert.equal(partial.fitCount, 3);
-	assert.deepEqual(partial.dx, [6, 12, 18, 24, 30, 36]);
+	assert.equal(partial.fitCount, 2);
+	assert.deepEqual(partial.dx, [10, 18, 22, 26, 34, 38]);
 
 	const zero = gdi.getTextExtentExPoint(hdc, text, 0);
 	assert.equal(zero.fitCount, 0);
 
-	// Scaled font (height >= 20 doubles cell metrics)
+	// a positive lfHeight selects the cell height: Arial with a 24 px cell
 	const bigFont = gdi.createFont(24, 0, 400, false, false, 'Arial');
 	gdi.selectObject(hdc, bigFont);
 	const big = gdi.getTextExtentExPoint(hdc, 'ABC', 25);
-	assert.equal(big.fitCount, 2);
-	assert.equal(big.width, 3 * FONT_CELL_W * 2);
-	assert.equal(big.height, FONT_CELL_H * 2);
-	assert.deepEqual(big.dx, [12, 24, 36]);
+	assert.equal(big.fitCount, 1);
+	assert.equal(big.width, 44);
+	assert.equal(big.height, 24);
+	assert.deepEqual(big.dx, [14, 28, 44]);
+	assert.ok(FONT_CELL_W > 0 && FONT_CELL_H > 0);
 });
 
 test('BS_HATCHED renders all 6 hatch styles honoring OPAQUE and TRANSPARENT bkMode', () => {

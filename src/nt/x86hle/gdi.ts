@@ -2,9 +2,25 @@
 // Implements GDI objects (bitmaps, brushes, pens, fonts, palettes, regions),
 // device contexts with SaveDC/RestoreDC state stacks, all 256 Win32 ternary ROPs,
 // 2D primitives, Win95/Win2k 3D bevels (DrawEdge/DrawFrameControl), DIB decoding,
-// and crisp 6x12 ASCII bitmap font rendering.
+// and text through the native font engine (src/nt/fontEngine.ts), with a crisp
+// 6x12 ASCII bitmap fallback until the era font tables have loaded.
 
 import type { GuestMemory } from './memory';
+import {
+	FontContext,
+	drawTextRun,
+	encodeOutlineTextMetric,
+	exportTrueType,
+	fontEraForProfile,
+	getGlyphOutline as engineGlyphOutline,
+	loadFontBundle,
+	eraAtLeast,
+	type AbcWidth,
+	type GlyphOutlineResult,
+	type GlyphTransform,
+	type LogFontSpec,
+	type RealizedFont,
+} from '../fontEngine';
 
 // Stock object indices
 export const WHITE_BRUSH = 0;
@@ -101,6 +117,11 @@ export const DT_SINGLELINE = 0x0020;
 export const DT_NOCLIP = 0x0100;
 export const DT_CALCRECT = 0x0400;
 export const DT_NOPREFIX = 0x0800;
+export const DT_EXPANDTABS = 0x0040;
+export const DT_PATH_ELLIPSIS = 0x4000;
+export const DT_END_ELLIPSIS = 0x8000;
+export const DT_WORD_ELLIPSIS = 0x0004_0000;
+export const ETO_GLYPH_INDEX = 0x0010;
 
 // DrawEdge flags
 export const BDR_RAISEDOUTER = 0x0001;
@@ -282,6 +303,25 @@ export interface GdiFont {
 	strikeOut?: boolean;
 	faceName: string;
 	stock: boolean;
+	// raw LOGFONT fields; lfHeight keeps its sign (negative selects the em height)
+	lfHeight?: number;
+	escapement?: number;
+	orientation?: number;
+	charSet?: number;
+	outPrecision?: number;
+	clipPrecision?: number;
+	quality?: number;
+	pitchAndFamily?: number;
+}
+
+export interface GdiLogFontExtra {
+	escapement?: number;
+	orientation?: number;
+	charSet?: number;
+	outPrecision?: number;
+	clipPrecision?: number;
+	quality?: number;
+	pitchAndFamily?: number;
 }
 
 export interface GdiPalette {
@@ -771,6 +811,8 @@ export class GdiEngine {
 	private textCanvasUnavailable = false;
 	private readonly fontMetricsCache = new Map<string, CachedFontMetrics>();
 	private readonly textRasterCache = new Map<string, RasterizedText>();
+	// native font engine state: era, private fonts, realized font cache
+	readonly fonts = new FontContext();
 
 	constructor() {
 		// Pre-register GDI stock objects at handles (0x8000_0000 | stockId)
@@ -799,29 +841,34 @@ export class GdiEngine {
 			this.objects.set(handle, { handle, kind: 'pen', colorRef, style, width: 1, stock: true });
 		}
 
-		const stockFonts: Array<[number, string, number]> = [
-			[OEM_FIXED_FONT, 'Terminal', 12],
-			[ANSI_FIXED_FONT, 'Courier', 12],
-			[ANSI_VAR_FONT, 'MS Sans Serif', 12],
-			[SYSTEM_FONT, 'System', 12],
-			[DEVICE_DEFAULT_FONT, 'System', 12],
-			[SYSTEM_FIXED_FONT, 'Fixedsys', 12],
-			[DEFAULT_GUI_FONT, 'MS Shell Dlg', 12],
+		// stock fonts as Windows realizes them: raster cell heights, DEFAULT_GUI_FONT at 8 pt
+		const stockFonts: Array<[number, string, number, number, number, number]> = [
+			[OEM_FIXED_FONT, 'Terminal', 12, 400, 255, 0x31],
+			[ANSI_FIXED_FONT, 'Courier', 13, 400, 0, 0x31],
+			[ANSI_VAR_FONT, 'MS Sans Serif', 13, 400, 0, 0x22],
+			[SYSTEM_FONT, 'System', 16, 700, 0, 0x22],
+			[DEVICE_DEFAULT_FONT, 'System', 16, 700, 0, 0x22],
+			[SYSTEM_FIXED_FONT, 'Fixedsys', 15, 400, 0, 0x31],
+			[DEFAULT_GUI_FONT, 'MS Shell Dlg', -11, 400, 0, 0x22],
 		];
-		for (const [id, faceName, height] of stockFonts) {
+		for (const [id, faceName, lfHeight, weight, charSet, pitchAndFamily] of stockFonts) {
 			const handle = (0x8000_0000 | id) >>> 0;
 			this.objects.set(handle, {
 				handle,
 				kind: 'font',
-				height,
+				height: Math.abs(lfHeight),
 				width: FONT_CELL_W,
-				weight: 400,
+				weight,
 				italic: false,
 				underline: false,
 				faceName,
 				stock: true,
+				lfHeight,
+				charSet,
+				pitchAndFamily,
 			});
 		}
+		void this.fontsReady();
 
 		const palHandle = (0x8000_0000 | DEFAULT_PALETTE) >>> 0;
 		this.objects.set(palHandle, {
@@ -869,7 +916,25 @@ export class GdiEngine {
 		return h;
 	}
 
+	// resolves once the era font tables this engine needs are decoded; the HLE
+	// awaits it before guest code runs so the first GetTextExtentPoint32 already
+	// measures with the Windows font
+	fontsReady(): Promise<void> {
+		const era = this.fonts.era;
+		const groups: Promise<void>[] = [loadFontBundle('classic'), loadFontBundle('core')];
+		if (eraAtLeast(era, 'win2k')) groups.push(loadFontBundle('xp'));
+		if (eraAtLeast(era, 'win7')) groups.push(loadFontBundle('modern'));
+		// a failed table fetch leaves the bitmap fallback in place rather than failing the app
+		return Promise.all(groups).then(
+			() => undefined,
+			() => undefined,
+		);
+	}
+
 	setCompatProfile(profile: string): void {
+		const era = fontEraForProfile(profile);
+		this.fonts.setEra(era);
+		void this.fontsReady();
 		for (let i = 0; i < WIN2K_SYS_COLORS.length; i++) {
 			this.sysColors[i] = WIN2K_SYS_COLORS[i];
 		}
@@ -1166,6 +1231,7 @@ export class GdiEngine {
 		underline: boolean,
 		faceName: string,
 		strikeOut = false,
+		extra: GdiLogFontExtra = {},
 	): number {
 		const handle = this.allocHandle();
 		this.objects.set(handle, {
@@ -1177,8 +1243,16 @@ export class GdiEngine {
 			italic,
 			underline,
 			strikeOut,
-			faceName: faceName || 'MS Sans Serif',
+			faceName: faceName,
 			stock: false,
+			lfHeight: height | 0,
+			escapement: extra.escapement ?? 0,
+			orientation: extra.orientation ?? 0,
+			charSet: extra.charSet ?? 1,
+			outPrecision: extra.outPrecision ?? 0,
+			clipPrecision: extra.clipPrecision ?? 0,
+			quality: extra.quality ?? 0,
+			pitchAndFamily: extra.pitchAndFamily ?? 0,
 		});
 		return handle;
 	}
@@ -5513,9 +5587,100 @@ export class GdiEngine {
 		return { charW: FONT_CELL_W, charH: FONT_CELL_H, bold: false, underline: false };
 	}
 
+	// -------------------------------------------------------------------------
+	// Native font engine bridge
+	// -------------------------------------------------------------------------
+	fontToLogFont(font: GdiFont): LogFontSpec {
+		return {
+			// fonts restored from snapshots taken before lfHeight existed carry the cell height
+			height: font.lfHeight ?? (font.stock ? font.height : -font.height),
+			width: font.width !== FONT_CELL_W ? font.width : 0,
+			escapement: font.escapement ?? 0,
+			orientation: font.orientation ?? 0,
+			weight: font.weight,
+			italic: font.italic,
+			underline: font.underline,
+			strikeOut: font.strikeOut === true,
+			charSet: font.charSet ?? 1,
+			outPrecision: font.outPrecision ?? 0,
+			clipPrecision: font.clipPrecision ?? 0,
+			quality: font.quality ?? 0,
+			pitchAndFamily: font.pitchAndFamily ?? 0,
+			faceName: font.faceName,
+		};
+	}
+
+	private realizeDcFont(dc: GdiDc): RealizedFont | null {
+		const font = this.getSelectedFont(dc);
+		if (!font) return null;
+		return this.fonts.realize(this.fontToLogFont(font));
+	}
+
+	getRealizedFont(hdc: number): RealizedFont | null {
+		const dc = this.dcs.get(hdc >>> 0);
+		return dc ? this.realizeDcFont(dc) : null;
+	}
+
+	getCharWidths(hdc: number, first: number, last: number): number[] {
+		const out: number[] = [];
+		const rf = this.getRealizedFont(hdc);
+		for (let c = first; c <= last; c++) {
+			out.push(rf ? rf.charAdvance(c) : Math.max(1, this.getTextExtent(hdc, String.fromCharCode(c)).cx));
+		}
+		return out;
+	}
+
+	getCharAbcWidths(hdc: number, codes: readonly number[], isIndex: boolean): AbcWidth[] {
+		const rf = this.getRealizedFont(hdc);
+		return codes.map((c) => {
+			if (!rf) return { a: 0, b: Math.max(1, this.getTextExtent(hdc, String.fromCharCode(c)).cx), c: 0 };
+			if (isIndex) return rf.abc(c);
+			const r = rf.resolve(c);
+			return r.font.abc(r.gid);
+		});
+	}
+
+	getGlyphIndices(hdc: number, text: string): number[] {
+		const rf = this.getRealizedFont(hdc);
+		const out: number[] = [];
+		for (let i = 0; i < text.length; i++) {
+			const c = text.charCodeAt(i);
+			out.push(rf ? rf.glyphIndex(c) : c >= 0x20 ? c : 0);
+		}
+		return out;
+	}
+
+	getGlyphOutline(hdc: number, code: number, format: number, isIndex: boolean, matrix: GlyphTransform | null): GlyphOutlineResult | null {
+		const rf = this.getRealizedFont(hdc);
+		return rf ? engineGlyphOutline(rf, code, format, isIndex, matrix) : null;
+	}
+
+	getOutlineTextMetricsBytes(hdc: number, wide: boolean): Uint8Array | null {
+		const rf = this.getRealizedFont(hdc);
+		return rf ? encodeOutlineTextMetric(rf, wide) : null;
+	}
+
+	getKerningPairs(hdc: number): Array<{ first: number; second: number; amount: number }> {
+		return this.getRealizedFont(hdc)?.kerningPairs() ?? [];
+	}
+
+	getTextFaceName(hdc: number): string {
+		const rf = this.getRealizedFont(hdc);
+		if (rf) return rf.faceName;
+		const dc = this.dcs.get(hdc >>> 0);
+		return (dc && this.getSelectedFont(dc)?.faceName) || 'System';
+	}
+
+	getFontData(hdc: number): Uint8Array | null {
+		const rf = this.getRealizedFont(hdc);
+		return rf ? exportTrueType(rf.face) : null;
+	}
+
 	getTextExtent(hdc: number, text: string): { cx: number; cy: number } {
 		const dc = this.dcs.get(hdc >>> 0);
 		if (dc) {
+			const rf = this.realizeDcFont(dc);
+			if (rf) return { cx: rf.measure(text).width, cy: rf.tm.tmHeight };
 			const font = this.getSelectedFont(dc);
 			if (font) {
 				const fm = this.measureCanvasFont(font);
@@ -5534,6 +5699,19 @@ export class GdiEngine {
 	getTextExtentExPoint(hdc: number, text: string, maxExtent: number): GdiTextExtentEx {
 		const dc = this.dcs.get(hdc >>> 0);
 		if (dc) {
+			const rf = this.realizeDcFont(dc);
+			if (rf) {
+				const { advances } = rf.measure(text);
+				const dx: number[] = new Array(text.length);
+				let acc = 0;
+				let fitCount = 0;
+				for (let i = 0; i < advances.length; i++) {
+					acc += advances[i];
+					dx[i] = acc;
+					if (maxExtent < 0 || acc <= maxExtent) fitCount = i + 1;
+				}
+				return { fitCount, dx, width: acc, height: rf.tm.tmHeight };
+			}
 			const font = this.getSelectedFont(dc);
 			if (font) {
 				const fm = this.measureCanvasFont(font);
@@ -5542,29 +5720,14 @@ export class GdiEngine {
 					ctx.font = buildCssFont(font).css;
 					const dx: number[] = new Array(text.length);
 					let fitCount = 0;
-					let totalW = 0;
-					if (text.length <= 256) {
-						for (let i = 0; i < text.length; i++) {
-							const cumW = Math.ceil(ctx.measureText(text.slice(0, i + 1)).width);
-							dx[i] = cumW;
-							totalW = cumW;
-							if (maxExtent < 0 || cumW <= maxExtent) {
-								fitCount = i + 1;
-							}
-						}
-					} else {
-						let acc = 0;
-						for (let i = 0; i < text.length; i++) {
-							acc += ctx.measureText(text[i]).width;
-							const cumW = Math.ceil(acc);
-							dx[i] = cumW;
-							totalW = cumW;
-							if (maxExtent < 0 || cumW <= maxExtent) {
-								fitCount = i + 1;
-							}
-						}
+					let acc = 0;
+					for (let i = 0; i < text.length; i++) {
+						acc += ctx.measureText(text[i]).width;
+						const cumW = Math.ceil(acc);
+						dx[i] = cumW;
+						if (maxExtent < 0 || cumW <= maxExtent) fitCount = i + 1;
 					}
-					return { fitCount, dx, width: totalW, height: fm.tmHeight };
+					return { fitCount, dx, width: Math.ceil(acc), height: fm.tmHeight };
 				}
 			}
 		}
@@ -5600,6 +5763,8 @@ export class GdiEngine {
 		faceName: string;
 	} {
 		const dc = this.dcs.get(hdc >>> 0);
+		const rf = dc ? this.realizeDcFont(dc) : null;
+		if (rf) return { ...rf.tm };
 		const font = dc ? this.getSelectedFont(dc) : null;
 		if (font) {
 			const fm = this.measureCanvasFont(font);
@@ -5645,9 +5810,29 @@ export class GdiEngine {
 		startY: number,
 		text: string,
 		underlineIndex = -1,
+		dx: readonly number[] | null = null,
+		glyphIndices = false,
 	): void {
 		if (text.length === 0) return;
 		const [fgR, fgG, fgB] = colorRefToRgb(dc.textColor);
+		const rf = this.realizeDcFont(dc);
+		if (rf) {
+			if (dc.bkMode === OPAQUE) {
+				let w = 0;
+				if (dx) for (let i = 0; i < text.length; i++) w += dx[i] ?? 0;
+				else w = glyphIndices ? [...text].reduce((a, ch) => a + rf.glyphAdvance(ch.charCodeAt(0)), 0) : rf.measure(text).width;
+				const [bgR, bgG, bgB] = colorRefToRgb(dc.bkColor);
+				this.fillSurfaceRect(surface, clip, startX, startY, startX + w, startY + rf.tm.tmHeight, bgR, bgG, bgB);
+			}
+			drawTextRun(surface, clip, rf, startX, startY, text, {
+				color: [fgR, fgG, fgB],
+				dx,
+				glyphIndices,
+				underlineIndex,
+			});
+			surface.dirty = true;
+			return;
+		}
 		const font = this.getSelectedFont(dc);
 
 		// Real browser Canvas2D font rasterizer path
@@ -5718,7 +5903,7 @@ export class GdiEngine {
 			}
 		}
 
-		// Headless Node fallback: crisp 5x9 bitmap font inside a 6x12 cell
+		// Headless fallback before the font tables load: crisp 5x9 bitmap font inside a 6x12 cell
 		const m = this.getFontCellMetrics(dc);
 		const scale = m.charH >= 24 ? 2 : 1;
 		const totalW = text.length * m.charW;
@@ -5788,6 +5973,7 @@ export class GdiEngine {
 		options: number,
 		rect: GdiRect | null,
 		text: string,
+		dx: readonly number[] | null = null,
 	): boolean {
 		const dc = this.dcs.get(hdc >>> 0);
 		if (!dc) return false;
@@ -5797,6 +5983,7 @@ export class GdiEngine {
 
 		const ETO_OPAQUE = 0x0002;
 		const ETO_CLIPPED = 0x0004;
+		const glyphIndices = (options & ETO_GLYPH_INDEX) !== 0;
 		if (rect) {
 			const rl = this.tx(dc, rect.left);
 			const rt = this.ty(dc, rect.top);
@@ -5817,21 +6004,64 @@ export class GdiEngine {
 		}
 
 		if (text.length > 0) {
-			const ext = this.getTextExtent(hdc, text);
+			const rf = this.realizeDcFont(dc);
+			let cx: number;
+			if (dx) cx = dx.slice(0, text.length).reduce((a, b) => a + b, 0);
+			else if (rf && glyphIndices) cx = [...text].reduce((a, ch) => a + rf.glyphAdvance(ch.charCodeAt(0)), 0);
+			else cx = this.getTextExtent(hdc, text).cx;
 			const tm = this.getTextMetrics(hdc);
 			let px = this.tx(dc, x);
 			let py = this.ty(dc, y);
 			const horiz = dc.textAlign & (TA_CENTER | TA_RIGHT);
-			if (horiz === TA_RIGHT) px -= ext.cx;
-			else if (horiz === TA_CENTER) px -= Math.floor(ext.cx / 2);
+			if (horiz === TA_RIGHT) px -= cx;
+			else if (horiz === TA_CENTER) px -= Math.floor(cx / 2);
 
 			const vert = dc.textAlign & (TA_BOTTOM | TA_BASELINE);
-			if (vert === TA_BOTTOM) py -= ext.cy;
+			if (vert === TA_BOTTOM) py -= tm.tmHeight;
 			else if (vert === TA_BASELINE) py -= tm.tmAscent;
 
-			this.renderTextRun(surface, clip, dc, px, py, text);
+			// with an opaque rectangle the cell background is already painted
+			const savedMode = dc.bkMode;
+			if (rect && options & ETO_OPAQUE) dc.bkMode = TRANSPARENT;
+			this.renderTextRun(surface, clip, dc, px, py, text, -1, dx, glyphIndices);
+			dc.bkMode = savedMode;
 		}
 		return true;
+	}
+
+	// expands tabs to the next multiple of eight average character widths
+	private expandTabs(hdc: number, text: string, avgCharW: number): string {
+		if (!text.includes('\t')) return text;
+		const stop = Math.max(1, avgCharW * 8);
+		const spaceW = Math.max(1, this.getTextExtent(hdc, ' ').cx);
+		let out = '';
+		for (const ch of text) {
+			if (ch !== '\t') {
+				out += ch;
+				continue;
+			}
+			const w = this.getTextExtent(hdc, out).cx;
+			const target = (Math.floor(w / stop) + 1) * stop;
+			out += ' '.repeat(Math.max(1, Math.round((target - w) / spaceW)));
+		}
+		return out;
+	}
+
+	private ellipsize(hdc: number, text: string, maxW: number, path: boolean): string {
+		if (this.getTextExtent(hdc, text).cx <= maxW) return text;
+		const dots = '...';
+		if (path) {
+			const cut = Math.max(text.lastIndexOf('\\'), text.lastIndexOf('/'));
+			if (cut > 0) {
+				const tail = text.slice(cut);
+				let head = text.slice(0, cut);
+				while (head.length > 0 && this.getTextExtent(hdc, head + dots + tail).cx > maxW) head = head.slice(0, -1);
+				if (head.length > 0) return head + dots + tail;
+			}
+		}
+		let t = text;
+		while (t.length > 0 && this.getTextExtent(hdc, t + dots).cx > maxW) t = t.slice(0, -1);
+		return t + dots;
 	}
 
 	drawText(hdc: number, rawText: string, rect: GdiRect, format: number): number {
@@ -5876,6 +6106,7 @@ export class GdiEngine {
 
 		for (const rl of rawLines) {
 			const parsed = parseLine(rl);
+			if ((format & DT_EXPANDTABS) !== 0) parsed.text = this.expandTabs(hdc, parsed.text, avgCharW);
 			if (!singleLine && (format & DT_WORDBREAK) !== 0 && rectW >= avgCharW) {
 				let rem = parsed.text;
 				let first = true;
@@ -5900,10 +6131,14 @@ export class GdiEngine {
 					width: this.getTextExtent(hdc, rem).cx,
 				});
 			} else {
+				let text = parsed.text;
+				if ((format & (DT_END_ELLIPSIS | DT_PATH_ELLIPSIS | DT_WORD_ELLIPSIS)) !== 0 && rectW > 0) {
+					text = this.ellipsize(hdc, text, rectW, (format & DT_PATH_ELLIPSIS) !== 0);
+				}
 				lines.push({
-					text: parsed.text,
-					underlineIdx: parsed.underlineIdx,
-					width: this.getTextExtent(hdc, parsed.text).cx,
+					text,
+					underlineIdx: text === parsed.text ? parsed.underlineIdx : -1,
+					width: this.getTextExtent(hdc, text).cx,
 				});
 			}
 		}

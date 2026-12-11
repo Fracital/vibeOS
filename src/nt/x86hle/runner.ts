@@ -890,6 +890,7 @@ export class X86HleKernel {
 		loaded: LoadedPeImage;
 	}> {
 		const mounted = await this.mountBundle(bundle);
+		await this.win32.gdi.fontsReady();
 		const exeBytes = await this.kernel.fs.readFileBytes(mounted.exePosixPath);
 		const loaded = this.loadExe(bundle.exeName, exeBytes, loadOptions);
 		this.modulePaths.set(loaded.loadBase, mounted.exeWinPath);
