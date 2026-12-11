@@ -562,6 +562,8 @@ async function runWorkerTarget(target, budgetMs) {
 			if (firstWindowAt !== null && performance.now() - firstWindowAt > 3000) break;
 		} catch (err) {
 			crashed = String(err?.message ?? err);
+			// first frames of the host stack, so a JS-side crash (TypeError in a handler) names its source
+			result.crashStack = String(err?.stack ?? '').split('\n').slice(1, 5).map((l) => l.trim().replace(/^at /, '').replace(/\(.*[/\\]src[/\\]/, '(src/')).join(' < ');
 			break;
 		}
 	}

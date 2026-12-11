@@ -63,6 +63,56 @@ export function normalizeCrtFunctionName(fn: string): string {
 	return fn;
 }
 
+// x64 setjmp/longjmp over the MSVC _JUMP_BUFFER (256 bytes): Frame, Rbx, Rsp, Rbp, Rsi, Rdi,
+// R12-R15, Rip at 0..80, MxCsr at 88, FpCsr at 92, Xmm6-Xmm15 from 96. The 32-bit layout
+// below writes 32-bit EBP/EBX through cpu.regs, which on the x64 CPU are BigInts and threw
+// "Cannot mix BigInt" (cmd.exe of Windows 8.1 and 11 calls _setjmp during startup).
+interface X64JumpCpu {
+	isX64: true;
+	engine: { getReg64(i: number): bigint; setReg64(i: number, v: bigint): void; rip: bigint; xmm: Uint8Array };
+	readArg64(i: number): bigint;
+	pop64(): bigint;
+}
+
+function x64JumpCpu(cpu: X86Cpu): X64JumpCpu | null {
+	const c = cpu as unknown as Partial<X64JumpCpu>;
+	return c.isX64 && c.engine && c.readArg64 && c.pop64 ? (c as X64JumpCpu) : null;
+}
+
+// callee-saved GPRs in _JUMP_BUFFER order after Frame: RBX, RSP (patched), RBP, RSI, RDI, R12-R15
+const X64_JMPBUF_REGS = [3, 4, 5, 6, 7, 12, 13, 14, 15];
+
+function x64Setjmp(cpu: X64JumpCpu, mem: GuestMemory): void {
+	const buf = Number(cpu.readArg64(0) & 0xffff_ffffn) >>> 0;
+	const frame = cpu.readArg64(1);
+	const retRip = cpu.pop64();
+	if (buf !== 0) {
+		mem.writeU64(buf, frame);
+		X64_JMPBUF_REGS.forEach((r, i) => mem.writeU64(buf + 8 + i * 8, cpu.engine.getReg64(r)));
+		mem.writeU64(buf + 80, retRip);
+		mem.writeU32(buf + 88, 0x1f80); // MxCsr default
+		mem.writeU16(buf + 92, 0x027f); // FpCsr default
+		mem.writeBytes(buf + 96, cpu.engine.xmm.subarray(6 * 16, 16 * 16));
+	}
+	cpu.engine.setReg64(0, 0n);
+	cpu.engine.rip = retRip;
+}
+
+// no unwind of intermediate frames: termination handlers between the two calls do not run,
+// which matches longjmp across frames without __finally blocks (the CRT start-up case)
+function x64Longjmp(cpu: X64JumpCpu, mem: GuestMemory): void {
+	const buf = Number(cpu.readArg64(0) & 0xffff_ffffn) >>> 0;
+	const val = Number(cpu.readArg64(1) & 0xffff_ffffn) | 0;
+	if (buf === 0) {
+		cpu.engine.rip = cpu.pop64();
+		return;
+	}
+	X64_JMPBUF_REGS.forEach((r, i) => cpu.engine.setReg64(r, mem.readU64(buf + 8 + i * 8)));
+	cpu.engine.xmm.set(mem.readBytes(buf + 96, 160), 6 * 16);
+	cpu.engine.setReg64(0, BigInt((val === 0 ? 1 : val) >>> 0));
+	cpu.engine.rip = mem.readU64(buf + 80);
+}
+
 export const CRT_RUNTIME_FUNCTIONS: readonly string[] = [
 	// Heap & C++ new/delete
 	'malloc', 'calloc', 'realloc', 'free', '_msize', '_recalloc', '_expand',
@@ -96,7 +146,7 @@ export const CRT_RUNTIME_FUNCTIONS: readonly string[] = [
 	'abort', 'exit', '_exit', '_Exit', '_cexit', '_c_exit', 'quick_exit',
 	'_amsg_exit', '_purecall', 'terminate', '?terminate@@YAXXZ', '_set_abort_behavior',
 	'signal', 'raise',
-	'setjmp', '_setjmp', '_setjmp3', 'longjmp', '_seh_longjmp_unwind',
+	'setjmp', '_setjmp', '_setjmp3', '_setjmpex', '__intrinsic_setjmp', '__intrinsic_setjmpex', 'longjmp', '_seh_longjmp_unwind',
 ];
 
 export const ALL_CRT_FUNCTIONS: readonly string[] = [
@@ -1082,7 +1132,15 @@ export class UnifiedWindowsCrt {
 
 			case 'setjmp':
 			case '_setjmp':
-			case '_setjmp3': {
+			case '_setjmp3':
+			case '_setjmpex':
+			case '__intrinsic_setjmp':
+			case '__intrinsic_setjmpex': {
+				const x64 = x64JumpCpu(cpu);
+				if (x64) {
+					x64Setjmp(x64, mem);
+					return true;
+				}
 				const jmpBuf = readArg(cpu, mem, 0);
 				const retAddr = mem.readU32(cpu.esp);
 				if (jmpBuf !== 0) {
@@ -1098,6 +1156,11 @@ export class UnifiedWindowsCrt {
 			}
 
 			case 'longjmp': {
+				const x64 = x64JumpCpu(cpu);
+				if (x64) {
+					x64Longjmp(x64, mem);
+					return true;
+				}
 				const jmpBuf = readArg(cpu, mem, 0);
 				const val = readArgI32(cpu, mem, 1);
 				if (jmpBuf !== 0) {

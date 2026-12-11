@@ -134,6 +134,13 @@ export class X64HleCpu {
 		return this.engine.xmm;
 	}
 
+	// the shared CRT handlers (atof, strtod, wcstod, _CI*) return a double with the x87
+	// fpuPush of the 32-bit ABI; the x64 ABI returns it in XMM0 instead. Windows 8.1 and 11
+	// Task Manager and shell call wcstod during startup and died on the missing method.
+	fpuPush(val: number): void {
+		new DataView(this.engine.xmm.buffer, this.engine.xmm.byteOffset, 16).setFloat64(0, val, true);
+	}
+
 	get rip(): bigint {
 		return this.engine.rip;
 	}
