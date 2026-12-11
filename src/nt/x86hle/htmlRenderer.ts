@@ -320,6 +320,42 @@ interface WindowDomRecord {
 	menuSignature: string;
 }
 
+// Every snapshot pass revisits every control. Writing an unchanged inline style, data
+// attribute or reflected property still queues mutation records and style invalidation,
+// which on a 60 Hz snapshot stream kept layout busy with no visible change. These setters
+// write only on change. Px, percent and keyword values read back as written, so they
+// compare against el.style; colors and font stacks read back normalized (rgb(), requoted
+// families), so those compare against the value last written here.
+const writtenStyleValues = new WeakMap<HTMLElement, Map<string, string>>();
+
+function setStyleIfChanged(el: HTMLElement, prop: string, value: string): void {
+	if (el.style.getPropertyValue(prop) !== value) el.style.setProperty(prop, value);
+}
+
+function setNormalizedStyleIfChanged(el: HTMLElement, prop: string, value: string): void {
+	let written = writtenStyleValues.get(el);
+	if (!written) {
+		written = new Map();
+		writtenStyleValues.set(el, written);
+	}
+	if (written.get(prop) === value) return;
+	written.set(prop, value);
+	el.style.setProperty(prop, value);
+}
+
+function setDataIfChanged(el: HTMLElement, key: string, value: string): void {
+	if (el.dataset[key] !== value) el.dataset[key] = value;
+}
+
+function setPropIfChanged<T extends object, K extends keyof T>(target: T, key: K, value: T[K]): void {
+	if (target[key] !== value) target[key] = value;
+}
+
+// percentages rounded so they read back from el.style exactly as written
+function pct(value: number): string {
+	return `${Math.round(value * 1000) / 1000}%`;
+}
+
 function pixelsEqual(a: Uint8ClampedArray, b: Uint8ClampedArray): boolean {
 	if (a.byteLength !== b.byteLength) return false;
 	if ((a.byteOffset & 3) === 0 && (b.byteOffset & 3) === 0 && (a.byteLength & 3) === 0) {
@@ -5150,11 +5186,11 @@ export class Win32HtmlRenderer {
 
 	private applyControlFont(el: HTMLElement, font?: Win32FontSnapshot): void {
 		if (!font) {
-			el.style.fontFamily = '';
-			el.style.fontSize = '';
-			el.style.fontWeight = '';
-			el.style.fontStyle = '';
-			el.style.textDecoration = '';
+			setNormalizedStyleIfChanged(el, 'font-family', '');
+			setStyleIfChanged(el, 'font-size', '');
+			setStyleIfChanged(el, 'font-weight', '');
+			setStyleIfChanged(el, 'font-style', '');
+			setStyleIfChanged(el, 'text-decoration', '');
 			return;
 		}
 		const safeFace = (font.faceName || 'MS Sans Serif').replace(/["';\\\r\n]/g, '').trim() || 'MS Sans Serif';
@@ -5183,14 +5219,14 @@ export class Win32HtmlRenderer {
 		} else {
 			stack = `"${safeFace}", "Liberation Sans", "DejaVu Sans", sans-serif`;
 		}
-		el.style.fontFamily = stack;
-		el.style.fontSize = `${Math.max(8, Math.min(160, Math.round(font.heightPx || 12)))}px`;
-		el.style.fontWeight = font.weight >= 600 ? '700' : '400';
-		el.style.fontStyle = font.italic ? 'italic' : 'normal';
+		setNormalizedStyleIfChanged(el, 'font-family', stack);
+		setStyleIfChanged(el, 'font-size', `${Math.max(8, Math.min(160, Math.round(font.heightPx || 12)))}px`);
+		setStyleIfChanged(el, 'font-weight', font.weight >= 600 ? '700' : '400');
+		setStyleIfChanged(el, 'font-style', font.italic ? 'italic' : 'normal');
 		const decos: string[] = [];
 		if (font.underline) decos.push('underline');
 		if (font.strikeOut) decos.push('line-through');
-		el.style.textDecoration = decos.length > 0 ? decos.join(' ') : 'none';
+		setStyleIfChanged(el, 'text-decoration', decos.length > 0 ? decos.join(' ') : 'none');
 	}
 
 	private emitMenuOpen(hwnd: number, hmenu: number, subMenu: number, index: number): void {
@@ -8525,14 +8561,14 @@ export class Win32HtmlRenderer {
 		const effectiveHeight =
 			cls === 'combobox' && (snap.style & 0x3) !== 1 ? (height > 0 ? 21 : 0) : height;
 
-		el.dataset.hwnd = String(snap.hwnd);
-		el.dataset.controlId = String(snap.controlId);
-		el.dataset.w32Class = snap.className;
-		el.style.left = `${left}px`;
-		el.style.top = `${top}px`;
-		el.style.width = `${width}px`;
-		el.style.height = `${effectiveHeight}px`;
-		el.style.display = effectiveVisible ? '' : 'none';
+		setDataIfChanged(el, 'hwnd', String(snap.hwnd));
+		setDataIfChanged(el, 'controlId', String(snap.controlId));
+		setDataIfChanged(el, 'w32Class', snap.className);
+		setStyleIfChanged(el, 'left', `${left}px`);
+		setStyleIfChanged(el, 'top', `${top}px`);
+		setStyleIfChanged(el, 'width', `${width}px`);
+		setStyleIfChanged(el, 'height', `${effectiveHeight}px`);
+		setStyleIfChanged(el, 'display', effectiveVisible ? '' : 'none');
 		if (this.desktopShell && el.closest('.w32-shell-taskbar')) {
 			const isStartBtn =
 				cls === 'start' ||
@@ -8565,7 +8601,7 @@ export class Win32HtmlRenderer {
 				const input = el.querySelector('input');
 				const span = el.querySelector('span');
 				if (input) {
-					input.disabled = !snap.enabled;
+					setPropIfChanged(input, 'disabled', !snap.enabled);
 					if (input.type === 'radio') {
 						const groupName = `w32-radio-${el.dataset.parentHwnd || snap.parentHwnd}-${radioGroupIdx}`;
 						if (input.name !== groupName) {
@@ -8586,7 +8622,7 @@ export class Win32HtmlRenderer {
 					renderMnemonicText(this.doc, span, snap.text);
 				}
 			} else {
-				(el as HTMLButtonElement).disabled = !snap.enabled;
+				setPropIfChanged(el as HTMLButtonElement, 'disabled', !snap.enabled);
 				if (el.dataset.lastText !== snap.text) {
 					el.dataset.lastText = snap.text;
 					renderMnemonicText(this.doc, el, snap.text);
@@ -8608,23 +8644,22 @@ export class Win32HtmlRenderer {
 			const editEl = el as HTMLInputElement | HTMLTextAreaElement;
 			const isReadOnly = (snap.style & ES_READONLY) !== 0;
 			const hasBorder = (snap.style & WS_BORDER) !== 0 || (snap.exStyle & WS_EX_CLIENTEDGE) !== 0;
-			editEl.disabled = !snap.enabled;
-			editEl.readOnly = isReadOnly;
+			setPropIfChanged(editEl, 'disabled', !snap.enabled);
+			setPropIfChanged(editEl, 'readOnly', isReadOnly);
 			editEl.classList.toggle('w32-edit-borderless', isReadOnly && !hasBorder);
-			editEl.style.textAlign =
-				(snap.style & ES_RIGHT) !== 0 ? 'right' : (snap.style & ES_CENTER) !== 0 ? 'center' : '';
-			if (snap.bgColor) {
-				editEl.style.backgroundColor = snap.bgColor;
-			} else {
-				editEl.style.backgroundColor = '';
-			}
-			editEl.style.color = snap.textColor ?? (snap.enabled ? '#000000' : '#808080');
+			setStyleIfChanged(
+				editEl,
+				'text-align',
+				(snap.style & ES_RIGHT) !== 0 ? 'right' : (snap.style & ES_CENTER) !== 0 ? 'center' : '',
+			);
+			setNormalizedStyleIfChanged(editEl, 'background-color', snap.bgColor ?? '');
+			setNormalizedStyleIfChanged(editEl, 'color', snap.textColor ?? (snap.enabled ? '#000000' : '#808080'));
 			this.applyControlFont(editEl, snap.font);
 			if (editEl.tagName === 'TEXTAREA') {
 				const wordWrap = (snap.style & (WS_HSCROLL | ES_AUTOHSCROLL)) === 0;
-				editEl.style.whiteSpace = wordWrap ? 'pre-wrap' : 'pre';
-				editEl.style.overflowX = wordWrap ? 'hidden' : 'auto';
-				(editEl as HTMLTextAreaElement).wrap = wordWrap ? 'soft' : 'off';
+				setStyleIfChanged(editEl, 'white-space', wordWrap ? 'pre-wrap' : 'pre');
+				setStyleIfChanged(editEl, 'overflow-x', wordWrap ? 'hidden' : 'auto');
+				setPropIfChanged(editEl as HTMLTextAreaElement, 'wrap', wordWrap ? 'soft' : 'off');
 			}
 			const hasVersionUpdate =
 				snap.editTextVersion !== undefined && snap.editTextVersion !== Number(editEl.dataset.textVersion);
@@ -8648,7 +8683,7 @@ export class Win32HtmlRenderer {
 
 		if (cls === 'listbox' || cls === 'combobox') {
 			const selEl = el as HTMLSelectElement;
-			selEl.disabled = !snap.enabled;
+			setPropIfChanged(selEl, 'disabled', !snap.enabled);
 			const items = snap.listItems ?? (snap.text ? snap.text.split('\n') : []);
 			const sig = items.join('\u0000');
 			if (selEl.dataset.itemsSig !== sig) {
@@ -8662,9 +8697,9 @@ export class Win32HtmlRenderer {
 			}
 			if (snap.selectedIndex !== undefined) {
 				if (snap.selectedIndex === -1) {
-					selEl.selectedIndex = -1;
+					setPropIfChanged(selEl, 'selectedIndex', -1);
 				} else if (snap.selectedIndex >= 0 && snap.selectedIndex < selEl.options.length) {
-					selEl.selectedIndex = snap.selectedIndex;
+					setPropIfChanged(selEl, 'selectedIndex', snap.selectedIndex);
 				}
 			}
 			return;
@@ -8934,21 +8969,21 @@ export class Win32HtmlRenderer {
 		if (cls === 'msctls_trackbar32') {
 			const isVert = (snap.style & 0x0002) !== 0; // TBS_VERT
 			el.classList.toggle('w32-trackbar-vert', isVert);
-			el.dataset.tbVert = isVert ? '1' : '0';
+			setDataIfChanged(el, 'tbVert', isVert ? '1' : '0');
 			const tb = snap.trackbar ?? { min: 0, max: 100, pos: 0 };
-			el.dataset.tbMin = String(tb.min);
-			el.dataset.tbMax = String(tb.max);
-			el.dataset.tbPos = String(tb.pos);
+			setDataIfChanged(el, 'tbMin', String(tb.min));
+			setDataIfChanged(el, 'tbMax', String(tb.max));
+			setDataIfChanged(el, 'tbPos', String(tb.pos));
 			const thumb = el.querySelector<HTMLElement>('.w32-trackbar-thumb');
 			if (thumb) {
 				const span = Math.max(1, tb.max - tb.min);
 				const ratio = Math.max(0, Math.min(1, (tb.pos - tb.min) / span));
 				if (isVert) {
-					thumb.style.top = `${ratio * 100}%`;
-					thumb.style.left = '50%';
+					setStyleIfChanged(thumb, 'top', pct(ratio * 100));
+					setStyleIfChanged(thumb, 'left', '50%');
 				} else {
-					thumb.style.left = `${ratio * 100}%`;
-					thumb.style.top = '50%';
+					setStyleIfChanged(thumb, 'left', pct(ratio * 100));
+					setStyleIfChanged(thumb, 'top', '50%');
 				}
 			}
 			return;
@@ -9053,11 +9088,11 @@ export class Win32HtmlRenderer {
 			const isVert =
 				(snap.style & 0x0001 /* SBS_VERT */) !== 0 ||
 				snap.rect.bottom - snap.rect.top > snap.rect.right - snap.rect.left;
-			el.dataset.sbVert = isVert ? '1' : '0';
-			el.dataset.sbMin = String(sbState.min);
-			el.dataset.sbMax = String(sbState.max);
-			el.dataset.sbPage = String(sbState.page);
-			el.dataset.sbPos = String(sbState.pos);
+			setDataIfChanged(el, 'sbVert', isVert ? '1' : '0');
+			setDataIfChanged(el, 'sbMin', String(sbState.min));
+			setDataIfChanged(el, 'sbMax', String(sbState.max));
+			setDataIfChanged(el, 'sbPage', String(sbState.page));
+			setDataIfChanged(el, 'sbPos', String(sbState.pos));
 			el.classList.toggle('w32-sb-vert', isVert);
 			el.classList.toggle('w32-sb-horz', !isVert);
 			el.classList.toggle('w32-sb-disabled', !sbState.enabled);
@@ -9070,15 +9105,15 @@ export class Win32HtmlRenderer {
 				const posRatio = maxPos > sbState.min ? Math.max(0, Math.min(1, (sbState.pos - sbState.min) / (maxPos - sbState.min))) : 0;
 				const offsetPct = posRatio * (100 - sizePct);
 				if (isVert) {
-					thumb.style.height = `${sizePct}%`;
-					thumb.style.top = `${offsetPct}%`;
-					thumb.style.width = '';
-					thumb.style.left = '';
+					setStyleIfChanged(thumb, 'height', pct(sizePct));
+					setStyleIfChanged(thumb, 'top', pct(offsetPct));
+					setStyleIfChanged(thumb, 'width', '');
+					setStyleIfChanged(thumb, 'left', '');
 				} else {
-					thumb.style.width = `${sizePct}%`;
-					thumb.style.left = `${offsetPct}%`;
-					thumb.style.height = '';
-					thumb.style.top = '';
+					setStyleIfChanged(thumb, 'width', pct(sizePct));
+					setStyleIfChanged(thumb, 'left', pct(offsetPct));
+					setStyleIfChanged(thumb, 'height', '');
+					setStyleIfChanged(thumb, 'top', '');
 				}
 			}
 			return;
@@ -9087,10 +9122,10 @@ export class Win32HtmlRenderer {
 		if (cls === 'msctls_progress32') {
 			const prog = snap.progress ?? { min: 0, max: 100, pos: 0, step: 10 };
 			const span = Math.max(1, prog.max - prog.min);
-			const pct = Math.max(0, Math.min(100, ((prog.pos - prog.min) / span) * 100));
+			const fillPct = Math.max(0, Math.min(100, ((prog.pos - prog.min) / span) * 100));
 			const fill = el.querySelector<HTMLElement>('.w32-progress-fill');
 			if (fill) {
-				fill.style.width = `${pct}%`;
+				setStyleIfChanged(fill, 'width', pct(fillPct));
 			}
 			return;
 		}
@@ -9121,8 +9156,8 @@ export class Win32HtmlRenderer {
 		}
 
 		if (cls === 'static') {
-			el.style.backgroundColor = snap.bgColor ?? '';
-			el.style.color = snap.textColor ?? '';
+			setNormalizedStyleIfChanged(el, 'background-color', snap.bgColor ?? '');
+			setNormalizedStyleIfChanged(el, 'color', snap.textColor ?? '');
 			if (snap.font) this.applyControlFont(el, snap.font);
 			const staticType = snap.style & SS_TYPEMASK;
 			if (staticType === SS_BITMAP) {
@@ -9140,10 +9175,10 @@ export class Win32HtmlRenderer {
 					el.dataset.lastIconUrl = bmpUrl;
 					if (bmpUrl) {
 						img.src = bmpUrl;
-						img.style.display = '';
+						setStyleIfChanged(img, 'display', '');
 					} else {
 						img.removeAttribute('src');
-						img.style.display = 'none';
+						setStyleIfChanged(img, 'display', 'none');
 					}
 				}
 				return;
@@ -9178,7 +9213,7 @@ export class Win32HtmlRenderer {
 		if (el.dataset.lastText !== snap.text) {
 			el.dataset.lastText = snap.text;
 			if (/<a\b/i.test(snap.text)) {
-				el.style.pointerEvents = 'auto';
+				setStyleIfChanged(el, 'pointer-events', 'auto');
 				renderWin32TextWithLinks(this.doc, el, snap.text, true);
 			} else {
 				renderMnemonicText(this.doc, el, snap.text);
