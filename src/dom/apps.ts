@@ -1891,19 +1891,8 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: () => openWelcome(api),
 		},
 		{
-			id: 'vibebox',
-			name: 'vibeBox',
-			genericName: 'Virtual Machine Manager',
-			comment: 'Virtual machines on the Rust engine (vibe-cpu, vibe-dev, vibe-jit)',
-			icon: emulatorIcon,
-			categories: ['System', 'Emulator'],
-			launch: () => {
-				void import('./emulator').then(({ launchVibeBox }) => launchVibeBox(api));
-			},
-		},
-		{
 			id: 'emulator',
-			name: 'vibeBox (Legacy)',
+			name: 'vibeBox',
 			genericName: 'Virtual Machine Manager',
 			comment: 'Create and run virtual machines with Wisp networking',
 			icon: emulatorIcon,

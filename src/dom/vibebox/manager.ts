@@ -39,11 +39,14 @@ import {
 import {
 	DEFAULT_WISP_RELAY,
 	STATIC_VIBEDOS_PREVIEWS,
+	VIBEDOS_ENGINE_BADGES,
+	VIBEDOS_ENGINE_LABELS,
 	VM_GROUPS,
 	defaultEnable3d,
 	defaultGraphicsController,
 	is3dCapableController,
 	vibeBoxStore,
+	vibeDosEngineOf,
 	type PortForwardRule,
 	type VirtualNetwork,
 	type VmConfig,
@@ -54,7 +57,6 @@ import { powerOffVmRuntime, saveVmStateAndClose, sendVmAcpiShutdown } from './ru
 import { runningSessions } from './session';
 import { openVmSettings } from './settings';
 import { openNewVmWizard, vbIconEl, vbIconHtml, vbIconUrl, vbOsIconFile, vbStateIconFile } from './wizard';
-import { selectVibeBoxEngine, vibeBoxEngineFor, VIBEBOX_EDITION_LABELS, VIBEBOX_ENGINE_LABELS, type VibeBoxEdition } from './nativeEdition';
 import {
 	VBOX_WINDOW_ICON,
 	ChildDialogTracker,
@@ -241,8 +243,6 @@ function vmHasReadySnapshot(vm: VmConfig): boolean {
 export interface VibeBoxManagerOptions {
 	selectVmId?: string;
 	autoStartVmId?: string;
-	// which engine the manager opens on; every existing preset and saved state is legacy
-	edition?: VibeBoxEdition;
 	startVm: (api: DesktopAPI, vmId: string, opts?: StartVmOptions) => void;
 	showVm: (vmId: string) => boolean;
 }
@@ -548,12 +548,9 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 		options?.startVm(api, vmId, opts);
 	};
 
-	let edition: VibeBoxEdition = options?.edition ?? 'legacy';
-	const editionTitle = (): string => `${VIBEBOX_EDITION_LABELS[edition]} Manager`;
-
 	const win = api.openWindow({
 		appId: 'emulator',
-		title: editionTitle(),
+		title: 'vibeBox Manager',
 		icon: 'apps/24/bash.png',
 		width: 760,
 		height: 500,
@@ -1763,6 +1760,12 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						const nameEl = document.createElement('div');
 						nameEl.className = 'vibebox-vm-name';
 						nameEl.textContent = cleanVmDisplayName(vm.name);
+						const engine = vibeDosEngineOf(vm);
+						const badge = document.createElement('span');
+						badge.className = `vibebox-engine-badge vibebox-engine-${engine}`;
+						badge.textContent = VIBEDOS_ENGINE_BADGES[engine];
+						badge.title = `Engine: ${VIBEDOS_ENGINE_LABELS[engine]}`;
+						nameEl.append(' ', badge);
 
 						const stateEl = document.createElement('div');
 						stateEl.className = 'vibebox-vm-state';
@@ -1986,11 +1989,15 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					cdrom: 'Optical',
 					hda: 'Hard Disk',
 				};
-				const engineLabel = `vibeDOS (${vm.cpuCount ?? 2} cores, WASM32 Arena JIT + WebGPU)`;
+				const rustEngine = vibeDosEngineOf(vm) === 'rust';
+				const engineLabel = rustEngine
+					? `${VIBEDOS_ENGINE_LABELS.rust} (vibe-cpu interpreter, WASM32)`
+					: `${VIBEDOS_ENGINE_LABELS.ts} (${vm.cpuCount ?? 2} cores, WASM32 Arena JIT + WebGPU)`;
 				leftCol.appendChild(
 					makeDetailsCard(vm, 'system', 'System', 'chipset_24px.png', 'system', [
+						['Engine:', VIBEDOS_ENGINE_LABELS[vibeDosEngineOf(vm)]],
 						['Base Memory:', `${vm.memoryMb} MB`],
-						['Processors:', `${vm.cpuCount ?? 2} (Multithreaded Web Workers)`],
+						['Processors:', rustEngine ? '1 (page thread)' : `${vm.cpuCount ?? 2} (Multithreaded Web Workers)`],
 						['Boot Order:', vm.bootOrder.map((b) => bootNames[b]).join(', ')],
 						['Acceleration:', `${engineLabel}${vm.acpi ? ', ACPI' : ''}${vm.fastBoot ? ', Fast Boot' : ''}`],
 					])
@@ -2878,9 +2885,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			};
 
 			const updateStatusBar = (): void => {
-				const msg = (text: string): void => {
-					statusBar.showMessage(edition === 'native' ? `${text} | ${VIBEBOX_ENGINE_LABELS[vibeBoxEngineFor(edition)]}` : text);
-				};
+				const msg = (text: string): void => statusBar.showMessage(text);
 				const totalVms = vibeBoxStore.getVms().length;
 				const runningCount = runningSessions.size;
 				const vm = selectedVm();
@@ -2916,43 +2921,11 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			mainWin.setMenuBar(menubar.element);
 			mainWin.setToolBar(toolbar);
 
-			// both editions show the same VM list and start machines through the same runtime;
-			// vibeBox picks the Rust wasm32 engine when it loads and the TypeScript engine otherwise
-			// (selectVibeBoxEngine in nativeEdition.ts), vibeBox (Legacy) always uses TypeScript
-			const editionHost = document.createElement('div');
-			editionHost.className = 'vibebox-edition-host';
-			const editionTabs = document.createElement('div');
-			editionTabs.className = 'vibebox-mode-tabs vibebox-edition-tabs';
-			const editionBody = document.createElement('div');
-			editionBody.className = 'vibebox-edition-body';
-			editionHost.append(editionTabs, editionBody);
-			const renderEdition = (): void => {
-				editionTabs.replaceChildren();
-				(['native', 'legacy'] as const).forEach((e) => {
-					const btn = document.createElement('button');
-					btn.type = 'button';
-					btn.className = 'vibebox-mode-tab';
-					if (edition === e) btn.classList.add('vqt-selected');
-					btn.append(vbIconEl('VirtualBox_16px.png', 14), document.createTextNode(VIBEBOX_EDITION_LABELS[e]));
-					btn.addEventListener('click', () => {
-						if (edition === e) return;
-						edition = e;
-						renderEdition();
-					});
-					editionTabs.appendChild(btn);
-				});
-				w.setTitle(editionTitle());
-				editionBody.replaceChildren(splitter.element);
-				updateStatusBar();
-				if (edition === 'native') void selectVibeBoxEngine().then(updateStatusBar);
-			};
-
-			mainWin.setCentralWidget(editionHost);
+			mainWin.setCentralWidget(splitter);
 			mainWin.setStatusBar(statusBar);
 
 			w.content.replaceChildren(mainWin.element);
 			renderAll();
-			renderEdition();
 
 			const unsubscribe = vibeBoxStore.subscribe(() => {
 				renderAll();

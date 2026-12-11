@@ -17,6 +17,7 @@ import {
 } from './model';
 import type { VmConfig, VmState } from './model';
 import { VibeDosSession } from './vibeDosBridge';
+import { VibeRustSession } from './vibeRustEngine';
 import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
 import { activeVmSessions, type VmSession } from './session';
 import { notifyVmDiskWrite, registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
@@ -27,7 +28,9 @@ import {
 	type WindowsBootSplashController,
 } from './osBootSplash';
 
+// Settings > System > Engine picks the implementation per VM; a change applies at the next start
 function createVmSession(vm: VmConfig): VmSession {
+	if (vm.vibeDosEngine === 'rust') return new VibeRustSession(vm);
 	return new VibeDosSession(vm);
 }
 import {

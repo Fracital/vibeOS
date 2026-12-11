@@ -50,13 +50,3 @@ export function launchEmulator(api: DesktopAPI, profile?: string): void {
 		showVm: focusVmRuntime,
 	});
 }
-
-// the vibeBox menu entry: the manager opened on the Rust engine edition, with the legacy
-// edition one tab away
-export function launchVibeBox(api: DesktopAPI): void {
-	openVibeBoxManager(api, {
-		edition: 'native',
-		startVm,
-		showVm: focusVmRuntime,
-	});
-}

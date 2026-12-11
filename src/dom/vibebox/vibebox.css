@@ -514,6 +514,29 @@
 	white-space: nowrap;
 }
 
+/* the engine a VM runs on (Settings > System > Engine): TS for vibeDOS, RS for vibeDOS RS */
+.vibebox-engine-badge {
+	display: inline-block;
+	margin-left: 4px;
+	padding: 0 3px;
+	border: 1px solid currentColor;
+	border-radius: 2px;
+	font-size: 9px;
+	font-weight: 700;
+	line-height: 12px;
+	vertical-align: 1px;
+	opacity: 0.7;
+}
+
+.vibebox-engine-rust {
+	color: #b7410e;
+	opacity: 1;
+}
+
+.vo-window .vibebox-vm-row.vqt-selected .vibebox-engine-badge {
+	color: inherit;
+}
+
 .vibebox-vm-state {
 	display: inline-flex;
 	align-items: center;
@@ -2422,29 +2445,4 @@
 
 .vb-os-boot-splash-win30 {
 	background: #000055;
-}
-
-/* vibeBox and vibeBox (Legacy) share the manager window; the edition tabs sit above the body */
-.vibebox-edition-host {
-	flex: 1 1 auto;
-	display: flex;
-	flex-direction: column;
-	min-width: 0;
-	min-height: 0;
-	overflow: hidden;
-}
-
-.vibebox-edition-tabs {
-	padding: 4px 6px;
-	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
-	background: var(--gtk-bg, #efefef);
-}
-
-.vibebox-edition-body {
-	flex: 1 1 auto;
-	display: flex;
-	flex-direction: column;
-	min-width: 0;
-	min-height: 0;
-	overflow: hidden;
 }

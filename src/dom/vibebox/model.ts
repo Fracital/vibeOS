@@ -6,6 +6,24 @@ export type VmState = 'powered-off' | 'running' | 'paused' | 'saved' | 'aborted'
 
 export type VmEngine = 'vibedos';
 
+// which implementation of the vibeDOS PC runs a VM: 'ts' is the TypeScript engine in src/dos (the
+// default), 'rust' is vibeDOS RS, vibe-dev on vibe-cpu built to public/vibedos-wasm/vibe-core.wasm
+export type VibeDosEngine = 'ts' | 'rust';
+
+export const VIBEDOS_ENGINE_LABELS: Record<VibeDosEngine, string> = {
+	ts: 'vibeDOS',
+	rust: 'vibeDOS RS',
+};
+
+export const VIBEDOS_ENGINE_BADGES: Record<VibeDosEngine, string> = {
+	ts: 'TS',
+	rust: 'RS',
+};
+
+export function vibeDosEngineOf(vm: Pick<VmConfig, 'vibeDosEngine'>): VibeDosEngine {
+	return vm.vibeDosEngine === 'rust' ? 'rust' : 'ts';
+}
+
 export type VmOsFamily =
 	| 'dos'
 	| 'win31'
@@ -178,6 +196,7 @@ export interface VmConfig {
 	osLabel: string;
 	description: string;
 	engine?: VmEngine;
+	vibeDosEngine?: VibeDosEngine;
 	cpuCount?: number;
 	cpuExecutionCap?: number;
 	paeNx?: boolean;
@@ -1574,6 +1593,7 @@ export class VibeBoxStore {
 	private normalizeVm(vm: VmConfig): VmConfig {
 		const copy = cloneVmConfig(vm);
 		copy.engine = 'vibedos';
+		if (copy.vibeDosEngine !== 'rust') delete copy.vibeDosEngine;
 		delete (copy as { unkernelDistro?: unknown }).unkernelDistro;
 		while (copy.adapters.length < 4) {
 			const idx = copy.adapters.length;

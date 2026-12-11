@@ -770,7 +770,7 @@ class RemoteDiskChunkStream {
 	}
 }
 
-async function loadDiskSlotBytes(
+export async function loadDiskSlotBytes(
 	slot: VmStorageSlot | undefined,
 	signal: AbortSignal,
 	onProgress?: (label: string, fraction: number) => void

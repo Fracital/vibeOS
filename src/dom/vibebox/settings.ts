@@ -21,8 +21,11 @@ import {
 import {
 	DEFAULT_WISP_RELAY,
 	GRAPHICS_CONTROLLERS,
+	VIBEDOS_ENGINE_LABELS,
 	VIBEDOS_MAX_MEMORY_MB,
 	VM_GROUPS,
+	vibeDosEngineOf,
+	type VibeDosEngine,
 	createDefaultVms,
 	defaultEnable3d,
 	defaultGraphicsController,
@@ -436,8 +439,12 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	mbPane.setLayout(form);
 
 	draft.engine = 'vibedos';
-	const mbBackendLabel = new QLabel('vibeDOS (Native TS/WASM)');
-	form.addRow('Emulation Backend:', mbBackendLabel);
+	// the engine is chosen per VM and takes effect the next time the VM starts
+	const engineCombo = new QComboBox();
+	engineCombo.addItem(`${VIBEDOS_ENGINE_LABELS.ts} (default)`, 'ts');
+	engineCombo.addItem(`${VIBEDOS_ENGINE_LABELS.rust} (Rust)`, 'rust');
+	engineCombo.setCurrentData(vibeDosEngineOf(draft));
+	form.addRow('Engine:', engineCombo);
 
 	const maxMem = VIBEDOS_MAX_MEMORY_MB;
 	const recommendedMem = (() => {
@@ -676,7 +683,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const accelForm = new QFormLayout();
 	accelPane.setLayout(accelForm);
 
-	const accelBackendLabel = new QLabel('vibeDOS (Native TS/WASM)');
+	const accelBackendLabel = new QLabel('');
 	accelForm.addRow('Emulation Backend:', accelBackendLabel);
 
 	const paravirtCombo = new QComboBox();
@@ -692,12 +699,30 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	jitCheck.setEnabled(false);
 	accelForm.addRow('Hardware Virtualization:', jitCheck);
 
-	const accelStatusLabel = new QLabel(
-		'Active: WASM32 Inline-Memory JIT (4096-block cache, branch hints, PAE AOT) + SharedArrayBuffer SMP AP Workers (up to 32 vCPUs) + Hyper-V TLFS + SIMD128 Bulk Ops'
-	);
+	const accelStatusLabel = new QLabel('');
 	accelStatusLabel.element.className = 'vibebox-note';
 	accelStatusLabel.setWordWrap(true);
 	accelForm.addRow('Acceleration State:', accelStatusLabel);
+
+	const showEngine = (engine: VibeDosEngine): void => {
+		if (engine === 'rust') {
+			accelBackendLabel.setText('vibeDOS RS (vibe-dev on vibe-cpu, Rust WASM32)');
+			accelStatusLabel.setText('Active: vibe-cpu x86 interpreter in WASM32 on the page thread, boot processor only');
+			jitCheck.setChecked(false);
+			return;
+		}
+		accelBackendLabel.setText('vibeDOS (Native TS/WASM)');
+		accelStatusLabel.setText(
+			'Active: WASM32 Inline-Memory JIT (4096-block cache, branch hints, PAE AOT) + SharedArrayBuffer SMP AP Workers (up to 32 vCPUs) + Hyper-V TLFS + SIMD128 Bulk Ops'
+		);
+		jitCheck.setChecked(true);
+	};
+	showEngine(vibeDosEngineOf(draft));
+	engineCombo.currentDataChanged.connect((val) => {
+		if (val === 'rust') draft.vibeDosEngine = 'rust';
+		else delete draft.vibeDosEngine;
+		showEngine(vibeDosEngineOf(draft));
+	});
 
 	tabs.addTab(accelPane, 'Acceleration');
 
