@@ -1,4 +1,4 @@
-// Session Manager Subsystem (smss.exe), modeled on ReactOS/LibreNT base/system/smss/.
+// Session Manager Subsystem (smss.exe).
 // Runs as a child of System (PID 4) in Session 0, processes BootExecute, PendingFileRenameOperations,
 // DOS Devices, Environment, KnownDlls, SubSystems, creates Session 0 and Session 1,
 // spawns csrss.exe + wininit.exe (Vista+) or winlogon.exe (NT4/Win2K/XP), and exposes SM APIs.

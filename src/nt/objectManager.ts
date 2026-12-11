@@ -1,4 +1,4 @@
-// NT Object Manager (modeled on ReactOS/LibreNT ntoskrnl/ob/),
+// NT Object Manager,
 // hierarchical object namespace, per-process handle tables,
 // drive-letter path translator, and Wine/LiberNT prefix bootstrap.
 

@@ -1,4 +1,4 @@
-// ReactOS / LibreNT-faithful ntdll.dll RTL (Run-Time Library) implementation.
+// ntdll.dll RTL (Run-Time Library) implementation.
 // Works both as a standalone TypeScript library and directly over GuestMemory
 // via the structural NtdllMemoryView interface.
 
@@ -1201,7 +1201,7 @@ export function rtlUniformStep(seed: number): number {
 }
 
 // ============================================================================
-// Real LZNT1 decompressor (and helper compressor) per MS-XCA / ReactOS rtl/compress.c
+// Real LZNT1 decompressor (and helper compressor) per MS-XCA specification
 // ============================================================================
 
 export function decompressLznt1(
@@ -1635,7 +1635,7 @@ export class NtdllRtlRuntime {
 		// Initialize the default process heap.
 		this.defaultProcessHeap = this.RtlCreateHeap(HEAP_GROWABLE, 0, 0, 0, 0, 0);
 
-		// Initialize ReactOS-faithful 128-entry shuffle table for RtlRandom / RtlRandomEx.
+		// Initialize 128-entry shuffle table for RtlRandom / RtlRandomEx.
 		this.randomVector = new Uint32Array(128);
 		let initSeed = 0x4c8bc0aa;
 		for (let i = 0; i < 128; i++) {

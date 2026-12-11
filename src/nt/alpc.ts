@@ -1,4 +1,4 @@
-// NT LPC/ALPC Inter-Process Message Bus (modeled on ReactOS/LibreNT ntoskrnl/lpc/).
+// NT LPC/ALPC Inter-Process Message Bus.
 // Integrates with NtObjectManager to register and resolve named ports such as
 // \SmApiPort, \Windows\ApiPort, \LsaAuthenticationPort, and \RPC Control\*.
 

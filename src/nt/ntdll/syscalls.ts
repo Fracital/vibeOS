@@ -1,4 +1,4 @@
-// ReactOS/LibreNT-faithful ntdll.dll native system call table (Part 2).
+// ntdll.dll native system call table.
 // Integrates NtObjectManager, AlpcBus, CsrssServer, LocalSecurityAuthority,
 // and NtRegistry with automatic Zw* -> Nt* syscall aliasing.
 

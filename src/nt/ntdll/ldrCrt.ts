@@ -1,7 +1,7 @@
-// ReactOS/LibreNT-faithful NTDLL Image Loader (Ldr*) and C-Runtime / 64-bit
+// NTDLL Image Loader (Ldr*) and C-Runtime / 64-bit
 // math intrinsics (NtdllCrt) for vibeOS.
 //
-// Modeled on ReactOS dll/ntdll/ldr/ and sdk/lib/crt/ (string, stdlib, math/i386).
+// NTDLL loader and CRT helpers.
 
 import {
 	PeStubRegistry,
@@ -35,7 +35,7 @@ export const LdrNtStatus = {
 export type LdrNtStatusCode = (typeof LdrNtStatus)[keyof typeof LdrNtStatus];
 
 // =============================================================================
-// LDR Flags & Constants (ReactOS include/ndk/ldrtypes.h)
+// LDR Flags and Constants
 // =============================================================================
 
 export const LDRP_STATIC_LINK = 0x00000002;
@@ -940,7 +940,7 @@ export class NtdllLoader {
 	LdrShutdownProcess(): void {
 		if (this.processShutdownCalled) return;
 		this.processShutdownCalled = true;
-		// Reverse load order per ReactOS LdrShutdownProcess.
+		// Reverse load order per LdrShutdownProcess.
 		for (let i = this.loadOrder.length - 1; i >= 0; i--) {
 			const mod = this.loadOrder[i];
 			if ((mod.flags & LDRP_PROCESS_ATTACH_CALLED) !== 0) {

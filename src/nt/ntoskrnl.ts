@@ -1,7 +1,7 @@
 // LiberNT-inspired NT syscall layer, process table, PE loader, and unkernel runtime status.
 // Implements NT file/registry/handle syscalls in TypeScript over the vibeOS VFS.
 // Native x86/AMD64/ARM64 PE machine-code execution is not emulated here; that requires
-// compiling a LiberNT/ReactOS NT kernel WASM target on top of unkernel or running a guest VM.
+// compiling a NT kernel WASM target on top of unkernel or running a guest VM.
 
 import { NtObjectManager, DEFAULT_WINE_PREFIX } from './objectManager';
 import { NtRegistry } from './registry';

@@ -1,4 +1,4 @@
-// Client/Server Runtime Subsystem (csrss.exe), modeled on ReactOS/LibreNT subsystems/win32/csrsrv/.
+// Client/Server Runtime Subsystem (csrss.exe).
 // Hosts \Windows\ApiPort per session, console attachment, CSR process/thread registration,
 // NtRaiseHardError structured error queue, and deterministic shutdown ordering.
 

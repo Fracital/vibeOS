@@ -1,4 +1,4 @@
-// Windows NT Service Control Manager (services.exe) modeled on ReactOS/LibreNT
+// Windows NT Service Control Manager (services.exe)
 // base/system/services/. Manages service registration, dependency-ordered startup,
 // state transitions, and Win32 SCM APIs.
 

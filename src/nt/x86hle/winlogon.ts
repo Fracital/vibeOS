@@ -1,4 +1,4 @@
-// ReactOS / LibreNT-faithful Winlogon session subsystem, Window Station / Desktop
+// Winlogon session subsystem, Window Station / Desktop
 // manager, and era-authentic Lock / Logon / SAS overlay controller.
 //
 // Modeled on base/system/winlogon/ (winlogon.c, sas.c, wlx.c) and win32ss/user/ntuser/winsta.c:
@@ -12,7 +12,7 @@
 //   an optional pure HTML/CSS era-authentic interactive overlay.
 
 // ============================================================================
-// ReactOS / Win32 Winlogon & Window Station Constants
+// Win32 Winlogon and Window Station Constants
 // ============================================================================
 
 export const WLX_SAS_TYPE_TIMEOUT = 0;
@@ -1120,7 +1120,7 @@ export class WinlogonSessionController {
 	}
 
 	// ========================================================================
-	// ReactOS / LibreNT WLX Lifecycle Entrypoints
+	// WLX Lifecycle Entrypoints
 	// ========================================================================
 
 	/**

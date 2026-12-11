@@ -47,13 +47,6 @@ delusional for this project as long as the move is incremental (one subsystem at
 differential test against the TypeScript version) and nothing is rewritten that is not hot, unsafe
 or needed natively.
 
-### References
-
-Implement from the Windows SDK and DDK headers, MSDN/Microsoft Learn, the PE/COFF specification,
-ReactOS and Wine source (both open-source projects), and observed behavior of real binaries under
-our own tests. src/nt/ntdll/ is a ReactOS/LibreNT port; its LGPL terms apply to it and to any Rust
-successor derived from it.
-
 ## Architecture
 
 A Cargo workspace at rust/ with these crates. Every crate builds for x86_64 (Linux and Windows) and

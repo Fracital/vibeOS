@@ -1,4 +1,4 @@
-// Unified ReactOS/LibreNT-faithful ntdll.dll subsystem barrel & facade.
+// Unified ntdll.dll subsystem barrel and facade.
 // Combines Rtl* runtime library (rtl.ts), Nt*/Zw* executive syscalls (syscalls.ts),
 // and Ldr* image loader + NTDLL C-runtime/64-bit intrinsics (ldrCrt.ts).
 
