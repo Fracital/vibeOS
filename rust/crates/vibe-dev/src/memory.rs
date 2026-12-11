@@ -309,7 +309,7 @@ fn to_bcd(n: u32) -> u8 {
 
 /// Local wall clock (seconds, minutes, hours, weekday 0=Sunday, day, month, year).
 pub fn local_time_pub() -> (u32, u32, u32, u32, u32, u32, u32) {
-	let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+	let secs = (crate::clock::wall_ms() / 1000) as i64;
 	let off = utc_offset_secs();
 	let t = secs + off;
 	let days = t.div_euclid(86400);
@@ -1002,7 +1002,7 @@ impl Chipset {
 			0x08 => to_bcd(mo),
 			0x09 => to_bcd(y % 100),
 			0x0A => {
-				let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_millis()).unwrap_or(0);
+				let ms = (crate::clock::wall_ms() % 1000) as u32;
 				(self.cmos[0x0A] & 0x7F) | if ms >= 985 { 0x80 } else { 0 }
 			}
 			0x0C => {

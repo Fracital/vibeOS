@@ -5,6 +5,7 @@
 pub mod ahci;
 pub mod audio;
 pub mod bios;
+pub mod clock;
 pub mod device;
 pub mod disk;
 pub mod dma;

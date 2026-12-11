@@ -13,7 +13,9 @@
 //! ```
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::clock::Instant;
 
 use serde_json::Value;
 use vibe_cpu::system::{SysSeg, ATTR_DB, ATTR_G, ATTR_L};
@@ -368,6 +370,7 @@ fn import_cpu(cpu: &mut Cpu, c: &Value) {
 	if c["mxcsr"].is_number() {
 		cpu.fpu.mxcsr = num(c, "mxcsr") as u32;
 	}
+	cpu.fpu.import_json(c);
 	cpu.sys.halted = flag(c, "halted");
 	cpu.sys.inhibit = flag(c, "irqInhibit");
 	cpu.sys.apic_id = num(c, "apicId") as u32;
@@ -551,15 +554,44 @@ impl Machine {
 			}
 			if self.cpu.sys.halted && !(self.cpu.interruptible() && self.board.hw.chip.has_pending_irq()) {
 				// sleep to the next PIT interrupt or the deadline
-				let ticks = self.board.hw.chip.pit.ticks_to_fire() as f64 - self.pit_frac;
-				let wake = now + Duration::from_secs_f64((ticks / PIT_HZ).max(0.0));
-				let until = wake.min(deadline);
-				if until > now {
-					std::thread::sleep(until - now);
+				// wasm32 has no thread sleep: hand the rest of the slice back to the page
+				#[cfg(target_arch = "wasm32")]
+				break;
+				#[cfg(not(target_arch = "wasm32"))]
+				{
+					let ticks = self.board.hw.chip.pit.ticks_to_fire() as f64 - self.pit_frac;
+					let wake = now + Duration::from_secs_f64((ticks / PIT_HZ).max(0.0));
+					let until = wake.min(deadline);
+					if until > now {
+						std::thread::sleep(until - now);
+					}
+					continue;
 				}
-				continue;
 			}
 			instr += self.run_slice(4096);
+			if self.board.hw.reset_requested {
+				break;
+			}
+		}
+		RunStats { instructions: instr, halted: self.cpu.sys.halted, elapsed: t0.elapsed() }
+	}
+
+	/// Runs in real time until `deadline` or `max` instructions, whichever comes first, and
+	/// returns as soon as the guest halts with nothing pending instead of sleeping. This is the
+	/// slice a browser frame runs (vibe-wasm), where the host cannot block.
+	pub fn run_frame(&mut self, max: u64, deadline: Instant) -> RunStats {
+		let t0 = Instant::now();
+		let mut instr = 0;
+		while instr < max {
+			let now = Instant::now();
+			self.advance_time(now);
+			if now >= deadline {
+				break;
+			}
+			if self.cpu.sys.halted && !(self.cpu.interruptible() && self.board.hw.chip.has_pending_irq()) {
+				break;
+			}
+			instr += self.run_slice((max - instr).min(4096));
 			if self.board.hw.reset_requested {
 				break;
 			}

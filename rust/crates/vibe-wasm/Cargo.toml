@@ -1,0 +1,13 @@
+[package]
+name = "vibe-wasm"
+version = "0.1.0"
+description = "wasm32 build of the vibeDOS RS engine (vibe-dev on vibe-cpu) for the browser vibeBox: a C ABI over Machine that src/dom/vibebox/vibeRustEngine.ts drives"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vibe-dev = { path = "../vibe-dev" }
