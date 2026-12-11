@@ -259,6 +259,9 @@ class FakeCpu {
 	setReg32(i, v) {
 		this.regs[i] = v >>> 0;
 	}
+	ip32() {
+		return this.eip >>> 0;
+	}
 	setIp32(v) {
 		this.eip = v >>> 0;
 	}
@@ -503,7 +506,7 @@ test('a stale trap byte sequence raises #UD', () => {
 });
 
 test('Cpu16 executes a trapped RtlZeroMemory through the 0xFE 0x38 callback', () => {
-	const vm = new VibeDosMachine({ memoryMb: 16 });
+	const vm = new VibeDosMachine({ memoryMb: 16, guestKernelHle: true });
 	const kh = vm.guestKernelHle;
 	const ram = vm.memory.ram;
 	const entry = 0x8000;
@@ -537,4 +540,48 @@ test('Cpu16 executes a trapped RtlZeroMemory through the 0xFE 0x38 callback', ()
 	assert.equal(ram[entry], 0xfe, 're-armed after saveState');
 	kh.setEnabled(false);
 	assert.equal(ram[entry], 0x57);
+});
+
+function kernelMachine(options) {
+	const vm = new VibeDosMachine({ memoryMb: 16 });
+	const kh = new hle.GuestKernelHle(vm.memory, options);
+	const ram = vm.memory.ram;
+	const halBase = 0x300000;
+	const ntBase = 0x400000;
+	ram.set(buildImage({ name: 'HAL.dll', exports: { KeStallExecutionProcessor: { rva: 0x1000, bytes: SIG.stallNt4 } } }), halBase);
+	ram.set(
+		buildImage({
+			exports: { KeBugCheckEx: { rva: 0x1100 }, RtlZeroMemory: { rva: 0x1200, bytes: SIG.zero } },
+			imports: { dll: 'HAL.dll', target: halBase + 0x1000 },
+		}),
+		ntBase,
+	);
+	// identity map 0..16 MiB with 4 MiB pages
+	for (let i = 0; i < 4; i++) w32(ram, 0x1000 + i * 4, (i << 22) | 0x83);
+	const idt = 0x2000;
+	const handler = ntBase + 0x1500;
+	w16(ram, idt + 0x0e * 8, handler & 0xffff);
+	ram[idt + 0x0e * 8 + 5] = 0x8e;
+	w16(ram, idt + 0x0e * 8 + 6, handler >>> 16);
+	const cpu = vm.cpu;
+	cpu.mmu.setCr4(0x10);
+	cpu.mmu.setCr3(0x1000);
+	cpu.mmu.setCr0(0x80000011);
+	cpu.idtr.base = idt;
+	kh.poll(cpu, 50_000_000);
+	return { kh, ram, halBase, ntBase };
+}
+
+test('GuestKernelHle.poll traps the default targets after the kernel loads', () => {
+	const d = kernelMachine();
+	assert.deepEqual(d.kh.traps.installed.map((t) => t.spec.name), ['hal.dll!KeStallExecutionProcessor']);
+	assert.equal(d.ram[d.halBase + 0x1000], 0xfe);
+	assert.equal(d.ram[d.ntBase + 0x1200], 0x57, 'memory routines are opt-in');
+	const all = kernelMachine({ targets: ['RtlZeroMemory', 'KeStallExecutionProcessor'] });
+	assert.deepEqual(all.kh.traps.installed.map((t) => t.spec.name).sort(), ['hal.dll!KeStallExecutionProcessor', 'ntoskrnl.exe!RtlZeroMemory']);
+	all.kh.setEnabled(false);
+	assert.equal(all.ram[all.ntBase + 0x1200], 0x57);
+	assert.equal(all.ram[all.halBase + 0x1000], 0x8b);
+	const off = kernelMachine({ enabled: false });
+	assert.equal(off.kh.traps.installed.length, 0);
 });

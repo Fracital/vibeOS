@@ -62,6 +62,7 @@ export interface GuestHleCpu {
 	setIp(v: bigint): void;
 	reg32(i: number): number;
 	setReg32(i: number, v: number): void;
+	ip32(): number;
 	setIp32(v: number): void;
 	// Linear to physical. Throws the CPU's own restartable page fault when not present.
 	translate(va: bigint, write: boolean): number;
@@ -423,6 +424,14 @@ export class GuestHleCallContext {
 
 	fillBytes(va: GuestVa, byte: number, len: number): void {
 		if (len <= 0) return;
+		if (typeof va === 'number' && !this.is64Mode && (va & 0xFFF) + len <= 0x1000) {
+			const pa = this.cpu.translate32(va, true);
+			if (this.isRam(pa, len)) {
+				this.mem.ram.fill(byte & 0xFF, pa, pa + len);
+				this.mem.noteRamWrite(pa, len);
+				return;
+			}
+		}
 		for (const c of this.probe(va, len, true, this.chunksA)) {
 			if (this.isRam(c.pa, c.len)) {
 				if (this.mem.bulk !== null && c.len >= 256) this.mem.bulk.repStosB(c.pa, byte & 0xFF, c.len);
@@ -464,6 +473,18 @@ export class GuestHleCallContext {
 	// memmove semantics: overlapping ranges copy as if through a temporary buffer.
 	moveBytes(dst: GuestVa, src: GuestVa, len: number): void {
 		if (len <= 0) return;
+		if (typeof dst === 'number' && typeof src === 'number' && !this.is64Mode) {
+			if ((src & 0xFFF) + len <= 0x1000 && (dst & 0xFFF) + len <= 0x1000) {
+				// one page each side: the common small copy, no chunk lists
+				const sp = this.cpu.translate32(src, false);
+				const dp = this.cpu.translate32(dst, true);
+				if (this.isRam(sp, len) && this.isRam(dp, len)) {
+					this.mem.ram.copyWithin(dp, sp, sp + len);
+					this.mem.noteRamWrite(dp, len);
+					return;
+				}
+			}
+		}
 		const sp = this.probe(src, len, false, this.chunksA);
 		const dp = this.probe(dst, len, true, this.chunksB);
 		const d = this.big(dst);
@@ -541,6 +562,7 @@ function legacyCpu(cpu: Cpu16): GuestHleCpu {
 			cpu.eip = Number(v & 0xFFFFFFFFn);
 		},
 		reg32: (i) => regs[i & 7] >>> 0,
+		ip32: () => cpu.eip >>> 0,
 		setReg32: (i, v) => {
 			regs[i & 7] = v >>> 0;
 		},
@@ -576,6 +598,7 @@ function longModeCpu(cpu: Cpu16): GuestHleCpu {
 			x.rip = v & MASK64;
 		},
 		reg32: (i) => Number(x.regs[i & 15] & 0xFFFFFFFFn),
+		ip32: () => Number(x.rip & 0xFFFFFFFFn),
 		setReg32: (i, v) => {
 			// 32-bit destination writes zero-extend in 64-bit mode
 			x.regs[i & 15] = BigInt(v >>> 0);
@@ -619,7 +642,8 @@ export function pagingStateFor(cpu: Cpu16): GuestPagingState {
 			longMode: true,
 		};
 	}
-	return { cr0: cpu.mmu.cr0, cr3: BigInt(cpu.mmu.cr3 >>> 0), cr4: cpu.mmu.cr4, longMode: false };
+	// compatibility-mode code runs in Cpu16's legacy path over 4-level page tables
+	return { cr0: cpu.mmu.cr0, cr3: BigInt(cpu.mmu.cr3 >>> 0), cr4: cpu.mmu.cr4, longMode: cpu.mmu.eferLma };
 }
 
 export function idtBaseFor(cpu: Cpu16): bigint {
@@ -827,7 +851,7 @@ export class GuestTrapManager {
 			entry = (cpu.getIp() - BigInt(TRAP_BYTES)) & MASK64;
 			pa = cpu.translate(entry, false);
 		} else {
-			entry = (Number(cpu.getIp() & 0xFFFFFFFFn) - TRAP_BYTES) >>> 0;
+			entry = (cpu.ip32() - TRAP_BYTES) >>> 0;
 			pa = cpu.translate32(entry, false);
 		}
 		const trap = this.byPhys.get(pa);
@@ -895,6 +919,10 @@ export interface KernelTarget {
 	module: 'ntoskrnl.exe' | 'hal.dll';
 	export: string;
 	spec: GuestHleTrapSpec;
+	// trapped unless the VM asks for a target list; the memory routines are not: each trap
+	// round trip costs 0.6-0.9 us on Cpu16 against 0.1-0.6 us for the JIT-compiled guest code
+	// up to 4 KiB (measured 2026-12-11), so they are opt-in for large-buffer workloads
+	byDefault: boolean;
 }
 
 // KeStallExecutionProcessor(ULONG MicroSeconds). The NT 4.0 and XP HALs spin
@@ -1125,21 +1153,23 @@ const decompressSpec: GuestHleTrapSpec = {
 };
 
 export const KERNEL_TARGETS_X86: KernelTarget[] = [
-	{ module: 'hal.dll', export: 'KeStallExecutionProcessor', spec: stallSpec },
-	{ module: 'ntoskrnl.exe', export: 'KeStallExecutionProcessor', spec: stallSpec },
-	{ module: 'ntoskrnl.exe', export: 'RtlZeroMemory', spec: zeroSpec },
-	{ module: 'ntoskrnl.exe', export: 'RtlFillMemory', spec: fillSpec },
-	{ module: 'ntoskrnl.exe', export: 'RtlFillMemoryUlong', spec: fillUlongSpec },
-	{ module: 'ntoskrnl.exe', export: 'RtlMoveMemory', spec: moveSpec },
-	{ module: 'ntoskrnl.exe', export: 'RtlCompareMemory', spec: compareSpec },
-	{ module: 'ntoskrnl.exe', export: 'memset', spec: memsetSpec },
-	{ module: 'ntoskrnl.exe', export: 'memcpy', spec: memmoveSpec('memcpy') },
-	{ module: 'ntoskrnl.exe', export: 'memmove', spec: memmoveSpec('memmove') },
-	{ module: 'ntoskrnl.exe', export: 'RtlDecompressBuffer', spec: decompressSpec },
+	{ module: 'hal.dll', export: 'KeStallExecutionProcessor', spec: stallSpec, byDefault: true },
+	{ module: 'ntoskrnl.exe', export: 'KeStallExecutionProcessor', spec: stallSpec, byDefault: true },
+	{ module: 'ntoskrnl.exe', export: 'RtlDecompressBuffer', spec: decompressSpec, byDefault: true },
+	{ module: 'ntoskrnl.exe', export: 'RtlZeroMemory', spec: zeroSpec, byDefault: false },
+	{ module: 'ntoskrnl.exe', export: 'RtlFillMemory', spec: fillSpec, byDefault: false },
+	{ module: 'ntoskrnl.exe', export: 'RtlFillMemoryUlong', spec: fillUlongSpec, byDefault: false },
+	{ module: 'ntoskrnl.exe', export: 'RtlMoveMemory', spec: moveSpec, byDefault: false },
+	{ module: 'ntoskrnl.exe', export: 'RtlCompareMemory', spec: compareSpec, byDefault: false },
+	{ module: 'ntoskrnl.exe', export: 'memset', spec: memsetSpec, byDefault: false },
+	{ module: 'ntoskrnl.exe', export: 'memcpy', spec: memmoveSpec('memcpy'), byDefault: false },
+	{ module: 'ntoskrnl.exe', export: 'memmove', spec: memmoveSpec('memmove'), byDefault: false },
 ];
 
 export interface GuestKernelHleOptions {
 	enabled?: boolean;
+	// export names to trap; default: every target with byDefault
+	targets?: string[];
 	// export names to leave alone, for example ['memcpy']
 	exclude?: string[];
 	// guest instructions between discovery polls while ntoskrnl/hal are not trapped yet
@@ -1182,6 +1212,7 @@ export class GuestKernelHle {
 	readonly traps: GuestTrapManager;
 	private enabled: boolean;
 	private readonly exclude: Set<string>;
+	private readonly only: Set<string> | null;
 	private readonly pollInterval: number;
 	private readonly log: ((msg: string) => void) | null;
 	private sincePoll = 0;
@@ -1198,8 +1229,15 @@ export class GuestKernelHle {
 		this.traps = new GuestTrapManager(memory);
 		this.enabled = options?.enabled ?? true;
 		this.exclude = new Set(options?.exclude ?? []);
+		this.only = options?.targets ? new Set(options.targets) : null;
 		this.pollInterval = options?.pollInterval ?? 20_000_000;
 		this.log = options?.log ?? null;
+	}
+
+	selectedTargets(): KernelTarget[] {
+		return KERNEL_TARGETS_X86.filter(
+			(t) => !this.exclude.has(t.export) && (this.only === null ? t.byDefault : this.only.has(t.export)),
+		);
 	}
 
 	isEnabled(): boolean {
@@ -1237,9 +1275,9 @@ export class GuestKernelHle {
 		this.onRestore();
 	}
 
-	private spaceFor(cpu: Cpu16, cr3?: bigint): GuestAddressSpace {
+	private spaceFor(cpu: Cpu16, cr3?: bigint, pointerSize?: 4 | 8): GuestAddressSpace {
 		const paging = pagingStateFor(cpu);
-		return new GuestAddressSpace(this.memory, cr3 === undefined ? paging : { ...paging, cr3 });
+		return new GuestAddressSpace(this.memory, cr3 === undefined ? paging : { ...paging, cr3 }, pointerSize);
 	}
 
 	// `allowed` is false while the machine runs APs in external workers: their DosMemory has
@@ -1258,25 +1296,24 @@ export class GuestKernelHle {
 		this.polls++;
 		const space = this.spaceFor(cpu);
 		if (this.traps.installed.length > 0) {
-			this.traps.revalidate((cr3, is64) => (is64 === space.is64 ? this.spaceFor(cpu, cr3) : null));
+			this.traps.revalidate((cr3, is64) =>
+				!is64 || space.paging.longMode ? this.spaceFor(cpu, cr3, is64 ? 8 : 4) : null,
+			);
 		}
 		if (this.discoveryDone) return;
 		// kernel targets exist for i386 only until x64.ts dispatches the trap opcode
-		if (space.is64) return;
+		if (space.paging.longMode) return;
 		const mods = discoverKernelModules(space, idtBaseFor(cpu));
 		const nt = mods.find((m) => m.name === 'ntoskrnl.exe');
 		if (nt === undefined) return;
 		if (nt.base !== this.kernelBase || space.is64 !== this.kernelIs64) {
 			this.kernelBase = nt.base;
 			this.kernelIs64 = space.is64;
-			this.pendingExports = new Set(KERNEL_TARGETS_X86.map((t) => `${t.module}!${t.export}`));
+			this.pendingExports = new Set(this.selectedTargets().map((t) => `${t.module}!${t.export}`));
 		}
 		for (const mod of mods) {
-			const targets = KERNEL_TARGETS_X86.filter(
-				(t) =>
-					t.module === mod.name &&
-					!this.exclude.has(t.export) &&
-					this.pendingExports.has(`${t.module}!${t.export}`),
+			const targets = this.selectedTargets().filter(
+				(t) => t.module === mod.name && this.pendingExports.has(`${t.module}!${t.export}`),
 			);
 			if (targets.length === 0) continue;
 			const res = installExportTraps(this.traps, space, mod, targets);

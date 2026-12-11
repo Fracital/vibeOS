@@ -34,11 +34,14 @@ export class GuestAddressSpace {
 	readonly is64: boolean;
 	private readonly view: DataView;
 
+	// pointerSize defaults to the paging mode; pass 4 for a 32-bit (WOW64) process under
+	// long-mode paging.
 	constructor(
 		readonly phys: GuestPhysRam,
 		readonly paging: GuestPagingState,
+		pointerSize?: 4 | 8,
 	) {
-		this.is64 = paging.longMode;
+		this.is64 = (pointerSize ?? (paging.longMode ? 8 : 4)) === 8;
 		this.view = new DataView(phys.ram.buffer, phys.ram.byteOffset, phys.ramSize);
 	}
 
