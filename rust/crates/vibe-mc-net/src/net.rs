@@ -589,3 +589,73 @@ async fn play<R: AsyncRead + Unpin>(shared: &Shared, reader: &mut PacketReader<R
 		}
 	}
 }
+
+/// Where the server stands on a Wisp virtual LAN, for the host's own chat line.
+pub struct VlanHosting {
+	pub vip: std::net::Ipv4Addr,
+	pub port: u16,
+}
+
+/// Hosts the server on a Wisp virtual LAN: joins `room` ("" is the public lobby), listens on TCP
+/// `port` of the assigned vIP, announces the server as a service whose TXT carries game, version,
+/// protocol, MOTD and player counts, keeps the counts current, and sends Minecraft's own LAN
+/// announcement to 224.0.2.60:4445 every 1.5 s so vanilla LAN discovery finds it too.
+pub async fn serve_vlan(shared: Arc<Shared>, url: String, room: String, name: String, key: [u8; 16], port: u16) -> io::Result<()> {
+	use crate::vlan::{self, PROTO_TCP, PROTO_UDP, Vlan, VlanEvent};
+	let mut v = Vlan::join(&url, &room, &name, key).await?;
+	eprintln!(
+		"vibe-mc: on the virtual LAN of {url} as {name}: {}:{port} (network {}/{}), member {}",
+		v.assign.vip, v.assign.prefix, v.assign.prefix_len, v.assign.member_id
+	);
+	v.listen(PROTO_TCP, port);
+	let txt = |s: &Shared| {
+		vlan::encode_txt(&[
+			("game", "minecraft".into()),
+			("edition", "java".into()),
+			("version", VERSION_NAME.into()),
+			("protocol", PROTOCOL_VERSION.to_string()),
+			("motd", s.config.motd.clone()),
+			("players", s.online.load(Ordering::Relaxed).to_string()),
+			("max", s.config.max_players.to_string()),
+		])
+	};
+	let announced = shared.online.load(Ordering::Relaxed);
+	v.announce(1, PROTO_TCP, port, &shared.config.motd, &txt(&shared));
+	let lan = v.connect(PROTO_UDP, vlan::MC_LAN_GROUP, vlan::MC_LAN_PORT).await?;
+	let ad = format!("[MOTD]{}[/MOTD][AD]{port}[/AD]", shared.config.motd);
+	let mut beacon = tokio::time::interval(Duration::from_millis(1500));
+	let mut last = announced;
+	loop {
+		tokio::select! {
+			_ = beacon.tick() => {
+				lan.send(ad.clone().into_bytes());
+				// the relay allows 60 announces a minute; at most one per beacon stays far under it
+				let now = shared.online.load(Ordering::Relaxed);
+				if now != last {
+					last = now;
+					v.announce(1, PROTO_TCP, port, &shared.config.motd, &txt(&shared));
+				}
+			}
+			ev = v.events.recv() => match ev {
+				Some(VlanEvent::Accept(a)) if a.proto == PROTO_TCP && a.dst.1 == port => {
+					let addr = SocketAddr::from((a.src.0, a.src.1));
+					let io = a.stream.into_io();
+					let shared = shared.clone();
+					tokio::spawn(async move {
+						let (r, w) = tokio::io::split(io);
+						if let Err(e) = connection(shared, r, w, addr).await {
+							if e.kind() != io::ErrorKind::UnexpectedEof {
+								eprintln!("vibe-mc: vLAN {addr}: {e}");
+							}
+						}
+					});
+				}
+				Some(VlanEvent::Accept(a)) => a.stream.close(),
+				Some(VlanEvent::Refused { op, reason }) => eprintln!("vibe-mc: relay refused vLAN op 0x{op:02X} (0x{reason:02X})"),
+				Some(VlanEvent::Left { reason }) => return Err(io::Error::other(format!("left the virtual LAN (reason 0x{reason:02X})"))),
+				Some(_) => {}
+				None => return Err(io::Error::other("virtual LAN session ended")),
+			}
+		}
+	}
+}

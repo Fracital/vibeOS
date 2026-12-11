@@ -10,3 +10,4 @@ pub mod chunk;
 pub mod net;
 pub mod proto;
 pub mod session;
+pub mod vlan;

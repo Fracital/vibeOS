@@ -3,7 +3,13 @@
 //! ```text
 //! vibe-mc [--bind 0.0.0.0:25565] [--auth offline|online|hybrid] [--world flat|hills] [--seed N]
 //!         [--view-distance 10] [--max-players 20] [--motd TEXT] [--compression 256|off]
-//!         [--gen-threads N]
+//!         [--gen-threads N] [--vlan ws://relay/ [--vlan-room NAME] [--vlan-name NAME] [--vlan-key FILE]]
+//! ```
+//!
+//! `--vlan` also hosts the server on that Wisp relay's virtual LAN (holyWisp extension 0xE6):
+//! the public lobby unless `--vlan-room` names a room. `--vlan-key` keeps the client key (default
+//! ~/.config/vibe-mc/client_key), so the server keeps its vIP when it reconnects.
+//! ```text
 //! ```
 
 use std::process::ExitCode;
@@ -14,7 +20,7 @@ use vibe_mc_net::auth::AuthMode;
 use vibe_mc_net::net::{self, Config, Shared};
 use vibe_mc_net::session;
 
-const USAGE: &str = "usage: vibe-mc [--bind ADDR:PORT] [--auth offline|online|hybrid] [--world flat|hills] [--seed N] [--view-distance N] [--max-players N] [--motd TEXT] [--compression N|off] [--gen-threads N]";
+const USAGE: &str = "usage: vibe-mc [--bind ADDR:PORT] [--auth offline|online|hybrid] [--world flat|hills] [--seed N] [--view-distance N] [--max-players N] [--motd TEXT] [--compression N|off] [--gen-threads N] [--vlan URL] [--vlan-room NAME] [--vlan-name NAME] [--vlan-key FILE]";
 
 fn main() -> ExitCode {
 	let args: Vec<String> = std::env::args().skip(1).collect();
@@ -28,6 +34,10 @@ fn main() -> ExitCode {
 		compression: Some(256),
 	};
 	let mut world = GameConfig { generator: Generator::Flat, seed: 0, gen_threads: (cores / 2).clamp(1, 8), view_distance: 10, max_players: 20 };
+	let mut vlan_url: Option<String> = None;
+	let mut vlan_room = String::new();
+	let mut vlan_name: Option<String> = None;
+	let mut vlan_key = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join(".config/vibe-mc/client_key");
 	let mut i = 0;
 	while i < args.len() {
 		let val = args.get(i + 1).cloned().unwrap_or_default();
@@ -52,6 +62,22 @@ fn main() -> ExitCode {
 				}
 			}
 			"--gen-threads" => val.parse().map(|v| world.gen_threads = v).is_ok(),
+			"--vlan" => {
+				vlan_url = Some(val.clone());
+				true
+			}
+			"--vlan-room" => {
+				vlan_room = val.clone();
+				true
+			}
+			"--vlan-name" => {
+				vlan_name = Some(val.clone());
+				true
+			}
+			"--vlan-key" => {
+				vlan_key = val.clone().into();
+				true
+			}
 			_ => false,
 		};
 		if !ok {
@@ -69,6 +95,17 @@ fn main() -> ExitCode {
 	let s = shared.clone();
 	std::thread::Builder::new().name("vibe-mc-game".into()).spawn(move || session::run(game, s, rx)).expect("spawn game thread");
 	let rt = tokio::runtime::Builder::new_multi_thread().enable_all().thread_name("vibe-mc-net").build().expect("tokio runtime");
+	if let Some(url) = vlan_url {
+		let key = vibe_mc_net::vlan::load_client_key(&vlan_key);
+		let name = vlan_name.unwrap_or_else(vibe_mc_net::vlan::random_name);
+		let port = shared.config.bind.port();
+		let s = shared.clone();
+		rt.spawn(async move {
+			if let Err(e) = net::serve_vlan(s, url, vlan_room, name, key, port).await {
+				eprintln!("vibe-mc: virtual LAN: {e}");
+			}
+		});
+	}
 	match rt.block_on(net::serve(shared)) {
 		Ok(()) => ExitCode::SUCCESS,
 		Err(e) => {

@@ -114,6 +114,57 @@ cargo run --release -p vibe-mc-net --bin vibe-mc -- --auth hybrid --world hills 
   with `--allow-private` or `--allow-loopback`, so a server on devbox (private address) is not
   reachable through wisp.baby.
 
+## Wisp virtual LAN
+
+`vibe_mc_net::vlan` is a client of holyWisp's virtual LAN (extension 0xE6, version 1, specified
+in docs/extensions.md of the holyWisp repository). On one WebSocket it speaks Wisp v2 and names
+0xE2 (stream credit, 1 MiB window per stream), 0xE4 (upload credit) and 0xE6 back in INFO, joins
+a room (`""` is the public lobby) with a persistent 16-byte client key and a display name, and
+then listens, announces services, follows the PEER and SERVICE pushes, takes ACCEPT streams and
+opens TCP or UDP streams to members' vIPs, broadcast and multicast included.
+
+Hosting: `vibe-mc --vlan ws://relay/` joins the lobby (`--vlan-room` names a room), keeps its key
+in `~/.config/vibe-mc/client_key` (`--vlan-key`) so it keeps its vIP, takes a random name unless
+`--vlan-name` gives one, and then:
+
+- listens on TCP 25565 (the server's port) of its vIP; accepted streams go through the same
+  connection code as TCP and WebSocket players;
+- announces service 1, TCP 25565, named by the MOTD, with TXT `game=minecraft`, `edition=java`,
+  `version=1.12.2`, `protocol=340`, `motd`, `players` and `max`, announced again when the player
+  count changes (at most once per 1.5 s, inside the relay's 60 a minute);
+- sends Minecraft's LAN announcement `[MOTD]...[/MOTD][AD]25565[/AD]` to `224.0.2.60:4445` every
+  1.5 s, so a vanilla client's LAN discovery finds the world too.
+
+Joining: the bot's `vlan+ws://relay/` target joins the lobby, listens on UDP 4445, waits for a
+`game=minecraft` service and the LAN announcement, and connects to the host's vIP and port.
+
+The relay side of 0xE6 is not in holyWisp yet (2026-12-11). `examples/vlan_mock_relay.rs` is a
+test stand-in that follows the spec's layouts for the lobby (JOIN, ASSIGN, ROOM, PEER, SERVICE,
+SYNCED, LISTEN, ANNOUNCE, CONNECT with ACCEPT and a byte bridge, UDP broadcast fan-out with the
+src_vip and src_port prefix on answers); it grants upload credit once and ignores rooms, owners
+and limits. The test against it, a host and two bots:
+
+| Check | Result |
+|---|---|
+| lobby JOIN to ASSIGN, PEER, SERVICE and SYNCED | 0.3 to 0.4 ms |
+| service seen | TXT read back: version 1.12.2, protocol 340, players 0/20 then 1/20 |
+| LAN announcement from 10.66.0.2 to 224.0.2.60:4445 | received by both bots, within one 1.5 s beacon period |
+| CONNECT to 10.66.0.2:25565 confirmed, then login | 0.0 ms, then login success 0.5 ms and 1.7 ms after |
+| chunks | 289 each; first after 2.2 ms and 3.5 ms |
+| each bot sees the other | player list names, Spawn Player, 42 entity teleports |
+| position updates between the bots | 40 of 40; min 0.126 ms, median 0.201 ms, p95 0.248 ms |
+| block break, chat | seen by the other bot after 0.201 ms and 0.207 ms |
+
+Small Minecraft packets behind Nagle's algorithm wait for the peer's delayed ACK, 40 ms on Linux,
+so every WebSocket the client side opens sets TCP_NODELAY; before that, the vLAN connect and the
+login each took 41 ms.
+
+Not done on this path: the relay's real implementation (rerun the test against holyWisp's local
+relay on ws://127.0.0.1:6001/ once it offers 0xE6), the vibeOS browser side (the Wisp client in
+src/dos/wispNet.ts speaks v1, the Java client has no socket natives and no server list, and the
+browser cannot host because vibe-mc-net needs tokio), and showing the vIP in chat on "Open to
+LAN", which needs the client.
+
 ## What works (2026-12-11)
 
 - Handshake, status ping (any protocol version gets the 1.12.2 answer), the 1.4 to 1.6 legacy
@@ -132,9 +183,7 @@ cargo run --release -p vibe-mc-net --bin vibe-mc -- --auth hybrid --world hills 
 
 - Bedrock players (RakNet over UDP and the Bedrock protocol) and a UDP listener: not started.
   vida wants Java and Bedrock on the Wisp virtual LAN from day one.
-- Wisp virtual LAN hosting (register the server on the relay's virtual LAN, show the virtual IP
-  or the relay URL and a session token on "Open to LAN", announce to other vibeOS instances):
-  waits on the relay side, which the holyWisp session is writing.
+- Virtual LAN in the browser and in the Java client (see "Wisp virtual LAN").
 - Skin preview, name editing and skin upload in the client's main menu: client work in the Java
   client or a future native client, not started.
 
@@ -166,7 +215,7 @@ world, offline login, 2026-12-11:
 | Check | Result |
 |---|---|
 | status ping through the relay | 41 ms total |
-| login success | 40.4 ms and 41.6 ms after the WebSocket opened; direct TCP takes under 1 ms, so about 40 ms is the relay connect |
+| login success | 40.4 ms and 41.6 ms after the WebSocket opened; the 40 ms was Nagle on the bot's own WebSocket socket (fixed since, see "Wisp virtual LAN"), not the relay |
 | chunks | first after 42.1 ms, all 289 (view distance 8) after 45.1 ms for one bot, 176.9 ms for the other |
 | each bot sees the other | Player List Item with the name, Spawn Player, 42 entity teleports and head looks |
 | position update, mover sends to watcher receives | 40 of 40 delivered; min 0.161 ms, median 0.206 ms, p95 0.915 ms, max 4.425 ms |

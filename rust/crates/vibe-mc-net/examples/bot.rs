@@ -8,8 +8,10 @@
 //! ```
 //!
 //! Transports: `tcp://host:port`, `ws://host:port` (raw stream bytes in binary WebSocket
-//! messages, what vibe-mc accepts) and `wisp+wss://relay/host:port` (a TCP stream opened through
-//! a Wisp v1 relay). `join` prints how many of each packet arrived; `--stay N` keeps the bot in
+//! messages, what vibe-mc accepts), `wisp+wss://relay/host:port` (a TCP stream opened through
+//! a Wisp v1 relay) and `vlan+ws://relay/` (join the relay's virtual LAN lobby, find a Minecraft
+//! server among the announced services or by its LAN broadcast to 224.0.2.60:4445, and connect
+//! to its vIP). `join` prints how many of each packet arrived; `--stay N` keeps the bot in
 //! the world N seconds to watch other players.
 
 use std::collections::BTreeMap;
@@ -40,7 +42,8 @@ fn split_host_port(s: &str) -> (String, u16) {
 /// Bridges a WebSocket into a byte stream through a duplex pipe; `wisp` wraps each direction in
 /// Wisp v1 frames for stream 1.
 async fn websocket_stream(url: &str, wisp_target: Option<(String, u16)>) -> io::Result<(BoxR, BoxW)> {
-	let (ws, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| io::Error::other(format!("{url}: {e}")))?;
+	// small Minecraft packets behind Nagle wait 40 ms for the peer's delayed ACK
+	let (ws, _) = tokio_tungstenite::connect_async_with_config(url, None, true).await.map_err(|e| io::Error::other(format!("{url}: {e}")))?;
 	let (mut sink, mut source) = ws.split();
 	if let Some((host, port)) = &wisp_target {
 		// CONNECT: type 1, stream 1, TCP, port (LE), host
@@ -122,7 +125,67 @@ async fn open(target: &str) -> io::Result<(BoxR, BoxW, String, u16)> {
 		let (r, w) = websocket_stream(&relay, Some((h.clone(), p))).await?;
 		return Ok((r, w, h, p));
 	}
+	if let Some(relay) = target.strip_prefix("vlan+") {
+		return open_vlan(relay).await;
+	}
 	Err(io::Error::other(format!("unknown transport in {target}")))
+}
+
+/// Joins the lobby of the relay's virtual LAN and connects to the first Minecraft server found.
+async fn open_vlan(relay: &str) -> io::Result<(BoxR, BoxW, String, u16)> {
+	use vibe_mc_net::vlan::{self, PROTO_TCP, PROTO_UDP, Vlan, VlanEvent};
+	let t0 = Instant::now();
+	let name = vlan::random_name();
+	let mut v = Vlan::join(relay, "", &name, rand::random()).await?;
+	println!("vlan: joined the lobby as {name}, vIP {} (network {}/{}) after {:.1} ms", v.assign.vip, v.assign.prefix, v.assign.prefix_len, t0.elapsed().as_secs_f64() * 1e3);
+	v.listen(PROTO_UDP, vlan::MC_LAN_PORT);
+	let mut found: Option<(std::net::Ipv4Addr, u16)> = None;
+	let mut lan_seen = false;
+	let deadline = Instant::now() + Duration::from_secs(10);
+	while Instant::now() < deadline && !(found.is_some() && lan_seen) {
+		let ev = match tokio::time::timeout(Duration::from_millis(200), v.events.recv()).await {
+			Ok(Some(ev)) => ev,
+			Ok(None) => return Err(io::Error::other("vLAN session ended")),
+			Err(_) => continue,
+		};
+		match ev {
+			VlanEvent::Peer { joined: true, peer } => println!("vlan: member {} {} at {}", peer.member_id, peer.name, peer.vip),
+			VlanEvent::Service { up: true, service } if service.get("game") == Some("minecraft") && service.proto == PROTO_TCP => {
+				let vip = v.peers.lock().unwrap().get(&service.member_id).map(|p| p.vip);
+				println!(
+					"vlan: service \"{}\" from member {} ({}): version {} protocol {}, {}/{} players, after {:.1} ms",
+					service.name,
+					service.member_id,
+					vip.map(|i| i.to_string()).unwrap_or("?".into()),
+					service.get("version").unwrap_or("?"),
+					service.get("protocol").unwrap_or("?"),
+					service.get("players").unwrap_or("?"),
+					service.get("max").unwrap_or("?"),
+					t0.elapsed().as_secs_f64() * 1e3
+				);
+				if let (None, Some(vip)) = (found, vip) {
+					found = Some((vip, service.port));
+				}
+			}
+			VlanEvent::Accept(mut a) if a.proto == PROTO_UDP => {
+				if let Ok(Some(d)) = tokio::time::timeout(Duration::from_secs(3), a.stream.recv()).await {
+					println!("vlan: LAN broadcast from {}:{} to {}:{}: {} after {:.1} ms", a.src.0, a.src.1, a.dst.0, a.dst.1, String::from_utf8_lossy(&d), t0.elapsed().as_secs_f64() * 1e3);
+					lan_seen = true;
+				}
+			}
+			VlanEvent::Synced => println!("vlan: synced after {:.1} ms", t0.elapsed().as_secs_f64() * 1e3),
+			VlanEvent::Refused { op, reason } => println!("vlan: refused op 0x{op:02X} reason 0x{reason:02X}"),
+			_ => {}
+		}
+	}
+	let (vip, port) = found.ok_or_else(|| io::Error::other("no Minecraft server announced on the virtual LAN"))?;
+	let t1 = Instant::now();
+	let stream = v.connect(PROTO_TCP, vip, port).await?;
+	println!("vlan: connected to {vip}:{port} in {:.1} ms", t1.elapsed().as_secs_f64() * 1e3);
+	// the session's driver task keeps running after `v` goes out of scope only while its streams live
+	std::mem::forget(v);
+	let (r, w) = tokio::io::split(stream.into_io());
+	Ok((Box::new(r), Box::new(w), vip.to_string(), port))
 }
 
 struct Conn {
