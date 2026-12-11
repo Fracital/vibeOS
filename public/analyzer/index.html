@@ -200,6 +200,9 @@ aside h2 {
 	margin: 0 0 4px;
 	word-break: break-all;
 }
+aside .mono {
+	word-break: break-all;
+}
 aside h3 {
 	font-size: 12px;
 	margin: 12px 0 4px;
@@ -931,6 +934,23 @@ function draw() {
 			}
 			if (kids) {
 				for (const c of kids) visit(c, depth + 1);
+				// a top-level box too small for its header still gets a readable name tag
+				if (head < 9 && depth === 1 && w > 70 && h > 50) {
+					ctx.font = '600 11px "Open Sans", sans-serif';
+					const t = n.name;
+					const tw = Math.min(w - 6, ctx.measureText(t).width + 8);
+					ctx.globalAlpha = dim ? 0.25 : 0.88;
+					ctx.fillStyle = palette.dark ? '#15181e' : '#ffffff';
+					ctx.fillRect(x0 + 3, y0 + 3, tw, 16);
+					ctx.globalAlpha = dim ? 0.25 : 1;
+					ctx.fillStyle = palette.text;
+					ctx.save();
+					ctx.beginPath();
+					ctx.rect(x0 + 3, y0 + 3, tw, 16);
+					ctx.clip();
+					ctx.fillText(t, x0 + 7, y0 + 11.5);
+					ctx.restore();
+				}
 				// only the level being looked at: every level at once is unreadable
 				if (state.edges && n.edgeData && (n === v.focus || (v.focus && v.focus.kids === null && n === v.focus.parent))) edgeLevels.push(n);
 			}
