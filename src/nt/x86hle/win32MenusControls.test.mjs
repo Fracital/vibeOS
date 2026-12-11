@@ -796,3 +796,33 @@ test('DefWindowProc: Alt+F4 and Alt+mnemonic become WM_SYSCOMMAND, SC_KEYMENU re
 	const snap = hle.getWindowTreeSnapshot().windows.find((w) => w.hwnd === hwnd);
 	assert.deepEqual(snap.keyMenu, { seq: 1, ch: 0x66 });
 });
+
+test('Non-client metrics follow the era: classic 19 px caption, Luna 26, Aero 22', async () => {
+	const expect = { win98: [19, 19, 16, 4], winxp: [26, 20, 17, 4], win7: [22, 20, 17, 4], win10: [23, 20, 17, 4] };
+	for (const [profile, [cyCaption, cyMenu, cxVScroll, cxFrame]] of Object.entries(expect)) {
+		const kernel = new NtKernel();
+		const mem = new GuestMemory();
+		const cpu = new X86Cpu(mem);
+		const imports = new HleImportRegistry();
+		const hle = new Win32HleSubsystem(kernel, mem, imports, { compatProfile: profile });
+		const call = async (fn, args) => {
+			const entry = imports.register('user32.dll', fn);
+			cpu.esp = (STACK_TOP - 0x400) >>> 0;
+			for (let i = args.length - 1; i >= 0; i--) cpu.push32(args[i] >>> 0);
+			cpu.push32(0x0040_9999);
+			await hle.dispatch(cpu, entry.thunkAddr);
+			return cpu.eax | 0;
+		};
+		assert.equal(await call('GetSystemMetrics', [4]), cyCaption, `${profile} SM_CYCAPTION`);
+		assert.equal(await call('GetSystemMetrics', [15]), cyMenu, `${profile} SM_CYMENU`);
+		assert.equal(await call('GetSystemMetrics', [2]), cxVScroll, `${profile} SM_CXVSCROLL`);
+		assert.equal(await call('GetSystemMetrics', [32]), cxFrame, `${profile} SM_CXFRAME`);
+		// AdjustWindowRect(WS_OVERLAPPEDWINDOW, menu) grows the client rect by the same amounts
+		const rc = mem.heapAlloc(16, true);
+		mem.writeU32(rc + 8, 300);
+		mem.writeU32(rc + 12, 200);
+		await call('AdjustWindowRect', [rc, 0x00cf_0000, 1]);
+		assert.equal(mem.readI32(rc + 4), -(cxFrame + cyCaption + cyMenu), `${profile} top`);
+		assert.equal(mem.readI32(rc + 12), 200 + cxFrame, `${profile} bottom`);
+	}
+});

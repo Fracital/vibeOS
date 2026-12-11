@@ -1089,6 +1089,48 @@ export type Win32CompatProfile =
 	| 'win10'
 	| 'win11';
 
+// Default non-client metrics of each era at 96 DPI (the NONCLIENTMETRICS a fresh profile
+// gets): the classic "Windows Standard" scheme on 95 to 2000, Luna on XP, Aero on 7 and the
+// default theme on 8.1 to 11. GetSystemMetrics derives from them as user32 does:
+// SM_CYCAPTION = iCaptionHeight + 1, SM_CYMENU = iMenuHeight + 1, SM_CXFRAME =
+// iBorderWidth + SM_CXDLGFRAME, SM_CYSMCAPTION = iSmCaptionHeight + 1.
+export interface Win32NonClientMetrics {
+	borderWidth: number;
+	scrollWidth: number;
+	captionWidth: number;
+	captionHeight: number;
+	smCaptionWidth: number;
+	smCaptionHeight: number;
+	menuWidth: number;
+	menuHeight: number;
+	dlgFrame: number;
+}
+
+const CLASSIC_NC_METRICS: Win32NonClientMetrics = {
+	borderWidth: 1,
+	scrollWidth: 16,
+	captionWidth: 18,
+	captionHeight: 18,
+	smCaptionWidth: 15,
+	smCaptionHeight: 15,
+	menuWidth: 18,
+	menuHeight: 18,
+	dlgFrame: 3,
+};
+
+export const WIN32_NC_METRICS: Readonly<Record<Win32CompatProfile, Win32NonClientMetrics>> = {
+	win95: CLASSIC_NC_METRICS,
+	win98: CLASSIC_NC_METRICS,
+	winme: CLASSIC_NC_METRICS,
+	winnt4: CLASSIC_NC_METRICS,
+	win2k: CLASSIC_NC_METRICS,
+	winxp: { borderWidth: 1, scrollWidth: 17, captionWidth: 25, captionHeight: 25, smCaptionWidth: 17, smCaptionHeight: 17, menuWidth: 19, menuHeight: 19, dlgFrame: 3 },
+	win7: { borderWidth: 1, scrollWidth: 17, captionWidth: 21, captionHeight: 21, smCaptionWidth: 17, smCaptionHeight: 17, menuWidth: 19, menuHeight: 19, dlgFrame: 3 },
+	win81: { borderWidth: 1, scrollWidth: 17, captionWidth: 22, captionHeight: 22, smCaptionWidth: 17, smCaptionHeight: 17, menuWidth: 19, menuHeight: 19, dlgFrame: 3 },
+	win10: { borderWidth: 1, scrollWidth: 17, captionWidth: 22, captionHeight: 22, smCaptionWidth: 17, smCaptionHeight: 17, menuWidth: 19, menuHeight: 19, dlgFrame: 3 },
+	win11: { borderWidth: 1, scrollWidth: 17, captionWidth: 22, captionHeight: 22, smCaptionWidth: 17, smCaptionHeight: 17, menuWidth: 19, menuHeight: 19, dlgFrame: 3 },
+};
+
 export interface Win32CompatVersionInfo {
 	profile: Win32CompatProfile;
 	majorVersion: number;
@@ -14611,20 +14653,27 @@ export class Win32HleSubsystem {
 				const idx = this.readArg(cpu, 0);
 				const argCount = fn === 'GetSystemMetricsForDpi' ? 2 : 1;
 				const taskbarH = this.getDefaultTaskbarHeight();
+				const ncm = WIN32_NC_METRICS[this.compatProfile];
 				let val = 0;
 				if (idx === 0 || idx === 78) val = this.screenWidth; // SM_CXSCREEN / SM_CXVIRTUALSCREEN
 				else if (idx === 1 || idx === 79) val = this.screenHeight; // SM_CYSCREEN / SM_CYVIRTUALSCREEN
-				else if (idx === 2) val = 16; // SM_CXVSCROLL
-				else if (idx === 3) val = 16; // SM_CYHSCROLL
-				else if (idx === 4) val = 22; // SM_CYCAPTION
+				else if (idx === 2 || idx === 3 || idx === 9 || idx === 10 || idx === 20 || idx === 21) val = ncm.scrollWidth; // SM_CXVSCROLL / SM_CYHSCROLL / SM_CYVTHUMB / SM_CXHTHUMB / SM_CYVSCROLL / SM_CXHSCROLL
+				else if (idx === 4) val = ncm.captionHeight + 1; // SM_CYCAPTION
 				else if (idx === 5 || idx === 6) val = 1; // SM_CXBORDER / SM_CYBORDER
-				else if (idx === 7 || idx === 8) val = 3; // SM_CXFIXEDFRAME / SM_CYFIXEDFRAME
+				else if (idx === 7 || idx === 8) val = ncm.dlgFrame; // SM_CXFIXEDFRAME / SM_CYFIXEDFRAME
+				else if (idx === 30) val = ncm.captionWidth; // SM_CXSIZE
+				else if (idx === 31) val = ncm.captionHeight; // SM_CYSIZE
+				else if (idx === 51) val = ncm.smCaptionHeight + 1; // SM_CYSMCAPTION
+				else if (idx === 52) val = ncm.smCaptionWidth; // SM_CXSMSIZE
+				else if (idx === 53) val = ncm.smCaptionHeight; // SM_CYSMSIZE
+				else if (idx === 54) val = ncm.menuWidth; // SM_CXMENUSIZE
+				else if (idx === 55) val = ncm.menuHeight; // SM_CYMENUSIZE
 				else if (idx === 11 || idx === 12) val = 32; // SM_CXICON / SM_CYICON
 				else if (idx === 13 || idx === 14) val = 32; // SM_CXCURSOR / SM_CYCURSOR
-				else if (idx === 15) val = 19; // SM_CYMENU
+				else if (idx === 15) val = ncm.menuHeight + 1; // SM_CYMENU
 				else if (idx === 16) val = this.screenWidth; // SM_CXFULLSCREEN
 				else if (idx === 17) val = Math.max(200, this.screenHeight - taskbarH); // SM_CYFULLSCREEN
-				else if (idx === 32 || idx === 33) val = 4; // SM_CXFRAME / SM_CYFRAME
+				else if (idx === 32 || idx === 33) val = ncm.borderWidth + ncm.dlgFrame; // SM_CXFRAME / SM_CYFRAME
 				else if (idx === 45 || idx === 46) val = 2; // SM_CXEDGE / SM_CYEDGE
 				else if (idx === 49 || idx === 50) val = 16; // SM_CXSMICON / SM_CYSMICON
 				else if (idx === 80) val = 1; // SM_CMONITORS
@@ -14658,22 +14707,22 @@ export class Win32HleSubsystem {
 							: this.compatProfile === 'win2k' || this.compatProfile === 'winme' || this.compatProfile === 'winxp'
 								? 'Tahoma'
 								: 'Segoe UI';
-					const capH = this.compatProfile === 'win7' || this.compatProfile === 'win81' || this.compatProfile === 'win10' || this.compatProfile === 'win11' ? 22 : 18;
-					this.mem.writeU32(pvParam + 4, 1); // iBorderWidth
-					this.mem.writeU32(pvParam + 8, 17); // iScrollWidth
-					this.mem.writeU32(pvParam + 12, 17); // iScrollHeight
-					this.mem.writeU32(pvParam + 16, capH); // iCaptionWidth
-					this.mem.writeU32(pvParam + 20, capH); // iCaptionHeight
+					const ncm = WIN32_NC_METRICS[this.compatProfile];
+					this.mem.writeU32(pvParam + 4, ncm.borderWidth); // iBorderWidth
+					this.mem.writeU32(pvParam + 8, ncm.scrollWidth); // iScrollWidth
+					this.mem.writeU32(pvParam + 12, ncm.scrollWidth); // iScrollHeight
+					this.mem.writeU32(pvParam + 16, ncm.captionWidth); // iCaptionWidth
+					this.mem.writeU32(pvParam + 20, ncm.captionHeight); // iCaptionHeight
 					let off = 24;
 					writeLogFont(pvParam + off, -12, 700, fontFace); // lfCaptionFont
 					off += lfSize;
-					this.mem.writeU32(pvParam + off, 17); // iSmCaptionWidth
-					this.mem.writeU32(pvParam + off + 4, 17); // iSmCaptionHeight
+					this.mem.writeU32(pvParam + off, ncm.smCaptionWidth); // iSmCaptionWidth
+					this.mem.writeU32(pvParam + off + 4, ncm.smCaptionHeight); // iSmCaptionHeight
 					off += 8;
 					writeLogFont(pvParam + off, -11, 700, fontFace); // lfSmCaptionFont
 					off += lfSize;
-					this.mem.writeU32(pvParam + off, 19); // iMenuWidth
-					this.mem.writeU32(pvParam + off + 4, 19); // iMenuHeight
+					this.mem.writeU32(pvParam + off, ncm.menuWidth); // iMenuWidth
+					this.mem.writeU32(pvParam + off + 4, ncm.menuHeight); // iMenuHeight
 					off += 8;
 					writeLogFont(pvParam + off, -11, 400, fontFace); // lfMenuFont
 					off += lfSize;
@@ -17013,14 +17062,16 @@ export class Win32HleSubsystem {
 		if (isChild) {
 			return { left: 0, top: 0, right: 0, bottom: 0 };
 		}
+		const ncm = WIN32_NC_METRICS[this.compatProfile];
 		const hasCaption = (style & WS_CAPTION) === WS_CAPTION;
 		const hasThickFrame = (style & WS_THICKFRAME) !== 0;
 		const hasDlgFrame = (style & WS_DLGFRAME) !== 0;
 		const hasBorder = (style & WS_BORDER) !== 0;
-		const cxFrame = hasThickFrame ? 4 : hasDlgFrame ? 3 : hasBorder ? 1 : 0;
+		// a caption implies the dialog frame; a sizing frame adds iBorderWidth on top of it
+		const cxFrame = hasThickFrame ? ncm.borderWidth + ncm.dlgFrame : hasDlgFrame ? ncm.dlgFrame : hasBorder ? 1 : 0;
 		const cyFrame = cxFrame;
-		const cyCaption = hasCaption ? 22 : 0;
-		const cyMenu = hasMenu ? 19 : 0;
+		const cyCaption = hasCaption ? ncm.captionHeight + 1 : 0;
+		const cyMenu = hasMenu ? ncm.menuHeight + 1 : 0;
 		return {
 			left: cxFrame,
 			top: cyFrame + cyCaption + cyMenu,
