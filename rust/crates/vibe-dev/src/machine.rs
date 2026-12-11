@@ -44,6 +44,10 @@ pub struct Hw {
 	/// Ports read or written that no device decodes, for diagnostics.
 	pub unknown_ports: std::collections::BTreeSet<u16>,
 	pub reset_requested: bool,
+	/// One bit per 4 KiB physical page that a JIT compiled code from (see watch_code_page).
+	pub code_pages: Vec<u64>,
+	/// Watched pages written since the JIT last drained them.
+	pub code_writes: Vec<u32>,
 }
 
 impl Hw {
@@ -150,6 +154,32 @@ impl Hw {
 		self.unknown_ports.insert(port);
 	}
 
+	/// Marks a physical page as holding compiled code: the next guest write to it is
+	/// recorded in `code_writes` and the watch is dropped until the JIT sets it again.
+	pub fn watch_code_page(&mut self, phys: u64) {
+		let p = (phys >> 12) as usize;
+		if self.code_pages.len() <= p / 64 {
+			self.code_pages.resize(p / 64 + 1, 0);
+		}
+		self.code_pages[p / 64] |= 1 << (p % 64);
+	}
+
+	#[inline]
+	fn note_code_write(&mut self, a: u64, n: usize) {
+		if self.code_pages.is_empty() {
+			return;
+		}
+		let (p0, p1) = ((a >> 12) as usize, ((a + n as u64 - 1) >> 12) as usize);
+		for p in p0..=p1 {
+			if let Some(w) = self.code_pages.get_mut(p / 64) {
+				if *w & (1 << (p % 64)) != 0 {
+					*w &= !(1 << (p % 64));
+					self.code_writes.push(p as u32);
+				}
+			}
+		}
+	}
+
 	fn after_device_write(&mut self) {
 		if let Some(m) = self.svga.take_legacy_mode() {
 			self.vga.set_mode(&mut self.ram, m);
@@ -192,6 +222,7 @@ impl Bus for Hw {
 		if self.plain_ram(a, data.len()) {
 			let s = a as usize;
 			self.ram[s..s + data.len()].copy_from_slice(data);
+			self.note_code_write(a, data.len());
 			return true;
 		}
 		let lfb = self.svga.lfb_base as u64;
@@ -449,7 +480,7 @@ impl Machine {
 		let mut cpu = Cpu::new(Mode::Bits16);
 		import_cpu(&mut cpu, &meta["cpu"]);
 
-		let mut hw = Hw { ram, chip, vga, svga, pci, disks, unknown_ports: Default::default(), reset_requested: false };
+		let mut hw = Hw { ram, chip, vga, svga, pci, disks, unknown_ports: Default::default(), reset_requested: false, code_pages: Vec::new(), code_writes: Vec::new() };
 		// repairSnapshotInterruptState: a BSP halted with IF set and every AP idle is between
 		// interrupts, so stale in-service bits would block lower IRQs forever
 		let aps_idle = meta["apCpus"].as_array().map(|a| a.iter().all(|c| flag(c, "halted") || flag(c, "terminated"))).unwrap_or(true);
