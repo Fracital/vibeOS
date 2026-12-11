@@ -15,6 +15,7 @@ import './coverageOleaut32';
 import './coverageComctl32';
 import './coverageMsvcrt';
 import './coverageShell32';
+import './coverageGdiMeta';
 import './coverageAtl';
 import './coverageForwards';
 
