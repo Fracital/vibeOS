@@ -1095,6 +1095,19 @@ void layout_grid_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *c
         need[k] = (uint8_t)(need[k] && item_needs_contribution(&rows, it, avail_h < 0 ? 1 : 0));
     }
     size_tracks(&rows, &g, need, avail_h, avail_h < 0 ? 1 : 0);
+    if (avail_h < 0 && s->max_height.kind == CSS_LEN_VALUE && !(s->max_height.pct != 0 && in->self_cb_h < 0)) {
+        /* CSS Grid 1 12.7.1: an auto height whose tracks would overflow the max-height sizes
+         * the tracks again with the max as the available space (vgtk's homogeneous clock box:
+         * two minmax(0, 1fr) rows in max-height: 100% of a 24px button share 12px each) */
+        const float mx = layout_box_sizing_h(b, kn_maxf(0.0f, layout_resolve_len(&s->max_height, in->self_cb_h, LAYOUT_INF)))
+                       - box_border_padding_h(b);
+        float sum = axis_total_gap(&rows);
+        for (int i = 0; i < rows.n; i++) sum += rows.size[i];
+        if (mx >= 0 && sum > mx + 0.01f) {
+            avail_h = mx;
+            size_tracks(&rows, &g, need, avail_h, 0);
+        }
+    }
     axis_positions(&rows, avail_h);
 
     /* final layout */

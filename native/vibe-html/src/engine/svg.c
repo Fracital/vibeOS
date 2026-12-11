@@ -60,6 +60,8 @@ typedef struct {
     char id[64];
     int count;
     SvgShadow sh[SVG_MAX_SHADOWS];
+    int has_sat;       /* a source feColorMatrix type="saturate" before any shadow */
+    float sat;
 } SvgFilter;
 
 /* An element drawn through filter= / clip-path= / mask= (indices, -1 = none):
@@ -775,6 +777,10 @@ static void svg_fx_prepare(SvgImage *svg) {
                 if (svg_tag_val_is(&t, "operator", "out")) last->out = 1;
                 else if (svg_tag_val_is(&t, "operator", "arithmetic") && (k[0] = svg_tag_num(&t, "k2", 0), k[1] = svg_tag_num(&t, "k3", 0), k[0] < 0 && k[1] > 0))
                     last->inner = 1;
+            } else if (svg_tag_is(&t, "feColorMatrix") && !last && svg_tag_val_is(&t, "type", "saturate")) {
+                /* GTK's insensitive icons: the source desaturated (vgtk Thunar's Google Drive row) */
+                f->has_sat = 1;
+                f->sat = svg_tag_num(&t, "values", 1.0f);
             } else if (svg_tag_is(&t, "feColorMatrix") && last && !svg_tag_val_is(&t, "in", "SourceAlpha")) {
                 float m[20];
                 if (svg_tag_nums(&t, "values", m, 20) == 20) {
@@ -1021,8 +1027,33 @@ static void svg_blur(float *a, float *tmp, const int w, const int h, const float
     }
 }
 
+static float svg_lin(const float v) { return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f); }
+static float svg_srgb(const float v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f; }
+
+/* feColorMatrix type="saturate" (Filter Effects 1 9.6) in linearRGB, the default
+ * color-interpolation-filters, on a premultiplied layer */
+static void svg_saturate(unsigned char *layer, const size_t n, const float s) {
+    const float m[9] = {0.213f + 0.787f * s, 0.715f - 0.715f * s, 0.072f - 0.072f * s,
+                        0.213f - 0.213f * s, 0.715f + 0.285f * s, 0.072f - 0.072f * s,
+                        0.213f - 0.213f * s, 0.715f - 0.715f * s, 0.072f + 0.928f * s};
+    for (size_t i = 0; i < n; i++) {
+        unsigned char *p = layer + i * 4;
+        if (!p[3]) continue;
+        const float a = (float) p[3] / 255.0f;
+        float l[3];
+        for (int k = 0; k < 3; k++) l[k] = svg_lin(fminf(1.0f, (float) p[k] / 255.0f / a));
+        for (int k = 0; k < 3; k++) {
+            float v = m[k * 3] * l[0] + m[k * 3 + 1] * l[1] + m[k * 3 + 2] * l[2];
+            v = svg_srgb(fminf(1.0f, fmaxf(0.0f, v))) * a;
+            p[k] = (unsigned char) (v * 255.0f + 0.5f);
+        }
+    }
+}
+
 static void svg_apply_filter(const SvgCtx *c, const SvgFilter *f, const float *ctm, unsigned char *layer) {
     const size_t n = (size_t) c->w * (size_t) c->h;
+    if (f->has_sat) svg_saturate(layer, n, f->sat);
+    if (!f->count) return;
     float *alpha = malloc(n * sizeof *alpha), *sh = malloc(n * sizeof *sh), *tmp = malloc(n * sizeof *tmp);
     unsigned char *out = calloc(1, n * 4), *spx = malloc(n * 4);
     if (!alpha || !sh || !tmp || !out || !spx) goto done;
