@@ -676,7 +676,8 @@ impl Svga {
 	}
 
 	/// Renders only scanlines [y0, y1) of the frame into `out`, which keeps its other rows.
-	/// Pass dirty_y0/dirty_y1 to redraw what the guest changed since the last render.
+	/// Pass dirty_y0/dirty_y1 to redraw what the guest changed since the last render. The
+	/// rows convert in parallel bands (src/raster.rs).
 	pub fn render_rows(&mut self, out: &mut Vec<u32>, y0: u32, y1: u32) -> (u32, u32) {
 		let (w, h) = (self.xres, self.yres);
 		let n = (w * h) as usize;
@@ -684,73 +685,29 @@ impl Svga {
 			out.clear();
 			out.resize(n, OPAQUE_BLACK);
 		}
-		let y0 = y0.min(h) as usize;
-		let y1 = y1.clamp(y0 as u32, h) as usize;
-		let width = w as usize;
-		let bpp = self.bytes_per_pixel() as usize;
-		let stride = w.max(self.virt_width) as usize * bpp;
-		let x_off = self.x_offset as usize * bpp;
-		let vram = &self.vram[..];
-		let size = vram.len();
-		let pal32 = &self.palette32;
-
-		for y in y0..y1 {
-			let row_src = (y + self.y_offset as usize) * stride + x_off;
-			let line = &mut out[y * width..(y + 1) * width];
-			// rows fully inside VRAM take the unchecked loop; a row that runs off the end
-			// gets black past the last whole pixel
-			let whole = row_src + width * bpp <= size;
-			let px_ok = |src: usize| whole || src + bpp <= size;
-			match self.bpp {
-				32 => {
-					for (x, p) in line.iter_mut().enumerate() {
-						let s = row_src + x * 4;
-						*p = if px_ok(s) { rgba(vram[s + 2], vram[s + 1], vram[s]) } else { OPAQUE_BLACK };
-					}
-				}
-				24 => {
-					for (x, p) in line.iter_mut().enumerate() {
-						let s = row_src + x * 3;
-						*p = if px_ok(s) { rgba(vram[s + 2], vram[s + 1], vram[s]) } else { OPAQUE_BLACK };
-					}
-				}
-				16 => {
-					for (x, p) in line.iter_mut().enumerate() {
-						let s = row_src + x * 2;
-						*p = if px_ok(s) {
-							let px = vram[s] as u32 | ((vram[s + 1] as u32) << 8);
-							let (r5, g6, b5) = ((px >> 11) & 0x1F, (px >> 5) & 0x3F, px & 0x1F);
-							rgba(((r5 << 3) | (r5 >> 2)) as u8, ((g6 << 2) | (g6 >> 4)) as u8, ((b5 << 3) | (b5 >> 2)) as u8)
-						} else {
-							OPAQUE_BLACK
-						};
-					}
-				}
-				15 => {
-					for (x, p) in line.iter_mut().enumerate() {
-						let s = row_src + x * 2;
-						*p = if px_ok(s) {
-							let px = vram[s] as u32 | ((vram[s + 1] as u32) << 8);
-							let (r5, g5, b5) = ((px >> 10) & 0x1F, (px >> 5) & 0x1F, px & 0x1F);
-							rgba(((r5 << 3) | (r5 >> 2)) as u8, ((g5 << 3) | (g5 >> 2)) as u8, ((b5 << 3) | (b5 >> 2)) as u8)
-						} else {
-							OPAQUE_BLACK
-						};
-					}
-				}
-				_ => {
-					// 8 bpp (and 4 bpp, which svga.ts also draws one byte per pixel) through the palette
-					for (x, p) in line.iter_mut().enumerate() {
-						let s = row_src + x;
-						*p = if s < size { pal32[vram[s] as usize] } else { OPAQUE_BLACK };
-					}
-				}
-			}
-		}
+		let y0 = y0.min(h);
+		let y1 = y1.clamp(y0, h);
+		self.convert_rows(out, y0, y1);
 		self.dirty = false;
 		self.dirty_y0 = h;
 		self.dirty_y1 = 0;
 		(w, h)
+	}
+
+	/// Converts scanlines [y0, y1) into `out`, a full xres x yres frame, without touching
+	/// device state. A Web Worker that owns a band of the frame calls this for its rows.
+	pub fn convert_rows(&self, out: &mut [u32], y0: u32, y1: u32) {
+		let width = self.xres as usize;
+		let bpp = self.bytes_per_pixel() as usize;
+		let stride = self.xres.max(self.virt_width) as usize * bpp;
+		let x_off = self.x_offset as usize * bpp;
+		let y_off = self.y_offset as usize;
+		let depth = self.bpp;
+		let vram = &self.vram[..];
+		let pal32 = &self.palette32;
+		crate::raster::rows(out, width, y0 as usize, y1 as usize, |y, line| {
+			convert_line(depth, bpp, vram, pal32, (y + y_off) * stride + x_off, line);
+		});
 	}
 
 	/// Restores `meta.svga` (palette base64 in the JSON).
@@ -791,6 +748,99 @@ impl Svga {
 			"yOffset": self.y_offset,
 			"palette": base64::engine::general_purpose::STANDARD.encode(self.palette),
 		})
+	}
+}
+
+
+/// One scanline of a DISPI mode starting at VRAM offset `row_src`. Rows fully inside VRAM
+/// take the unchecked loop; a row that runs off the end gets black past the last whole pixel.
+#[inline]
+fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src: usize, line: &mut [u32]) {
+	let size = vram.len();
+	let whole = row_src + line.len() * bpp <= size;
+	let px_ok = |src: usize| whole || src + bpp <= size;
+	match depth {
+		32 => {
+			if whole {
+				let src = &vram[row_src..row_src + line.len() * 4];
+				for (p, s) in line.iter_mut().zip(src.chunks_exact(4)) {
+					*p = rgba(s[2], s[1], s[0]);
+				}
+				return;
+			}
+			for (x, p) in line.iter_mut().enumerate() {
+				let s = row_src + x * 4;
+				*p = if px_ok(s) { rgba(vram[s + 2], vram[s + 1], vram[s]) } else { OPAQUE_BLACK };
+			}
+		}
+		24 => {
+			if whole {
+				let src = &vram[row_src..row_src + line.len() * 3];
+				for (p, s) in line.iter_mut().zip(src.chunks_exact(3)) {
+					*p = rgba(s[2], s[1], s[0]);
+				}
+				return;
+			}
+			for (x, p) in line.iter_mut().enumerate() {
+				let s = row_src + x * 3;
+				*p = if px_ok(s) { rgba(vram[s + 2], vram[s + 1], vram[s]) } else { OPAQUE_BLACK };
+			}
+		}
+		16 => {
+			if whole {
+				// a 64K-entry table would be faster per pixel but costs 256 KiB of cache
+				let src = &vram[row_src..row_src + line.len() * 2];
+				for (p, s) in line.iter_mut().zip(src.chunks_exact(2)) {
+					let px = s[0] as u32 | ((s[1] as u32) << 8);
+					*p = {
+						let (r5, g6, b5) = ((px >> 11) & 0x1F, (px >> 5) & 0x3F, px & 0x1F);
+						rgba(((r5 << 3) | (r5 >> 2)) as u8, ((g6 << 2) | (g6 >> 4)) as u8, ((b5 << 3) | (b5 >> 2)) as u8)
+					};
+				}
+				return;
+			}
+			for (x, p) in line.iter_mut().enumerate() {
+				let s = row_src + x * 2;
+				*p = if px_ok(s) {
+					let px = vram[s] as u32 | ((vram[s + 1] as u32) << 8);
+					let (r5, g6, b5) = ((px >> 11) & 0x1F, (px >> 5) & 0x3F, px & 0x1F);
+					rgba(((r5 << 3) | (r5 >> 2)) as u8, ((g6 << 2) | (g6 >> 4)) as u8, ((b5 << 3) | (b5 >> 2)) as u8)
+				} else {
+					OPAQUE_BLACK
+				};
+			}
+		}
+		15 => {
+			if whole {
+				// a 64K-entry table would be faster per pixel but costs 256 KiB of cache
+				let src = &vram[row_src..row_src + line.len() * 2];
+				for (p, s) in line.iter_mut().zip(src.chunks_exact(2)) {
+					let px = s[0] as u32 | ((s[1] as u32) << 8);
+					*p = {
+						let (r5, g5, b5) = ((px >> 10) & 0x1F, (px >> 5) & 0x1F, px & 0x1F);
+						rgba(((r5 << 3) | (r5 >> 2)) as u8, ((g5 << 3) | (g5 >> 2)) as u8, ((b5 << 3) | (b5 >> 2)) as u8)
+					};
+				}
+				return;
+			}
+			for (x, p) in line.iter_mut().enumerate() {
+				let s = row_src + x * 2;
+				*p = if px_ok(s) {
+					let px = vram[s] as u32 | ((vram[s + 1] as u32) << 8);
+					let (r5, g5, b5) = ((px >> 10) & 0x1F, (px >> 5) & 0x1F, px & 0x1F);
+					rgba(((r5 << 3) | (r5 >> 2)) as u8, ((g5 << 3) | (g5 >> 2)) as u8, ((b5 << 3) | (b5 >> 2)) as u8)
+				} else {
+					OPAQUE_BLACK
+				};
+			}
+		}
+		_ => {
+			// 8 bpp (and 4 bpp, which svga.ts also draws one byte per pixel) through the palette
+			for (x, p) in line.iter_mut().enumerate() {
+				let s = row_src + x;
+				*p = if s < size { pal32[vram[s] as usize] } else { OPAQUE_BLACK };
+			}
+		}
 	}
 }
 

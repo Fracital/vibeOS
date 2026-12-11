@@ -15,6 +15,9 @@ base64 = "0.22"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 memmap2 = "0.9"
+# frame conversion runs in scanline bands on the global pool; wasm32 converts bands on
+# the calling thread and leaves fan-out across Web Workers to the host (see src/raster.rs)
+rayon = "1.11"
 
 [dev-dependencies]
 brotli-decompressor = "5"

@@ -1435,17 +1435,17 @@ impl Vga {
 			self.width = 320;
 			self.height = target_h;
 			size_frame(out, 320 * target_h as usize);
-			for y in 0..target_h as usize {
+			let planes = &self.planes;
+			crate::raster::rows(out, 320, 0, target_h as usize, |y, line| {
 				let in_split = y >= split_row;
 				let row_base = if in_split { (y - split_row) * row_stride } else { start + y * row_stride };
 				let pan = if in_split && ppm { 0 } else { pel_pan };
-				let line = &mut out[y * 320..y * 320 + 320];
 				for (x, px) in line.iter_mut().enumerate() {
 					let sx = x + pan;
 					let off = (row_base + (sx >> 2)) & 0xFFFF;
-					*px = dac32[(self.planes[sx & 3][off] & mask) as usize];
+					*px = dac32[(planes[sx & 3][off] & mask) as usize];
 				}
-			}
+			});
 			return (320, target_h);
 		}
 
@@ -1456,15 +1456,14 @@ impl Vga {
 		size_frame(out, 64000);
 		let vram = &ram[0xA0000..0xB0000];
 		let base = start * 4;
-		for y in 0..200 {
+		crate::raster::rows(out, 320, 0, 200, |y, line| {
 			let in_split = y >= split_row;
 			let row_base = if in_split { (y - split_row) * row_stride } else { base + y * row_stride };
 			let pan = if in_split && ppm { 0 } else { pel_pan };
-			let line = &mut out[y * 320..y * 320 + 320];
 			for (x, px) in line.iter_mut().enumerate() {
 				*px = dac32[(vram[(row_base + x + pan) & 0xFFFF] & mask) as usize];
 			}
-		}
+		});
 		(320, 200)
 	}
 
@@ -1531,7 +1530,8 @@ impl Vga {
 		let font_shift = if chh == 16 { 4 } else { 3 };
 		let (cols, rows, cw, chh) = (cols as usize, rows as usize, cw as usize, chh as usize);
 
-		for row in 0..rows {
+		// one unit is a text row: chh scanlines of the whole frame width
+		crate::raster::units(out, tw, chh, 0, rows, |row, block| {
 			for col in 0..cols {
 				let cell = row * cols + col;
 				let ca = ((start + cell) * 2) & 0x7FFF;
@@ -1544,9 +1544,9 @@ impl Vga {
 				let glyph = if use_plane2 { (if attr & 0x08 != 0 { map_base_a } else { map_base_b }) + (ch << 5) } else { ch << font_shift };
 				let is_cursor = cell == cur_cell;
 				let dup9 = cw == 9 && lge && (0xC0..=0xDF).contains(&ch);
-				let mut dst = row * chh * tw + col * cw;
+				let mut dst = col * cw;
 				for gy in 0..chh {
-					let px = &mut out[dst..dst + cw];
+					let px = &mut block[dst..dst + cw];
 					dst += tw;
 					if is_cursor && gy >= cur_start && gy <= cur_end {
 						px.fill(fg);
@@ -1561,7 +1561,7 @@ impl Vga {
 					}
 				}
 			}
-		}
+		});
 		(self.width, self.height)
 	}
 
@@ -1569,16 +1569,15 @@ impl Vga {
 		// 640x200 two colors: black background, foreground from 0x3D9 bits 0..3 (white at reset)
 		let fg = EGA_PALETTE_16_U32[(self.cga_background & 0x0F) as usize];
 		let bg = EGA_PALETTE_16_U32[0];
-		for y in 0..200 {
+		crate::raster::rows(out, 640, 0, 200, |y, line| {
 			let row = 0xB8000 + if y & 1 != 0 { 0x2000 } else { 0 } + (y >> 1) * 80;
-			let line = &mut out[y * 640..y * 640 + 640];
 			for bx in 0..80 {
 				let b = ram[row + bx];
 				for i in 0..8 {
 					line[bx * 8 + i] = if b & (0x80 >> i) != 0 { fg } else { bg };
 				}
 			}
-		}
+		});
 	}
 
 	fn render_cga4(&self, ram: &[u8], out: &mut [u32]) {
@@ -1592,9 +1591,8 @@ impl Vga {
 			[self.cga_background, 2 | hi, 4 | hi, 6 | hi]
 		};
 		let colors = pal.map(|c| EGA_PALETTE_16_U32[(c & 0x0F) as usize]);
-		for y in 0..200 {
+		crate::raster::rows(out, 320, 0, 200, |y, line| {
 			let row = 0xB8000 + if y & 1 != 0 { 0x2000 } else { 0 } + (y >> 1) * 80;
-			let line = &mut out[y * 320..y * 320 + 320];
 			for bx in 0..80 {
 				let b = ram[row + bx];
 				line[bx * 4] = colors[((b >> 6) & 3) as usize];
@@ -1602,7 +1600,7 @@ impl Vga {
 				line[bx * 4 + 2] = colors[((b >> 2) & 3) as usize];
 				line[bx * 4 + 3] = colors[(b & 3) as usize];
 			}
-		}
+		});
 	}
 
 	fn render_planar(&self, out: &mut [u32]) {
@@ -1617,11 +1615,11 @@ impl Vga {
 		let ppm = self.attr_regs[0x10] & 0x20 != 0;
 		let pal16 = self.pal16(&self.dac32());
 		let [p0, p1, p2, p3] = &self.planes;
-		for y in 0..h {
+		crate::raster::rows(out, w, 0, h, |y, row| {
 			let in_split = y >= split_row;
 			let row_off = (if in_split { (y - split_row) * row_stride } else { start + y * row_stride }) & 0xFFFF;
 			let pan = if in_split && ppm { 0 } else { pel_pan };
-			let line = &mut out[y * w..y * w + stride * 8];
+			let line = &mut row[..stride * 8];
 			for bx in 0..stride {
 				let o0 = (row_off + bx) & 0xFFFF;
 				let (b0, b1, b2, b3) = if pan == 0 {
@@ -1638,7 +1636,7 @@ impl Vga {
 					line[bx * 8 + i] = pal16[c as usize];
 				}
 			}
-		}
+		});
 	}
 
 	/// Restores `meta.vga` (the DAC is base64 in the JSON).
