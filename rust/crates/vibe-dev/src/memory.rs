@@ -395,6 +395,10 @@ impl Chipset {
 	}
 
 	pub fn raise_irq(&mut self, irq: u8) {
+		// the machine also pulses this ISA line on the I/O APIC (memory.ts onIrq)
+		if irq < 16 {
+			self.irq_out.raise |= 1 << irq;
+		}
 		if irq < 8 {
 			self.pic[0].raise(irq);
 		} else if irq < 16 {

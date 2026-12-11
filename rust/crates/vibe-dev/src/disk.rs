@@ -4,6 +4,7 @@
 //! sectors.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// Where sectors come from before any guest write.
 pub trait SectorSource: Send {
@@ -67,30 +68,47 @@ pub fn detect_geometry(bytes: u64, drive: u8) -> Geometry {
 	g(total.div_ceil(heads * spt).clamp(1, 1024), heads, spt, 0)
 }
 
-pub struct Disk {
+/// Sector data of a disk: the base image and the guest's copy-on-write sectors.
+pub struct DiskData {
 	pub source: Box<dyn SectorSource>,
 	pub overlay: HashMap<u64, [u8; 512]>,
+}
+
+/// A BIOS drive. Clones share one DiskData, because vibeDos hands the same block device
+/// to INT 13h and to the IDE channel: sectors ntldr writes through the BIOS must be what
+/// atapi.sys reads back, and the other way round.
+#[derive(Clone)]
+pub struct Disk {
+	pub data: Arc<Mutex<DiskData>>,
 	pub geometry: Geometry,
 	pub sector_size: u32,
 	pub read_only: bool,
+	size: u64,
 }
 
 impl Disk {
 	pub fn new(source: Box<dyn SectorSource>, drive: u8, read_only: bool) -> Disk {
-		let geometry = detect_geometry(source.size_bytes(), drive);
-		Disk { source, overlay: HashMap::new(), geometry, sector_size: 512, read_only }
+		let size = source.size_bytes();
+		let geometry = detect_geometry(size, drive);
+		Disk { data: Arc::new(Mutex::new(DiskData { source, overlay: HashMap::new() })), geometry, sector_size: 512, read_only, size }
+	}
+
+	fn lock(&self) -> std::sync::MutexGuard<'_, DiskData> {
+		// a panic while holding the lock leaves the sectors intact, so keep using them
+		self.data.lock().unwrap_or_else(|e| e.into_inner())
 	}
 
 	pub fn size_bytes(&self) -> u64 {
-		self.source.size_bytes()
+		self.size
 	}
 
 	pub fn read_sectors(&mut self, lba: u64, count: u32, buf: &mut [u8]) {
 		let n = count as usize * 512;
-		self.source.read_at(lba * 512, &mut buf[..n]);
-		if !self.overlay.is_empty() {
+		let mut d = self.lock();
+		d.source.read_at(lba * 512, &mut buf[..n]);
+		if !d.overlay.is_empty() {
 			for i in 0..count as u64 {
-				if let Some(s) = self.overlay.get(&(lba + i)) {
+				if let Some(s) = d.overlay.get(&(lba + i)) {
 					let o = i as usize * 512;
 					buf[o..o + 512].copy_from_slice(s);
 				}
@@ -99,11 +117,23 @@ impl Disk {
 	}
 
 	pub fn write_sectors(&mut self, lba: u64, data: &[u8]) {
+		let mut d = self.lock();
 		for (i, chunk) in data.chunks(512).enumerate() {
 			let mut s = [0u8; 512];
 			s[..chunk.len()].copy_from_slice(chunk);
-			self.overlay.insert(lba + i as u64, s);
+			d.overlay.insert(lba + i as u64, s);
 		}
+	}
+
+	/// The guest-written sectors, sorted by LBA.
+	pub fn overlay_sectors(&self) -> Vec<(u64, Vec<u8>)> {
+		let mut v: Vec<(u64, Vec<u8>)> = self.lock().overlay.iter().map(|(l, s)| (*l, s.to_vec())).collect();
+		v.sort_by_key(|e| e.0);
+		v
+	}
+
+	pub fn overlay_len(&self) -> usize {
+		self.lock().overlay.len()
 	}
 
 	/// Applies `[{lba, dataB64}]` dirty sector records from a snapshot.

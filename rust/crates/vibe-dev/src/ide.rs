@@ -164,20 +164,18 @@ impl IdeBlockDevice for crate::disk::Disk {
 		crate::disk::Disk::write_sectors(self, lba, data);
 	}
 	fn export_dirty(&self) -> Option<Vec<DirtySector>> {
-		let mut v: Vec<DirtySector> = self.overlay.iter().map(|(l, s)| (*l, s.to_vec())).collect();
-		v.sort_by_key(|e| e.0);
-		Some(v)
+		Some(self.overlay_sectors())
 	}
+	// The overlay holds the written data itself and is shared with INT 13h, so importing
+	// merges and clearing drops nothing: MemoryIdeBlockDevice.clearDirty likewise forgets
+	// which sectors changed but keeps their contents.
 	fn import_dirty(&mut self, sectors: &[DirtySector]) -> bool {
-		self.overlay.clear();
 		for (lba, data) in sectors {
 			crate::disk::Disk::write_sectors(self, *lba, data);
 		}
 		true
 	}
-	fn clear_dirty(&mut self) {
-		self.overlay.clear();
-	}
+	fn clear_dirty(&mut self) {}
 }
 
 #[derive(Clone, Debug)]

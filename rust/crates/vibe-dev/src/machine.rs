@@ -21,8 +21,13 @@ use serde_json::Value;
 use vibe_cpu::system::{SysSeg, ATTR_DB, ATTR_G, ATTR_L};
 use vibe_cpu::{Bus, Cpu, Mode, Segment};
 
+use crate::acpi::{AcpiPm, AcpiPmEvent};
+use crate::apic::{IoApic, LocalApic, APIC_DELIVERY_FIXED, APIC_SHORTHAND_ALL_INCL, APIC_SHORTHAND_NONE, APIC_SHORTHAND_SELF, IO_APIC_BASE, IO_APIC_SIZE, LOCAL_APIC_BASE, LOCAL_APIC_SIZE};
 use crate::bios::Bios;
+use crate::device::{DevCtx, Device, IrqEvent, IrqSink, PhysMem};
 use crate::disk::Disk;
+use crate::hpet::{Hpet, HPET_BASE, HPET_SIZE};
+use crate::ide::{DriveOptions, IdeController};
 use crate::memory::Chipset;
 use crate::pci::PciBus;
 use crate::ram::{Ram, RamBacking};
@@ -49,6 +54,22 @@ pub struct Hw {
 	pub code_pages: Vec<u64>,
 	/// Watched pages written since the JIT last drained them.
 	pub code_writes: Vec<u32>,
+	/// Primary ATA channel (0x1F0-0x1F7, 0x3F6-0x3F7, IRQ 14) over disks 0x80 and 0x81.
+	pub ide: IdeController,
+	/// The BSP's local APIC at 0xFEE00000. APs are not modelled yet: IPIs reach the BSP only.
+	pub lapic: LocalApic,
+	pub ioapic: IoApic,
+	pub hpet: Hpet,
+	pub acpi_pm: AcpiPm,
+	/// Interrupt events the devices above raised, routed by service().
+	pub irq: IrqSink,
+	/// Guest time in nanoseconds (the ACPI PM clock and DevCtx::now_ns).
+	pub now_ns: u64,
+	/// An interrupt was routed to the CPU: vibeDos clears cpu.halted on every I/O APIC
+	/// delivery, IPI and HPET interrupt, whatever IF says, and the run loop mirrors that.
+	pub wake: bool,
+	/// The guest wrote SLP_EN with the soft-off sleep type.
+	pub powered_off: bool,
 }
 
 impl Hw {
@@ -86,6 +107,9 @@ impl Hw {
 		if (a as usize) < self.ram.len() {
 			return self.ram[a as usize];
 		}
+		if let Some((dev, off)) = Self::mmio_dev(a) {
+			return self.mmio_dev_read(dev, off, 1) as u8;
+		}
 		let lfb = self.svga.lfb_base as u64;
 		if a >= lfb && a < lfb + self.svga.vram.len() as u64 {
 			return self.svga.vram[(a - lfb) as usize];
@@ -114,6 +138,10 @@ impl Hw {
 			self.ram[a as usize] = v;
 			return;
 		}
+		if let Some((dev, off)) = Self::mmio_dev(a) {
+			self.mmio_dev_write(dev, off, 1, v as u32);
+			return;
+		}
 		let lfb = self.svga.lfb_base as u64;
 		if a >= lfb && a < lfb + self.svga.vram.len() as u64 {
 			self.svga.lfb_write((a - lfb) as u32, &[v]);
@@ -127,10 +155,15 @@ impl Hw {
 
 	fn io_read8(&mut self, port: u16) -> u8 {
 		if Chipset::owns_port(port) {
-			return self.chip.in8(port);
+			let v = self.chip.in8(port);
+			self.service();
+			return v;
 		}
 		if (0x3B0..=0x3DF).contains(&port) {
 			return self.vga.in8(port);
+		}
+		if let Some(v) = self.dev_in(port, 1) {
+			return v as u8;
 		}
 		self.unknown_ports.insert(port);
 		0xFF
@@ -143,6 +176,7 @@ impl Hw {
 				self.chip.irq_out.reset = false;
 				self.reset_requested = true;
 			}
+			self.service();
 			return;
 		}
 		if (0x3B0..=0x3DF).contains(&port) {
@@ -152,7 +186,210 @@ impl Hw {
 		if matches!(port, 0x80 | 0xE9 | 0xED) {
 			return;
 		}
+		if self.dev_out(port, 1, v as u32) {
+			return;
+		}
 		self.unknown_ports.insert(port);
+	}
+
+	fn ctx(&mut self) -> (DevCtx<'_>, &mut IdeController, &mut AcpiPm) {
+		let ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+		(ctx, &mut self.ide, &mut self.acpi_pm)
+	}
+
+	fn ide_port(&self, port: u16) -> bool {
+		(self.ide.base_port..=self.ide.base_port + 7).contains(&port) || (self.ide.ctrl_port..=self.ide.ctrl_port + 1).contains(&port)
+	}
+
+	fn acpi_port(port: u16) -> bool {
+		// 0xCF9 (RESET_REG) is registered too, but the PCI bus decodes 0xCF8-0xCFF first
+		(crate::acpi::ACPI_PM1A_EVT_BLK..crate::acpi::ACPI_PM_TMR_BLK + crate::acpi::ACPI_PM_TMR_LEN as u16).contains(&port) || port == crate::acpi::ACPI_SMI_CMD_PORT
+	}
+
+	/// A port access on one of the Device-trait devices; None when no device decodes the
+	/// port at this width (the caller splits it, as memory.ts in16/in32 do).
+	fn dev_in(&mut self, port: u16, size: u8) -> Option<u32> {
+		let ide = self.ide_port(port);
+		let acpi = Self::acpi_port(port);
+		if !ide && !acpi {
+			return None;
+		}
+		let (mut ctx, ide_dev, pm) = self.ctx();
+		let v = if ide { ide_dev.port_in(&mut ctx, port, size) } else { pm.port_in(&mut ctx, port, size) };
+		self.service();
+		v
+	}
+
+	fn dev_out(&mut self, port: u16, size: u8, v: u32) -> bool {
+		let ide = self.ide_port(port);
+		let acpi = Self::acpi_port(port);
+		if !ide && !acpi {
+			return false;
+		}
+		let (mut ctx, ide_dev, pm) = self.ctx();
+		let taken = if ide { ide_dev.port_out(&mut ctx, port, size, v) } else { pm.port_out(&mut ctx, port, size, v) };
+		self.service();
+		taken
+	}
+
+	/// memory.ts onIrq: an ISA line also pulses its I/O APIC input, and while the HPET is not
+	/// in legacy replacement the PIT's IRQ 0 pulses GSI 2 as the MADT override promises.
+	fn ioapic_isa(&mut self, irq: u8) {
+		self.ioapic.raise_irq(irq as i32);
+		self.ioapic.lower_irq(irq as i32);
+		if irq == 0 && !self.hpet.is_legacy_route() {
+			self.ioapic.raise_irq(2);
+			self.ioapic.lower_irq(2);
+		}
+	}
+
+	fn ioapic_pulse(&mut self, gsi: u8) {
+		self.ioapic.raise_irq(gsi as i32);
+		self.ioapic.lower_irq(gsi as i32);
+	}
+
+	/// Routes everything the devices raised since the last call: ISA lines to the 8259 pair
+	/// and the I/O APIC, HPET comparators, I/O APIC deliveries and IPIs to the local APIC,
+	/// local APIC EOIs back to the I/O APIC, and ACPI power events.
+	pub fn service(&mut self) {
+		loop {
+			let mut busy = false;
+			for e in std::mem::take(&mut self.irq.events) {
+				busy = true;
+				match e {
+					IrqEvent::Raise(n) => self.chip.raise_irq(n),
+					IrqEvent::Lower(n) => self.chip.lower_irq(n),
+					IrqEvent::Gsi(g) => {
+						// HpetDevice onIrq in vibeDos.ts
+						if self.hpet.is_legacy_route() && g == 2 {
+							self.chip.raise_irq(0);
+						} else if g < 16 {
+							self.chip.raise_irq(g);
+						}
+						self.drain_isa();
+						self.ioapic_pulse(g);
+						self.wake = true;
+					}
+				}
+			}
+			busy |= self.drain_isa();
+			for d in std::mem::take(&mut self.ioapic.delivered) {
+				busy = true;
+				self.lapic.raise_vector(d.vector as u32, d.level);
+				self.wake = true;
+			}
+			for v in std::mem::take(&mut self.lapic.eois) {
+				busy = true;
+				self.ioapic.handle_eoi(v as u32);
+			}
+			for ipi in std::mem::take(&mut self.lapic.ipis) {
+				busy = true;
+				// handleIpi with the BSP as the only CPU: INIT and SIPI address APs only
+				let to_bsp = match ipi.shorthand {
+					APIC_SHORTHAND_SELF | APIC_SHORTHAND_ALL_INCL => true,
+					APIC_SHORTHAND_NONE => {
+						if self.lapic.icr_lo & (1 << 11) != 0 {
+							((self.lapic.ldr >> 24) as u8 & ipi.dest) != 0
+						} else {
+							self.lapic.apic_id == ipi.dest as u32
+						}
+					}
+					_ => false,
+				};
+				if to_bsp && (ipi.delivery_mode == APIC_DELIVERY_FIXED || ipi.delivery_mode == 1) {
+					self.lapic.raise_vector(ipi.vector as u32, false);
+					self.wake = true;
+				}
+			}
+			for e in std::mem::take(&mut self.acpi_pm.events) {
+				match e {
+					AcpiPmEvent::PowerOff => self.powered_off = true,
+					AcpiPmEvent::Reset => self.reset_requested = true,
+					AcpiPmEvent::Sleep(_) => {}
+				}
+			}
+			if !busy {
+				break;
+			}
+		}
+	}
+
+	fn drain_isa(&mut self) -> bool {
+		let raised = std::mem::take(&mut self.chip.irq_out.raise);
+		if raised == 0 {
+			return false;
+		}
+		for irq in 0..16u8 {
+			if raised & (1 << irq) != 0 {
+				self.ioapic_isa(irq);
+			}
+		}
+		true
+	}
+
+	/// Advances the timers that vibeDos.ts drives from guest time: the HPET and the ACPI PM
+	/// timer by `ns`, the local APIC timer by `apic_cycles` (stepFrame ticks it with the
+	/// instruction count, 10 ns per instruction).
+	pub fn advance_devices(&mut self, ns: u64, apic_cycles: f64) {
+		if ns == 0 && apic_cycles <= 0.0 {
+			return;
+		}
+		self.now_ns += ns;
+		self.hpet.tick_ns(&mut self.irq, ns as f64);
+		self.acpi_pm.clock_ns = self.now_ns as f64;
+		self.acpi_pm.advance_ns(&mut self.irq, ns as f64);
+		self.lapic.tick_cycles(apic_cycles);
+		self.service();
+	}
+
+	/// The MMIO devices past the end of RAM: (region, offset).
+	#[inline]
+	fn mmio_dev(a: u64) -> Option<(u8, u32)> {
+		if a >= LOCAL_APIC_BASE && a < LOCAL_APIC_BASE + LOCAL_APIC_SIZE {
+			return Some((0, (a - LOCAL_APIC_BASE) as u32));
+		}
+		if a >= IO_APIC_BASE && a < IO_APIC_BASE + IO_APIC_SIZE {
+			return Some((1, (a - IO_APIC_BASE) as u32));
+		}
+		if a >= HPET_BASE && a < HPET_BASE + HPET_SIZE {
+			return Some((2, (a - HPET_BASE) as u32));
+		}
+		None
+	}
+
+	fn mmio_dev_read(&mut self, dev: u8, off: u32, size: u8) -> u32 {
+		let v = match dev {
+			0 => self.lapic.read_sized(off, size),
+			1 => self.ioapic.read_sized(off, size),
+			_ => self.hpet.read_sized(&mut self.irq, off, size),
+		};
+		self.service();
+		v
+	}
+
+	fn mmio_dev_write(&mut self, dev: u8, off: u32, size: u8, v: u32) {
+		match dev {
+			0 => self.lapic.write_sized(&mut self.ram, off, size, v),
+			1 => self.ioapic.write_sized(off, size, v),
+			_ => self.hpet.write_sized(&mut self.irq, off, size, v),
+		}
+		self.service();
+	}
+
+	/// A whole access of 1, 2, 4 or 8 bytes starting inside an APIC or HPET region. Wider
+	/// accesses go as 32-bit halves: the registers are 32 bits and a 64-bit HPET counter
+	/// read is two reads in the TS too.
+	fn mmio_dev_access(&mut self, a: u64, len: usize) -> Option<(u8, u32)> {
+		let (dev, off) = Self::mmio_dev(a)?;
+		let end = match dev {
+			0 => LOCAL_APIC_BASE + LOCAL_APIC_SIZE,
+			1 => IO_APIC_BASE + IO_APIC_SIZE,
+			_ => HPET_BASE + HPET_SIZE,
+		};
+		if !matches!(len, 1 | 2 | 4 | 8) || a + len as u64 > end {
+			return None;
+		}
+		Some((dev, off))
 	}
 
 	/// Marks a physical page as holding compiled code: the next guest write to it is
@@ -211,6 +448,17 @@ impl Bus for Hw {
 			self.svga.lfb_read((a - lfb) as u32, buf);
 			return true;
 		}
+		if let Some((dev, off)) = self.mmio_dev_access(a, buf.len()) {
+			if buf.len() == 8 {
+				let lo = self.mmio_dev_read(dev, off, 4);
+				let hi = self.mmio_dev_read(dev, off + 4, 4);
+				buf.copy_from_slice(&(lo as u64 | (hi as u64) << 32).to_le_bytes());
+			} else {
+				let v = self.mmio_dev_read(dev, off, buf.len() as u8);
+				buf.copy_from_slice(&v.to_le_bytes()[..buf.len()]);
+			}
+			return true;
+		}
 		for (i, b) in buf.iter_mut().enumerate() {
 			*b = self.read_byte(a + i as u64);
 		}
@@ -229,6 +477,17 @@ impl Bus for Hw {
 		let lfb = self.svga.lfb_base as u64;
 		if a >= lfb && a + data.len() as u64 <= lfb + self.svga.vram.len() as u64 {
 			self.svga.lfb_write((a - lfb) as u32, data);
+			return true;
+		}
+		if let Some((dev, off)) = self.mmio_dev_access(a, data.len()) {
+			let mut b = [0u8; 8];
+			b[..data.len()].copy_from_slice(data);
+			if data.len() == 8 {
+				self.mmio_dev_write(dev, off, 4, u32::from_le_bytes(b[..4].try_into().unwrap()));
+				self.mmio_dev_write(dev, off + 4, 4, u32::from_le_bytes(b[4..].try_into().unwrap()));
+			} else {
+				self.mmio_dev_write(dev, off, data.len() as u8, u32::from_le_bytes(b[..4].try_into().unwrap()));
+			}
 			return true;
 		}
 		for (i, b) in data.iter().enumerate() {
@@ -254,6 +513,15 @@ impl Bus for Hw {
 		if Svga::owns_port(port) {
 			return self.svga.io_read(port, size);
 		}
+		if size > 1 {
+			if let Some(v) = self.dev_in(port, size) {
+				return v;
+			}
+			// memory.ts in32 splits into two in16, each decoded again
+			if size == 4 {
+				return self.io_read(port, 2) | self.io_read(port.wrapping_add(2), 2) << 16;
+			}
+		}
 		let mut v = 0u32;
 		for i in 0..size {
 			v |= (self.io_read8(port.wrapping_add(i as u16)) as u32) << (i * 8);
@@ -271,6 +539,16 @@ impl Bus for Hw {
 			self.svga.io_write(port, size, value);
 			self.after_device_write();
 			return;
+		}
+		if size > 1 {
+			if self.dev_out(port, size, value) {
+				return;
+			}
+			if size == 4 {
+				self.io_write(port, 2, value & 0xFFFF);
+				self.io_write(port.wrapping_add(2), 2, value >> 16);
+				return;
+			}
 		}
 		for i in 0..size {
 			self.io_write8(port.wrapping_add(i as u16), (value >> (i * 8)) as u8);
@@ -406,6 +684,26 @@ fn import_cpu(cpu: &mut Cpu, c: &Value) {
 			}
 		}
 	}
+	// UnifiedMsrBank keeps EFER and the syscall, segment base, PAT and misc MSRs as hex
+	// strings beside `msrs`; without EFER.NXE a PAE kernel's NX PTEs read as reserved bits
+	// and the first access through one is a page fault (XP: STOP 0x0A in SwapContext)
+	let bank = &c["msrBank"];
+	if bank.is_object() {
+		let hex = |k: &str| bank[k].as_str().and_then(|v| u64::from_str_radix(v, 16).ok());
+		if let Some(v) = hex("efer") {
+			cpu.sys.efer = v;
+		}
+		for (k, slot) in [("star", &mut cpu.sys.star), ("lstar", &mut cpu.sys.lstar), ("cstar", &mut cpu.sys.cstar), ("sfmask", &mut cpu.sys.sfmask), ("kernelGsBase", &mut cpu.sys.kernel_gs_base), ("apicBase", &mut cpu.sys.apic_base), ("pat", &mut cpu.sys.pat)] {
+			if let Some(v) = hex(k) {
+				*slot = v;
+			}
+		}
+		for (k, msr) in [("tscAux", 0xC000_0103u32), ("miscEnable", 0x1A0), ("xss", 0xDA0)] {
+			if let Some(v) = hex(k) {
+				cpu.sys.msrs.insert(msr, v);
+			}
+		}
+	}
 	if c["xcr0"].is_number() {
 		cpu.sys.xcr0 = num(c, "xcr0");
 	}
@@ -507,7 +805,57 @@ impl Machine {
 		let mut cpu = Cpu::new(Mode::Bits16);
 		import_cpu(&mut cpu, &meta["cpu"]);
 
-		let mut hw = Hw { ram, chip, vga, svga, pci, disks, unknown_ports: Default::default(), reset_requested: false, code_pages: Vec::new(), code_writes: Vec::new() };
+		// vibeDos attachDiskImage: hard disks 0x80 and 0x81 are also the IDE master and slave,
+		// sharing sectors with INT 13h
+		let mut ide = IdeController::default();
+		for slot in 0..2u8 {
+			if let Some(d) = disks.get(&(0x80 + slot)) {
+				let read_only = d.read_only;
+				ide.attach_drive(slot as usize, Box::new(d.clone()), DriveOptions { read_only, ..Default::default() });
+			}
+		}
+		if meta["ide"].is_object() {
+			ide.import(&meta["ide"]);
+		}
+		let mut lapic = LocalApic::new(0);
+		if meta["apic"].is_object() {
+			lapic.import(&meta["apic"]);
+		}
+		let cpu_count = cpu.sys.cpu_count;
+		let mut ioapic = IoApic::new(cpu_count);
+		if meta["ioApic"].is_object() {
+			ioapic.import(&meta["ioApic"]);
+		}
+		let mut hpet = Hpet::new();
+		if meta["hpet"].is_object() {
+			hpet.import(&meta["hpet"]);
+		}
+		let mut acpi_pm = AcpiPm::new(0.0);
+		if meta["acpiPm"].is_object() {
+			acpi_pm.import(&meta["acpiPm"]);
+		}
+
+		let mut hw = Hw {
+			ram,
+			chip,
+			vga,
+			svga,
+			pci,
+			disks,
+			unknown_ports: Default::default(),
+			reset_requested: false,
+			code_pages: Vec::new(),
+			code_writes: Vec::new(),
+			ide,
+			lapic,
+			ioapic,
+			hpet,
+			acpi_pm,
+			irq: IrqSink::default(),
+			now_ns: 0,
+			wake: false,
+			powered_off: false,
+		};
 		// repairSnapshotInterruptState: a BSP halted with IF set and every AP idle is between
 		// interrupts, so stale in-service bits would block lower IRQs forever
 		let aps_idle = meta["apCpus"].as_array().map(|a| a.iter().all(|c| flag(c, "halted") || flag(c, "terminated"))).unwrap_or(true);
@@ -551,10 +899,40 @@ impl Machine {
 				}
 			}
 		}
+		self.board.hw.service();
 	}
 
+	/// The CPU's CR8 as the local APIC sees it (getCr8: long mode only).
+	fn sync_cr8(&mut self) {
+		self.board.hw.lapic.cr8 = if self.cpu.mode == Mode::Bits64 { (self.cpu.sys.cr8 & 0xF) as u8 } else { 0 };
+	}
+
+	/// An unmasked interrupt is waiting at the local APIC or the 8259 pair.
+	fn irq_pending(&mut self) -> bool {
+		self.sync_cr8();
+		let hw = &mut self.board.hw;
+		hw.chip.has_pending_irq() || hw.lapic.has_pending_interrupt(&mut hw.ram)
+	}
+
+	/// Cpu16.deliverPendingIrq: a local APIC vector of 16 or above goes first, then the 8259.
 	fn deliver_irq(&mut self) -> bool {
-		if !self.cpu.interruptible() || !self.board.hw.chip.has_pending_irq() {
+		if !self.cpu.interruptible() {
+			return false;
+		}
+		self.sync_cr8();
+		let apic_vec = {
+			let hw = &mut self.board.hw;
+			hw.lapic.take_pending_vector(&mut hw.ram)
+		};
+		if apic_vec >= 16 {
+			if self.trace_irq {
+				eprintln!("apic vec {:02X} at {:04X}:{:X} icount {}", apic_vec, self.cpu.seg[CS].selector, self.cpu.rip, self.total_instructions);
+			}
+			self.cpu.sys.halted = false;
+			self.cpu.interrupt(&mut self.board, apic_vec as u8);
+			return true;
+		}
+		if !self.board.hw.chip.has_pending_irq() {
 			return false;
 		}
 		if let Some(v) = self.board.hw.chip.ack_irq() {
@@ -570,14 +948,38 @@ impl Machine {
 	/// Runs up to `n` instructions (or until the CPU halts with nothing to wake it), through
 	/// the installed block executor when there is one.
 	fn run_slice(&mut self, n: u64) -> u64 {
-		match self.executor.take() {
+		let done = match self.executor.take() {
 			Some(mut ex) => {
 				let done = self.run_slice_with(n, |cpu, board, max| ex.execute(cpu, board, max));
 				self.executor = Some(ex);
 				done
 			}
 			None => self.run_slice_with(n, |_, _, _| None),
+		};
+		// stepFrame's guest clock: 10 ns per instruction for the HPET and the PM timer, and
+		// the local APIC timer counts instructions
+		self.board.hw.advance_devices(done * 10, done as f64);
+		done
+	}
+
+	/// Guest time a halted CPU skips to: the nearest of the PIT, the local APIC timer
+	/// deadline and (while the HPET runs) 1 ms, as stepFrame's HLT warp picks.
+	fn halt_wait_ns(&self) -> f64 {
+		let hw = &self.board.hw;
+		let pit = (hw.chip.pit.ticks_to_fire() as f64 - self.pit_frac).max(0.0) * 1e9 / PIT_HZ;
+		let mut ns = pit;
+		if let Some(c) = hw.lapic.next_timer_deadline_cycles() {
+			ns = ns.min((c * 10.0).max(1000.0));
 		}
+		if hw.hpet.is_enabled() {
+			ns = ns.min(1_000_000.0);
+		}
+		ns
+	}
+
+	/// Advances the HPET, PM timer and local APIC timer across `ns` of halted time.
+	fn idle_devices(&mut self, ns: u64) {
+		self.board.hw.advance_devices(ns, ns as f64 / 10.0);
 	}
 
 	/// The core run loop with a pluggable block runner: before each instruction boundary it
@@ -592,6 +994,13 @@ impl Machine {
 	pub fn run_slice_with<F: FnMut(&mut Cpu, &mut Board, u64) -> Option<u64>>(&mut self, n: u64, mut block: F) -> u64 {
 		let mut done = 0;
 		while done < n {
+			if self.board.hw.powered_off {
+				self.cpu.sys.halted = true;
+				break;
+			}
+			if std::mem::take(&mut self.board.hw.wake) {
+				self.cpu.sys.halted = false;
+			}
 			if self.cpu.sys.halted {
 				if !self.deliver_irq() {
 					break;
@@ -642,19 +1051,23 @@ impl Machine {
 			if now >= deadline {
 				break;
 			}
-			if self.cpu.sys.halted && !(self.cpu.interruptible() && self.board.hw.chip.has_pending_irq()) {
-				// sleep to the next PIT interrupt or the deadline
+			if std::mem::take(&mut self.board.hw.wake) {
+				self.cpu.sys.halted = false;
+			}
+			if self.cpu.sys.halted && !(self.cpu.interruptible() && self.irq_pending()) {
+				// sleep to the next timer interrupt or the deadline
 				// wasm32 has no thread sleep: hand the rest of the slice back to the page
 				#[cfg(target_arch = "wasm32")]
 				break;
 				#[cfg(not(target_arch = "wasm32"))]
 				{
-					let ticks = self.board.hw.chip.pit.ticks_to_fire() as f64 - self.pit_frac;
-					let wake = now + Duration::from_secs_f64((ticks / PIT_HZ).max(0.0));
+					let wake = now + Duration::from_secs_f64(self.halt_wait_ns() / 1e9);
 					let until = wake.min(deadline);
 					if until > now {
 						std::thread::sleep(until - now);
 					}
+					let slept = Instant::now().saturating_duration_since(now);
+					self.idle_devices(slept.as_nanos() as u64);
 					continue;
 				}
 			}
@@ -678,7 +1091,10 @@ impl Machine {
 			if now >= deadline {
 				break;
 			}
-			if self.cpu.sys.halted && !(self.cpu.interruptible() && self.board.hw.chip.has_pending_irq()) {
+			if std::mem::take(&mut self.board.hw.wake) {
+				self.cpu.sys.halted = false;
+			}
+			if self.cpu.sys.halted && !(self.cpu.interruptible() && self.irq_pending()) {
 				break;
 			}
 			instr += self.run_slice((max - instr).min(4096));
@@ -703,13 +1119,21 @@ impl Machine {
 				chip.raise_irq(0);
 				chip.tick_rtc();
 			}
-			if self.cpu.sys.halted && !(self.cpu.interruptible() && chip.has_pending_irq()) {
-				// warp to the next timer interrupt
-				let t = chip.pit.ticks_to_fire();
+			self.board.hw.service();
+			if std::mem::take(&mut self.board.hw.wake) {
+				self.cpu.sys.halted = false;
+			}
+			if self.cpu.sys.halted && !(self.cpu.interruptible() && self.irq_pending()) {
+				// warp to the next timer interrupt (PIT, local APIC or HPET)
+				let wait = self.halt_wait_ns();
+				let pit_wait = self.board.hw.chip.pit.ticks_to_fire();
+				let t = ((wait * PIT_HZ / 1e9).ceil() as i64).clamp(1, pit_wait);
+				let chip = &mut self.board.hw.chip;
 				if chip.pit.tick(t) {
 					chip.raise_irq(0);
 					chip.tick_rtc();
 				}
+				self.idle_devices(wait as u64);
 				done += 1;
 			}
 			if self.board.hw.reset_requested {
@@ -737,6 +1161,7 @@ impl Machine {
 	/// A scancode byte (set 1, with 0xE0 prefixes as separate bytes) from the host keyboard.
 	pub fn key(&mut self, scancode: u8) {
 		self.board.hw.chip.push_scancode(scancode);
+		self.board.hw.service();
 		self.cpu.sys.halted = false;
 	}
 
@@ -744,6 +1169,7 @@ impl Machine {
 	/// bit 1 right, bit 2 middle).
 	pub fn mouse(&mut self, dx: i32, dy: i32, buttons: u8) {
 		self.board.hw.chip.push_mouse(dx, -dy, buttons);
+		self.board.hw.service();
 	}
 
 	/// The 80x25 (or current size) text screen as lines, for tests and logs.
