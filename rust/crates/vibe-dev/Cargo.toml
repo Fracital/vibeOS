@@ -8,7 +8,9 @@ publish.workspace = true
 
 [dependencies]
 vibe-cpu = { path = "../vibe-cpu" }
-serde_json = "1"
+# float_roundtrip: device states carry f64 fields (OPL phase, mixer gains) that must parse
+# bit-exact from the TS side of the parity tests
+serde_json = { version = "1", features = ["float_roundtrip"] }
 base64 = "0.22"
 
 [dev-dependencies]

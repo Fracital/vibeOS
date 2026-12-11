@@ -3,7 +3,9 @@
 //! VDS1 snapshot saved in the browser resumes here.
 
 pub mod bios;
+pub mod device;
 pub mod disk;
+pub mod dma;
 pub mod machine;
 pub mod memory;
 pub mod pci;

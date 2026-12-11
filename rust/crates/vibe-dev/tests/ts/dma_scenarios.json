@@ -1,0 +1,917 @@
+[
+ {
+  "name": "dma_reset_state",
+  "device": "dma",
+  "ops": [
+   {
+    "op": "state"
+   },
+   {
+    "op": "in",
+    "port": 8,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 15,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 222,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 209,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 129,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 143,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 132,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 13,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 0,
+    "size": 2
+   },
+   {
+    "op": "in",
+    "port": 0,
+    "size": 4
+   },
+   {
+    "op": "state"
+   }
+  ]
+ },
+ {
+  "name": "dma_ch1_single_read_tc",
+  "device": "dma",
+  "ops": [
+   {
+    "op": "poke",
+    "addr": 74560,
+    "len": 512,
+    "mul": 7,
+    "add": 3
+   },
+   {
+    "op": "out",
+    "port": 10,
+    "size": 1,
+    "value": 5
+   },
+   {
+    "op": "out",
+    "port": 12,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 2,
+    "size": 1,
+    "value": 64
+   },
+   {
+    "op": "out",
+    "port": 2,
+    "size": 1,
+    "value": 35
+   },
+   {
+    "op": "out",
+    "port": 3,
+    "size": 1,
+    "value": 15
+   },
+   {
+    "op": "out",
+    "port": 3,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 131,
+    "size": 1,
+    "value": 1
+   },
+   {
+    "op": "out",
+    "port": 11,
+    "size": 1,
+    "value": 73
+   },
+   {
+    "op": "out",
+    "port": 10,
+    "size": 1,
+    "value": 1
+   },
+   {
+    "op": "call",
+    "fn": "info",
+    "ch": 1
+   },
+   {
+    "op": "call",
+    "fn": "read",
+    "ch": 1,
+    "count": 8
+   },
+   {
+    "op": "call",
+    "fn": "info",
+    "ch": 1
+   },
+   {
+    "op": "call",
+    "fn": "read",
+    "ch": 1,
+    "count": 20
+   },
+   {
+    "op": "call",
+    "fn": "info",
+    "ch": 1
+   },
+   {
+    "op": "in",
+    "port": 8,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 8,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 2,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 2,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 3,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 3,
+    "size": 1
+   },
+   {
+    "op": "state"
+   }
+  ]
+ },
+ {
+  "name": "dma_ch1_autoinit",
+  "device": "dma",
+  "ops": [
+   {
+    "op": "poke",
+    "addr": 131072,
+    "len": 256,
+    "mul": 13,
+    "add": 1
+   },
+   {
+    "op": "out",
+    "port": 10,
+    "size": 1,
+    "value": 5
+   },
+   {
+    "op": "out",
+    "port": 12,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 2,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 2,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 3,
+    "size": 1,
+    "value": 7
+   },
+   {
+    "op": "out",
+    "port": 3,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 131,
+    "size": 1,
+    "value": 2
+   },
+   {
+    "op": "out",
+    "port": 11,
+    "size": 1,
+    "value": 89
+   },
+   {
+    "op": "out",
+    "port": 10,
+    "size": 1,
+    "value": 1
+   },
+   {
+    "op": "call",
+    "fn": "read",
+    "ch": 1,
+    "count": 20
+   },
+   {
+    "op": "call",
+    "fn": "info",
+    "ch": 1
+   },
+   {
+    "op": "in",
+    "port": 8,
+    "size": 1
+   },
+   {
+    "op": "state"
+   }
+  ]
+ },
+ {
+  "name": "dma_ch2_write_and_decrement",
+  "device": "dma",
+  "ops": [
+   {
+    "op": "out",
+    "port": 10,
+    "size": 1,
+    "value": 6
+   },
+   {
+    "op": "out",
+    "port": 12,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 4,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 4,
+    "size": 1,
+    "value": 80
+   },
+   {
+    "op": "out",
+    "port": 5,
+    "size": 1,
+    "value": 9
+   },
+   {
+    "op": "out",
+    "port": 5,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 129,
+    "size": 1,
+    "value": 3
+   },
+   {
+    "op": "out",
+    "port": 11,
+    "size": 1,
+    "value": 70
+   },
+   {
+    "op": "out",
+    "port": 10,
+    "size": 1,
+    "value": 2
+   },
+   {
+    "op": "call",
+    "fn": "write",
+    "ch": 2,
+    "data": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14
+    ]
+   },
+   {
+    "op": "peek",
+    "addr": 217088,
+    "len": 16
+   },
+   {
+    "op": "call",
+    "fn": "info",
+    "ch": 2
+   },
+   {
+    "op": "state"
+   },
+   {
+    "op": "out",
+    "port": 10,
+    "size": 1,
+    "value": 7
+   },
+   {
+    "op": "out",
+    "port": 12,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 6,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 6,
+    "size": 1,
+    "value": 96
+   },
+   {
+    "op": "out",
+    "port": 7,
+    "size": 1,
+    "value": 5
+   },
+   {
+    "op": "out",
+    "port": 7,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 130,
+    "size": 1,
+    "value": 3
+   },
+   {
+    "op": "out",
+    "port": 11,
+    "size": 1,
+    "value": 103
+   },
+   {
+    "op": "out",
+    "port": 10,
+    "size": 1,
+    "value": 3
+   },
+   {
+    "op": "call",
+    "fn": "write",
+    "ch": 3,
+    "data": [
+     9,
+     8,
+     7,
+     6,
+     5,
+     4,
+     3,
+     2
+    ]
+   },
+   {
+    "op": "peek",
+    "addr": 221176,
+    "len": 16
+   },
+   {
+    "op": "call",
+    "fn": "info",
+    "ch": 3
+   }
+  ]
+ },
+ {
+  "name": "dma_16bit_channels",
+  "device": "dma",
+  "ops": [
+   {
+    "op": "poke",
+    "addr": 262144,
+    "len": 1024,
+    "mul": 5,
+    "add": 9
+   },
+   {
+    "op": "out",
+    "port": 212,
+    "size": 1,
+    "value": 5
+   },
+   {
+    "op": "out",
+    "port": 216,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 196,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 196,
+    "size": 1,
+    "value": 1
+   },
+   {
+    "op": "out",
+    "port": 198,
+    "size": 1,
+    "value": 5
+   },
+   {
+    "op": "out",
+    "port": 198,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 139,
+    "size": 1,
+    "value": 4
+   },
+   {
+    "op": "out",
+    "port": 214,
+    "size": 1,
+    "value": 73
+   },
+   {
+    "op": "out",
+    "port": 212,
+    "size": 1,
+    "value": 1
+   },
+   {
+    "op": "call",
+    "fn": "info",
+    "ch": 5
+   },
+   {
+    "op": "call",
+    "fn": "read",
+    "ch": 5,
+    "count": 9
+   },
+   {
+    "op": "call",
+    "fn": "info",
+    "ch": 5
+   },
+   {
+    "op": "call",
+    "fn": "read",
+    "ch": 5,
+    "count": 7
+   },
+   {
+    "op": "in",
+    "port": 208,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 196,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 196,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 198,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 198,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 197,
+    "size": 1
+   },
+   {
+    "op": "in",
+    "port": 139,
+    "size": 1
+   },
+   {
+    "op": "out",
+    "port": 212,
+    "size": 1,
+    "value": 6
+   },
+   {
+    "op": "out",
+    "port": 216,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 200,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 200,
+    "size": 1,
+    "value": 2
+   },
+   {
+    "op": "out",
+    "port": 202,
+    "size": 1,
+    "value": 3
+   },
+   {
+    "op": "out",
+    "port": 202,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 137,
+    "size": 1,
+    "value": 5
+   },
+   {
+    "op": "out",
+    "port": 214,
+    "size": 1,
+    "value": 86
+   },
+   {
+    "op": "out",
+    "port": 212,
+    "size": 1,
+    "value": 2
+   },
+   {
+    "op": "call",
+    "fn": "write",
+    "ch": 6,
+    "data": [
+     64,
+     65,
+     66,
+     67,
+     68,
+     69,
+     70,
+     71,
+     72,
+     73,
+     74
+    ]
+   },
+   {
+    "op": "peek",
+    "addr": 263168,
+    "len": 16
+   },
+   {
+    "op": "call",
+    "fn": "info",
+    "ch": 6
+   },
+   {
+    "op": "state"
+   }
+  ]
+ },
+ {
+  "name": "dma_mask_request_clear_wide",
+  "device": "dma",
+  "ops": [
+   {
+    "op": "out",
+    "port": 15,
+    "size": 1,
+    "value": 5
+   },
+   {
+    "op": "in",
+    "port": 15,
+    "size": 1
+   },
+   {
+    "op": "out",
+    "port": 14,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "in",
+    "port": 15,
+    "size": 1
+   },
+   {
+    "op": "out",
+    "port": 9,
+    "size": 1,
+    "value": 6
+   },
+   {
+    "op": "in",
+    "port": 8,
+    "size": 1
+   },
+   {
+    "op": "out",
+    "port": 8,
+    "size": 1,
+    "value": 90
+   },
+   {
+    "op": "out",
+    "port": 13,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "in",
+    "port": 15,
+    "size": 1
+   },
+   {
+    "op": "state"
+   },
+   {
+    "op": "out",
+    "port": 222,
+    "size": 1,
+    "value": 10
+   },
+   {
+    "op": "in",
+    "port": 222,
+    "size": 1
+   },
+   {
+    "op": "out",
+    "port": 220,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "in",
+    "port": 222,
+    "size": 1
+   },
+   {
+    "op": "out",
+    "port": 210,
+    "size": 1,
+    "value": 5
+   },
+   {
+    "op": "in",
+    "port": 208,
+    "size": 1
+   },
+   {
+    "op": "out",
+    "port": 193,
+    "size": 1,
+    "value": 51
+   },
+   {
+    "op": "out",
+    "port": 132,
+    "size": 1,
+    "value": 119
+   },
+   {
+    "op": "in",
+    "port": 132,
+    "size": 1
+   },
+   {
+    "op": "out",
+    "port": 143,
+    "size": 1,
+    "value": 18
+   },
+   {
+    "op": "in",
+    "port": 143,
+    "size": 1
+   },
+   {
+    "op": "call",
+    "fn": "info",
+    "ch": 4
+   },
+   {
+    "op": "out",
+    "port": 0,
+    "size": 2,
+    "value": 48879
+   },
+   {
+    "op": "in",
+    "port": 0,
+    "size": 2
+   },
+   {
+    "op": "out",
+    "port": 2,
+    "size": 4,
+    "value": 305419896
+   },
+   {
+    "op": "in",
+    "port": 2,
+    "size": 4
+   },
+   {
+    "op": "call",
+    "fn": "reset"
+   },
+   {
+    "op": "state"
+   }
+  ]
+ },
+ {
+  "name": "dma_wrap_and_masked",
+  "device": "dma",
+  "ops": [
+   {
+    "op": "out",
+    "port": 10,
+    "size": 1,
+    "value": 4
+   },
+   {
+    "op": "out",
+    "port": 12,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 0,
+    "size": 1,
+    "value": 254
+   },
+   {
+    "op": "out",
+    "port": 0,
+    "size": 1,
+    "value": 255
+   },
+   {
+    "op": "out",
+    "port": 1,
+    "size": 1,
+    "value": 5
+   },
+   {
+    "op": "out",
+    "port": 1,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "out",
+    "port": 135,
+    "size": 1,
+    "value": 1
+   },
+   {
+    "op": "out",
+    "port": 11,
+    "size": 1,
+    "value": 72
+   },
+   {
+    "op": "out",
+    "port": 10,
+    "size": 1,
+    "value": 0
+   },
+   {
+    "op": "poke",
+    "addr": 131070,
+    "len": 8,
+    "mul": 3
+   },
+   {
+    "op": "call",
+    "fn": "read",
+    "ch": 0,
+    "count": 6
+   },
+   {
+    "op": "call",
+    "fn": "info",
+    "ch": 0
+   },
+   {
+    "op": "call",
+    "fn": "write",
+    "ch": 0,
+    "data": []
+   },
+   {
+    "op": "out",
+    "port": 10,
+    "size": 1,
+    "value": 4
+   },
+   {
+    "op": "call",
+    "fn": "read",
+    "ch": 0,
+    "count": 4
+   },
+   {
+    "op": "call",
+    "fn": "write",
+    "ch": 0,
+    "data": [
+     1,
+     2
+    ]
+   }
+  ]
+ }
+]

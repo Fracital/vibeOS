@@ -20,8 +20,9 @@ impl SectorSource for MemSource {
 		self.0.len() as u64
 	}
 	fn read_at(&mut self, off: u64, buf: &mut [u8]) {
-		let o = off as usize;
-		let n = buf.len().min(self.0.len().saturating_sub(o));
+		// clamp the start too: an offset past the image end must read zeros, not slice out of range
+		let o = (off as usize).min(self.0.len());
+		let n = buf.len().min(self.0.len() - o);
 		buf[..n].copy_from_slice(&self.0[o..o + n]);
 		buf[n..].fill(0);
 	}
