@@ -37,6 +37,9 @@ const MAX_LIBRARY = 48;
 // a learned sprite is trusted only after it reappears this far from where it was learned,
 // so a hover highlight that changed beside a resting cursor is never taken for its shape
 const CONFIRM_DISTANCE = 4;
+// pixels around a matched sprite that differ from the background before the tracker takes the
+// guest's cursor to be bigger than the sprite it matched and learns it again
+const SPILL_PIXELS = 3;
 
 export class GuestCursorSpriteTracker {
 	private width = 0;
@@ -121,6 +124,10 @@ export class GuestCursorSpriteTracker {
 		const match = this.findMatch(fb, y0, y1);
 		if (match) {
 			this.misses = 0;
+			// a sprite learned with part of the cursor missing (pixels the same color as the
+			// background under it) matches the whole cursor too and would stay the host's shape
+			// for good, with the rest left in the frame: learn again when the cursor spills out
+			if (this.spillsOut(fb, match.sprite, match.ox, match.oy)) this.learnAt(fb, kx, ky);
 			this.setActive(match.sprite, result);
 			if (erase) {
 				this.eraseAt(fb, match.sprite, match.ox, match.oy);
@@ -200,26 +207,39 @@ export class GuestCursorSpriteTracker {
 		const order: GuestCursorSprite[] = [];
 		if (this.active) order.push(this.active);
 		for (const s of this.library) if (s !== this.active) order.push(s);
+		// of every sprite that matches at a position, the one covering the most pixels: a
+		// smaller one that matches is a piece of it, and showing it crops the cursor. A
+		// tentative sprite (learned, not yet seen elsewhere) competes too once the cursor has
+		// moved CONFIRM_DISTANCE from where it was learned, and is confirmed when it wins.
+		const t = this.tentative;
 		for (const p of this.recent) {
+			let best: { sprite: GuestCursorSprite; ox: number; oy: number } | null = null;
+			let bestPixels = 0;
 			for (const s of order) {
 				const ox = p.x - s.hotX;
 				const oy = p.y - s.hotY;
-				if (this.matches(fb, s, ox, oy, 0, this.height)) return { sprite: s, ox, oy };
+				if (!this.matches(fb, s, ox, oy, 0, this.height)) continue;
+				const pixels = maskPixels(s);
+				if (pixels > bestPixels) {
+					best = { sprite: s, ox, oy };
+					bestPixels = pixels;
+				}
 			}
-		}
-		const t = this.tentative;
-		if (t) {
-			for (const p of this.recent) {
-				if (Math.max(Math.abs(p.x - t.x), Math.abs(p.y - t.y)) < CONFIRM_DISTANCE) continue;
+			if (t && Math.max(Math.abs(p.x - t.x), Math.abs(p.y - t.y)) >= CONFIRM_DISTANCE) {
 				const ox = p.x - t.sprite.hotX;
 				const oy = p.y - t.sprite.hotY;
-				if (this.matches(fb, t.sprite, ox, oy, 0, this.height)) {
+				if (maskPixels(t.sprite) > bestPixels && this.matches(fb, t.sprite, ox, oy, 0, this.height)) {
 					this.tentative = null;
+					// the pieces of this shape learned before it are dropped
+					for (let i = this.library.length - 1; i >= 0; i--) {
+						if (isPieceOf(this.library[i], t.sprite)) this.library.splice(i, 1);
+					}
 					this.library.unshift(t.sprite);
 					if (this.library.length > MAX_LIBRARY) this.library.length = MAX_LIBRARY;
 					return { sprite: t.sprite, ox, oy };
 				}
 			}
+			if (best) return best;
 		}
 		return null;
 	}
@@ -260,6 +280,27 @@ export class GuestCursorSpriteTracker {
 		// a cursor pushed against the screen edge still counts when most of it shows
 		const partialRows = rowMin > 0 || rowMax < h;
 		return tested >= (partialRows ? 1 : 4) && (partialRows || tested * 5 >= total * 3);
+	}
+
+	// pixels outside the sprite's mask, in its box or a 2 pixel ring around it, that differ from
+	// the cached background
+	private spillsOut(fb: Uint32Array, s: GuestCursorSprite, ox: number, oy: number): boolean {
+		const bg = this.bg;
+		const valid = this.bgValid;
+		if (!bg || !valid) return false;
+		const w = this.width;
+		const h = this.height;
+		let n = 0;
+		for (let y = Math.max(0, oy - 2); y < Math.min(h, oy + s.height + 2); y++) {
+			const inRows = y >= oy && y < oy + s.height;
+			for (let x = Math.max(0, ox - 2); x < Math.min(w, ox + s.width + 2); x++) {
+				if (inRows && x >= ox && x < ox + s.width && s.mask[(y - oy) * s.width + (x - ox)]) continue;
+				const idx = y * w + x;
+				if (!valid[idx] || (fb[idx] & RGB) === (bg[idx] & RGB)) continue;
+				if (++n >= SPILL_PIXELS) return true;
+			}
+		}
+		return false;
 	}
 
 	private eraseAt(fb: Uint32Array, s: GuestCursorSprite, ox: number, oy: number): void {
@@ -311,6 +352,9 @@ export class GuestCursorSpriteTracker {
 			}
 		}
 		if (count < 4) return;
+		// a cursor against the screen edge shows only part of itself; learning it there gives
+		// a cropped shape
+		if (minX <= 0 || minY <= 0 || maxX >= w - 1 || maxY >= h - 1) return;
 		const sw = maxX - minX + 1;
 		const sh = maxY - minY + 1;
 		if (sw > MAX_SPRITE || sh > MAX_SPRITE) return;
@@ -360,6 +404,29 @@ export class GuestCursorSpriteTracker {
 		sprite.id = this.nextId++;
 		this.tentative = { sprite, x: kx, y: ky };
 	}
+}
+
+function maskPixels(s: GuestCursorSprite): number {
+	let n = 0;
+	for (let i = 0; i < s.mask.length; i++) n += s.mask[i];
+	return n;
+}
+
+// every pixel of A is a pixel of B with the same color, both placed by their hot spots
+function isPieceOf(a: GuestCursorSprite, b: GuestCursorSprite): boolean {
+	if (a === b) return false;
+	for (let j = 0; j < a.height; j++) {
+		for (let i = 0; i < a.width; i++) {
+			const ai = j * a.width + i;
+			if (!a.mask[ai]) continue;
+			const bx = i - a.hotX + b.hotX;
+			const by = j - a.hotY + b.hotY;
+			if (bx < 0 || by < 0 || bx >= b.width || by >= b.height) return false;
+			const bi = by * b.width + bx;
+			if (!b.mask[bi] || b.colors[bi] !== a.colors[ai]) return false;
+		}
+	}
+	return true;
 }
 
 function sameSprite(a: GuestCursorSprite, b: GuestCursorSprite): boolean {

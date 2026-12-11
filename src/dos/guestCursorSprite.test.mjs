@@ -113,3 +113,48 @@ test('leaves frames alone without a kernel cursor position', () => {
 	assert.deepEqual(px, painted);
 	assert.notDeepEqual(px, before);
 });
+
+// an arrow learned over white (its white fill matches the background there) is only the
+// outline; over the desktop the whole arrow shows and must replace it, or the host shows a
+// cropped cursor and the white fill stays painted in the frame
+test('replaces a sprite learned with pieces missing by the whole cursor', () => {
+	const t = new GuestCursorSpriteTracker();
+	const whiteBox = (px) => {
+		const u = new Uint32Array(px.buffer);
+		for (let y = 20; y < 75; y++) for (let x = 20; x < 95; x++) u[y * W + x] = 0xffffffff;
+	};
+	const frame = (x, y, white) => {
+		const px = desktop();
+		if (white) whiteBox(px);
+		const clean = paint(px, x, y);
+		return { px, clean };
+	};
+	let f = frame(160, 120, true);
+	t.process(f.px, W, H, 0, H, { x: 160, y: 120 }, true);
+	// six moves over the white box, so the desktop on the right is cached as background again
+	for (const [x, y] of [[30, 25], [50, 40], [35, 30], [45, 35], [40, 45], [55, 30]]) {
+		f = frame(x, y, true);
+		t.process(f.px, W, H, 0, H, { x, y }, true);
+	}
+	const outline = t.getActive();
+	assert.ok(outline, 'the outline is learned over the white box');
+	const outlinePixels = outline.mask.reduce((a, b) => a + b, 0);
+	for (const [x, y] of [[150, 60], [170, 80], [150, 100], [165, 65]]) {
+		f = frame(x, y, true);
+		t.process(f.px, W, H, 0, H, { x, y }, true);
+	}
+	const whole = t.getActive();
+	assert.ok(whole);
+	assert.ok(whole.mask.reduce((a, b) => a + b, 0) > outlinePixels, 'the whole arrow replaced the outline');
+	assert.deepEqual(new Uint32Array(f.px.buffer), f.clean, 'the white fill is erased too');
+});
+
+test('never learns a cursor cut off by the screen edge', () => {
+	const t = new GuestCursorSpriteTracker();
+	for (const [x, y] of [[150, 100], [W - 6, 40], [W - 6, 60], [W - 6, 80]]) {
+		const px = desktop();
+		paint(px, x, y);
+		t.process(px, W, H, 0, H, { x, y }, true);
+	}
+	assert.equal(t.getActive(), null, 'only 6 of 11 columns were ever on screen');
+});
