@@ -408,6 +408,22 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 		return lo;
 	}
 
+	// every packId whose extents overlap [lba, lba + count), loaded or not, in disk order;
+	// the boot trace records these as the guest's disk working set
+	collectPackIdsForRange(lba: number, count: number): number[] {
+		if (count <= 0 || this.extentCount === 0) return [];
+		const endLba = lba + count;
+		const ext = this.extents;
+		const out: number[] = [];
+		for (let idx = this.findFirstExtentAtOrAfter(lba); idx < this.extentCount; idx++) {
+			const base = idx << 2;
+			if (ext[base] >= endLba) break;
+			const packId = ext[base + 2];
+			if (packId < this.packs.length && !out.includes(packId)) out.push(packId);
+		}
+		return out;
+	}
+
 	// Collect all unloaded packIds whose extents overlap [lba, lba + count).
 	collectMissingPackIdsForRange(lba: number, count: number): number[] {
 		if (count <= 0 || this.extentCount === 0) return [];
