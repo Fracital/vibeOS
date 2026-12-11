@@ -1,0 +1,25 @@
+upstream: KrunkNative, client/src/html (engine/, html_dom_core.c, html_ui.c, html_ui_backend.h)
+commit:   07c2aa156613f14c3d3d5620f694ff0f5e23fdde (2026-11-25 00:18:33 +0000), the last commit
+          touching client/src/html when the engine was copied on 2026-12-11
+third_party/: the same upstream copies KrunkNative vendors under client/lib/ (see third_party/README.txt)
+
+Not copied: engine/tests/ (they open a GLFW window and a GL context and read fixtures from the
+KrunkNative tree), web_dom.c and stub.c (the browser-DOM and stub backends of html_ui), ui_test.c.
+
+Local changes against that commit, by file:
+  engine.c, image.c, text.c, video.c   GL texture calls go through vh_tex.h, GLFW host calls
+                                       (clock, clipboard, cursor) through vh_platform.h
+  layout_flex.c                        flex baseline alignment
+  css_values.c                         calc(), min(), max(), clamp() as rgb()/hsl() components
+  paint.c, paint.h                     canvas background from the root or <body> (CSS
+                                       Backgrounds 3 section 2.11.2)
+  engine.h                             engine_set_sw_target(), engine_set_first_page()
+  events.h                             EV_BUTTON_LAST and key constants the host used from GLFW
+  dom_ops.c, svg.c, webp.c, video.h    include paths only
+  new: sw_backend.c/h                  software rasterizer for display lists (CPU port of
+                                       shaders/html_ui.frag), band-parallel
+  new: vh_tex.c/h, vh_tex_gl.c         texture store: CPU RGBA for the software backend, GL
+                                       textures for the optional GL build
+  new: vh_platform.c/h                 host services without GLFW
+  new: knv.c/h                         the KrunkNative helpers the engine used from client/src
+  core/vibe_html.c, include/vibe_html.h  public API: open a page, render to RGBA8

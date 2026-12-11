@@ -5,9 +5,10 @@
 // scrollbars hidden, so every difference is the engine's.
 //
 // Per page it writes chrome.png, vibe.png and diff.png (Chromium's render dimmed to gray,
-// pixels over the threshold in red) and prints: pixels differing at all, pixels over the
-// threshold (max channel difference), mean absolute error per channel, and vibe-html's
-// load and frame times.
+// pixels over the threshold in red) and prints: pixels differing at all, pixels whose max
+// channel difference is over 8 and over the threshold, the same over-threshold share
+// against live.png (the running desktop the snapshot came from, diff-live.png), mean
+// absolute error per channel, and vibe-html's load and frame times.
 //
 // Usage (browser slot):
 //   /home/dev/.cache/vibeos-coord/slot browser node tooling/vibe-html-diff.mjs
@@ -77,7 +78,7 @@ const encodePng = (rgba, w, h) => {
 const toRgba = (img) => img.data;
 
 const compare = (a, b, w, h) => {
-	let differ = 0, over = 0, sum = 0;
+	let differ = 0, over8 = 0, over = 0, sum = 0;
 	const diff = new Uint8Array(w * h * 4);
 	for (let i = 0; i < w * h; i++) {
 		const o = i * 4;
@@ -88,6 +89,7 @@ const compare = (a, b, w, h) => {
 			if (d > m) m = d;
 		}
 		if (m > 0) differ++;
+		if (m > 8) over8++;
 		const gray = Math.round((a[o] * 0.299 + a[o + 1] * 0.587 + a[o + 2] * 0.114) * 0.35 + 140);
 		if (m > threshold) {
 			over++;
@@ -100,7 +102,7 @@ const compare = (a, b, w, h) => {
 		diff[o + 3] = 255;
 	}
 	const n = w * h;
-	return { differPct: (100 * differ) / n, overPct: (100 * over) / n, meanAbs: sum / (n * 3), diff };
+	return { differPct: (100 * differ) / n, over8Pct: (100 * over8) / n, overPct: (100 * over) / n, meanAbs: sum / (n * 3), diff };
 };
 
 const scenes = readdirSync(pagesDir).filter((d) => existsSync(join(pagesDir, d, 'index.html')) && (!only || only.has(d)));
@@ -138,10 +140,22 @@ try {
 			throw Error(`${scene}: size ${chrome.width}x${chrome.height} vs ${vibe.width}x${vibe.height}`);
 		const r = compare(toRgba(chrome), toRgba(vibe), chrome.width, chrome.height);
 		writeFileSync(join(sceneOut, 'diff.png'), encodePng(r.diff, chrome.width, chrome.height));
+		// the live desktop the snapshot came from: what is left over is the snapshot's loss
+		// (canvases as images, state the static page cannot hold), plus the engine's own
+		let live = null;
+		if (existsSync(join(dir, 'live.png'))) {
+			const shot = decodePng(readFileSync(join(dir, 'live.png')));
+			if (shot.width === vibe.width && shot.height === vibe.height) {
+				live = compare(toRgba(shot), toRgba(vibe), vibe.width, vibe.height);
+				writeFileSync(join(sceneOut, 'diff-live.png'), encodePng(live.diff, vibe.width, vibe.height));
+			}
+		}
 		const row = {
 			scene,
 			differPct: +r.differPct.toFixed(2),
+			over8Pct: +r.over8Pct.toFixed(2),
 			overThresholdPct: +r.overPct.toFixed(2),
+			liveOverThresholdPct: live ? +live.overPct.toFixed(2) : null,
 			meanAbs: +r.meanAbs.toFixed(2),
 			loadMs: timing ? +timing[1] : null,
 			firstFrameMs: timing ? +timing[2] : null,
@@ -151,7 +165,7 @@ try {
 		};
 		results.push(row);
 		console.log(
-			`${scene.padEnd(12)} differ ${row.differPct.toFixed(2).padStart(6)}%  over ${threshold}: ${row.overThresholdPct.toFixed(2).padStart(6)}%  ` +
+			`${scene.padEnd(12)} differ ${row.differPct.toFixed(2).padStart(6)}%  over 8: ${row.over8Pct.toFixed(2).padStart(6)}%  over ${threshold}: ${row.overThresholdPct.toFixed(2).padStart(6)}%  vs live: ${String(row.liveOverThresholdPct).padStart(6)}%  ` +
 				`mean abs ${row.meanAbs.toFixed(2).padStart(5)}  vibe-html load ${row.loadMs} ms, first frame ${row.firstFrameMs} ms, ` +
 				`median ${row.medianFrameMs} ms, ${row.items} items`
 		);
