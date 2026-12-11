@@ -1358,6 +1358,19 @@ export function launchVmRuntime(
 				splashStatusText = '';
 				splashErrorText = '';
 				splashDownloadPct = 0;
+				// The preview is the restored state's first frame at the guest's own resolution
+				// (800x600 for XP), so the window takes that size now instead of when the state
+				// has finished loading: the window opened at its 642x502 default, the 800x600
+				// frame letterboxed inside it with black bars, then jumped when the guest's first
+				// frame arrived.
+				restorePreviewImg.onload = () => {
+					restorePreviewImg.onload = null;
+					const width = restorePreviewImg.naturalWidth;
+					const height = restorePreviewImg.naturalHeight;
+					if (restoreOverlayActive && !closed && width >= 320 && height >= 200) {
+						adjustWindowSize(true, { width, height });
+					}
+				};
 				restorePreviewImg.src = previewSrc;
 				restoreTitleEl.textContent = 'Restoring virtual machine...';
 				restoreSubEl.textContent = 'Loading saved state...';
@@ -2185,7 +2198,9 @@ export function launchVmRuntime(
 			});
 
 			// Adjust Window Size (Host+A): resize host DesktopWindow to fit guest display + chrome
-			const adjustWindowSize = (isAuto = false): void => {
+			// size: the display to fit instead of the guest's current one (the restored state's
+			// resolution, read from its preview while the state is still loading)
+			const adjustWindowSize = (isAuto = false, size?: { width: number; height: number }): void => {
 				if (fullscreenMode || seamlessMode) return;
 				if (isAuto) {
 					if (windowHandle.isMaximized() || userResizedWindow) {
@@ -2198,7 +2213,7 @@ export function launchVmRuntime(
 						windowHandle.toggleMaximize();
 					}
 				}
-				const native = session.getNativeDisplaySize();
+				const native = size ?? session.getNativeDisplaySize();
 				const crt = getCrtDisplaySize(native.width, native.height);
 				const factor = scaledMode || autoResizeGuest ? 1 : Math.max(0.5, scalePercent / 100);
 				const guestW = Math.round(crt.width * factor);
