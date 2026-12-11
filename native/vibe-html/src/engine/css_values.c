@@ -1593,6 +1593,18 @@ static int color_args(const CssToken *t, int n, double *args, int *is_pct, int *
         } else if (tok_is_ident(k, "none")) {
             if (c >= 4) return 0;
             args[c] = 0; is_pct[c] = 0; c++;
+        } else if (k->type == CSS_TOK_FUNCTION && c < 4) {
+            /* calc() / min() / max() / clamp() of numbers or of percentages: the desktop's window
+             * shadows are rgb(0 0 0 / calc(var(--xfwm-shadow-alpha) * 100%)) */
+            int j = i;
+            CalcVal v;
+            if (!calc_primary(t, n, &j, &v, 0) || v.node) return 0;
+            const int kind = calc_kind(&v);
+            if (kind == 4) { args[c] = v.num; is_pct[c] = 0; }
+            else if (kind == 2 || kind == 0) { args[c] = v.pct; is_pct[c] = 1; }
+            else return 0;
+            c++;
+            i = j - 1;
         } else return 0;
     }
     *count = c;
