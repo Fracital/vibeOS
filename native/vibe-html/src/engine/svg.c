@@ -416,6 +416,92 @@ static char *svg_rewrite_rgba(const char *text, const size_t len, size_t *out_le
     return out.p;
 }
 
+/* ---- gradient bounding-box fractions ------------------------------------------
+ * In objectBoundingBox units (the default) a plain number is a fraction of the box:
+ * x2="1" is its right edge.  nanosvg reads a unitless coordinate as user-space pixels, so
+ * the vibeBox About banner's x1="0" y1="0" x2="1" y2="1" gradient spanned one pixel and
+ * painted its last stop over the whole rect.  The fractions are rewritten as percentages,
+ * which nanosvg resolves against the box. */
+static char *svg_rewrite_gradient_units(const char *text, const size_t len, size_t *out_len) {
+    static const char *const coords[] = {"x1", "y1", "x2", "y2", "cx", "cy", "r", "fx", "fy"};
+    const char *end = text + len;
+    SvgBuf out = {0};
+    const char *copied = text;
+    int changed = 0;
+    for (const char *p = text; p < end; p++) {
+        if (*p != '<') continue;
+        const char *nm = p + 1, *ne = nm;
+        while (ne < end && svg_name_char(*ne)) ne++;
+        const size_t nl = (size_t) (ne - nm);
+        if (!((nl == 14 && !memcmp(nm, "linearGradient", 14)) || (nl == 14 && !memcmp(nm, "radialGradient", 14)))) continue;
+        const char *te = ne;
+        char quote = 0;
+        while (te < end && (quote || *te != '>')) {
+            if (quote && *te == quote) quote = 0;
+            else if (!quote && (*te == '"' || *te == '\'')) quote = *te;
+            te++;
+        }
+        if (te >= end) break;
+        te++;
+        int user_space = 0;
+        for (const char *q = ne; q + 14 < te; q++) user_space |= !memcmp(q, "userSpaceOnUse", 14);
+        if (user_space) {
+            p = te - 1;
+            continue;
+        }
+        svg_buf_put(&out, copied, (size_t) (ne - copied));
+        const char *q = ne;
+        while (q < te) {
+            const char *ws = q;
+            while (q < te && svg_space(*q)) q++;
+            const char *an = q;
+            while (q < te && svg_name_char(*q)) q++;
+            const size_t al = (size_t) (q - an);
+            if (!al || q >= te || *q != '=' || q + 1 >= te || (q[1] != '"' && q[1] != '\'')) {
+                svg_buf_put(&out, ws, (size_t) ((al ? q : q + (q < te)) - ws));
+                if (!al) q += q < te;
+                continue;
+            }
+            const char qc = q[1];
+            const char *v = q + 2, *ve = v;
+            while (ve < te && *ve != qc) ve++;
+            int coord = 0;
+            for (size_t i = 0; i < sizeof coords / sizeof coords[0]; i++) coord |= strlen(coords[i]) == al && !memcmp(an, coords[i], al);
+            char *num_end = NULL;
+            char vb[48];
+            const size_t vl = (size_t) (ve - v);
+            double f = 0;
+            if (coord && vl && vl < sizeof vb) {
+                memcpy(vb, v, vl);
+                vb[vl] = 0;
+                f = strtod(vb, &num_end);
+            }
+            if (coord && num_end && num_end != vb && *num_end == 0) {
+                char attr[96];
+                snprintf(attr, sizeof attr, "%.*s%.*s=\"%.6g%%\"", (int) (an - ws), ws, (int) al, an, f * 100.0);
+                svg_buf_str(&out, attr);
+                changed = 1;
+            } else {
+                svg_buf_put(&out, ws, (size_t) ((ve < te ? ve + 1 : ve) - ws));
+            }
+            q = ve < te ? ve + 1 : ve;
+        }
+        copied = te;
+        p = te - 1;
+    }
+    if (!changed || out.oom) {
+        free(out.p);
+        return NULL;
+    }
+    svg_buf_put(&out, copied, (size_t) (end - copied));
+    if (out.oom) {
+        free(out.p);
+        return NULL;
+    }
+    *out_len = out.n;
+    return out.p;
+}
+
 /* ------------------------------------------------------------------ masks,
  * clip paths and shadow filters.  nanosvg has none of them (it even draws the
  * shapes inside <mask> / <clipPath> as ordinary ones), so at load time the
@@ -920,9 +1006,12 @@ static SvgImage *svg_image_parse(const char *text, const size_t len) {
 
 SvgImage *svg_image_create(const unsigned char *bytes, const size_t len) {
     if (!bytes || !len) return NULL;
-    size_t rewritten_len = 0;
+    size_t rewritten_len = 0, units_len = 0;
     char *rewritten = svg_rewrite_rgba((const char *) bytes, len, &rewritten_len);
-    SvgImage *svg = rewritten ? svg_image_parse(rewritten, rewritten_len) : svg_image_parse((const char *) bytes, len);
+    const char *text = rewritten ? rewritten : (const char *) bytes;
+    char *units = svg_rewrite_gradient_units(text, rewritten ? rewritten_len : len, &units_len);
+    SvgImage *svg = units ? svg_image_parse(units, units_len) : svg_image_parse(text, rewritten ? rewritten_len : len);
+    free(units);
     free(rewritten);
     return svg;
 }

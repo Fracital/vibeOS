@@ -8,7 +8,8 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { dirname, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
@@ -24,6 +25,7 @@ registerHooks({
 
 const REPO_ROOT = process.env.VIBEOS_ROOT ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const { VibeDosMachine, inspectVibeDosSnapshot } = await import(resolve(REPO_ROOT, 'src/dos/vibeDos.ts'));
+const { CatalogExtentBlockDevice, parseCatalogExtentMap } = await import(resolve(REPO_ROOT, 'src/dos/catalogExtentBlockDevice.ts'));
 const { encodePreviewPng } = await import(resolve(REPO_ROOT, 'tooling/preview-png.mjs'));
 
 // set 1 make codes, the same table as rust/crates/vibe-box/src/main.rs
@@ -68,6 +70,21 @@ for (let i = 1; i < args.length; i++) {
 	const drive = d.startsWith('0x') ? parseInt(d.slice(2), 16) : Number(d);
 	vm.attachDiskImage(drive, new Uint8Array(readFileSync(p)), false);
 }
+// --vext URL: a streamed hard disk from the shared pack cache (the same file names as
+// legacy.rs load_pack), decompressed here with node's brotli
+for (let i = 1; i < args.length; i++) {
+	if (args[i] !== '--vext') continue;
+	const packCache = join(homedir(), '.cache/vibeos-vpack');
+	const cached = (url) => join(packCache, url.replace(/^https?:\/\//, '').replace(/[^A-Za-z0-9._-]+/g, '_'));
+	const load = (url) => {
+		const bytes = readFileSync(cached(url));
+		return new Uint8Array(url.endsWith('.br') ? zlib.brotliDecompressSync(bytes) : bytes);
+	};
+	const map = parseCatalogExtentMap(load(args[i + 1]));
+	const urls = map.packUrls.slice();
+	map.packUrls = map.packUrls.map((u) => u.replace(/\.br$/, ''));
+	vm.attachHda(new CatalogExtentBlockDevice(map, { readOnly: false, syncPackLoader: (id) => load(urls[id]) }), false);
+}
 vm.restoreState(raw);
 const tRestore = performance.now();
 console.log(`decode ${(tDecode - t0).toFixed(1)} ms, restore ${(tRestore - tDecode).toFixed(1)} ms`);
@@ -96,7 +113,7 @@ const typeKey = (code) => {
 
 for (let i = 1; i < args.length; i++) {
 	const a = args[i];
-	if (a === '--disk' || a === '--cpus') {
+	if (a === '--disk' || a === '--cpus' || a === '--vext') {
 		i++;
 	} else if (a === '--run') {
 		const r = runFor(Number(args[++i]), null);

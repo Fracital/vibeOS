@@ -22,6 +22,7 @@ mod devtools;
 mod engine;
 mod legacy;
 mod snapcache;
+mod ui;
 mod vext;
 mod window;
 
@@ -74,6 +75,8 @@ engines:
 
 options:
   --window                 open a GTK4 window: framebuffer, keyboard and mouse, perf overlay (F12)
+  --html-ui                with --window: draw the VM window chrome (menus, LED status bar) with
+                           vibe-html from the browser vibeBox's CSS (tooling/vibebox-ui-capture.mjs)
   --seconds N              close the window after N seconds (with --window-screenshot PATH: save it first)
   --cpus N                 CPU count (presets set it)
   --disk N=img             attach an image as BIOS drive N (0 floppy, 0x80 hard disk);
@@ -103,6 +106,7 @@ pub struct RunOpts {
 	pub title: String,
 	pub window_screenshot: Option<String>,
 	pub window_seconds: Option<f64>,
+	pub html_ui: bool,
 	pub engine: EngineKind,
 	pub snapshot: String,
 	pub cpus: u32,
@@ -211,6 +215,7 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 		title: String::new(),
 		window_screenshot: None,
 		window_seconds: None,
+		html_ui: false,
 		engine: EngineKind::Rust,
 		snapshot: String::new(),
 		cpus: 0,
@@ -253,6 +258,7 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 			"--legacy" => o.engine = EngineKind::Legacy,
 			"--window" => o.window = true,
 			"--window-screenshot" => o.window_screenshot = Some(val()?),
+			"--html-ui" => o.html_ui = true,
 			"--seconds" => o.window_seconds = Some(val()?.parse().map_err(|_| "--seconds needs a number")?),
 			"--headless" => o.window = false,
 			"--cpus" => o.cpus = val()?.parse().map_err(|_| "--cpus needs a number")?,
@@ -420,6 +426,9 @@ fn run_node(o: &RunOpts) -> ExitCode {
 	for (d, p) in &o.disks {
 		cmd.arg("--disk").arg(format!("{d}={p}"));
 	}
+	if let Some(v) = &o.vext {
+		cmd.arg("--vext").arg(v);
+	}
 	for (f, v) in &o.steps {
 		cmd.arg(f).arg(v);
 	}
@@ -513,6 +522,13 @@ fn main() -> ExitCode {
 	let args: Vec<String> = std::env::args().skip(1).collect();
 	match args.first().map(String::as_str) {
 		Some("list") => list(),
+		Some("ui") => match ui::main(&args[1..]) {
+			Ok(()) => ExitCode::SUCCESS,
+			Err(e) => {
+				eprintln!("vibebox ui: {e}");
+				ExitCode::FAILURE
+			}
+		},
 		Some("bundle") => match legacy::ensure_bundle(true) {
 			Ok(p) => {
 				println!("{}", p.display());

@@ -196,6 +196,8 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 	};
 	let title = format!("{} - vibeBox", o.title);
 	let shot = o.window_screenshot.clone();
+	let html_ui = o.html_ui;
+	let vm_title = o.title.clone();
 	let close_after = o.window_seconds;
 	let app = gtk::Application::builder().application_id("al.fracit.vibebox").flags(gio::ApplicationFlags::NON_UNIQUE).build();
 	let txa = tx.clone();
@@ -242,8 +244,10 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 		status.set_margin_bottom(3);
 		let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
 		vbox.append(&bar);
+		bar.set_visible(!html_ui);
 		vbox.append(&overlay);
 		vbox.append(&status);
+		status.set_visible(!html_ui);
 		win.set_child(Some(&vbox));
 
 		let css = gtk::CssProvider::new();
@@ -292,16 +296,26 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 
 		// mouse: widget coordinates mapped through the Contain fit to guest pixels
 		let mouse_state = Arc::new(Mutex::new((0i32, 0i32, 0u8)));
+		// with --html-ui the picture shows the whole vibe-html page: (page w, page h, canvas box)
+		let page_geom: Arc<Mutex<Option<(f64, f64, f64, f64, f64, f64)>>> = Arc::new(Mutex::new(None));
 		let to_guest = {
-			let (pic, sh) = (picture.clone(), shared.clone());
+			let (pic, sh, pg) = (picture.clone(), shared.clone(), page_geom.clone());
 			move |x: f64, y: f64| -> (i32, i32) {
 				let (fw, fh) = {
 					let s = sh.lock().unwrap();
 					(s.w.max(1) as f64, s.h.max(1) as f64)
 				};
 				let (ww, wh) = (pic.width() as f64, pic.height() as f64);
-				let scale = (ww / fw).min(wh / fh).max(1e-6);
-				let (ox, oy) = ((ww - fw * scale) / 2.0, (wh - fh * scale) / 2.0);
+				let (mut x, mut y, mut bw, mut bh) = (x, y, ww, wh);
+				if let Some((pw, ph, cx, cy, cw, ch)) = *pg.lock().unwrap() {
+					// widget -> page (Contain fit), then page -> canvas box
+					let s = (ww / pw).min(wh / ph).max(1e-6);
+					x = (x - (ww - pw * s) / 2.0) / s - cx;
+					y = (y - (wh - ph * s) / 2.0) / s - cy;
+					(bw, bh) = (cw, ch);
+				}
+				let scale = (bw / fw).min(bh / fh).max(1e-6);
+				let (ox, oy) = ((bw - fw * scale) / 2.0, (bh - fh * scale) / 2.0);
 				((((x - ox) / scale).clamp(0.0, fw - 1.0)) as i32, (((y - oy) / scale).clamp(0.0, fh - 1.0)) as i32)
 			}
 		};
@@ -345,6 +359,9 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 		let opened = Instant::now();
 		{
 			let (sh, st, pf, w2, shot, app2) = (shared.clone(), status.clone(), perf.clone(), win.clone(), shot.clone(), app.clone());
+			let chrome: std::cell::RefCell<Option<crate::ui::HtmlChrome>> = std::cell::RefCell::new(None);
+			let chrome_failed = std::cell::Cell::new(false);
+			let (pg, vm_title) = (page_geom.clone(), vm_title.clone());
 			picture.add_tick_callback(move |pic, _| {
 				let mut s = sh.lock().unwrap();
 				if let Some(err) = s.error.take() {
@@ -354,7 +371,30 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 				if s.serial != last_gen.get() && s.w > 0 {
 					last_gen.set(s.serial);
 					let bytes: &[u8] = unsafe { std::slice::from_raw_parts(s.frame.as_ptr() as *const u8, s.frame.len() * 4) };
-					let tex = gdk::MemoryTexture::new(s.w as i32, s.h as i32, gdk::MemoryFormat::R8g8b8x8, &glib::Bytes::from(bytes), (s.w * 4) as usize);
+					let mut chrome = chrome.borrow_mut();
+					if html_ui && chrome.is_none() && !chrome_failed.get() {
+						match crate::ui::HtmlChrome::open(&vm_title, s.w, s.h) {
+							Ok(c) => {
+								if let Some(r) = c.canvas_rect() {
+									*pg.lock().unwrap() = Some((c.w as f64, c.h as f64, r.x as f64, r.y as f64, r.w as f64, r.h as f64));
+								}
+								*chrome = Some(c);
+							}
+							Err(err) => {
+								chrome_failed.set(true);
+								eprintln!("vibebox: --html-ui: {err}; showing the plain frame");
+							}
+						}
+					}
+					let tex = match chrome.as_mut() {
+						Some(c) => {
+							let opaque: Vec<u8> = bytes.chunks(4).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+							let msg = s.status.split("  |  ").next().unwrap_or("Running").to_string();
+							let (page, _) = c.frame(&opaque, s.w, s.h, &msg);
+							gdk::MemoryTexture::new(c.w as i32, c.h as i32, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from(&page[..]), (c.w * 4) as usize)
+						}
+						None => gdk::MemoryTexture::new(s.w as i32, s.h as i32, gdk::MemoryFormat::R8g8b8x8, &glib::Bytes::from(bytes), (s.w * 4) as usize),
+					};
 					pic.set_paintable(Some(&tex));
 				}
 				if !s.status.is_empty() {
