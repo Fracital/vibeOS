@@ -18,3 +18,4 @@ codegen-units = 16
 
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
