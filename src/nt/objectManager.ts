@@ -1151,24 +1151,29 @@ export class NtObjectManager {
 			`${driveC}/Temp`,
 		];
 
-		for (const dir of dirs) {
-			if (!(await fs.exists(dir))) {
-				await fs.mkdir(dir, { recursive: true });
-			}
-		}
-
+		// one recursive mkdir per leaf directory, all in flight at once: on the OPFS
+		// guest fs every call queues behind the desktop's own file traffic, and the
+		// serial exists-then-mkdir walk cost about a second of each desktop launch
+		const leaves = dirs.filter((d) => !dirs.some((other) => other.startsWith(`${d}/`)));
 		const winIni = `${driveC}/Windows/win.ini`;
-		if (!(await fs.exists(winIni))) {
-			await fs.writeFile(
-				winIni,
-				'[windows]\r\nload=\r\nrun=\r\n[Desktop]\r\nWallpaper=(None)\r\n[LiberNT]\r\nRuntime=nt-compat-ts\r\n',
-			);
-		}
-
 		const hostsPath = `${driveC}/Windows/System32/drivers/etc/hosts`;
-		if (!(await fs.exists(hostsPath))) {
-			await fs.writeFile(hostsPath, '127.0.0.1 localhost\r\n::1 localhost\r\n');
-		}
+		await Promise.all(
+			leaves.map((dir) =>
+				fs.mkdir(dir, { recursive: true }).catch(async (err: unknown) => {
+					if (!(await fs.exists(dir))) throw err;
+				}),
+			),
+		);
+		const [hasWinIni, hasHosts] = await Promise.all([fs.exists(winIni), fs.exists(hostsPath)]);
+		await Promise.all([
+			hasWinIni
+				? undefined
+				: fs.writeFile(
+						winIni,
+						'[windows]\r\nload=\r\nrun=\r\n[Desktop]\r\nWallpaper=(None)\r\n[LiberNT]\r\nRuntime=nt-compat-ts\r\n',
+					),
+			hasHosts ? undefined : fs.writeFile(hostsPath, '127.0.0.1 localhost\r\n::1 localhost\r\n'),
+		]);
 
 		this.bootstrapped = true;
 	}

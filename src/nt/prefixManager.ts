@@ -226,6 +226,28 @@ async function ensureDir(fs: NtFsLike, dirPath: string): Promise<void> {
 	await fs.mkdir(dirPath, { recursive: true });
 }
 
+// creates every directory in DIRS with one recursive mkdir per leaf, all in
+// flight at once. On the OPFS guest fs each call waits behind the desktop's own
+// file traffic (30 to 70 ms each while the session boots), so the serial
+// exists-then-mkdir walk over the skeleton cost 2 to 3 s of every Windows
+// desktop launch.
+export async function ensureDirs(fs: NtFsLike, dirs: Iterable<string>): Promise<void> {
+	const all = new Set([...dirs].map((d) => d.replace(/\/+$/, '')).filter(Boolean));
+	const ancestors = new Set<string>();
+	for (const d of all) {
+		for (let i = d.lastIndexOf('/'); i > 0; i = d.lastIndexOf('/', i - 1)) ancestors.add(d.slice(0, i));
+	}
+	const leaves = [...all].filter((d) => !ancestors.has(d));
+	await Promise.all(
+		leaves.map((d) =>
+			fs.mkdir(d, { recursive: true }).catch(async (err: unknown) => {
+				// an fs whose recursive mkdir rejects an existing directory
+				if (!(await fs.exists(d))) throw err;
+			}),
+		),
+	);
+}
+
 function parentDirOf(posixPath: string): string {
 	const idx = posixPath.lastIndexOf('/');
 	return idx > 0 ? posixPath.slice(0, idx) : '/';
@@ -1335,23 +1357,18 @@ export class WindowsPrefixManager {
 
 		onProgress?.({ stage: 'skeleton', detail: `Creating ${id} prefix skeleton`, completed: 0, total: 4 });
 		const skeletonDirs = getBaseSkeletonDirectories(id);
-		await ensureDir(fs, prefixPath);
-		let directoryCount = 0;
-		for (const relDir of skeletonDirs) {
-			await ensureDir(fs, `${prefixPath}/${relDir}`);
-			directoryCount++;
-		}
+		// the skeleton, the metadata read and the catalog fetches below do not depend
+		// on each other, so they overlap instead of queueing one fs call at a time
+		const skeletonReady = ensureDirs(fs, [prefixPath, ...skeletonDirs.map((relDir) => `${prefixPath}/${relDir}`)]);
+		skeletonReady.catch(() => {});
+		let directoryCount = skeletonDirs.length;
 
 		// Preserve any existing prefix.json metadata (e.g., previously cached binaries or installed packages).
-		let existingMeta: Partial<WindowsPrefixMetadata> | null = null;
 		const metaPath = `${prefixPath}/prefix.json`;
-		if (await fs.exists(metaPath)) {
-			try {
-				existingMeta = JSON.parse(await fs.readFile(metaPath)) as Partial<WindowsPrefixMetadata>;
-			} catch {
-				existingMeta = null;
-			}
-		}
+		const existingMetaRead = fs
+			.readFile(metaPath)
+			.then((text) => JSON.parse(text) as Partial<WindowsPrefixMetadata>)
+			.catch(() => null);
 
 		let catalog: OsCatalog | null = null;
 		let fsTree: OsFsTree | null = null;
@@ -1362,15 +1379,15 @@ export class WindowsPrefixManager {
 			localRootFs: this.catalogOptions.localRootFs ?? fs,
 		};
 
-		const loadedFromLocalBundle = await hasLocalOsCatalog(id, localAwareOptions);
-
-		try {
-			catalog = await fetchOsCatalog(id, localAwareOptions);
-		} catch {
-			offlineFallback = true;
-		}
+		const [loadedFromLocalBundle, fetchedCatalog] = await Promise.all([
+			hasLocalOsCatalog(id, localAwareOptions),
+			fetchOsCatalog(id, localAwareOptions).catch(() => null),
+		]);
+		catalog = fetchedCatalog;
+		if (!catalog) offlineFallback = true;
 
 		onProgress?.({ stage: 'fs-tree', detail: `Downloading ${id} filesystem tree`, completed: 1, total: 4 });
+		let treeDirsReady: Promise<void> = Promise.resolve();
 		try {
 			const shouldFetchFsTree =
 				!loadedFromLocalBundle ||
@@ -1379,12 +1396,16 @@ export class WindowsPrefixManager {
 				(await fs.exists(`${SHARED_CATALOG_ROOT}/${id}/fs-tree.json`));
 			if (shouldFetchFsTree) {
 				fsTree = await fetchOsFsTree(id, localAwareOptions);
+				const treeDirs: string[] = [];
 				for (const relDir of fsTree.directories) {
 					const safeRel = normalizeCatalogRelPath(relDir);
 					if (!safeRel) continue;
-					await ensureDir(fs, `${prefixPath}/drive_c/${safeRel}`);
-					directoryCount++;
+					treeDirs.push(`${prefixPath}/drive_c/${safeRel}`);
 				}
+				directoryCount += treeDirs.length;
+				// nothing below reads these directories back, so they finish in the background
+				// and are awaited only before the prefix is handed out
+				treeDirsReady = ensureDirs(fs, treeDirs).catch(() => {});
 			}
 		} catch {
 			// fs-tree.json is optional when offline or not yet uploaded.
@@ -1413,29 +1434,26 @@ export class WindowsPrefixManager {
 
 		if (catalog && catalog.hives.length > 0) {
 			const hivesDir = `${prefixPath}/hives`;
-			await ensureDir(fs, hivesDir);
-			for (const hiveEntry of catalog.hives) {
-				const safeHiveFile = hiveEntry.name.replace(/[^A-Za-z0-9._-]/g, '_');
-				const vfsHivePath = `${hivesDir}/${safeHiveFile.endsWith('.hive') ? safeHiveFile : `${safeHiveFile}.hive`}`;
+			await skeletonReady;
+			// read (or fetch and cache) every hive at once, then mount them in catalog order
+			const loaded = await Promise.all(
+				catalog.hives.map(async (hiveEntry) => {
+					const safeHiveFile = hiveEntry.name.replace(/[^A-Za-z0-9._-]/g, '_');
+					const vfsHivePath = `${hivesDir}/${safeHiveFile.endsWith('.hive') ? safeHiveFile : `${safeHiveFile}.hive`}`;
+					let hiveBytes: Uint8Array | null = await fs.readFileBytes(vfsHivePath).catch(() => null);
+					if (!hiveBytes || hiveBytes.byteLength === 0) {
+						try {
+							hiveBytes = await fetchOsHiveBytes(id, hiveEntry, this.catalogOptions);
+							await fs.writeFileBytes(vfsHivePath, hiveBytes);
+						} catch {
+							hiveBytes = null;
+						}
+					}
+					return { hiveEntry, vfsHivePath, hiveBytes };
+				}),
+			);
+			for (const { hiveEntry, vfsHivePath, hiveBytes } of loaded) {
 				const mountPoint = hiveEntry.mountPoint || resolveStandardHiveMountPoint(hiveEntry.name);
-				let hiveBytes: Uint8Array | null = null;
-
-				if (await fs.exists(vfsHivePath)) {
-					try {
-						hiveBytes = await fs.readFileBytes(vfsHivePath);
-					} catch {
-						hiveBytes = null;
-					}
-				}
-				if (!hiveBytes) {
-					try {
-						hiveBytes = await fetchOsHiveBytes(id, hiveEntry, this.catalogOptions);
-						await fs.writeFileBytes(vfsHivePath, hiveBytes);
-					} catch {
-						hiveBytes = null;
-					}
-				}
-
 				if (hiveBytes && isRegfHive(hiveBytes)) {
 					try {
 						const mountRes = mountRegfHiveLazy(registry, mountPoint, hiveBytes);
@@ -1458,9 +1476,9 @@ export class WindowsPrefixManager {
 		if (mountedHiveBlobs.length > 0) {
 			this.memoryHives.set(id, mountedHiveBlobs);
 		}
-		await registry.save(fs, true);
 
 		onProgress?.({ stage: 'packages', detail: `Composing ${id} catalog packages`, completed: 3, total: 4 });
+		const existingMeta = await existingMetaRead;
 		const installedPackages = new Set<string>(existingMeta?.installedPackages ?? []);
 		if (catalog) {
 			for (const pkg of catalog.packages) {
@@ -1491,7 +1509,6 @@ export class WindowsPrefixManager {
 			provisionedAt: new Date().toISOString(),
 			...(offlineFallback ? { offlineFallback: true } : {}),
 		};
-		await fs.writeFile(metaPath, JSON.stringify(metadata, null, 2));
 
 		const shadowFs = new CatalogShadowFs({
 			osId: id,
@@ -1503,19 +1520,26 @@ export class WindowsPrefixManager {
 			catalogOptions: localAwareOptions,
 			metadataIndex: preloadedMetadataIndex,
 		});
-		await shadowFs.loadOverlayJournal();
+		await skeletonReady;
+		await Promise.all([
+			registry.save(fs, true),
+			fs.writeFile(metaPath, JSON.stringify(metadata, null, 2)),
+			shadowFs.loadOverlayJournal(),
+		]);
 
 		// Persist compact catalog metadata index into the prefix and shared catalog store
-		// so VMs and Explorer never have to re-fetch metadata over the network.
+		// so VMs and Explorer never have to re-fetch metadata over the network. A cache
+		// for later sessions, so this one does not wait for it.
 		const serializedMeta = JSON.stringify(shadowFs.getMetadataIndex().toJSON());
-		await fs.writeFile(`${prefixPath}/${CATALOG_META_FILENAME}`, serializedMeta).catch(() => {});
-		try {
+		void fs.writeFile(`${prefixPath}/${CATALOG_META_FILENAME}`, serializedMeta).catch(() => {});
+		void (async () => {
 			const sharedDir = `${SHARED_CATALOG_ROOT}/${id}`;
-			await ensureDir(fs, sharedDir);
+			await fs.mkdir(sharedDir, { recursive: true });
 			await fs.writeFile(`${sharedDir}/${CATALOG_META_FILENAME}`, serializedMeta);
-		} catch {
+		})().catch(() => {
 			// Shared rootfs catalog directory may be read-only in some environments.
-		}
+		});
+		await treeDirsReady;
 
 		onProgress?.({ stage: 'done', detail: `${id} prefix ready`, completed: 4, total: 4 });
 		return {
