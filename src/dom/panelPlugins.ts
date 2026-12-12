@@ -7,6 +7,7 @@ import { xfconf, panelPluginTypes, panelWindowDefaults } from './xfconf';
 import type { PanelPluginTypeName, XfconfAtom } from './xfconf';
 import { createDirectoryMenu } from './directoryMenu';
 import { createMouseLockDomButton } from './pointerLockCursor';
+import { attachClockCalendar } from './clockCalendar';
 import {
 	formatPanelPosition,
 	panelHideEdge,
@@ -220,6 +221,7 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 		openFile: options.openFile,
 		openTerminal: options.openTerminal,
 	});
+	attachClockCalendar(options.clock);
 	const singletons: Partial<Record<PanelPluginTypeName, HTMLElement>> = {
 		applicationsmenu: options.applications,
 		docklike: options.tasks,

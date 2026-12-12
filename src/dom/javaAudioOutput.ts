@@ -3,6 +3,8 @@
 // blocks and this module plays them through an AudioWorklet ring buffer, or a ScriptProcessorNode
 // where AudioWorklet is missing (insecure context, old engines).
 
+import { attachAudioGain } from './audioMixer';
+
 // ring sizes in frames are derived from the context rate: 2 s of capacity, playback starts or
 // restarts after 40 ms are buffered, and latency above 300 ms is trimmed
 const RING_SECONDS = 2;
@@ -64,6 +66,8 @@ registerProcessor('vibe-java-audio', VibeJavaAudio);
 
 export class JavaAudioOutput {
 	readonly ctx: AudioContext;
+	private readonly masterGain: GainNode;
+	private detachMixer: (() => void) | null = null;
 	private node: AudioWorkletNode | ScriptProcessorNode | null = null;
 	// blocks that arrive before the worklet module has loaded
 	private early: Float32Array[] = [];
@@ -79,6 +83,9 @@ export class JavaAudioOutput {
 
 	private constructor(ctx: AudioContext) {
 		this.ctx = ctx;
+		this.masterGain = ctx.createGain();
+		this.masterGain.connect(ctx.destination);
+		this.detachMixer = attachAudioGain(ctx, this.masterGain, 'Java Audio');
 		this.cap = Math.ceil(ctx.sampleRate * RING_SECONDS);
 		this.prebuffer = Math.ceil(ctx.sampleRate * PREBUFFER_SECONDS);
 		this.maxFill = Math.ceil(ctx.sampleRate * MAX_LATENCY_SECONDS);
@@ -110,7 +117,7 @@ export class JavaAudioOutput {
 					outputChannelCount: [2],
 					processorOptions: { cap: this.cap, prebuffer: this.prebuffer, maxFill: this.maxFill },
 				});
-				node.connect(this.ctx.destination);
+				node.connect(this.masterGain);
 				this.node = node;
 				for (const block of this.early) node.port.postMessage(block, [block.buffer]);
 				this.early = [];
@@ -125,7 +132,7 @@ export class JavaAudioOutput {
 		this.ring = new Float32Array(this.cap * 2);
 		const sp = this.ctx.createScriptProcessor(2048, 0, 2);
 		sp.onaudioprocess = (e) => this.renderFallback(e.outputBuffer);
-		sp.connect(this.ctx.destination);
+		sp.connect(this.masterGain);
 		this.node = sp;
 		for (const block of this.early) this.pushFallback(block);
 		this.early = [];
@@ -194,9 +201,12 @@ export class JavaAudioOutput {
 		this.early = [];
 		try {
 			this.node?.disconnect();
+			this.masterGain.disconnect();
 		} catch {
 			// already disconnected
 		}
+		this.detachMixer?.();
+		this.detachMixer = null;
 		this.node = null;
 		void this.ctx.close().catch(() => undefined);
 	}

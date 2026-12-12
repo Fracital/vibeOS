@@ -12,6 +12,7 @@ import type { PanelPopup, PanelMenuEntry } from './panelContextMenu';
 import type { WorkspaceManager } from './workspaces';
 import { sessionAction } from './sessionActions';
 import type { SessionController } from './sessionActions';
+import { mountSystrayApplets } from './systrayApplets';
 
 export interface PanelPluginContext {
 	id: number;
@@ -802,16 +803,23 @@ export const createSeparatorPlugin = (context: PanelPluginContext): PanelPluginI
 	return { element, update, destroy: () => element.remove() };
 };
 
-// plugins/systray: the notification area. It holds the status notifier and
-// XEmbed tray items of running programs; vibeOS's HTML applications publish
-// none, so the area is empty, as upstream's is without tray items.
+// plugins/systray: the Status Tray notification area with built-in network,
+// audio volume and notification center / Do Not Disturb indicators.
 export const createSystrayPlugin = (context: PanelPluginContext): PanelPluginInstance => {
 	const element = create('div', 'vo-systray');
 	element.setAttribute('role', 'group');
 	element.setAttribute('aria-label', 'Notification Area');
+	const unmount = mountSystrayApplets(element);
 	const update = (): void => {
 		element.classList.toggle('vo-systray-square', pluginProperty<boolean>(context.id, 'square-icons'));
 	};
 	update();
-	return { element, update, destroy: () => element.remove() };
+	return {
+		element,
+		update,
+		destroy() {
+			unmount();
+			element.remove();
+		},
+	};
 };

@@ -116,18 +116,29 @@ export const openAppFinder = (api: DesktopAPI): void => {
 				select(shown.find((entry) => entry.id === selected?.id) ?? shown[0] ?? null);
 			};
 			search.addEventListener('input', draw);
-			search.addEventListener('keydown', (event) => {
-				if (event.key === 'Enter') {
+			const handleKey = (event: KeyboardEvent): void => {
+				if (event.key === 'Escape') {
+					event.preventDefault();
+					event.stopPropagation();
+					win.close();
+					return;
+				}
+				if (event.key === 'Enter' && (event.target === search || list.contains(event.target as Node))) {
 					event.preventDefault();
 					run(selected);
-				} else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+				} else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+					if (event.target === search && (event.key === 'Home' || event.key === 'End') && search.value.length > 0) return;
 					event.preventDefault();
 					const index = shown.findIndex((entry) => entry.id === selected?.id);
-					const next = shown[Math.max(0, Math.min(shown.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))];
-					select(next ?? null);
+					let nextIndex = index;
+					if (event.key === 'Home') nextIndex = 0;
+					else if (event.key === 'End') nextIndex = shown.length - 1;
+					else nextIndex = Math.max(0, Math.min(shown.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+					select(shown[nextIndex] ?? null);
 					list.querySelector<HTMLElement>(`[aria-selected="true"]`)?.scrollIntoView({ block: 'nearest' });
 				}
-			});
+			};
+			root.addEventListener('keydown', handleKey);
 			launch.addEventListener('click', () => run(selected));
 			draw();
 			const stop = onApplicationsChanged(draw);

@@ -1,0 +1,374 @@
+/* XFCE Status Tray (systray) applets, popovers and desktop notification toasts. */
+.vo-systray {
+	display: flex;
+	align-items: center;
+	gap: 1px;
+	padding: 0 2px;
+}
+.vo-panel:not([data-mode='horizontal']) .vo-systray {
+	flex-direction: column;
+	padding: 2px 0;
+}
+.vo-systray-item {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-width: calc(var(--vo-panel-icon-size, 16px) + 6px);
+	height: var(--vo-panel-row-size, 26px);
+	padding: 0 3px;
+	border: 0;
+	border-radius: 2px;
+	background: transparent;
+	color: inherit;
+	cursor: var(--vo-cursor-default, default);
+}
+.vo-systray.vo-systray-square .vo-systray-item {
+	width: var(--vo-panel-row-size, 26px);
+	padding: 0;
+}
+.vo-systray-item:hover,
+.vo-systray-item:focus-visible,
+.vo-systray-item.vo-tray-open {
+	background: rgb(255 255 255 / 14%);
+}
+.vo-systray-icon {
+	width: var(--vo-panel-icon-size, 16px);
+	height: var(--vo-panel-icon-size, 16px);
+	object-fit: contain;
+	pointer-events: none;
+}
+.vo-systray-item.vo-systray-dnd .vo-systray-icon {
+	opacity: 0.45;
+	filter: grayscale(0.8);
+}
+.vo-systray-badge {
+	position: absolute;
+	top: 2px;
+	right: 1px;
+	min-width: 12px;
+	height: 12px;
+	padding: 0 2px;
+	border-radius: 6px;
+	background: #e04f4f;
+	color: #ffffff;
+	font-size: 9px;
+	font-weight: 700;
+	line-height: 12px;
+	text-align: center;
+	pointer-events: none;
+}
+.vo-systray-badge[hidden] {
+	display: none;
+}
+
+/* Shared tray popover card */
+.vo-tray-popover {
+	position: fixed;
+	z-index: 12600;
+	width: 280px;
+	padding: 10px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
+	border-radius: 3px;
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #383c4a)));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	box-shadow: 0 4px 14px rgb(0 0 0 / 35%);
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
+	user-select: none;
+}
+.vo-tray-popover.vo-tray-notifications {
+	width: 310px;
+}
+.vo-tray-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding-bottom: 6px;
+	margin-bottom: 8px;
+	border-bottom: 1px solid rgb(255 255 255 / 12%);
+}
+.vo-tray-section {
+	padding: 6px 0;
+	border-bottom: 1px solid rgb(255 255 255 / 8%);
+}
+.vo-tray-section:last-child {
+	border-bottom: 0;
+	padding-bottom: 0;
+}
+.vo-tray-section-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	margin-bottom: 4px;
+}
+.vo-tray-section-title {
+	font-size: 11px;
+	font-weight: 600;
+	opacity: 0.78;
+	margin-bottom: 4px;
+}
+.vo-tray-section-head .vo-tray-section-title {
+	margin-bottom: 0;
+}
+.vo-tray-kv {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	margin: 2px 0;
+	font-size: 11px;
+}
+.vo-tray-k {
+	opacity: 0.72;
+	flex: 0 0 auto;
+}
+.vo-tray-v {
+	text-align: right;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.vo-tray-mono {
+	font-family: var(--gtk-mono-font, monospace);
+	font-size: 11px;
+}
+.vo-tray-pill {
+	padding: 1px 6px;
+	border-radius: 10px;
+	font-size: 10px;
+	font-weight: 600;
+	background: rgb(255 255 255 / 12%);
+	text-transform: capitalize;
+}
+.vo-tray-pill-ok {
+	background: rgb(46 160 67 / 28%);
+	color: #7ee787;
+}
+.vo-tray-pill-err {
+	background: rgb(248 81 73 / 26%);
+	color: #ff9b95;
+}
+.vo-tray-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 6px;
+}
+.vo-tray-btn {
+	padding: 3px 9px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgb(255 255 255 / 22%)));
+	border-radius: 2px;
+	background: rgb(255 255 255 / 8%);
+	color: inherit;
+	font: inherit;
+	font-size: 11px;
+	cursor: var(--vo-cursor-default, default);
+}
+.vo-tray-btn:hover:not(:disabled) {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	border-color: transparent;
+}
+.vo-tray-btn:disabled {
+	opacity: 0.45;
+}
+.vo-tray-chip {
+	flex: 1 1 0;
+	padding: 2px 4px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgb(255 255 255 / 18%)));
+	border-radius: 2px;
+	background: rgb(255 255 255 / 6%);
+	color: inherit;
+	font: inherit;
+	font-size: 10px;
+	cursor: var(--vo-cursor-default, default);
+}
+.vo-tray-chip:hover {
+	background: rgb(255 255 255 / 16%);
+}
+.vo-tray-muted {
+	font-size: 11px;
+	opacity: 0.7;
+}
+.vo-tray-error {
+	margin-top: 4px;
+	font-size: 11px;
+	color: #ff9b95;
+}
+.vo-tray-slider-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.vo-tray-slider {
+	flex: 1 1 auto;
+	accent-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	cursor: var(--vo-cursor-default, default);
+}
+.vo-tray-streams {
+	margin-top: 8px;
+}
+.vo-tray-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 11px;
+	cursor: var(--vo-cursor-default, default);
+}
+.vo-tray-notif-list {
+	max-height: 220px;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.vo-tray-empty {
+	padding: 18px 8px;
+	text-align: center;
+	opacity: 0.65;
+	font-size: 11px;
+}
+.vo-tray-notif-item {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 6px;
+	border-radius: 2px;
+	background: rgb(255 255 255 / 6%);
+}
+.vo-tray-notif-icon {
+	width: 16px;
+	height: 16px;
+	flex: 0 0 16px;
+	margin-top: 1px;
+}
+.vo-tray-notif-content {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.vo-tray-notif-top {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 6px;
+}
+.vo-tray-notif-summary {
+	font-size: 11px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.vo-tray-notif-time {
+	font-size: 10px;
+	opacity: 0.65;
+	flex: 0 0 auto;
+}
+.vo-tray-notif-body {
+	margin-top: 2px;
+	font-size: 11px;
+	opacity: 0.82;
+	word-break: break-word;
+}
+.vo-tray-notif-dismiss {
+	border: 0;
+	background: transparent;
+	color: inherit;
+	opacity: 0.6;
+	font-size: 14px;
+	line-height: 1;
+	padding: 0 2px;
+	cursor: var(--vo-cursor-default, default);
+}
+.vo-tray-notif-dismiss:hover {
+	opacity: 1;
+}
+.vo-tray-notif-footer {
+	justify-content: space-between;
+	padding-top: 8px;
+	border-top: 1px solid rgb(255 255 255 / 12%);
+}
+
+/* Top-right XFCE notification toasts */
+.vo-notify-stack {
+	position: fixed;
+	top: 34px;
+	right: 10px;
+	z-index: 12700;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	width: 300px;
+	pointer-events: none;
+}
+.vo-notify-toast {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 10px 12px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
+	border-radius: 3px;
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #383c4a)));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	box-shadow: 0 4px 14px rgb(0 0 0 / 38%);
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: 12px;
+	pointer-events: auto;
+	opacity: 0.96;
+	transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.vo-notify-toast[data-urgency='critical'] {
+	border-color: #e04f4f;
+}
+.vo-notify-toast.vo-notify-toast-leaving {
+	opacity: 0;
+	transform: translateX(12px);
+}
+.vo-notify-toast-icon {
+	width: 24px;
+	height: 24px;
+	flex: 0 0 24px;
+	object-fit: contain;
+}
+.vo-notify-toast-body {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.vo-notify-toast-header {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 6px;
+}
+.vo-notify-toast-summary {
+	font-size: 12px;
+	line-height: 1.3;
+}
+.vo-notify-toast-close {
+	border: 0;
+	background: transparent;
+	color: inherit;
+	opacity: 0.65;
+	font-size: 15px;
+	line-height: 1;
+	padding: 0 2px;
+	cursor: var(--vo-cursor-default, default);
+}
+.vo-notify-toast-close:hover {
+	opacity: 1;
+}
+.vo-notify-toast-text {
+	margin: 3px 0 0;
+	font-size: 11px;
+	opacity: 0.86;
+	line-height: 1.35;
+}
+.vo-notify-toast-app {
+	display: block;
+	margin-top: 4px;
+	font-size: 10px;
+	opacity: 0.6;
+}
