@@ -12106,7 +12106,10 @@ export class Win32HleSubsystem {
 				const exStyle = this.readArg(cpu, 0);
 				const lpClassName = this.readArg(cpu, 1) >>> 0;
 				const lpWindowName = this.readArg(cpu, 2);
-				const style = this.readArg(cpu, 3);
+				const rawStyle = this.readArg(cpu, 3);
+				// an overlapped window (neither WS_POPUP nor WS_CHILD) always gets a caption and a
+				// border; Atomic FTP Server passes WS_VISIBLE | WS_SYSMENU alone
+				const style = (rawStyle & (WS_POPUP | WS_CHILD)) === 0 ? (rawStyle | WS_CAPTION) >>> 0 : rawStyle;
 				const rawX = this.readArg(cpu, 4) | 0;
 				const rawY = this.readArg(cpu, 5) | 0;
 				const rawW = this.readArg(cpu, 6) | 0;
@@ -12124,11 +12127,15 @@ export class Win32HleSubsystem {
 				const cls = this.windowClasses.get(className.toLowerCase());
 
 				const CW_USEDEFAULT = -2147483648;
+				const isChild = (style & WS_CHILD) !== 0;
+				// for a top-level window, x = CW_USEDEFAULT makes y the show command rather than a
+				// coordinate, and cx = CW_USEDEFAULT has the system pick cy as well: Notepad on
+				// Windows 9x and NT 4 passes y = 0 and cy = 0 with both
 				const x = rawX === CW_USEDEFAULT ? 64 : rawX;
-				const y = rawY === CW_USEDEFAULT ? 64 : rawY;
+				const y = rawY === CW_USEDEFAULT || (rawX === CW_USEDEFAULT && !isChild) ? 64 : rawY;
+				const defaultCy = rawW === CW_USEDEFAULT && !isChild;
 				const hasExplicitSize =
 					rawW !== CW_USEDEFAULT && rawW >= 0 && rawW <= 4096 && rawH !== CW_USEDEFAULT && rawH >= 0 && rawH <= 4096;
-				const isChild = (style & WS_CHILD) !== 0;
 				const hMenu = isChild
 					? 0
 					: (hMenuOrId !== 0
@@ -12137,8 +12144,14 @@ export class Win32HleSubsystem {
 
 				const defaultW = !isChild && hWndParent === 0 ? 540 : 0;
 				const defaultH = !isChild && hWndParent === 0 ? 380 : 0;
-				const outerW = rawW === CW_USEDEFAULT || rawW < 0 || rawW > 4096 ? defaultW : rawW;
-				const outerH = rawH === CW_USEDEFAULT || rawH < 0 || rawH > 4096 ? defaultH : rawH;
+				const askedW = rawW === CW_USEDEFAULT || rawW < 0 || rawW > 4096 ? defaultW : rawW;
+				const askedH = defaultCy || rawH === CW_USEDEFAULT || rawH < 0 || rawH > 4096 ? defaultH : rawH;
+				// overlapped and sizable top-level windows are held to the minimum tracking size
+				// (SM_CXMINTRACK by SM_CYMINTRACK), so a requested height of 0 still leaves the caption
+				const minTrack = !isChild && hWndParent === 0 && ((style & WS_POPUP) === 0 || (style & WS_THICKFRAME) !== 0);
+				const trackNcm = WIN32_NC_METRICS[this.compatProfile];
+				const outerW = minTrack ? Math.max(askedW, 112) : askedW;
+				const outerH = minTrack ? Math.max(askedH, trackNcm.captionHeight + 1 + 2 * (trackNcm.borderWidth + trackNcm.dlgFrame)) : askedH;
 				const nc = this.computeNonClientInsets(style, hMenu !== 0, isChild || hWndParent !== 0);
 				const ncW = nc.left + nc.right;
 				const ncH = nc.top + nc.bottom;
