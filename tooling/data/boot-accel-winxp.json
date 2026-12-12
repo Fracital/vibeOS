@@ -1,0 +1,28 @@
+{
+	"os": "winxp",
+	"edits": [
+		{
+			"op": "boot-helper",
+			"host": "%SystemRoot%\\ocgen.log",
+			"boostMs": 30000,
+			"runValue": "vibeOS boot accelerator",
+			"groups": [
+				{
+					"delayMs": 0,
+					"services": [
+						"wuauserv",
+						"BITS",
+						"ERSvc"
+					]
+				},
+				{
+					"delayMs": 30000,
+					"services": [
+						"Schedule"
+					]
+				}
+			],
+			"why": "Windows 2000 and XP have no delayed auto-start and no PerfOptions: the helper (src/dos/bootHelperDll.ts) runs from HKLM Run through rundll32, holds explorer at ABOVE_NORMAL for the first 30 s, then starts Automatic Updates, BITS and Error Reporting at 30 s and Task Scheduler at 60 s; each of them that auto-starts in the image is switched to demand start. ocgen.log is the optional component setup log, written only by Add/Remove Windows Components, so it hosts the helper without growing the volume"
+		}
+	]
+}
