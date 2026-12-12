@@ -48,6 +48,11 @@ export class GuestCursorSpriteTracker {
 	private bgValid: Uint8Array | null = null;
 	private recent: Array<{ x: number; y: number }> = [];
 	private lastK: { x: number; y: number } | null = null;
+	// frames in a row the kernel cursor stayed at lastK
+	private kStill = 0;
+	// the shape the guest's own cursor data says it shows (setCurrentKnown), if any
+	private known: GuestCursorSprite | null = null;
+	private knownFrames = 0;
 	private readonly library: GuestCursorSprite[] = [];
 	private tentative: { sprite: GuestCursorSprite; x: number; y: number } | null = null;
 	private active: GuestCursorSprite | null = null;
@@ -66,13 +71,16 @@ export class GuestCursorSpriteTracker {
 		this.active = null;
 		this.misses = 0;
 		this.erased = null;
+		this.kStill = 0;
+		this.known = null;
+		this.knownFrames = 0;
 	}
 
 	// A shape read from the guest's own cursor data (Win16 and 9x CURSORSHAPE): it goes into the
 	// library as confirmed, so the guest's copy is erased from the first frame it shows instead
 	// of after the shape was learned from two positions. rgba: alpha 0 transparent, black or
 	// white opaque; inverts: 1 where the guest inverts the screen (AND 1, XOR 1).
-	addKnownSprite(width: number, height: number, hotX: number, hotY: number, rgba: Uint8Array, inverts: Uint8Array): void {
+	addKnownSprite(width: number, height: number, hotX: number, hotY: number, rgba: Uint8Array, inverts: Uint8Array): number {
 		const n = width * height;
 		const mask = new Uint8Array(n);
 		const colors = new Uint32Array(n);
@@ -90,13 +98,44 @@ export class GuestCursorSpriteTracker {
 			}
 		}
 		const sprite: GuestCursorSprite = { id: 0, width, height, hotX, hotY, rgba, mask, colors, xors };
-		for (const known of this.library) if (sameSprite(known, sprite)) return;
+		for (const known of this.library) if (sameSprite(known, sprite)) return known.id;
 		sprite.id = this.nextId++;
 		for (let i = this.library.length - 1; i >= 0; i--) {
 			if (isPieceOf(this.library[i], sprite)) this.library.splice(i, 1);
 		}
 		this.library.unshift(sprite);
 		if (this.library.length > MAX_LIBRARY) this.library.length = MAX_LIBRARY;
+		return sprite.id;
+	}
+
+	// the guest shows this known sprite now (its id from addKnownSprite), or none (0)
+	setCurrentKnown(id: number): void {
+		const next = id ? (this.library.find((s) => s.id === id) ?? null) : null;
+		if (next !== this.known) this.knownFrames = 0;
+		this.known = next;
+	}
+
+	// opaque pixels back to the cached background where it is known, inverted pixels inverted
+	// back where it is not
+	private eraseKnownAt(fb: Uint32Array, s: GuestCursorSprite, ox: number, oy: number): void {
+		const bg = this.bg;
+		const valid = this.bgValid;
+		if (!bg || !valid) return;
+		const w = this.width;
+		const h = this.height;
+		for (let j = 0; j < s.height; j++) {
+			const y = oy + j;
+			if (y < 0 || y >= h) continue;
+			for (let i = 0; i < s.width; i++) {
+				const si = j * s.width + i;
+				if (!s.mask[si]) continue;
+				const x = ox + i;
+				if (x < 0 || x >= w) continue;
+				const idx = y * w + x;
+				if (valid[idx]) fb[idx] = bg[idx];
+				else if (s.xors[si] === RGB) fb[idx] = (fb[idx] & ~RGB) | ((fb[idx] ^ RGB) & RGB);
+			}
+		}
 	}
 
 	getActive(): GuestCursorSprite | null {
@@ -143,6 +182,9 @@ export class GuestCursorSpriteTracker {
 		}
 		const kx = Math.max(0, Math.min(width - 1, Math.round(k.x)));
 		const ky = Math.max(0, Math.min(height - 1, Math.round(k.y)));
+		if (this.lastK && this.lastK.x === kx && this.lastK.y === ky) this.kStill++;
+		else this.kStill = 0;
+		if (this.known) this.knownFrames++;
 		if (!this.lastK || this.lastK.x !== kx || this.lastK.y !== ky) {
 			this.lastK = { x: kx, y: ky };
 			this.recent.unshift({ x: kx, y: ky });
@@ -152,7 +194,26 @@ export class GuestCursorSpriteTracker {
 		const y1 = Math.max(y0, Math.min(height, dirtyY1));
 		this.updateBackground(fb, y0, y1);
 
-		const match = this.findMatch(fb, y0, y1);
+		const knownInverts = this.known !== null && this.known.xors.some((x) => x === RGB);
+		const match = knownInverts && this.kStill >= 2 && this.knownFrames >= 2 ? null : this.findMatch(fb, y0, y1);
+		// A cursor that only inverts the screen (the I-beam) cannot be matched or erased from the
+		// cached background where none was cached: a window drawn under a resting cursor never
+		// shows its pixels there. The guest's own cursor data names the shape and the kernel
+		// position is exact, so once both held for two frames the inverted pixels are inverted
+		// back. If the guest had lifted its cursor for that frame, the pixels this inverts are the
+		// ones the host draws its own copy over.
+		if (!match && erase && this.known && this.kStill >= 2 && this.knownFrames >= 2) {
+			const s = this.known;
+			const ox = kx - s.hotX;
+			const oy = ky - s.hotY;
+			this.misses = 0;
+			this.setActive(s, result);
+			this.eraseKnownAt(fb, s, ox, oy);
+			this.erased = null;
+			result.dirtyY0 = Math.min(result.dirtyY0, Math.max(0, oy));
+			result.dirtyY1 = Math.max(result.dirtyY1, Math.min(height, oy + s.height));
+			return result;
+		}
 		if (match) {
 			this.misses = 0;
 			// a sprite learned with part of the cursor missing (pixels the same color as the
