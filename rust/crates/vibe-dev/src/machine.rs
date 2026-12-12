@@ -299,7 +299,9 @@ impl Hw {
 	}
 
 	fn ide_port(&self, port: u16) -> bool {
-		(self.ide.base_port..=self.ide.base_port + 7).contains(&port) || (self.ide.ctrl_port..=self.ide.ctrl_port + 1).contains(&port)
+		(self.ide.base_port..=self.ide.base_port + 7).contains(&port)
+			|| (self.ide.ctrl_port..=self.ide.ctrl_port + 1).contains(&port)
+			|| self.ide.is_bus_master_port(port)
 	}
 
 	fn acpi_port(port: u16) -> bool {
@@ -608,7 +610,9 @@ impl Hw {
 			self.vga.set_mode(&mut self.ram, m);
 		}
 		for (slot, func, off, base) in std::mem::take(&mut self.pci.relocated) {
-			if (slot, func) == (1, 2) && off == 0x20 {
+			if (slot, func) == (1, 1) && off == 0x20 {
+				self.ide.relocate_bus_master(base as u16);
+			} else if (slot, func) == (1, 2) && off == 0x20 {
 				self.usb_tablet.relocate_io_base(base as u16);
 			} else if (slot, func) == (2, 0) {
 				if off == 0x10 {
@@ -824,8 +828,11 @@ pub trait BlockExecutor: Send {
 
 fn seg_attr(c: &Value) -> u16 {
 	let mut a = num(c, "access") as u16 & 0xFF;
-	if flag(c, "is32") {
+	if flag(c, "is32") || flag(c, "default32") {
 		a |= ATTR_DB;
+	}
+	if flag(c, "isLong") {
+		a |= ATTR_L;
 	}
 	if num(c, "granularity") != 0 {
 		a |= ATTR_G;
@@ -838,23 +845,29 @@ fn sys_seg(c: &Value) -> SysSeg {
 }
 
 fn export_seg_cache(base: u64, limit: u32, attr: u16) -> Value {
+	let is32 = attr & ATTR_DB != 0;
+	let is_long = attr & ATTR_L != 0;
 	serde_json::json!({
 		"base": base & 0xFFFF_FFFF,
 		"limit": limit,
 		"access": attr & 0xFF,
-		"default32": if attr & ATTR_DB != 0 { 1 } else { 0 },
+		"is32": is32,
+		"isLong": is_long,
+		"default32": if is32 { 1 } else { 0 },
 		"granularity": if attr & ATTR_G != 0 { 1 } else { 0 },
 	})
 }
 
 fn export_sys_seg(s: &SysSeg) -> Value {
+	let is32 = s.attr & ATTR_DB != 0;
 	serde_json::json!({
 		"selector": s.selector,
 		"base": s.base & 0xFFFF_FFFF,
 		"limit": s.limit,
 		"access": s.attr & 0xFF,
 		"type": s.attr & 0xF,
-		"default32": if s.attr & ATTR_DB != 0 { 1 } else { 0 },
+		"is32": is32,
+		"default32": if is32 { 1 } else { 0 },
 		"granularity": if s.attr & ATTR_G != 0 { 1 } else { 0 },
 	})
 }
@@ -1026,6 +1039,10 @@ impl Machine {
 		let hw = &self.board.hw;
 		let meta = serde_json::json!({
 			"version": 1,
+			"machine": {
+				"cpuCount": self.cpu.sys.cpu_count,
+				"guestTimeNs": hw.now_ns,
+			},
 			"cpu": export_cpu(&self.cpu),
 			"memory": hw.chip.export(hw.ram.len()),
 			"vga": hw.vga.export_state(),
@@ -1099,6 +1116,15 @@ impl Machine {
 			}
 		}
 		vga.sync_bda(&ram);
+		// Ensure VGA DAC and full SVGA/VGA dirty state are always synced and dirty after restore.
+		if svga.is_enabled() && svga.bpp == 8 {
+			svga.load_vga_dac(&vga.dac);
+		}
+		vga.dac_dirty = true;
+		vga.dirty = true;
+		svga.dirty = true;
+		svga.dirty_y0 = 0;
+		svga.dirty_y1 = svga.yres;
 		let mut chip = Chipset::new(ram_size);
 		chip.import(&meta["memory"]);
 		let mut pci = PciBus::new();
@@ -1151,7 +1177,8 @@ impl Machine {
 			hpet.import(&meta["hpet"]);
 		}
 		hpet.read_tick_ns = Some(crate::hpet::HPET_TICK_NS);
-		let mut acpi_pm = AcpiPm::new(0.0);
+		let guest_time_ns = num(&meta["machine"], "guestTimeNs");
+		let mut acpi_pm = AcpiPm::new(guest_time_ns as f64);
 		if meta["acpiPm"].is_object() {
 			acpi_pm.import(&meta["acpiPm"]);
 		}
@@ -1192,9 +1219,13 @@ impl Machine {
 				inport_mouse.set_mouse_attached(false);
 			}
 		}
-		// Sync relocated PCI BARs for USB UHCI (1:2 BAR4) and VBoxVmmDev (5:0 BAR0/BAR1)
+		// Sync relocated PCI BARs for IDE Bus Master (1:1 BAR4), USB UHCI (1:2 BAR4), and VBoxVmmDev (5:0 BAR0/BAR1)
 		for dev in &pci.devices {
-			if (dev.slot, dev.func) == (1, 2) {
+			if (dev.slot, dev.func) == (1, 1) {
+				if let Some(base) = dev.bar_base(0x20) {
+					ide.relocate_bus_master(base as u16);
+				}
+			} else if (dev.slot, dev.func) == (1, 2) {
 				if let Some(base) = dev.bar_base(0x20) {
 					usb_tablet.relocate_io_base(base as u16);
 				}
@@ -1235,18 +1266,47 @@ impl Machine {
 			pit2_out: false,
 			pit_warp_tsc_ns: 0,
 			irq: IrqSink::default(),
-			now_ns: 0,
+			now_ns: guest_time_ns,
 			wake: false,
 			powered_off: false,
 		};
 		if hw.serial_mouse.is_mouse_attached() {
 			hw.serial_mouse.attach_bda(&mut hw.ram);
 		}
+		// Clear stuck modifier keys (Shift/Ctrl/Alt) in BDA 0x0417/0x0418 and sanitize
+		// out-of-bounds BDA keyboard ring pointers (0x041A/0x041C vs 0x0480/0x0482).
+		if hw.ram.len() >= 0x500 {
+			hw.ram[0x0417] &= 0xF0;
+			hw.ram[0x0418] = 0;
+			let kbd_start = hw.r16(0x0480);
+			let kbd_end = hw.r16(0x0482);
+			if kbd_start >= 0x1E && kbd_end > kbd_start && kbd_end <= 0x100 && (kbd_end - kbd_start) >= 4 {
+				let head = hw.r16(0x041A);
+				let tail = hw.r16(0x041C);
+				let bad = head < kbd_start
+					|| head >= kbd_end
+					|| tail < kbd_start
+					|| tail >= kbd_end
+					|| ((head - kbd_start) & 1) != 0
+					|| ((tail - kbd_start) & 1) != 0;
+				if bad {
+					hw.w16(0x041A, kbd_start);
+					hw.w16(0x041C, kbd_start);
+				}
+			}
+		}
 		// repairSnapshotInterruptState: a BSP halted with IF set and every AP idle is between
 		// interrupts, so stale in-service bits would block lower IRQs forever
 		let aps_idle = meta["apCpus"].as_array().map(|a| a.iter().all(|c| flag(c, "halted") || flag(c, "terminated"))).unwrap_or(true);
 		let idle = cpu.sys.halted && cpu.rflags & 0x200 != 0 && aps_idle;
 		hw.chip.repair_after_restore(idle);
+		if idle {
+			hw.lapic.isr = [0; 8];
+		}
+		if hw.ide.is_irq_pending() && (hw.chip.pic[1].irr & 0x40 == 0) && (hw.chip.pic[1].isr & 0x40 == 0) {
+			hw.chip.raise_irq(14);
+		}
+		hw.service();
 		bios.refresh_rom_stubs(&mut hw.ram);
 		let now = Instant::now();
 		Ok(Machine {
@@ -1265,18 +1325,22 @@ impl Machine {
 	}
 
 	/// Advances the PIT (and the RTC and TSC with it) to host time `now`.
-	fn advance_time(&mut self, now: Instant) {
-		let dt = now.saturating_duration_since(self.pit_time);
-		if dt.is_zero() {
-			return;
+	/// Clamps single-step host time deltas to 100 ms so post-restore pauses or backgrounded
+	/// tabs never inject multi-second TSC or timer spikes. Returns the clamped elapsed ns.
+	fn advance_time(&mut self, now: Instant) -> u64 {
+		let raw_dt = now.saturating_duration_since(self.pit_time);
+		if raw_dt.is_zero() {
+			return 0;
 		}
 		self.pit_time = now;
+		let dt = raw_dt.min(Duration::from_millis(100));
+		let dt_ns = dt.as_nanos() as u64;
 		let ticks_f = dt.as_secs_f64() * PIT_HZ + self.pit_frac;
 		let ticks = ticks_f.floor() as i64;
 		self.pit_frac = ticks_f - ticks as f64;
-		self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(dt.as_nanos() as u64 * 3);
+		self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(dt_ns.saturating_mul(3));
 		if ticks <= 0 {
-			return;
+			return dt_ns;
 		}
 		let chip = &mut self.board.hw.chip;
 		// fire channel 0 once per elapsed period, at most a few times per call so a stalled
@@ -1299,6 +1363,7 @@ impl Machine {
 			}
 		}
 		self.board.hw.service();
+		dt_ns
 	}
 
 	/// The CPU's CR8 as the local APIC sees it (getCr8: long mode only).
@@ -1495,7 +1560,13 @@ impl Machine {
 		let mut warp_rounds = 0u8;
 		while instr < max {
 			let now = Instant::now();
-			self.advance_time(now);
+			let dt_ns = self.advance_time(now);
+			if self.cpu.sys.halted && dt_ns > 0 {
+				// Advance HPET, ACPI PM, LAPIC timer, USB UHCI and 8042 watchdog across
+				// real wall-clock time spent halted between browser frames so guests
+				// using LAPIC/HPET deadlines > 10 ms never freeze.
+				self.idle_devices(dt_ns);
+			}
 			if now >= deadline {
 				break;
 			}

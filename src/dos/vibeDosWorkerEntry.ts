@@ -1202,6 +1202,14 @@ export class VibeDosDedicatedWorker {
 				rawBytes,
 				this.bridge?.isShared ? this.bridge.videoBytes : undefined
 			);
+			if (this.lastSerialMouseEnabled !== undefined) {
+				if (!this.machine.serialMouse.isListening()) {
+					this.machine.serialMouse.setMouseAttached(this.lastSerialMouseEnabled);
+				}
+				if (!this.machine.inPortMouse.isListening()) {
+					this.machine.inPortMouse.setMouseAttached(this.lastSerialMouseEnabled);
+				}
+			}
 			this.bootTurboEnded = true;
 			this.setSplashHold(null);
 			if (canRespawnAp && !this.hasRestoredActiveOrProtectedAp(this.machine)) {
@@ -1222,6 +1230,7 @@ export class VibeDosDedicatedWorker {
 			this.win16CursorState.reset();
 			this.lastWin16CursorHandle = -1;
 			this.guestWindowSync.reset();
+			this.guestWindowsAtMs = 0;
 			this.guestWindowsKey = '';
 			this.modernCursorState.reset();
 			this.machine.setHostDomCursorActive(this.hostDomCursorActive);
@@ -1236,6 +1245,10 @@ export class VibeDosDedicatedWorker {
 			this.maybeReportMouseStatus();
 			this.lastAotIdleKey = '';
 			this.aotIdleWarmups = 0;
+			this.consecutiveImmediateSlices = 0;
+			this.frameInFlight = false;
+			this.pendingFrameFlush = false;
+			this.lastFramePublishMs = 0;
 			this.lastPublishedWidth = 0;
 			this.lastPublishedHeight = 0;
 			this.lastPublishedMode = -1;
@@ -1268,6 +1281,7 @@ export class VibeDosDedicatedWorker {
 						this.machine.cpu.exitCode
 					);
 				}
+				this.bridge.setState(WORKER_STATE_RUNNING, 0);
 			}
 			this.running = true;
 			this.paused = false;

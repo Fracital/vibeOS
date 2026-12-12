@@ -367,10 +367,22 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 	match Machine::restore(vds, cfg) {
 		Ok(mut m) => {
 			m.set_host_dom_cursor_active(h.host_dom_cursor_active, None);
+			let (w, hh) = m.render(&mut h.fb);
+			h.width = w;
+			h.height = hh;
+			// Keep VGA/SVGA marked full-dirty and invalidate tile hashes so the first
+			// vibe_display_present / vibe_get_framebuffer always paints the restored screen.
+			m.board.hw.vga.dirty = true;
+			m.board.hw.vga.dac_dirty = true;
+			m.board.hw.svga.dirty = true;
+			m.board.hw.svga.dirty_y0 = 0;
+			m.board.hw.svga.dirty_y1 = m.board.hw.svga.yres;
 			h.machine = Some(m);
 			h.display.invalidate();
 			h.windows_root = None;
+			h.windows_json.clear();
 			h.cursor_json.clear();
+			h.text.clear();
 			h.error.clear();
 			0
 		}

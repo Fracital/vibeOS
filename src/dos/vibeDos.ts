@@ -1440,6 +1440,7 @@ export class VibeDosMachine {
 	}
 
 	restoreState(buf: Uint8Array): void {
+		this.resetRequested = false;
 		restoreVibeDosSnapshot(this, buf);
 		this.guestKernelHle.onRestore();
 		// Older Win98/WinME snapshots were saved before INT 15h AH=C2h enabled 8042 aux/IRQ12,

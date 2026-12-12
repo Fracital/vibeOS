@@ -503,6 +503,11 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 			},
 			machine.memory,
 		);
+	} else {
+		// Older snapshot without SVGA metadata: disable DISPI and clear any stale HW cursor.
+		machine.memory.out16(0x01CE, 4);
+		machine.memory.out16(0x01CF, 0);
+		machine.svga.setHardwareCursor(false);
 	}
 
 	if (meta.vga) {
@@ -510,6 +515,9 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 			...meta.vga,
 			dac: base64ToBytes(meta.vga.dac),
 		});
+	} else {
+		machine.vga.dacDirty = true;
+		machine.vga.dirty = true;
 	}
 
 	if (meta.ide) {
@@ -694,15 +702,28 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 	}
 
 	// 6. Repair interrupt state no running guest code can recover from (see
-	// repairSnapshotInterruptState), then re-render so the frame appears on the first tick
+	// repairSnapshotInterruptState), clear reset flag, render immediately, and keep
+	// VGA/SVGA marked full-dirty so any subsequent dirty-frame check also paints.
+	machine.resetRequested = false;
 	repairSnapshotInterruptState(machine);
+	machine.vga.dacDirty = true;
+	machine.vga.dirty = true;
+	machine.svga.dirty = true;
+	machine.svga.dirtyY0 = 0;
+	machine.svga.dirtyY1 = machine.svga.getMode().height;
 	machine.renderFrame();
+	machine.vga.dirty = true;
+	machine.svga.dirty = true;
+	machine.svga.dirtyY0 = 0;
+	machine.svga.dirtyY1 = machine.svga.getMode().height;
 }
 
 // A BSP halted with IF=1 and no AP running is idle between interrupts, so a legacy PIC
-// in-service bit set at capture belongs to a handler that already returned without EOI and
-// would block every lower-priority IRQ after resume. Hardware IRQ vectors still aimed at the
-// pre-2026-12-11 BIOS default IRET get the EOI-sending default handler a fresh boot installs.
+// or Local APIC in-service bit set at capture belongs to a handler that already returned
+// without EOI and would block every lower-priority IRQ after resume. Hardware IRQ vectors
+// still aimed at the pre-2026-12-11 BIOS default IRET get the EOI-sending default handler
+// a fresh boot installs. Also clears stuck BDA modifier keys, sanitizes out-of-bounds BDA
+// keyboard ring pointers, and re-raises pending IDE/AHCI IRQs.
 export function repairSnapshotInterruptState(machine: VibeDosMachine): { clearedIsr: number; repointedVectors: number } {
 	const cpu = machine.cpu;
 	const ifSet = cpu.isLongMode64() ? (cpu.x64.rflags & 0x200n) !== 0n : (cpu.eflags & 0x200) !== 0;
@@ -711,7 +732,49 @@ export function repairSnapshotInterruptState(machine: VibeDosMachine): { cleared
 		const ap = machine.apCpus[i];
 		if (!ap.halted && !ap.terminated) apsIdle = false;
 	}
-	const clearedIsr = machine.memory.repairInterruptStateAfterRestore(cpu.halted && ifSet && apsIdle);
+	const idle = cpu.halted && ifSet && apsIdle;
+	const clearedIsr = machine.memory.repairInterruptStateAfterRestore(idle);
+	if (idle) {
+		machine.apic.isr.fill(0);
+	}
+	// Clear stuck Shift/Ctrl/Alt modifier bits in BDA 0x0417/0x0418 and sanitize ring pointers.
+	const ram = machine.memory.ram;
+	if (ram.byteLength >= 0x500) {
+		ram[0x0417] &= 0xF0;
+		ram[0x0418] = 0;
+		const kbdStart = ram[0x0480] | (ram[0x0481] << 8);
+		const kbdEnd = ram[0x0482] | (ram[0x0483] << 8);
+		if (kbdStart >= 0x1E && kbdEnd > kbdStart && kbdEnd <= 0x100 && (kbdEnd - kbdStart) >= 4) {
+			const head = ram[0x041A] | (ram[0x041B] << 8);
+			const tail = ram[0x041C] | (ram[0x041D] << 8);
+			const bad =
+				head < kbdStart ||
+				head >= kbdEnd ||
+				tail < kbdStart ||
+				tail >= kbdEnd ||
+				((head - kbdStart) & 1) !== 0 ||
+				((tail - kbdStart) & 1) !== 0;
+			if (bad) {
+				ram[0x041A] = kbdStart & 0xFF;
+				ram[0x041B] = (kbdStart >>> 8) & 0xFF;
+				ram[0x041C] = kbdStart & 0xFF;
+				ram[0x041D] = (kbdStart >>> 8) & 0xFF;
+			}
+		}
+	}
+	if (
+		machine.ide.isIrqPending() &&
+		((machine.memory.picSlave.irr | machine.memory.picSlave.isr) & 0x40) === 0
+	) {
+		machine.memory.raiseIrq(14);
+	}
+	if (machine.ahci) {
+		const ghc = machine.ahci.read32(0x04);
+		const is = machine.ahci.read32(0x08);
+		if ((ghc & 0x02) !== 0 && (is & 1) !== 0) {
+			machine.memory.raiseIrq(machine.ahci.irq);
+		}
+	}
 	const repointedVectors = machine.bios.repairHwIrqDefaultVectors();
 	return { clearedIsr, repointedVectors };
 }
