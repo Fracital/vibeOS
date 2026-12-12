@@ -78,6 +78,8 @@ export interface NtLoaderConfig {
 	driverDatabase: Uint8Array | null;
 	disks: BiosDiskInfo[];
 	fastDetect: boolean;
+	// PAE paging for ntkrnlpa.exe (/PAE, or /NOEXECUTE on XP SP2 and later)
+	pae?: boolean;
 }
 
 export interface LoadedImage {
@@ -540,9 +542,11 @@ export function bootNtKernelDirect(machine: VibeDosMachine, cfg: NtLoaderConfig)
 
 	// 6. page tables, sized now that every page the kernel keeps is placed
 	let highest = layout.highestUsed();
-	const identPdes = nt5 ? Math.ceil((highest + 1) / 1024) : Math.ceil(Math.min(layout.pages, IDENTITY_LIMIT_PAGE) / 1024);
-	const pdPage = layout.alloc(1, LoaderMemoryData, 1, LOW_LIMIT_PAGE);
-	const halPtPage = layout.alloc(1, LoaderMemoryData, 1, LOW_LIMIT_PAGE);
+	// a page table maps 4 MB, or 2 MB with PAE (512 eight-byte entries)
+	const ptSpan = cfg.pae ? 512 : 1024;
+	const identPdes = nt5 ? Math.ceil((highest + 1) / ptSpan) : Math.ceil(Math.min(layout.pages, IDENTITY_LIMIT_PAGE) / ptSpan);
+	const pdPage = layout.alloc(cfg.pae ? 5 : 1, LoaderMemoryData, 1, LOW_LIMIT_PAGE);
+	const halPtPage = layout.alloc(cfg.pae ? 2 : 1, LoaderMemoryData, 1, LOW_LIMIT_PAGE);
 	const identPt: number[] = [];
 	const ksegPt: number[] = [];
 	for (let i = 0; i < identPdes; i++) {
@@ -552,6 +556,9 @@ export function bootNtKernelDirect(machine: VibeDosMachine, cfg: NtLoaderConfig)
 	if (nt5) {
 		const ext = lp + 0x68;
 		u32(ext + 0x00, 0x40);
+		// PROFILE_PARAMETER_BLOCK: no docking station detected, docking state unknown
+		u16(ext + 0x04, 2);
+		u16(ext + 0x08, 3);
 		u32(ext + 0x14, cfg.ntMajor);
 		u32(ext + 0x18, cfg.ntMinor);
 		u32(ext + 0x1c, infVa);
@@ -597,34 +604,64 @@ export function bootNtKernelDirect(machine: VibeDosMachine, cfg: NtLoaderConfig)
 	if (nt5) u32(lp + 0x68 + 0x28, highest + 2);
 
 	const pd = pdPage * PAGE;
-	ram.fill(0, pd, pd + PAGE);
-	for (let i = 0; i < identPdes; i++) {
-		const ip = identPt[i] * PAGE;
-		const kp = ksegPt[i] * PAGE;
-		ram.fill(0, ip, ip + PAGE);
-		ram.fill(0, kp, kp + PAGE);
-		u32(pd + i * 4, ip | 0x23);
-		u32(pd + (0x200 + i) * 4, kp | 0x23);
-		for (let j = 0; j < 1024; j++) {
-			const p = i * 1024 + j;
-			if (p === 0 || p >= layout.pages) continue;
-			u32(ip + j * 4, (p * PAGE) | 0x03);
-			const t = layout.types[p];
-			if (t !== 0 && t !== LoaderFree && t !== LoaderFirmwareTemporary && t !== LoaderFirmwarePermanent) u32(kp + j * 4, (p * PAGE) | 0x63);
-		}
-	}
-	u32(pd + 0x300 * 4, pd | 0x03);
 	const halPt = halPtPage * PAGE;
-	ram.fill(0, halPt, halPt + PAGE);
-	u32(pd + 0x3ff * 4, halPt | 0x23);
-	u32(halPt + ((KI_USER_SHARED_DATA - 0xffc00000) >>> 12) * 4, ((pcrPage + 1) * PAGE) | 0x63);
-	u32(halPt + ((KIP0PCRADDRESS - 0xffc00000) >>> 12) * 4, (pcrPage * PAGE) | 0x63);
+	const keptAtKseg0 = (t: number) => t !== 0 && t !== LoaderFree && t !== LoaderFirmwareTemporary && t !== LoaderFirmwarePermanent;
+	if (!cfg.pae) {
+		ram.fill(0, pd, pd + PAGE);
+		for (let i = 0; i < identPdes; i++) {
+			const ip = identPt[i] * PAGE;
+			const kp = ksegPt[i] * PAGE;
+			ram.fill(0, ip, ip + PAGE);
+			ram.fill(0, kp, kp + PAGE);
+			u32(pd + i * 4, ip | 0x23);
+			u32(pd + (0x200 + i) * 4, kp | 0x23);
+			for (let j = 0; j < 1024; j++) {
+				const p = i * 1024 + j;
+				if (p === 0 || p >= layout.pages) continue;
+				u32(ip + j * 4, (p * PAGE) | 0x03);
+				if (keptAtKseg0(layout.types[p])) u32(kp + j * 4, (p * PAGE) | 0x63);
+			}
+		}
+		u32(pd + 0x300 * 4, pd | 0x03);
+		ram.fill(0, halPt, halPt + PAGE);
+		u32(pd + 0x3ff * 4, halPt | 0x23);
+		u32(halPt + ((KI_USER_SHARED_DATA - 0xffc00000) >>> 12) * 4, ((pcrPage + 1) * PAGE) | 0x63);
+		u32(halPt + ((KIP0PCRADDRESS - 0xffc00000) >>> 12) * 4, (pcrPage * PAGE) | 0x63);
+	} else {
+		// PAE: the page directory pointer table in the first page, one page directory per GB
+		// behind it; the four directories map themselves at 0xC0000000 (PDE_BASE 0xC0600000)
+		ram.fill(0, pd, pd + 5 * PAGE);
+		const dir = (gb: number) => pd + (gb + 1) * PAGE;
+		for (let gb = 0; gb < 4; gb++) {
+			u32(pd + gb * 8, dir(gb) | 0x01);
+			u32(dir(3) + gb * 8, dir(gb) | 0x03);
+		}
+		for (let i = 0; i < identPdes; i++) {
+			const ip = identPt[i] * PAGE;
+			const kp = ksegPt[i] * PAGE;
+			ram.fill(0, ip, ip + PAGE);
+			ram.fill(0, kp, kp + PAGE);
+			u32(dir(0) + i * 8, ip | 0x23);
+			u32(dir(2) + i * 8, kp | 0x23);
+			for (let j = 0; j < 512; j++) {
+				const p = i * 512 + j;
+				if (p === 0 || p >= layout.pages) continue;
+				u32(ip + j * 8, (p * PAGE) | 0x03);
+				if (keptAtKseg0(layout.types[p])) u32(kp + j * 8, (p * PAGE) | 0x63);
+			}
+		}
+		ram.fill(0, halPt, halPt + 2 * PAGE);
+		u32(dir(3) + 0x1fe * 8, halPt | 0x23);
+		u32(dir(3) + 0x1ff * 8, (halPt + PAGE) | 0x23);
+		u32(halPt + ((KI_USER_SHARED_DATA - 0xffc00000) >>> 12) * 8, ((pcrPage + 1) * PAGE) | 0x63);
+		u32(halPt + ((KIP0PCRADDRESS - 0xffc00000) >>> 12) * 8, (pcrPage * PAGE) | 0x63);
+	}
 
 	// 7. the CPU as NTLDR leaves it: flat ring 0, paging on, interrupts off, FS on the PCR,
 	// the loader block pointer as the only argument on the stack
 	const cpu = machine.cpu;
 	machine.memory.a20Enabled = true;
-	cpu.cr4 = 0;
+	cpu.cr4 = cfg.pae ? 0x20 : 0;
 	cpu.mmu.setCr3(pd);
 	cpu.cr0 = 0x80000011;
 	cpu.mmu.flushTlb(true);

@@ -27,7 +27,7 @@ type ReadFile = (path: string) => Uint8Array | null;
 
 // NT releases this loader has booted to the desktop headless (kernel, HAL, boot drivers and
 // logon all came up); others keep the BIOS path until they are verified
-export const VERIFIED_NT_VERSIONS = new Set(['4.0']);
+export const VERIFIED_NT_VERSIONS = new Set(['4.0', '5.1']);
 
 export interface NtDirectBootOptions {
 	// boot NT releases outside VERIFIED_NT_VERSIONS too (test harnesses)
@@ -75,6 +75,32 @@ export function kernelLoadOptions(options: string): string {
 function optionValue(options: string, name: string): string | null {
 	const m = new RegExp(`/${name}=(\\S+)`, 'i').exec(options);
 	return m ? m[1] : null;
+}
+
+// the loader hands the kernel the raw OEM font: a .FNT file as is, or the first FONT resource
+// (type 0x8008) of an NE .FON such as VGAOEM.FON
+export function oemFontResource(file: Uint8Array | null): Uint8Array | null {
+	if (!file || file.byteLength < 0x40) return null;
+	const dv = new DataView(file.buffer, file.byteOffset, file.byteLength);
+	if (dv.getUint16(0, true) !== 0x5a4d) return dv.getUint16(0, true) === 0x200 || dv.getUint16(0, true) === 0x300 ? file : null;
+	const ne = dv.getUint32(0x3c, true);
+	if (ne + 0x40 > file.byteLength || dv.getUint16(ne, true) !== 0x454e) return null;
+	let t = ne + dv.getUint16(ne + 0x24, true);
+	const end = ne + dv.getUint16(ne + 0x26, true);
+	const shift = dv.getUint16(t, true);
+	t += 2;
+	while (t + 8 <= end) {
+		const id = dv.getUint16(t, true);
+		const count = dv.getUint16(t + 2, true);
+		if (id === 0) return null;
+		if (id === 0x8008 && count > 0) {
+			const off = dv.getUint16(t + 8, true) * 2 ** shift;
+			const len = dv.getUint16(t + 10, true) * 2 ** shift;
+			return off < file.byteLength ? file.subarray(off, Math.min(file.byteLength, off + Math.max(len, 0x76))) : null;
+		}
+		t += 8 + count * 12;
+	}
+	return null;
 }
 
 function residentData(vol: NtfsVolume, read: (lba: number, count: number) => Uint8Array, file: NtfsFile): Uint8Array | null {
@@ -162,7 +188,13 @@ export function ntDirectBootFromDisk(machine: VibeDosMachine, options: NtDirectB
 			return b;
 		};
 
-		const kernelName = optionValue(entry.options, 'KERNEL') ?? 'ntoskrnl.exe';
+		// the PAE kernel when the entry asks for PAE, or for no-execute on a release that ships
+		// ntkrnlpa.exe with NX support (XP SP2 and later; the vibeDOS CPU reports NX)
+		const noExecute = optionValue(entry.options, 'NOEXECUTE');
+		const wantPae = /\/PAE\b/i.test(entry.options) || (noExecute != null && noExecute.toUpperCase() !== 'ALWAYSOFF');
+		const explicitKernel = optionValue(entry.options, 'KERNEL');
+		const pae = !explicitKernel && wantPae && !/\/NOPAE\b/i.test(entry.options) && part.read(`${sys32}\\ntkrnlpa.exe`) !== null;
+		const kernelName = explicitKernel ?? (pae ? 'ntkrnlpa.exe' : 'ntoskrnl.exe');
 		const halName = optionValue(entry.options, 'HAL') ?? 'hal.dll';
 		const kernelBytes = need(`${sys32}\\${kernelName}`);
 		const ver = peOsVersion(kernelBytes);
@@ -212,11 +244,14 @@ export function ntDirectBootFromDisk(machine: VibeDosMachine, options: NtDirectB
 			ansiCodePage: need(`${sys32}\\${nlsNames.ansi}`),
 			oemCodePage: need(`${sys32}\\${nlsNames.oem}`),
 			unicodeCaseTable: need(`${sys32}\\${nlsNames.caseTable}`),
-			oemFont: nlsNames.oemHalFont ? (part.read(`${root}\\FONTS\\${nlsNames.oemHalFont}`) ?? part.read(`${root}\\SYSTEM\\${nlsNames.oemHalFont}`)) : null,
-			infFile: ver.major >= 5 ? part.read(`${sys32}\\biosinfo.inf`) : null,
+			oemFont: nlsNames.oemHalFont
+				? oemFontResource(part.read(`${sys32}\\${nlsNames.oemHalFont}`) ?? part.read(`${root}\\FONTS\\${nlsNames.oemHalFont}`) ?? part.read(`${root}\\SYSTEM\\${nlsNames.oemHalFont}`))
+				: null,
+			infFile: ver.major >= 5 ? part.read(`${root}\\inf\\biosinfo.inf`) : null,
 			driverDatabase: ver.major >= 5 ? part.read(`${root}\\AppPatch\\drvmain.sdb`) : null,
 			disks: readBiosDisks(machine),
 			fastDetect: /\/FASTDETECT\b/i.test(entry.options),
+			pae,
 		});
 		return { ok: true, reason: 'entered KiSystemStartup', ms: performance.now() - t0, systemRoot: root, ntVersion: `${ver.major}.${ver.minor}`, result };
 	} catch (e) {
