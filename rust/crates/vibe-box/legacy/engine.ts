@@ -18,6 +18,46 @@ interface VibeboxHost {
 
 const host = (globalThis as unknown as { __vibebox: VibeboxHost }).__vibebox;
 
+// Embedded V8 has no Web API globals; polyfill atob/btoa for simdFp.ts (RCP/RSQRT lookup tables) and ahci.ts.
+if (typeof globalThis.atob !== 'function') {
+	const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+	const REV = new Int16Array(128).fill(-1);
+	for (let i = 0; i < B64.length; i++) REV[B64.charCodeAt(i)] = i;
+	globalThis.atob = (input: string): string => {
+		const s = input.replace(/[\t\n\f\r ]+/g, '');
+		let out = '';
+		for (let i = 0; i < s.length; i += 4) {
+			const c0 = REV[s.charCodeAt(i) & 127];
+			const c1 = REV[s.charCodeAt(i + 1) & 127];
+			const ch2 = s.charCodeAt(i + 2);
+			const ch3 = s.charCodeAt(i + 3);
+			const c2 = ch2 === 61 || Number.isNaN(ch2) ? 0 : REV[ch2 & 127];
+			const c3 = ch3 === 61 || Number.isNaN(ch3) ? 0 : REV[ch3 & 127];
+			const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+			out += String.fromCharCode((n >>> 16) & 255);
+			if (ch2 !== 61 && !Number.isNaN(ch2)) out += String.fromCharCode((n >>> 8) & 255);
+			if (ch3 !== 61 && !Number.isNaN(ch3)) out += String.fromCharCode(n & 255);
+		}
+		return out;
+	};
+}
+if (typeof globalThis.btoa !== 'function') {
+	const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+	globalThis.btoa = (input: string): string => {
+		let out = '';
+		for (let i = 0; i < input.length; i += 3) {
+			const a = input.charCodeAt(i) & 255;
+			const hasB = i + 1 < input.length;
+			const hasC = i + 2 < input.length;
+			const b = hasB ? input.charCodeAt(i + 1) & 255 : 0;
+			const c = hasC ? input.charCodeAt(i + 2) & 255 : 0;
+			const n = (a << 16) | (b << 8) | c;
+			out += B64[(n >>> 18) & 63] + B64[(n >>> 12) & 63] + (hasB ? B64[(n >>> 6) & 63] : '=') + (hasC ? B64[n & 63] : '=');
+		}
+		return out;
+	};
+}
+
 // stepFrame chunks match vibeDosWorkerEntry.ts CHUNK_CYCLES
 const CHUNK = 100_000;
 const DEADLINE_CHUNK = 20_000;

@@ -125,12 +125,12 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 	},
 	{
 		key: 'vibedos-tiny81',
-		name: 'Windows 8.1 (Tiny 8.1 x86)',
+		name: 'Windows 8.1 (Tiny 8.1 x64)',
 		group: 'Windows',
 		osFamily: 'win81',
-		osLabel: 'Windows 8.1 (32-bit)',
+		osLabel: 'Windows 8.1 Pro (64-bit)',
 		description:
-			'Tiny 8.1 x86 (Windows 8.1 32-bit) clean pre-installed 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
+			'Tiny 8.1 x64 (Windows 8.1 Pro Build 9600 64-bit) clean pre-installed 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
 		engine: 'vibedos',
 		cpuCount: 4,
 		memoryMb: 2048,
@@ -140,6 +140,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		acpi: true,
 		fastBoot: true,
 		bootOrder: ['hda'],
+		previewUrl: '/vibedos-previews/vibedos-tiny81.png',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -170,6 +171,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		acpi: true,
 		fastBoot: true,
 		bootOrder: ['hda'],
+		previewUrl: '/vibedos-previews/vibedos-tiny11.png',
 		storage: {
 			hda: {
 				kind: 'hda',

@@ -311,9 +311,44 @@ export class VibeDosMachine {
 			write16: (offset: number, value: number) => this.activeApic.write16(offset, value),
 			write32: (offset: number, value: number) => this.activeApic.write32(offset, value),
 		});
-		this.ioApic = new IoApic(this.cpuCount, (vector, _dest, _destMode, _deliveryMode, level) => {
-			this.apic.raiseVector(vector, level);
-			this.cpu.halted = false;
+		this.ioApic = new IoApic(this.cpuCount, (vector, dest, destMode, deliveryMode, level) => {
+			// Route I/O APIC interrupts according to dest and destMode (physical vs logical)
+			// so SMP OSes that migrate clock ownership (e.g. Win11 routing GSI 2 to an AP)
+			// deliver to the targeted CPU instead of starving it and tripping 0x101.
+			const matches: Array<{ cpu: Cpu16; apic: LocalApic }> = [];
+			const matchApic = (apic: LocalApic): boolean =>
+				destMode === 1
+					? (((apic.ldr >>> 24) & dest) & 0xFF) !== 0
+					: dest === 0xFF || apic.apicId === dest;
+			if (matchApic(this.apic)) {
+				matches.push({ cpu: this.cpu, apic: this.apic });
+			}
+			for (let i = 0; i < this.apCpus.length; i++) {
+				if (matchApic(this.apApics[i])) {
+					matches.push({ cpu: this.apCpus[i], apic: this.apApics[i] });
+				}
+			}
+			if (matches.length === 0) {
+				this.apic.raiseVector(vector, level);
+				this.cpu.halted = false;
+				return;
+			}
+			if (deliveryMode === 1) {
+				// Lowest Priority: deliver to a single matching CPU with the lowest TPR.
+				let best = matches[0];
+				for (let i = 1; i < matches.length; i++) {
+					if (matches[i].apic.tpr < best.apic.tpr) {
+						best = matches[i];
+					}
+				}
+				best.apic.raiseVector(vector, level);
+				best.cpu.halted = false;
+			} else {
+				for (const target of matches) {
+					target.apic.raiseVector(vector, level);
+					target.cpu.halted = false;
+				}
+			}
 		});
 		this.ioApic.attachToMemory(this.memory);
 		this.memory.onIrq = (irq: number) => {
@@ -819,19 +854,20 @@ export class VibeDosMachine {
 		if (!hasActiveInlineAp) {
 			executed = this.cpu.run(cycles);
 			if (externalCount < this.apCpus.length) {
-				const apCycles = Math.min(cycles, 20_000);
+				const apTick = Math.max(executed, 1);
+				const apRunBudget = Math.max(executed, Math.min(cycles, 20_000));
 				for (let i = externalCount; i < this.apCpus.length; i++) {
 					const ap = this.apCpus[i];
 					const apApic = this.apApics[i];
 					if (!ap.halted && !ap.terminated) {
 						ap.cycles = this.cpu.cycles;
 						this.activeApic = apApic;
-						ap.run(apCycles);
+						ap.run(apRunBudget);
 						if (ap.cycles > this.cpu.cycles) {
 							this.cpu.cycles = ap.cycles;
 						}
 					}
-					apApic.tick(apCycles);
+					apApic.tick(apTick);
 					if (apApic.hasPendingInterrupt()) {
 						ap.halted = false;
 					}
@@ -890,10 +926,19 @@ export class VibeDosMachine {
 				}
 				if (this.cpu.halted && !anyApActive) break;
 				if (!anyApActive) {
-					// All APs went idle mid-frame: finish the remaining budget on BSP directly.
+					// All APs went idle mid-frame: finish the remaining budget on BSP directly,
+					// and keep AP LAPIC timers coherent with BSP cycles.
 					const rem = cycles - executed;
 					if (rem > 0) {
-						executed += this.cpu.run(rem);
+						const remRan = this.cpu.run(rem);
+						executed += remRan;
+						const remTick = Math.max(remRan, 1);
+						for (let i = externalCount; i < this.apCpus.length; i++) {
+							this.apApics[i].tick(remTick);
+							if (this.apApics[i].hasPendingInterrupt()) {
+								this.apCpus[i].halted = false;
+							}
+						}
 					}
 					break;
 				}
@@ -975,7 +1020,16 @@ export class VibeDosMachine {
 				const rem = cycles - executed;
 				const resumed = this.cpu.run(rem);
 				executed += resumed;
-				if (resumed === 0) break;
+				// If BSP woke an inline AP (e.g. via clock IPI), stop warping so the AP runs
+				// promptly instead of starving behind further guest-time warps (CLOCK_WATCHDOG_TIMEOUT).
+				let apWoke = false;
+				for (let i = externalCount; i < this.apCpus.length; i++) {
+					if (!this.apCpus[i].halted && !this.apCpus[i].terminated) {
+						apWoke = true;
+						break;
+					}
+				}
+				if (apWoke || resumed === 0) break;
 			}
 		} else {
 			// Default 18.2 Hz DOS timer (reload 0 / 65536) ticks quickly so real-mode boot

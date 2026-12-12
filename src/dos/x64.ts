@@ -1728,11 +1728,19 @@ export class X64Engine {
 			this.syncMmu();
 		}
 		const startRip = this.rip;
+		const tfBefore = (this.rflags & FLAG_TF) !== 0n;
 		try {
 			const { prefixes, opcode } = this.decodePrefixes();
 			this.execPrimary(opcode, prefixes);
 			this.tsc = (this.tsc + 1n) & MASK64;
 			this.instructionCount++;
+			// Deliver single-step #DB trap when TF was set before the instruction and remains set
+			// after it (e.g. normal instructions and SYSCALL when IA32_FMASK does not clear TF;
+			// POPFQ setting TF has tfBefore=false, and SYSCALL with TF in FMASK clears TF).
+			if (tfBefore && (this.rflags & FLAG_TF) !== 0n && this.idtr.limit >= VEC_DB * 16 + 15) {
+				this.dr[6] = (this.dr[6] | 0x4000n) & MASK64;
+				this.deliverInterrupt(VEC_DB, undefined, false);
+			}
 		} catch (err) {
 			if (err instanceof X64Fault) {
 				if (err.vector !== VEC_BP && err.vector !== VEC_OF) {
@@ -5117,25 +5125,35 @@ export class X64Engine {
 			for (let i = 0; i < 256; i++) this.writeV8(addr + 576n + BigInt(i), this.ymmHi[this.ymmHiBase + (i >> 4) * this.ymmHiStride + (i & 15)], this.cpl, isStack);
 		}
 		this.writeV64(addr + 512n, activeMask, this.cpl, isStack);
-		this.writeV64(addr + 520n, compacted ? ((1n << 63n) | activeMask) : 0n, this.cpl, isStack);
+		if (compacted) {
+			this.writeV64(addr + 520n, (1n << 63n) | activeMask, this.cpl, isStack);
+			for (let off = 528n; off < 576n; off += 8n) {
+				this.writeV64(addr + off, 0n, this.cpl, isStack);
+			}
+		} else {
+			this.writeV64(addr + 520n, 0n, this.cpl, isStack);
+		}
 	}
 
-	private execXrstor(addr: bigint, isStack: boolean, compacted = false): void {
+	private execXrstor(addr: bigint, isStack: boolean, requireCompacted = false): void {
 		const reqMask = (BigInt(this.getReg32(REG_RDX)) << 32n) | BigInt(this.getReg32(REG_RAX));
 		const xstateBv = this.readV64(addr + 512n, 'read', this.cpl, isStack);
 		const activeMask = reqMask & this.xcr0 & 7n;
-		// the header must describe enabled components only; the standard form needs XCOMP_BV and
-		// header bytes 16..63 zero, the compacted form XCOMP_BV bit 63 set; and a restored MXCSR
-		// must fit MXCSR_MASK
+		// XRSTOR handles both standard (XCOMP_BV[63]=0) and compacted (XCOMP_BV[63]=1, written by XSAVEC);
+		// XRSTORS requires compacted format. Reserved header bytes 16..63 must be zero in both formats.
 		const xcompBv = this.readV64(addr + 520n, 'read', this.cpl, isStack);
-		if ((xstateBv & ~this.xcr0) !== 0n) throw new X64Fault(VEC_GP, 0);
-		if (compacted) {
-			if ((xcompBv >> 63n) === 0n || (xstateBv & ~xcompBv) !== 0n) throw new X64Fault(VEC_GP, 0);
-		} else {
-			if (xcompBv !== 0n) throw new X64Fault(VEC_GP, 0);
-			for (let off = 528n; off < 576n; off += 8n) {
-				if (this.readV64(addr + off, 'read', this.cpl, isStack) !== 0n) throw new X64Fault(VEC_GP, 0);
+		const isCompacted = (xcompBv >> 63n) !== 0n;
+		if (requireCompacted && !isCompacted) throw new X64Fault(VEC_GP, 0);
+		for (let off = 528n; off < 576n; off += 8n) {
+			if (this.readV64(addr + off, 'read', this.cpl, isStack) !== 0n) throw new X64Fault(VEC_GP, 0);
+		}
+		if (isCompacted) {
+			const compComponents = xcompBv & ~(1n << 63n);
+			if ((compComponents & ~this.xcr0) !== 0n || (xstateBv & ~compComponents) !== 0n) {
+				throw new X64Fault(VEC_GP, 0);
 			}
+		} else {
+			if (xcompBv !== 0n || (xstateBv & ~this.xcr0) !== 0n) throw new X64Fault(VEC_GP, 0);
 		}
 		if ((activeMask & 6n) !== 0n && (xstateBv & 2n) !== 0n && (this.readV32(addr + 24n, 'read', this.cpl, isStack) & 0xFFFF0000) !== 0) {
 			throw new X64Fault(VEC_GP, 0);
