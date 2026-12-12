@@ -21,7 +21,7 @@
 // Usage:
 //   node tooling/sweep-win32-catalog.mjs [--apps=a,b] [--versions=best|all] [--jobs=4] [--budget-ms=15000]
 //     [--out=<dir>] [--src-root=<dir>] [--cache=~/.cache/vibeos-win32-sweep]
-//     [--compare=<previous results.json>] [--hives]
+//     [--compare=<previous results.json>] [--no-hives]
 // Writes <out>/results.json, <out>/png/<id>-{boot,about,resize}.png and
 // <out>/grid.png (every boot PNG in one contact sheet), and prints a summary.
 
@@ -42,7 +42,7 @@ const expandHome = (p) => p.replace(/^~/, homedir());
 // let, not const: a forked child gets both from its payload, not from argv
 let srcRoot = resolve(expandHome(argValue('src-root', repoRoot)));
 let cacheDir = resolve(expandHome(argValue('cache', join(homedir(), '.cache/vibeos-win32-sweep'))));
-let withHives = args.includes('--hives');
+let withHives = !args.includes('--no-hives');
 
 // --- shared: disk-cached fetch ----------------------------------------------------
 
@@ -431,8 +431,8 @@ async function runChild(target, budgetMs, outDir) {
 	const compatProfile = COMPAT_PROFILES.has(target.osId) ? target.osId : 'win2k';
 	// the era's real registry hives, as initNtKernelForProfile in win32Runner loads them: apps
 	// take other paths when the keys a real install has are present
-	// --hives: provision the era prefix first, as a launch after a desktop boot sees it; without
-	// it the fresh memory FS has no hives directory and the registry holds only the defaults
+	// the era prefix is provisioned first, as win32Runner does for every launch; --no-hives
+	// skips it, leaving only the registry defaults and no ini files
 	if (withHives) {
 		const tH = performance.now();
 		await provisionWindowsPrefix(compatProfile, fs).catch((err) => errors.push(`provision: ${err?.message ?? err}`));

@@ -9880,6 +9880,13 @@ export function openPortableVapp(
 					const vibeKernel = await getKernel();
 					if (disposed) return;
 
+					// the era's registry hives and ini files: launched from the menu before any desktop
+					// session of the era had provisioned the prefix, a program ran with an empty registry
+					// (no HKEY_CLASSES_ROOT, no MCI devices). Hives mount lazily, so after the first
+					// download this costs 10 to 45 ms.
+					if (resolvedCompatProfile) await provisionWindowsPrefix(resolvedCompatProfile, vibeKernel.fs).catch(() => {});
+					if (disposed) return;
+
 					const ntKernel = await initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile);
 					if (disposed) return;
 

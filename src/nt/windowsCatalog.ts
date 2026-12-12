@@ -565,12 +565,13 @@ function classifyBinaryPackage(entry: CatalogPeEntry): CatalogPackageCategory {
 // (Windows/System32/config/SOFTWARE and friends) and leave `hives` empty, so no prefix ever
 // mounted a real registry and every CLSID, file type and service lookup missed. The NTUSER of
 // the installed account is HKCU; the default profile's copy is only a template for new users.
-// Windows 9x SYSTEM.DAT and USER.DAT (kind win9x-hive) are CREG files, not regf.
+// Windows 9x SYSTEM.DAT, USER.DAT and CLASSES.DAT (kind win9x-hive) are CREG files, mounted by
+// cregParser.ts where Windows 9x shows them.
 function hivesFromBinaries(binaries: unknown): CatalogHiveEntry[] {
 	if (!Array.isArray(binaries)) return [];
 	const out: CatalogHiveEntry[] = [];
 	for (const b of binaries as Array<CatalogPeEntry & { kind?: string }>) {
-		if (b?.kind !== 'nt-hive' && b?.kind !== 'nt-user-hive') continue;
+		if (b?.kind !== 'nt-hive' && b?.kind !== 'nt-user-hive' && b?.kind !== 'win9x-hive') continue;
 		let mountPoint: string | undefined;
 		if (b.kind === 'nt-user-hive') {
 			if (/default/i.test(b.name)) continue;

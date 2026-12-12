@@ -11,7 +11,8 @@ import {
 	type VmDiskWriteEvent,
 } from '../dom/vmDiskMount';
 import { waitBundledCatalogBinary } from './appBundles';
-import { isRegfHive, mountRegfHiveLazy, resolveStandardHiveMountPoint } from './regfParser';
+import { CREG_MOUNT_PREFIX, isCregHive, mountAnyHiveLazy } from './cregParser';
+import { isRegfHive, resolveStandardHiveMountPoint } from './regfParser';
 import { NtRegistry } from './registry';
 import type { NtFsLike, NtFsStat, WindowsVersionKey } from './types';
 import {
@@ -32,6 +33,7 @@ import {
 	type CatalogClientOptions,
 	type CatalogDirEntry,
 	type CatalogFileEntry,
+	type CatalogHiveEntry,
 	type CatalogOsId,
 	type CatalogPackage,
 	type CatalogPeEntry,
@@ -1461,10 +1463,11 @@ export class WindowsPrefixManager {
 				}),
 			);
 			for (const { hiveEntry, vfsHivePath, hiveBytes } of loaded) {
-				const mountPoint = hiveEntry.mountPoint || resolveStandardHiveMountPoint(hiveEntry.name);
-				if (hiveBytes && isRegfHive(hiveBytes)) {
+				const creg = hiveBytes !== null && isCregHive(hiveBytes);
+				const mountPoint = creg ? `${CREG_MOUNT_PREFIX}${hiveEntry.name}` : hiveEntry.mountPoint || resolveStandardHiveMountPoint(hiveEntry.name);
+				if (hiveBytes && (creg || isRegfHive(hiveBytes))) {
 					try {
-						const mountRes = mountRegfHiveLazy(registry, mountPoint, hiveBytes);
+						const mountRes = mountAnyHiveLazy(registry, mountPoint, hiveBytes);
 						mountedHiveBlobs.push({ mountPoint, bytes: hiveBytes });
 						installedHives.push({
 							name: hiveEntry.name,
@@ -1483,6 +1486,27 @@ export class WindowsPrefixManager {
 
 		if (mountedHiveBlobs.length > 0) {
 			this.memoryHives.set(id, mountedHiveBlobs);
+		}
+
+		// the era's own win.ini, system.ini and control.ini (catalog kind ini-config, shipped in
+		// the registry pack on Windows 9x): GetPrivateProfileString reads them from the Windows
+		// directory, and Windows 9x keeps its MCI devices, drivers and shell settings there
+		if (catalog) {
+			const iniFiles = (catalog.binaries as Array<CatalogPeEntry & { kind?: string }>).filter(
+				(b) => b.kind === 'ini-config' && /^(windows|winnt\d*)\/[^/]+\.ini$/i.test(b.path ?? ''),
+			);
+			await Promise.all(
+				iniFiles.map(async (b) => {
+					const target = `${prefixPath}/drive_c/Windows/${b.name.toLowerCase()}`;
+					if (await fs.exists(target)) return;
+					try {
+						await skeletonReady;
+						await fs.writeFileBytes(target, await fetchOsHiveBytes(id, b as CatalogHiveEntry, this.catalogOptions));
+					} catch {
+						// a missing ini reads as empty, as on a machine that never wrote one
+					}
+				}),
+			);
 		}
 
 		onProgress?.({ stage: 'packages', detail: `Composing ${id} catalog packages`, completed: 3, total: 4 });
@@ -1650,7 +1674,7 @@ export class WindowsPrefixManager {
 		const memHives = this.memoryHives.get(id);
 		if (memHives && memHives.length > 0) {
 			for (const h of memHives) {
-				const res = mountRegfHiveLazy(registry, h.mountPoint, h.bytes);
+				const res = mountAnyHiveLazy(registry, h.mountPoint, h.bytes);
 				hivesLoaded++;
 				keysMounted += res.keysMounted;
 				valuesMounted += res.valuesMounted;
@@ -1671,11 +1695,14 @@ export class WindowsPrefixManager {
 			const fullPath = `${hivesDir}/${name}`;
 			try {
 				const bytes = await fs.readFileBytes(fullPath);
-				if (!isRegfHive(bytes)) continue;
+				const creg = isCregHive(bytes);
+				if (!creg && !isRegfHive(bytes)) continue;
 				// the account's NTUSER is HKCU; a default profile copy is only a template
 				if (/^ntuser/i.test(name) && /default/i.test(name)) continue;
-				const mountPoint = /^ntuser/i.test(name) ? 'HKCU' : resolveStandardHiveMountPoint(name);
-				const res = mountRegfHiveLazy(registry, mountPoint, bytes);
+				const mountPoint = creg
+					? `${CREG_MOUNT_PREFIX}${name.replace(/\.hive$/i, '')}`
+					: /^ntuser/i.test(name) ? 'HKCU' : resolveStandardHiveMountPoint(name);
+				const res = mountAnyHiveLazy(registry, mountPoint, bytes);
 				loadedBlobs.push({ mountPoint, bytes });
 				hivesLoaded++;
 				keysMounted += res.keysMounted;
