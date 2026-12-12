@@ -2207,6 +2207,14 @@ export class Cpu16 {
 	private readRm32(m: ModRmResult): number {
 		if (m.mod === 3) return this.regs[m.rm] >>> 0;
 		return this.readMem32(m.segIdx, m.off);
+	// a read-modify-write destination is checked for a writable segment before the read, so a
+	// CS override store raises #GP(0) even when the page behind it is not present
+	private checkRmwSegment(m: ModRmResult): void {
+		if (m.mod === 3 || !this.pmode || this.v86) return;
+		const seg = this.segCache[m.segIdx];
+		if (!seg.present || !isWritableSegment(seg)) throw new CpuException(EXC_GP, 0);
+	}
+
 	}
 
 	private writeRm32(m: ModRmResult, val: number): void {
@@ -3406,12 +3414,14 @@ export class Cpu16 {
 				return;
 			}
 			if (sub === 5) { // AX/EAX, imm16/32
+				if (aluOp !== 7) this.checkRmwSegment(m);
 				const imm = this.fetchOp();
 				const cur = this.op32 ? this.eax : this.ax;
 				const res = this.aluOp(aluOp, cur, imm);
 				if (aluOp !== 7) {
 					if (this.op32) this.eax = res;
 					else this.ax = res;
+				if (aluOp !== 7) this.checkRmwSegment(m);
 				}
 				return;
 			}
@@ -3702,6 +3712,7 @@ export class Cpu16 {
 			case 0x85: {
 				const m = this.decodeModRm();
 				if (this.op32) this.logic32(this.readRm32(m) & this.regs[m.reg]);
+				if (m.reg !== 7) this.checkRmwSegment(m);
 				else this.logic16(this.readRm16(m) & this.getReg16(m.reg));
 				return;
 			}
@@ -3709,6 +3720,7 @@ export class Cpu16 {
 				const m = this.decodeModRm();
 				const a = this.readRm8(m);
 				const b = this.getReg8(m.reg);
+				if (m.reg !== 7) this.checkRmwSegment(m);
 				this.writeRm8(m, b);
 				this.setReg8(m.reg, a);
 				return;
@@ -3717,6 +3729,7 @@ export class Cpu16 {
 				const m = this.decodeModRm();
 				const a = this.readRmOp(m);
 				const b = this.getRegOp(m.reg);
+				if (m.reg !== 7) this.checkRmwSegment(m);
 				this.writeRmOp(m, b);
 				this.setRegOp(m.reg, a);
 				return;
