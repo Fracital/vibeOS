@@ -5164,6 +5164,11 @@ export class GdiEngine {
 		const bandRows = maxScan - scanStart;
 
 		if (bpp === 32) {
+			// into a memory DC the fourth byte lands unchanged, as GDI copies 32 bpp DIB rows
+			// into a 32 bpp DIB section: comctl32 stores icon alpha in its image list this way
+			// and AlphaBlends it back out, so forcing it opaque drew every icon on black
+			const keepAlpha = dstDc.isMemoryDc === true;
+			const alphaOr = keepAlpha ? 0 : 0xff00_0000;
 			const aligned = (baseBits & 3) === 0 && (stride & 3) === 0 && baseBits + bandRows * stride <= memLen;
 			if (aligned) {
 				const memU32 = mem.u32;
@@ -5179,7 +5184,7 @@ export class GdiEngine {
 					const dEnd = dIdx + span;
 					for (; dIdx < dEnd; dIdx++, sIdx++) {
 						const px = memU32[sIdx];
-						dstU32[dIdx] = ((px & 0x0000_ff00) | ((px & 0x00ff_0000) >>> 16) | ((px & 0x0000_00ff) << 16) | 0xff00_0000) >>> 0;
+						dstU32[dIdx] = ((px & 0xff00_ff00) | ((px & 0x00ff_0000) >>> 16) | ((px & 0x0000_00ff) << 16) | alphaOr) >>> 0;
 					}
 				}
 				dstSurface.dirty = true;
@@ -5192,12 +5197,14 @@ export class GdiEngine {
 				let dOff = ((dstY0 + row) * dstW + (dstX0 + colStart)) * 4;
 				for (let col = colStart; col < colEnd; col++, dOff += 4) {
 					const off = rowAddr + ((sx + col) << 2);
-					if (off + 2 < memLen) {
+					if (off + 3 < memLen) {
 						dstRgba[dOff] = memU8[off + 2];
 						dstRgba[dOff + 1] = memU8[off + 1];
 						dstRgba[dOff + 2] = memU8[off];
+						dstRgba[dOff + 3] = keepAlpha ? memU8[off + 3] : 255;
+					} else {
+						dstRgba[dOff + 3] = 255;
 					}
-					dstRgba[dOff + 3] = 255;
 				}
 			}
 			dstSurface.dirty = true;

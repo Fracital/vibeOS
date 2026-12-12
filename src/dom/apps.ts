@@ -113,6 +113,13 @@ function winModernIcon(relPath: string): string {
 	return path;
 }
 
+// icons taken from the ReactOS install's own shell32.dll (public/icons/reactos/SOURCE)
+function reactosIcon(name: 'computer'): string {
+	const path = `/icons/reactos/${name}.png`;
+	provideIcon(path, path);
+	return path;
+}
+
 function winEraIcon(era: WindowsIconEra, role: WindowsEraIconRole): string {
 	const url = getWindowsEraIcon(era, role);
 	provideIcon(url, url);
@@ -3126,12 +3133,12 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		{
 			id: 'reactos-desktop',
 			name: 'ReactOS Desktop',
-			genericName: 'Kernel-Less ReactOS',
-			comment: 'Instant-boot kernel-less ReactOS NT-compatible Classic shell with Win32 compositor',
-			icon: winEraIcon('win2k', 'computer'),
+			genericName: 'ReactOS Shell',
+			comment: 'ReactOS explorer.exe, shell32, comctl32 and browseui from the ReactOS disk, run on the Win32 HLE',
+			icon: reactosIcon('computer'),
 			categories: ['X-vibeOS-WindowsDesktops'],
 			keywords: ['reactos', 'windows', 'nt', 'classic', 'shell', 'desktop'],
-			launch: () => openKernelWindowsDesktop(api, 'win2k', winEraIcon('win2k', 'computer')),
+			launch: () => openRealExplorerDesktop(api, 'win2k', reactosIcon('computer'), { guestSystem: 'reactos' }),
 		},
 		{
 			id: 'win11-notepad',

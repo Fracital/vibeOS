@@ -41,6 +41,34 @@ const WS_CHILD = 0x4000_0000;
 const WS_POPUP = 0x8000_0000;
 const WS_EX_CLIENTEDGE = 0x0000_0200;
 
+// control classes the HLE draws as HTML stand-ins. A window of one of these classes that is
+// not an HLE standard control was registered by guest code (a real comctl32.dll loaded into
+// the process, as the ReactOS shell does): its own wndproc paints it, so its framebuffer is
+// shown as is instead of an invented HTML list, button or toolbar
+const HTML_STAND_IN_CONTROL_CLASSES = new Set([
+	'button',
+	'edit',
+	'static',
+	'listbox',
+	'combobox',
+	'scrollbar',
+	'msctls_statusbar32',
+	'msctls_progress32',
+	'msctls_updown32',
+	'msctls_trackbar32',
+	'toolbarwindow32',
+	'systabcontrol32',
+	'syslistview32',
+	'systreeview32',
+	'sysheader32',
+	'tooltips_class32',
+	'rebarwindow32',
+]);
+
+function isGuestDrawnControl(snap: Win32WindowSnapshot): boolean {
+	return !snap.isStandardControl && HTML_STAND_IN_CONTROL_CLASSES.has(snap.className.toLowerCase());
+}
+
 const SHELL_CHROMELESS_CLASSES = new Set([
 	'shell_traywnd',
 	'shell_secondarytraywnd',
@@ -450,9 +478,9 @@ const RENDERER_CSS = `
 	padding: 0;
 	background: transparent;
 }
-.w32-window.w32-shell-progman,
-.w32-window.w32-shell-progman > .w32-client,
-.w32-window.w32-shell-progman .w32-custom-child {
+.w32-desktop-shell .w32-window.w32-shell-progman,
+.w32-desktop-shell .w32-window.w32-shell-progman > .w32-client,
+.w32-desktop-shell .w32-window.w32-shell-progman .w32-custom-child {
 	background: transparent !important;
 }
 .w32-desktop[data-w32-os="winxp"] .w32-window.w32-shell-progman > .w32-client > .w32-gdi-canvas,
@@ -468,7 +496,7 @@ const RENDERER_CSS = `
 	color: #ffffff;
 	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
 }
-.w32-window.w32-shell-progman .w32-custom-child > .w32-child-canvas {
+.w32-desktop-shell .w32-window.w32-shell-progman .w32-custom-child > .w32-child-canvas {
 	display: none;
 }
 .w32-desktop-icons {
@@ -8349,6 +8377,22 @@ export class Win32HtmlRenderer {
 	private createControlElement(parentHwnd: number, snap: Win32WindowSnapshot, radioGroupIdx = 0): HTMLElement {
 		const cls = snap.className.toLowerCase();
 
+		if (isGuestDrawnControl(snap)) {
+			const wrap = this.doc.createElement('div');
+			wrap.className = 'w32-ctrl w32-custom-child w32-guest-control';
+			const childCanvas = this.doc.createElement('canvas');
+			childCanvas.className = 'w32-child-canvas';
+			wrap.appendChild(childCanvas);
+			const childRec: ChildCanvasRecord = { canvas: childCanvas, ctx: null, imageData: null, lastBlittedRevision: -1 };
+			this.childCanvases.set(snap.hwnd, childRec);
+			this.bindChildCanvasMouseEvents(childCanvas, snap.hwnd);
+			const cached = this.fbCache.get(snap.hwnd);
+			if (cached) {
+				this.blitToChildCanvas(childRec, cached.width, cached.height, cached.rgba, cached.revision);
+			}
+			return wrap;
+		}
+
 		if (cls === 'button') {
 			const btnType = snap.style & BS_TYPEMASK;
 			if (btnType === BS_OWNERDRAW) {
@@ -9062,6 +9106,14 @@ export class Win32HtmlRenderer {
 		setStyleIfChanged(el, 'width', `${width}px`);
 		setStyleIfChanged(el, 'height', `${effectiveHeight}px`);
 		setStyleIfChanged(el, 'display', effectiveVisible ? '' : 'none');
+		if (el.classList.contains('w32-guest-control')) {
+			const childRec = this.childCanvases.get(snap.hwnd);
+			const cached = this.fbCache.get(snap.hwnd);
+			if (childRec && cached && cached.revision !== childRec.lastBlittedRevision) {
+				this.blitToChildCanvas(childRec, cached.width, cached.height, cached.rgba, cached.revision);
+			}
+			return;
+		}
 		if (this.desktopShell && el.closest('.w32-shell-taskbar')) {
 			const isStartBtn =
 				cls === 'start' ||

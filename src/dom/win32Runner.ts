@@ -82,7 +82,16 @@ import { extractPePrimaryIconDataUrl } from '../nt/x86hle/peIconExtractor';
 import { HLE_OVERRIDE_DLLS } from '../nt/x86hle/peLoader';
 import '../nt/x86hle/dwmCompositor.css';
 import {
+	createReactOsDriveFs,
+	loadReactOsShellImages,
+	mountReactOsHives,
+	REACTOS_SESSION_ENV,
+	type ReactOsShellImages,
+} from '../nt/reactosSystem';
+import { vibeBoxStore } from './vibebox/model';
+import {
 	createVmMountedNtFs,
+	registerPresetVmDisk,
 	lookupVmPeStub,
 	lookupVmPeStubAsync,
 	normalizeVmRelPath,
@@ -6745,6 +6754,34 @@ interface RealExplorerDesktopConfig {
 	windowsDir: string;
 }
 
+// the stage color is the ReactOS profile's COLOR_DESKTOP (HKCU\Control Panel\Colors
+// Background 33 87 141), shown until the shell paints its wallpaper
+const REACTOS_DESKTOP_CONFIG: RealExplorerDesktopConfig = {
+	title: 'ReactOS',
+	desktopColor: '#21578D',
+	wallpaperUrl: null,
+	windowsDir: 'C:\\ReactOS',
+};
+
+const REACTOS_VM_ID = 'vibedos-reactos';
+const REACTOS_SESSION_PREFIX = '/home/user/.vibedos/reactos';
+
+// drive C: of the session is the ReactOS VM disk, read lazily over its extent catalog with
+// writes kept in memory; the kernel gets the installed system's hives
+async function prepareReactOsSession(baseFs: NtFsLike): Promise<{ ntKernel: NtKernel; images: ReactOsShellImages }> {
+	const vm = vibeBoxStore.getVms().find((v) => v.id === REACTOS_VM_ID);
+	if (!vm) throw new Error(`the ReactOS VM preset (${REACTOS_VM_ID}) is missing from vibeBox`);
+	const mount = registerPresetVmDisk(vm);
+	const driveC = `${REACTOS_SESSION_PREFIX}/drive_c`;
+	const fs = createReactOsDriveFs(createVmMountedNtFs(baseFs, mount, REACTOS_SESSION_PREFIX), driveC);
+	const images = await loadReactOsShellImages(fs, driveC);
+	if (!images) throw new Error('no ReactOS install (C:\\ReactOS\\explorer.exe and its shell DLLs) on the ReactOS VM disk');
+	const ntKernel = new NtKernel(fs, REACTOS_SESSION_PREFIX);
+	await ntKernel.init();
+	await mountReactOsHives(ntKernel.registry, fs, driveC);
+	return { ntKernel, images };
+}
+
 const REAL_EXPLORER_DESKTOP_CONFIGS: Readonly<Record<Win32CompatProfile, RealExplorerDesktopConfig>> = {
 	win95: {
 		title: 'Windows 95',
@@ -8715,17 +8752,26 @@ export function openRealProgmanDesktop(
 	});
 }
 
+export interface RealExplorerDesktopOptions {
+	// 'reactos' runs the ReactOS install on the vibedos-reactos disk: its explorer.exe, its
+	// shell32, comctl32 and browseui, its registry and its wallpaper, with the HLE metrics of
+	// the classic (Windows 2000) profile it is compatible with
+	guestSystem?: 'reactos';
+}
+
 export function openRealExplorerDesktop(
 	api: DesktopAPI,
 	profile: Win32CompatProfile,
 	icon: string,
+	options: RealExplorerDesktopOptions = {},
 ): DesktopWindow {
-	const cfg = REAL_EXPLORER_DESKTOP_CONFIGS[profile] ?? REAL_EXPLORER_DESKTOP_CONFIGS.winxp;
+	const reactos = options.guestSystem === 'reactos';
+	const cfg = reactos ? REACTOS_DESKTOP_CONFIG : (REAL_EXPLORER_DESKTOP_CONFIGS[profile] ?? REAL_EXPLORER_DESKTOP_CONFIGS.winxp);
 	const taskbarInsetPx =
 		profile === 'win11' ? 48 : profile === 'win7' || profile === 'win81' || profile === 'win10' ? 40 : 30;
 	return api.openWindow({
 		title: cfg.title,
-		appId: `${profile}-desktop`,
+		appId: reactos ? 'reactos-desktop' : `${profile}-desktop`,
 		icon,
 		width: 1080,
 		height: 700,
@@ -8808,7 +8854,9 @@ export function openRealExplorerDesktop(
 				winTheme: winThemeForProfile(profile),
 				osProfile: profile,
 				embedded: false,
-				desktopShell: true,
+				// the ReactOS shell draws its own desktop, taskbar and folder views; the HTML
+				// desktop icons, taskbar and start menu are only for the HLE shell32
+				desktopShell: !reactos,
 			});
 
 			const stopRuntime = (): void => {
@@ -8904,12 +8952,18 @@ export function openRealExplorerDesktop(
 					if (disposed || !renderer) return;
 
 					// Fetch explorer.exe in parallel with prefix provisioning and NT kernel/hive init.
-					const [ntKernel, exeBytes] = await Promise.all([
-						provisionWindowsPrefix(profile, vibeKernel.fs)
-							.catch(() => {})
-							.then(() => initNtKernelForProfile(vibeKernel.fs, profile)),
-						loadExplorerBinary(vibeKernel.fs),
-					]);
+					let shellDlls: Record<string, Uint8Array> = {};
+					const [ntKernel, exeBytes] = reactos
+						? await prepareReactOsSession(vibeKernel.fs).then((session) => {
+								shellDlls = session.images.dlls;
+								return [session.ntKernel, session.images.explorer] as const;
+							})
+						: await Promise.all([
+							provisionWindowsPrefix(profile, vibeKernel.fs)
+								.catch(() => {})
+								.then(() => initNtKernelForProfile(vibeKernel.fs, profile)),
+							loadExplorerBinary(vibeKernel.fs),
+						]);
 					if (disposed || !renderer) return;
 
 					resetExplorerDllState();
@@ -9023,8 +9077,9 @@ export function openRealExplorerDesktop(
 
 					await hleKernel.loadBundle({
 						exeName: 'explorer.exe',
-						files: { 'explorer.exe': exeBytes },
+						files: { 'explorer.exe': exeBytes, ...shellDlls },
 						cwd: cfg.windowsDir,
+						env: reactos ? REACTOS_SESSION_ENV : undefined,
 					});
 					if (disposed || !renderer) return;
 

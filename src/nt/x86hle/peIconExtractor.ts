@@ -414,6 +414,47 @@ export function extractPeIconGroups(bytes: Uint8Array): WinIconGroup[] {
 	return buildGroups(list, (id) => table.findResource(RT_ICON, id)?.data ?? null);
 }
 
+// The RT_ICON images of one PE icon group, raw, as ExtractIconEx and PrivateExtractIcons hand
+// them to CreateIconFromResourceEx: `index` >= 0 is the n-th group in resource order, a negative
+// index names the group by resource id (shell32.dll,-16 is group 16). `count` is the number of
+// groups in the module, for an ExtractIconEx index of -1. Null when the module has no such group.
+export interface PeIconGroupResource {
+	count: number;
+	images: { width: number; height: number; bitCount: number; data: Uint8Array }[];
+}
+
+export function findPeIconGroupResource(bytes: Uint8Array, index: number): PeIconGroupResource | null {
+	const table = parsePeResourceTable(bytes);
+	if (!table) return null;
+	const names: (number | string)[] = [];
+	const seen = new Set<string>();
+	for (const entry of table.listResources()) {
+		if (entry.type !== RT_GROUP_ICON || seen.has(String(entry.name))) continue;
+		seen.add(String(entry.name));
+		names.push(entry.name);
+	}
+	const name = index >= 0 ? names[index] : names.find((n) => n === -index);
+	if (name === undefined) return { count: names.length, images: [] };
+	const grp = table.findResource(RT_GROUP_ICON, name);
+	if (!grp || grp.data.byteLength < 6) return { count: names.length, images: [] };
+	const view = new DataView(grp.data.buffer, grp.data.byteOffset, grp.data.byteLength);
+	const images: PeIconGroupResource['images'] = [];
+	const n = view.getUint16(4, true);
+	for (let i = 0; i < n; i++) {
+		const off = 6 + i * 14;
+		if (off + 14 > grp.data.byteLength) break;
+		const icon = table.findResource(RT_ICON, view.getUint16(off + 12, true));
+		if (!icon) continue;
+		images.push({
+			width: grp.data[off] || 256,
+			height: grp.data[off + 1] || 256,
+			bitCount: view.getUint16(off + 6, true),
+			data: icon.data,
+		});
+	}
+	return { count: names.length, images };
+}
+
 // Icon groups of any Windows module, NE (Windows 1.x to 3.x) or PE (9x, NT and later).
 export function extractWinIconGroups(bytes: Uint8Array): WinIconGroup[] {
 	if (isNeBinary(bytes)) return extractNeIconGroups(bytes);

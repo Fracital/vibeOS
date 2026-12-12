@@ -1920,6 +1920,7 @@ export class X86HleKernel {
 		const ix = Math.trunc(x);
 		const iy = Math.trunc(y);
 		const lParam = ((iy & 0xffff) << 16) | (ix & 0xffff);
+		message = this.toDoubleClick(hwnd, message, ix, iy);
 		this.win32.postMessage({
 			hwnd,
 			message,
@@ -1929,6 +1930,31 @@ export class X86HleKernel {
 			ptX: ix,
 			ptY: iy,
 		});
+	}
+
+	private lastButtonDown: { hwnd: number; message: number; x: number; y: number; time: number } | null = null;
+
+	// user32 turns a second button press on the same CS_DBLCLKS window within the double-click
+	// time (500 ms) and rectangle (SM_CXDOUBLECLK 4) into WM_xBUTTONDBLCLK; a real listview
+	// opens the item under the pointer only on WM_LBUTTONDBLCLK
+	private toDoubleClick(hwnd: number, message: number, x: number, y: number): number {
+		if (message !== WM_LBUTTONDOWN && message !== WM_RBUTTONDOWN && message !== WM_MBUTTONDOWN) return message;
+		const now = performance.now();
+		const last = this.lastButtonDown;
+		if (
+			last &&
+			last.hwnd === hwnd &&
+			last.message === message &&
+			now - last.time <= 500 &&
+			Math.abs(last.x - x) <= 2 &&
+			Math.abs(last.y - y) <= 2 &&
+			(this.win32.getClassStyle(hwnd) & 0x0008) !== 0 // CS_DBLCLKS
+		) {
+			this.lastButtonDown = null;
+			return message + 2; // WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_MBUTTONDBLCLK
+		}
+		this.lastButtonDown = { hwnd, message, x, y, time: now };
+		return message;
 	}
 
 	injectCommand(hwnd: number, id: number, notifyCode = 0, controlHwnd = 0): void {

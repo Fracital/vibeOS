@@ -596,6 +596,16 @@ function normalizeNtRegistryPath(raw: string, rootKeyPath?: string): string {
 	return p;
 }
 
+// key handles advapi32's RegOpenKeyEx/RegCreateKeyEx hand out (Win32HleSubsystem keeps
+// them apart from the NT object handles); shell32 passes them to SHGetValueW, and reading
+// HKCR\Folder\shell\open\command through one failed, so every folder open ran an empty
+// command line
+const advapiKeyResolvers = new WeakMap<NtKernel, (hkey: number) => string | null>();
+
+export function setAdvapiKeyResolver(kernel: NtKernel, resolve: (hkey: number) => string | null): void {
+	advapiKeyResolvers.set(kernel, resolve);
+}
+
 function hkeyToRootPath(hkey: number, kernel: NtKernel): string | null {
 	const u = hkey >>> 0;
 	if (u === HKEY_CLASSES_ROOT) return 'HKCR';
@@ -603,7 +613,8 @@ function hkeyToRootPath(hkey: number, kernel: NtKernel): string | null {
 	if (u === HKEY_LOCAL_MACHINE) return 'HKLM';
 	if (u === HKEY_USERS) return 'HKU';
 	const entry = kernel.objectManager.handles.get<NtKeyObjectLike>(hkey, 'Key');
-	return entry ? entry.object.keyPath : null;
+	if (entry) return entry.object.keyPath;
+	return advapiKeyResolvers.get(kernel)?.(u) ?? null;
 }
 
 function encodeRegValueBytes(value: RegValue, isWide: boolean): Uint8Array {

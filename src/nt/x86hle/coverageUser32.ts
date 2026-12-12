@@ -3,7 +3,8 @@
 // copies, menu and window queries, keyboard layout and input helpers, the DPI
 // and touch APIs of later Windows versions, and shell window registration.
 
-import { CoverageCall, def, defConst, type CoverageWindow } from './apiCoverageCore';
+import { CoverageCall, def, defConst, type CoverageHost, type CoverageWindow } from './apiCoverageCore';
+import { RegValueType } from '../types';
 
 const U32 = 'user32.dll';
 const aw = (stem: string): string[] => [`${stem}A`, `${stem}W`];
@@ -752,6 +753,12 @@ def(U32, 'GetCursorInfo', 1, (c) => {
 });
 def(U32, 'GetPhysicalCursorPos', 1, (c) => c.tailCall('user32.dll', 'GetCursorPos'));
 
+const desktopWallpapers = new WeakMap<CoverageHost, { path: string; hbm: number }>();
+
+// PaintDesktop: COLOR_DESKTOP, then the profile's wallpaper bitmap (HKCU\Control Panel\Desktop
+// Wallpaper) centered, tiled (TileWallpaper 1), stretched (WallpaperStyle 2), fitted (6) or
+// filled (10) over the screen, as user32 paints it. The real ReactOS desktop listview erases
+// through this call.
 def(U32, 'PaintDesktop', 1, async (c) => {
 	const hdc = c.arg(0);
 	const rc = c.scratch(16);
@@ -759,6 +766,54 @@ def(U32, 'PaintDesktop', 1, async (c) => {
 	const br = await c.callHle('user32.dll', 'GetSysColorBrush', [1]); // COLOR_DESKTOP
 	await c.callHle('user32.dll', 'FillRect', [hdc, rc, br]);
 	c.mem.heapFree(rc);
+	const reg = c.host.kernel.registry;
+	const str = (name: string): string => {
+		const v = reg.queryValue('HKCU\\Control Panel\\Desktop', name);
+		return v && (v.type === RegValueType.REG_SZ || v.type === RegValueType.REG_EXPAND_SZ) ? v.data : '';
+	};
+	const path = str('Wallpaper').trim();
+	if (/\.bmp$/i.test(path)) {
+		// the decoded bitmap is kept per process: every erase of the desktop listview comes
+		// through here, and the ReactOS default wallpaper is a 4.6 MB BMP
+		let cached = desktopWallpapers.get(c.host);
+		if (!cached || cached.path !== path) {
+			const pathPtr = c.allocStr(path, true);
+			// LR_LOADFROMFILE: the bitmap decoded from the file through the object manager
+			const loaded = await c.callHle('user32.dll', 'LoadImageW', [0, pathPtr, 0, 0, 0, 0x0010]);
+			c.mem.heapFree(pathPtr);
+			cached = { path, hbm: loaded };
+			desktopWallpapers.set(c.host, cached);
+		}
+		const hbm = cached.hbm;
+		const bm = c.scratch(24);
+		if (hbm !== 0 && (await c.callHle('gdi32.dll', 'GetObjectW', [hbm, 24, bm])) !== 0) {
+			const bw = c.mem.readI32(bm + 4);
+			const bh = Math.abs(c.mem.readI32(bm + 8));
+			const sw = c.host.screenWidth;
+			const sh = c.host.screenHeight;
+			const mdc = await c.callHle('gdi32.dll', 'CreateCompatibleDC', [hdc]);
+			const old = await c.callHle('gdi32.dll', 'SelectObject', [mdc, hbm]);
+			const SRCCOPY = 0x00cc_0020;
+			if (str('TileWallpaper') === '1') {
+				for (let y = 0; y < sh; y += bh) for (let x = 0; x < sw; x += bw) await c.callHle('gdi32.dll', 'BitBlt', [hdc, x, y, bw, bh, mdc, 0, 0, SRCCOPY]);
+			} else if (str('WallpaperStyle') === '2') {
+				await c.callHle('gdi32.dll', 'StretchBlt', [hdc, 0, 0, sw, sh, mdc, 0, 0, bw, bh, SRCCOPY]);
+			} else if (str('WallpaperStyle') === '10' || str('WallpaperStyle') === '6') {
+				// 10 fills the screen keeping the aspect ratio (cropping), 6 fits inside it
+				const fill = str('WallpaperStyle') === '10';
+				const scale = fill ? Math.max(sw / bw, sh / bh) : Math.min(sw / bw, sh / bh);
+				const dw = Math.round(bw * scale);
+				const dh = Math.round(bh * scale);
+				await c.callHle('gdi32.dll', 'SetStretchBltMode', [hdc, 4]); // HALFTONE
+				await c.callHle('gdi32.dll', 'StretchBlt', [hdc, ((sw - dw) / 2) | 0, ((sh - dh) / 2) | 0, dw, dh, mdc, 0, 0, bw, bh, SRCCOPY]);
+			} else {
+				await c.callHle('gdi32.dll', 'BitBlt', [hdc, ((sw - bw) / 2) | 0, ((sh - bh) / 2) | 0, bw, bh, mdc, 0, 0, SRCCOPY]);
+			}
+			await c.callHle('gdi32.dll', 'SelectObject', [mdc, old]);
+			await c.callHle('gdi32.dll', 'DeleteDC', [mdc]);
+		}
+		c.mem.heapFree(bm);
+	}
 	c.ok();
 });
 def(U32, 'DrawCaption', 4, async (c) => {

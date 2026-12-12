@@ -308,6 +308,9 @@ export interface ManagedThread {
 	futexSlot: number;
 	workerBacked: boolean;
 	running?: boolean;
+	// CloseHandle on a running thread's handle: the thread keeps running and is dropped from
+	// the table when it exits
+	handleClosed?: boolean;
 	savedContext?: {
 		regs: Uint32Array;
 		eip: number;
@@ -745,6 +748,7 @@ export class Win32ThreadManager {
 		thread.terminated = true;
 		this.futexStore(thread.futexSlot, 1);
 		this.futexNotify(thread.futexSlot, 0x7fff_ffff);
+		if (thread.handleClosed) this.threadsByHandle.delete(thread.handle);
 	}
 
 	getExitCodeThread(handle: number): { ok: boolean; exitCode: number } {
@@ -947,6 +951,13 @@ export class Win32ThreadManager {
 		const thread = this.threadsByHandle.get(h);
 		if (thread) {
 			if (thread.tid === this.mainTid) return true;
+			// closing a thread handle does not end the thread: browseui's SHOpenFolderWindow
+			// closes the handle of the browser thread it just created, and dropping that thread
+			// from the scheduler meant no folder window ever opened
+			if (!thread.terminated) {
+				thread.handleClosed = true;
+				return true;
+			}
 			this.threadsByHandle.delete(h);
 			return true;
 		}

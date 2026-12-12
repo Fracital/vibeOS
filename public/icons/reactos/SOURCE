@@ -1,0 +1,5 @@
+computer.png: RT_GROUP_ICON 16 (IDI_SHELL_MY_COMPUTER), the 32x32 32 bpp image, of
+ReactOS/system32/shell32.dll (built 2025-06-11) on the vibedos-reactos disk image
+(https://pages.eli.gift/vibedos/images/reactos.img), written as PNG by
+src/nt/x86hle/peIconExtractor.ts. ReactOS is free software (GPL-2.0-or-later and
+LGPL-2.1-or-later); see https://reactos.org/.
