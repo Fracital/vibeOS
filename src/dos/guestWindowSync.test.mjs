@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const { GuestWindowSync, detectGuestWindows, enumerateGuestWindows, hideGuestCursor, translateGuestVa } = await import(
+	'./guestWindowSync.ts'
+);
+const { VibeDosMachine, inspectVibeDosSnapshot } = await import('./vibeDos.ts');
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const STATES_DIR = path.resolve(__dirname, '../../public/vibedos-states');
+
+function loadSnapshotMachine(name) {
+	const filePath = path.join(STATES_DIR, `${name}.vds.br`);
+	if (!fs.existsSync(filePath)) return null;
+	const raw = new Uint8Array(zlib.brotliDecompressSync(fs.readFileSync(filePath)));
+	const summary = inspectVibeDosSnapshot(raw);
+	const memMb = Math.max(16, Math.ceil(summary.ramSize / (1024 * 1024)));
+	const vm = new VibeDosMachine({ memoryMb: memMb });
+	vm.restoreState(raw);
+	return vm;
+}
+
+function byClass(list, className) {
+	return list.filter((w) => w.className === className);
+}
+
+test('Windows XP: desktop list from the stock snapshot and from a cold scan', (t) => {
+	const vm = loadSnapshotMachine('winxp');
+	if (!vm) return t.skip('winxp state not present');
+	const ram = vm.memory.ram;
+	const { width, height } = vm.getScreenSize();
+	assert.deepEqual([width, height], [800, 600]);
+
+	const known = detectGuestWindows(ram, width, height);
+	assert.ok(known, 'known offset detection');
+	assert.equal(known.era, 'nt5.1');
+	const cold = detectGuestWindows(ram, width, height, { skipKnown: true });
+	assert.ok(cold, 'cold scan detection');
+	assert.equal(cold.desktopPhys, known.desktopPhys);
+	assert.equal(translateGuestVa(ram, cold.paging, cold.desktopVa), cold.desktopPhys);
+
+	const top = enumerateGuestWindows(ram, known);
+	assert.ok(top && top.length > 10);
+	top.forEach((w, i) => assert.equal(w.zOrder, i));
+
+	// the "Found New Hardware" balloon is the front window, Program Manager the back one
+	assert.equal(top[0].className, 'tooltips_class32');
+	assert.equal(top[0].visible, true);
+	assert.deepEqual([top[0].x, top[0].y, top[0].width, top[0].height], [559, 518, 186, 69]);
+	const progman = top[top.length - 1];
+	assert.equal(progman.className, 'Progman');
+	assert.equal(progman.title, 'Program Manager');
+	assert.deepEqual([progman.x, progman.y, progman.width, progman.height], [0, 0, 800, 600]);
+	assert.equal(progman.visible, true);
+
+	const [tray] = byClass(top, 'Shell_TrayWnd');
+	assert.ok(tray);
+	assert.equal(tray.visible, true);
+	assert.deepEqual([tray.x, tray.y, tray.width, tray.height], [-2, 572, 804, 30]);
+	assert.deepEqual([tray.clientX, tray.clientY, tray.clientWidth, tray.clientHeight], [2, 576, 796, 22]);
+
+	const visibleTop = top.filter((w) => w.visible).map((w) => w.className);
+	assert.deepEqual(visibleTop, ['tooltips_class32', 'Shell_TrayWnd', 'Progman']);
+
+	// the desktop icons are list view items inside Progman > SHELLDLL_DefView > SysListView32
+	const all = enumerateGuestWindows(ram, known, { children: true });
+	const pi = all.findIndex((w) => w.className === 'Progman');
+	assert.equal(all[pi + 1].className, 'SHELLDLL_DefView');
+	assert.equal(all[pi + 1].parent, progman.hwnd);
+	assert.equal(all[pi + 2].className, 'SysListView32');
+	assert.equal(all[pi + 2].title, 'FolderView');
+	assert.deepEqual([all[pi + 2].width, all[pi + 2].height], [800, 572]);
+	const start = all.find((w) => w.className === 'Button' && w.title === 'Start');
+	assert.ok(start);
+	assert.equal(start.parent, tray.hwnd);
+	assert.deepEqual([start.x, start.y, start.width, start.height], [2, 576, 52, 22]);
+	const clock = all.find((w) => w.className === 'TrayClockWClass');
+	assert.ok(clock && /\d:\d\d [AP]M/.test(clock.title));
+});
+
+test('Windows XP: hiding the guest cursor writes every input queue show count', (t) => {
+	const vm = loadSnapshotMachine('winxp');
+	if (!vm) return t.skip('winxp state not present');
+	const ram = vm.memory.ram;
+	const root = detectGuestWindows(ram, 800, 600);
+	assert.ok(root);
+	const before = enumerateGuestWindows(ram, root);
+	const queues = hideGuestCursor(ram, root);
+	assert.ok(queues >= 2, `queues written: ${queues}`);
+	// a second call finds them already hidden and changes nothing else
+	assert.equal(hideGuestCursor(ram, root), queues);
+	assert.deepEqual(enumerateGuestWindows(ram, root), before);
+});
+
+test('Windows NT 4.0: the Winlogon desktop list', (t) => {
+	const vm = loadSnapshotMachine('winnt4');
+	if (!vm) return t.skip('winnt4 state not present');
+	const ram = vm.memory.ram;
+	const root = detectGuestWindows(ram, 1024, 768, { skipKnown: true });
+	assert.ok(root);
+	assert.equal(root.era, 'nt4');
+	const top = enumerateGuestWindows(ram, root);
+	const logon = top.find((w) => w.title === 'Logon Information');
+	assert.ok(logon);
+	assert.equal(logon.className, '#32770');
+	assert.deepEqual([logon.x, logon.y, logon.width, logon.height], [319, 183, 386, 217]);
+});
+
+test('GuestWindowSync keeps the root while it validates and drops it on a mode change', (t) => {
+	const vm = loadSnapshotMachine('winxp');
+	if (!vm) return t.skip('winxp state not present');
+	const ram = vm.memory.ram;
+	const sync = new GuestWindowSync();
+	assert.equal(sync.enumerate(ram).length, 0);
+	assert.ok(sync.detect(ram, 800, 600));
+	const list = sync.enumerate();
+	assert.ok(list.length > 10);
+	assert.ok(sync.detect(ram, 800, 600));
+	assert.equal(sync.detect(ram, 1024, 768, true), null);
+	assert.equal(sync.isActive(), false);
+});
