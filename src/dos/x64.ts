@@ -2441,6 +2441,15 @@ export class X64Engine {
 			},
 			decodeVsib: (modrm: number, b: number): number => {
 				const sib = e.fetchU8();
+			case 0xD7: {
+				// XLAT: AL = [rBX + AL] (EBX with 67); only an FS or GS override has a base
+				let addr = (this.regs[REG_RBX] + BigInt(this.getReg8(REG_RAX, false))) & MASK64;
+				if (p.p67) addr &= 0xFFFFFFFFn;
+				if (p.seg === 'fs') addr = (addr + this.msr.fsBase) & MASK64;
+				else if (p.seg === 'gs') addr = (addr + this.msr.gsBase) & MASK64;
+				this.setReg(REG_RAX, 1, this.readV(addr, 1), false);
+				return;
+			}
 				const mod = modrm >>> 6;
 				const baseLow = sib & 7;
 				const base = baseLow | (b << 3);
@@ -2988,6 +2997,11 @@ export class X64Engine {
 					return;
 				}
 				if (sBit === 0) {
+		if (op === 0xAE && p.rep === 0xF3) {
+			this.execFsGsBase(p);
+			return;
+		}
+
 					// System descriptor: LSL only accepts LDT (2) and TSS (1, 3, 9, 11).
 					const validSys = op === 0x03
 						? (segType === 1 || segType === 2 || segType === 3 || segType === 9 || segType === 11)
@@ -3663,8 +3677,7 @@ export class X64Engine {
 				return;
 			case 6: // LMSW
 				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
-				this.cr0 = (this.cr0 & ~0xFn) | BigInt(this.readV16(addr, 'read', this.cpl, m.isStack) & 0xF);
-				this.syncMmu();
+				this.execLmsw(this.readV16(addr, 'read', this.cpl, m.isStack));
 				return;
 			case 7: // INVLPG
 				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
@@ -3766,6 +3779,16 @@ export class X64Engine {
 		tmp.setUint32(0, this.readV32(addr, 'read', this.cpl, m.isStack), true);
 		return tmp.getFloat32(0, true);
 	}
+			if ((m.reg & 7) === 4) {
+				// SMSW r16/r32/r64
+				const sz = this.opSize(p);
+				this.setReg(m.rm, sz, this.cr0 & sizeMask(sz), p.hasRex);
+				return;
+			}
+			if ((m.reg & 7) === 6) {
+				this.execLmsw(Number(this.getReg(m.rm, 2, p.hasRex)));
+				return;
+			}
 
 	private execSse(op: number, p: DecodedPrefixes): void {
 		const m = this.decodeModRm(p);
@@ -3807,6 +3830,33 @@ export class X64Engine {
 			}
 			return;
 		}
+	// RDFSBASE / RDGSBASE / WRFSBASE / WRGSBASE (F3 [REX.W] 0F AE /0../3, register form): #UD
+	// unless CR4.FSGSBASE is set; a 64-bit write must be canonical
+	private execFsGsBase(p: DecodedPrefixes): void {
+		const m = this.decodeModRm(p);
+		const sub = m.reg & 7;
+		if (m.isMem || sub > 3 || (this.cr4 & (1n << 16n)) === 0n) throw new X64Fault(VEC_UD);
+		const sz = p.rexW ? 8 : 4;
+		const gs = (sub & 1) !== 0;
+		if (sub < 2) {
+			const base = gs ? this.msr.gsBase : this.msr.fsBase;
+			this.setReg(m.rm, sz, base & sizeMask(sz), p.hasRex);
+			return;
+		}
+		const v = this.getReg(m.rm, sz, p.hasRex);
+		if (!isCanonicalAddress(v)) throw new X64Fault(VEC_GP, 0);
+		if (gs) this.msr.gsBase = v;
+		else this.msr.fsBase = v;
+		this.onMsrWrite?.(gs ? MSR_IA32_GS_BASE : MSR_IA32_FS_BASE, v);
+	}
+
+	// LMSW loads CR0.PE/MP/EM/TS but cannot clear PE
+	private execLmsw(v: number): void {
+		if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+		this.cr0 = (this.cr0 & ~0xEn) | BigInt(v & 0xF);
+		this.syncMmu();
+	}
+
 
 		// MOVLPS / MOVHLPS / MOVDDUP / MOVSLDUP (0F 12), MOVLPS store (0F 13)
 		if (op === 0x12) {

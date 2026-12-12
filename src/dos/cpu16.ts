@@ -5413,6 +5413,17 @@ export class Cpu16 {
 			}
 		}
 	}
+				if (m.mod === 3 && m.reg === 7 && this.repPrefix === 0xF3) {
+					// RDPID
+					this.regs[m.rm] = Number(this.msrBank.tscAux & 0xFFFFFFFFn) >>> 0;
+					return;
+				}
+				if (m.mod === 3 && (m.reg === 6 || m.reg === 7) && this.repPrefix === 0) {
+					// RDRAND / RDSEED: always deliver, CF=1 and OF SF ZF AF PF clear
+					this.setRegOp(m.rm, (Math.random() * 0x100000000) >>> 0);
+					this.eflags = ((this.eflags & ~0x8D5) | FLAG_CF) >>> 0;
+					return;
+				}
 
 	private execMmx0F(op2: number): boolean {
 		const isMmx =
