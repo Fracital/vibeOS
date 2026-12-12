@@ -5,7 +5,13 @@
 
 import type { X86Cpu } from './cpu';
 import type { GuestMemory } from './memory';
-import { defaultWinNetStreamOpener, type WinNetStream, type WinNetStreamOpener } from './wispStream';
+import {
+	WISP_SEND_BUFFER_LIMIT,
+	createLoopbackPair,
+	defaultWinNetStreamOpener,
+	type WinNetStream,
+	type WinNetStreamOpener,
+} from './wispStream';
 
 export interface WinNetFetchInit {
 	method?: string;
@@ -46,6 +52,15 @@ const ERROR_WINHTTP_HEADER_NOT_FOUND = 12150;
 
 // WinHTTP / WinINet flags and query constants
 const WINHTTP_FLAG_SECURE = 0x0080_0000;
+const WINHTTP_FLAG_ASYNC = 0x1000_0000;
+const WINHTTP_OPTION_CONTEXT_VALUE = 45;
+const WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING = 0x0000_0800;
+const WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE = 0x0002_0000;
+const WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE = 0x0004_0000;
+const WINHTTP_CALLBACK_STATUS_READ_COMPLETE = 0x0008_0000;
+const WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE = 0x0010_0000;
+const WINHTTP_CALLBACK_STATUS_REQUEST_ERROR = 0x0020_0000;
+const WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE = 0x0040_0000;
 const WINHTTP_ADDREQ_FLAG_COALESCE_WITH_SEMICOLON = 0x0100_0000;
 const WINHTTP_ADDREQ_FLAG_ADD_IF_NEW = 0x1000_0000;
 const WINHTTP_ADDREQ_FLAG_ADD = 0x2000_0000;
@@ -97,10 +112,12 @@ const SIO_UDP_CONNRESET = 0x9800_000c;
 const SIO_LOOPBACK_FAST_PATH = 0x9800_0010;
 const SIO_GET_EXTENSION_FUNCTION_POINTER = 0xc800_0006;
 
+const POLLERR = 0x0001;
 const POLLHUP = 0x0002;
 const POLLNVAL = 0x0004;
 const POLLWRNORM = 0x0010;
 const POLLRDNORM = 0x0100;
+const POLLRDBAND = 0x0200;
 
 const FD_READ = 0x0001;
 const FD_WRITE = 0x0002;
@@ -111,19 +128,70 @@ const WSA_WAIT_EVENT_0 = 0x0000_0000;
 const WSA_WAIT_TIMEOUT = 0x0000_0102;
 const WSA_WAIT_FAILED = 0xffff_ffff;
 
+const WSAEACCES = 10013;
 const WSAEFAULT = 10014;
 const WSAEINVAL = 10022;
 const WSAEWOULDBLOCK = 10035;
+const WSAEALREADY = 10037;
 const WSAENOTSOCK = 10038;
+const WSAEMSGSIZE = 10040;
+const WSAEPROTONOSUPPORT = 10043;
+const WSAESOCKTNOSUPPORT = 10044;
 const WSAEOPNOTSUPP = 10045;
 const WSAEAFNOSUPPORT = 10047;
-const WSAENOTCONN = 10057;
+const WSAEADDRINUSE = 10048;
+const WSAEADDRNOTAVAIL = 10049;
+const WSAENETDOWN = 10050;
 const WSAECONNRESET = 10054;
-const WSAECONNREFUSED = 10061;
+const WSAEISCONN = 10056;
+const WSAENOTCONN = 10057;
+const WSAESHUTDOWN = 10058;
 const WSAETIMEDOUT = 10060;
+const WSAECONNREFUSED = 10061;
+const WSAEHOSTUNREACH = 10065;
+const WSA_IO_PENDING = 997;
+const WSA_IO_INCOMPLETE = 996;
+const WSA_WAIT_IO_COMPLETION = 0xc0;
 const WSAHOST_NOT_FOUND = 11001;
+const WSANO_DATA = 11004;
 
-// Wisp close reasons: 0x02 voluntary, 0x41 unreachable, 0x42 timed out, 0x43 refused
+const SOCK_RAW = 3;
+const SOL_SOCKET = 0xffff;
+const SO_ACCEPTCONN = 0x0002;
+const SO_REUSEADDR = 0x0004;
+const SO_BROADCAST = 0x0020;
+const SO_LINGER = 0x0080;
+const SO_DONTLINGER = (~SO_LINGER) >>> 0;
+const SO_SNDBUF = 0x1001;
+const SO_RCVBUF = 0x1002;
+const SO_SNDTIMEO = 0x1005;
+const SO_RCVTIMEO = 0x1006;
+const SO_ERROR = 0x1007;
+const SO_TYPE = 0x1008;
+const SO_EXCLUSIVEADDRUSE = (~SO_REUSEADDR) >>> 0;
+const SO_CONNECT_TIME = 0x700c;
+const IPPROTO_IP = 0;
+const IP_MULTICAST_IF = 9;
+const IP_ADD_MEMBERSHIP = 12;
+const DEFAULT_SOCKET_BUFFER = 65536;
+const MAX_UDP_PAYLOAD = 65507;
+// what one socket buffers from the relay ahead of recv; past it the stream (and its 0xE2 window)
+// holds the rest, so an app that never reads stops the sender instead of growing the page
+const RECV_PULL_LIMIT = 256 * 1024;
+// FD_SETSIZE is a compile-time define; programs built with 1024 (Python, libevent) pass bigger sets
+const MAX_FD_SET = 1024;
+const SIOCATMARK = 0x4004_7307;
+
+const MSG_OOB = 0x01;
+const MSG_PARTIAL = 0x8000;
+
+const FD_ACCEPT = 0x0008;
+const FD_CONNECT_BIT = 4;
+const FD_CLOSE_BIT = 5;
+
+// Wisp close reasons: 0x02 voluntary, 0x03 network error, 0x41 invalid, 0x42 unreachable (also a
+// name the relay could not resolve), 0x43 no response, 0x44 refused, 0x47 transfer timeout,
+// 0x48 blocked by relay policy, 0x49 throttled
 const WISP_CLOSE_VOLUNTARY = 0x02;
 
 // DNS constants
@@ -243,7 +311,13 @@ export function createDefaultWinNetTransport(): WinNetTransport {
 	return createFetchWinNetTransport((url, init) => globalThis.fetch(url, init));
 }
 
-interface NetSessionHandle {
+// WinHttpSetStatusCallback state, on any WinHTTP handle; children without one use their parent's
+interface NetCallbackFields {
+	statusCallback?: number;
+	notifyFlags?: number;
+}
+
+interface NetSessionHandle extends NetCallbackFields {
 	kind: 'session';
 	handle: number;
 	userAgent: string;
@@ -259,7 +333,7 @@ interface NetSessionHandle {
 	};
 }
 
-interface NetConnectHandle {
+interface NetConnectHandle extends NetCallbackFields {
 	kind: 'connect';
 	handle: number;
 	sessionHandle: number;
@@ -276,7 +350,7 @@ interface NetHeaderEntry {
 	value: string;
 }
 
-interface NetRequestHandle {
+interface NetRequestHandle extends NetCallbackFields {
 	kind: 'request';
 	handle: number;
 	connectHandle: number;
@@ -327,6 +401,73 @@ interface GuestSocket {
 	// SOCK_DGRAM: one Wisp UDP stream per destination host:port
 	udpStreams?: Map<string, WinNetStream>;
 	receivedAny?: boolean;
+	bound: boolean;
+	listening: boolean;
+	// accepted connections waiting for accept()
+	backlog: GuestSocket[];
+	backlogMax: number;
+	// a non-blocking connect() that returned WSAEWOULDBLOCK and has not settled yet
+	connecting: boolean;
+	// SO_ERROR: the error a failed non-blocking connect left behind
+	pendingError: number;
+	// FD_CONNECT, FD_WRITE and FD_CLOSE are edge events in Winsock: reported once, re-armed only by
+	// connect, a send that hit WSAEWOULDBLOCK, or nothing (FD_CLOSE). Level reporting here made
+	// event loops waiting on FD_READ|FD_WRITE spin at full speed
+	writeArmed: boolean;
+	closeReported: boolean;
+	// WSAAsyncSelect: window, message, mask, and the events posted and not yet re-enabled
+	asyncHwnd: number;
+	asyncMsg: number;
+	asyncMask: number;
+	asyncPosted: number;
+	overlapped: boolean;
+	// loopback UDP datagrams addressed to this socket's bound port
+	udpInbox: Array<{ data: Uint8Array; ip: number; port: number }>;
+	// pending overlapped WSARecv/WSARecvFrom, completed in order as data arrives
+	pendingRecvs: PendingOverlappedRecv[];
+	waiters: Array<() => void>;
+	connectedAt: number;
+	// shutdown(SD_RECEIVE) by the app, which makes recv fail; shutdownRecv alone is the remote EOF
+	localShutRecv: boolean;
+}
+
+interface PendingOverlappedRecv {
+	buffers: Array<{ ptr: number; len: number }>;
+	overlapped: number;
+	completionRoutine: number;
+	flagsPtr: number;
+	fromPtr: number;
+	fromLenPtr: number;
+	mem: GuestMemory;
+}
+
+interface QueuedCompletionRoutine {
+	routine: number;
+	error: number;
+	bytes: number;
+	overlapped: number;
+	flags: number;
+}
+
+// what the host process gives the network engine: message posting for WSAAsyncSelect, kernel
+// events for WSAEventSelect and OVERLAPPED.hEvent handles it did not create, completion ports,
+// and parking a cooperative guest thread instead of blocking the whole process on a recv
+export interface WinNetHostHooks {
+	postMessage?(hwnd: number, msg: number, wParam: number, lParam: number): void;
+	setEvent?(handle: number): boolean;
+	resetEvent?(handle: number): boolean;
+	// queues a completion packet when the socket is bound to an I/O completion port
+	postCompletion?(socket: number, bytes: number, overlapped: number): boolean;
+	// true when the current guest thread was parked; the call then runs again later
+	yieldThread?(): boolean;
+	threadId?(): number;
+	now?(): number;
+	// non-blocking poll of a kernel event handle passed to WSAWaitForMultipleEvents
+	pollEvent?(handle: number): Promise<boolean>;
+}
+
+interface Waitable {
+	waiters: Array<() => void>;
 }
 
 interface WsaEventObject {
@@ -495,6 +636,35 @@ function formatIpv6Bytes(bytes: Uint8Array): string {
 	return `${head}::${tail}`;
 }
 
+// getservbyname/getservbyport answers: name, port, protocol
+const WELL_KNOWN_SERVICES: ReadonlyArray<readonly [string, number, 'tcp' | 'udp' | 'both']> = [
+	['echo', 7, 'both'],
+	['ftp-data', 20, 'tcp'],
+	['ftp', 21, 'tcp'],
+	['ssh', 22, 'tcp'],
+	['telnet', 23, 'tcp'],
+	['smtp', 25, 'tcp'],
+	['domain', 53, 'both'],
+	['bootps', 67, 'udp'],
+	['tftp', 69, 'udp'],
+	['gopher', 70, 'tcp'],
+	['finger', 79, 'tcp'],
+	['http', 80, 'tcp'],
+	['www', 80, 'tcp'],
+	['pop3', 110, 'tcp'],
+	['nntp', 119, 'tcp'],
+	['ntp', 123, 'udp'],
+	['imap', 143, 'tcp'],
+	['snmp', 161, 'udp'],
+	['irc', 194, 'tcp'],
+	['ldap', 389, 'tcp'],
+	['https', 443, 'tcp'],
+	['submission', 587, 'tcp'],
+	['imaps', 993, 'tcp'],
+	['pop3s', 995, 'tcp'],
+	['socks', 1080, 'tcp'],
+];
+
 export class Win32NetEngine {
 	private transport: WinNetTransport;
 	private nextNetHandle = 0x4000_0100;
@@ -526,29 +696,137 @@ export class Win32NetEngine {
 	private readonly curlErrorStrAddrs = new Map<number, number>();
 
 	private readonly relayStreams: WinNetStreamOpener | null = defaultWinNetStreamOpener();
+	private hooks: WinNetHostHooks = {};
+	// deadline of a blocking call a parked cooperative thread keeps re-running, per thread and call
+	private readonly parkedCalls = new Map<string, { deadline: number; seen: number }>();
+	private readonly completionQueue: QueuedCompletionRoutine[] = [];
+	// the Winsock error of a finished overlapped operation, for WSAGetOverlappedResult
+	private readonly overlappedErrors = new Map<number, number>();
+	// non-blocking senders that hit WSAEWOULDBLOCK and wait for FD_WRITE
+	private readonly wantWrite = new Set<GuestSocket>();
+	private serventBufAddr = 0;
+	// woken by WSASetEvent and every socket event, for WSAWaitForMultipleEvents on bare events
+	private readonly eventPulse: Waitable = { waiters: [] };
 
 	constructor(transport?: WinNetTransport) {
 		this.transport = transport ?? createDefaultWinNetTransport();
+	}
+
+	setHostHooks(hooks: WinNetHostHooks): void {
+		this.hooks = hooks;
+	}
+
+	private nowMs(): number {
+		return this.hooks.now?.() ?? Date.now();
 	}
 
 	private streamOpener(): WinNetStreamOpener | null {
 		return this.transport.openStream ?? this.relayStreams;
 	}
 
+	private newSocket(af: number, type: number, protocol: number): GuestSocket {
+		const handle = this.nextSocketHandle;
+		this.nextSocketHandle = (this.nextSocketHandle + 4) >>> 0;
+		const sock: GuestSocket = {
+			handle,
+			af,
+			type,
+			protocol,
+			nonBlocking: false,
+			connected: false,
+			remoteHost: '',
+			remoteIp: 0,
+			remotePort: 0,
+			localIp: parseIpv4ToNetOrder(VIBE_ADAPTER_IPV4)!,
+			localPort: 0,
+			shutdownRecv: false,
+			shutdownSend: false,
+			eventHandle: 0,
+			eventMask: 0,
+			connectEventPending: false,
+			options: new Map(),
+			sendBuf: new Uint8Array(0),
+			recvBuf: new Uint8Array(0),
+			recvOffset: 0,
+			bound: false,
+			listening: false,
+			backlog: [],
+			backlogMax: 0,
+			connecting: false,
+			pendingError: 0,
+			writeArmed: false,
+			closeReported: false,
+			asyncHwnd: 0,
+			asyncMsg: 0,
+			asyncMask: 0,
+			asyncPosted: 0,
+			overlapped: false,
+			udpInbox: [],
+			pendingRecvs: [],
+			waiters: [],
+			connectedAt: 0,
+			localShutRecv: false,
+		};
+		this.sockets.set(handle, sock);
+		return sock;
+	}
+
+	// an ephemeral port no other socket holds, from the IANA dynamic range like Vista and later
+	private ephemeralPort(): number {
+		for (let tries = 0; tries < 16384; tries++) {
+			const port = 49152 + ((this.nextEphemeral++) & 0x3fff);
+			if (!this.portInUse(port, SOCK_STREAM) && !this.portInUse(port, SOCK_DGRAM)) return port;
+		}
+		return 0;
+	}
+	private nextEphemeral = 0;
+
+	private portInUse(port: number, type: number, except?: GuestSocket): GuestSocket | null {
+		for (const s of this.sockets.values()) {
+			if (s !== except && s.bound && s.localPort === port && s.type === type) return s;
+		}
+		return null;
+	}
+
+	private ensureBound(sock: GuestSocket): void {
+		if (sock.bound) return;
+		sock.localPort = this.ephemeralPort();
+		sock.bound = true;
+	}
+
+	private optInt(sock: GuestSocket, level: number, name: number, fallback = 0): number {
+		const v = sock.options.get(`${level}:${name}`);
+		if (!v || v.byteLength === 0) return fallback;
+		if (v.byteLength < 4) return v[0];
+		return new DataView(v.buffer, v.byteOffset, v.byteLength).getUint32(0, true);
+	}
+
+	// 127.0.0.0/8, the adapter address and 0.0.0.0 all reach sockets in this page
+	private isLocalIp(netIp: number): boolean {
+		return (netIp & 0xff) === 127 || netIp === parseIpv4ToNetOrder(VIBE_ADAPTER_IPV4) || netIp === 0;
+	}
+
 	// moves what the relay delivered into recvBuf, so recv, FIONREAD, select, WSAPoll and the
-	// event objects all see one buffer; a closed stream becomes shutdownRecv (FD_CLOSE, EOF)
+	// event objects all see one buffer; a closed stream becomes shutdownRecv (FD_CLOSE, EOF).
+	// It stops at RECV_PULL_LIMIT so the stream's credit window, not this buffer, absorbs a
+	// sender faster than the app
 	private pullStream(sock: GuestSocket): void {
 		const s = sock.stream;
 		if (!s) return;
-		if (s.available > 0) {
-			const data = s.read(s.available);
+		const held = sock.recvBuf.byteLength - sock.recvOffset;
+		if (s.available > 0 && held < RECV_PULL_LIMIT) {
+			const data = s.read(Math.min(s.available, RECV_PULL_LIMIT - held));
 			if (data) {
-				sock.recvBuf = concatUint8Arrays([sock.recvBuf.subarray(sock.recvOffset), data]);
+				sock.recvBuf = held > 0 ? concatUint8Arrays([sock.recvBuf.subarray(sock.recvOffset), data]) : data;
 				sock.recvOffset = 0;
 				sock.receivedAny = true;
 			}
 		}
-		if (s.closed) sock.shutdownRecv = true;
+		if (s.closed && s.available === 0) sock.shutdownRecv = true;
+	}
+
+	private recvHeld(sock: GuestSocket): number {
+		return Math.max(0, sock.recvBuf.byteLength - sock.recvOffset) + (sock.stream?.available ?? 0);
 	}
 
 	private udpStreamFor(sock: GuestSocket, opener: WinNetStreamOpener, host: string, port: number): WinNetStream {
@@ -557,38 +835,424 @@ export class Win32NetEngine {
 		let u = sock.udpStreams.get(key);
 		if (!u || u.closed) {
 			u = opener(host, port, 'udp');
-			u.onReadable = () => this.signalSocketEvent(sock);
+			u.onReadable = () => this.notifySocket(sock);
 			sock.udpStreams.set(key, u);
 		}
 		return u;
 	}
 
+	// the Winsock error a relay close reason stands for
 	private streamErrorFor(sock: GuestSocket): number {
 		const s = sock.stream;
 		if (!s || !s.closed || s.closeReason === WISP_CLOSE_VOLUNTARY) return 0;
-		if (sock.receivedAny) return WSAECONNRESET;
-		if (s.closeReason === 0x42) return WSAETIMEDOUT;
-		return WSAECONNREFUSED;
+		const opened = s.established && (sock.receivedAny || s.closeReason === 0x03 || s.closeReason === 0x47 || s.closeReason === 0x01);
+		if (opened || (sock.receivedAny && !s.established)) return WSAECONNRESET;
+		switch (s.closeReason) {
+			case 0x41:
+				return WSAEADDRNOTAVAIL;
+			case 0x42:
+				return WSAEHOSTUNREACH;
+			case 0x43:
+			case 0x47:
+				return WSAETIMEDOUT;
+			case 0x48:
+				return WSAEACCES;
+			case 0x03:
+				return WSAENETDOWN;
+			default:
+				return WSAECONNREFUSED;
+		}
+	}
+
+	// connect() outcome so far: 0 connected, WSAEWOULDBLOCK still pending, or the error
+	private connectStatus(sock: GuestSocket): number {
+		const s = sock.stream;
+		if (!s) return sock.pendingError || 0;
+		if (s.closed && !s.established) return this.streamErrorFor(sock) || WSAECONNREFUSED;
+		return s.established ? 0 : WSAEWOULDBLOCK;
+	}
+
+	// a pending non-blocking connect settles once the relay confirmed or refused the stream
+	private settleConnect(sock: GuestSocket): void {
+		if (!sock.connecting) return;
+		const st = this.connectStatus(sock);
+		if (st === WSAEWOULDBLOCK) return;
+		sock.connecting = false;
+		sock.connectEventPending = true;
+		if (st === 0) {
+			sock.connected = true;
+			sock.writeArmed = true;
+			sock.connectedAt = this.nowMs();
+		} else {
+			sock.pendingError = st;
+			sock.connected = false;
+		}
+	}
+
+	// something changed on the socket: wake blocked calls, signal its event, post its messages and
+	// complete overlapped receives that can now finish
+	private notifySocket(sock: GuestSocket): void {
+		this.settleConnect(sock);
+		// FD_WRITE comes back once a send that hit WSAEWOULDBLOCK finds room again
+		if (this.wantWrite.has(sock) && (!sock.stream || sock.stream.closed || sock.stream.bufferedAmount < this.sendLimit(sock))) {
+			this.wantWrite.delete(sock);
+			sock.writeArmed = true;
+		}
+		const w = sock.waiters.splice(0);
+		for (const fn of w) fn();
+		if (sock.pendingRecvs.length > 0) this.completePendingRecvs(sock);
+		this.signalSocketEvent(sock);
+		this.postAsyncSelect(sock);
 	}
 
 	private signalSocketEvent(sock: GuestSocket): void {
 		if (sock.eventHandle === 0) return;
+		if ((this.computeSocketNetworkEvents(sock) & sock.eventMask) === 0) return;
 		const ev = this.wsaEvents.get(sock.eventHandle);
-		if (!ev) return;
-		this.pullStream(sock);
-		if ((this.computeSocketNetworkEvents(sock) & sock.eventMask) !== 0) ev.signaled = true;
+		if (ev) ev.signaled = true;
+		else this.hooks.setEvent?.(sock.eventHandle);
+		this.pulseEvents();
 	}
 
-	// blocks the calling guest thread until one of the streams has data or closes
-	private async waitAnyStream(socks: GuestSocket[], timeoutMs: number): Promise<void> {
-		const streams: WinNetStream[] = [];
-		for (const s of socks) {
-			if (s.stream) streams.push(s.stream);
-			if (s.udpStreams) streams.push(...s.udpStreams.values());
+	// WSAAsyncSelect posts each selected event once; recv, send, accept re-enable theirs
+	private postAsyncSelect(sock: GuestSocket): void {
+		if (sock.asyncHwnd === 0 || sock.asyncMask === 0 || !this.hooks.postMessage) return;
+		const active = this.computeSocketNetworkEvents(sock, false) & sock.asyncMask & ~sock.asyncPosted;
+		for (const bit of [FD_CONNECT, FD_ACCEPT, FD_WRITE, FD_READ, FD_CLOSE]) {
+			if ((active & bit) === 0) continue;
+			sock.asyncPosted |= bit;
+			let err = 0;
+			if (bit === FD_CONNECT) {
+				err = sock.pendingError;
+				sock.connectEventPending = false;
+			}
+			if (bit === FD_WRITE) sock.writeArmed = false;
+			if (bit === FD_CLOSE) {
+				err = this.streamErrorFor(sock);
+				sock.closeReported = true;
+			}
+			// WSAMAKESELECTREPLY(event, error)
+			this.hooks.postMessage(sock.asyncHwnd, sock.asyncMsg, sock.handle, ((err & 0xffff) << 16 | bit) >>> 0);
 		}
-		if (streams.length === 0 || timeoutMs === 0) return;
-		const cap = timeoutMs < 0 ? 0 : timeoutMs;
-		await Promise.race(streams.map((st) => st.waitReadable(cap)));
+	}
+
+	private reenableAsync(sock: GuestSocket, bits: number): void {
+		if (sock.asyncHwnd === 0) return;
+		sock.asyncPosted &= ~bits;
+		this.postAsyncSelect(sock);
+	}
+
+	// blocks the calling guest thread until a socket changes, or timeoutMs passes (-1 = no limit)
+	private pulseEvents(): void {
+		const w = this.eventPulse.waiters.splice(0);
+		for (const fn of w) fn();
+	}
+
+	private waitSockets(socks: Waitable[], timeoutMs: number): Promise<void> {
+		if (timeoutMs === 0) return Promise.resolve();
+		return new Promise((resolve) => {
+			let timer: ReturnType<typeof setTimeout> | null = null;
+			const done = (): void => {
+				if (timer !== null) clearTimeout(timer);
+				for (const s of socks) {
+					const i = s.waiters.indexOf(done);
+					if (i >= 0) s.waiters.splice(i, 1);
+				}
+				resolve();
+			};
+			for (const s of socks) s.waiters.push(done);
+			if (timeoutMs > 0) timer = setTimeout(done, timeoutMs);
+			// nothing can wake a wait on no socket: an infinite one would hang the thread for good
+			else if (socks.length === 0) timer = setTimeout(done, 0);
+		});
+	}
+
+	// one step of a blocking call: parks a cooperative thread (the call re-runs later and the rest
+	// of the process keeps going), or awaits on the main thread. Returns true when parked: the
+	// caller then returns without popping its arguments. A timed-out wait returns false with the
+	// deadline gone, and the caller reports the timeout from its re-check
+	private async blockOn(fn: string, socks: Waitable[], timeoutMs: number): Promise<boolean> {
+		if (timeoutMs === 0) return false;
+		const h = this.hooks;
+		if (h.yieldThread) {
+			const key = `${h.threadId?.() ?? 0}:${fn}`;
+			const now = this.nowMs();
+			let entry = this.parkedCalls.get(key);
+			// a gap means this is a new call, not the parked one running again
+			if (!entry || now - entry.seen > 2000) {
+				entry = { deadline: timeoutMs < 0 ? Number.POSITIVE_INFINITY : now + timeoutMs, seen: now };
+				this.parkedCalls.set(key, entry);
+			}
+			entry.seen = now;
+			if (now < entry.deadline && h.yieldThread()) return true;
+			this.parkedCalls.delete(key);
+			if (now >= entry.deadline) return false;
+		}
+		await this.waitSockets(socks, timeoutMs);
+		return false;
+	}
+
+	private unpark(fn: string): void {
+		if (this.parkedCalls.size === 0) return;
+		this.parkedCalls.delete(`${this.hooks.threadId?.() ?? 0}:${fn}`);
+	}
+
+	// the remaining time of a parked call, so a re-run select or recv keeps its first deadline
+	private parkedTimedOut(fn: string): boolean {
+		const entry = this.parkedCalls.get(`${this.hooks.threadId?.() ?? 0}:${fn}`);
+		return entry !== undefined && this.nowMs() >= entry.deadline;
+	}
+
+	// reads a WSABUF array (ULONG len, CHAR *buf) into a list
+	private readWsaBufs(mem: GuestMemory, ptr: number, count: number): Array<{ ptr: number; len: number }> {
+		const out: Array<{ ptr: number; len: number }> = [];
+		const n = Math.min(count, 1024);
+		for (let i = 0; i < n; i++) {
+			const len = mem.readU32((ptr + i * 8) >>> 0);
+			const buf = mem.readU32((ptr + i * 8 + 4) >>> 0);
+			out.push({ ptr: buf, len });
+		}
+		return out;
+	}
+
+	private scatter(mem: GuestMemory, bufs: Array<{ ptr: number; len: number }>, data: Uint8Array): void {
+		let off = 0;
+		for (const b of bufs) {
+			if (off >= data.byteLength) break;
+			const take = Math.min(b.len, data.byteLength - off);
+			if (take > 0 && b.ptr !== 0) mem.writeBytes(b.ptr, data.subarray(off, off + take));
+			off += take;
+		}
+	}
+
+	private gather(mem: GuestMemory, bufs: Array<{ ptr: number; len: number }>): Uint8Array {
+		const parts: Uint8Array[] = [];
+		for (const b of bufs) if (b.len > 0 && b.ptr !== 0) parts.push(mem.readBytes(b.ptr, b.len));
+		return parts.length === 1 ? parts[0] : concatUint8Arrays(parts);
+	}
+
+	// finishes an overlapped operation: OVERLAPPED.Internal/InternalHigh, its event, the completion
+	// port the socket is bound to, or the completion routine queued for the next alertable wait
+	private completeOverlapped(
+		mem: GuestMemory,
+		sock: GuestSocket,
+		overlapped: number,
+		routine: number,
+		error: number,
+		bytes: number,
+		flags: number,
+	): void {
+		if (overlapped !== 0) {
+			mem.writeU32(overlapped, error === 0 ? 0 : 0xc000_0001 >>> 0);
+			mem.writeU32((overlapped + 4) >>> 0, bytes);
+			// WSAOVERLAPPED.Offset carries the flags for WSAGetOverlappedResult, as msafd does
+			mem.writeU32((overlapped + 8) >>> 0, flags);
+			const hEvent = mem.readU32((overlapped + 16) >>> 0);
+			if (routine === 0 && hEvent !== 0) {
+				const ev = this.wsaEvents.get(hEvent);
+				if (ev) ev.signaled = true;
+				else this.hooks.setEvent?.(hEvent);
+				this.pulseEvents();
+			}
+		}
+		if (routine !== 0) {
+			this.completionQueue.push({ routine, error, bytes, overlapped, flags });
+			return;
+		}
+		if (overlapped !== 0 && (mem.readU32((overlapped + 16) >>> 0) & 1) === 0) {
+			this.hooks.postCompletion?.(sock.handle, bytes, overlapped);
+		}
+	}
+
+	get pendingCompletionRoutines(): number {
+		return this.completionQueue.length;
+	}
+
+	// runs the completion routines queued for an alertable wait (SleepEx, WaitForSingleObjectEx,
+	// WSAWaitForMultipleEvents with fAlertable); returns how many ran
+	runCompletionRoutines(cpu: X86Cpu, onHleThunk?: (thunkAddr: number) => void): number {
+		let ran = 0;
+		while (this.completionQueue.length > 0) {
+			const c = this.completionQueue.shift()!;
+			cpu.callGuestStdcall(c.routine, [c.error, c.bytes, c.overlapped, c.flags], onHleThunk);
+			ran++;
+		}
+		return ran;
+	}
+
+	// takes up to the buffers' size from the socket for an overlapped or scatter receive; null when
+	// nothing is there yet. TCP returns 0 bytes at EOF
+	private takeForRecv(
+		sock: GuestSocket,
+		total: number,
+		peek: boolean,
+	): { data: Uint8Array; ip: number; port: number; error: number } | null {
+		if (sock.type === SOCK_DGRAM) {
+			const d = this.takeDatagram(sock, total, peek);
+			if (!d) return null;
+			return { data: d.data, ip: d.ip, port: d.port, error: d.truncated ? WSAEMSGSIZE : 0 };
+		}
+		this.pullStream(sock);
+		const held = sock.recvBuf.byteLength - sock.recvOffset;
+		if (held > 0) {
+			const n = Math.min(total, held);
+			const data = sock.recvBuf.subarray(sock.recvOffset, sock.recvOffset + n);
+			if (!peek) sock.recvOffset += n;
+			return { data, ip: sock.remoteIp, port: sock.remotePort, error: 0 };
+		}
+		const err = this.streamErrorFor(sock);
+		if (err !== 0) return { data: new Uint8Array(0), ip: 0, port: 0, error: err };
+		if (sock.shutdownRecv || sock.stream?.closed) return { data: new Uint8Array(0), ip: 0, port: 0, error: 0 };
+		return null;
+	}
+
+	// one datagram from the loopback inbox or a relay UDP stream; a datagram longer than max is cut
+	// and the rest dropped, which recv reports as WSAEMSGSIZE like Windows
+	private takeDatagram(
+		sock: GuestSocket,
+		max: number,
+		peek: boolean,
+	): { data: Uint8Array; ip: number; port: number; truncated: boolean } | null {
+		if (sock.udpInbox.length > 0) {
+			const d = peek ? sock.udpInbox[0] : sock.udpInbox.shift()!;
+			return { data: d.data.subarray(0, Math.min(max, d.data.byteLength)), ip: d.ip, port: d.port, truncated: d.data.byteLength > max };
+		}
+		for (const u of sock.udpStreams?.values() ?? []) {
+			if (u.available <= 0) continue;
+			const full = u.read(0x7fff_ffff, peek);
+			if (!full) continue;
+			return {
+				data: full.subarray(0, Math.min(max, full.byteLength)),
+				ip: this.resolveHostToNetIp(u.host),
+				port: u.port,
+				truncated: full.byteLength > max,
+			};
+		}
+		return null;
+	}
+
+	private hasDatagram(sock: GuestSocket): boolean {
+		if (sock.udpInbox.length > 0) return true;
+		for (const u of sock.udpStreams?.values() ?? []) if (u.available > 0) return true;
+		return false;
+	}
+
+	private writeSockaddrIn(mem: GuestMemory, ptr: number, lenPtr: number, ip: number, port: number): void {
+		if (ptr === 0) return;
+		if (lenPtr !== 0 && mem.readU32(lenPtr) < 16) return;
+		mem.zero(ptr, 16);
+		mem.writeU16(ptr, AF_INET);
+		mem.writeU16((ptr + 2) >>> 0, swap16(port));
+		mem.writeU32((ptr + 4) >>> 0, ip);
+		if (lenPtr !== 0) mem.writeU32(lenPtr, 16);
+	}
+
+	private completePendingRecvs(sock: GuestSocket): void {
+		while (sock.pendingRecvs.length > 0) {
+			const p = sock.pendingRecvs[0];
+			const total = p.buffers.reduce((n, b) => n + b.len, 0);
+			const got = this.takeForRecv(sock, total, false);
+			if (!got) return;
+			sock.pendingRecvs.shift();
+			this.scatter(p.mem, p.buffers, got.data);
+			if (p.fromPtr !== 0) this.writeSockaddrIn(p.mem, p.fromPtr, p.fromLenPtr, got.ip, got.port);
+			const flags = got.error === WSAEMSGSIZE ? MSG_PARTIAL : 0;
+			if (p.flagsPtr !== 0) p.mem.writeU32(p.flagsPtr, flags);
+			this.completeOverlapped(p.mem, sock, p.overlapped, p.completionRoutine, got.error === WSAEMSGSIZE ? 0 : got.error, got.data.byteLength, flags);
+		}
+	}
+
+	// connect to a listening socket in this page: the pair is queued on the listener for accept()
+	private connectLoopback(sock: GuestSocket, netIp: number, port: number): number {
+		const listener = [...this.sockets.values()].find((s) => s.listening && s.localPort === port && s.type === SOCK_STREAM);
+		if (!listener) return WSAECONNREFUSED;
+		if (listener.backlog.length >= listener.backlogMax) return WSAECONNREFUSED;
+		this.ensureBound(sock);
+		const localIp = (netIp & 0xff) === 127 ? netIp : parseIpv4ToNetOrder(VIBE_ADAPTER_IPV4)!;
+		const [clientEnd, serverEnd] = createLoopbackPair(formatNetOrderIpv4(localIp), sock.localPort, formatNetOrderIpv4(netIp), port);
+		const accepted = this.newSocket(AF_INET, SOCK_STREAM, listener.protocol);
+		this.sockets.delete(accepted.handle);
+		accepted.bound = true;
+		accepted.localIp = localIp;
+		accepted.localPort = port;
+		accepted.remoteIp = localIp;
+		accepted.remotePort = sock.localPort;
+		accepted.remoteHost = formatNetOrderIpv4(localIp);
+		accepted.connected = true;
+		accepted.writeArmed = true;
+		accepted.connectedAt = this.nowMs();
+		accepted.stream = serverEnd;
+		serverEnd.onReadable = () => this.notifySocket(accepted);
+		listener.backlog.push(accepted);
+		sock.stream?.close();
+		sock.stream = clientEnd;
+		sock.localIp = localIp;
+		clientEnd.onReadable = () => this.notifySocket(sock);
+		this.notifySocket(listener);
+		return 0;
+	}
+
+	private hasListeners(): boolean {
+		for (const s of this.sockets.values()) if (s.listening) return true;
+		return false;
+	}
+
+	private sendLimit(sock: GuestSocket): number {
+		return Math.max(WISP_SEND_BUFFER_LIMIT, this.optInt(sock, SOL_SOCKET, SO_SNDBUF, 0));
+	}
+
+	// select/WSAPoll readability: data, EOF or an error to report, or a connection to accept
+	private isReadable(sock: GuestSocket | undefined): boolean {
+		if (!sock) return false;
+		if (sock.listening) return sock.backlog.length > 0;
+		if (sock.type === SOCK_DGRAM) return this.hasDatagram(sock);
+		this.settleConnect(sock);
+		if (sock.stream) {
+			if (sock.connecting) return false;
+			this.pullStream(sock);
+			return this.recvHeld(sock) > 0 || sock.shutdownRecv || sock.stream.closed;
+		}
+		if (!sock.connected) return false;
+		// the HTTP bridge answers inside send(), so a blocking socket never waits on it
+		return sock.recvOffset < sock.recvBuf.byteLength || !sock.nonBlocking;
+	}
+
+	private isWritable(sock: GuestSocket | undefined): boolean {
+		if (!sock) return false;
+		if (sock.type === SOCK_DGRAM) return true;
+		this.settleConnect(sock);
+		if (!sock.connected || sock.connecting || sock.shutdownSend) return false;
+		return !sock.stream || sock.stream.bufferedAmount < this.sendLimit(sock);
+	}
+
+	// select exceptfds: a non-blocking connect that failed
+	private hasFailed(sock: GuestSocket | undefined): boolean {
+		if (!sock) return false;
+		this.settleConnect(sock);
+		return !sock.connecting && !sock.connected && sock.pendingError !== 0;
+	}
+
+	private writeHostent(mem: GuestMemory, name: string, ip: number): number {
+		if (this.hostentBufAddr === 0) {
+			// 16B hostent + 8B addrList + 4B aliases + 4B ip + 256B name
+			this.hostentBufAddr = mem.heapAlloc(320, true);
+		}
+		const base = this.hostentBufAddr;
+		const addrListPtr = (base + 16) >>> 0;
+		const aliasesPtr = (base + 24) >>> 0;
+		const ipPtr = (base + 28) >>> 0;
+		const hostNamePtr = (base + 32) >>> 0;
+		mem.writeCString(hostNamePtr, name, 256);
+		mem.writeU32(ipPtr, ip);
+		mem.writeU32(addrListPtr, ipPtr);
+		mem.writeU32((addrListPtr + 4) >>> 0, 0);
+		mem.writeU32(aliasesPtr, 0);
+		mem.writeU32(base, hostNamePtr); // h_name
+		mem.writeU32((base + 4) >>> 0, aliasesPtr); // h_aliases
+		mem.writeU16((base + 8) >>> 0, AF_INET); // h_addrtype
+		mem.writeU16((base + 10) >>> 0, 4); // h_length
+		mem.writeU32((base + 12) >>> 0, addrListPtr); // h_addr_list
+		return base;
 	}
 
 	setTransport(transport: WinNetTransport): void {
@@ -622,6 +1286,9 @@ export class Win32NetEngine {
 		this.nextNotifyHandle = 0x4300_0100;
 		this.nextCurlHandle = 0x4100_0100;
 		this.nextVirtualIpCounter = 1;
+		this.nextEphemeral = 0;
+		this.parkedCalls.clear();
+		this.completionQueue.length = 0;
 	}
 
 	async dispatch(
@@ -631,17 +1298,17 @@ export class Win32NetEngine {
 		mem: GuestMemory,
 		readArg: ReadArgFn,
 		returnStdcall: ReturnStdcallFn,
-		onHleThunk?: (thunkAddr: number) => void,
+		onHleThunk?: (thunkAddr: number) => Promise<void> | void,
 	): Promise<boolean> {
 		const lowerDll = dll.toLowerCase();
 		if (lowerDll === 'winhttp.dll') {
-			return this.dispatchWinHttp(fn, cpu, mem, readArg, returnStdcall);
+			return this.dispatchWinHttp(fn, cpu, mem, readArg, returnStdcall, onHleThunk);
 		}
 		if (lowerDll === 'wininet.dll') {
 			return this.dispatchWinInet(fn, cpu, mem, readArg, returnStdcall);
 		}
 		if (lowerDll === 'ws2_32.dll' || lowerDll === 'wsock32.dll') {
-			return this.dispatchWinsock(fn, cpu, mem, readArg, returnStdcall);
+			return this.dispatchWinsock(fn, cpu, mem, readArg, returnStdcall, onHleThunk);
 		}
 		if (lowerDll === 'dnsapi.dll') {
 			return this.dispatchDnsApi(fn, cpu, mem, readArg, returnStdcall);
@@ -1060,8 +1727,63 @@ export class Win32NetEngine {
 		mem: GuestMemory,
 		readArg: ReadArgFn,
 		returnStdcall: ReturnStdcallFn,
+		onHleThunk?: (thunkAddr: number) => Promise<void> | void,
 	): Promise<boolean> {
+		// async sessions (WINHTTP_FLAG_ASYNC) report each completion to the status callback; it runs
+		// before the API returns, which callers that wait on an event or chain the next call from the
+		// callback both accept
+		const notify = async (handle: number, status: number, info: number, infoLen: number): Promise<void> => {
+			const target = this.handles.get(handle);
+			if (!target) return;
+			const session = this.handles.get(target.kind === 'session' ? target.handle : target.sessionHandle);
+			if (!session || session.kind !== 'session' || (session.flags & WINHTTP_FLAG_ASYNC) === 0) return;
+			let cb: NetHandle | undefined = target;
+			while (cb && !cb.statusCallback) {
+				cb = cb.kind === 'request' ? this.handles.get(cb.connectHandle) : cb.kind === 'connect' ? this.handles.get(cb.sessionHandle) : undefined;
+			}
+			if (!cb || !cb.statusCallback || ((cb.notifyFlags ?? 0) & status) === 0) return;
+			const context = target.options.get(WINHTTP_OPTION_CONTEXT_VALUE) ?? 0;
+			await cpu.callGuestStdcallAsync(cb.statusCallback, [handle, context, status, info, infoLen], onHleThunk);
+		};
+		const notifyDword = async (handle: number, status: number, value: number): Promise<void> => {
+			const p = mem.heapAlloc(4, true);
+			mem.writeU32(p, value);
+			try {
+				await notify(handle, status, p, 4);
+			} finally {
+				mem.heapFree(p);
+			}
+		};
+		const notifyError = async (handle: number, api: number, error: number): Promise<void> => {
+			// WINHTTP_ASYNC_RESULT { DWORD_PTR dwResult; DWORD dwError; }
+			const p = mem.heapAlloc(8, true);
+			mem.writeU32(p, api);
+			mem.writeU32((p + 4) >>> 0, error);
+			try {
+				await notify(handle, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, p, 8);
+			} finally {
+				mem.heapFree(p);
+			}
+		};
 		switch (fn) {
+			case 'WinHttpSetStatusCallback': {
+				const hInternet = readArg(cpu, 0);
+				const callback = readArg(cpu, 1);
+				const flags = readArg(cpu, 2) >>> 0;
+				const handle = this.handles.get(hInternet);
+				if (!handle) {
+					mem.setLastError(ERROR_INVALID_HANDLE);
+					returnStdcall(cpu, 0xffff_ffff, 4); // WINHTTP_INVALID_STATUS_CALLBACK
+					return true;
+				}
+				const previous = handle.statusCallback ?? 0;
+				handle.statusCallback = callback;
+				handle.notifyFlags = flags;
+				mem.setLastError(0);
+				returnStdcall(cpu, previous, 4);
+				return true;
+			}
+
 			case 'WinHttpOpen': {
 				const agentPtr = readArg(cpu, 0);
 				const accessType = readArg(cpu, 1);
@@ -1164,6 +1886,7 @@ export class Win32NetEngine {
 				const optionalPtr = readArg(cpu, 3);
 				const optionalLen = readArg(cpu, 4) >>> 0;
 				const totalLen = readArg(cpu, 5) >>> 0;
+				const sendContext = readArg(cpu, 6) >>> 0;
 				const req = this.handles.get(hRequest);
 				if (!req || req.kind !== 'request') {
 					mem.setLastError(ERROR_INVALID_HANDLE);
@@ -1179,15 +1902,19 @@ export class Win32NetEngine {
 				}
 				req.expectedBodyLength = totalLen;
 				req.sent = true;
+				if (sendContext !== 0) req.options.set(WINHTTP_OPTION_CONTEXT_VALUE, sendContext);
 
 				// Defer network dispatch if caller plans to stream remaining body via WinHttpWriteData
 				if (totalLen > optionalLen) {
+					await notify(hRequest, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, 0, 0);
 					mem.setLastError(0);
 					returnStdcall(cpu, 1, 7);
 					return true;
 				}
 
 				const ok = await this.executeRequest(req);
+				if (ok) await notify(hRequest, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, 0, 0);
+				else await notifyError(hRequest, 5, ERROR_WINHTTP_CANNOT_CONNECT); // API_SEND_REQUEST
 				mem.setLastError(ok ? 0 : ERROR_WINHTTP_CANNOT_CONNECT);
 				returnStdcall(cpu, ok ? 1 : 0, 7);
 				return true;
@@ -1210,6 +1937,7 @@ export class Win32NetEngine {
 				if (writtenPtr !== 0) {
 					mem.writeU32(writtenPtr, bytesToWrite);
 				}
+				await notifyDword(hRequest, WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE, bytesToWrite);
 				mem.setLastError(0);
 				returnStdcall(cpu, 1, 4);
 				return true;
@@ -1226,11 +1954,13 @@ export class Win32NetEngine {
 				if (!req.received) {
 					const ok = await this.executeRequest(req);
 					if (!ok) {
+						await notifyError(hRequest, 1, ERROR_WINHTTP_CANNOT_CONNECT); // API_RECEIVE_RESPONSE
 						mem.setLastError(ERROR_WINHTTP_CANNOT_CONNECT);
 						returnStdcall(cpu, 0, 2);
 						return true;
 					}
 				}
+				await notify(hRequest, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, 0, 0);
 				mem.setLastError(0);
 				returnStdcall(cpu, 1, 2);
 				return true;
@@ -1267,6 +1997,7 @@ export class Win32NetEngine {
 				if (availPtr !== 0) {
 					mem.writeU32(availPtr, remaining);
 				}
+				await notifyDword(hRequest, WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE, remaining);
 				mem.setLastError(0);
 				returnStdcall(cpu, 1, 2);
 				return true;
@@ -1292,6 +2023,7 @@ export class Win32NetEngine {
 				if (bytesReadPtr !== 0) {
 					mem.writeU32(bytesReadPtr, toCopy);
 				}
+				await notify(hRequest, WINHTTP_CALLBACK_STATUS_READ_COMPLETE, bufPtr, toCopy);
 				mem.setLastError(0);
 				returnStdcall(cpu, 1, 4);
 				return true;
@@ -1299,6 +2031,7 @@ export class Win32NetEngine {
 
 			case 'WinHttpCloseHandle': {
 				const hInternet = readArg(cpu, 0);
+				if (this.handles.has(hInternet)) await notifyDword(hInternet, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING, hInternet);
 				const deleted = this.handles.delete(hInternet);
 				mem.setLastError(deleted ? 0 : ERROR_INVALID_HANDLE);
 				returnStdcall(cpu, deleted ? 1 : 0, 1);
@@ -1839,9 +2572,11 @@ export class Win32NetEngine {
 
 	private resolveHostToNetIp(name: string): number {
 		const trimmed = name.trim();
-		if (trimmed.length === 0 || trimmed.toLowerCase() === 'localhost' || trimmed.toLowerCase() === this.hostname) {
+		if (trimmed.length === 0 || trimmed.toLowerCase() === 'localhost') {
 			return parseIpv4ToNetOrder('127.0.0.1')!;
 		}
+		// the machine's own name is its adapter address, which programs look up to find their LAN IP
+		if (trimmed.toLowerCase() === this.hostname) return parseIpv4ToNetOrder(VIBE_ADAPTER_IPV4)!;
 		const literal = parseIpv4ToNetOrder(trimmed);
 		if (literal !== null) {
 			return literal;
@@ -1863,9 +2598,8 @@ export class Win32NetEngine {
 
 	private parseServicePort(service: string): number {
 		const trimmed = service.trim().toLowerCase();
-		if (trimmed === 'http') return 80;
-		if (trimmed === 'https') return 443;
-		if (trimmed === 'ftp') return 21;
+		const known = WELL_KNOWN_SERVICES.find((e) => e[0] === trimmed);
+		if (known) return known[1];
 		const n = Number.parseInt(trimmed, 10);
 		return Number.isNaN(n) ? 0 : n & 0xffff;
 	}
@@ -1984,6 +2718,7 @@ export class Win32NetEngine {
 		mem: GuestMemory,
 		readArg: ReadArgFn,
 		returnStdcall: ReturnStdcallFn,
+		onHleThunk?: (thunkAddr: number) => void,
 	): Promise<boolean> {
 		const resolvedFn = Win32NetEngine.WS2_ORDINALS[fn] ?? fn;
 		switch (resolvedFn) {
@@ -2056,261 +2791,509 @@ export class Win32NetEngine {
 				return true;
 			}
 
-			case 'socket': {
-				const af = readArg(cpu, 0) | 0;
-				const type = readArg(cpu, 1) | 0;
-				const protocol = readArg(cpu, 2) | 0;
-				const handle = this.nextSocketHandle;
-				this.nextSocketHandle = (this.nextSocketHandle + 4) >>> 0;
-				this.sockets.set(handle, {
-					handle,
-					af,
-					type,
-					protocol,
-					nonBlocking: false,
-					connected: false,
-					remoteHost: '',
-					remoteIp: 0,
-					remotePort: 0,
-					localIp: parseIpv4ToNetOrder(VIBE_ADAPTER_IPV4)!,
-					localPort: 49152 + ((handle >>> 2) & 0x3fff),
-					shutdownRecv: false,
-					shutdownSend: false,
-					eventHandle: 0,
-					eventMask: 0,
-					connectEventPending: false,
-					options: new Map(),
-					sendBuf: new Uint8Array(0),
-					recvBuf: new Uint8Array(0),
-					recvOffset: 0,
-				});
+			case 'socket':
+			case 'WSASocketA':
+			case 'WSASocketW': {
+				const isWsa = resolvedFn !== 'socket';
+				const argc = isWsa ? 6 : 3;
+				let af = readArg(cpu, 0) | 0;
+				let type = readArg(cpu, 1) | 0;
+				let protocol = readArg(cpu, 2) | 0;
+				if (isWsa) {
+					// FROM_PROTOCOL_INFO (-1) takes the field from the WSAPROTOCOL_INFO
+					const info = readArg(cpu, 3);
+					if (info !== 0) {
+						if (af === -1) af = mem.readU32((info + 76) >>> 0) | 0;
+						if (type === -1) type = mem.readU32((info + 88) >>> 0) | 0;
+						if (protocol === -1) protocol = mem.readU32((info + 92) >>> 0) | 0;
+					}
+				}
+				const fail = (err: number): boolean => {
+					this.wsaLastError = err;
+					returnStdcall(cpu, INVALID_SOCKET, argc);
+					return true;
+				};
+				// AF_UNSPEC picks the family from the protocol, and the only one here is IPv4
+				if (af === 0) af = AF_INET;
+				if (af !== AF_INET) return fail(WSAEAFNOSUPPORT);
+				if (type === SOCK_RAW) return fail(WSAEACCES);
+				if (type !== SOCK_STREAM && type !== SOCK_DGRAM) return fail(WSAESOCKTNOSUPPORT);
+				if (protocol !== 0 && protocol !== (type === SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP)) return fail(WSAEPROTONOSUPPORT);
+				const sock = this.newSocket(af, type, protocol || (type === SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP));
+				// WSA_FLAG_OVERLAPPED; socket() sockets are overlapped capable as well
+				sock.overlapped = !isWsa || (readArg(cpu, 5) & 0x01) !== 0;
+				if (type === SOCK_DGRAM) sock.writeArmed = true;
 				this.wsaLastError = 0;
-				returnStdcall(cpu, handle, 3);
+				returnStdcall(cpu, sock.handle, argc);
 				return true;
 			}
 
-			case 'connect': {
-				const s = readArg(cpu, 0);
+			case 'bind': {
+				const sock = this.sockets.get(readArg(cpu, 0));
 				const namePtr = readArg(cpu, 1);
 				const namelen = readArg(cpu, 2) | 0;
-				const sock = this.sockets.get(s);
-				if (!sock) {
-					this.wsaLastError = WSAENOTSOCK;
+				const fail = (err: number): boolean => {
+					this.wsaLastError = err;
 					returnStdcall(cpu, SOCKET_ERROR, 3);
 					return true;
+				};
+				if (!sock) return fail(WSAENOTSOCK);
+				if (namePtr === 0 || namelen < 16) return fail(WSAEFAULT);
+				if (mem.readU16(namePtr) !== AF_INET) return fail(WSAEAFNOSUPPORT);
+				if (sock.bound) return fail(WSAEINVAL);
+				let port = swap16(mem.readU16((namePtr + 2) >>> 0));
+				const ip = mem.readU32((namePtr + 4) >>> 0);
+				const firstOctet = ip & 0xff;
+				const multicast = firstOctet >= 224 && firstOctet <= 239;
+				if (!this.isLocalIp(ip) && !(multicast && sock.type === SOCK_DGRAM)) return fail(WSAEADDRNOTAVAIL);
+				if (port === 0) {
+					port = this.ephemeralPort();
+				} else {
+					const holder = this.portInUse(port, sock.type, sock);
+					const reuse = this.optInt(sock, SOL_SOCKET, SO_REUSEADDR) !== 0;
+					const exclusive = holder !== null && this.optInt(holder, SOL_SOCKET, SO_EXCLUSIVEADDRUSE) !== 0;
+					if (holder && (!reuse || exclusive)) return fail(WSAEADDRINUSE);
 				}
-				if (namePtr === 0 || namelen < 8) {
-					this.wsaLastError = WSAEINVAL;
-					returnStdcall(cpu, SOCKET_ERROR, 3);
-					return true;
-				}
-				const netPort = mem.readU16((namePtr + 2) >>> 0);
-				const netIp = mem.readU32((namePtr + 4) >>> 0);
-				sock.remotePort = swap16(netPort);
-				sock.remoteIp = netIp;
-				sock.remoteHost = this.ipToHost.get(netIp) ?? formatNetOrderIpv4(netIp);
-				const opener = this.streamOpener();
-				const isLoopback = (netIp & 0xff) === 127;
-				if (opener && sock.type === SOCK_STREAM && !isLoopback) {
-					// the relay resolves the name; the synthetic address only carried it here
-					sock.stream?.close();
-					const stream = opener(sock.remoteHost, sock.remotePort, 'tcp');
-					sock.stream = stream;
-					stream.onReadable = () => this.signalSocketEvent(sock);
-				}
-				sock.connected = true;
-				sock.connectEventPending = true;
-				if (sock.eventHandle !== 0) {
-					const ev = this.wsaEvents.get(sock.eventHandle);
-					if (ev && (sock.eventMask & (FD_CONNECT | FD_WRITE)) !== 0) {
-						ev.signaled = true;
-					}
-				}
+				sock.bound = true;
+				sock.localPort = port;
+				sock.localIp = multicast ? 0 : ip;
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 3);
 				return true;
 			}
 
-			case 'send': {
-				const s = readArg(cpu, 0);
-				const bufPtr = readArg(cpu, 1);
-				const len = readArg(cpu, 2) | 0;
-				const sock = this.sockets.get(s);
-				if (!sock) {
-					this.wsaLastError = WSAENOTSOCK;
-					returnStdcall(cpu, SOCKET_ERROR, 4);
-					return true;
-				}
-				if (len <= 0 || bufPtr === 0) {
-					this.wsaLastError = 0;
-					returnStdcall(cpu, 0, 4);
-					return true;
-				}
-				const chunk = mem.readBytes(bufPtr, len);
-				const dgramOpener = sock.type === SOCK_DGRAM ? this.streamOpener() : null;
-				if (dgramOpener && sock.remoteHost && sock.remotePort !== 0) {
-					this.udpStreamFor(sock, dgramOpener, sock.remoteHost, sock.remotePort).send(chunk);
-					this.wsaLastError = 0;
-					returnStdcall(cpu, len, 4);
-					return true;
-				}
-				if (sock.stream) {
-					const err = this.streamErrorFor(sock);
-					if (sock.stream.closed && err !== 0) {
-						this.wsaLastError = err;
-						returnStdcall(cpu, SOCKET_ERROR, 4);
-						return true;
-					}
-					sock.stream.send(chunk);
-					this.wsaLastError = 0;
-					returnStdcall(cpu, len, 4);
-					return true;
-				}
-				sock.sendBuf = concatUint8Arrays([sock.sendBuf, chunk]);
-				await this.tryBridgeHttpSocket(sock);
-				this.wsaLastError = 0;
-				returnStdcall(cpu, len, 4);
-				return true;
-			}
-
-			case 'recv': {
-				const s = readArg(cpu, 0);
-				const bufPtr = readArg(cpu, 1);
-				const len = readArg(cpu, 2) | 0;
-				const flags = readArg(cpu, 3);
-				const sock = this.sockets.get(s);
-				if (!sock) {
-					this.wsaLastError = WSAENOTSOCK;
-					returnStdcall(cpu, SOCKET_ERROR, 4);
-					return true;
-				}
-				if (sock.stream) {
-					this.pullStream(sock);
-					if (sock.recvOffset >= sock.recvBuf.byteLength && !sock.stream.closed) {
-						if (sock.nonBlocking) {
-							this.wsaLastError = WSAEWOULDBLOCK;
-							returnStdcall(cpu, SOCKET_ERROR, 4);
-							return true;
-						}
-						await sock.stream.waitReadable();
-						this.pullStream(sock);
-					}
-					const err = this.streamErrorFor(sock);
-					if (sock.recvOffset >= sock.recvBuf.byteLength && err !== 0) {
-						this.wsaLastError = err;
-						returnStdcall(cpu, SOCKET_ERROR, 4);
-						return true;
-					}
-				}
-				const remaining = Math.max(0, sock.recvBuf.byteLength - sock.recvOffset);
-				if (remaining === 0) {
-					if (sock.nonBlocking && sock.recvBuf.byteLength === 0 && !sock.stream) {
-						this.wsaLastError = WSAEWOULDBLOCK;
-						returnStdcall(cpu, SOCKET_ERROR, 4);
-						return true;
-					}
-					this.wsaLastError = 0;
-					returnStdcall(cpu, 0, 4);
-					return true;
-				}
-				const toCopy = Math.min(Math.max(0, len), remaining);
-				if (toCopy > 0 && bufPtr !== 0) {
-					mem.writeBytes(bufPtr, sock.recvBuf.subarray(sock.recvOffset, sock.recvOffset + toCopy));
-					if ((flags & MSG_PEEK) === 0) {
-						sock.recvOffset += toCopy;
-					}
-				}
-				this.wsaLastError = 0;
-				returnStdcall(cpu, toCopy, 4);
-				return true;
-			}
-
-			case 'sendto': {
+			case 'listen': {
 				const sock = this.sockets.get(readArg(cpu, 0));
-				const bufPtr = readArg(cpu, 1);
-				const len = readArg(cpu, 2) | 0;
-				const toPtr = readArg(cpu, 4);
-				const opener = this.streamOpener();
-				if (!sock) {
-					this.wsaLastError = WSAENOTSOCK;
-					returnStdcall(cpu, SOCKET_ERROR, 6);
+				const backlog = readArg(cpu, 1) | 0;
+				const fail = (err: number): boolean => {
+					this.wsaLastError = err;
+					returnStdcall(cpu, SOCKET_ERROR, 2);
 					return true;
-				}
-				if (sock.type !== SOCK_DGRAM || !opener) {
-					this.wsaLastError = WSAEOPNOTSUPP;
-					returnStdcall(cpu, SOCKET_ERROR, 6);
-					return true;
-				}
-				let host = sock.remoteHost;
-				let port = sock.remotePort;
-				if (toPtr !== 0) {
-					const netIp = mem.readU32((toPtr + 4) >>> 0);
-					port = swap16(mem.readU16((toPtr + 2) >>> 0));
-					host = this.ipToHost.get(netIp) ?? formatNetOrderIpv4(netIp);
-				}
-				if (!host || port === 0) {
-					this.wsaLastError = WSAENOTCONN;
-					returnStdcall(cpu, SOCKET_ERROR, 6);
-					return true;
-				}
-				this.udpStreamFor(sock, opener, host, port).send(len > 0 && bufPtr !== 0 ? mem.readBytes(bufPtr, len) : new Uint8Array(0));
-				this.wsaLastError = 0;
-				returnStdcall(cpu, Math.max(0, len), 6);
-				return true;
-			}
-
-			case 'recvfrom': {
-				const sock = this.sockets.get(readArg(cpu, 0));
-				const bufPtr = readArg(cpu, 1);
-				const len = readArg(cpu, 2) | 0;
-				const flags = readArg(cpu, 3);
-				const fromPtr = readArg(cpu, 4);
-				const fromLenPtr = readArg(cpu, 5);
-				if (!sock) {
-					this.wsaLastError = WSAENOTSOCK;
-					returnStdcall(cpu, SOCKET_ERROR, 6);
-					return true;
-				}
-				const pick = (): WinNetStream | null => {
-					for (const u of sock.udpStreams?.values() ?? []) if (u.available > 0) return u;
-					return null;
 				};
-				let src = pick();
-				if (!src && !sock.nonBlocking && sock.udpStreams && sock.udpStreams.size > 0) {
-					await this.waitAnyStream([sock], -1);
-					src = pick();
+				if (!sock) return fail(WSAENOTSOCK);
+				if (sock.type !== SOCK_STREAM) return fail(WSAEOPNOTSUPP);
+				if (sock.connected || sock.connecting) return fail(WSAEISCONN);
+				if (!sock.bound) return fail(WSAEINVAL);
+				sock.listening = true;
+				// SOMAXCONN (0x7fffffff) is "the provider's maximum", 200 on server SKUs
+				sock.backlogMax = backlog <= 0 ? 1 : Math.min(backlog, 200);
+				this.wsaLastError = 0;
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+
+			case 'accept':
+			case 'WSAAccept': {
+				const argc = resolvedFn === 'accept' ? 3 : 5;
+				const s = readArg(cpu, 0);
+				const sock = this.sockets.get(s);
+				const addrPtr = readArg(cpu, 1);
+				const addrLenPtr = readArg(cpu, 2);
+				const fail = (err: number): boolean => {
+					this.unpark(resolvedFn);
+					this.wsaLastError = err;
+					returnStdcall(cpu, INVALID_SOCKET, argc);
+					return true;
+				};
+				if (!sock) return fail(WSAENOTSOCK);
+				if (!sock.listening) return fail(WSAEINVAL);
+				if (addrPtr !== 0 && (addrLenPtr === 0 || mem.readU32(addrLenPtr) < 16)) return fail(WSAEFAULT);
+				while (sock.backlog.length === 0) {
+					if (sock.nonBlocking) {
+						this.reenableAsync(sock, FD_ACCEPT);
+						return fail(WSAEWOULDBLOCK);
+					}
+					if (await this.blockOn(resolvedFn, [sock], -1)) return true;
+					if (!this.sockets.has(s)) return fail(10004); // WSAEINTR: closed under the wait
 				}
-				if (!src) {
-					this.wsaLastError = WSAEWOULDBLOCK;
-					returnStdcall(cpu, SOCKET_ERROR, 6);
+				this.unpark(resolvedFn);
+				const child = sock.backlog.shift()!;
+				// the accepted socket takes the listener's mode, events and messages
+				child.nonBlocking = sock.nonBlocking;
+				child.eventHandle = sock.eventHandle;
+				child.eventMask = sock.eventMask;
+				child.asyncHwnd = sock.asyncHwnd;
+				child.asyncMsg = sock.asyncMsg;
+				child.asyncMask = sock.asyncMask;
+				child.options = new Map(sock.options);
+				this.sockets.set(child.handle, child);
+				this.writeSockaddrIn(mem, addrPtr, addrLenPtr, child.remoteIp, child.remotePort);
+				this.reenableAsync(sock, FD_ACCEPT);
+				this.notifySocket(child);
+				this.wsaLastError = 0;
+				returnStdcall(cpu, child.handle, argc);
+				return true;
+			}
+
+			case 'connect':
+			case 'WSAConnect': {
+				const argc = resolvedFn === 'connect' ? 3 : 7;
+				const s = readArg(cpu, 0);
+				const namePtr = readArg(cpu, 1);
+				const namelen = readArg(cpu, 2) | 0;
+				const sock = this.sockets.get(s);
+				const fail = (err: number): boolean => {
+					this.unpark(resolvedFn);
+					this.wsaLastError = err;
+					returnStdcall(cpu, SOCKET_ERROR, argc);
+					return true;
+				};
+				const ok = (): boolean => {
+					this.unpark(resolvedFn);
+					this.wsaLastError = 0;
+					returnStdcall(cpu, 0, argc);
+					return true;
+				};
+				if (!sock) return fail(WSAENOTSOCK);
+
+				// a parked blocking connect running again: only the outcome is left to learn
+				if (sock.connecting && !sock.nonBlocking && this.parkedCalls.size > 0) {
+					this.settleConnect(sock);
+					if (sock.connecting) {
+						if (await this.blockOn(resolvedFn, [sock], -1)) return true;
+						this.settleConnect(sock);
+					}
+					if (!sock.connecting) return sock.connected ? ok() : fail(sock.pendingError || WSAECONNREFUSED);
+				}
+
+				if (namePtr === 0 || namelen < 16) return fail(WSAEFAULT);
+				if (mem.readU16(namePtr) !== AF_INET) return fail(WSAEAFNOSUPPORT);
+				if (sock.listening) return fail(WSAEINVAL);
+				const netPort = mem.readU16((namePtr + 2) >>> 0);
+				const netIp = mem.readU32((namePtr + 4) >>> 0);
+				const port = swap16(netPort);
+				if (sock.type === SOCK_STREAM) {
+					if (sock.connecting) return fail(WSAEALREADY);
+					if (sock.connected) return fail(WSAEISCONN);
+					if (netIp === 0 || port === 0) return fail(WSAEADDRNOTAVAIL);
+				}
+				if (netIp === 0xffff_ffff && sock.type === SOCK_DGRAM && this.optInt(sock, SOL_SOCKET, SO_BROADCAST) === 0) {
+					return fail(WSAEACCES);
+				}
+				sock.remotePort = port;
+				sock.remoteIp = netIp;
+				sock.remoteHost = this.ipToHost.get(netIp) ?? formatNetOrderIpv4(netIp);
+				sock.pendingError = 0;
+				this.ensureBound(sock);
+				if (sock.localIp === 0) sock.localIp = parseIpv4ToNetOrder(VIBE_ADAPTER_IPV4)!;
+
+				if (sock.type === SOCK_DGRAM) {
+					sock.connected = true;
+					return ok();
+				}
+
+				const opener = this.streamOpener();
+				if (this.isLocalIp(netIp)) {
+					const err = this.connectLoopback(sock, netIp, port);
+					if (err !== 0 && opener === null && !this.hasListeners()) {
+						// node runs with no relay keep the fetch based HTTP bridge for any address
+						sock.connected = true;
+						return ok();
+					}
+					sock.pendingError = err;
+				} else if (opener) {
+					// the relay resolves the name; the synthetic address only carried it here
+					sock.stream?.close();
+					const stream = opener(sock.remoteHost, sock.remotePort, 'tcp');
+					sock.stream = stream;
+					stream.onReadable = () => this.notifySocket(sock);
+				}
+				sock.connecting = true;
+				this.settleConnect(sock);
+				if (sock.nonBlocking) {
+					// Windows reports even an instant connect as in progress; select, FD_CONNECT
+					// and SO_ERROR carry the outcome
+					this.notifySocket(sock);
+					return fail(WSAEWOULDBLOCK);
+				}
+				while (sock.connecting) {
+					if (await this.blockOn(resolvedFn, [sock], -1)) return true;
+					this.settleConnect(sock);
+				}
+				if (!sock.connected) {
+					const err = sock.pendingError || WSAECONNREFUSED;
+					sock.connectEventPending = false;
+					return fail(err);
+				}
+				sock.connectEventPending = false;
+				this.notifySocket(sock);
+				return ok();
+			}
+
+			case 'send':
+			case 'sendto':
+			case 'WSASend':
+			case 'WSASendTo': {
+				const isWsa = resolvedFn.startsWith('WSA');
+				const isTo = resolvedFn === 'sendto' || resolvedFn === 'WSASendTo';
+				const argc = resolvedFn === 'send' ? 4 : resolvedFn === 'sendto' ? 6 : resolvedFn === 'WSASend' ? 7 : 9;
+				const s = readArg(cpu, 0);
+				const sock = this.sockets.get(s);
+				let data: Uint8Array;
+				let toPtr = 0;
+				let toLen = 0;
+				let sentPtr = 0;
+				let overlapped = 0;
+				let routine = 0;
+				if (isWsa) {
+					const bufs = this.readWsaBufs(mem, readArg(cpu, 1), readArg(cpu, 2) >>> 0);
+					data = this.gather(mem, bufs);
+					sentPtr = readArg(cpu, 3);
+					if (isTo) {
+						toPtr = readArg(cpu, 5);
+						toLen = readArg(cpu, 6) | 0;
+						overlapped = readArg(cpu, 7);
+						routine = readArg(cpu, 8);
+					} else {
+						overlapped = readArg(cpu, 5);
+						routine = readArg(cpu, 6);
+					}
+				} else {
+					const bufPtr = readArg(cpu, 1);
+					const len = readArg(cpu, 2) | 0;
+					data = len > 0 && bufPtr !== 0 ? mem.readBytes(bufPtr, len) : new Uint8Array(0);
+					if (isTo) {
+						toPtr = readArg(cpu, 4);
+						toLen = readArg(cpu, 5) | 0;
+					}
+				}
+				const fail = (err: number): boolean => {
+					this.unpark(resolvedFn);
+					this.wsaLastError = err;
+					returnStdcall(cpu, SOCKET_ERROR, argc);
+					return true;
+				};
+				const done = (n: number): boolean => {
+					this.unpark(resolvedFn);
+					this.wsaLastError = 0;
+					if (isWsa) {
+						if (sentPtr !== 0) mem.writeU32(sentPtr, n);
+						if (overlapped !== 0 && sock) this.completeOverlapped(mem, sock, overlapped, routine, 0, n, 0);
+						returnStdcall(cpu, 0, argc);
+					} else {
+						returnStdcall(cpu, n, argc);
+					}
+					return true;
+				};
+				if (!sock) return fail(WSAENOTSOCK);
+				if (sock.shutdownSend) return fail(WSAESHUTDOWN);
+
+				if (sock.type === SOCK_DGRAM) {
+					let ip = sock.remoteIp;
+					let port = sock.remotePort;
+					let host = sock.remoteHost;
+					if (toPtr !== 0) {
+						if (toLen < 16) return fail(WSAEFAULT);
+						if (mem.readU16(toPtr) !== AF_INET) return fail(WSAEAFNOSUPPORT);
+						ip = mem.readU32((toPtr + 4) >>> 0);
+						port = swap16(mem.readU16((toPtr + 2) >>> 0));
+						host = this.ipToHost.get(ip) ?? formatNetOrderIpv4(ip);
+					}
+					if (!host || port === 0) return fail(sock.connected ? WSAEADDRNOTAVAIL : 10039); // WSAEDESTADDRREQ
+					if (data.byteLength > MAX_UDP_PAYLOAD) return fail(WSAEMSGSIZE);
+					this.ensureBound(sock);
+					const firstOctet = ip & 0xff;
+					const broadcast = ip === 0xffff_ffff || ip === parseIpv4ToNetOrder('10.0.2.255');
+					const multicast = firstOctet >= 224 && firstOctet <= 239;
+					if (broadcast && this.optInt(sock, SOL_SOCKET, SO_BROADCAST) === 0) return fail(WSAEACCES);
+					if (broadcast || multicast || this.isLocalIp(ip)) {
+						// no LAN behind the relay: broadcast and multicast reach only sockets in this page
+						const srcIp = this.isLocalIp(ip) && (ip & 0xff) === 127 ? ip : parseIpv4ToNetOrder(VIBE_ADAPTER_IPV4)!;
+						for (const peer of this.sockets.values()) {
+							if (peer === sock && !multicast) continue;
+							if (peer.type !== SOCK_DGRAM || !peer.bound || peer.localPort !== port) continue;
+							if (multicast && !peer.options.has(`${IPPROTO_IP}:${IP_ADD_MEMBERSHIP}`)) continue;
+							peer.udpInbox.push({ data: data.slice(), ip: srcIp, port: sock.localPort });
+							this.notifySocket(peer);
+						}
+						return done(data.byteLength);
+					}
+					const opener = this.streamOpener();
+					if (!opener) return fail(WSAENETDOWN);
+					this.udpStreamFor(sock, opener, host, port).send(data);
+					return done(data.byteLength);
+				}
+
+				// stream sockets ignore a sendto address, as on Windows
+				this.settleConnect(sock);
+				if (!sock.connected) return fail(WSAENOTCONN);
+				if (data.byteLength === 0) return done(0);
+				const stream = sock.stream;
+				if (stream) {
+					const err = this.streamErrorFor(sock);
+					if (stream.closed && err !== 0) return fail(err);
+					const limit = Math.max(WISP_SEND_BUFFER_LIMIT, this.optInt(sock, SOL_SOCKET, SO_SNDBUF, 0));
+					if (overlapped === 0 && stream.bufferedAmount >= limit) {
+						if (sock.nonBlocking) {
+							sock.writeArmed = false;
+							sock.asyncPosted &= ~FD_WRITE;
+							this.wantWrite.add(sock);
+							return fail(WSAEWOULDBLOCK);
+						}
+						const timeout = this.optInt(sock, SOL_SOCKET, SO_SNDTIMEO) || -1;
+						while (stream.bufferedAmount >= limit && !stream.closed) {
+							if (this.parkedTimedOut(resolvedFn)) return fail(WSAETIMEDOUT);
+							if (await this.blockOn(resolvedFn, [sock], timeout)) return true;
+							if (timeout > 0 && stream.bufferedAmount >= limit) return fail(WSAETIMEDOUT);
+						}
+					}
+					// a non-blocking send takes what fits under the buffer limit, like a full TCP window
+					let n = data.byteLength;
+					if (sock.nonBlocking && overlapped === 0 && !isWsa) n = Math.min(n, Math.max(1, limit - stream.bufferedAmount));
+					stream.send(n === data.byteLength ? data : data.subarray(0, n));
+					return done(n);
+				}
+				sock.sendBuf = concatUint8Arrays([sock.sendBuf, data]);
+				await this.tryBridgeHttpSocket(sock);
+				return done(data.byteLength);
+			}
+
+			case 'recv':
+			case 'recvfrom':
+			case 'WSARecv':
+			case 'WSARecvFrom':
+			case 'WSARecvEx': {
+				const isWsa = resolvedFn === 'WSARecv' || resolvedFn === 'WSARecvFrom';
+				const isFrom = resolvedFn === 'recvfrom' || resolvedFn === 'WSARecvFrom';
+				const argc = resolvedFn === 'recv' || resolvedFn === 'WSARecvEx' ? 4 : resolvedFn === 'recvfrom' ? 6 : resolvedFn === 'WSARecv' ? 7 : 9;
+				const s = readArg(cpu, 0);
+				const sock = this.sockets.get(s);
+				let bufs: Array<{ ptr: number; len: number }>;
+				let flags = 0;
+				let flagsPtr = 0;
+				let recvdPtr = 0;
+				let fromPtr = 0;
+				let fromLenPtr = 0;
+				let overlapped = 0;
+				let routine = 0;
+				if (isWsa) {
+					bufs = this.readWsaBufs(mem, readArg(cpu, 1), readArg(cpu, 2) >>> 0);
+					recvdPtr = readArg(cpu, 3);
+					flagsPtr = readArg(cpu, 4);
+					flags = flagsPtr !== 0 ? mem.readU32(flagsPtr) : 0;
+					if (isFrom) {
+						fromPtr = readArg(cpu, 5);
+						fromLenPtr = readArg(cpu, 6);
+						overlapped = readArg(cpu, 7);
+						routine = readArg(cpu, 8);
+					} else {
+						overlapped = readArg(cpu, 5);
+						routine = readArg(cpu, 6);
+					}
+				} else {
+					bufs = [{ ptr: readArg(cpu, 1), len: Math.max(0, readArg(cpu, 2) | 0) }];
+					if (resolvedFn === 'WSARecvEx') {
+						flagsPtr = readArg(cpu, 3);
+						flags = flagsPtr !== 0 ? mem.readU32(flagsPtr) : 0;
+					} else {
+						flags = readArg(cpu, 3);
+					}
+					if (isFrom) {
+						fromPtr = readArg(cpu, 4);
+						fromLenPtr = readArg(cpu, 5);
+					}
+				}
+				const total = bufs.reduce((n, b) => n + b.len, 0);
+				const peek = (flags & MSG_PEEK) !== 0;
+				const fail = (err: number): boolean => {
+					this.unpark(resolvedFn);
+					this.wsaLastError = err;
+					returnStdcall(cpu, SOCKET_ERROR, argc);
+					return true;
+				};
+				if (!sock) return fail(WSAENOTSOCK);
+				if (sock.localShutRecv) return fail(WSAESHUTDOWN);
+				if ((flags & MSG_OOB) !== 0) return fail(WSAEINVAL); // no urgent data ever arrives
+				if (fromPtr !== 0 && fromLenPtr !== 0 && mem.readU32(fromLenPtr) < 16 && sock.type === SOCK_DGRAM) return fail(WSAEFAULT);
+				if (sock.type === SOCK_STREAM) {
+					if (sock.listening) return fail(WSAENOTCONN);
+					this.settleConnect(sock);
+					if (sock.connecting || (!sock.connected && !sock.stream)) return fail(WSAENOTCONN);
+				}
+				const finish = (got: { data: Uint8Array; ip: number; port: number; error: number }): boolean => {
+					this.unpark(resolvedFn);
+					this.scatter(mem, bufs, got.data);
+					if (sock.type === SOCK_DGRAM && fromPtr !== 0) this.writeSockaddrIn(mem, fromPtr, fromLenPtr, got.ip, got.port);
+					if (!peek) this.reenableAsync(sock, FD_READ);
+					if (got.data.byteLength > 0 && !peek) this.signalSocketEvent(sock);
+					if (got.error !== 0 && got.error !== WSAEMSGSIZE) return fail(got.error);
+					const outFlags = got.error === WSAEMSGSIZE ? MSG_PARTIAL : 0;
+					if (isWsa) {
+						if (recvdPtr !== 0) mem.writeU32(recvdPtr, got.data.byteLength);
+						if (flagsPtr !== 0) mem.writeU32(flagsPtr, outFlags);
+						if (got.error === WSAEMSGSIZE) return fail(WSAEMSGSIZE);
+						if (overlapped !== 0) this.completeOverlapped(mem, sock, overlapped, routine, 0, got.data.byteLength, outFlags);
+						this.wsaLastError = 0;
+						returnStdcall(cpu, 0, argc);
+						return true;
+					}
+					if (resolvedFn === 'WSARecvEx') {
+						// WSARecvEx reports a cut datagram through MSG_PARTIAL instead of failing
+						if (flagsPtr !== 0) mem.writeU32(flagsPtr, outFlags);
+						this.wsaLastError = 0;
+						returnStdcall(cpu, got.data.byteLength, argc);
+						return true;
+					}
+					if (got.error === WSAEMSGSIZE) return fail(WSAEMSGSIZE);
+					this.wsaLastError = 0;
+					returnStdcall(cpu, got.data.byteLength, argc);
+					return true;
+				};
+
+				let got = this.takeForRecv(sock, total, peek);
+				if (got) return finish(got);
+
+				// the fetch based HTTP bridge answers synchronously, so nothing queued means EOF
+				if (sock.type === SOCK_STREAM && !sock.stream) {
+					if (sock.nonBlocking && sock.recvBuf.byteLength === 0) return fail(WSAEWOULDBLOCK);
+					return finish({ data: new Uint8Array(0), ip: 0, port: 0, error: 0 });
+				}
+
+				if (overlapped !== 0) {
+					sock.pendingRecvs.push({ buffers: bufs, overlapped, completionRoutine: routine, flagsPtr, fromPtr, fromLenPtr, mem });
+					// STATUS_PENDING until completePendingRecvs fills it
+					mem.writeU32(overlapped, 0x0000_0103);
+					mem.writeU32((overlapped + 4) >>> 0, 0);
+					this.wsaLastError = WSA_IO_PENDING;
+					returnStdcall(cpu, SOCKET_ERROR, argc);
 					return true;
 				}
-				const dgram = src.read(Math.max(0, len), (flags & MSG_PEEK) !== 0) ?? new Uint8Array(0);
-				if (bufPtr !== 0 && dgram.byteLength > 0) mem.writeBytes(bufPtr, dgram);
-				if (fromPtr !== 0 && (fromLenPtr === 0 || mem.readU32(fromLenPtr) >= 16)) {
-					mem.writeU16(fromPtr, AF_INET);
-					mem.writeU16((fromPtr + 2) >>> 0, swap16(src.port));
-					mem.writeU32((fromPtr + 4) >>> 0, this.resolveHostToNetIp(src.host));
-					mem.writeU32((fromPtr + 8) >>> 0, 0);
-					mem.writeU32((fromPtr + 12) >>> 0, 0);
-					if (fromLenPtr !== 0) mem.writeU32(fromLenPtr, 16);
+				if (sock.nonBlocking) {
+					this.reenableAsync(sock, FD_READ);
+					return fail(WSAEWOULDBLOCK);
 				}
-				this.wsaLastError = 0;
-				returnStdcall(cpu, dgram.byteLength, 6);
-				return true;
+				const timeout = this.optInt(sock, SOL_SOCKET, SO_RCVTIMEO) || -1;
+				for (;;) {
+					if (this.parkedTimedOut(resolvedFn)) return fail(WSAETIMEDOUT);
+					if (await this.blockOn(resolvedFn, [sock], timeout)) return true;
+					if (!this.sockets.has(s)) return fail(10004); // WSAEINTR: closed under the wait
+					got = this.takeForRecv(sock, total, peek);
+					if (got) return finish(got);
+					if (timeout > 0) return fail(WSAETIMEDOUT);
+				}
 			}
 
 			case 'closesocket': {
 				const s = readArg(cpu, 0);
 				const closing = this.sockets.get(s);
-				closing?.stream?.close();
-				if (closing?.udpStreams) for (const u of closing.udpStreams.values()) u.close();
-				const existed = this.sockets.delete(s);
-				if (!existed) {
+				if (!closing) {
 					this.wsaLastError = WSAENOTSOCK;
 					returnStdcall(cpu, SOCKET_ERROR, 1);
 					return true;
 				}
+				this.sockets.delete(s);
+				closing.stream?.close();
+				if (closing.udpStreams) for (const u of closing.udpStreams.values()) u.close();
+				for (const child of closing.backlog) child.stream?.close();
+				closing.backlog.length = 0;
+				// outstanding overlapped receives end with WSA_OPERATION_ABORTED
+				for (const p of closing.pendingRecvs.splice(0)) {
+					this.overlappedErrors.set(p.overlapped, 995);
+					this.completeOverlapped(p.mem, closing, p.overlapped, p.completionRoutine, 995, 0, 0);
+				}
+				this.wantWrite.delete(closing);
+				const w = closing.waiters.splice(0);
+				for (const fn of w) fn();
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 1);
 				return true;
@@ -2318,18 +3301,29 @@ export class Win32NetEngine {
 
 			case 'setsockopt': {
 				const s = readArg(cpu, 0);
-				const level = readArg(cpu, 1);
-				const optname = readArg(cpu, 2);
+				const level = readArg(cpu, 1) >>> 0;
+				const optname = readArg(cpu, 2) >>> 0;
 				const optval = readArg(cpu, 3);
 				const optlen = readArg(cpu, 4) | 0;
 				const sock = this.sockets.get(s);
-				if (!sock) {
-					this.wsaLastError = WSAENOTSOCK;
+				const fail = (err: number): boolean => {
+					this.wsaLastError = err;
 					returnStdcall(cpu, SOCKET_ERROR, 5);
 					return true;
-				}
-				if (optval !== 0 && optlen > 0) {
-					sock.options.set(`${level}:${optname}`, mem.readBytes(optval, optlen));
+				};
+				if (!sock) return fail(WSAENOTSOCK);
+				if (optval === 0 && optlen > 0) return fail(WSAEFAULT);
+				if (level === SOL_SOCKET && optname === SO_LINGER && optlen < 4) return fail(WSAEFAULT);
+				if (optlen < 0) return fail(WSAEFAULT);
+				const value = optval !== 0 && optlen > 0 ? mem.readBytes(optval, optlen) : new Uint8Array(0);
+				if (level === SOL_SOCKET && optname === SO_DONTLINGER) {
+					// SO_DONTLINGER is the inverse of SO_LINGER's l_onoff
+					const on = value.length > 0 && value.some((b) => b !== 0);
+					sock.options.set(`${SOL_SOCKET}:${SO_LINGER}`, new Uint8Array([on ? 0 : 1, 0, 0, 0]));
+				} else if (level === IPPROTO_IP && optname === IP_MULTICAST_IF) {
+					sock.options.set(`${level}:${optname}`, value);
+				} else {
+					sock.options.set(`${level}:${optname}`, value);
 				}
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 5);
@@ -2338,28 +3332,66 @@ export class Win32NetEngine {
 
 			case 'getsockopt': {
 				const s = readArg(cpu, 0);
-				const level = readArg(cpu, 1);
-				const optname = readArg(cpu, 2);
+				const level = readArg(cpu, 1) >>> 0;
+				const optname = readArg(cpu, 2) >>> 0;
 				const optval = readArg(cpu, 3);
 				const optlenPtr = readArg(cpu, 4);
 				const sock = this.sockets.get(s);
-				if (!sock) {
-					this.wsaLastError = WSAENOTSOCK;
+				const fail = (err: number): boolean => {
+					this.wsaLastError = err;
 					returnStdcall(cpu, SOCKET_ERROR, 5);
 					return true;
-				}
-				if (optval !== 0 && optlenPtr !== 0) {
-					const maxLen = mem.readU32(optlenPtr);
-					const stored = sock.options.get(`${level}:${optname}`);
-					if (stored) {
-						const copyLen = Math.min(maxLen, stored.byteLength);
-						mem.writeBytes(optval, stored.subarray(0, copyLen));
-						mem.writeU32(optlenPtr, copyLen);
-					} else if (maxLen >= 4) {
-						mem.writeU32(optval, 0);
-						mem.writeU32(optlenPtr, 4);
+				};
+				if (!sock) return fail(WSAENOTSOCK);
+				if (optval === 0 || optlenPtr === 0) return fail(WSAEFAULT);
+				const maxLen = mem.readU32(optlenPtr) | 0;
+				if (maxLen <= 0) return fail(WSAEFAULT);
+				let out: Uint8Array | null = null;
+				const int = (v: number): Uint8Array => {
+					const b = new Uint8Array(4);
+					new DataView(b.buffer).setUint32(0, v >>> 0, true);
+					return b;
+				};
+				if (level === SOL_SOCKET) {
+					switch (optname) {
+						case SO_TYPE:
+							out = int(sock.type);
+							break;
+						case SO_ERROR:
+							this.settleConnect(sock);
+							out = int(sock.pendingError);
+							sock.pendingError = 0;
+							break;
+						case SO_ACCEPTCONN:
+							out = int(sock.listening ? 1 : 0);
+							break;
+						case SO_SNDBUF:
+						case SO_RCVBUF:
+							out = sock.options.get(`${level}:${optname}`) ?? int(DEFAULT_SOCKET_BUFFER);
+							break;
+						case SO_LINGER:
+							if (maxLen < 4) return fail(WSAEFAULT);
+							out = sock.options.get(`${level}:${optname}`) ?? int(0);
+							break;
+						case SO_DONTLINGER: {
+							const l = sock.options.get(`${SOL_SOCKET}:${SO_LINGER}`);
+							out = int(l && l[0] !== 0 ? 0 : 1);
+							break;
+						}
+						case SO_CONNECT_TIME:
+							// seconds connected, 0xffffffff while not connected (ConnectEx users poll this)
+							out = int(sock.connected ? Math.floor((this.nowMs() - sock.connectedAt) / 1000) : 0xffff_ffff);
+							break;
+						default:
+							out = sock.options.get(`${level}:${optname}`) ?? int(0);
 					}
+				} else {
+					out = sock.options.get(`${level}:${optname}`) ?? int(0);
 				}
+				// BOOL options set through a char come back the same size; a short buffer gets the low bytes
+				const copyLen = Math.min(maxLen, out.byteLength);
+				mem.writeBytes(optval, out.subarray(0, copyLen));
+				mem.writeU32(optlenPtr, copyLen);
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 5);
 				return true;
@@ -2370,17 +3402,36 @@ export class Win32NetEngine {
 				const cmd = readArg(cpu, 1) >>> 0;
 				const argp = readArg(cpu, 2);
 				const sock = this.sockets.get(s);
-				if (!sock) {
-					this.wsaLastError = WSAENOTSOCK;
+				const fail = (err: number): boolean => {
+					this.wsaLastError = err;
 					returnStdcall(cpu, SOCKET_ERROR, 3);
 					return true;
-				}
-				if (cmd === FIONBIO && argp !== 0) {
-					sock.nonBlocking = mem.readU32(argp) !== 0;
-				} else if (cmd === FIONREAD && argp !== 0) {
+				};
+				if (!sock) return fail(WSAENOTSOCK);
+				if (argp === 0) return fail(WSAEFAULT);
+				if (cmd === FIONBIO) {
+					const nb = mem.readU32(argp) !== 0;
+					// a socket under WSAEventSelect or WSAAsyncSelect cannot go back to blocking
+					if (!nb && ((sock.eventHandle !== 0 && sock.eventMask !== 0) || (sock.asyncHwnd !== 0 && sock.asyncMask !== 0))) {
+						return fail(WSAEINVAL);
+					}
+					sock.nonBlocking = nb;
+				} else if (cmd === FIONREAD) {
 					this.pullStream(sock);
-					const avail = Math.max(0, sock.recvBuf.byteLength - sock.recvOffset);
+					let avail = this.recvHeld(sock);
+					if (sock.type === SOCK_DGRAM) {
+						for (const d of sock.udpInbox) avail += d.data.byteLength;
+						for (const u of sock.udpStreams?.values() ?? []) {
+							const head = u.available > 0 ? u.read(0x7fff_ffff, true) : null;
+							if (head) avail += head.byteLength;
+						}
+					}
 					mem.writeU32(argp, avail);
+				} else if (cmd === SIOCATMARK) {
+					// no urgent data is ever pending
+					mem.writeU32(argp, 1);
+				} else {
+					return fail(WSAEINVAL);
 				}
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 3);
@@ -2392,61 +3443,171 @@ export class Win32NetEngine {
 				const writefds = readArg(cpu, 2);
 				const exceptfds = readArg(cpu, 3);
 				const timeoutPtr = readArg(cpu, 4);
-				let ready = 0;
-
-				if (readfds !== 0) {
-					const count = Math.min(64, mem.readU32(readfds));
+				const readSet = (ptr: number): number[] => {
+					if (ptr === 0) return [];
+					const count = Math.min(MAX_FD_SET, mem.readU32(ptr));
 					const fds: number[] = [];
-					for (let i = 0; i < count; i++) fds.push(mem.readU32((readfds + 4 + i * 4) >>> 0));
-					const readable = (fd: number): boolean => {
-						const sock = this.sockets.get(fd);
-						if (!sock) return false;
-						if (sock.stream) {
-							this.pullStream(sock);
-							return sock.recvOffset < sock.recvBuf.byteLength || sock.shutdownRecv;
-						}
-						if (sock.udpStreams) {
-							for (const u of sock.udpStreams.values()) if (u.available > 0) return true;
-							return false;
-						}
-						return sock.recvOffset < sock.recvBuf.byteLength || !sock.nonBlocking;
-					};
-					let kept = fds.filter(readable);
-					if (kept.length === 0 && writefds === 0) {
-						const timeoutMs = timeoutPtr === 0
-							? -1
-							: mem.readU32(timeoutPtr) * 1000 + Math.floor(mem.readU32((timeoutPtr + 4) >>> 0) / 1000);
-						const socks = fds.map((fd) => this.sockets.get(fd)).filter((s): s is GuestSocket => s !== undefined);
-						await this.waitAnyStream(socks, timeoutMs);
-						kept = fds.filter(readable);
-					}
-					mem.writeU32(readfds, kept.length);
-					for (let i = 0; i < kept.length; i++) {
-						mem.writeU32((readfds + 4 + i * 4) >>> 0, kept[i]);
-					}
-					ready += kept.length;
+					for (let i = 0; i < count; i++) fds.push(mem.readU32((ptr + 4 + i * 4) >>> 0));
+					return fds;
+				};
+				const rd = readSet(readfds);
+				const wr = readSet(writefds);
+				const ex = readSet(exceptfds);
+				const fail = (err: number): boolean => {
+					this.unpark('select');
+					this.wsaLastError = err;
+					returnStdcall(cpu, SOCKET_ERROR, 5);
+					return true;
+				};
+				if (rd.length + wr.length + ex.length === 0) return fail(WSAEINVAL);
+				const all = new Set<GuestSocket>();
+				for (const fd of [...rd, ...wr, ...ex]) {
+					const sock = this.sockets.get(fd);
+					if (!sock) return fail(WSAENOTSOCK);
+					all.add(sock);
 				}
-
-				if (writefds !== 0) {
-					const count = Math.min(64, mem.readU32(writefds));
-					const kept: number[] = [];
-					for (let i = 0; i < count; i++) {
-						const fd = mem.readU32((writefds + 4 + i * 4) >>> 0);
-						if (this.sockets.has(fd)) kept.push(fd);
-					}
-					mem.writeU32(writefds, kept.length);
-					for (let i = 0; i < kept.length; i++) {
-						mem.writeU32((writefds + 4 + i * 4) >>> 0, kept[i]);
-					}
-					ready += kept.length;
+				const timeoutMs = timeoutPtr === 0
+					? -1
+					: mem.readU32(timeoutPtr) * 1000 + Math.floor(mem.readU32((timeoutPtr + 4) >>> 0) / 1000);
+				const evaluate = (): [number[], number[], number[]] => [
+					rd.filter((fd) => this.isReadable(this.sockets.get(fd))),
+					wr.filter((fd) => this.isWritable(this.sockets.get(fd))),
+					ex.filter((fd) => this.hasFailed(this.sockets.get(fd))),
+				];
+				let [r, w, e] = evaluate();
+				while (r.length + w.length + e.length === 0 && timeoutMs !== 0) {
+					if (this.parkedTimedOut('select')) break;
+					if (await this.blockOn('select', [...all], timeoutMs)) return true;
+					[r, w, e] = evaluate();
+					if (timeoutMs > 0) break;
 				}
-
-				if (exceptfds !== 0) {
-					mem.writeU32(exceptfds, 0);
-				}
-
+				this.unpark('select');
+				const writeSet = (ptr: number, fds: number[]): void => {
+					if (ptr === 0) return;
+					mem.writeU32(ptr, fds.length);
+					for (let i = 0; i < fds.length; i++) mem.writeU32((ptr + 4 + i * 4) >>> 0, fds[i]);
+				};
+				writeSet(readfds, r);
+				writeSet(writefds, w);
+				writeSet(exceptfds, e);
 				this.wsaLastError = 0;
-				returnStdcall(cpu, ready, 5);
+				returnStdcall(cpu, r.length + w.length + e.length, 5);
+				return true;
+			}
+
+			case '__WSAFDIsSet': {
+				const s = readArg(cpu, 0) >>> 0;
+				const set = readArg(cpu, 1);
+				let found = 0;
+				if (set !== 0) {
+					const count = Math.min(MAX_FD_SET, mem.readU32(set));
+					for (let i = 0; i < count; i++) {
+						if (mem.readU32((set + 4 + i * 4) >>> 0) === s) {
+							found = 1;
+							break;
+						}
+					}
+				}
+				returnStdcall(cpu, found, 2);
+				return true;
+			}
+
+			case 'WSAAsyncSelect': {
+				const s = readArg(cpu, 0);
+				const hwnd = readArg(cpu, 1);
+				const msg = readArg(cpu, 2);
+				const mask = readArg(cpu, 3);
+				const sock = this.sockets.get(s);
+				if (!sock) {
+					this.wsaLastError = WSAENOTSOCK;
+					returnStdcall(cpu, SOCKET_ERROR, 4);
+					return true;
+				}
+				// WSAAsyncSelect cancels WSAEventSelect and the other way round
+				sock.eventHandle = 0;
+				sock.eventMask = 0;
+				sock.asyncHwnd = hwnd;
+				sock.asyncMsg = msg;
+				sock.asyncMask = hwnd !== 0 ? mask : 0;
+				sock.asyncPosted = 0;
+				if (sock.asyncMask !== 0) {
+					sock.nonBlocking = true;
+					if (sock.connected && !sock.shutdownSend) sock.writeArmed = true;
+				}
+				this.postAsyncSelect(sock);
+				this.wsaLastError = 0;
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+
+			case 'getservbyname':
+			case 'getservbyport': {
+				const byName = resolvedFn === 'getservbyname';
+				const key = readArg(cpu, 0);
+				const protoPtr = readArg(cpu, 1);
+				const proto = protoPtr !== 0 ? mem.readCString(protoPtr).toLowerCase() : '';
+				const entry = byName
+					? WELL_KNOWN_SERVICES.find((e) => e[0] === mem.readCString(key).toLowerCase() && (proto === '' || e[2] === proto || e[2] === 'both'))
+					: WELL_KNOWN_SERVICES.find((e) => e[1] === swap16(key) && (proto === '' || e[2] === proto || e[2] === 'both'));
+				if (!entry) {
+					this.wsaLastError = WSANO_DATA;
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				// struct servent (32-bit): s_name, s_aliases, s_port (network order), s_proto
+				this.serventBufAddr ||= mem.heapAlloc(96, true);
+				const base = this.serventBufAddr;
+				const outProto = proto || (entry[2] === 'udp' ? 'udp' : 'tcp');
+				mem.writeCString((base + 32) >>> 0, entry[0], 32);
+				mem.writeCString((base + 64) >>> 0, outProto, 8);
+				mem.writeU32((base + 16) >>> 0, 0);
+				mem.writeU32(base, (base + 32) >>> 0);
+				mem.writeU32((base + 4) >>> 0, (base + 16) >>> 0);
+				mem.writeU16((base + 8) >>> 0, swap16(entry[1]));
+				mem.writeU16((base + 10) >>> 0, 0);
+				mem.writeU32((base + 12) >>> 0, (base + 64) >>> 0);
+				this.wsaLastError = 0;
+				returnStdcall(cpu, base, 2);
+				return true;
+			}
+
+			case 'gethostbyaddr': {
+				const addrPtr = readArg(cpu, 0);
+				const len = readArg(cpu, 1) | 0;
+				const type = readArg(cpu, 2) | 0;
+				if (addrPtr === 0 || len < 4 || type !== AF_INET) {
+					this.wsaLastError = addrPtr === 0 ? WSAEFAULT : WSAEAFNOSUPPORT;
+					returnStdcall(cpu, 0, 3);
+					return true;
+				}
+				const ip = mem.readU32(addrPtr);
+				const name = (ip & 0xff) === 127 ? 'localhost' : ip === parseIpv4ToNetOrder(VIBE_ADAPTER_IPV4) ? this.hostname : this.ipToHost.get(ip);
+				if (!name) {
+					// no reverse zone behind the relay
+					this.wsaLastError = WSAHOST_NOT_FOUND;
+					returnStdcall(cpu, 0, 3);
+					return true;
+				}
+				returnStdcall(cpu, this.writeHostent(mem, name, ip), 3);
+				this.wsaLastError = 0;
+				return true;
+			}
+
+			case 'WSAIsBlocking': {
+				returnStdcall(cpu, 0, 0);
+				return true;
+			}
+
+			case 'WSACancelBlockingCall': {
+				this.wsaLastError = WSAEINVAL;
+				returnStdcall(cpu, SOCKET_ERROR, 0);
+				return true;
+			}
+
+			case 'WSASetBlockingHook':
+			case 'WSAUnhookBlockingHook': {
+				this.wsaLastError = WSAEOPNOTSUPP;
+				returnStdcall(cpu, resolvedFn === 'WSASetBlockingHook' ? 0 : SOCKET_ERROR, resolvedFn === 'WSASetBlockingHook' ? 1 : 0);
 				return true;
 			}
 
@@ -2468,31 +3629,8 @@ export class Win32NetEngine {
 				const namePtr = readArg(cpu, 0);
 				const name = namePtr !== 0 ? mem.readCString(namePtr) : this.hostname;
 				const ip = this.resolveHostToNetIp(name);
-
-				if (this.hostentBufAddr === 0) {
-					// Layout: 16B hostent + 8B addrList + 4B aliases + 4B ip + 256B name
-					this.hostentBufAddr = mem.heapAlloc(320, true);
-				}
-				const base = this.hostentBufAddr;
-				const addrListPtr = (base + 16) >>> 0;
-				const aliasesPtr = (base + 24) >>> 0;
-				const ipPtr = (base + 28) >>> 0;
-				const hostNamePtr = (base + 32) >>> 0;
-
-				mem.writeCString(hostNamePtr, name || this.hostname, 256);
-				mem.writeU32(ipPtr, ip);
-				mem.writeU32(addrListPtr, ipPtr);
-				mem.writeU32((addrListPtr + 4) >>> 0, 0);
-				mem.writeU32(aliasesPtr, 0);
-
-				mem.writeU32((base + 0) >>> 0, hostNamePtr); // h_name
-				mem.writeU32((base + 4) >>> 0, aliasesPtr); // h_aliases
-				mem.writeU16((base + 8) >>> 0, AF_INET); // h_addrtype
-				mem.writeU16((base + 10) >>> 0, 4); // h_length
-				mem.writeU32((base + 12) >>> 0, addrListPtr); // h_addr_list
-
 				this.wsaLastError = 0;
-				returnStdcall(cpu, base, 1);
+				returnStdcall(cpu, this.writeHostent(mem, name || this.hostname, ip), 1);
 				return true;
 			}
 
@@ -2516,12 +3654,30 @@ export class Win32NetEngine {
 					return true;
 				}
 
+				const hintFlags = hintsPtr !== 0 ? mem.readU32(hintsPtr) : 0;
 				const hintFamily = hintsPtr !== 0 ? mem.readU32((hintsPtr + 4) >>> 0) : 0;
 				const socktype = hintsPtr !== 0 ? mem.readU32((hintsPtr + 8) >>> 0) || SOCK_STREAM : SOCK_STREAM;
-				const protocol = hintsPtr !== 0 ? mem.readU32((hintsPtr + 12) >>> 0) || IPPROTO_TCP : IPPROTO_TCP;
+				const protocol = hintsPtr !== 0 ? mem.readU32((hintsPtr + 12) >>> 0) || (socktype === SOCK_DGRAM ? IPPROTO_UDP : IPPROTO_TCP) : IPPROTO_TCP;
 				const port = this.parseServicePort(service);
-
+				const gaiFail = (err: number): boolean => {
+					mem.writeU32(resultPtr, 0);
+					this.wsaLastError = err;
+					returnStdcall(cpu, err, 4);
+					return true;
+				};
+				if (hintFamily !== 0 && hintFamily !== AF_INET && hintFamily !== AF_INET6) return gaiFail(WSAEAFNOSUPPORT);
+				// a service name nobody knows is WSATYPE_NOT_FOUND, not port 0
+				if (service.length > 0 && !/^\d+$/.test(service.trim()) && port === 0) return gaiFail(10109);
 				const ipv6Bytes = parseIpv6ToBytes(node);
+				// AI_NUMERICHOST: no name lookups, only literals
+				if ((hintFlags & 0x04) !== 0 && node.length > 0 && ipv6Bytes === null && parseIpv4ToNetOrder(node) === null) {
+					return gaiFail(WSAHOST_NOT_FOUND);
+				}
+				// the adapter is IPv4 only: a name asked for as AF_INET6 has no AAAA answer, so callers fall
+				// back to IPv4 instead of creating an AF_INET6 socket that cannot exist
+				if (hintFamily === AF_INET6 && ipv6Bytes === null && node.length > 0 && node.toLowerCase() !== 'localhost') {
+					return gaiFail(WSANO_DATA);
+				}
 				const useIpv6 = ipv6Bytes !== null || hintFamily === AF_INET6;
 				const family = useIpv6 ? AF_INET6 : AF_INET;
 				const sockaddrLen = useIpv6 ? 28 : 16;
@@ -2556,7 +3712,8 @@ export class Win32NetEngine {
 						}
 					}
 				} else {
-					const ip = this.resolveHostToNetIp(node);
+					// no node: AI_PASSIVE asks for the wildcard address to bind, otherwise loopback
+					const ip = node.length === 0 ? ((hintFlags & 0x01) !== 0 ? 0 : parseIpv4ToNetOrder('127.0.0.1')!) : this.resolveHostToNetIp(node);
 					mem.writeU16((sockaddrAddr + 0) >>> 0, AF_INET);
 					mem.writeU16((sockaddrAddr + 2) >>> 0, swap16(port));
 					mem.writeU32((sockaddrAddr + 4) >>> 0, ip);
@@ -2681,66 +3838,57 @@ export class Win32NetEngine {
 			case 'WSAPoll': {
 				const fdArray = readArg(cpu, 0);
 				const fds = readArg(cpu, 1) >>> 0;
-				if (fdArray === 0 && fds > 0) {
-					this.wsaLastError = WSAEFAULT;
+				const pollTimeout = readArg(cpu, 2) | 0;
+				const fail = (err: number): boolean => {
+					this.unpark('WSAPoll');
+					this.wsaLastError = err;
 					returnStdcall(cpu, SOCKET_ERROR, 3);
 					return true;
-				}
-				let readyCount = 0;
-				const count = Math.min(fds, 1024);
-				const pollTimeout = readArg(cpu, 2) | 0;
-				if (pollTimeout !== 0) {
-					// wait only when every polled stream socket asks for read and none is ready yet
-					const waitOn: GuestSocket[] = [];
-					let anyReady = false;
+				};
+				if (fds === 0) return fail(WSAEINVAL);
+				if (fdArray === 0) return fail(WSAEFAULT);
+				const count = Math.min(fds, MAX_FD_SET);
+				const evaluate = (write: boolean): number => {
+					let ready = 0;
 					for (let i = 0; i < count; i++) {
 						const entryAddr = (fdArray + i * 8) >>> 0;
-						const sock = this.sockets.get(mem.readU32(entryAddr));
+						const fd = mem.readU32(entryAddr);
 						const events = mem.readU16((entryAddr + 4) >>> 0);
-						if (!sock || !sock.stream || (events & POLLWRNORM) !== 0) {
-							anyReady = true;
-							break;
+						let revents = 0;
+						if (fd !== INVALID_SOCKET && (fd | 0) >= 0) {
+							const sock = this.sockets.get(fd);
+							if (!sock) {
+								revents = POLLNVAL;
+							} else {
+								if ((events & (POLLRDNORM | POLLRDBAND)) !== 0 && this.isReadable(sock)) revents |= POLLRDNORM;
+								if ((events & POLLWRNORM) !== 0 && this.isWritable(sock)) revents |= POLLWRNORM;
+								// a refused connect is POLLHUP|POLLERR, as Windows 10 2004 and later report it
+								if (this.hasFailed(sock)) revents |= POLLHUP | POLLERR;
+								else if (sock.type === SOCK_STREAM && !sock.listening && sock.shutdownRecv && this.recvHeld(sock) === 0) revents |= POLLHUP;
+							}
 						}
-						this.pullStream(sock);
-						if (sock.recvOffset < sock.recvBuf.byteLength || sock.shutdownRecv) {
-							anyReady = true;
-							break;
-						}
-						waitOn.push(sock);
+						if (write) mem.writeU16((entryAddr + 6) >>> 0, revents & 0xffff);
+						if (revents !== 0) ready++;
 					}
-					if (!anyReady) await this.waitAnyStream(waitOn, pollTimeout);
-				}
+					return ready;
+				};
+				let ready = evaluate(false);
+				const socks: GuestSocket[] = [];
 				for (let i = 0; i < count; i++) {
-					const entryAddr = (fdArray + i * 8) >>> 0;
-					const fd = mem.readU32(entryAddr);
-					const events = mem.readU16((entryAddr + 4) >>> 0);
-					let revents = 0;
-					if (fd === INVALID_SOCKET || (fd | 0) < 0) {
-						revents = 0;
-					} else {
-						const sock = this.sockets.get(fd);
-						if (!sock) {
-							revents = POLLNVAL;
-						} else {
-							this.pullStream(sock);
-							const hasData = sock.recvOffset < sock.recvBuf.byteLength;
-							const blockingReadable = !sock.nonBlocking && !sock.stream;
-							if ((events & POLLRDNORM) !== 0 && (hasData || blockingReadable)) {
-								revents |= POLLRDNORM;
-							}
-							if ((events & POLLWRNORM) !== 0 && !sock.shutdownSend) {
-								revents |= POLLWRNORM;
-							}
-							if (sock.shutdownRecv && !hasData) {
-								revents |= POLLHUP;
-							}
-						}
-					}
-					mem.writeU16((entryAddr + 6) >>> 0, revents & 0xffff);
-					if (revents !== 0) readyCount++;
+					const sock = this.sockets.get(mem.readU32((fdArray + i * 8) >>> 0));
+					if (sock) socks.push(sock);
 				}
+				const timeoutMs = pollTimeout < 0 ? -1 : pollTimeout;
+				while (ready === 0 && timeoutMs !== 0) {
+					if (this.parkedTimedOut('WSAPoll')) break;
+					if (await this.blockOn('WSAPoll', socks, timeoutMs)) return true;
+					ready = evaluate(false);
+					if (timeoutMs > 0) break;
+				}
+				this.unpark('WSAPoll');
+				ready = evaluate(true);
 				this.wsaLastError = 0;
-				returnStdcall(cpu, readyCount, 3);
+				returnStdcall(cpu, ready, 3);
 				return true;
 			}
 
@@ -2766,31 +3914,22 @@ export class Win32NetEngine {
 				return true;
 			}
 
-			case 'WSASetEvent': {
-				const hEvent = readArg(cpu, 0);
-				const ev = this.wsaEvents.get(hEvent);
-				if (!ev) {
-					this.wsaLastError = ERROR_INVALID_HANDLE;
-					returnStdcall(cpu, 0, 1);
-					return true;
-				}
-				ev.signaled = true;
-				this.wsaLastError = 0;
-				returnStdcall(cpu, 1, 1);
-				return true;
-			}
-
+			case 'WSASetEvent':
 			case 'WSAResetEvent': {
 				const hEvent = readArg(cpu, 0);
+				const set = resolvedFn === 'WSASetEvent';
 				const ev = this.wsaEvents.get(hEvent);
-				if (!ev) {
-					this.wsaLastError = ERROR_INVALID_HANDLE;
-					returnStdcall(cpu, 0, 1);
-					return true;
+				let ok = false;
+				if (ev) {
+					ev.signaled = set;
+					ok = true;
+				} else {
+					// a CreateEvent handle: WSAEVENT is a kernel event on Windows
+					ok = (set ? this.hooks.setEvent?.(hEvent) : this.hooks.resetEvent?.(hEvent)) ?? false;
 				}
-				ev.signaled = false;
-				this.wsaLastError = 0;
-				returnStdcall(cpu, 1, 1);
+				if (set) this.pulseEvents();
+				this.wsaLastError = ok ? 0 : ERROR_INVALID_HANDLE;
+				returnStdcall(cpu, ok ? 1 : 0, 1);
 				return true;
 			}
 
@@ -2804,19 +3943,27 @@ export class Win32NetEngine {
 					returnStdcall(cpu, SOCKET_ERROR, 3);
 					return true;
 				}
+				if (hEventObject === 0 && lNetworkEvents !== 0) {
+					this.wsaLastError = WSAEINVAL;
+					returnStdcall(cpu, SOCKET_ERROR, 3);
+					return true;
+				}
+				// WSAEventSelect cancels WSAAsyncSelect
+				sock.asyncHwnd = 0;
+				sock.asyncMask = 0;
+				sock.asyncPosted = 0;
 				sock.eventHandle = hEventObject;
 				sock.eventMask = lNetworkEvents;
 				if (hEventObject !== 0 && lNetworkEvents !== 0) {
 					sock.nonBlocking = true;
+					// selecting again records FD_WRITE when a send would go through now
+					if (sock.connected && !sock.connecting && !sock.shutdownSend) sock.writeArmed = true;
 					const ev = this.wsaEvents.get(hEventObject);
 					if (ev) {
 						ev.socketHandle = s;
 						ev.networkEvents = lNetworkEvents;
-						const active = this.computeSocketNetworkEvents(sock);
-						if ((active & lNetworkEvents) !== 0) {
-							ev.signaled = true;
-						}
 					}
+					this.signalSocketEvent(sock);
 				}
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 3);
@@ -2827,39 +3974,62 @@ export class Win32NetEngine {
 				const cEvents = readArg(cpu, 0) >>> 0;
 				const lphEvents = readArg(cpu, 1);
 				const fWaitAll = readArg(cpu, 2) !== 0;
-				if (cEvents === 0 || lphEvents === 0) {
-					this.wsaLastError = WSAEINVAL;
-					returnStdcall(cpu, WSA_WAIT_FAILED, 5);
+				const dwTimeout = readArg(cpu, 3) >>> 0;
+				const fAlertable = readArg(cpu, 4) !== 0;
+				const finish = (v: number): boolean => {
+					this.unpark('WSAWaitForMultipleEvents');
+					this.wsaLastError = v === WSA_WAIT_FAILED ? this.wsaLastError : 0;
+					returnStdcall(cpu, v >>> 0, 5);
 					return true;
+				};
+				if (cEvents === 0 || cEvents > 64 || lphEvents === 0) {
+					this.wsaLastError = WSAEINVAL;
+					return finish(WSA_WAIT_FAILED);
 				}
-				const count = Math.min(cEvents, 64);
-				let firstSignaled = -1;
-				let allSignaled = true;
-				for (let i = 0; i < count; i++) {
-					const h = mem.readU32((lphEvents + i * 4) >>> 0);
+				const handles: number[] = [];
+				for (let i = 0; i < cEvents; i++) handles.push(mem.readU32((lphEvents + i * 4) >>> 0));
+				const pollOne = (h: number): boolean => {
 					const ev = this.wsaEvents.get(h);
-					let ready = false;
-					if (ev) {
-						if (ev.signaled) {
-							ready = true;
-						} else if (ev.socketHandle !== 0) {
-							const sock = this.sockets.get(ev.socketHandle);
-							if (sock && (this.computeSocketNetworkEvents(sock) & ev.networkEvents) !== 0) {
-								ev.signaled = true;
-								ready = true;
-							}
+					if (!ev) return false;
+					if (ev.signaled) return true;
+					// a socket selected on this event may have news the relay callback has not pushed yet
+					for (const sock of this.sockets.values()) {
+						if (sock.eventHandle === h && (this.computeSocketNetworkEvents(sock) & sock.eventMask) !== 0) {
+							ev.signaled = true;
+							return true;
 						}
 					}
-					if (ready && firstSignaled < 0) firstSignaled = i;
-					if (!ready) allSignaled = false;
+					return false;
+				};
+				const poll = async (): Promise<number> => {
+					const ready: boolean[] = [];
+					for (const h of handles) {
+						let r = pollOne(h);
+						// kernel events go through the host's wait, without blocking
+						if (!r && !this.wsaEvents.has(h) && this.hooks.pollEvent) r = await this.hooks.pollEvent(h);
+						ready.push(r);
+					}
+					if (fWaitAll) return ready.every(Boolean) ? WSA_WAIT_EVENT_0 : -1;
+					const first = ready.indexOf(true);
+					return first >= 0 ? WSA_WAIT_EVENT_0 + first : -1;
+				};
+				const runRoutines = (): boolean => {
+					if (!fAlertable || this.completionQueue.length === 0) return false;
+					this.runCompletionRoutines(cpu, onHleThunk);
+					return true;
+				};
+				if (runRoutines()) return finish(WSA_WAIT_IO_COMPLETION);
+				let r = await poll();
+				const timeoutMs = dwTimeout === 0xffff_ffff ? -1 : dwTimeout;
+				const socks = [...this.sockets.values()].filter((s) => s.eventHandle !== 0 && handles.includes(s.eventHandle));
+				while (r < 0 && timeoutMs !== 0) {
+					if (this.parkedTimedOut('WSAWaitForMultipleEvents')) break;
+					if (await this.blockOn('WSAWaitForMultipleEvents', [...socks, this.eventPulse], timeoutMs)) return true;
+					if (runRoutines()) return finish(WSA_WAIT_IO_COMPLETION);
+					r = await poll();
+					if (timeoutMs > 0) break;
 				}
-				this.wsaLastError = 0;
-				if (fWaitAll) {
-					returnStdcall(cpu, allSignaled ? WSA_WAIT_EVENT_0 : WSA_WAIT_TIMEOUT, 5);
-				} else {
-					returnStdcall(cpu, firstSignaled >= 0 ? (WSA_WAIT_EVENT_0 + firstSignaled) >>> 0 : WSA_WAIT_TIMEOUT, 5);
-				}
-				return true;
+				return finish(r >= 0 ? r : WSA_WAIT_TIMEOUT);
 			}
 
 			case 'WSAEnumNetworkEvents': {
@@ -2872,15 +4042,29 @@ export class Win32NetEngine {
 					returnStdcall(cpu, SOCKET_ERROR, 3);
 					return true;
 				}
+				if (lpNetworkEvents === 0) {
+					this.wsaLastError = WSAEFAULT;
+					returnStdcall(cpu, SOCKET_ERROR, 3);
+					return true;
+				}
 				const active = this.computeSocketNetworkEvents(sock) & (sock.eventMask || 0xffff);
-				sock.connectEventPending = false;
+				// WSANETWORKEVENTS: lNetworkEvents, then iErrorCode[FD_MAX_EVENTS = 10]
+				mem.zero(lpNetworkEvents, 44);
+				mem.writeU32(lpNetworkEvents, active >>> 0);
+				if ((active & FD_CONNECT) !== 0) {
+					mem.writeU32((lpNetworkEvents + 4 + FD_CONNECT_BIT * 4) >>> 0, sock.pendingError);
+					sock.connectEventPending = false;
+				}
+				if ((active & FD_CLOSE) !== 0) {
+					mem.writeU32((lpNetworkEvents + 4 + FD_CLOSE_BIT * 4) >>> 0, this.streamErrorFor(sock));
+					sock.closeReported = true;
+				}
+				// the edge events are now reported; FD_READ and FD_ACCEPT stay while data or peers wait
+				if ((active & FD_WRITE) !== 0) sock.writeArmed = false;
 				if (hEventObject !== 0) {
 					const ev = this.wsaEvents.get(hEventObject);
 					if (ev) ev.signaled = false;
-				}
-				if (lpNetworkEvents !== 0) {
-					mem.zero(lpNetworkEvents, 44);
-					mem.writeU32(lpNetworkEvents, active >>> 0);
+					else this.hooks.resetEvent?.(hEventObject);
 				}
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 3);
@@ -2910,14 +4094,15 @@ export class Win32NetEngine {
 					return true;
 				}
 				if (cmd === FIONREAD && outBuf !== 0 && outLen >= 4) {
-					const avail = Math.max(0, sock.recvBuf.byteLength - sock.recvOffset);
-					mem.writeU32(outBuf, avail);
+					this.pullStream(sock);
+					mem.writeU32(outBuf, this.recvHeld(sock));
 					if (bytesRetPtr !== 0) mem.writeU32(bytesRetPtr, 4);
 					this.wsaLastError = 0;
 					returnStdcall(cpu, 0, 9);
 					return true;
 				}
 				if (cmd === SIO_GET_EXTENSION_FUNCTION_POINTER) {
+					// no ConnectEx/AcceptEx thunks: callers fall back to connect/accept
 					this.wsaLastError = WSAEOPNOTSUPP;
 					returnStdcall(cpu, SOCKET_ERROR, 9);
 					return true;
@@ -2942,12 +4127,17 @@ export class Win32NetEngine {
 				const s = readArg(cpu, 0);
 				const how = readArg(cpu, 1) | 0;
 				const sock = this.sockets.get(s);
-				if (!sock) {
-					this.wsaLastError = WSAENOTSOCK;
+				const fail = (err: number): boolean => {
+					this.wsaLastError = err;
 					returnStdcall(cpu, SOCKET_ERROR, 2);
 					return true;
-				}
-				if (how === 0 || how === 2) sock.shutdownRecv = true;
+				};
+				if (!sock) return fail(WSAENOTSOCK);
+				if (how < 0 || how > 2) return fail(WSAEINVAL);
+				if (sock.type === SOCK_STREAM && !sock.connected) return fail(WSAENOTCONN);
+				// Wisp has no half close: SD_SEND only stops further sends, so a request/response
+				// client that shuts its sending side still gets the reply
+				if (how === 0 || how === 2) sock.localShutRecv = true;
 				if (how === 1 || how === 2) sock.shutdownSend = true;
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 2);
@@ -2996,6 +4186,12 @@ export class Win32NetEngine {
 				}
 				if (namePtr === 0 || namelenPtr === 0 || mem.readU32(namelenPtr) < 16) {
 					this.wsaLastError = WSAEFAULT;
+					returnStdcall(cpu, SOCKET_ERROR, 3);
+					return true;
+				}
+				// an unbound socket has no name yet
+				if (!sock.bound) {
+					this.wsaLastError = WSAEINVAL;
 					returnStdcall(cpu, SOCKET_ERROR, 3);
 					return true;
 				}
@@ -3143,15 +4339,28 @@ export class Win32NetEngine {
 				const s = readArg(cpu, 0);
 				const overlappedPtr = readArg(cpu, 1);
 				const transferPtr = readArg(cpu, 2);
+				const fWait = readArg(cpu, 3) !== 0;
 				const flagsPtr = readArg(cpu, 4);
-				if (!this.sockets.has(s)) {
-					this.wsaLastError = WSAENOTSOCK;
+				const sock = this.sockets.get(s);
+				const fail = (err: number): boolean => {
+					this.unpark('WSAGetOverlappedResult');
+					this.wsaLastError = err;
 					returnStdcall(cpu, 0, 5);
 					return true;
+				};
+				if (overlappedPtr === 0) return fail(WSAEFAULT);
+				// STATUS_PENDING: the receive is still queued on the socket
+				while (mem.readU32(overlappedPtr) === 0x0000_0103) {
+					if (!sock) return fail(WSAENOTSOCK);
+					if (!fWait) return fail(WSA_IO_INCOMPLETE);
+					if (await this.blockOn('WSAGetOverlappedResult', [sock], -1)) return true;
 				}
-				const transferred = overlappedPtr !== 0 ? mem.readU32((overlappedPtr + 4) >>> 0) : 0;
-				if (transferPtr !== 0) mem.writeU32(transferPtr, transferred);
-				if (flagsPtr !== 0) mem.writeU32(flagsPtr, 0);
+				this.unpark('WSAGetOverlappedResult');
+				if (transferPtr !== 0) mem.writeU32(transferPtr, mem.readU32((overlappedPtr + 4) >>> 0));
+				if (flagsPtr !== 0) mem.writeU32(flagsPtr, mem.readU32((overlappedPtr + 8) >>> 0));
+				const err = this.overlappedErrors.get(overlappedPtr) ?? 0;
+				this.overlappedErrors.delete(overlappedPtr);
+				if (mem.readU32(overlappedPtr) !== 0) return fail(err || WSAECONNRESET);
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 1, 5);
 				return true;
@@ -3162,14 +4371,19 @@ export class Win32NetEngine {
 		}
 	}
 
-	private computeSocketNetworkEvents(sock: GuestSocket): number {
+	// level events (FD_READ, FD_ACCEPT) while they hold, edge events (FD_CONNECT, FD_WRITE,
+	// FD_CLOSE) until reported
+	private computeSocketNetworkEvents(sock: GuestSocket, pull = true): number {
 		let events = 0;
-		this.pullStream(sock);
-		const hasData = sock.recvOffset < sock.recvBuf.byteLength;
+		if (pull) this.pullStream(sock);
+		this.settleConnect(sock);
+		const hasData = sock.type === SOCK_DGRAM ? this.hasDatagram(sock) : this.recvHeld(sock) > 0;
 		if (hasData) events |= FD_READ;
-		if (sock.connected && !sock.shutdownSend) events |= FD_WRITE;
+		if (sock.backlog.length > 0) events |= FD_ACCEPT;
+		if (sock.writeArmed && (sock.connected || sock.type === SOCK_DGRAM) && !sock.shutdownSend) events |= FD_WRITE;
 		if (sock.connectEventPending) events |= FD_CONNECT;
-		if (sock.shutdownRecv && !hasData) events |= FD_CLOSE;
+		const remoteGone = sock.shutdownRecv || (sock.stream?.closed ?? false);
+		if (!sock.closeReported && sock.type === SOCK_STREAM && remoteGone && !hasData && sock.connected) events |= FD_CLOSE;
 		return events;
 	}
 

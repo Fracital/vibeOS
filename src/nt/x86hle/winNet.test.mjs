@@ -819,11 +819,11 @@ test('Winsock TCP and UDP sockets ride Wisp streams with the host name in CONNEC
 	assert.equal(await callStdcall('ws2_32.dll', 'recv', [sock, buf, 64, 0]), 0);
 	assert.equal(await callStdcall('ws2_32.dll', 'closesocket', [sock]), 0);
 
-	// a refused CONNECT is WSAECONNREFUSED on recv
+	// a refused CONNECT (Wisp close 0x44) is WSAECONNREFUSED on recv
 	const sock2 = await callStdcall('ws2_32.dll', 'socket', [2, 1, 6]);
 	await callStdcall('ws2_32.dll', 'connect', [sock2, sa, 16]);
 	const id2 = new DataView(sent[sent.length - 1].buffer).getUint32(1, true);
-	reply(0x04, id2, new Uint8Array([0x43]));
+	reply(0x04, id2, new Uint8Array([0x44]));
 	assert.equal(await callStdcall('ws2_32.dll', 'recv', [sock2, buf, 64, 0]), 0xffff_ffff);
 	assert.equal(await callStdcall('ws2_32.dll', 'WSAGetLastError', []), 10061);
 
@@ -845,4 +845,52 @@ test('Winsock TCP and UDP sockets ride Wisp streams with the host name in CONNEC
 	const stats = mux.stats();
 	assert.equal(stats.streamsTotal, 3);
 	assert.ok(stats.bytesIn >= 8 && stats.bytesOut >= 10);
+});
+
+test('WinHTTP async session reports each completion to the status callback with its context', async () => {
+	const { mem, callStdcall } = createHarness({
+		async fetch() {
+			return { status: 200, statusText: 'OK', headers: { 'Content-Type': 'text/plain' }, body: new TextEncoder().encode('async body') };
+		},
+	});
+	// callback(hInternet, context, status, info, infoLen): log[count++] = status; ctxSeen = context; ret 20
+	const counter = mem.heapAlloc(4, true);
+	const log = mem.heapAlloc(64, true);
+	const ctxSeen = mem.heapAlloc(4, true);
+	const code = mem.heapAlloc(64, true);
+	const le = (v) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, v >>> 24];
+	mem.writeBytes(code, new Uint8Array([
+		0xa1, ...le(counter), // mov eax, [counter]
+		0x8b, 0x4c, 0x24, 0x0c, // mov ecx, [esp+12]
+		0x89, 0x0c, 0x85, ...le(log), // mov [log+eax*4], ecx
+		0x8b, 0x4c, 0x24, 0x08, // mov ecx, [esp+8]
+		0x89, 0x0d, ...le(ctxSeen), // mov [ctxSeen], ecx
+		0xff, 0x05, ...le(counter), // inc dword [counter]
+		0xc2, 0x14, 0x00, // ret 20
+	]));
+	const WINHTTP_FLAG_ASYNC = 0x1000_0000;
+	const hSession = await callStdcall('winhttp.dll', 'WinHttpOpen', [mem.allocStaticStringW('ua'), 0, 0, 0, WINHTTP_FLAG_ASYNC]);
+	assert.equal(await callStdcall('winhttp.dll', 'WinHttpSetStatusCallback', [hSession, code, 0xffff_ffff, 0]), 0);
+	const hConnect = await callStdcall('winhttp.dll', 'WinHttpConnect', [hSession, mem.allocStaticStringW('async.test'), 443, 0]);
+	const hRequest = await callStdcall('winhttp.dll', 'WinHttpOpenRequest', [hConnect, mem.allocStaticStringW('GET'), mem.allocStaticStringW('/'), 0, 0, 0, 0x0080_0000]);
+	assert.equal(await callStdcall('winhttp.dll', 'WinHttpSendRequest', [hRequest, 0, 0, 0, 0, 0, 0xc0ffee]), 1);
+	assert.equal(await callStdcall('winhttp.dll', 'WinHttpReceiveResponse', [hRequest, 0]), 1);
+	assert.equal(await callStdcall('winhttp.dll', 'WinHttpQueryDataAvailable', [hRequest, 0]), 1);
+	const buf = mem.heapAlloc(64, true);
+	const got = mem.heapAlloc(4, true);
+	assert.equal(await callStdcall('winhttp.dll', 'WinHttpReadData', [hRequest, buf, 64, got]), 1);
+	assert.equal(await callStdcall('winhttp.dll', 'WinHttpCloseHandle', [hRequest]), 1);
+	const n = mem.readU32(counter);
+	const statuses = [];
+	for (let i = 0; i < n; i++) statuses.push(mem.readU32(log + i * 4));
+	assert.deepEqual(statuses, [0x0040_0000, 0x0002_0000, 0x0004_0000, 0x0008_0000, 0x0000_0800]);
+	assert.equal(mem.readU32(ctxSeen), 0xc0ffee);
+	assert.equal(new TextDecoder().decode(mem.readBytes(buf, mem.readU32(got))), 'async body');
+	// a synchronous session never calls back
+	const sync = await callStdcall('winhttp.dll', 'WinHttpOpen', [mem.allocStaticStringW('ua'), 0, 0, 0, 0]);
+	assert.equal(await callStdcall('winhttp.dll', 'WinHttpSetStatusCallback', [sync, code, 0xffff_ffff, 0]), 0);
+	const c2 = await callStdcall('winhttp.dll', 'WinHttpConnect', [sync, mem.allocStaticStringW('async.test'), 80, 0]);
+	const r2 = await callStdcall('winhttp.dll', 'WinHttpOpenRequest', [c2, mem.allocStaticStringW('GET'), mem.allocStaticStringW('/'), 0, 0, 0, 0]);
+	assert.equal(await callStdcall('winhttp.dll', 'WinHttpSendRequest', [r2, 0, 0, 0, 0, 0, 0]), 1);
+	assert.equal(mem.readU32(counter), n);
 });
