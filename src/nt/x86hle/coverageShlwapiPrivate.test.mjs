@@ -367,3 +367,41 @@ test('shlwapi private: Windows 7 numbered global counters', async () => {
 	assert.equal((await call(S, 'Ordinal#634', [5])).eax, a);
 	assert.equal((await call(S, 'Ordinal#633', [0x40])).eax, 0);
 });
+
+test('shlwapi private: Windows 7 #628 streams a module resource and pops four arguments', async () => {
+	const { mem, win32, call, comCall } = await createSubsystem();
+	const hmod = 0x0100_0000;
+	const body = new TextEncoder().encode('{\\rtf1 resource}');
+	const base = win32.moduleLookup;
+	const lookup = Object.create(base ?? null);
+	lookup.findResource = (h, type, name) => (h === hmod && type === 23 && name === 40124 ? { data: body } : base?.findResource?.(h, type, name));
+	win32.moduleLookup = lookup;
+	const pp = mem.heapAlloc(4, true);
+
+	// 2000 and XP SP3 put a one-argument BOOL path check at #628
+	win32.compatProfile = 'winxp';
+	const xp = await call(S, 'Ordinal#628', [mem.heapAlloc(8, true)]);
+	assert.equal(xp.popped, 4);
+	assert.equal(xp.eax, 0);
+	win32.compatProfile = 'win7';
+
+	// WordPad's CWordPadApp constructor: (hinst, MAKEINTRESOURCE(40124), MAKEINTRESOURCE(23), &stm)
+	const r = await call(S, 'Ordinal#628', [hmod, 40124, 23, pp]);
+	assert.equal(r.popped, 16);
+	assert.equal(r.eax, 0);
+	const stm = mem.readU32(pp);
+	assert.notEqual(stm, 0);
+	const buf = mem.heapAlloc(64, true);
+	const cb = mem.heapAlloc(4, true);
+	// IStream::Read is slot 3
+	assert.equal(await comCall(stm, 3, [buf, body.length, cb]), 0);
+	assert.equal(mem.readU32(cb), body.length);
+	assert.equal(new TextDecoder().decode(mem.readBytes(buf, body.length)), '{\\rtf1 resource}');
+
+	mem.writeU32(pp, 0);
+	const miss = await call(S, 'Ordinal#628', [hmod, 40125, 23, pp]);
+	assert.equal(miss.popped, 16);
+	assert.equal(miss.eax >>> 16, 0x8007);
+	assert.equal(mem.readU32(pp), 0);
+	assert.equal((await call(S, 'SHCreateStreamOnModuleResourceW', [hmod, 40124, 23, 0])).eax, 0x80070057);
+});

@@ -6197,10 +6197,6 @@ export class Win32HleSubsystem {
 			}
 		}
 
-		if (dll === 'shlwapi.dll' && fn === 'Ordinal#628') {
-			this.returnStdcall(cpu, 0, 1);
-			return;
-		}
 		if (dll === 'shlwapi.dll' && fn === 'Ordinal#276') {
 			// WhichPlatform() -> PLATFORM_INTEGRATED (1)
 			this.returnStdcall(cpu, 1, 0);
@@ -27887,8 +27883,17 @@ export class Win32HleSubsystem {
 				this.returnStdcall(cpu, 0, 3);
 				return;
 			case 'IRichEditOle_GetObject':
+				// no embedded objects (GetObjectCount is 0): S_OK left the caller's REOBJECT
+				// uninitialized and WordPad 95/98/ME dereferenced its poleobj building the Edit menu
+				this.returnStdcall(cpu, 0x8007_0057, 4); // E_INVALIDARG
+				return;
+			case 'IRichEditOle_GetClipboardData': {
+				const ppdo = this.readArg(cpu, 3);
+				if (ppdo !== 0) this.mem.writeU32(ppdo, 0);
+				this.returnStdcall(cpu, 0x8000_4001, 4); // E_NOTIMPL
+				return;
+			}
 			case 'IRichEditOle_ConvertObject':
-			case 'IRichEditOle_GetClipboardData':
 			case 'IRichEditOle_ImportDataObject':
 				this.returnStdcall(cpu, 0, 4);
 				return;

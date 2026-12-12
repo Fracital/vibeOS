@@ -491,7 +491,9 @@ export class ComClass<S> {
 	readonly name: string;
 	private readonly iids: Set<string>;
 	private readonly methods: ComMethod<S>[];
-	private vtable = 0;
+	// one vtable per guest address space: a page can run several HLE processes, each with its
+	// own GuestMemory, and a vtable address from one points at unrelated bytes in another
+	private readonly vtables = new WeakMap<GuestMemory, number>();
 	private readonly states = new Map<number, S>();
 	onFinalRelease: ((c: CoverageCall, self: number, state: S) => void | Promise<void>) | null = null;
 	// extra QueryInterface answers (another object for a second interface)
@@ -543,18 +545,20 @@ export class ComClass<S> {
 	}
 
 	create(c: CoverageCall, state: S): number {
-		if (this.vtable === 0) {
+		let vtable = this.vtables.get(c.mem) ?? 0;
+		if (vtable === 0) {
 			const names = ['QueryInterface', 'AddRef', 'Release', ...this.methods.map((m) => m.name)];
-			this.vtable = c.mem.heapAlloc(names.length * 4, true);
+			vtable = c.mem.heapAlloc(names.length * 4, true);
 			names.forEach((n, i) =>
 				c.mem.writeU32(
-					this.vtable + i * 4,
+					vtable + i * 4,
 					c.host.imports.register('vibe-com.dll', `${this.name}::${n}`).thunkAddr
 				)
 			);
+			this.vtables.set(c.mem, vtable);
 		}
 		const obj = c.mem.heapAlloc(16, true);
-		c.mem.writeU32(obj, this.vtable);
+		c.mem.writeU32(obj, vtable);
 		c.mem.writeU32(obj + 4, 1);
 		this.states.set(obj, state);
 		return obj;

@@ -3192,6 +3192,35 @@ reg(581, 'SHScaleRectToFit', 3, (c) => {
 	c.ret(rw > rh ? r[3] : r[2]);
 });
 
+// Windows 7 #628 (shcore #109 from 8.1 on): (HMODULE, LPCWSTR name, LPCWSTR type, IStream**) a
+// memory stream over a copy of the resource, as SHCreateMemStream would make it. Win7 WordPad's
+// CWordPadApp constructor calls it from a static initializer; popping one argument instead of four
+// left ESP 12 bytes low, the constructor's epilog restored EBX/ESI/EDI from the wrong slots and the
+// CRT command line scan that compares against EBX ran off the end of guest memory.
+// 2000 and XP SP3 number a one-argument path predicate here (BOOL, ret 4), kept for those eras.
+const ERROR_RESOURCE_NAME_NOT_FOUND = 1814;
+const SHCORE_STREAM_ERAS = /^win(7|81|10|11)$/;
+reg(628, 'SHCreateStreamOnModuleResourceW', 4, async (c) => {
+	if (c.fn === 'Ordinal#628' && !SHCORE_STREAM_ERAS.test(c.host.compatProfile)) {
+		c.returned = true;
+		const retAddr = c.mem.readU32(c.cpu.esp);
+		c.cpu.esp = (c.cpu.esp + 8) >>> 0;
+		c.cpu.eax = 0;
+		c.cpu.eip = retAddr;
+		return;
+	}
+	const [hmod, name, type, ppstm] = [c.arg(0), c.arg(1), c.arg(2), c.arg(3)];
+	if (ppstm === 0) return c.ret(E_INVALIDARG);
+	const hrsrc = await c.callHle('kernel32.dll', 'FindResourceW', [hmod, name, type]);
+	const size = hrsrc ? await c.callHle('kernel32.dll', 'SizeofResource', [hmod, hrsrc]) : 0;
+	const res = size ? await c.callHle('kernel32.dll', 'LoadResource', [hmod, hrsrc]) : 0;
+	const p = res ? await c.callHle('kernel32.dll', 'LockResource', [res]) : 0;
+	if (p === 0) return c.ret(hresultFromWin32(c.mem.getLastError() || ERROR_RESOURCE_NAME_NOT_FOUND));
+	const stm = await streamOnBytes(c, p, size);
+	c.mem.writeU32(ppstm, stm);
+	c.ret(stm ? S_OK : E_OUTOFMEMORY);
+});
+
 // Windows 7 #633/#634: the shell's numbered global counters (SHGLOBALCOUNTER ids
 // below 0x35, kept in a section every process maps); each returns the new value
 const globalCounters = new Map<number, number>();
