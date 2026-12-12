@@ -71,8 +71,15 @@ const RT_CURSOR = 1;
 const CURSORF_ACON = 0x8;
 const SLICE_BYTES = 64 * 1024 * 1024;
 const MAX_CANDIDATES = 32;
-// how far around a pair the cursor position is looked for (7: +0x18, 10: +0x20, 11: +0x30)
-const POS_WINDOW = 0x60;
+// how far around a pair the cursor position is looked for (gptCursorAsync sits 0x18 after the
+// pair on 7 and 0x408 after it on 8.1)
+const POS_WINDOW = 0x800;
+// pool tag 'Ghab' (a win32k allocation that keeps its own copy of the cursor pointer twice) in
+// the header right in front of a pair: never the gpcur globals
+const POOL_TAG_GHAB = 0x62616847;
+// status reports to wait for a candidate next to the pointer before taking the first one (a guest
+// still at its logon screen may not move its cursor for a while)
+const UNCONFIRMED_LIMIT = 200;
 
 // pair physical addresses in the shipped states, tried before the scan; the scan still runs to
 // learn the cursor objects, then confirms the hint
@@ -100,8 +107,10 @@ export class ModernGuestCursorState {
 	private pairPa = -1;
 	private failures = 0;
 	private attempts = 0;
+	private unconfirmed = 0;
 
 	reset(): void {
+		this.unconfirmed = 0;
 		this.phase = 'idle';
 		this.scanAt = 0;
 		this.ptr = 4;
@@ -181,7 +190,9 @@ export class ModernGuestCursorState {
 	private scanPairs(u32: Uint32Array, from: number, to: number): void {
 		const step = this.ptr >> 2;
 		for (let i = from - (from % step); i < to && this.candidates.length < MAX_CANDIDATES; i += step) {
-			if (this.isPairAt(u32, i)) this.candidates.push(i * 4);
+			if (!this.isPairAt(u32, i)) continue;
+			if (i >= 4 && [1, 2, 3, 4].some((k) => u32[i - k] === POOL_TAG_GHAB)) continue;
+			this.candidates.push(i * 4);
 		}
 	}
 
@@ -245,7 +256,7 @@ export class ModernGuestCursorState {
 				return false;
 			}
 			const confirmed = pos ? this.confirmByPosition(u32, pos.x, pos.y) : -1;
-			if (confirmed < 0 && this.candidates.length > 1) {
+			if (confirmed < 0 && this.candidates.length > 1 && ++this.unconfirmed < UNCONFIRMED_LIMIT) {
 				// several copies and none next to the pointer yet: wait for the next host move
 				return false;
 			}
