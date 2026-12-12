@@ -428,7 +428,10 @@ export class GuestWinsockHle {
 		const osMajor = verBytes[0] | (verBytes[1] << 8);
 		const cr = this.host.in8 ? this.host.in8(NE2000_ISA_CR) & 0xff : 0xff;
 		const nicStarted = cr !== 0xff && (cr & NE2000_CR_STA) !== 0;
-		this.gate = osMajor === 4 && !nicStarted ? 'on' : 'off';
+		// the engine's host hooks (thread parking, message posting) are what makes blocking and
+		// asynchronous calls work; without them a trapped call could not finish
+		const hooks = typeof (Win32NetEngine.prototype as { setHostHooks?: unknown }).setHostHooks === 'function';
+		this.gate = osMajor === 4 && !nicStarted && hooks ? 'on' : 'off';
 		this.log?.(`guest winsock: ${this.gate} (kernel32 OS version ${osMajor}, NE2000 ${nicStarted ? 'started' : 'idle'})`);
 	}
 
