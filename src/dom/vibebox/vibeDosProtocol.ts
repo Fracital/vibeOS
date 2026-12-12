@@ -1,9 +1,10 @@
 // Typed MessagePort protocol between the parent vibeBox VibeDosSession and the isolated vibedos-host iframe.
 import type { VibeDosCpuRegs, VibeDosSplashReleaseReason } from '../../dos/vibeDosWorkerEntry';
+import type { GuestWindowEra, GuestWindowInfo } from '../../dos/guestWindowSync';
 import type { WispNetStats } from '../../dos/wispNet';
 import type { WindowsBootSplashKind } from './osBootSplash';
 
-export type { VibeDosCpuRegs, VibeDosSplashReleaseReason };
+export type { GuestWindowEra, GuestWindowInfo, VibeDosCpuRegs, VibeDosSplashReleaseReason };
 
 export const VIBEDOS_HOST_PROTOCOL = 'vibedos-host-v1';
 
@@ -70,6 +71,7 @@ export type HostToRunnerMsg =
 		splashHold?: WindowsBootSplashKind | null;
 	}
 	| { type: 'set-boot-telemetry'; enabled: boolean }
+	| { type: 'watch-guest-windows'; enabled: boolean; children?: boolean; hideCursor?: boolean; intervalMs?: number }
 	// the page's Windows boot splash covers the VM (kind) or is gone (null): while it covers
 	// the VM the worker converts and publishes no frames
 	| { type: 'set-splash-hold'; kind: WindowsBootSplashKind | null }
@@ -237,6 +239,7 @@ export type RunnerToHostMsg =
 		ok: boolean;
 		error?: string;
 	}
+	| { type: 'guest-windows'; era: GuestWindowEra | null; windows: GuestWindowInfo[] }
 	| { type: 'pointer-lock'; locked: boolean }
 	| { type: 'focus-request' }
 	| {

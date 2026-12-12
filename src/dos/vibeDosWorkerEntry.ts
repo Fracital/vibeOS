@@ -8,6 +8,7 @@ import { brotliDecode } from './brotliDecode';
 import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from '../dom/vibebox/snapshotGuard';
 import { classifyBootFrame, type WindowsBootSplashKind } from '../dom/vibebox/osBootSplash';
 import { GuestKernelMouseSync } from './guestMouseSync';
+import { GuestWindowSync, type GuestWindowEra, type GuestWindowInfo } from './guestWindowSync';
 import { GuestCursorSpriteTracker } from './guestCursorSprite';
 import {
 	APIC_DELIVERY_FIXED,
@@ -491,6 +492,9 @@ export type VibeDosWorkerHostMessage =
 	// wheel notches, positive away from the user (scroll up)
 	| { type: 'mouse-wheel'; notches: number; buttons: number }
 	| { type: 'set-host-cursor'; active: boolean; pointerInside?: boolean }
+	// read the guest's window list from its RAM and post 'guest-windows' when it changes;
+	// hideCursor also keeps the guest's own cursor hidden (NT 2000, XP and 7)
+	| { type: 'watch-guest-windows'; enabled: boolean; children?: boolean; hideCursor?: boolean; intervalMs?: number }
 	| { type: 'request-display-resize'; width: number; height: number }
 	| { type: 'pause' }
 	| { type: 'resume' }
@@ -592,6 +596,8 @@ export type VibeDosWorkerOutMessage =
 		// stable per learned shape so the host can cache its image
 		id?: number;
 	}
+	// the guest's windows front to back (see guestWindowSync.ts); era null: no window list found
+	| { type: 'guest-windows'; era: GuestWindowEra | null; windows: GuestWindowInfo[] }
 	| { type: 'state'; state: 'running' | 'paused' | 'stopped' | 'terminated'; exitCode?: number }
 	| { type: 'error'; message: string }
 	// the splash hold ended: the guest shows a STOP or error screen ('error'), reached its
@@ -663,6 +669,10 @@ export class VibeDosDedicatedWorker {
 	private lastMouseScreenH = 0;
 	private sandboXpMouseActive = false;
 	private readonly guestMouseSync = new GuestKernelMouseSync();
+	private readonly guestWindowSync = new GuestWindowSync();
+	private guestWindowsWatch: { children: boolean; hideCursor: boolean; intervalMs: number } | null = null;
+	private guestWindowsAtMs = 0;
+	private guestWindowsKey = '';
 	private hostDomCursorActive = true;
 	private lastGuestMouseActive = false;
 	private lastGuestMouseAbsolute = false;
@@ -798,6 +808,18 @@ export class VibeDosDedicatedWorker {
 				this.machine?.setHostDomCursorActive(this.hostDomCursorActive);
 				this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
 				return;
+			}
+
+			case 'watch-guest-windows': {
+				this.guestWindowsWatch = msg.enabled
+					? {
+							children: Boolean(msg.children),
+							hideCursor: Boolean(msg.hideCursor),
+							intervalMs: Math.max(16, msg.intervalMs ?? 100),
+						}
+					: null;
+				this.guestWindowsAtMs = 0;
+				this.guestWindowsKey = '';
 			}
 
 			case 'request-display-resize': {
@@ -1098,6 +1120,8 @@ export class VibeDosDedicatedWorker {
 					this.lastMouseScreenH = 0;
 					this.sandboXpMouseActive = false;
 					this.guestMouseSync.reset();
+					this.guestWindowSync.reset();
+					this.guestWindowsKey = '';
 					this.machine.setHostDomCursorActive(this.hostDomCursorActive);
 					this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
 					this.lastGuestMouseActive = false;
@@ -1416,6 +1440,8 @@ export class VibeDosDedicatedWorker {
 			this.lastMouseScreenH = 0;
 			this.sandboXpMouseActive = false;
 			this.guestMouseSync.reset();
+			this.guestWindowSync.reset();
+			this.guestWindowsKey = '';
 			machine.setHostDomCursorActive(this.hostDomCursorActive);
 			this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
 			this.lastGuestMouseActive = false;
@@ -1642,6 +1668,26 @@ export class VibeDosDedicatedWorker {
 		this.lastMouseY = machine.bios.mouse.y;
 		this.lastMouseButtons = mask;
 		this.maybeReportMouseStatus();
+	}
+
+	// the walk costs 0.1 to 0.6 ms on the shipped desktops; detection after a miss backs off
+	// inside GuestWindowSync (1 s up to 8 s), so a guest without a known layout costs little
+	private maybeReportGuestWindows(): void {
+		const machine = this.machine;
+		const watch = this.guestWindowsWatch;
+		if (!machine || !watch) return;
+		const now = performance.now();
+		if (now - this.guestWindowsAtMs < watch.intervalMs) return;
+		this.guestWindowsAtMs = now;
+		const ram = machine.memory.ram;
+		const screen = machine.getScreenSize();
+		const root = this.guestWindowSync.detect(ram, screen.width, screen.height);
+		const windows = root ? this.guestWindowSync.enumerate(ram, { children: watch.children }) : [];
+		if (root && watch.hideCursor) this.guestWindowSync.hideCursor(ram);
+		const key = (root ? root.era : '-') + JSON.stringify(windows);
+		if (key === this.guestWindowsKey) return;
+		this.guestWindowsKey = key;
+		this.post({ type: 'guest-windows', era: root ? root.era : null, windows });
 	}
 
 	private maybeReportMouseStatus(): void {
@@ -2212,6 +2258,7 @@ export class VibeDosDedicatedWorker {
 			// for the kernel cursor (guestMouseSync.detect: about 160 ms per failed scan on Windows
 			// XP, every 4 s while booting); the first slice after the hold scans at the new size
 			if (this.splashHoldKind === null) this.maybeReportMouseStatus();
+			if (this.guestWindowsWatch) this.maybeReportGuestWindows();
 			const tEnd = performance.now();
 
 			this.cpuUserMicros += Math.max(0, Math.round((tStep - t0) * 1000));

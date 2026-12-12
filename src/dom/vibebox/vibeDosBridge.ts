@@ -39,6 +39,8 @@ import {
 	VIBEDOS_MODIFIER_CODES,
 	buildRemoteChunkUrl,
 	domCodeToPs2Scancodes,
+	type GuestWindowEra,
+	type GuestWindowInfo,
 	type HostToRunnerMsg,
 	type RunnerToHostMsg,
 	type VibeDosBootProgress,
@@ -923,6 +925,7 @@ export class VibeDosSession implements VmSession {
 	private readonly processMeta?: VmProcessMeta;
 	private bootTelemetryEnabled = false;
 	private bootProgressListener: ((progress: VibeDosBootProgress) => void) | null = null;
+	private guestWindowsListener: ((era: GuestWindowEra | null, windows: GuestWindowInfo[]) => void) | null = null;
 	private splashHoldKind: WindowsBootSplashKind | null = null;
 	private splashReleaseListener: ((reason: VibeDosSplashReleaseReason) => void) | null = null;
 
@@ -999,6 +1002,16 @@ export class VibeDosSession implements VmSession {
 
 	setSplashReleaseListener(listener: ((reason: VibeDosSplashReleaseReason) => void) | null): void {
 		this.splashReleaseListener = listener;
+	}
+
+	// LISTENER gets the guest's own window list (rectangles, z-order, style, title, class) read
+	// from guest RAM whenever it changes, every intervalMs at most; null stops the polling
+	watchGuestWindows(
+		listener: ((era: GuestWindowEra | null, windows: GuestWindowInfo[]) => void) | null,
+		options: { children?: boolean; hideCursor?: boolean; intervalMs?: number } = {},
+	): void {
+		this.guestWindowsListener = listener;
+		this.postToRunner({ type: 'watch-guest-windows', enabled: listener !== null, ...options });
 	}
 
 	private emitGpuInfo(): void {
@@ -2145,6 +2158,11 @@ export class VibeDosSession implements VmSession {
 				this.focused = true;
 				this.keyboardEnabled = true;
 				this.postToRunner({ type: 'set-input', focused: true, keyboard: true });
+				return;
+			}
+
+			case 'guest-windows': {
+				this.guestWindowsListener?.(msg.era, msg.windows);
 				return;
 			}
 

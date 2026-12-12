@@ -1137,6 +1137,11 @@ class VibeDosHostApp {
 				return;
 			}
 
+			case 'watch-guest-windows': {
+				this.postToWorker(msg);
+				return;
+			}
+
 			case 'set-boot-telemetry': {
 				if (msg.enabled) {
 					if (!this.bootTelemetryEnabled) {
@@ -2028,6 +2033,11 @@ class VibeDosHostApp {
 					exitCode: msg.exitCode,
 					instructionCount: msg.instructionCount,
 				});
+				return;
+			}
+
+			case 'guest-windows': {
+				this.postToParent(msg);
 				return;
 			}
 
