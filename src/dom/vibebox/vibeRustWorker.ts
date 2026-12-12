@@ -14,6 +14,7 @@
 // changes in between accumulate in Rust and go out with the next frame.
 import { CatalogExtentBlockDevice } from '../../dos/catalogExtentBlockDevice';
 import type { GuestWindowEra, GuestWindowInfo } from './vibeDosProtocol';
+import { RustGuestPointer } from './vibeRustGuestPointer';
 import { RUST_DISK_CHUNK, type RustPoolSetup, type RustRenderStats, type RustWorkerEvent, type RustWorkerRequest } from './vibeRustProtocol';
 
 interface CoreExports {
@@ -46,6 +47,15 @@ interface CoreExports {
 	vibe_send_key(h: number, scancode: number, pressed: number): void;
 	vibe_send_mouse(h: number, x: number, y: number, buttons: number): void;
 	vibe_mouse_reporting(h: number): number;
+	vibe_send_wheel(h: number, notches: number, buttons: number): number;
+	vibe_ram_ptr(h: number): number;
+	vibe_ram_len(h: number): number;
+	vibe_cpu_reg(h: number, which: number): number;
+	vibe_wake(h: number): void;
+	vibe_mouse_protocol(h: number, id: number): number;
+	vibe_input_state(h: number): number;
+	vibe_input_state2(h: number): number;
+	vibe_input_state3(h: number): number;
 	vibe_text_screen(h: number): number;
 	vibe_text_len(h: number): number;
 	vibe_last_error(h: number): number;
@@ -78,6 +88,8 @@ const POOL_READY_TIMEOUT_MS = 15_000;
 const WINDOWS_POLL_MS = 200;
 const WINDOWS_SCAN_MS = 3000;
 const STATS_MS = 500;
+// cursor shape: polled this often, as the TS worker does with its mouse status
+const CURSOR_POLL_MS = 100;
 // the threaded module's memory: 32 MiB initial as linked, 4 GiB maximum (XP's disk fits)
 const MT_INITIAL_PAGES = 512;
 const MT_MAXIMUM_PAGES = 65536;
@@ -105,6 +117,41 @@ let lastInsns = 0;
 let lastWindowsPoll = 0;
 let lastWindowsScan = -Infinity;
 let lastWindowsJson = '';
+let lastCursorPoll = 0;
+let lastWheelOk: boolean | null = null;
+let ramView: Uint8Array | null = null;
+
+// guest RAM as a view of the module's memory, rebuilt when memory grows (the old buffer detaches or,
+// for shared memory, stays at the old length)
+function ram(): Uint8Array {
+	const buf = mem();
+	const ptr = x!.vibe_ram_ptr(h) >>> 0;
+	const len = x!.vibe_ram_len(h);
+	if (!ramView || ramView.buffer !== buf || ramView.byteOffset !== ptr || ramView.byteLength !== len) ramView = new Uint8Array(buf, ptr, len);
+	return ramView;
+}
+
+const pointer = new RustGuestPointer({
+	ram,
+	screen: () => {
+		const dv = new DataView(mem());
+		return { width: dv.getUint32(header + OFF_WIDTH, true), height: dv.getUint32(header + OFF_HEIGHT, true) };
+	},
+	reg: (which) => x!.vibe_cpu_reg(h, which),
+	halted: () => x!.vibe_is_halted(h) !== 0,
+	wake: () => x!.vibe_wake(h),
+	mouseDelta: (dx, dy, buttons) => x!.vibe_send_mouse(h, dx | 0, dy | 0, buttons & 7),
+	wheel: (notches, buttons) => x!.vibe_send_wheel(h, notches, buttons) !== 0,
+});
+
+function pollCursor(now: number): void {
+	if (now - lastCursorPoll < CURSOR_POLL_MS) return;
+	lastCursorPoll = now;
+	const report = pointer.cursor();
+	if (!report) return;
+	if (report.type === 'cursorImage' && report.rgba) post(report, [report.rgba.buffer as ArrayBuffer]);
+	else post(report);
+}
 const win: RustRenderStats = { threads: 1, threaded: false, frames: 0, slices: 0, tiles: 0, convertMs: 0, runMs: 0, mips: 0, windowMs: 0 };
 
 function mem(): ArrayBuffer {
@@ -263,6 +310,8 @@ function restore(vds: ArrayBuffer): void {
 	x!.vibe_free(ptr, len);
 	reportFetches();
 	if (rc !== 0) throw new Error(str(x!.vibe_last_error(h), x!.vibe_last_error_len(h)) || 'restore failed');
+	ramView = null;
+	pointer.reset();
 	post({ type: 'restored', ms: performance.now() - t0 });
 }
 
@@ -383,7 +432,7 @@ function stats(now: number): void {
 	win.convertMs = 0;
 	win.runMs = 0;
 	const text = str(ex.vibe_text_screen(h), ex.vibe_text_len(h));
-	post({ type: 'stats', totalInstructions: insns, halted: ex.vibe_is_halted(h) !== 0, mouseReporting: ex.vibe_mouse_reporting(h) !== 0, text, render });
+	post({ type: 'stats', totalInstructions: insns, halted: ex.vibe_is_halted(h) !== 0, mouseReporting: ex.vibe_mouse_reporting(h) !== 0, kernelMouse: pointer.kernelTarget(), wheel: lastWheelOk, inputState: ex.vibe_input_state(h) >>> 0, inputState2: ex.vibe_input_state2(h) >>> 0, inputState3: ex.vibe_input_state3(h) >>> 0, text, render });
 }
 
 // a MessageChannel post runs the next slice right after pending messages, without the 4 ms clamp
@@ -409,6 +458,7 @@ function slice(): void {
 		win.runMs += t1 - t0;
 		if (!inflight) present();
 		pollWindows(t1);
+		pollCursor(t1);
 		stats(t1);
 		schedule(x.vibe_is_halted(h) !== 0);
 	} catch (err) {
@@ -458,6 +508,15 @@ self.onmessage = async (ev: MessageEvent<RustWorkerRequest>): Promise<void> => {
 				break;
 			case 'keys':
 				for (const b of msg.bytes) x?.vibe_send_key(h, b & 0x7f, b & 0x80 ? 0 : 1);
+				break;
+			case 'pointer':
+				if (x && h) pointer.pointer(msg.x, msg.y, msg.buttons);
+				break;
+			case 'mouseProtocol':
+				if (x && h) x.vibe_mouse_protocol(h, msg.id);
+				break;
+			case 'wheel':
+				if (x && h) lastWheelOk = pointer.wheel(msg.notches);
 				break;
 			case 'mouse':
 				x?.vibe_send_mouse(h, msg.dx | 0, msg.dy | 0, msg.buttons & 7);

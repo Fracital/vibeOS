@@ -104,7 +104,10 @@ export class GuestWindowLayer {
 		this.entries.forEach((e) => this.place(e));
 	}
 
-	update(windows: readonly GuestWindowInfo[], screenWidth: number, screenHeight: number): void {
+	// `source`: the whole guest screen (the display canvas). A window canvas that is new, moved or
+	// resized is filled from it at once: tiles arrive only where pixels changed, so the parts of a
+	// moved window that match what was under them before would otherwise keep stale pixels.
+	update(windows: readonly GuestWindowInfo[], screenWidth: number, screenHeight: number, source?: CanvasImageSource): void {
 		const next = guestWindowRects(windows, screenWidth, screenHeight);
 		const plan = planGuestWindows(this.rects, next);
 		plan.remove.forEach((hwnd) => {
@@ -123,6 +126,7 @@ export class GuestWindowLayer {
 			this.rects.set(r.hwnd, r);
 			this.place(e);
 			this.container.appendChild(canvas);
+			if (source && e.ctx) e.ctx.drawImage(source, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height);
 		});
 		plan.update.forEach((r) => {
 			const e = this.entries.get(r.hwnd);
@@ -130,6 +134,7 @@ export class GuestWindowLayer {
 			e.rect = r;
 			this.rects.set(r.hwnd, r);
 			this.place(e);
+			if (moved && source && e.ctx) e.ctx.drawImage(source, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height);
 		});
 	}
 

@@ -19,6 +19,13 @@ export type RustWorkerRequest =
 	| { type: 'pause' }
 	| { type: 'keys'; bytes: number[] }
 	| { type: 'mouse'; dx: number; dy: number; buttons: number }
+	// the host pointer at guest pixel (x, y): written into the guest's own cursor position when the
+	// worker knows it (src/dos/guestMouseSync.ts), else sent as relative PS/2 motion
+	| { type: 'pointer'; x: number; y: number; buttons: number }
+	// wheel notches, positive down (DOM deltaY), as IntelliMouse packets
+	| { type: 'wheel'; notches: number }
+	// the PS/2 mouse protocol: 0 (3-byte packets) or 3 (IntelliMouse 4-byte packets)
+	| { type: 'mouseProtocol'; id: number }
 	// the page drew the last frame message; the worker may send the next
 	| { type: 'ack' }
 	// the canvas lost its pixels: the next frame lists every tile
@@ -50,7 +57,9 @@ export type RustWorkerEvent =
 	// one after another, w * h * 4 bytes each
 	| { type: 'frame'; width: number; height: number; count: number; rects: ArrayBuffer; pixels: ArrayBuffer }
 	// mouseReporting: the guest enabled PS/2 mouse reporting (motion is dropped until it does)
-	| { type: 'stats'; totalInstructions: number; halted: boolean; mouseReporting: boolean; text: string; render: RustRenderStats }
+	// kernelMouse: the guest cursor the pointer is written to (GuestKernelMouseKind), null when none;
+	// wheel: whether the last wheel input reached the guest (null before any)
+	| { type: 'stats'; totalInstructions: number; halted: boolean; mouseReporting: boolean; kernelMouse: string | null; wheel: boolean | null; inputState: number; inputState2: number; inputState3: number; text: string; render: RustRenderStats }
 	// the guest's window list, front to back, whenever it changes (era null: no list found)
 	| { type: 'windows'; era: GuestWindowEra | null; windows: GuestWindowInfo[] }
 	// packs a streamed disk fetched since the last report, for the progress line
@@ -58,6 +67,10 @@ export type RustWorkerEvent =
 	// ms per full screen: tiles = present (all tiles listed) + convert_batch + copy out of the atlas,
 	// frame = vibe_get_framebuffer (one full RGBA frame, the path before the tile display) + copy
 	| { type: 'bench'; width: number; height: number; tiles: number; tileMs: number; frameMs: number; threads: number }
+	// the guest's cursor: a system cursor by name from public/vibedos-boot/cursors-<set> (name null for
+	// an application cursor), or a Win16/9x cursor image read from guest memory (rgba null: none known)
+	| { type: 'cursorShape'; set: string; name: string | null; hidden: boolean }
+	| { type: 'cursorImage'; id: number; width: number; height: number; hotX: number; hotY: number; rgba: Uint8Array | null }
 	| { type: 'error'; message: string; panic: string };
 
 // machine worker to each pool worker, as in rust/crates/vibe-dev/src/pool.rs: first this setup

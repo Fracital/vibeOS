@@ -869,6 +869,7 @@ impl Machine {
 		let aps_idle = meta["apCpus"].as_array().map(|a| a.iter().all(|c| flag(c, "halted") || flag(c, "terminated"))).unwrap_or(true);
 		let idle = cpu.sys.halted && cpu.rflags & 0x200 != 0 && aps_idle;
 		hw.chip.repair_after_restore(idle);
+		bios.refresh_rom_stubs(&mut hw.ram);
 		let now = Instant::now();
 		Ok(Machine { cpu, board: Board { hw, bios }, unimplemented: Vec::new(), pit_time: now, pit_frac: 0.0, start: now, total_instructions: 0, trace: std::env::var("VIBEBOX_TRACE").ok().and_then(|s| s.parse().ok()).unwrap_or(0), trace_irq: std::env::var_os("VIBEBOX_TRACE_IRQ").is_some(), executor: None })
 	}

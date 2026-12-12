@@ -28,6 +28,7 @@ pub const CB_DEFAULT_IRET: u8 = 0x3F;
 const BIOS_ROM_SEG: u32 = 0xF000;
 const INT10_PORT_TABLE_OFF: u32 = 0xF100;
 const INT74_CB_PTR_OFF: u32 = 0xEF80;
+const INT74_ROM_OFF: u32 = 0xEF40;
 
 const BDA_EQUIPMENT: usize = 0x410;
 const BDA_MEM_KB: usize = 0x413;
@@ -180,6 +181,47 @@ impl Bios {
 				min_y: num(m, "minY") as i32,
 				max_y: num(m, "maxY") as i32,
 			};
+		}
+	}
+
+	/// The INT 74h ROM stub of bios.ts, rewritten on every restore as PcBios.importState does:
+	/// states saved before its EOI-ordering fix carry a stub that sends EOI and calls the HLE
+	/// callback without reading 0x64/0x60 first, so the 8042 queue fills, the guest's mouse
+	/// driver never sees a byte and the pointer is dead (Windows 3.1 and 9x VMOUSE trap the
+	/// reads in V86 mode and need them).
+	pub fn refresh_rom_stubs(&self, ram: &mut [u8]) {
+		let ptr = INT74_CB_PTR_OFF as u16;
+		let stub: [u8; 62] = [
+			0x50, 0x53, 0x51, 0x52, // push ax, bx, cx, dx
+			0x56, 0x57, 0x55, // push si, di, bp
+			0x1E, 0x06, // push ds, es
+			0xE4, 0x64, // in al, 0x64
+			0x24, 0x21, // and al, 0x21 (OBF + AUX)
+			0x3C, 0x21, // cmp al, 0x21
+			0x75, 0x1D, // jne eoi_only
+			0xE4, 0x60, // in al, 0x60
+			0x50, // push ax (the byte survives the EOI)
+			0xB0, 0x20, // mov al, 0x20
+			0xE6, 0xA0, // out 0xA0, al
+			0xE6, 0x20, // out 0x20, al
+			0x58, // pop ax
+			0xFE, 0x38, CB_INT74, // HLE callback: consumes AL, CF=1 with a full packet and a handler
+			0x73, 0x14, // jnc done
+			0x50, 0x53, 0x51, 0x52, // push status, dx, dy, z
+			0x2E, 0xFF, 0x1E, ptr as u8, (ptr >> 8) as u8, // call far cs:[INT74_CB_PTR_OFF]
+			0x83, 0xC4, 0x08, // add sp, 8
+			0xEB, 0x06, // jmp short done
+			0xB0, 0x20, // eoi_only: mov al, 0x20
+			0xE6, 0xA0, // out 0xA0, al
+			0xE6, 0x20, // out 0x20, al
+			0x07, 0x1F, // done: pop es, ds
+			0x5D, 0x5F, 0x5E, // pop bp, di, si
+			0x5A, 0x59, 0x5B, 0x58, // pop dx, cx, bx, ax
+			0xCF, // iret
+		];
+		let at = ((BIOS_ROM_SEG << 4) + INT74_ROM_OFF) as usize;
+		if let Some(dst) = ram.get_mut(at..at + stub.len()) {
+			dst.copy_from_slice(&stub);
 		}
 	}
 

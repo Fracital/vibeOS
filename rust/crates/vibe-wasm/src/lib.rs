@@ -582,6 +582,8 @@ pub unsafe extern "C" fn vibe_send_key(h: *mut Host, scancode: u32, pressed: u32
 pub unsafe extern "C" fn vibe_send_mouse(h: *mut Host, x: i32, y: i32, buttons: u32) {
 	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return };
 	m.mouse(x, y, buttons as u8);
+	// as vibe_send_key: a guest idle at HLT handles the packet this slice, not at its next timer tick
+	m.cpu.sys.halted = false;
 }
 
 /// 1 when the guest has PS/2 mouse reporting on, so vibe_send_mouse motion reaches it; 0 when the
@@ -592,6 +594,119 @@ pub unsafe extern "C" fn vibe_send_mouse(h: *mut Host, x: i32, y: i32, buttons: 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_mouse_reporting(h: *mut Host) -> u32 {
 	unsafe { host(h) }.and_then(|h| h.machine.as_ref()).map(|m| m.board.hw.chip.aux_reporting() as u32).unwrap_or(0)
+}
+
+/// Address of guest physical RAM in this module's memory (contiguous), for the page's readers
+/// and writers of guest kernel state (src/dos/guestMouseSync.ts, guestCursorState.ts) that run
+/// on a Uint8Array view of it; 0 before a restore. The view must be rebuilt when memory grows.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_ram_ptr(h: *mut Host) -> u32 {
+	unsafe { host(h) }.and_then(|h| h.machine.as_ref()).map(|m| m.board.hw.ram.as_ptr() as usize as u32).unwrap_or(0)
+}
+
+/// Guest RAM size in bytes (f64: 4 GiB does not fit an i32).
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_ram_len(h: *mut Host) -> f64 {
+	unsafe { host(h) }.and_then(|h| h.machine.as_ref()).map(|m| m.board.hw.ram.len() as f64).unwrap_or(0.0)
+}
+
+/// One CPU register the cursor readers need: 0 CR0, 1 CR3, 2 CR4, 3 EIP (low 32 bits of RIP),
+/// 4 LDTR base. Returned as f64 so values above 2^31 stay positive in JS.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_cpu_reg(h: *mut Host, which: u32) -> f64 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_ref()) else { return 0.0 };
+	let sys = &m.cpu.sys;
+	(match which {
+		0 => sys.cr0,
+		1 => sys.cr3,
+		2 => sys.cr4,
+		3 => m.cpu.rip & 0xFFFF_FFFF,
+		4 => sys.ldtr.base & 0xFFFF_FFFF,
+		_ => 0,
+	}) as f64
+}
+
+/// Takes the CPU out of HLT so input queued or written to guest RAM is handled this slice.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_wake(h: *mut Host) {
+	if let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) {
+		m.cpu.sys.halted = false;
+	}
+}
+
+/// The PS/2 mouse protocol the 8042 speaks: 0 (3-byte packets) or 3 (IntelliMouse, 4-byte packets
+/// with a wheel byte). `id` 0 or 3 sets it, anything else only reads it.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_mouse_protocol(h: *mut Host, id: u32) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
+	if id == 0 || id == 3 {
+		m.board.hw.chip.set_aux_device_id(id as u8);
+	}
+	m.board.hw.chip.aux_device_id() as u32
+}
+
+/// Input state for diagnostics: bits 0-7 bytes in the 8042 queue, 8-15 of them from the mouse,
+/// 16-23 the slave 8259's IMR, 24-31 the 8042 command byte.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_input_state(h: *mut Host) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_ref()) else { return 0 };
+	let chip = &m.board.hw.chip;
+	let (all, aux) = chip.kbd_queue_len();
+	(all.min(255) as u32) | ((aux.min(255) as u32) << 8) | ((chip.pic[1].imr as u32) << 16) | ((chip.kbd_command as u32) << 24)
+}
+
+/// More input diagnostics: bits 0-7 master 8259 IMR, 8-15 master IRR, 16-23 slave IRR, 24-31
+/// slave ISR; and in vibe_input_state3 the master ISR (0-7) and whether the CPU has IF set (8).
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_input_state2(h: *mut Host) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_ref()) else { return 0 };
+	let p = &m.board.hw.chip.pic;
+	(p[0].imr as u32) | ((p[0].irr as u32) << 8) | ((p[1].irr as u32) << 16) | ((p[1].isr as u32) << 24)
+}
+
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_input_state3(h: *mut Host) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_ref()) else { return 0 };
+	(m.board.hw.chip.pic[0].isr as u32) | ((((m.cpu.rflags >> 9) & 1) as u32) << 8)
+}
+
+/// Mouse wheel notches through the IntelliMouse PS/2 protocol, `notches` > 0 scrolling down
+/// (toward the user). Returns 0 when the guest never enabled the wheel protocol.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_send_wheel(h: *mut Host, notches: i32, buttons: u32) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
+	let ok = m.board.hw.chip.push_mouse_wheel(notches.clamp(-127, 127), buttons as u8);
+	if ok {
+		m.board.hw.service();
+		m.cpu.sys.halted = false;
+	}
+	ok as u32
 }
 
 /// The text screen as ASCII lines when the guest is in a text mode (empty otherwise); returns a

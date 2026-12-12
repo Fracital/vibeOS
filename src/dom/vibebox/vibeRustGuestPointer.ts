@@ -1,0 +1,170 @@
+// Mouse input and cursor shape for a vibeDOS RS machine, in its machine Worker (vibeRustWorker.ts).
+// Guest RAM lives in vibe-core's linear memory, so the TypeScript engine's readers and writers of
+// guest kernel state run unchanged on a Uint8Array view of it: GuestKernelMouseSync writes the host
+// pointer into the guest's own cursor position (USER.EXE ptCursor, win32k gptCursorAsync) and sends
+// a one-count PS/2 nudge so USER or win32k moves, redraws and sends WM_MOUSEMOVE; the cursor states
+// read which cursor the guest shows (system cursor name per era, or a Win16/9x CURSORSHAPE image).
+import { GuestKernelMouseSync, type GuestMouseMachineLike } from '../../dos/guestMouseSync';
+import {
+	NT4_LOGICAL_CURSOR_LAYOUT,
+	NtGuestCursorState,
+	NtLogicalCursorState,
+	WIN2K_LOGICAL_CURSOR_LAYOUT,
+	Win16GuestCursorState,
+	XP_CURSOR_LAYOUT,
+	decodeWin16CursorShape,
+	type Win16CpuLike,
+} from '../../dos/guestCursorState';
+
+export interface RustPointerCore {
+	ram(): Uint8Array;
+	screen(): { width: number; height: number };
+	reg(which: number): number;
+	halted(): boolean;
+	wake(): void;
+	mouseDelta(dx: number, dy: number, buttons: number): void;
+	wheel(notches: number, buttons: number): boolean;
+}
+
+export type RustCursorReport =
+	| { type: 'cursorShape'; set: string; name: string | null; hidden: boolean }
+	| { type: 'cursorImage'; id: number; width: number; height: number; hotX: number; hotY: number; rgba: Uint8Array | null };
+
+// vibe_cpu_reg indices
+const REG_CR0 = 0;
+const REG_CR3 = 1;
+const REG_CR4 = 2;
+const REG_EIP = 3;
+const REG_LDTR = 4;
+
+export class RustGuestPointer {
+	private readonly sync = new GuestKernelMouseSync();
+	private readonly xpCursor = new NtGuestCursorState();
+	private readonly ntCursor = new NtLogicalCursorState();
+	private readonly win16Cursor = new Win16GuestCursorState();
+	private lastX: number | null = null;
+	private lastY: number | null = null;
+	private lastButtons = 0;
+	private lastShapeKey = '';
+	private lastWin16Handle = -1;
+	private readonly machine: GuestMouseMachineLike;
+
+	constructor(private readonly core: RustPointerCore) {
+		const c = core;
+		this.machine = {
+			get memory() {
+				return { ram: c.ram() };
+			},
+			cpu: {
+				get halted() {
+					return c.halted();
+				},
+				set halted(v: boolean) {
+					if (!v) c.wake();
+				},
+			},
+			getScreenSize: () => c.screen(),
+			moveMouseDelta: (dx, dy, buttons) => c.mouseDelta(dx, dy, buttons),
+		};
+	}
+
+	reset(): void {
+		this.sync.reset();
+		this.xpCursor.reset();
+		this.ntCursor.reset();
+		this.win16Cursor.reset();
+		this.lastX = null;
+		this.lastY = null;
+		this.lastButtons = 0;
+		this.lastShapeKey = '';
+		this.lastWin16Handle = -1;
+	}
+
+	// the host pointer at guest pixel (x, y) with PS/2 button bits
+	pointer(x: number, y: number, buttons: number): void {
+		const { width, height } = this.core.screen();
+		if (width <= 0 || height <= 0) return;
+		const tx = Math.max(0, Math.min(width - 1, Math.round(x)));
+		const ty = Math.max(0, Math.min(height - 1, Math.round(y)));
+		const mask = buttons & 7;
+		if (this.sync.apply(this.machine, tx, ty, mask)) {
+			this.lastX = tx;
+			this.lastY = ty;
+			this.lastButtons = mask;
+			return;
+		}
+		// no guest kernel cursor known (DOS programs, an OS the sync does not cover): relative PS/2
+		// motion, homed into the top left corner first so later deltas start from a known point
+		if (this.lastX === null || this.lastY === null) {
+			this.core.mouseDelta(-(width + 32), -(height + 32), 0);
+			this.lastX = 0;
+			this.lastY = 0;
+		}
+		const dx = tx - this.lastX;
+		const dy = ty - this.lastY;
+		if (dx || dy || mask !== this.lastButtons) this.core.mouseDelta(dx, dy, mask);
+		this.lastX = tx;
+		this.lastY = ty;
+		this.lastButtons = mask;
+	}
+
+	// wheel notches, positive scrolling down (toward the user) as DOM deltaY
+	// false when the guest never enabled the IntelliMouse wheel protocol
+	wheel(notches: number): boolean {
+		const n = Math.max(-127, Math.min(127, Math.trunc(notches)));
+		return n !== 0 && this.core.wheel(n, this.lastButtons);
+	}
+
+	// the guest kernel cursor the pointer is written to, null while none is known
+	kernelTarget(): string | null {
+		return this.sync.getTarget()?.kind ?? null;
+	}
+
+	// the cursor the guest shows now, when it changed since the last call
+	cursor(): RustCursorReport | null {
+		const ram = this.core.ram();
+		const { width, height } = this.core.screen();
+		const target = this.sync.getTarget() ?? (width > 0 ? this.sync.detect(ram, width, height) : null);
+		if (!target) return null;
+		const cr4 = this.core.reg(REG_CR4);
+		const eip = this.core.reg(REG_EIP);
+		// session space (win32k: 0xa0000000 on NT 4.0 and 2000, 0xbf800000 on XP) or user mode
+		const inSession = (eip >= 0xa0000000 && eip < 0xc0000000) || eip < 0x80000000;
+		if (target.kind === 'win16-user') {
+			const cpu: Win16CpuLike = {
+				ldtr: { base: this.core.reg(REG_LDTR) },
+				mmu: { cr0: this.core.reg(REG_CR0), cr3: this.core.reg(REG_CR3), cr4 },
+			};
+			const hit = this.win16Cursor.read(ram, cpu, target.addr);
+			const handle = hit ? hit.handle : 0;
+			if (handle === this.lastWin16Handle) return null;
+			this.lastWin16Handle = handle;
+			if (!hit) return { type: 'cursorImage', id: 0, width: 0, height: 0, hotX: 0, hotY: 0, rgba: null };
+			const img = decodeWin16CursorShape(ram, hit.shapePa, hit.handle);
+			return { type: 'cursorImage', id: img.handle, width: img.width, height: img.height, hotX: img.hotX, hotY: img.hotY, rgba: img.rgba };
+		}
+		let set = 'xp';
+		let shape;
+		if (target.kind === 'winxp-win32k') {
+			this.xpCursor.setLayout(XP_CURSOR_LAYOUT);
+			if (inSession) this.xpCursor.noteCr3(this.core.reg(REG_CR3));
+			shape = this.xpCursor.read(ram, cr4, target.addr);
+		} else if (target.kind === 'winnt4-user' || target.kind === 'winnt-win32k') {
+			set = target.kind === 'winnt4-user' ? 'nt4' : 'win2k';
+			this.ntCursor.setLayout(target.kind === 'winnt4-user' ? NT4_LOGICAL_CURSOR_LAYOUT : WIN2K_LOGICAL_CURSOR_LAYOUT);
+			if (inSession) this.ntCursor.noteCr3(this.core.reg(REG_CR3));
+			shape = this.ntCursor.read(ram, cr4, target.addr);
+			// NT 4.0 and 2000 paint their pointer into the framebuffer: blank the system cursor
+			// images in guest RAM while the host draws the cursor, as the TS engine does
+			if (shape) this.ntCursor.blankSystemCursors(ram, cr4);
+		} else {
+			return null;
+		}
+		const name = shape?.name ?? null;
+		const hidden = shape != null && shape.level < 0;
+		const key = `${set}|${name}|${hidden}`;
+		if (key === this.lastShapeKey) return null;
+		this.lastShapeKey = key;
+		return { type: 'cursorShape', set, name, hidden };
+	}
+}

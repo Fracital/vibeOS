@@ -287,6 +287,9 @@ pub struct Chipset {
 	aux_remote: bool,
 	aux_expect: u8,
 	aux_buttons: u8,
+	/// 3 once the guest knocked sample rates 200, 100, 80 (IntelliMouse: 4-byte packets, wheel)
+	aux_device_id: u8,
+	aux_rates: [u8; 3],
 	port61: u8,
 	refresh: u8,
 	cmos_index: u8,
@@ -362,6 +365,8 @@ impl Chipset {
 			aux_remote: false,
 			aux_expect: 0,
 			aux_buttons: 0,
+			aux_device_id: 0,
+			aux_rates: [0; 3],
 			port61: 0,
 			refresh: 0,
 			cmos_index: 0,
@@ -534,10 +539,46 @@ impl Chipset {
 			self.enqueue(b0, true);
 			self.enqueue(sx as u8, true);
 			self.enqueue(sy as u8, true);
+			if self.aux_device_id == 3 {
+				self.enqueue(0, true);
+			}
 			if last {
 				break;
 			}
 		}
+	}
+
+	/// One IntelliMouse wheel packet per up to 8 notches: `z` > 0 scrolls toward the user (down).
+	/// False when the guest never switched the mouse to the wheel protocol.
+	pub fn push_mouse_wheel(&mut self, z: i32, buttons: u8) -> bool {
+		if !self.aux_enabled || !self.aux_reporting || self.aux_device_id != 3 {
+			return false;
+		}
+		self.aux_buttons = buttons & 7;
+		let mut left = z;
+		while left != 0 {
+			let step = left.clamp(-8, 7);
+			left -= step;
+			self.enqueue(0x08 | self.aux_buttons, true);
+			self.enqueue(0, true);
+			self.enqueue(0, true);
+			self.enqueue(step as u8, true);
+		}
+		true
+	}
+
+	/// Bytes waiting in the 8042 output queue, and how many of them came from the mouse.
+	pub fn kbd_queue_len(&self) -> (usize, usize) {
+		(self.kbd_queue.len(), self.kbd_queue.iter().filter(|e| e.aux).count())
+	}
+
+	/// The PS/2 mouse protocol: 0 for 3-byte packets, 3 for IntelliMouse 4-byte packets.
+	pub fn aux_device_id(&self) -> u8 {
+		self.aux_device_id
+	}
+
+	pub fn set_aux_device_id(&mut self, id: u8) {
+		self.aux_device_id = if id == 3 { 3 } else { 0 };
 	}
 
 	pub fn aux_reporting(&self) -> bool {
@@ -590,6 +631,10 @@ impl Chipset {
 			self.aux_expect = 0;
 			if cmd == 0xF3 {
 				self.aux_sample_rate = v;
+				self.aux_rates = [self.aux_rates[1], self.aux_rates[2], v];
+				if self.aux_rates == [200, 100, 80] {
+					self.aux_device_id = 3;
+				}
 			} else if cmd == 0xE8 {
 				self.aux_resolution = v & 3;
 			}
@@ -599,6 +644,8 @@ impl Chipset {
 		match v {
 			0xFF => {
 				self.aux_reporting = false;
+				self.aux_device_id = 0;
+				self.aux_rates = [0; 3];
 				self.aux_sample_rate = 100;
 				self.aux_resolution = 2;
 				self.aux_scaling21 = false;
@@ -629,7 +676,7 @@ impl Chipset {
 			}
 			0xF2 => {
 				self.enqueue(0xFA, true);
-				self.enqueue(0x00, true);
+				self.enqueue(self.aux_device_id, true);
 			}
 			0xF0 => {
 				self.aux_remote = true;
@@ -644,6 +691,9 @@ impl Chipset {
 				self.enqueue(0x08 | (self.aux_buttons & 7), true);
 				self.enqueue(0, true);
 				self.enqueue(0, true);
+				if self.aux_device_id == 3 {
+					self.enqueue(0, true);
+				}
 			}
 			0xE9 => {
 				let st = if self.aux_remote { 0x40 } else { 0 } | if self.aux_reporting { 0x20 } else { 0 } | if self.aux_scaling21 { 0x10 } else { 0 } | (self.aux_buttons & 7);
@@ -1044,6 +1094,7 @@ impl Chipset {
 		self.aux_remote = flag(k, "auxRemoteMode");
 		self.aux_expect = num(k, "auxExpectParam") as u8;
 		self.aux_buttons = num(k, "auxButtons") as u8;
+		self.aux_device_id = if num(k, "auxDeviceId") as u8 == 3 { 3 } else { 0 };
 		self.port61 = num(v, "port61") as u8;
 		self.refresh = num(v, "refreshToggle") as u8;
 		self.cmos_index = num(v, "cmosIndex") as u8 & 0x7F;
