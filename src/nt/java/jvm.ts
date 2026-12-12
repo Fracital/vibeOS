@@ -443,6 +443,10 @@ export class JavaVm implements LwjglNativeTarget {
 			'user.country': 'US',
 			'user.timezone': 'UTC',
 			'java.io.tmpdir': 'C:\\Temp',
+			// after 15 Method.invoke calls the JDK swaps the native accessor for generated
+			// bytecode, which this VM cannot define, and invoke starts throwing NPE (paulscode looks
+			// up its library title by reflection on every buffer it queues)
+			'sun.reflect.inflationThreshold': '2147483647',
 			...options.systemProperties,
 		};
 		for (const [k, v] of Object.entries(defaultProps)) {
