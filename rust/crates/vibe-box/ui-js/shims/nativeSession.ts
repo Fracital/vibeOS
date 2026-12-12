@@ -1,0 +1,462 @@
+// The VM session of native vibeBox: the same VmSession runtime.ts drives in the page, with the
+// machine on a Rust guest thread in the vibebox process (vbui/vm.rs) instead of a Worker. The
+// guest frame reaches the runtime window's .vibebox-canvas as a vibeNative Surface, so no pixel
+// passes through JS; keys and pointer go out as host calls, status comes back as 'vm' messages.
+//
+// Both engines of the binary sit behind it: 'rust' (vibe-dev on vibe-cpu with vibe-jit) and 'ts'
+// (the TypeScript engine of src/dos in a V8 isolate of its own), and Machine > Engine hands a
+// running guest from one to the other without a restart.
+import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from '../../../../../src/dom/vibebox/session';
+import { vibeBoxStore, type VmConfig, type VmStorageSlot } from '../../../../../src/dom/vibebox/model';
+import { domCodeToPs2Scancodes } from '../../../../../src/dom/vibebox/vibeDosProtocol';
+import { host, native, on } from './vn';
+
+type NativeEngine = 'rust' | 'ts';
+
+interface VmEvent {
+	vmId: string;
+	type: 'ready' | 'size' | 'stats' | 'error' | 'stopped' | 'progress' | 'disk' | 'net' | 'engine';
+	width?: number;
+	height?: number;
+	graphical?: boolean;
+	mips?: number;
+	fps?: number;
+	instructions?: number;
+	frames?: number;
+	renderMs?: number;
+	message?: string;
+	label?: string;
+	fraction?: number;
+	drive?: 'hd' | 'cd' | 'fd';
+	kind?: 'read' | 'write';
+	dir?: 'tx' | 'rx';
+	engine?: NativeEngine;
+	diskReads?: number;
+	diskWrites?: number;
+}
+
+const sessions = new Map<string, NativeVmSession>();
+on('vm', (ev: VmEvent) => sessions.get(ev.vmId)?.onEvent(ev));
+
+// what vbui/vm.rs needs to build the machine: the files under public/ the page would fetch
+function slotSpec(slot: VmStorageSlot | undefined): { url: string; size?: number } | null {
+	if (!slot || slot.source === 'none' || !slot.url) return null;
+	return { url: slot.url, size: slot.size };
+}
+
+export class NativeVmSession implements VmSession {
+	readonly vmId: string;
+	readonly config: VmConfig;
+	readonly engine = 'vibedos' as const;
+	protected nativeEngine: NativeEngine;
+	private callbacks: VmSessionCallbacks = {};
+	private container: HTMLElement | null = null;
+	private canvas: HTMLCanvasElement | null = null;
+	private cleanup: Array<() => void> = [];
+	private running = false;
+	private paused = false;
+	private startedAt: number | null = null;
+	private width = 720;
+	private height = 400;
+	private graphical = false;
+	private keyboardEnabled = true;
+	private mouseEnabled = true;
+	private audioMuted = false;
+	private cableConnected = true;
+	private buttons = 0;
+	private instructions = 0;
+	private frames = 0;
+	private hostFps = 0;
+	private mips = 0;
+	private diskReads = 0;
+	private diskWrites = 0;
+	private lastScreenshot: string | null = null;
+	private gpuListeners = new Set<() => void>();
+
+	constructor(config: VmConfig, engine: NativeEngine) {
+		this.vmId = config.id;
+		this.config = config;
+		this.nativeEngine = engine;
+	}
+
+	async start(screenContainer: HTMLElement, callbacks: VmSessionCallbacks = {}, options?: { cold?: boolean }): Promise<void> {
+		this.callbacks = callbacks;
+		this.container = screenContainer;
+		sessions.set(this.vmId, this);
+		activeVmSessions.set(this.vmId, this);
+		vibeBoxStore.setState(this.vmId, 'running');
+		this.attachDisplay(screenContainer);
+		callbacks.onProgress?.(`Starting ${this.config.name} on ${this.engineLabel()}...`, 0.1);
+		const r = host<{ ok: boolean; error?: string }>('vm.start', {
+			vmId: this.vmId,
+			name: this.config.name,
+			presetKey: this.config.presetKey ?? null,
+			state: options?.cold ? null : this.config.stateImageUrl ?? null,
+			memoryMb: this.config.memoryMb,
+			cpuCount: Math.max(1, this.config.cpuCount ?? 1),
+			engine: this.nativeEngine,
+			surface: this.surfaceName(),
+			hda: slotSpec(this.config.storage.hda),
+			fda: slotSpec(this.config.storage.fda),
+			cdrom: slotSpec(this.config.storage.cdrom),
+		});
+		if (!r?.ok) {
+			const msg = r?.error ?? 'the vibebox host did not answer vm.start';
+			callbacks.onError?.(msg);
+			throw new Error(msg);
+		}
+		this.running = true;
+		this.paused = false;
+		this.startedAt = Date.now();
+	}
+
+	private engineLabel(): string {
+		return this.nativeEngine === 'rust' ? 'vibeDOS RS' : 'vibeDOS (TypeScript in V8)';
+	}
+
+	private surfaceName(): string {
+		return `vm-${this.vmId}`;
+	}
+
+	private attachDisplay(container: HTMLElement): void {
+		let canvas = container.querySelector<HTMLCanvasElement>('canvas.vibebox-canvas');
+		if (!canvas) {
+			canvas = document.createElement('canvas');
+			canvas.className = 'vibebox-canvas';
+			container.appendChild(canvas);
+		}
+		canvas.hidden = false;
+		canvas.style.display = '';
+		canvas.width = this.width;
+		canvas.height = this.height;
+		this.canvas = canvas;
+		native?.bindSurface(canvas, this.surfaceName());
+		const text = container.querySelector<HTMLElement>('.vibebox-text-screen');
+		if (text) text.hidden = true;
+
+		const onKey = (down: boolean) => (ev: KeyboardEvent): void => {
+			if (!this.keyboardEnabled || !this.running || this.paused) return;
+			if (ev.code === this.config.hostKey) return;
+			const codes = domCodeToPs2Scancodes(ev.code, !down);
+			if (!codes) return;
+			ev.preventDefault();
+			ev.stopPropagation();
+			host('vm.keys', { vmId: this.vmId, codes });
+		};
+		const guestXY = (ev: MouseEvent): { x: number; y: number } | null => {
+			if (!this.canvas) return null;
+			const rect = this.canvas.getBoundingClientRect();
+			if (rect.width <= 0 || rect.height <= 0) return null;
+			const x = ((ev.clientX - rect.left) * this.width) / rect.width;
+			const y = ((ev.clientY - rect.top) * this.height) / rect.height;
+			return { x: Math.max(0, Math.min(this.width - 1, Math.round(x))), y: Math.max(0, Math.min(this.height - 1, Math.round(y))) };
+		};
+		const live = (): boolean => this.mouseEnabled && this.running && !this.paused;
+		const bit = (b: number): number => (b === 0 ? 1 : b === 2 ? 2 : b === 1 ? 4 : 0);
+		const sendMouse = (ev: MouseEvent): void => {
+			const p = guestXY(ev);
+			if (p) host('vm.mouse', { vmId: this.vmId, x: p.x, y: p.y, buttons: this.buttons });
+		};
+		const onMove = (ev: MouseEvent): void => {
+			if (live()) sendMouse(ev);
+		};
+		const onDown = (ev: MouseEvent): void => {
+			if (!live()) return;
+			this.buttons |= bit(ev.button);
+			container.focus({ preventScroll: true });
+			sendMouse(ev);
+			ev.preventDefault();
+		};
+		const onUp = (ev: MouseEvent): void => {
+			if (!live()) return;
+			this.buttons &= ~bit(ev.button);
+			sendMouse(ev);
+		};
+		const onWheel = (ev: WheelEvent): void => {
+			if (!live()) return;
+			host('vm.wheel', { vmId: this.vmId, delta: Math.sign(ev.deltaY), buttons: this.buttons });
+			ev.preventDefault();
+		};
+		const onContext = (ev: Event): void => ev.preventDefault();
+		const keydown = onKey(true);
+		const keyup = onKey(false);
+		container.addEventListener('keydown', keydown);
+		container.addEventListener('keyup', keyup);
+		canvas.addEventListener('mousemove', onMove);
+		canvas.addEventListener('mousedown', onDown);
+		window.addEventListener('mouseup', onUp);
+		canvas.addEventListener('wheel', onWheel as EventListener);
+		canvas.addEventListener('contextmenu', onContext);
+		this.cleanup.push(() => {
+			container.removeEventListener('keydown', keydown);
+			container.removeEventListener('keyup', keyup);
+			canvas?.removeEventListener('mousemove', onMove);
+			canvas?.removeEventListener('mousedown', onDown);
+			window.removeEventListener('mouseup', onUp);
+			canvas?.removeEventListener('wheel', onWheel as EventListener);
+			canvas?.removeEventListener('contextmenu', onContext);
+		});
+	}
+
+	onEvent(ev: VmEvent): void {
+		const cb = this.callbacks;
+		switch (ev.type) {
+			case 'progress':
+				cb.onProgress?.(ev.label ?? '', ev.fraction ?? 0);
+				break;
+			case 'ready':
+				cb.onProgress?.(`Running on ${this.engineLabel()}`, 1);
+				cb.onReady?.();
+				break;
+			case 'size':
+				this.width = ev.width ?? this.width;
+				this.height = ev.height ?? this.height;
+				this.graphical = ev.graphical ?? this.graphical;
+				if (this.canvas) {
+					this.canvas.width = this.width;
+					this.canvas.height = this.height;
+				}
+				cb.onScreenSize?.(this.width, this.height, this.graphical);
+				break;
+			case 'stats':
+				this.mips = ev.mips ?? 0;
+				this.hostFps = ev.fps ?? 0;
+				this.instructions = ev.instructions ?? this.instructions;
+				this.frames = ev.frames ?? this.frames;
+				this.diskReads = ev.diskReads ?? this.diskReads;
+				this.diskWrites = ev.diskWrites ?? this.diskWrites;
+				for (const fn of this.gpuListeners) fn();
+				break;
+			case 'disk':
+				if (ev.drive && ev.kind) cb.onDiskActivity?.(ev.drive, ev.kind);
+				break;
+			case 'net':
+				if (ev.dir) cb.onNetActivity?.(ev.dir);
+				break;
+			case 'engine':
+				if (ev.engine) this.nativeEngine = ev.engine;
+				break;
+			case 'error':
+				cb.onError?.(ev.message ?? 'the machine stopped with an error');
+				break;
+			case 'stopped':
+				this.running = false;
+				cb.onStopped?.();
+				break;
+		}
+	}
+
+	// Machine > Engine: hands the running guest to the other engine (live state, no restart)
+	switchEngine(engine: NativeEngine): void {
+		host('vm.engine', { vmId: this.vmId, engine });
+	}
+
+	getActiveEngine(): NativeEngine {
+		return this.nativeEngine;
+	}
+
+	async stop(): Promise<void> {
+		host('vm.stop', { vmId: this.vmId });
+		this.running = false;
+		this.callbacks.onStopped?.();
+	}
+
+	async pause(): Promise<void> {
+		this.paused = true;
+		host('vm.pause', { vmId: this.vmId, paused: true });
+	}
+
+	resume(): void {
+		this.paused = false;
+		host('vm.pause', { vmId: this.vmId, paused: false });
+	}
+
+	reset(): void {
+		host('vm.reset', { vmId: this.vmId });
+	}
+
+	restart(): void {
+		host('vm.reset', { vmId: this.vmId });
+	}
+
+	acpiShutdown(): void {
+		host('vm.acpi', { vmId: this.vmId });
+	}
+
+	focus(): void {
+		this.container?.focus({ preventScroll: true });
+	}
+
+	async sendCtrlAltDel(): Promise<void> {
+		host('vm.keys', { vmId: this.vmId, codes: [0x1d, 0x38, 0xe0, 0x53, 0xe0, 0xd3, 0xb8, 0x9d] });
+	}
+
+	async sendCtrlAltBackspace(): Promise<void> {
+		host('vm.keys', { vmId: this.vmId, codes: [0x1d, 0x38, 0x0e, 0x8e, 0xb8, 0x9d] });
+	}
+
+	async sendScancodes(codes: number[]): Promise<void> {
+		host('vm.keys', { vmId: this.vmId, codes });
+	}
+
+	async sendText(text: string): Promise<void> {
+		host('vm.type', { vmId: this.vmId, text });
+	}
+
+	getInstructionCounter(): number {
+		return this.instructions;
+	}
+
+	getHostPid(): number | null {
+		return null;
+	}
+
+	setKeyboardEnabled(enabled: boolean): void {
+		this.keyboardEnabled = enabled;
+	}
+
+	setMouseEnabled(enabled: boolean): void {
+		this.mouseEnabled = enabled;
+	}
+
+	setMouseIntegration(_enabled: boolean): void {}
+
+	lockMouse(): void {
+		this.canvas?.requestPointerLock?.();
+	}
+
+	unlockMouse(): void {
+		if (document.pointerLockElement) document.exitPointerLock();
+	}
+
+	isPointerLocked(): boolean {
+		return document.pointerLockElement != null && document.pointerLockElement === this.canvas;
+	}
+
+	setAudioMuted(muted: boolean): void {
+		this.audioMuted = muted;
+		host('vm.mute', { vmId: this.vmId, muted });
+	}
+
+	setCableConnected(connected: boolean): void {
+		this.cableConnected = connected;
+	}
+
+	setFocused(_focused: boolean): void {}
+
+	setVisible(_visible: boolean): void {}
+
+	setScale(_mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {}
+
+	requestGuestResize(width: number, height: number): void {
+		host('vm.resize', { vmId: this.vmId, width, height });
+	}
+
+	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean } {
+		return { width: this.width, height: this.height, isGraphical: this.graphical };
+	}
+
+	getInstance(): unknown {
+		return null;
+	}
+
+	isRunning(): boolean {
+		return this.running;
+	}
+
+	isPaused(): boolean {
+		return this.paused;
+	}
+
+	isAudioMuted(): boolean {
+		return this.audioMuted;
+	}
+
+	isCableConnected(): boolean {
+		return this.cableConnected;
+	}
+
+	isRemote(): boolean {
+		return false;
+	}
+
+	capturePreview(): string | null {
+		return this.captureScreenshot();
+	}
+
+	captureScreenshot(): string | null {
+		const r = host<{ png?: string }>('vm.screenshot', { vmId: this.vmId });
+		if (r?.png) this.lastScreenshot = `data:image/png;base64,${r.png}`;
+		return this.lastScreenshot;
+	}
+
+	setSeamlessMode(_enabled: boolean, _onPointerNorm?: (normX: number, normY: number) => void): void {}
+
+	requestSeamlessFrame(): { width: number; height: number; rgba: Uint8ClampedArray } | null {
+		return null;
+	}
+
+	async saveState(): Promise<ArrayBuffer> {
+		const r = host<{ path?: string; error?: string }>('vm.save', { vmId: this.vmId });
+		if (!r?.path) throw new Error(r?.error ?? 'the machine could not be saved');
+		const res = await fetch(`file://${r.path}`);
+		return res.arrayBuffer();
+	}
+
+	async restoreState(buf: ArrayBuffer): Promise<void> {
+		const bytes = new Uint8Array(buf);
+		let bin = '';
+		for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+		const r = host<{ ok: boolean; error?: string }>('vm.restore', { vmId: this.vmId, vds: btoa(bin) });
+		if (!r?.ok) throw new Error(r?.error ?? 'the state could not be restored');
+	}
+
+	getStats(): VmSessionStats {
+		return {
+			running: this.running,
+			paused: this.paused,
+			startedAt: this.startedAt,
+			uptimeMs: this.startedAt ? Date.now() - this.startedAt : 0,
+			memoryMb: this.config.memoryMb,
+			cpuCount: Math.max(1, this.config.cpuCount ?? 1),
+			engine: this.engine,
+			net: { txPackets: 0, rxPackets: 0, txBytes: 0, rxBytes: 0 },
+			diskReads: this.diskReads,
+			diskWrites: this.diskWrites,
+		};
+	}
+
+	// the page's TS session API that runtime.ts calls on a VibeDosSession; natively the boot splash
+	// telemetry and GPU info do not exist, the counters do
+	setBootTelemetryEnabled(_enabled: boolean): void {}
+	setSplashHold(_kind: unknown): void {}
+	setBootProgressListener(_fn: unknown): void {}
+	setSplashReleaseListener(_fn: unknown): void {}
+	getGpuInfo(): { uploadsPerSec: number } | null {
+		return { uploadsPerSec: this.hostFps };
+	}
+	onGpuInfoChange(fn: () => void): () => void {
+		this.gpuListeners.add(fn);
+		return () => this.gpuListeners.delete(fn);
+	}
+	getGuestFrameCounter(): number {
+		return this.frames;
+	}
+	getNetCounters(): null {
+		return null;
+	}
+	getRenderStats(): { hostFps: number; mips: number } {
+		return { hostFps: this.hostFps, mips: this.mips };
+	}
+	getPaintedFrames(): number {
+		return this.frames;
+	}
+
+	async destroy(): Promise<void> {
+		host('vm.stop', { vmId: this.vmId });
+		for (const fn of this.cleanup.splice(0)) fn();
+		sessions.delete(this.vmId);
+		if (activeVmSessions.get(this.vmId) === this) activeVmSessions.delete(this.vmId);
+		this.running = false;
+	}
+}

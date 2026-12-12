@@ -1,0 +1,5 @@
+{
+	"extends": "../../../../tsconfig.dom.json",
+	"include": ["entry.ts", "shims/*.ts", "../../../../src/dom/vite-env.d.ts"],
+	"exclude": []
+}
