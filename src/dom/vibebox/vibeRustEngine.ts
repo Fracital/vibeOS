@@ -13,7 +13,6 @@
 import { assetUrl } from '../types';
 import { isVextUrl } from '../vmDiskMount';
 import { GuestWindowLayer } from './guestWindowLayer';
-import { RustCursor } from './vibeRustCursor';
 import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
 import { VibeDosSession, decompressVdsSnapshot, fetchCachedSnapshotBytes, loadDiskSlotBytes } from './vibeDosBridge';
@@ -29,7 +28,6 @@ export const RUST_FALLBACK_PRESETS: ReadonlyMap<string, string> = new Map<string
 	['vibedos-win95', 'vibe-dev resumes the Windows 95 desktop, but the first key press drops it to a black 720x400 text screen'],
 	['vibedos-win98', 'vibe-dev shows a black 720x400 text screen instead of the Windows 98 desktop after the resume'],
 	['vibedos-winme', 'vibe-dev resumes Windows ME into "An error has occurred" on a black text screen'],
-	['vibedos-winxp', 'the Windows XP win32k pointer, input and GDI traps (src/dos/win32kHle.ts) run on the TypeScript engine'],
 	['vibedos-tiny7', 'vibe-dev resumes Tiny 7 into STOP 0x0000000A IRQL_NOT_LESS_OR_EQUAL within 5 s'],
 	// the image has no tcpip.sys or NIC driver; its Winsock reaches the network only through the
 	// TypeScript engine's ws2_32 traps (src/dos/guestWinsockHle.ts), which vibe-dev does not have
@@ -118,12 +116,6 @@ export interface RustHostStats {
 	streamedBytes: number;
 	// the guest takes PS/2 mouse motion
 	mouseReporting: boolean;
-	kernelMouse: string | null;
-	wheel: boolean | null;
-	// vibe_input_state: 8042 queue bytes, mouse bytes, slave 8259 IMR, 8042 command byte
-	inputState: number;
-	inputState2: number;
-	inputState3: number;
 }
 
 type DiskPart = { type: 'diskVext'; drive: number; map: ArrayBuffer } | { type: 'diskWhole'; drive: number; bytes: ArrayBuffer };
@@ -184,10 +176,9 @@ export class VibeRustSession implements VmSession {
 	private text = '';
 	private lastPreview: string | null = null;
 	private lastScreenshot: string | null = null;
-	private host: RustHostStats = { render: null, hostFps: 0, paintMs: 0, tilesPerFrame: 0, guestWindows: 0, streamedPacks: 0, streamedBytes: 0, mouseReporting: false, kernelMouse: null, wheel: null, inputState: 0, inputState2: 0, inputState3: 0 };
+	private host: RustHostStats = { render: null, hostFps: 0, paintMs: 0, tilesPerFrame: 0, guestWindows: 0, streamedPacks: 0, streamedBytes: 0, mouseReporting: false };
 	private paintWindow = { frames: 0, ms: 0, tiles: 0, since: performance.now() };
 	private paintedFrames = 0;
-	private readonly cursor: RustCursor;
 	// one canvas per guest top-level window over the screen canvas, from the list the worker reads
 	private windowCanvases = true;
 	private lastWindows: GuestWindowInfo[] = [];
@@ -197,7 +188,6 @@ export class VibeRustSession implements VmSession {
 	constructor(config: VmConfig) {
 		this.vmId = config.id;
 		this.config = config;
-		this.cursor = new RustCursor(() => this.canvas, config.osFamily !== 'dos', /^(win7|win81|win10|win11)$/.test(config.osFamily));
 	}
 
 	async start(screenContainer: HTMLElement, callbacks: VmSessionCallbacks = {}, options?: { cold?: boolean }): Promise<void> {
@@ -322,23 +312,12 @@ export class VibeRustSession implements VmSession {
 				this.text = ev.text;
 				this.host.render = ev.render;
 				this.host.mouseReporting = ev.mouseReporting;
-				this.host.kernelMouse = ev.kernelMouse;
-				this.host.wheel = ev.wheel;
-				this.host.inputState = ev.inputState;
-				this.host.inputState2 = ev.inputState2;
-				this.host.inputState3 = ev.inputState3;
 				this.publishStats();
 				break;
 			case 'windows':
 				this.host.guestWindows = ev.windows.filter((w) => w.depth === 0 && w.visible && !w.minimized).length;
 				this.lastWindows = ev.windows;
-				if (this.windowCanvases) this.layer?.update(ev.windows, this.width, this.height, this.canvas ?? undefined);
-				break;
-			case 'cursorShape':
-				this.cursor.shape(ev.set, ev.name, ev.hidden);
-				break;
-			case 'cursorImage':
-				this.cursor.image(ev.id, ev.width, ev.height, ev.hotX, ev.hotY, ev.rgba);
+				if (this.windowCanvases) this.layer?.update(ev.windows, this.width, this.height);
 				break;
 			case 'diskFetch':
 				this.host.streamedPacks += ev.packs;
@@ -447,53 +426,26 @@ export class VibeRustSession implements VmSession {
 		container.addEventListener('keydown', keydown);
 		container.addEventListener('keyup', keyup);
 
-		// Outside Pointer Lock the host pointer's position goes to the worker in guest pixels, which
-		// puts it into the guest's own cursor position (vibeRustGuestPointer.ts), so the guest
-		// cursor sits exactly under the host one. Under Pointer Lock motion stays relative.
-		const guestXY = (ev: MouseEvent): { x: number; y: number } | null => {
-			if (!this.canvas) return null;
-			const rect = this.canvas.getBoundingClientRect();
-			if (rect.width <= 0 || rect.height <= 0) return null;
-			return { x: ((ev.clientX - rect.left) * this.width) / rect.width, y: ((ev.clientY - rect.top) * this.height) / rect.height };
-		};
-		const live = (): boolean => this.mouseEnabled && Boolean(this.worker) && this.running && !this.paused;
+		// PS/2 counts follow guest pixels, so CSS-scaled motion is converted back to the framebuffer
 		const onMove = (ev: PointerEvent | MouseEvent): void => {
-			if (!live() || !this.canvas) return;
-			if (document.pointerLockElement === this.canvas) {
-				const rect = this.canvas.getBoundingClientRect();
-				const sx = rect.width > 0 ? this.width / rect.width : 1;
-				const sy = rect.height > 0 ? this.height / rect.height : 1;
-				const dx = Math.round(ev.movementX * sx);
-				const dy = Math.round(ev.movementY * sy);
-				if (dx || dy) this.send({ type: 'mouse', dx, dy, buttons: this.buttons });
-				return;
-			}
-			const p = guestXY(ev);
-			if (p) this.send({ type: 'pointer', x: p.x, y: p.y, buttons: this.buttons });
+			if (!this.mouseEnabled || !this.worker || !this.running || this.paused || !this.canvas) return;
+			const rect = this.canvas.getBoundingClientRect();
+			const sx = rect.width > 0 ? this.width / rect.width : 1;
+			const sy = rect.height > 0 ? this.height / rect.height : 1;
+			const dx = Math.round(ev.movementX * sx);
+			const dy = Math.round(ev.movementY * sy);
+			if (dx || dy) this.send({ type: 'mouse', dx, dy, buttons: this.buttons });
 		};
 		const onButtons = (ev: PointerEvent): void => {
-			if (!live()) return;
+			if (!this.mouseEnabled || !this.worker || !this.running || this.paused) return;
 			// PointerEvent.buttons has the PS/2 bit order already: 1 left, 2 right, 4 middle
 			this.buttons = ev.buttons & 7;
-			// keep receiving moves while a button is held outside the canvas (window drags)
-			if (ev.type === 'pointerdown') canvas.setPointerCapture?.(ev.pointerId);
-			const p = document.pointerLockElement === this.canvas ? null : guestXY(ev);
-			if (p) this.send({ type: 'pointer', x: p.x, y: p.y, buttons: this.buttons });
-			else this.send({ type: 'mouse', dx: 0, dy: 0, buttons: this.buttons });
-		};
-		const onWheel = (ev: WheelEvent): void => {
-			if (!live()) return;
-			ev.preventDefault();
-			// one notch per 100 px (pixel mode) or per line or page step, at least one per event
-			const step = ev.deltaMode === 0 ? ev.deltaY / 100 : ev.deltaY;
-			const notches = step > 0 ? Math.max(1, Math.round(step)) : step < 0 ? Math.min(-1, Math.round(step)) : 0;
-			if (notches) this.send({ type: 'wheel', notches });
+			this.send({ type: 'mouse', dx: 0, dy: 0, buttons: this.buttons });
 		};
 		const onContext = (ev: Event): void => ev.preventDefault();
 		canvas.addEventListener('pointermove', onMove);
 		canvas.addEventListener('pointerdown', onButtons);
 		canvas.addEventListener('pointerup', onButtons);
-		canvas.addEventListener('wheel', onWheel, { passive: false });
 		canvas.addEventListener('contextmenu', onContext);
 		const lockedMove = (ev: MouseEvent): void => {
 			if (document.pointerLockElement === this.canvas) onMove(ev);
@@ -506,7 +458,6 @@ export class VibeRustSession implements VmSession {
 			cv.removeEventListener('pointermove', onMove);
 			cv.removeEventListener('pointerdown', onButtons);
 			cv.removeEventListener('pointerup', onButtons);
-			cv.removeEventListener('wheel', onWheel);
 			cv.removeEventListener('contextmenu', onContext);
 			document.removeEventListener('mousemove', lockedMove);
 		});
@@ -520,10 +471,7 @@ export class VibeRustSession implements VmSession {
 		overlay.style.top = `${canvas.offsetTop}px`;
 		overlay.style.width = `${canvas.clientWidth}px`;
 		overlay.style.height = `${canvas.clientHeight}px`;
-		if (this.width > 0 && canvas.clientWidth > 0) {
-			this.layer?.setScale(canvas.clientWidth / this.width);
-			this.cursor.setScale(canvas.clientWidth / this.width);
-		}
+		if (this.width > 0 && canvas.clientWidth > 0) this.layer?.setScale(canvas.clientWidth / this.width);
 	}
 
 	private detachDisplay(): void {
@@ -732,7 +680,8 @@ export class VibeRustSession implements VmSession {
 			this.layer?.clear();
 			return;
 		}
-		this.layer?.update(this.lastWindows, this.width, this.height, this.canvas ?? undefined);
+		this.layer?.update(this.lastWindows, this.width, this.height);
+		this.send({ type: 'invalidate' });
 	}
 
 	// frames with at least one changed tile painted since start (the perf overlay's guest fps)
@@ -745,11 +694,6 @@ export class VibeRustSession implements VmSession {
 		const done = this.waitFor('bench') as Promise<Extract<RustWorkerEvent, { type: 'bench' }>>;
 		this.send({ type: 'bench', n });
 		return done;
-	}
-
-	// the cursor shown over the display ('none', 'default' or an image URL), for tests
-	getCursorDescription(): string {
-		return this.cursor.describe();
 	}
 
 	getRenderStats(): RustHostStats {
