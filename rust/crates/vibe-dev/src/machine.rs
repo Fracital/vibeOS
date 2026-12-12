@@ -79,6 +79,13 @@ pub struct Hw {
 	usb_frame_ns: u64,
 	/// Nanosecond accumulator for periodic 8042 IRQ1/IRQ12 watchdog re-arming.
 	kbd_watchdog_ns: u64,
+	/// PIT Channel 2 gate (port 0x61 bit 0), armed flag, and OUT state (port 0x61 bit 5)
+	/// for fast HAL/bootloader timer calibration loops.
+	pit2_gate: bool,
+	pit2_armed: bool,
+	pit2_out: bool,
+	/// Virtual nanoseconds warped during PIT Ch2 calibration polls, flushed into CPU TSC.
+	pub pit_warp_tsc_ns: u64,
 	/// Interrupt events the devices above raised, routed by service().
 	pub irq: IrqSink,
 	/// Guest time in nanoseconds (the ACPI PM clock and DevCtx::now_ns).
@@ -113,6 +120,44 @@ impl Hw {
 	fn plain_ram(&self, a: u64, n: usize) -> bool {
 		let end = a + n as u64;
 		end <= 0xA0000 || (a >= 0x10_0000 && end <= self.ram.len() as u64)
+	}
+
+	/// Reads `count` 512-byte sectors from `drive` directly into plain guest RAM at `addr`
+	/// without an intermediate heap buffer. Returns false if `addr..addr+len` is not plain RAM.
+	pub fn read_disk_into_ram(&mut self, drive: u8, lba: u64, count: u32, addr: u64) -> bool {
+		let len = count as usize * 512;
+		if len == 0 {
+			return true;
+		}
+		let a = self.a20(addr);
+		if !self.plain_ram(a, len) {
+			return false;
+		}
+		let Some(disk) = self.disks.get_mut(&drive) else {
+			return false;
+		};
+		let s = a as usize;
+		disk.read_sectors(lba, count, &mut self.ram[s..s + len]);
+		self.note_code_write(a, len);
+		true
+	}
+
+	/// Writes `len` bytes directly from plain guest RAM at `addr` into `drive` at `lba`
+	/// without an intermediate heap buffer. Returns false if `addr..addr+len` is not plain RAM.
+	pub fn write_disk_from_ram(&mut self, drive: u8, lba: u64, addr: u64, len: usize) -> bool {
+		if len == 0 {
+			return true;
+		}
+		let a = self.a20(addr);
+		if !self.plain_ram(a, len) {
+			return false;
+		}
+		let Some(disk) = self.disks.get_mut(&drive) else {
+			return false;
+		};
+		let s = a as usize;
+		disk.write_sectors(lba, &self.ram[s..s + len]);
+		true
 	}
 
 	fn read_byte(&mut self, a: u64) -> u8 {
@@ -173,7 +218,28 @@ impl Hw {
 
 	fn io_read8(&mut self, port: u16) -> u8 {
 		if Chipset::owns_port(port) {
-			let v = self.chip.in8(port);
+			let mut v = self.chip.in8(port);
+			if port == 0x61 && self.pit2_gate {
+				if self.pit2_armed && !self.pit2_out {
+					let ch2 = &mut self.chip.pit.ch[2];
+					let reload = if ch2.reload > 0 { ch2.reload as i64 } else { 0x10000 };
+					let rem = ch2.count.max(1);
+					let step = ((reload + 31) / 32).max(64).min(rem);
+					ch2.count -= step;
+					if ch2.count <= 0 {
+						ch2.count = 0;
+						self.pit2_out = true;
+					}
+					let step_ns = ((step as f64) * 1e9 / PIT_HZ).ceil() as u64;
+					self.advance_devices(step_ns, step_ns as f64 / 10.0);
+					self.pit_warp_tsc_ns = self.pit_warp_tsc_ns.saturating_add(step_ns);
+				}
+				if self.pit2_out {
+					v |= 0x20;
+				} else {
+					v &= !0x20;
+				}
+			}
 			self.service();
 			return v;
 		}
@@ -190,6 +256,23 @@ impl Hw {
 	fn io_write8(&mut self, port: u16, v: u8) {
 		if Chipset::owns_port(port) {
 			self.chip.out8(port, v);
+			match port {
+				0x43 if (v >> 6) == 2 && ((v >> 4) & 3) != 0 => {
+					self.pit2_armed = true;
+					self.pit2_out = false;
+				}
+				0x42 if !self.chip.pit.ch[2].write_high => {
+					self.pit2_armed = true;
+					self.pit2_out = false;
+				}
+				0x61 => {
+					self.pit2_gate = (v & 1) != 0;
+					if !self.pit2_gate {
+						self.pit2_out = false;
+					}
+				}
+				_ => {}
+			}
 			if self.chip.irq_out.reset {
 				self.chip.irq_out.reset = false;
 				self.reset_requested = true;
@@ -401,7 +484,7 @@ impl Hw {
 		self.now_ns += ns;
 		self.hpet.tick_ns(&mut self.irq, ns as f64);
 		self.acpi_pm.clock_ns = self.now_ns as f64;
-		self.acpi_pm.advance_ns(&mut self.irq, ns as f64);
+		self.acpi_pm.read_pm_timer(&mut self.irq);
 		self.lapic.tick_cycles(apic_cycles);
 		if self.inport_mouse.is_listening() {
 			let isr = self.chip.pic[0].isr;
@@ -1067,10 +1150,12 @@ impl Machine {
 		if meta["hpet"].is_object() {
 			hpet.import(&meta["hpet"]);
 		}
+		hpet.read_tick_ns = Some(crate::hpet::HPET_TICK_NS);
 		let mut acpi_pm = AcpiPm::new(0.0);
 		if meta["acpiPm"].is_object() {
 			acpi_pm.import(&meta["acpiPm"]);
 		}
+		acpi_pm.read_tick_ns = Some(280.0);
 		let mut serial_mouse = SerialMouse::default();
 		let serial_explicit = meta["serialMouse"].is_object() && meta["serialMouse"]["mouseAttached"].is_boolean();
 		if meta["serialMouse"].is_object() {
@@ -1145,6 +1230,10 @@ impl Machine {
 			vmm_dev,
 			usb_frame_ns: 0,
 			kbd_watchdog_ns: 0,
+			pit2_gate: false,
+			pit2_armed: false,
+			pit2_out: false,
+			pit_warp_tsc_ns: 0,
 			irq: IrqSink::default(),
 			now_ns: 0,
 			wake: false,
@@ -1269,6 +1358,10 @@ impl Machine {
 		// stepFrame's guest clock: 10 ns per instruction for the HPET and the PM timer, and
 		// the local APIC timer counts instructions
 		self.board.hw.advance_devices(done * 10, done as f64);
+		let warp_ns = std::mem::take(&mut self.board.hw.pit_warp_tsc_ns);
+		if warp_ns > 0 {
+			self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(warp_ns.saturating_mul(3));
+		}
 		if self.board.win32k.enabled {
 			self.board.win32k.poll(&self.cpu, &mut self.board.hw, done);
 			self.flush_win32k_ring();
@@ -1277,7 +1370,7 @@ impl Machine {
 	}
 
 	/// Guest time a halted CPU skips to: the nearest of the PIT, the local APIC timer
-	/// deadline and (while the HPET runs) 1 ms, as stepFrame's HLT warp picks.
+	/// deadline, and any interrupt-enabled HPET comparator deadline.
 	fn halt_wait_ns(&self) -> f64 {
 		let hw = &self.board.hw;
 		let pit = (hw.chip.pit.ticks_to_fire() as f64 - self.pit_frac).max(0.0) * 1e9 / PIT_HZ;
@@ -1285,8 +1378,8 @@ impl Machine {
 		if let Some(c) = hw.lapic.next_timer_deadline_cycles() {
 			ns = ns.min((c * 10.0).max(1000.0));
 		}
-		if hw.hpet.is_enabled() {
-			ns = ns.min(1_000_000.0);
+		if let Some(hpet_ns) = hw.hpet.next_deadline_ns() {
+			ns = ns.min(hpet_ns.max(1000.0));
 		}
 		ns
 	}
@@ -1399,6 +1492,7 @@ impl Machine {
 	pub fn run_frame(&mut self, max: u64, deadline: Instant) -> RunStats {
 		let t0 = Instant::now();
 		let mut instr = 0;
+		let mut warp_rounds = 0u8;
 		while instr < max {
 			let now = Instant::now();
 			self.advance_time(now);
@@ -1409,6 +1503,29 @@ impl Machine {
 				self.cpu.sys.halted = false;
 			}
 			if self.cpu.sys.halted && !(self.cpu.interruptible() && self.irq_pending()) {
+				// Warp short HLT timer waits (up to 10 ms, 4 rounds/frame) when not blocked
+				// in BIOS ROM INT 16h keyboard wait, so boot/HAL HLT loops do not stall a frame.
+				let in_bios_kbd_wait = !self.cpu.sys.protected() && self.cpu.seg[CS].selector == 0xF000;
+				let wait = self.halt_wait_ns();
+				if !self.board.hw.powered_off && self.cpu.interruptible() && !in_bios_kbd_wait && warp_rounds < 4 && wait <= 10_000_000.0 {
+					let wait_ns = wait.ceil().max(1.0) as u64;
+					let pit_wait = self.board.hw.chip.pit.ticks_to_fire();
+					let t = ((wait * PIT_HZ / 1e9).ceil() as i64).clamp(1, pit_wait);
+					let chip = &mut self.board.hw.chip;
+					if chip.pit.tick(t) {
+						chip.raise_irq(0);
+						chip.tick_rtc();
+					}
+					self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(wait_ns.saturating_mul(3));
+					self.idle_devices(wait_ns);
+					warp_rounds += 1;
+					if std::mem::take(&mut self.board.hw.wake) {
+						self.cpu.sys.halted = false;
+					}
+					if self.irq_pending() || !self.cpu.sys.halted {
+						continue;
+					}
+				}
 				break;
 			}
 			instr += self.run_slice((max - instr).min(4096));
@@ -1440,6 +1557,7 @@ impl Machine {
 			if self.cpu.sys.halted && !(self.cpu.interruptible() && self.irq_pending()) {
 				// warp to the next timer interrupt (PIT, local APIC or HPET)
 				let wait = self.halt_wait_ns();
+				let wait_ns = wait.ceil().max(1.0) as u64;
 				let pit_wait = self.board.hw.chip.pit.ticks_to_fire();
 				let t = ((wait * PIT_HZ / 1e9).ceil() as i64).clamp(1, pit_wait);
 				let chip = &mut self.board.hw.chip;
@@ -1447,7 +1565,8 @@ impl Machine {
 					chip.raise_irq(0);
 					chip.tick_rtc();
 				}
-				self.idle_devices(wait as u64);
+				self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(wait_ns.saturating_mul(3));
+				self.idle_devices(wait_ns);
 				done += 1;
 			}
 			if self.board.hw.reset_requested {
@@ -1832,5 +1951,119 @@ mod tests {
 		// InPort ID port returns 0xFF instead of 0xDE/0x12
 		assert_eq!(m.board.hw.io_read(0x23E, 1), 0xFF);
 		assert_eq!(m.board.hw.io_read(0x23E, 1), 0xFF);
+	}
+
+	#[test]
+	fn boot_unlockers_pit2_calibration_hpet_deadline_acpi_pm_and_bios_waits() {
+		let ram_size = 0x20_0000usize;
+		let ram = vec![0u8; ram_size];
+		let vram = vec![0u8; 16 << 20];
+		let planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+		let seed_meta = serde_json::json!({
+			"version": 1,
+			"cpu": {
+				"regs": [0, 0, 0, 0, 0x7C00u32, 0, 0, 0],
+				"eip": 0x7C00u32,
+				"eflags": 0x202u32,
+				"mmu": { "cr0": 0x10, "cr2": 0, "cr3": 0, "cr4": 0 },
+				"gdtr": { "base": 0, "limit": 0xFFFF },
+				"idtr": { "base": 0, "limit": 0x3FF },
+				"ldtr": { "selector": 0, "base": 0, "limit": 0, "access": 0 },
+				"tr": { "selector": 0, "base": 0, "limit": 0, "access": 0, "type": 0 },
+				"sregs": [0, 0, 0, 0, 0, 0],
+				"segCache": [],
+				"dr": [0, 0, 0, 0, 0, 0, 0, 0],
+				"msrs": [],
+				"halted": false,
+				"irqInhibit": false,
+				"apicId": 0,
+				"cpuCount": 1,
+				"cycles": 1000,
+				"cpl": 0,
+			},
+			"memory": { "ramSize": ram_size, "a20Enabled": true },
+			"vga": {},
+			"svga": { "lfbBase": 0xE000_0000u32, "mmioBase": 0xFEBF_1000u32 },
+			"pci": { "configAddress": 0, "devices": [] },
+			"bios": {},
+		});
+		let seed_vds = snapshot::serialize(&seed_meta, &ram, &vram, &planes).unwrap();
+		let mut disk_img = vec![0u8; 512 * 16];
+		for (i, b) in disk_img.iter_mut().enumerate() {
+			*b = (i.wrapping_mul(37) ^ 0xA5) as u8;
+		}
+		let cfg = MachineConfig { disks: vec![(0x80, Disk::new(Box::new(crate::disk::MemSource(disk_img.clone())), 0x80, false))] };
+		let mut m = Machine::restore(&seed_vds, cfg).unwrap();
+
+		// 1. PIT Channel 2 calibration on port 0x61 completes in <= 32 polls and sets bit 5.
+		m.board.hw.io_write(0x61, 1, 0x01); // Gate high, speaker off
+		m.board.hw.io_write(0x43, 1, 0xB0); // Ch2, lo/hi, mode 0
+		m.board.hw.io_write(0x42, 1, 0x9C); // 11932 (~10 ms)
+		m.board.hw.io_write(0x42, 1, 0x2E);
+		let t0_ns = m.board.hw.now_ns;
+		let mut polls = 0;
+		while polls < 64 {
+			polls += 1;
+			if m.board.hw.io_read(0x61, 1) & 0x20 != 0 {
+				break;
+			}
+		}
+		assert!(polls <= 32, "PIT Ch2 calibration should finish in <= 32 polls, took {polls}");
+		assert!(m.board.hw.now_ns - t0_ns >= 9_900_000, "PIT Ch2 calibration must advance virtual time ~10 ms");
+
+		// 2. ACPI PM_TMR runs at 1x (3.579545 MHz) under advance_devices without double-counting.
+		m.board.hw.acpi_pm.read_tick_ns = None;
+		let pm0 = m.board.hw.io_read(crate::acpi::ACPI_PM_TMR_BLK, 4);
+		m.board.hw.advance_devices(1_000_000_000, 0.0);
+		let pm1 = m.board.hw.io_read(crate::acpi::ACPI_PM_TMR_BLK, 4);
+		let delta = pm1.wrapping_sub(pm0);
+		assert!((delta as i64 - 3_579_545).abs() <= 2, "expected ~3579545 PM_TMR ticks/s, got {delta}");
+
+		// 3. HPET exact HLT deadline (no 1 ms clamp when no comparator is interrupt-enabled).
+		m.board.hw.hpet.write32(0x010, 1); // GEN_ENABLE, no TN_INT_ENB
+		let wait_no_int = m.halt_wait_ns();
+		assert!(wait_no_int > 5_000_000.0, "free-running HPET must not clamp HLT wait to 1 ms: {wait_no_int}");
+		m.board.hw.hpet.write32(0x100, 1 << 2); // Timer 0 TN_INT_ENB
+		let mc = m.board.hw.hpet.main_counter;
+		m.board.hw.hpet.write64(0x108, mc + 2000); // 200 us ahead
+		let wait_exact = m.halt_wait_ns();
+		assert!((wait_exact - 200_000.0).abs() <= 200.0, "expected ~200 us HPET deadline, got {wait_exact}");
+
+		// 4. INT 13h direct RAM multi-sector read (AH=02h) + missing-drive AH=15h instant probe.
+		m.cpu.gpr[0] = 0x0204; // AH=02h, AL=4 sectors
+		m.cpu.gpr[1] = 0x0001; // CH=0, CL=1
+		m.cpu.gpr[2] = 0x0080; // DH=0, DL=0x80
+		m.cpu.gpr[3] = 0x2000; // BX=0x2000
+		m.cpu.seg[ES].selector = 0;
+		m.cpu.seg[ES].base = 0;
+		m.board.bios.callback(&mut m.cpu, &mut m.board.hw, crate::bios::CB_INT13);
+		assert_eq!((m.cpu.gpr[0] >> 8) as u8, 0);
+		assert_eq!(&m.board.hw.ram[0x2000..0x2000 + 2048], &disk_img[0..2048]);
+
+		m.cpu.gpr[0] = 0x1500; // AH=15h Get Disk Type on missing drive 0x81
+		m.cpu.gpr[2] = 0x0081;
+		m.board.bios.callback(&mut m.cpu, &mut m.board.hw, crate::bios::CB_INT13);
+		assert_eq!((m.cpu.gpr[0] >> 8) as u8, 0);
+		assert_eq!(m.cpu.rflags & 1, 0);
+
+		// 5. INT 15h AH=86h advances virtual time + TSC without wall-clock stall; AH=83h sets flag bit 7.
+		let tsc0 = m.cpu.sys.tsc;
+		let ns0 = m.board.hw.now_ns;
+		m.cpu.gpr[0] = 0x8600;
+		m.cpu.gpr[1] = 0x0001; // CX:DX = 0x0001_86A0 = 100,000 us = 100 ms
+		m.cpu.gpr[2] = 0x86A0;
+		m.board.bios.callback(&mut m.cpu, &mut m.board.hw, crate::bios::CB_INT15);
+		assert_eq!(m.cpu.rflags & 1, 0);
+		assert_eq!(m.board.hw.now_ns - ns0, 100_000_000);
+		assert_eq!(m.cpu.sys.tsc - tsc0, 300_000_000);
+
+		m.board.hw.ram[0x3000] = 0x00;
+		m.cpu.gpr[0] = 0x8300;
+		m.cpu.gpr[1] = 0x0000;
+		m.cpu.gpr[2] = 0x2710; // 10 ms
+		m.cpu.gpr[3] = 0x3000;
+		m.board.bios.callback(&mut m.cpu, &mut m.board.hw, crate::bios::CB_INT15);
+		assert_eq!(m.cpu.rflags & 1, 0);
+		assert_eq!(m.board.hw.ram[0x3000] & 0x80, 0x80);
 	}
 }

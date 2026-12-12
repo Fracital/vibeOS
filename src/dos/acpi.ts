@@ -778,6 +778,9 @@ export interface AcpiPmOptions {
 	onSci?: () => void;
 	// Optional monotonic clock returning nanoseconds. Defaults to performance.now() * 1e6.
 	nowNs?: () => number;
+	// Optional nanoseconds added on each low-register PM_TMR read so tight busy-wait loops
+	// see the counter advance within a single execution slice.
+	readTickNs?: number;
 }
 
 export interface AcpiPmDeviceState {
@@ -804,6 +807,7 @@ export class AcpiPmDevice implements IoPortHandler {
 	private baseNs: number;
 	private manualNs = 0;
 	private lastPmTmr = 0;
+	readTickNs = 0;
 
 	constructor(options: AcpiPmOptions = {}) {
 		this.onPowerOff = options.onPowerOff;
@@ -812,6 +816,7 @@ export class AcpiPmDevice implements IoPortHandler {
 		this.onSci = options.onSci;
 		this.nowNs = options.nowNs ?? (() => performance.now() * 1_000_000);
 		this.baseNs = this.nowNs();
+		this.readTickNs = options.readTickNs && options.readTickNs > 0 ? options.readTickNs : 0;
 	}
 
 	reset(): void {
@@ -927,6 +932,8 @@ export class AcpiPmDevice implements IoPortHandler {
 			case ACPI_PM1A_CNT_BLK + 1:
 				return (this.pm1Cnt >>> 8) & 0xFF;
 			case ACPI_PM_TMR_BLK:
+				if (this.readTickNs > 0) this.manualNs += this.readTickNs;
+				return this.readPmTimer() & 0xFF;
 			case ACPI_PM_TMR_BLK + 1:
 			case ACPI_PM_TMR_BLK + 2:
 			case ACPI_PM_TMR_BLK + 3: {
@@ -988,6 +995,7 @@ export class AcpiPmDevice implements IoPortHandler {
 			case ACPI_PM1A_CNT_BLK:
 				return this.pm1Cnt & 0xFFFF;
 			case ACPI_PM_TMR_BLK:
+				if (this.readTickNs > 0) this.manualNs += this.readTickNs;
 				return this.readPmTimer() & 0xFFFF;
 			case ACPI_PM_TMR_BLK + 2:
 				return (this.readPmTimer() >>> 16) & 0xFFFF;
@@ -1023,6 +1031,7 @@ export class AcpiPmDevice implements IoPortHandler {
 			case ACPI_PM1A_EVT_BLK:
 				return ((this.pm1Sts & 0xFFFF) | ((this.pm1En & 0xFFFF) << 16)) >>> 0;
 			case ACPI_PM_TMR_BLK:
+				if (this.readTickNs > 0) this.manualNs += this.readTickNs;
 				return this.readPmTimer() >>> 0;
 			default:
 				return (this.in16(p) | (this.in16(p + 2) << 16)) >>> 0;

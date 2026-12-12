@@ -578,12 +578,15 @@ pub struct AcpiPm {
 	pub last_pm_tmr: u32,
 	/// The clock reading of the latest access (nowNs() in the TS).
 	pub clock_ns: f64,
+	/// Optional nanoseconds added on each low-register PM_TMR read so tight busy-wait
+	/// calibration loops see the counter advance within a single execution slice.
+	pub read_tick_ns: Option<f64>,
 	pub events: Vec<AcpiPmEvent>,
 }
 
 impl AcpiPm {
 	pub fn new(now_ns: f64) -> AcpiPm {
-		AcpiPm { smi_cmd: 0, pm1_sts: 0, pm1_en: 0, pm1_cnt: 0, base_ns: now_ns, manual_ns: 0.0, last_pm_tmr: 0, clock_ns: now_ns, events: Vec::new() }
+		AcpiPm { smi_cmd: 0, pm1_sts: 0, pm1_en: 0, pm1_cnt: 0, base_ns: now_ns, manual_ns: 0.0, last_pm_tmr: 0, clock_ns: now_ns, read_tick_ns: None, events: Vec::new() }
 	}
 
 	pub fn reset(&mut self) {
@@ -650,7 +653,15 @@ impl AcpiPm {
 			0x603 => (self.pm1_en >> 8) & 0xFF,
 			0x604 => self.pm1_cnt & 0xFF,
 			0x605 => (self.pm1_cnt >> 8) & 0xFF,
-			0x608..=0x60B => (self.read_pm_timer(irq) >> ((port - 0x608) * 8)) & 0xFF,
+			0x608 => {
+				if let Some(d) = self.read_tick_ns {
+					if d > 0.0 {
+						self.manual_ns += d;
+					}
+				}
+				self.read_pm_timer(irq) & 0xFF
+			}
+			0x609..=0x60B => (self.read_pm_timer(irq) >> ((port - 0x608) * 8)) & 0xFF,
 			_ => 0xFF,
 		}
 	}
@@ -686,7 +697,14 @@ impl AcpiPm {
 			0x600 => self.pm1_sts & 0xFFFF,
 			0x602 => self.pm1_en & 0xFFFF,
 			0x604 => self.pm1_cnt & 0xFFFF,
-			0x608 => self.read_pm_timer(irq) & 0xFFFF,
+			0x608 => {
+				if let Some(d) = self.read_tick_ns {
+					if d > 0.0 {
+						self.manual_ns += d;
+					}
+				}
+				self.read_pm_timer(irq) & 0xFFFF
+			}
 			0x60A => (self.read_pm_timer(irq) >> 16) & 0xFFFF,
 			// the TS splits inside the device, not through the bus
 			_ => self.in8(irq, port) | (self.in8(irq, port.wrapping_add(1)) << 8),
@@ -709,7 +727,14 @@ impl AcpiPm {
 	pub fn in32(&mut self, irq: &mut IrqSink, port: u16) -> u32 {
 		match port {
 			0x600 => (self.pm1_sts & 0xFFFF) | ((self.pm1_en & 0xFFFF) << 16),
-			0x608 => self.read_pm_timer(irq),
+			0x608 => {
+				if let Some(d) = self.read_tick_ns {
+					if d > 0.0 {
+						self.manual_ns += d;
+					}
+				}
+				self.read_pm_timer(irq)
+			}
 			_ => self.in16(irq, port) | (self.in16(irq, port.wrapping_add(2)) << 16),
 		}
 	}
@@ -794,5 +819,21 @@ impl Device for AcpiPm {
 
 	fn import_state(&mut self, v: &Value) {
 		self.import(v);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn pm_tmr_read_tick_ns_advances_busy_wait_polls() {
+		let mut pm = AcpiPm::new(0.0);
+		pm.read_tick_ns = Some(280.0);
+		let mut irq = IrqSink::default();
+		let a = pm.in32(&mut irq, ACPI_PM_TMR_BLK);
+		let b = pm.in32(&mut irq, ACPI_PM_TMR_BLK);
+		let c = pm.in32(&mut irq, ACPI_PM_TMR_BLK);
+		assert!(b > a && c > b, "expected PM_TMR to advance on polls: {a}, {b}, {c}");
 	}
 }

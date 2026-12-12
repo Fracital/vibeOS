@@ -123,6 +123,31 @@ impl Hpet {
 		((self.timers[index].config & TN_ROUTE_MASK) >> TN_ROUTE_SHIFT) as u8
 	}
 
+	/// Nanoseconds until the earliest interrupt-enabled comparator fires, or None when HPET is
+	/// disabled or no comparator has TN_INT_ENB set.
+	pub fn next_deadline_ns(&self) -> Option<f64> {
+		if !self.is_enabled() {
+			return None;
+		}
+		let mut best: Option<f64> = None;
+		for t in &self.timers {
+			if t.config & TN_INT_ENB == 0 {
+				continue;
+			}
+			let mask = if t.config & TN_32MODE != 0 { MASK32 } else { u64::MAX };
+			let m = mask as u128;
+			let cmp = (t.comparator & mask) as u128;
+			let curr = (self.main_counter & mask) as u128;
+			let dist = (cmp.wrapping_sub(curr).wrapping_sub(1) & m) + 1;
+			let ns = (dist as f64 * HPET_TICK_NS - self.ns_remainder).max(HPET_TICK_NS);
+			best = Some(match best {
+				Some(b) => b.min(ns),
+				None => ns,
+			});
+		}
+		best
+	}
+
 	/// Advances the main counter by `delta_ns` and fires every comparator it crossed.
 	pub fn tick_ns(&mut self, irq: &mut IrqSink, delta_ns: f64) {
 		if !self.is_enabled() || !(delta_ns > 0.0) {
@@ -485,5 +510,26 @@ impl Device for Hpet {
 
 	fn import_state(&mut self, v: &Value) {
 		self.import(v);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn next_deadline_ns_tracks_exact_comparator() {
+		let mut hpet = Hpet::new();
+		let mut irq = IrqSink::default();
+		assert_eq!(hpet.next_deadline_ns(), None);
+		hpet.write32(REG_GEN_CONF, GEN_ENABLE);
+		assert_eq!(hpet.next_deadline_ns(), None);
+
+		hpet.write32(REG_TIM0, TN_INT_ENB | (10 << TN_ROUTE_SHIFT));
+		hpet.write64(REG_TIM0 + 0x08, 2500);
+		assert_eq!(hpet.next_deadline_ns(), Some(250_000.0));
+
+		hpet.tick_ns(&mut irq, 100_050.0);
+		assert_eq!(hpet.next_deadline_ns(), Some(149_950.0));
 	}
 }

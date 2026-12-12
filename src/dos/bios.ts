@@ -2091,6 +2091,93 @@ export class PcBios {
 		}
 	}
 
+	// Fast contiguous linear-memory write for INT 13h multi-sector reads.
+	// Uses a single TypedArray.set() in unpaged plain RAM or 4 KiB page chunks when paging is active.
+	private writeLinearBytes(cpu: Cpu16, linBase: number, src: Uint8Array, byteLen: number): void {
+		if (byteLen <= 0) return;
+		const mem = this.memory;
+		const ram = mem.ram;
+		if (!cpu.mmu.pagingActive && !mem.hasLowMmio) {
+			const start = linBase >>> 0;
+			const end = start + byteLen;
+			if (end <= 0xA0000 || (mem.a20Enabled && start >= 0x100000 && end <= mem.ramSize)) {
+				if (src.byteLength >= byteLen) {
+					ram.set(src.subarray(0, byteLen), start);
+				} else {
+					ram.set(src, start);
+					ram.fill(0, start + src.byteLength, end);
+				}
+				return;
+			}
+		}
+		if (cpu.mmu.pagingActive && !mem.hasLowMmio) {
+			let off = 0;
+			while (off < byteLen) {
+				const lin = (linBase + off) >>> 0;
+				const pageRem = 0x1000 - (lin & 0xFFF);
+				const chunk = Math.min(pageRem, byteLen - off);
+				const phys = cpu.mmu.translateLinear(lin, true, false);
+				const p = mem.a20Enabled ? phys : ((phys & 0xFFEFFFFF) >>> 0);
+				if (p + chunk <= 0xA0000 || (p >= 0x100000 && p + chunk <= mem.ramSize)) {
+					const avail = Math.max(0, Math.min(chunk, src.byteLength - off));
+					if (avail > 0) {
+						ram.set(src.subarray(off, off + avail), p);
+					}
+					if (avail < chunk) {
+						ram.fill(0, p + avail, p + chunk);
+					}
+				} else {
+					for (let i = 0; i < chunk; i++) {
+						cpu.mmu.writeLinear8((lin + i) >>> 0, src[off + i] ?? 0, false);
+					}
+				}
+				off += chunk;
+			}
+			return;
+		}
+		for (let i = 0; i < byteLen; i++) {
+			cpu.mmu.writeLinear8((linBase + i) >>> 0, src[i] ?? 0, false);
+		}
+	}
+
+	// Fast contiguous linear-memory read for INT 13h multi-sector writes.
+	private readLinearBytes(cpu: Cpu16, linBase: number, byteLen: number): Uint8Array {
+		const mem = this.memory;
+		const ram = mem.ram;
+		if (byteLen <= 0) return new Uint8Array(0);
+		if (!cpu.mmu.pagingActive && !mem.hasLowMmio) {
+			const start = linBase >>> 0;
+			const end = start + byteLen;
+			if (end <= 0xA0000 || (mem.a20Enabled && start >= 0x100000 && end <= mem.ramSize)) {
+				return ram.slice(start, end);
+			}
+		}
+		const buf = new Uint8Array(byteLen);
+		if (cpu.mmu.pagingActive && !mem.hasLowMmio) {
+			let off = 0;
+			while (off < byteLen) {
+				const lin = (linBase + off) >>> 0;
+				const pageRem = 0x1000 - (lin & 0xFFF);
+				const chunk = Math.min(pageRem, byteLen - off);
+				const phys = cpu.mmu.translateLinear(lin, false, false);
+				const p = mem.a20Enabled ? phys : ((phys & 0xFFEFFFFF) >>> 0);
+				if (p + chunk <= 0xA0000 || (p >= 0x100000 && p + chunk <= mem.ramSize)) {
+					buf.set(ram.subarray(p, p + chunk), off);
+				} else {
+					for (let i = 0; i < chunk; i++) {
+						buf[off + i] = cpu.mmu.readLinear8((lin + i) >>> 0, false);
+					}
+				}
+				off += chunk;
+			}
+			return buf;
+		}
+		for (let i = 0; i < byteLen; i++) {
+			buf[i] = cpu.mmu.readLinear8((linBase + i) >>> 0, false);
+		}
+		return buf;
+	}
+
 	// INT 13h: Disk BIOS (CHS floppy & HDD images)
 	private handleInt13(cpu: Cpu16): void {
 		const ah = cpu.ah;
@@ -2168,6 +2255,11 @@ export class PcBios {
 				cpu.setInterruptCarry(true);
 				return;
 			}
+			if (ah === 0x15) {
+				cpu.ah = 0x00; // No such drive
+				cpu.setInterruptCarry(false);
+				return;
+			}
 			this.lastDiskStatus = 0x01; // Bad command / no drive
 			cpu.ah = 0x01;
 			cpu.setInterruptCarry(true);
@@ -2176,6 +2268,13 @@ export class PcBios {
 
 		if (ah === 0x02 || ah === 0x03 || ah === 0x04) {
 			const count = cpu.al;
+			if (count === 0) {
+				this.lastDiskStatus = 0;
+				cpu.ah = 0;
+				cpu.al = 0;
+				cpu.setInterruptCarry(false);
+				return;
+			}
 			const cyl = cpu.ch | ((cpu.cl & 0xC0) << 2);
 			const sector = cpu.cl & 0x3F;
 			const head = cpu.dh;
@@ -2201,12 +2300,10 @@ export class PcBios {
 				return;
 			}
 
-			if (ah === 0x02) { // Read sectors -> ES:BX (via MMU linear so V86 paged buffers work)
+			if (ah === 0x02) { // Read sectors -> ES:BX (contiguous fast path + V86 paged support)
 				const sectors = disk.blockDevice.readSectors(lba, count);
 				const dstBase = ((cpu.es << 4) + cpu.bx) >>> 0;
-				for (let i = 0; i < byteLen; i++) {
-					cpu.mmu.writeLinear8((dstBase + i) >>> 0, sectors[i] ?? 0, false);
-				}
+				this.writeLinearBytes(cpu, dstBase, sectors, byteLen);
 			} else if (ah === 0x03) { // Write sectors <- ES:BX
 				if (disk.readOnly || !disk.blockDevice.writeSectors) {
 					this.lastDiskStatus = 0x03; // Write protected
@@ -2216,10 +2313,7 @@ export class PcBios {
 					return;
 				}
 				const srcBase = ((cpu.es << 4) + cpu.bx) >>> 0;
-				const buf = new Uint8Array(byteLen);
-				for (let i = 0; i < byteLen; i++) {
-					buf[i] = cpu.mmu.readLinear8((srcBase + i) >>> 0, false);
-				}
+				const buf = this.readLinearBytes(cpu, srcBase, byteLen);
 				disk.blockDevice.writeSectors(lba, buf);
 			}
 			// ah === 0x04 verify succeeds if within image bounds
@@ -2324,9 +2418,7 @@ export class PcBios {
 					lba * subSectorsPerUnit,
 					count * subSectorsPerUnit
 				);
-				for (let i = 0; i < byteLen; i++) {
-					cpu.mmu.writeLinear8((linBase + i) >>> 0, sectors[i] ?? 0, false);
-				}
+				this.writeLinearBytes(cpu, linBase, sectors, byteLen);
 			} else {
 				if (disk.readOnly || !disk.blockDevice.writeSectors) {
 					this.lastDiskStatus = 0x03;
@@ -2334,10 +2426,7 @@ export class PcBios {
 					cpu.setInterruptCarry(true);
 					return;
 				}
-				const buf = new Uint8Array(byteLen);
-				for (let i = 0; i < byteLen; i++) {
-					buf[i] = cpu.mmu.readLinear8((linBase + i) >>> 0, false);
-				}
+				const buf = this.readLinearBytes(cpu, linBase, byteLen);
 				disk.blockDevice.writeSectors(lba * subSectorsPerUnit, buf);
 			}
 
@@ -2507,13 +2596,51 @@ export class PcBios {
 			cpu.setInterruptCarry(false);
 			return;
 		}
-		if (ah === 0x86) { // Wait
+		if (ah === 0x83) { // User Event Wait Interval (AL=00h set, AL=01h cancel)
+			const al = cpu.al;
+			if (al === 0x00) {
+				const us = (((cpu.cx & 0xFFFF) << 16) | (cpu.dx & 0xFFFF)) >>> 0;
+				this.advanceVirtualWait(cpu, us);
+				const flagLin = (cpu.segCache[SREG_ES].base + (cpu.bx & 0xFFFF)) >>> 0;
+				const prev = cpu.mmu.readLinear8(flagLin, false);
+				cpu.mmu.writeLinear8(flagLin, (prev | 0x80) & 0xFF, false);
+				cpu.ah = 0;
+				cpu.setInterruptCarry(false);
+				return;
+			}
+			if (al === 0x01) {
+				cpu.ah = 0;
+				cpu.setInterruptCarry(false);
+				return;
+			}
+			cpu.ah = 0x86;
+			cpu.setInterruptCarry(true);
+			return;
+		}
+		if (ah === 0x86) { // BIOS Microsecond Wait (CX:DX us): advance virtual time immediately
+			const us = (((cpu.cx & 0xFFFF) << 16) | (cpu.dx & 0xFFFF)) >>> 0;
+			this.advanceVirtualWait(cpu, us);
 			cpu.ah = 0;
 			cpu.setInterruptCarry(false);
 			return;
 		}
 		cpu.ah = 0x86;
 		cpu.setInterruptCarry(true);
+	}
+
+	private advanceVirtualWait(cpu: Cpu16, us: number): void {
+		const cappedUs = Math.min(us >>> 0, 10_000_000);
+		if (cappedUs <= 0) return;
+		cpu.cycles += Math.floor(cappedUs * 100);
+		const bdaTicks = Math.floor(cappedUs / 54_925);
+		if (bdaTicks > 0) {
+			let ticks = (this.memory.read32(BDA_TIMER_TICKS) + bdaTicks) >>> 0;
+			if (ticks >= 0x1800B0) {
+				ticks %= 0x1800B0;
+				this.memory.write8(BDA_TIMER_MIDNIGHT, 1);
+			}
+			this.memory.write32(BDA_TIMER_TICKS, ticks);
+		}
 	}
 
 	// INT 74h (IRQ 12): Consume the PS/2 auxiliary byte already read into AL by the ROM stub

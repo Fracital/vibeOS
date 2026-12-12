@@ -916,12 +916,22 @@ impl Bios {
 				self.disk_fail(cpu, hw, 0x80);
 				return;
 			}
+			if ah == 0x15 {
+				set_hi(cpu, AX, 0x00);
+				Self::set_cf(cpu, hw, false);
+				return;
+			}
 			self.disk_fail(cpu, hw, 0x01);
 			return;
 		}
 		match ah {
 			0x02..=0x04 => {
 				let count = lo(cpu, AX) as u32;
+				if count == 0 {
+					set_lo(cpu, AX, 0);
+					self.disk_ok(cpu, hw);
+					return;
+				}
 				let cl = lo(cpu, CX) as u32;
 				let cyl = hi(cpu, CX) as u32 | ((cl & 0xC0) << 2);
 				let sector = cl & 0x3F;
@@ -942,18 +952,22 @@ impl Bios {
 				}
 				let dst = ((cpu.seg[ES].selector as u64) << 4).wrapping_add(r16(cpu, BX) as u64);
 				if ah == 2 {
-					let mut buf = vec![0u8; len];
-					disk.read_sectors(lba, count, &mut buf);
-					cpu.write_linear(hw, dst, &buf);
+					if cpu.sys.paging() || !hw.read_disk_into_ram(drive, lba, count, dst) {
+						let mut buf = vec![0u8; len];
+						hw.disks.get_mut(&drive).unwrap().read_sectors(lba, count, &mut buf);
+						cpu.write_linear(hw, dst, &buf);
+					}
 				} else if ah == 3 {
-					if disk.read_only {
+					if hw.disks[&drive].read_only {
 						set_lo(cpu, AX, 0);
 						self.disk_fail(cpu, hw, 3);
 						return;
 					}
-					let mut buf = vec![0u8; len];
-					cpu.read_linear(hw, dst, &mut buf);
-					hw.disks.get_mut(&drive).unwrap().write_sectors(lba, &buf);
+					if cpu.sys.paging() || !hw.write_disk_from_ram(drive, lba, dst, len) {
+						let mut buf = vec![0u8; len];
+						cpu.read_linear(hw, dst, &mut buf);
+						hw.disks.get_mut(&drive).unwrap().write_sectors(lba, &buf);
+					}
 				}
 				set_lo(cpu, AX, count as u8);
 				self.disk_ok(cpu, hw);
@@ -1020,17 +1034,21 @@ impl Bios {
 				}
 				let len = count as usize * 512;
 				if ah == 0x42 {
-					let mut buf = vec![0u8; len];
-					hw.disks.get_mut(&drive).unwrap().read_sectors(lba, count, &mut buf);
-					cpu.write_linear(hw, lin, &buf);
+					if cpu.sys.paging() || !hw.read_disk_into_ram(drive, lba, count, lin) {
+						let mut buf = vec![0u8; len];
+						hw.disks.get_mut(&drive).unwrap().read_sectors(lba, count, &mut buf);
+						cpu.write_linear(hw, lin, &buf);
+					}
 				} else {
 					if hw.disks[&drive].read_only {
 						self.disk_fail(cpu, hw, 3);
 						return;
 					}
-					let mut buf = vec![0u8; len];
-					cpu.read_linear(hw, lin, &mut buf);
-					hw.disks.get_mut(&drive).unwrap().write_sectors(lba, &buf);
+					if cpu.sys.paging() || !hw.write_disk_from_ram(drive, lba, lin, len) {
+						let mut buf = vec![0u8; len];
+						cpu.read_linear(hw, lin, &mut buf);
+						hw.disks.get_mut(&drive).unwrap().write_sectors(lba, &buf);
+					}
 				}
 				self.disk_ok(cpu, hw);
 			}
@@ -1170,7 +1188,37 @@ impl Bios {
 				set_hi(cpu, AX, 0);
 				Self::set_cf(cpu, hw, false);
 			}
+			0x83 => {
+				match lo(cpu, AX) {
+					0x00 => {
+						// Set user event wait interval (CX:DX us, ES:BX flag byte): complete
+						// immediately in virtual time so boot polling loops never stall.
+						let us = ((r16(cpu, CX) as u64) << 16) | r16(cpu, DX) as u64;
+						Self::advance_virtual_wait(cpu, hw, us);
+						let flag_addr = Self::es_lin(cpu, r16(cpu, BX));
+						let mut b = [0u8; 1];
+						cpu.read_linear(hw, flag_addr, &mut b);
+						b[0] |= 0x80;
+						cpu.write_linear(hw, flag_addr, &b);
+						set_hi(cpu, AX, 0);
+						Self::set_cf(cpu, hw, false);
+					}
+					0x01 => {
+						// Cancel user event wait interval.
+						set_hi(cpu, AX, 0);
+						Self::set_cf(cpu, hw, false);
+					}
+					_ => {
+						set_hi(cpu, AX, 0x86);
+						Self::set_cf(cpu, hw, true);
+					}
+				}
+			}
 			0x86 => {
+				// BIOS microsecond wait (CX:DX us): advance virtual time immediately without
+				// stalling host wall-clock time.
+				let us = ((r16(cpu, CX) as u64) << 16) | r16(cpu, DX) as u64;
+				Self::advance_virtual_wait(cpu, hw, us);
 				set_hi(cpu, AX, 0);
 				Self::set_cf(cpu, hw, false);
 			}
@@ -1245,7 +1293,173 @@ impl Bios {
 				}
 				Self::set_cf(cpu, hw, false);
 			}
+			0xB1 => self.pci_bios(cpu, hw),
 			_ => Self::set_cf(cpu, hw, true),
+		}
+	}
+
+	/// Advances virtual device clocks, CPU TSC, and BDA 18.2 Hz ticks for BIOS wait calls
+	/// (INT 15h AH=83h/86h) without blocking host wall-clock time.
+	fn advance_virtual_wait(cpu: &mut Cpu, hw: &mut Hw, us: u64) {
+		let capped_us = us.min(10_000_000);
+		if capped_us == 0 {
+			return;
+		}
+		let ns = capped_us * 1000;
+		hw.advance_devices(ns, ns as f64 / 10.0);
+		cpu.sys.tsc = cpu.sys.tsc.wrapping_add(ns.saturating_mul(3));
+		let bda_ticks = (capped_us / 54_925) as u32;
+		if bda_ticks > 0 {
+			let mut t = hw.r32(BDA_TIMER_TICKS).wrapping_add(bda_ticks);
+			if t >= 0x18_00B0 {
+				t %= 0x18_00B0;
+				hw.ram[BDA_TIMER_MIDNIGHT] = 1;
+			}
+			hw.w32(BDA_TIMER_TICKS, t);
+		}
+	}
+
+	/// INT 1Ah AH=B1h: PCI BIOS 2.10 (Configuration Mechanism #1 via 0xCF8/0xCFC).
+	fn pci_bios(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
+		let al = lo(cpu, AX);
+		let pci_addr = |bus: u8, df: u8, reg: u8| -> u32 {
+			0x8000_0000 | ((bus as u32) << 16) | ((df as u32) << 8) | ((reg as u32) & 0xFC)
+		};
+		match al {
+			0x01 => {
+				cpu.gpr[DX] = (cpu.gpr[DX] & !0xFFFF_FFFF) | 0x2049_4350;
+				set_hi(cpu, AX, 0x00);
+				set_lo(cpu, AX, 0x01);
+				set16(cpu, BX, 0x0210);
+				set_lo(cpu, CX, 0x00);
+				Self::set_cf(cpu, hw, false);
+			}
+			0x02 => {
+				let want_vendor = r16(cpu, DX);
+				let want_device = r16(cpu, CX);
+				let mut idx = r16(cpu, SI);
+				if want_vendor == 0xFFFF {
+					set_hi(cpu, AX, 0x83);
+					Self::set_cf(cpu, hw, true);
+					return;
+				}
+				for dev in 0u8..32 {
+					for fn_num in 0u8..8 {
+						let df = (dev << 3) | fn_num;
+						hw.pci.io_write(0xCF8, 4, pci_addr(0, df, 0));
+						let id = hw.pci.io_read(0xCFC, 4);
+						if (id & 0xFFFF) == 0xFFFF {
+							if fn_num == 0 {
+								break;
+							}
+							continue;
+						}
+						if (id & 0xFFFF) as u16 == want_vendor && ((id >> 16) & 0xFFFF) as u16 == want_device {
+							if idx == 0 {
+								set_hi(cpu, BX, 0);
+								set_lo(cpu, BX, df);
+								set_hi(cpu, AX, 0);
+								Self::set_cf(cpu, hw, false);
+								return;
+							}
+							idx -= 1;
+						}
+						if fn_num == 0 {
+							hw.pci.io_write(0xCF8, 4, pci_addr(0, df, 0x0C));
+							let hdr = (hw.pci.io_read(0xCFC, 4) >> 16) & 0xFF;
+							if hdr & 0x80 == 0 {
+								break;
+							}
+						}
+					}
+				}
+				set_hi(cpu, AX, 0x86);
+				Self::set_cf(cpu, hw, true);
+			}
+			0x03 => {
+				let want_class = (cpu.gpr[CX] as u32) & 0x00FF_FFFF;
+				let mut idx = r16(cpu, SI);
+				for dev in 0u8..32 {
+					for fn_num in 0u8..8 {
+						let df = (dev << 3) | fn_num;
+						hw.pci.io_write(0xCF8, 4, pci_addr(0, df, 0));
+						let id = hw.pci.io_read(0xCFC, 4);
+						if (id & 0xFFFF) == 0xFFFF {
+							if fn_num == 0 {
+								break;
+							}
+							continue;
+						}
+						hw.pci.io_write(0xCF8, 4, pci_addr(0, df, 0x08));
+						let cc = (hw.pci.io_read(0xCFC, 4) >> 8) & 0x00FF_FFFF;
+						if cc == want_class {
+							if idx == 0 {
+								set_hi(cpu, BX, 0);
+								set_lo(cpu, BX, df);
+								set_hi(cpu, AX, 0);
+								Self::set_cf(cpu, hw, false);
+								return;
+							}
+							idx -= 1;
+						}
+						if fn_num == 0 {
+							hw.pci.io_write(0xCF8, 4, pci_addr(0, df, 0x0C));
+							let hdr = (hw.pci.io_read(0xCFC, 4) >> 16) & 0xFF;
+							if hdr & 0x80 == 0 {
+								break;
+							}
+						}
+					}
+				}
+				set_hi(cpu, AX, 0x86);
+				Self::set_cf(cpu, hw, true);
+			}
+			0x08 => {
+				let reg = lo(cpu, DI);
+				hw.pci.io_write(0xCF8, 4, pci_addr(hi(cpu, BX), lo(cpu, BX), reg));
+				set_lo(cpu, CX, hw.pci.io_read(0xCFC + (reg & 3) as u16, 1) as u8);
+				set_hi(cpu, AX, 0);
+				Self::set_cf(cpu, hw, false);
+			}
+			0x09 => {
+				let reg = lo(cpu, DI);
+				hw.pci.io_write(0xCF8, 4, pci_addr(hi(cpu, BX), lo(cpu, BX), reg));
+				set16(cpu, CX, hw.pci.io_read(0xCFC + (reg & 2) as u16, 2) as u16);
+				set_hi(cpu, AX, 0);
+				Self::set_cf(cpu, hw, false);
+			}
+			0x0A => {
+				let reg = lo(cpu, DI);
+				hw.pci.io_write(0xCF8, 4, pci_addr(hi(cpu, BX), lo(cpu, BX), reg));
+				cpu.gpr[CX] = (cpu.gpr[CX] & !0xFFFF_FFFF) | hw.pci.io_read(0xCFC, 4) as u64;
+				set_hi(cpu, AX, 0);
+				Self::set_cf(cpu, hw, false);
+			}
+			0x0B => {
+				let reg = lo(cpu, DI);
+				hw.pci.io_write(0xCF8, 4, pci_addr(hi(cpu, BX), lo(cpu, BX), reg));
+				hw.pci.io_write(0xCFC + (reg & 3) as u16, 1, lo(cpu, CX) as u32);
+				set_hi(cpu, AX, 0);
+				Self::set_cf(cpu, hw, false);
+			}
+			0x0C => {
+				let reg = lo(cpu, DI);
+				hw.pci.io_write(0xCF8, 4, pci_addr(hi(cpu, BX), lo(cpu, BX), reg));
+				hw.pci.io_write(0xCFC + (reg & 2) as u16, 2, r16(cpu, CX) as u32);
+				set_hi(cpu, AX, 0);
+				Self::set_cf(cpu, hw, false);
+			}
+			0x0D => {
+				let reg = lo(cpu, DI);
+				hw.pci.io_write(0xCF8, 4, pci_addr(hi(cpu, BX), lo(cpu, BX), reg));
+				hw.pci.io_write(0xCFC, 4, cpu.gpr[CX] as u32);
+				set_hi(cpu, AX, 0);
+				Self::set_cf(cpu, hw, false);
+			}
+			_ => {
+				set_hi(cpu, AX, 0x81);
+				Self::set_cf(cpu, hw, true);
+			}
 		}
 	}
 

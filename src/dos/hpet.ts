@@ -217,6 +217,26 @@ export class HpetDevice implements MmioHandler {
 		return (timer.config & HPET_TN_INT_ROUTE_MASK) >>> HPET_TN_INT_ROUTE_SHIFT;
 	}
 
+	// Nanoseconds until the earliest interrupt-enabled comparator fires, or null when disabled
+	// or when no comparator has TN_INT_ENB set.
+	nextDeadlineNs(): number | null {
+		if (!this.isEnabled()) return null;
+		let best: number | null = null;
+		for (let i = 0; i < this.timers.length; i++) {
+			const timer = this.timers[i];
+			if ((timer.config & HPET_TN_INT_ENB) === 0) continue;
+			const mask = (timer.config & HPET_TN_32MODE) !== 0 ? MASK32 : MASK64;
+			const cmp = timer.comparator & mask;
+			const curr = this.mainCounter & mask;
+			const dist = ((cmp - curr - 1n) & mask) + 1n;
+			const ns = Math.max(HPET_TICK_NS, Number(dist) * HPET_TICK_NS - this.nsRemainder);
+			if (best === null || ns < best) {
+				best = ns;
+			}
+		}
+		return best;
+	}
+
 	// Advance the HPET main counter by deltaNs nanoseconds and fire any crossed timers.
 	tick(deltaNs: number): void {
 		if (!this.isEnabled() || deltaNs <= 0) return;

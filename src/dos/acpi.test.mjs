@@ -653,3 +653,25 @@ test('HpetDevice fires one-shot, periodic, legacy-routed, and level-triggered in
 	assert.equal(irqs.length, 3);
 	assert.ok(irqs.every((e) => e.gsi === 11 && e.timerIndex === 2));
 });
+
+test('HpetDevice.nextDeadlineNs and AcpiPmDevice readTickNs unlock boot timer calibration', () => {
+	const hpet = new HpetDevice();
+	assert.equal(hpet.nextDeadlineNs(), null);
+	hpet.write32(HPET_REG_GEN_CONF, HPET_GEN_CONF_ENABLE);
+	assert.equal(hpet.nextDeadlineNs(), null, 'no comparator has INT_ENB yet');
+
+	const t0Conf = HPET_REG_TIM0_BASE + HPET_TIM_CONF_OFF;
+	const t0Cmp = HPET_REG_TIM0_BASE + HPET_TIM_CMP_OFF;
+	hpet.write32(t0Conf, HPET_TN_INT_ENB | (10 << HPET_TN_INT_ROUTE_SHIFT));
+	hpet.write64(t0Cmp, 2500n); // 250 us
+	assert.equal(hpet.nextDeadlineNs(), 250_000);
+
+	hpet.tick(100_050); // 1000 ticks + 50 ns remainder -> 1500 ticks - 50 ns = 149,950 ns
+	assert.equal(hpet.nextDeadlineNs(), 149_950);
+
+	const pm = new AcpiPmDevice({ nowNs: () => 0, readTickNs: 280 });
+	const p0 = pm.in32(ACPI_PM_TMR_BLK);
+	const p1 = pm.in32(ACPI_PM_TMR_BLK);
+	const p2 = pm.in32(ACPI_PM_TMR_BLK);
+	assert.ok(p1 > p0 && p2 > p1, 'PM_TMR advances monotonically on consecutive polls');
+});
