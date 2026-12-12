@@ -1,0 +1,68 @@
+{
+	"os": "tiny11",
+	"edits": [
+		{
+			"op": "reg-set",
+			"hive": "SYSTEM",
+			"key": "CurrentControlSet\\Control",
+			"value": "AutostartDelay",
+			"type": "dword",
+			"data": 30000,
+			"why": "services.exe (Windows 7 and later) reads Control\\AutostartDelay in milliseconds as the wait before delayed auto-start services; the default is 120000. 30000 starts the delayed services below about 30 s after the auto-start services, which is after the shell on these guests"
+		},
+		{
+			"op": "service-delay",
+			"service": "wuauserv",
+			"why": "Windows Update: the guest has no network path to Microsoft, and a scan right after logon competes with the shell; delayed auto-start moves it past the shell. Skipped where the image has it off, demand-start or already delayed"
+		},
+		{
+			"op": "service-delay",
+			"service": "UsoSvc",
+			"why": "Update Orchestrator schedules an update scan at logon; delayed auto-start moves it past the shell. Skipped where the image has it off, demand-start or already delayed"
+		},
+		{
+			"op": "service-delay",
+			"service": "WaaSMedicSvc",
+			"why": "Windows Update Medic repairs update components at logon; delayed auto-start moves it past the shell. Skipped where the image has it off, demand-start or already delayed"
+		},
+		{
+			"op": "service-delay",
+			"service": "BITS",
+			"why": "Background Intelligent Transfer only serves Windows Update and Store downloads; delayed auto-start moves it past the shell. Skipped where the image has it off, demand-start or already delayed"
+		},
+		{
+			"op": "service-delay",
+			"service": "SysMain",
+			"why": "Superfetch reads the prefetch database and preloads files at boot, disk reads the shell needs first; delayed auto-start moves it past the shell. Skipped where the image has it off, demand-start or already delayed"
+		},
+		{
+			"op": "service-delay",
+			"service": "WSearch",
+			"why": "Windows Search starts the indexer, which crawls the profile after logon; delayed auto-start moves it past the shell. Skipped where the image has it off, demand-start or already delayed"
+		},
+		{
+			"op": "service-delay",
+			"service": "WerSvc",
+			"why": "Windows Error Reporting uploads queued reports at startup; delayed auto-start moves it past the shell. Skipped where the image has it off, demand-start or already delayed"
+		},
+		{
+			"op": "service-delay",
+			"service": "DiagTrack",
+			"why": "Connected User Experiences and Telemetry collects and uploads telemetry at startup; delayed auto-start moves it past the shell. Skipped where the image has it off, demand-start or already delayed"
+		},
+		{
+			"op": "service-delay",
+			"service": "dmwappushservice",
+			"why": "WAP push message routing, a telemetry companion of DiagTrack; delayed auto-start moves it past the shell. Skipped where the image has it off, demand-start or already delayed"
+		},
+		{
+			"op": "reg-set",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\explorer.exe\\PerfOptions",
+			"value": "CpuPriorityClass",
+			"type": "dword",
+			"data": 6,
+			"why": "the process loader (Windows 7 and later) starts explorer.exe at ABOVE_NORMAL_PRIORITY_CLASS (6) so the shell wins the CPU over services that start beside it; child processes do not inherit it"
+		}
+	]
+}

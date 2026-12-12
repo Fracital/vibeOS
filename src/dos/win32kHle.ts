@@ -30,6 +30,7 @@ import type {
 } from './guestKernelHle';
 import {
 	GuestAddressSpace,
+	findKernelFromIdt,
 	IMAGE_SCN_MEM_DISCARDABLE,
 	IMAGE_SCN_MEM_EXECUTE,
 	loadModuleAt,
@@ -86,6 +87,11 @@ const BI_XDST = 0x2c;
 const MOUSE_MOVE_ABSOLUTE = 1;
 const MOUSE_WHEEL = 0x400;
 const MOUSE_INPUT_DATA_SIZE = 0x18;
+// ntddkbd.h
+const KEY_BREAK = 1;
+const KEY_E0 = 2;
+const KEY_E1 = 4;
+const KEYBOARD_INPUT_DATA_SIZE = 0x0c;
 // records win32k's DEVICEINFO holds per read
 const MAXIMUM_ITEMS_READ = 10;
 
@@ -190,6 +196,46 @@ function i32(v: number): number {
 	return v | 0;
 }
 
+// win32k.sys's base from PsLoadedModuleList (KLDR_DATA_TABLE_ENTRY: DllBase 0x18, BaseDllName
+// 0x2c on x86), read without parsing any image header, so a CR3 without session space can walk it.
+// The list head comes from the KPCR (KdVersionBlock at 0x34, its PsLoadedModuleList at 0x18) or
+// from ntoskrnl's export, ntoskrnl found through the IDT; the IDT route fails on kernels whose
+// interrupt handlers sit in a separate shadow mapping (Windows 7 with the 2018 KVA shadow).
+export function win32kBaseFromModuleList(space: GuestAddressSpace, idtBase: bigint, kpcr = 0n): bigint | null {
+	let head = 0n;
+	if (kpcr > 0n) {
+		const kdv = space.readPtr(kpcr + 0x34n);
+		if (kdv > 0n) {
+			const list = space.readPtr(kdv + 0x18n);
+			if (list > 0n && space.readPtr(list) > 0n) head = list;
+		}
+	}
+	if (head === 0n) {
+		const nt = findKernelFromIdt(space, idtBase);
+		const exp = nt?.image.exports.get('PsLoadedModuleList');
+		if (nt === null || exp === undefined || exp.forwarder) return null;
+		head = nt.base + BigInt(exp.rva);
+	}
+	let e = space.readPtr(head);
+	for (let i = 0; i < 512 && e > 0n && e !== head; i++) {
+		const len = space.readU16(e + 0x2cn);
+		const buf = space.readPtr(e + 0x30n);
+		if (len > 0 && len <= 64 && buf > 0n) {
+			const raw = space.readBytes(buf, len);
+			if (raw !== null) {
+				let name = '';
+				for (let k = 0; k < len; k += 2) name += String.fromCharCode(raw[k] | (raw[k + 1] << 8));
+				if (name.toLowerCase() === 'win32k.sys') {
+					const base = space.readPtr(e + 0x18n);
+					return base > 0n ? base : null;
+				}
+			}
+		}
+		e = space.readPtr(e);
+	}
+	return null;
+}
+
 function findBytes(hay: Uint8Array, needle: number[]): number {
 	outer: for (let i = 0; i + needle.length <= hay.length; i++) {
 		for (let k = 0; k < needle.length; k++) if (hay[i + k] !== needle[k]) continue outer;
@@ -240,10 +286,15 @@ export class Win32kHle {
 	// RAM was replaced: every trap is gone (the trap manager forgot them) and win32k is found again.
 	reset(): void {
 		this.mod = null;
+		this.listedBase = -1n;
 		this.unresolvable.clear();
 		this.mouseQueue.length = 0;
 		this.mouseButtons = 0;
 		this.hostOwnsMouse = false;
+		this.keyQueue.length = 0;
+		this.keyPrefix = 0;
+		this.keyDoorbells = 0;
+		this.hostOwnsKeyboard = false;
 		for (const s of this.targets.values()) s.trap = null;
 		this.returnTraps.clear();
 		this.pendingDiffs.length = 0;
@@ -254,7 +305,7 @@ export class Win32kHle {
 	// win32k.sys in this address space, or null while session space is not mapped. The fixed
 	// bases cover NT 4.0, 2000, XP and 2003; Vista and later place session images elsewhere (Windows
 	// 7 x86 near 0x95500000) and export PsLoadedModuleList, which `modules` walks.
-	locate(space: GuestAddressSpace, modules?: () => GuestModule[]): GuestModule | null {
+	locate(space: GuestAddressSpace, listed?: () => bigint | null): GuestModule | null {
 		for (const base of WIN32K_BASES) {
 			for (let va = base; va < base + WIN32K_SEARCH; va += WIN32K_SEARCH_STEP) {
 				if (space.readU16(va) !== 0x5a4d) continue;
@@ -262,14 +313,20 @@ export class Win32kHle {
 				if (mod !== null && mod.name === 'win32k.sys') return mod;
 			}
 		}
-		// the module list walk parses every driver header, so it runs on every 8th attempt only
-		if (modules === undefined || (this.locateAttempts++ & 7) !== 0) return null;
-		const listed = modules().find((m) => m.name === 'win32k.sys');
-		if (listed === undefined || space.readU16(listed.base) !== 0x5a4d) return null;
-		return listed;
+		// the module list is walked through any CR3 (the kernel maps it everywhere) and its answer
+		// kept, because the address space that walks it need not map session space
+		if (this.listedBase < 0n) {
+			const base = listed?.() ?? null;
+			if (base === null) return null;
+			this.listedBase = base;
+			this.log?.(`win32k HLE: PsLoadedModuleList has win32k.sys at 0x${base.toString(16)}`);
+		}
+		if (space.readU16(this.listedBase) !== 0x5a4d) return null;
+		const mod = loadModuleAt(space, this.listedBase, 'win32k.sys');
+		return mod;
 	}
 
-	private locateAttempts = 0;
+	private listedBase = -1n;
 
 	// whether the current address space maps win32k's image header
 	mapsWin32k(space: GuestAddressSpace): boolean {
@@ -284,24 +341,20 @@ export class Win32kHle {
 		return true;
 	}
 
-	// a poll is worth running: win32k is not found yet, or this space maps it
-	mapsWin32kOrUnknown(space: GuestAddressSpace): boolean {
-		return this.mod === null || this.mapsWin32k(space);
-	}
-
 	// Called from GuestKernelHle.poll with the current paging state. Cheap when nothing changed:
 	// a translation of the image base plus three per trap.
-	poll(space: GuestAddressSpace, executed: number, modules?: () => GuestModule[]): void {
+	// Answers false when this address space does not map win32k, so the caller can try another.
+	poll(space: GuestAddressSpace, executed: number, listed?: () => bigint | null): boolean {
 		this.sinceRevalidate += executed;
-		if (space.is64 || space.paging.longMode) return;
+		if (space.is64 || space.paging.longMode) return false;
 		this.cr4 = space.paging.cr4;
 		if (this.mod === null) {
-			const m = this.locate(space, modules);
-			if (m === null) return;
+			const m = this.locate(space, listed);
+			if (m === null) return false;
 			this.mod = m;
 			this.log?.(`win32k HLE: win32k.sys at 0x${m.base.toString(16)}`);
 		}
-		if (!this.mapsWin32k(space)) return;
+		if (!this.mapsWin32k(space)) return false;
 		this.polls++;
 		this.traps.revalidate(
 			() => space,
@@ -315,6 +368,7 @@ export class Win32kHle {
 					: this.installScanned(space, s.target, s.target.scan);
 			if (s.trap !== null) this.log?.(`win32k HLE: trapped ${s.trap.spec.name} at 0x${s.trap.va.toString(16)}`);
 		}
+		return true;
 	}
 
 	private installExport(space: GuestAddressSpace, t: Win32kTarget): GuestHleTrap | null {
@@ -797,6 +851,79 @@ export class Win32kHle {
 		return 'decline';
 	}
 
+	// Keyboard: ProcessKeyboardInput(PDEVICEINFO) gets the KEYBOARD_INPUT_DATA records the same way.
+	// Host keys queue as records and one PS/2 key per batch rings the guest: i8042prt and kbdclass
+	// complete win32k's read with that key, and the trap hands win32k up to ten queued records in
+	// its place, so a burst of keys costs one interrupt and one read instead of one per byte.
+	// While the host owns the keyboard, every record the guest delivers is a doorbell.
+
+	isKeyboardTrapped(): boolean {
+		return this.targets.get('ProcessKeyboardInput')?.trap?.active ?? false;
+	}
+
+	// set by the machine: puts scancode bytes in the 8042 output queue (the doorbell)
+	ringKeyboard: ((bytes: number[]) => void) | null = null;
+
+	// One set 1 scancode byte from the host (0xE0 and 0xE1 prefixes as their own bytes).
+	pushScancode(byte: number): void {
+		const b = byte & 0xff;
+		if (b === 0xe0 || b === 0xe1) {
+			this.keyPrefix = b;
+			return;
+		}
+		const flags =
+			(b & 0x80 ? KEY_BREAK : 0) |
+			(this.keyPrefix === 0xe0 ? KEY_E0 : 0) |
+			(this.keyPrefix === 0xe1 ? KEY_E1 : 0);
+		const bytes = this.keyPrefix === 0xe0 ? [0xe0, b] : [b];
+		this.keyPrefix = 0;
+		this.hostOwnsKeyboard = true;
+		this.keyQueue.push({ makeCode: b & 0x7f, flags, bytes });
+		if (this.keyQueue.length > 256) this.keyQueue.splice(0, this.keyQueue.length - 256);
+		this.ringIfIdle();
+	}
+
+	pendingKeyRecords(): number {
+		return this.keyQueue.length;
+	}
+
+	private ringIfIdle(): void {
+		if (this.keyDoorbells > 0 || this.keyQueue.length === 0 || this.ringKeyboard === null) return;
+		this.keyDoorbells++;
+		this.ringKeyboard(this.keyQueue[0].bytes);
+	}
+
+	private readonly keyQueue: { makeCode: number; flags: number; bytes: number[] }[] = [];
+	private keyPrefix = 0;
+	private keyDoorbells = 0;
+	private hostOwnsKeyboard = false;
+
+	// ProcessKeyboardInput(PDEVICEINFO pDeviceInfo)
+	private processKeyboardInput(ctx: GuestHleCallContext): GuestHleResult {
+		if (!this.hostOwnsKeyboard) return 'decline';
+		const info = ctx.argU32(0);
+		if (info === 0) return 'decline';
+		const iosbOff = Number(ctx.trap.data.iosb);
+		const dataOff = Number(ctx.trap.data.data);
+		if (i32(ctx.readU32(info + iosbOff)) < 0) return 'decline';
+		const guestRecords = Math.floor(ctx.readU32(info + iosbOff + 4) / KEYBOARD_INPUT_DATA_SIZE);
+		const q = this.keyQueue;
+		const n = Math.min(q.length, MAXIMUM_ITEMS_READ);
+		const buf = new Uint8Array(n * KEYBOARD_INPUT_DATA_SIZE);
+		const dv = new DataView(buf.buffer);
+		for (let k = 0; k < n; k++) {
+			// UnitId, MakeCode, Flags, Reserved, ExtraInformation
+			dv.setUint16(k * KEYBOARD_INPUT_DATA_SIZE + 2, q[k].makeCode, true);
+			dv.setUint16(k * KEYBOARD_INPUT_DATA_SIZE + 4, q[k].flags, true);
+		}
+		if (n > 0) ctx.writeBytes(info + dataOff, buf);
+		ctx.writeU32(info + iosbOff + 4, buf.length);
+		q.splice(0, n);
+		this.keyDoorbells = Math.max(0, this.keyDoorbells - Math.max(1, guestRecords));
+		this.ringIfIdle();
+		return 'decline';
+	}
+
 	// ---------------------------------------------------------------------------------------
 	// GDI: guest memory and VRAM
 	// ---------------------------------------------------------------------------------------
@@ -982,7 +1109,7 @@ export class Win32kHle {
 	// vSrcOpaqCopyS1D32(pjSrcIn, SrcLeft, DeltaSrcIn, pjDstIn, DstLeft, DstRight, DeltaDstIn, cy,
 	// uF, uB, pSurf): expands a 1bpp source (glyphs, mono bitmaps) into a 32bpp destination, set
 	// bits uF and clear bits uB. Opaque text in Notepad and every menu and dialog goes through it.
-	private opaqueS1D32(ctx: GuestHleCallContext, target: Win32kTarget): GuestHleResult {
+	private opaqueS1D32(ctx: GuestHleCallContext, target: Win32kTarget, transparent = false): GuestHleResult {
 		const pjSrc = ctx.argU32(0);
 		const srcLeft = i32(ctx.argU32(1));
 		const deltaSrc = i32(ctx.argU32(2));
@@ -1017,16 +1144,20 @@ export class Win32kHle {
 			srcRows.push(this.readGuest(ctx, (pjSrc + (srcLeft >> 3) + y * deltaSrc) >>> 0, srcBytes));
 		for (let y = 0; y < cy; y++) {
 			const bits = srcRows[y];
+			const va = (pjDst + dstLeft * 4 + y * deltaDst) >>> 0;
+			// transparent: clear bits keep the destination, so the row starts as the guest's own
+			if (transparent) row.set(this.readGuest(ctx, va, cx * 4));
 			for (let i = 0; i < cx; i++) {
 				const b = ix + i;
 				const c = ((bits[b >> 3] >> (7 - (b & 7))) & 1) << 2;
+				if (transparent && c === 0) continue;
 				const o = i * 4;
 				row[o] = fb[c];
 				row[o + 1] = fb[c + 1];
 				row[o + 2] = fb[c + 2];
 				row[o + 3] = fb[c + 3];
 			}
-			rows.push({ va: (pjDst + dstLeft * 4 + y * deltaDst) >>> 0, len: cx * 4 });
+			rows.push({ va, len: cx * 4 });
 			out.push(row.slice());
 		}
 		if (this.diffMode) {
@@ -1228,6 +1359,35 @@ export class Win32kHle {
 					handler: (ctx) => this.processMouseInput(ctx),
 				},
 			},
+			{
+				// not exported: its entry, then mov edi,[esi+iosb.Information] and
+				// lea eax,[esi+keyboard.Data] (0x2C and 0x70 on XP SP3)
+				name: 'ProcessKeyboardInput',
+				group: 'input',
+				scan: '8bff558bec 53 56 57 e8???????? a1???????? 85c0 8b7508 74?? 8378??00 77?? 8b7e?? 8d46??',
+				spec: {
+					name: 'win32k.sys!ProcessKeyboardInput',
+					convention: 'stdcall',
+					argCount: 1,
+					signatures: ['8bff558bec'],
+					mayDecline: true,
+					prepare: (entry) => {
+						const at = findBytes(entry, [0x03, 0xf8, 0x3b, 0xc7]);
+						if (
+							at < 6 ||
+							entry[at - 6] !== 0x8b ||
+							entry[at - 5] !== 0x7e ||
+							entry[at - 3] !== 0x8d ||
+							entry[at - 2] !== 0x46
+						)
+							return null;
+						const iosb = entry[at - 4] - 4;
+						const data = entry[at - 1];
+						return iosb > 0 && data > iosb ? { iosb, data } : null;
+					},
+					handler: (ctx) => this.processKeyboardInput(ctx),
+				},
+			},
 			this.gdiTarget(
 				'vSrcAlignCopyMemory',
 				'8bff558bec 8b450c 8b4d08 3bc1 72',
@@ -1241,6 +1401,13 @@ export class Win32kHle {
 				1,
 				null,
 				(ctx, t) => this.srcCopyS32D32(ctx, t)
+			),
+			this.gdiTarget(
+				'vSrcTranCopyS1D32',
+				'8bff558bec 8b450c 8b4d18 8b5514 53 56 8b7520 57 8bf8 c1f803 034508 8d148a',
+				11,
+				null,
+				(ctx, t) => this.opaqueS1D32(ctx, t, true)
 			),
 			this.gdiTarget(
 				'vSrcOpaqCopyS1D32',

@@ -110,7 +110,15 @@ int ensure_asset_file(const char *path)
     return 1;
 }
 
+static unsigned g_arrivals;
+
+/* an embedder's remote image fetcher finished a download (vibe_html_asset_arrived) */
+void vibe_html_asset_arrived(void)
+{
+    g_arrivals++;
+}
+
 unsigned asset_arrival_generation(void)
 {
-    return 0;
+    return g_arrivals;
 }

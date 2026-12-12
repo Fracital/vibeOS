@@ -291,3 +291,42 @@ test('5. preloadPacks (.vpack.br) and syncPackLoader lazy loading', async () => 
 	assert.deepEqual(devSync.readSectors(0, 1), makePatternSector(42));
 	assert.equal(loaderCalls, 1, 'syncPackLoader should cache decoded pack after first call');
 });
+
+test('PackReadAhead follows disk order, grows its window, and resets on a seek', async () => {
+	const { PackReadAhead } = await import('./catalogExtentBlockDevice.ts');
+	// 64 extents of 1,024 sectors; pack ids interleave against disk order (0, 5, 2, 7, 4, 1, ...)
+	const extentCount = 64;
+	const packCount = 8;
+	const extents = new Uint32Array(extentCount * EXTENT_STRIDE);
+	const order = [];
+	for (let i = 0; i < extentCount; i++) {
+		const packId = (i * 5) % packCount;
+		order.push(packId);
+		extents.set([i * 1024, 1024, packId, Math.floor(i / packCount) * 1024 * 512], i * EXTENT_STRIDE);
+	}
+	const dev = new CatalogExtentBlockDevice({
+		totalSectors: extentCount * 1024,
+		packUrls: Array.from({ length: packCount }, (_, i) => `p${i}.vpack`),
+		extents,
+	});
+	const ra = new PackReadAhead(dev, { minWindowSectors: 1024, maxWindowSectors: 4096, maxPacks: 3 });
+	// the first read starts no read-ahead; a run of two does, with the next pack on disk
+	assert.deepEqual(ra.note(0, 512), []);
+	assert.deepEqual(ra.note(512, 512), [order[1]]);
+	// the window doubles: 2,048 sectors past sector 1,536 cover extents 1, 2 and 3
+	assert.deepEqual(ra.note(1024, 512), [order[1], order[2], order[3]]);
+	// loaded packs drop out of the answer, and maxPacks bounds it
+	dev.setPackData(order[1], new Uint8Array(0));
+	const ahead = ra.note(1536, 512);
+	assert.ok(ahead.length <= 3);
+	assert.ok(!ahead.includes(order[1]));
+	assert.deepEqual(ahead, [order[2], order[3], order[4]].filter((p) => p !== order[1]).slice(0, 3));
+	const epoch = ra.epoch;
+	// a seek starts over and moves the epoch so the caller can cancel what is in flight
+	assert.deepEqual(ra.note(40_000, 512), []);
+	assert.equal(ra.epoch, epoch + 1);
+	assert.deepEqual(ra.note(40_512, 512).length, 1);
+	// a chunk read twice keeps the run going
+	assert.equal(ra.note(40_512, 512).length > 0, true);
+	assert.equal(ra.epoch, epoch + 1);
+});

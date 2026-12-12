@@ -4,6 +4,7 @@
 // Windows 98 SE, ME, 2000, XP, 7, 10, and 11 recognize both natively via uhcd.sys/usbuhci.sys + hidusb.sys + mouhid.sys/kbdhid.sys.
 
 import type { DosMemory, IoPortHandler } from './memory';
+import type { UsbMassStorageDevice } from './usbMassStorage';
 
 export const USB_UHCI_VENDOR_ID = 0x8086;
 export const USB_UHCI_DEVICE_ID = 0x7020;
@@ -506,6 +507,10 @@ export class UsbHidTablet implements IoPortHandler {
 	private kbCtrlData: Uint8Array = new Uint8Array(0);
 	private kbCtrlOffset = 0;
 
+	// USB mass storage on root port 2 (replaces the keyboard there while attached; UHCI has two
+	// root ports and no hub is emulated)
+	private storage: UsbMassStorageDevice | null = null;
+
 	// Absolute pointer state (0..32767)
 	private absX = 0;
 	private absY = 0;
@@ -585,12 +590,32 @@ export class UsbHidTablet implements IoPortHandler {
 		this.frBaseAdd = 0x00000000;
 		this.sofMod = 0x40;
 		this.portSc1 = UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE;
-		this.portSc2 = this.keyboardEnabled
+		this.portSc2 = this.port2Present()
 			? (UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE)
 			: UHCI_PORT_ALWAYS_ONE;
 		this.irqAsserted = false;
 		this.resetDevice();
 		this.resetKeyboardDevice();
+		this.storage?.reset();
+	}
+
+	// plugs a USB drive into root port 2, or unplugs it with null; the connect status change bit
+	// makes the guest hub driver enumerate it
+	attachMassStorage(device: UsbMassStorageDevice | null): void {
+		this.storage = device;
+		device?.reset();
+		this.resetKeyboardDevice();
+		this.portSc2 = this.port2Present()
+			? (UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE)
+			: (UHCI_PORT_CSC | UHCI_PORT_ALWAYS_ONE);
+	}
+
+	getMassStorage(): UsbMassStorageDevice | null {
+		return this.storage;
+	}
+
+	private port2Present(): boolean {
+		return this.storage !== null || this.keyboardEnabled;
 	}
 
 	setKeyboardEnabled(enabled: boolean): void {
@@ -1017,10 +1042,13 @@ export class UsbHidTablet implements IoPortHandler {
 		const maxLen = rawMaxLen === 0x7FF ? 0 : rawMaxLen + 1;
 
 		const port1Enabled = (this.portSc1 & UHCI_PORT_PE) !== 0;
-		const port2Enabled = this.keyboardEnabled && (this.portSc2 & UHCI_PORT_PE) !== 0;
-		let target: 'tablet' | 'keyboard' | null = null;
+		const port2On = (this.portSc2 & UHCI_PORT_PE) !== 0;
+		const port2Enabled = this.keyboardEnabled && this.storage === null && port2On;
+		let target: 'tablet' | 'keyboard' | 'storage' | null = null;
 		if (port1Enabled && devAddr === this.devAddress) {
 			target = 'tablet';
+		} else if (this.storage !== null && port2On && devAddr === this.storage.address) {
+			target = 'storage';
 		} else if (port2Enabled && devAddr === this.kbDevAddress) {
 			target = 'keyboard';
 		}
@@ -1040,7 +1068,32 @@ export class UsbHidTablet implements IoPortHandler {
 		let stalled = false;
 		let nak = false;
 
-		if (target === 'tablet') {
+		if (target === 'storage') {
+			const dev = this.storage!;
+			const inRam = (len: number): boolean => !!ram && bufPtr >= 0 && bufPtr + len <= ram.byteLength;
+			if (pid === USB_PID_SETUP) {
+				if (endpt === 0 && inRam(8) && dev.setup(ram!.subarray(bufPtr, bufPtr + 8))) actLen = Math.min(8, maxLen);
+				else stalled = true;
+			} else if (pid === USB_PID_IN) {
+				const res = endpt === 0 ? dev.controlIn(maxLen) : dev.bulkIn(endpt, maxLen);
+				if (res === 'nak') nak = true;
+				else if (res === 'stall') stalled = true;
+				else {
+					if (res.length > 0 && inRam(res.length)) ram!.set(res, bufPtr);
+					actLen = res.length;
+				}
+			} else if (pid === USB_PID_OUT) {
+				if (endpt === 0) {
+					actLen = maxLen;
+				} else {
+					const data = maxLen > 0 && inRam(maxLen) ? ram!.slice(bufPtr, bufPtr + maxLen) : new Uint8Array(0);
+					if (dev.bulkOut(endpt, data) === 'stall') stalled = true;
+					else actLen = maxLen;
+				}
+			} else {
+				stalled = true;
+			}
+		} else if (target === 'tablet') {
 			if (endpt === 0) {
 				if (pid === USB_PID_SETUP) {
 					if (this.handleSetupPacket(bufPtr)) {
@@ -1260,8 +1313,9 @@ export class UsbHidTablet implements IoPortHandler {
 				if ((v & UHCI_CMD_GRESET) !== 0) {
 					this.resetDevice();
 					this.resetKeyboardDevice();
+					this.storage?.reset();
 					this.portSc1 = UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE;
-					this.portSc2 = this.keyboardEnabled
+					this.portSc2 = this.port2Present()
 						? (UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE)
 						: UHCI_PORT_ALWAYS_ONE;
 				}
@@ -1330,7 +1384,7 @@ export class UsbHidTablet implements IoPortHandler {
 				break;
 			}
 			case UHCI_REG_PORTSC2: {
-				if (!this.keyboardEnabled) {
+				if (!this.port2Present()) {
 					// Port 2 has no attached device; only allow clearing W1C change bits.
 					this.portSc2 = ((this.portSc2 & ~(v & (UHCI_PORT_CSC | UHCI_PORT_PEC))) | UHCI_PORT_ALWAYS_ONE) & 0xFFFF;
 					break;
@@ -1356,9 +1410,10 @@ export class UsbHidTablet implements IoPortHandler {
 				if ((v & UHCI_PORT_SUSP) !== 0) next |= UHCI_PORT_SUSP;
 				else next &= ~UHCI_PORT_SUSP;
 
-				// Falling edge of Port Reset resets the attached USB HID Boot Keyboard to address 0.
+				// Falling edge of Port Reset resets the device on port 2 to address 0.
 				if (prevReset && !nextReset) {
 					this.resetKeyboardDevice();
+					this.storage?.reset();
 				}
 				this.portSc2 = (next | UHCI_PORT_CCS | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE) & 0xFFFF;
 				break;

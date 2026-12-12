@@ -37,7 +37,9 @@ const TSR_PTX = 0x01;
 const RSR_PRX = 0x01;
 
 const MIN_ETH_FRAME_BYTES = 60;
-const MAX_ETH_FRAME_BYTES = 1518;
+// 1514 bytes plus a 4-byte 802.1Q tag and the 4-byte FCS budget; a longer frame is dropped whole,
+// because cutting it to length left a packet whose IP and TCP lengths disagree with the frame
+const MAX_ETH_FRAME_BYTES = 1522;
 
 export interface Ne2000Options {
 	mac?: Uint8Array | number[];
@@ -92,7 +94,11 @@ export class Ne2000Nic implements IoPortHandler {
 	private config3 = 0;
 
 	private irqAsserted = false;
-	private readonly txScratch = new Uint8Array(2048);
+	// a transmit may cover the whole 16 KiB buffer: the DP8390 sends TBCR bytes without a length
+	// check, and a guest with a raised MTU ("jumbo-ish" 1600..9000 byte frames) relies on that
+	private readonly txScratch = new Uint8Array(NE2000_SRAM_SIZE);
+	// CNTR2, frames lost to a full ring or dropped as oversize; clears when read
+	private missedPackets = 0;
 
 	constructor(options?: Ne2000Options) {
 		const defaultMac = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
@@ -224,7 +230,11 @@ export class Ne2000Nic implements IoPortHandler {
 		const pstop = this.pstop;
 		if (pstart < 0x40 || pstop > 0x80 || pstop <= pstart) return false;
 
-		const rawLen = Math.min(frame.length, MAX_ETH_FRAME_BYTES);
+		if (frame.length > MAX_ETH_FRAME_BYTES) {
+			this.missedPackets = (this.missedPackets + 1) & 0xFF;
+			return false;
+		}
+		const rawLen = frame.length;
 		const paddedLen = rawLen < MIN_ETH_FRAME_BYTES ? MIN_ETH_FRAME_BYTES : rawLen;
 		const totalLen = paddedLen + 4; // 4-byte DP8390 RX header + padded Ethernet frame
 		const pagesNeeded = (totalLen + 255) >>> 8;
@@ -236,6 +246,7 @@ export class Ne2000Nic implements IoPortHandler {
 		const bnry = this.bnry;
 		const availPages = cur < bnry ? bnry - cur : ringPages - (cur - bnry);
 		if (availPages <= pagesNeeded) {
+			this.missedPackets = (this.missedPackets + 1) & 0xFF;
 			this.isr |= NE2000_ISR_OVW;
 			if (!deferIrq) this.updateIrq();
 			return false;
@@ -419,7 +430,11 @@ export class Ne2000Nic implements IoPortHandler {
 				case 0x0C: return this.rsr;
 				case 0x0D: return 0x00; // CNTR0
 				case 0x0E: return 0x00; // CNTR1
-				case 0x0F: return 0x00; // CNTR2
+				case 0x0F: { // CNTR2 (missed packets)
+					const n = this.missedPackets;
+					this.missedPackets = 0;
+					return n;
+				}
 				default: return 0xFF;
 			}
 		}

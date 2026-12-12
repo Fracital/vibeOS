@@ -968,6 +968,7 @@ export class LiberNtDllPack {
 
 	private invokeStdcallCb: ((fnAddr: number, args: number[]) => Promise<number>) | null = null;
 	private readonly bandSiteBands = new Map<number, number[]>();
+	private readonly bandSiteRebars = new Map<number, number>();
 	private readonly registeredClassFactories = new Map<string, { factory: number; cookie: number }>();
 	private nextComClassCookie = 1;
 
@@ -1053,6 +1054,49 @@ export class LiberNtDllPack {
 		mem.writeU32(pIfRow + 580, stats.outUcastPkts >>> 0); // dwOutUcastPkts
 		mem.writeU32(pIfRow + 600, descr.length + 1); // dwDescrLen
 		mem.writeCString(pIfRow + 604, descr, 256); // bDescr
+	}
+
+	// IOleWindow::GetWindow of a guest COM object (CBandSite reads its parent
+	// window from the desk bar site this way)
+	private async oleWindowOf(mem: GuestMemory, punk: number): Promise<number> {
+		if (!this.invokeStdcallCb) return 0;
+		const vt = mem.readU32(punk) >>> 0;
+		const qi = vt !== 0 ? (mem.readU32(vt) >>> 0) : 0;
+		if (qi === 0) return 0;
+		const scratch = mem.heapAlloc(24, true);
+		try {
+			// IID_IOleWindow = {00000114-0000-0000-C000-000000000046}
+			mem.writeU32(scratch, 0x0000_0114);
+			mem.writeU32(scratch + 4, 0);
+			mem.writeU32(scratch + 8, 0x0000_00c0);
+			mem.writeU32(scratch + 12, 0x4600_0000);
+			const hr = await this.invokeStdcallCb(qi, [punk, scratch, scratch + 16]);
+			const pow = hr === 0 ? (mem.readU32(scratch + 16) >>> 0) : 0;
+			if (pow === 0) return 0;
+			const owVt = mem.readU32(pow) >>> 0;
+			const getWindow = owVt !== 0 ? (mem.readU32(owVt + 12) >>> 0) : 0;
+			const release = owVt !== 0 ? (mem.readU32(owVt + 8) >>> 0) : 0;
+			mem.writeU32(scratch + 20, 0);
+			if (getWindow !== 0) await this.invokeStdcallCb(getWindow, [pow, scratch + 20]);
+			if (release !== 0) await this.invokeStdcallCb(release, [pow]);
+			return mem.readU32(scratch + 20) >>> 0;
+		} finally {
+			mem.heapFree(scratch);
+		}
+	}
+
+	// creates a window through the guest's own user32!CreateWindowExW thunk, so
+	// it lands in the window manager like any window the program made
+	private async createGuestChildWindow(mem: GuestMemory, className: string, parent: number, style: number): Promise<number> {
+		if (!this.invokeStdcallCb || !this.imports) return 0;
+		const thunk = this.imports.register('user32.dll', 'CreateWindowExW').thunkAddr;
+		const name = mem.heapAlloc((className.length + 1) * 2, true);
+		for (let i = 0; i < className.length; i++) mem.writeU16(name + i * 2, className.charCodeAt(i));
+		try {
+			return (await this.invokeStdcallCb(thunk, [0, name, 0, style >>> 0, 0, 0, 0, 0, parent, 0, 0, 0])) >>> 0;
+		} finally {
+			mem.heapFree(name);
+		}
 	}
 
 	private getOrCreateComVtable(mem: GuestMemory, ifaceName: string, methods: readonly string[]): number {
@@ -3763,13 +3807,32 @@ export class LiberNtDllPack {
 				returnStdcall(cpu, S_FALSE, 2);
 				return true;
 			case 'IDeskBarClient::GetWindow': {
+				// the band site's rebar: bands (the 9x to XP task switcher, Quick
+				// Launch) create their windows as its children. A made-up handle
+				// here left MSTaskSwWClass parented to no window, so it rendered as
+				// a stray top-level strip at the top of the desktop.
+				const self = readArg(cpu, 0);
 				const phwnd = readArg(cpu, 1);
-				if (phwnd !== 0) mem.writeU32(phwnd, 0x0001_f001);
+				const key = (self !== 0 ? (mem.readU32(self + 8) >>> 0) : 0) || self;
+				if (phwnd !== 0) mem.writeU32(phwnd, this.bandSiteRebars.get(key) ?? 0);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IDeskBarClient::SetDeskBarSite': {
+				const self = readArg(cpu, 0);
+				const punkSite = readArg(cpu, 1) >>> 0;
+				const key = (self !== 0 ? (mem.readU32(self + 8) >>> 0) : 0) || self;
+				if (punkSite !== 0 && !this.bandSiteRebars.has(key) && this.invokeStdcallCb && this.imports) {
+					const parent = await this.oleWindowOf(mem, punkSite);
+					if (parent !== 0) {
+						const rebar = await this.createGuestChildWindow(mem, 'ReBarWindow32', parent, 0x5600_064c);
+						if (rebar !== 0) this.bandSiteRebars.set(key, rebar);
+					}
+				}
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
 			case 'IDeskBarClient::ContextSensitiveHelp':
-			case 'IDeskBarClient::SetDeskBarSite':
 			case 'IDeskBarClient::SetModeDBC':
 			case 'IDeskBarClient::UIActivateDBC':
 				returnStdcall(cpu, S_OK, 2);

@@ -84,9 +84,10 @@ test('82540EM replaces the RTL8029 on the PCI bus and in the $PIR table', () => 
 	assert.equal(vm.nicModel, 'ne2k');
 	assert.equal(pciRead32(vm, 3, 0) & 0xffff, 0x10ec);
 	vm.setNicModel('e1000');
-	assert.equal(pciRead32(vm, 3, 0), 0xffffffff, 'RTL8029 function gone');
+	assert.equal(E1000_PCI_SLOT, 3, 'the 82540EM takes the RTL8029 slot, as on QEMU');
 	assert.equal(pciRead32(vm, E1000_PCI_SLOT, 0), ((E1000_DEVICE_ID << 16) | 0x8086) >>> 0);
-	assert.equal(pciRead32(vm, E1000_PCI_SLOT, 0x2c), 0x001e8086, 'subsystem 8086:001E');
+	assert.equal(pciRead32(vm, E1000_PCI_SLOT, 0x2c), 0x11001af4, 'subsystem 1AF4:1100');
+	assert.equal(pciRead32(vm, E1000_PCI_SLOT, 0x08) & 0xff, 0x03, 'revision 03');
 	assert.equal(pciRead32(vm, E1000_PCI_SLOT, 0x08) >>> 8, 0x020000, 'ethernet class');
 	const bar0 = pciRead32(vm, E1000_PCI_SLOT, 0x10);
 	assert.equal(bar0 & 1, 0, 'BAR0 memory');
@@ -98,7 +99,7 @@ test('82540EM replaces the RTL8029 on the PCI bus and in the $PIR table', () => 
 	assert.equal((~(vm.memory.in32(0xcfc) & ~3) + 1) >>> 0, E1000_IO_SIZE, 'I/O BAR size');
 	vm.memory.out32(0xcfc, bar1);
 
-	// $PIR has a slot 6 entry whose INTA bitmap is the adapter's IRQ
+	// $PIR has a slot 3 entry whose INTA bitmap is the adapter's IRQ
 	const ram = vm.memory.ram;
 	const len = ram[PIR_ROM_PHYS + 6] | (ram[PIR_ROM_PHYS + 7] << 8);
 	let found = false;
@@ -107,10 +108,10 @@ test('82540EM replaces the RTL8029 on the PCI bus and in the $PIR table', () => 
 		found = true;
 		assert.equal(ram[e + 3] | (ram[e + 4] << 8), 1 << vm.e1000.irq);
 	}
-	assert.ok(found, 'slot 6 routed');
+	assert.ok(found, 'slot 3 routed');
+	assert.equal(vm.e1000.irq, 11, 'GSI 11, what the DSDT _PRT gives slot 3 INTA');
 
 	vm.setNicModel('ne2k');
-	assert.equal(pciRead32(vm, E1000_PCI_SLOT, 0), 0xffffffff);
 	assert.equal(pciRead32(vm, 3, 0) & 0xffff, 0x10ec);
 });
 
@@ -422,4 +423,27 @@ test('boot disk probe tells BOOTMGR from NTLDR, and a cold boot picks the adapte
 	const vm3 = new VibeDosMachine({ memoryMb: 16, nicModel: 'ne2k' });
 	vm3.bootDiskImage(vista, 0x80);
 	assert.equal(vm3.nicModel, 'ne2k', 'an explicit model wins');
+});
+
+test('NT cold boots present QEMU subsystem IDs, older bridges for NTLDR disks', () => {
+	const vm = new VibeDosMachine({ memoryMb: 16 });
+	assert.equal(pciRead32(vm, 1, 0x2c) >>> 0, 0x70008086, 'power-on default is vendor:device');
+	vm.bootDiskImage(diskWithVbr('NTLDR', 'NTFS    '), 0x80);
+	assert.equal(pciRead32(vm, 0, 0x2c), 0, 'i440FX 0000:0000');
+	assert.equal(pciRead32(vm, 1, 0x2c), 0, 'PIIX3 ISA 0000:0000');
+	assert.equal(pciRead32(vm, 1, 0x2c | 0x100) >>> 0, 0x11001af4, 'PIIX3 IDE 1AF4:1100');
+	assert.equal(pciRead32(vm, 2, 0x2c) >>> 0, 0x11001af4, 'VGA 1AF4:1100');
+	assert.equal(pciRead32(vm, 3, 0x2c) >>> 0, 0x11001af4, 'RTL8029 1AF4:1100');
+
+	const vm2 = new VibeDosMachine({ memoryMb: 16 });
+	vm2.bootDiskImage(diskWithVbr('BOOTMGR', 'NTFS    '), 0x80);
+	assert.equal(pciRead32(vm2, 0, 0x2c) >>> 0, 0x11001af4, 'newer QEMU gives the bridges 1AF4:1100 too');
+	assert.equal(pciRead32(vm2, 3, 0) >>> 0, 0x100e8086, '82540EM');
+	assert.equal(pciRead32(vm2, 3, 0x2c) >>> 0, 0x11001af4);
+
+	const vm3 = new VibeDosMachine({ memoryMb: 16 });
+	const dos = new Uint8Array(512 * 4);
+	dos[510] = 0x55; dos[511] = 0xaa;
+	vm3.bootDiskImage(dos, 0x80);
+	assert.equal(pciRead32(vm3, 2, 0x2c) >>> 0, 0x11111234, 'a non-NT disk keeps the default IDs');
 });

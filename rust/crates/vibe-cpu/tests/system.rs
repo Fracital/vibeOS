@@ -431,3 +431,13 @@ fn sysenter_sysexit_in_long_mode() {
 	assert_eq!(cpu.seg[SS].selector, 0x3B);
 	assert_eq!(cpu.mode, Mode::Bits64);
 }
+
+/// One vCPU per thread (native threads, or Web Workers sharing a wasm memory) needs the CPU
+/// state to move between threads; a field that breaks this fails here at compile time.
+#[test]
+fn cpu_state_is_send_and_sync() {
+	fn check<T: Send + Sync>() {}
+	check::<Cpu>();
+	check::<vibe_cpu::system::System>();
+	check::<vibe_cpu::fpu::Fpu>();
+}

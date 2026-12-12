@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <strings.h>
 
 #include "vh_tex.h"
@@ -306,6 +307,21 @@ int image_resolve_url(const char *url, const char *base_url, char *out, size_t c
     }
 
     if (!image_url_push(url, len, out, cap, &out_len)) return 0;
+
+    /* %20 and friends name the file's own characters ("darcy's%20room.jpeg") */
+    size_t w = 0;
+    for (size_t r = 0; r < out_len; r++) {
+        const char c = out[r];
+        if (c == '%' && r + 2 < out_len && isxdigit((unsigned char) out[r + 1]) && isxdigit((unsigned char) out[r + 2])) {
+            const char hex[3] = {out[r + 1], out[r + 2], 0};
+            out[w++] = (char) strtol(hex, NULL, 16);
+            r += 2;
+        } else {
+            out[w++] = c;
+        }
+    }
+    out[w] = 0;
+    out_len = w;
 
     return out_len > 0;
 }

@@ -693,6 +693,21 @@ pub unsafe extern "C" fn vibe_input_state3(h: *mut Host) -> u32 {
 	(m.board.hw.chip.pic[0].isr as u32) | ((((m.cpu.rflags >> 9) & 1) as u32) << 8)
 }
 
+/// Sets the host display size the guest's EDID and dynamic VBE modes (0x160, 0x161) report, as
+/// the TS engine's requestDisplayResize; returns (w << 16) | h as aligned. vibe-dev has no VMMDev
+/// yet, so a guest learns the size only when it next reads the EDID or the VBE mode list.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_request_display_resize(h: *mut Host, width: u32, height: u32) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
+	let hw = &mut m.board.hw;
+	let (w, hh) = hw.svga.set_preferred_display_size(width, height);
+	hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
+	(w << 16) | hh
+}
+
 /// Mouse wheel notches through the IntelliMouse PS/2 protocol, `notches` > 0 scrolling down
 /// (toward the user). Returns 0 when the guest never enabled the wheel protocol.
 ///
@@ -754,4 +769,111 @@ pub extern "C" fn vibe_panic_message() -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn vibe_panic_message_len() -> usize {
 	PANIC.with(|p| p.borrow().len())
+}
+
+// ---- win32k.sys HLE (vibe-dev win32k_hle.rs): the per-VM guest kernel HLE setting ----
+
+thread_local! {
+	static WIN32K_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn win32k_buf(bytes: Vec<u8>) -> u32 {
+	let len = bytes.len() as u32;
+	WIN32K_BUF.with(|b| *b.borrow_mut() = bytes);
+	len
+}
+
+/// Turns the win32k traps on (1) or off (0, the guest's own bytes go back).
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_win32k_enable(h: *mut Host, on: u32) {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return };
+	m.board.win32k.set_enabled(&mut m.board.hw, on != 0);
+}
+
+/// Kill switch per group: 0 pointer (EngSetPointerShape, EngMovePointer), 1 raw input
+/// (ProcessMouseInput, ProcessKeyboardInput), 2 GDI blits.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_win32k_set_group(h: *mut Host, group: u32, on: u32) {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return };
+	let g = match group {
+		0 => vibe_dev::win32k_hle::Group::Cursor,
+		1 => vibe_dev::win32k_hle::Group::Input,
+		_ => vibe_dev::win32k_hle::Group::Gdi,
+	};
+	m.board.win32k.set_group_enabled(&mut m.board.hw, g, on != 0);
+}
+
+/// Differential mode: drawing traps run the guest code too and compare its bytes with theirs.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_win32k_set_diff(h: *mut Host, on: u32) {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return };
+	m.board.win32k.diff = on != 0;
+}
+
+/// The traps as JSON (`{"enabled","diff","base","traps":[{name,group,enabled,installed,active,
+/// calls,declines,va,diffChecks,diffMismatches}]}`); returns its length, the bytes at
+/// vibe_win32k_buffer.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_win32k_status(h: *mut Host) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_ref()) else { return 0 };
+	win32k_buf(m.board.win32k.status_json().into_bytes())
+}
+
+/// The pointer win32k shows while its software pointer is trapped: 32 header bytes (u32 visible,
+/// i32 x, i32 y, u32 serial, u32 width, u32 height, i32 hotX, i32 hotY, little endian) and
+/// width * height * 4 bytes of straight RGBA. Width is 0 when no shape is to be drawn (hidden,
+/// blank, or the guest's sprite shows it). Returns the length, the bytes at vibe_win32k_buffer.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_win32k_cursor(h: *mut Host) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_ref()) else { return 0 };
+	let w = &m.board.win32k;
+	let c = w.cursor();
+	let shape = c.shape.as_ref().filter(|s| c.visible && !s.empty && w.is_pointer_trapped());
+	let mut out = Vec::with_capacity(32 + shape.map(|s| s.rgba.len()).unwrap_or(0));
+	for v in [c.visible as u32, c.x as u32, c.y as u32, c.serial] {
+		out.extend_from_slice(&v.to_le_bytes());
+	}
+	match shape {
+		Some(s) => {
+			for v in [s.width, s.height, s.hot_x as u32, s.hot_y as u32] {
+				out.extend_from_slice(&v.to_le_bytes());
+			}
+			out.extend_from_slice(&s.rgba);
+		}
+		None => out.extend_from_slice(&[0u8; 16]),
+	}
+	win32k_buf(out)
+}
+
+/// Address of the bytes vibe_win32k_status and vibe_win32k_cursor produced.
+#[unsafe(no_mangle)]
+pub extern "C" fn vibe_win32k_buffer() -> *const u8 {
+	WIN32K_BUF.with(|b| b.borrow().as_ptr())
+}
+
+/// The pointer at (x, y) with `buttons` (bit 0 left, 1 right, 2 middle) and a wheel delta in
+/// WHEEL_DELTA units, through win32k's raw input. 0 when that path is not armed; the page then
+/// sends PS/2 motion with vibe_send_mouse.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_win32k_mouse(h: *mut Host, x: i32, y: i32, buttons: u32, wheel: i32) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
+	m.mouse_abs(x, y, buttons as u8, wheel) as u32
 }

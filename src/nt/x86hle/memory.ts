@@ -863,6 +863,14 @@ export class GuestMemory {
 		}
 	}
 
+	// bytes a fresh VirtualAlloc(NULL, ...) can still get above the allocation cursor. Guest
+	// addresses are offsets into one linear memory of maxBytes, so this, not the 2 GB user space
+	// of real Windows, is what GlobalMemoryStatus has to report: Visual FoxPro sizes its first
+	// reservation from dwAvailVirtual and quits with "Insufficient Memory" when every try fails.
+	availableVirtualBytes(): number {
+		return Math.max(0, this.maxBytes - alignUp(this.virtualCursor, ALLOC_GRANULARITY));
+	}
+
 	getVirtualBlock(addr: number): VirtualAllocBlock | undefined {
 		const u = addr >>> 0;
 		return this.findContainingVirtualBlock(u, 1) ?? undefined;

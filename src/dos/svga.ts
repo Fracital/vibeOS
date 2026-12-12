@@ -1153,6 +1153,22 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		xOffset: number;
 		yOffset: number;
 		palette: Uint8Array;
+		// optional: snapshots before 2026-12-11 lacked the VBE mode number, the BAR2 base and
+		// EDID size, and the guest driver's hardware cursor
+		currentVbeMode?: number;
+		mmioBase?: number;
+		preferredWidth?: number;
+		preferredHeight?: number;
+		hwCursor?: {
+			visible: boolean;
+			x: number;
+			y: number;
+			hotX: number;
+			hotY: number;
+			width: number;
+			height: number;
+			rgba: Uint8Array | null;
+		};
 	} {
 		return {
 			lfbBase: this.lfbBase >>> 0,
@@ -1168,6 +1184,20 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 			xOffset: this.xOffset,
 			yOffset: this.yOffset,
 			palette: new Uint8Array(this.palette),
+			currentVbeMode: this.currentVbeMode & 0xFFFF,
+			mmioBase: this.mmioBase >>> 0,
+			preferredWidth: this.preferredWidth,
+			preferredHeight: this.preferredHeight,
+			hwCursor: {
+				visible: this.hwCursorVisible,
+				x: this.hwCursorX,
+				y: this.hwCursorY,
+				hotX: this.hwCursorHotX,
+				hotY: this.hwCursorHotY,
+				width: this.hwCursorWidth,
+				height: this.hwCursorHeight,
+				rgba: this.hwCursorRgba ? new Uint8Array(this.hwCursorRgba) : null,
+			},
 		};
 	}
 
@@ -1189,6 +1219,20 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		this.xOffset = state.xOffset;
 		this.yOffset = state.yOffset;
 		this.palette.set(state.palette.subarray(0, Math.min(this.palette.length, state.palette.length)));
+		this.currentVbeMode = (state.currentVbeMode ?? 0x0003) & 0xFFFF;
+		// the PCI restore already moved BAR2 when the snapshot had it programmed
+		if (memory && typeof state.mmioBase === 'number') this.relocateMmio(memory, state.mmioBase);
+		if (typeof state.preferredWidth === 'number' && typeof state.preferredHeight === 'number') {
+			this.setPreferredDisplaySize(state.preferredWidth, state.preferredHeight);
+		}
+		const cur = state.hwCursor;
+		if (cur) {
+			this.setHardwareCursor(cur.visible, cur.width, cur.height, cur.hotX, cur.hotY, cur.rgba);
+			this.hwCursorX = Math.trunc(cur.x);
+			this.hwCursorY = Math.trunc(cur.y);
+		} else {
+			this.setHardwareCursor(false);
+		}
 		this.rebuildPalette32();
 		this.markFullDirty();
 	}

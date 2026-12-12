@@ -39,6 +39,7 @@ import {
 import type { GuestNic } from './guestNic';
 import { fetchForGuest } from './retroProxy';
 import { getRelayUrl, isKnownRelay, PRIMARY_RELAY, RELAY_ENDPOINTS, RELAY_PROBE_TIMEOUT_MS, reportRelayFailure } from '../dom/relayEndpoints';
+import { emptyVlanState, publishVlanState } from '../dom/networkState';
 
 export const DEFAULT_WISP_URL = PRIMARY_RELAY;
 
@@ -857,6 +858,31 @@ export class WispNetworkStack {
 				break;
 		}
 		this.onVlanEvent?.(ev);
+		if (ev.op !== 'accept') this.publishVlan();
+	}
+
+	// the guest's vLAN membership as the 'vm' adapter in src/dom/networkState.ts, so ipconfig and
+	// ifconfig in the page can show it while the page itself has not joined
+	private publishVlan(): void {
+		const v = this.vlan;
+		const hex = (b: Uint8Array | null): string => (b ? [...b].map((x) => x.toString(16).padStart(2, '0')).join('') : '');
+		const opts = this.vlanOptions === false ? {} : this.vlanOptions;
+		publishVlanState('vm', {
+			...emptyVlanState('vm'),
+			state: v.joined ? 'joined' : v.lastRefused ? 'refused' : 'left',
+			relayUrl: this.connectedWispUrl ?? '',
+			room: opts.room ?? '',
+			name: opts.name ?? 'vibeOS',
+			vip: v.vip,
+			prefix: v.prefix,
+			prefixLen: v.prefixLen,
+			memberId: v.memberId,
+			playerId: hex(v.playerId),
+			membersMax: v.membersMax,
+			ownerMemberId: v.ownerMemberId,
+			roomFlags: v.roomFlags,
+			members: [...v.members.values()].map((m) => ({ memberId: m.memberId, vip: m.vip, name: m.name, playerId: hex(m.playerId) })),
+		});
 	}
 
 	// a room member connected to a port this guest listens on: the bridge opens that connection

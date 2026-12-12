@@ -108,6 +108,8 @@ struct Engine {
     int n_page_styles;
     uint32_t style_epoch;
     uint64_t dyn_style_hash;                 /* FNV-1a of the added <style>s' texts in order; 0 = none */
+    CssSheet *dyn_sheets[64];                /* those <style>s as sheets, after the author sheets */
+    int n_dyn_sheets;
 
     TextSystem *text;
     ImageCache *images;
@@ -496,15 +498,15 @@ static void engine_style_elements(Engine *g)
     g->style_epoch = epoch;
     HtmlElem found[256];
     const size_t n = dom_query_all(g->dom, 0, "style", found, 256);
-    char *texts[256];
+    char *texts[64];
     size_t nt = 0;
     uint64_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < n; i++) {
+    for (size_t i = 0; i < n && nt < 31; i++) { /* the cascade takes 64 sheets: UA, 32 author, 31 <style>s */
         int page = 0;
         for (int k = 0; k < g->n_page_styles && !page; k++) page = g->page_styles[k] == found[i];
         if (page) continue;
         char *text = dom_get_text(g->dom, found[i]);
-        if (!text || !strstr(text, "@keyframes")) {
+        if (!text || !*text) {
             free(text);
             continue;
         }
@@ -514,15 +516,21 @@ static void engine_style_elements(Engine *g)
     }
     if (!nt) h = 0;
     if (h != g->dyn_style_hash) {
+        /* <style>s added or rewritten after load (a script's injected sheet, innerHTML) apply like
+         * the page's own: rules, @font-face and @keyframes */
         g->dyn_style_hash = h;
+        for (int i = 0; i < g->n_dyn_sheets; i++) css_sheet_destroy(g->dyn_sheets[i]);
+        g->n_dyn_sheets = 0;
+        for (size_t i = 0; i < nt; i++) {
+            CssSheet *sheet = load_sheet_text(g, texts[i], strlen(texts[i]), "<style>");
+            if (sheet) g->dyn_sheets[g->n_dyn_sheets++] = sheet;
+        }
         anim_keyframes_clear(&g->anim);
         if (g->ua) anim_keyframes_load_sheet(&g->anim, g->ua, css_computed_initial());
         for (int i = 0; i < g->n_sheets; i++) anim_keyframes_load_sheet(&g->anim, g->sheets[i], css_computed_initial());
-        for (size_t i = 0; i < nt; i++) {
-            CssSheet *sheet = load_sheet_text(g, texts[i], strlen(texts[i]), "<style>");
-            if (!sheet) continue;
-            anim_keyframes_load_sheet(&g->anim, sheet, css_computed_initial());
-            css_sheet_destroy(sheet);
+        for (int i = 0; i < g->n_dyn_sheets; i++) {
+            register_font_faces(g, g->dyn_sheets[i]);
+            anim_keyframes_load_sheet(&g->anim, g->dyn_sheets[i], css_computed_initial());
         }
         g->lctx.memo_epoch++;
         dom_mark_all_dirty(g->dom);
@@ -1542,7 +1550,11 @@ void engine_flush_style(Engine *g)
     for (int pass = 0; pass < 3 && (dom_any_style_dirty(g->dom) || g->structure_dirty); pass++) {
         const double t0 = wall_ms();
         cascade_bind(g);
-        const uint32_t n = dom_any_style_dirty(g->dom) ? cascade_restyle(g->dom, g->ua, g->sheets, g->n_sheets) : 0;
+        CssSheet *all[HTML_ENGINE_MAX_SHEETS + 64];
+        int n_all = 0;
+        for (int i = 0; i < g->n_sheets; i++) all[n_all++] = g->sheets[i];
+        for (int i = 0; i < g->n_dyn_sheets; i++) all[n_all++] = g->dyn_sheets[i];
+        const uint32_t n = dom_any_style_dirty(g->dom) ? cascade_restyle(g->dom, g->ua, all, n_all) : 0;
         const double t1 = wall_ms();
         post_restyle(g);
         const double ms = wall_ms() - t0;
@@ -2377,6 +2389,7 @@ static void engine_destroy(Engine *g)
     css_values_set_font_ratio_fn(NULL, NULL);
     if (g->text) text_destroy(g->text);
     for (int i = 0; i < g->n_sheets; i++) css_sheet_destroy(g->sheets[i]);
+    for (int i = 0; i < g->n_dyn_sheets; i++) css_sheet_destroy(g->dyn_sheets[i]);
     if (g->ua) css_sheet_destroy(g->ua);
     if (g->dom) dom_destroy(g->dom);
     free(g);
@@ -2679,7 +2692,7 @@ int engine_wants_frame(Engine *g)
     if (!g || !g->dom) return 0;
     if (g->need_paint || g->need_layout || g->need_rebuild || g->structure_dirty || g->observe_pending) return 1;
     if (dom_any_style_dirty(g->dom) || dom_style_epoch(g->dom) != g->style_epoch) return 1;
-    if (g->anim_count) return 1;
+    if (g->anim_count || g->decodes_deferred) return 1;
     if (g->widgets) {
         const double now = engine_now_ms();
         const double wake = widgets_next_repaint_ms(g->widgets, now);
@@ -2798,6 +2811,7 @@ static int engine_media_update(Engine *g)
     css_media_set_env(&env);
     if (g->ua) changed |= css_sheet_media_update(g->ua);
     for (int i = 0; i < g->n_sheets; i++) changed |= css_sheet_media_update(g->sheets[i]);
+    for (int i = 0; i < g->n_dyn_sheets; i++) changed |= css_sheet_media_update(g->dyn_sheets[i]);
     if (changed) vlog("@media: viewport %.0fx%.0f changed the matching rules", g->vw, g->vh);
     return changed;
 }

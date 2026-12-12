@@ -460,7 +460,8 @@ export class DualDmaController {
 	exportState(): {
 		master: ReturnType<DmaController8237['exportState']>;
 		slave: ReturnType<DmaController8237['exportState']>;
-		pageLatch: number[];
+		// optional: snapshots taken before the page latch was recorded do not carry it
+		pageLatch?: number[];
 	} {
 		return {
 			master: this.master.exportState(),
@@ -473,7 +474,7 @@ export class DualDmaController {
 		this.master.importState(state.master);
 		this.slave.importState(state.slave);
 		for (let i = 0; i < this.pageLatch.length; i++) {
-			this.pageLatch[i] = (state.pageLatch[i] ?? 0) & 0xFF;
+			this.pageLatch[i] = (state.pageLatch?.[i] ?? 0) & 0xFF;
 		}
 	}
 }

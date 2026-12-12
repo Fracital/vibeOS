@@ -1889,6 +1889,7 @@ export class Win32HleSubsystem {
 	private nextContextMenuId = 1;
 	private activeDialogResult: number | null = null;
 	private activeDialogHwnd = 0;
+	private registeredShellHwnd = 0;
 	interactiveMode = false;
 	waitingForMessage = false;
 	waitingForConsoleInput = false;
@@ -1958,6 +1959,8 @@ export class Win32HleSubsystem {
 	private nextFileMapping = 0x0007_0010;
 	private readonly iocpPorts = new Map<number, Array<{ bytes: number; key: number; overlapped: number }>>();
 	private nextIocpHandle = 0x0008_0010;
+	// file or socket handle -> the completion port and key CreateIoCompletionPort bound it to
+	private readonly iocpBindings = new Map<number, { port: number; key: number }>();
 	private readonly findHandles = new Map<
 		number,
 		{ entries: Array<{ name: string; isDirectory: boolean; size: number; mtimeMs: number }>; index: number }
@@ -2127,6 +2130,37 @@ export class Win32HleSubsystem {
 			mainTid: this.tid,
 		});
 		this.net = new Win32NetEngine(options.netTransport);
+		// WSAAsyncSelect messages, kernel events under WSAEventSelect and OVERLAPPED, completion
+		// ports, and parking a cooperative thread in a blocking recv instead of the whole process
+		this.net.setHostHooks({
+			postMessage: (hwnd, message, wParam, lParam) => {
+				this.messageQueue.push({
+					hwnd,
+					message,
+					wParam,
+					lParam,
+					time: (Date.now() - this.startTimeMs) >>> 0,
+					ptX: this.cursorX,
+					ptY: this.cursorY,
+				});
+			},
+			setEvent: (h) => this.threads.setEvent(h),
+			resetEvent: (h) => this.threads.resetEvent(h),
+			pollEvent: async (h) => (await this.threads.waitForSingleObject(h, 0, this.threads.getCurrentTid())) === 0,
+			postCompletion: (socket, bytes, overlapped) => {
+				const bind = this.iocpBindings.get(socket >>> 0);
+				const q = bind ? this.iocpPorts.get(bind.port) : undefined;
+				if (!bind || !q) return false;
+				q.push({ bytes, key: bind.key, overlapped });
+				return true;
+			},
+			yieldThread: () => {
+				if (!this.inCooperativeThread) return false;
+				this.yieldCooperativeThread = true;
+				return true;
+			},
+			threadId: () => this.threads.getCurrentTid(),
+		});
 		this.graphics = new Win32GraphicsEngine(imports, {
 			onPresent: (frame) => {
 				const dc = this.gdi.getDc(frame.hwnd);
@@ -4952,6 +4986,33 @@ export class Win32HleSubsystem {
 	// win32ApiCatalog knows the arity. Otherwise the call fails like a missing feature: EAX 0 and
 	// ERROR_CALL_NOT_IMPLEMENTED, popping nothing, which EBP-framed 32-bit callers and every x64 or
 	// cdecl caller survive.
+	// URLDownloadToFile(pCaller, szURL, szFileName, dwReserved, lpfnCB): one GET through the network
+	// engine's transport (the Wisp relay in a browser), written to the guest path. It used to fail
+	// every call with INET_E_DOWNLOAD_FAILURE
+	private async urlDownloadToFile(cpu: X86Cpu, wide: boolean): Promise<void> {
+		const urlPtr = this.readArg(cpu, 1);
+		const pathPtr = this.readArg(cpu, 2);
+		if (urlPtr === 0 || pathPtr === 0) {
+			this.returnStdcall(cpu, 0x8007_0057, 5); // E_INVALIDARG
+			return;
+		}
+		const url = this.readStr(urlPtr, wide);
+		const path = this.readStr(pathPtr, wide);
+		let hr = 0x800c_0008; // INET_E_DOWNLOAD_FAILURE
+		try {
+			const res = await this.net.getTransport().fetch(url, { method: 'GET' });
+			if (res.status >= 200 && res.status < 300) {
+				await this.kernel.fs.writeFileBytes(this.kernel.objectManager.windowsToPosix(path), res.body);
+				hr = 0;
+			} else if (res.status === 404 || res.status === 410) {
+				hr = 0x800c_0005; // INET_E_RESOURCE_NOT_FOUND
+			}
+		} catch {
+			// a transport failure stays INET_E_DOWNLOAD_FAILURE
+		}
+		this.returnStdcall(cpu, hr >>> 0, 5);
+	}
+
 	private unresolvedImport(cpu: X86Cpu, dll: string, fn: string, cdecl = false): void {
 		if (!cdecl && this.tryCatalogFallback(cpu, dll, fn)) return;
 		const behavior: Win32FallbackBehavior = { argCount: 0, returnValue: 0, lastError: 120, category: cdecl ? 'cdecl-unknown' : 'arity-unknown' };
@@ -6068,6 +6129,10 @@ export class Win32HleSubsystem {
 			dll === 'msvcp140.dll' ||
 			isCrtDll(dll)
 		) {
+			if (dll === 'urlmon.dll' && (fn === 'URLDownloadToFileA' || fn === 'URLDownloadToFileW')) {
+				await this.urlDownloadToFile(cpu, fn === 'URLDownloadToFileW');
+				return;
+			}
 			if (this.modernDlls.dispatch(cpu, dll, fn)) return;
 			if (dll === 'userenv.dll' && this.tryDispatchUserEnv(cpu, fn)) return;
 			if (isCrtDll(dll)) {
@@ -6195,8 +6260,10 @@ export class Win32HleSubsystem {
 					this.mem,
 					this.boundReadArg,
 					this.boundReturnStdcall,
-					(addr) => {
-						void this.dispatch(cpu, addr);
+					// awaited by WinHTTP status callbacks (callGuestStdcallAsync), so a callback that
+					// chains WinHttpReceiveResponse or WinHttpReadData finishes before it returns
+					async (addr) => {
+						await this.dispatch(cpu, addr);
 					},
 				)
 			) {
@@ -8903,8 +8970,9 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(lpBuf + 12, availPhys);
 					this.mem.writeU32(lpBuf + 16, totalPage);
 					this.mem.writeU32(lpBuf + 20, availPage);
-					this.mem.writeU32(lpBuf + 24, 0x7ffe_0000); // dwTotalVirtual
-					this.mem.writeU32(lpBuf + 28, 0x6ffe_0000); // dwAvailVirtual
+					// the guest's real address space, see GuestMemory.availableVirtualBytes
+					this.mem.writeU32(lpBuf + 24, Math.min(0x7ffe_0000, this.mem.maxBytes) >>> 0); // dwTotalVirtual
+					this.mem.writeU32(lpBuf + 28, Math.min(0x7ffe_0000, this.mem.availableVirtualBytes()) >>> 0); // dwAvailVirtual
 				}
 				this.returnStdcall(cpu, 0, 1);
 				return;
@@ -8928,8 +8996,9 @@ export class Win32HleSubsystem {
 				this.mem.writeU64(lpBuf + 16, availPhys);
 				this.mem.writeU64(lpBuf + 24, totalPage);
 				this.mem.writeU64(lpBuf + 32, availPage);
-				this.mem.writeU64(lpBuf + 40, 0x7ffe_0000n); // ullTotalVirtual
-				this.mem.writeU64(lpBuf + 48, 0x6ffe_0000n); // ullAvailVirtual
+				// the guest's real address space, see GuestMemory.availableVirtualBytes
+				this.mem.writeU64(lpBuf + 40, BigInt(Math.min(0x7ffe_0000, this.mem.maxBytes))); // ullTotalVirtual
+				this.mem.writeU64(lpBuf + 48, BigInt(Math.min(0x7ffe_0000, this.mem.availableVirtualBytes()))); // ullAvailVirtual
 				this.mem.writeU64(lpBuf + 56, 0n); // ullAvailExtendedVirtual
 				this.returnStdcall(cpu, 1, 1);
 				return;
@@ -9692,6 +9761,14 @@ export class Win32HleSubsystem {
 			}
 
 			case 'SleepEx': {
+				// an alertable sleep runs queued Winsock completion routines and returns WAIT_IO_COMPLETION
+				if (this.readArg(cpu, 1) !== 0 && this.net.pendingCompletionRoutines > 0) {
+					this.net.runCompletionRoutines(cpu, (addr) => {
+						void this.dispatch(cpu, addr);
+					});
+					this.returnStdcall(cpu, 0xc0, 2);
+					return;
+				}
 				this.returnStdcall(cpu, 0, 2);
 				return;
 			}
@@ -11475,14 +11552,18 @@ export class Win32HleSubsystem {
 			}
 
 			case 'CreateIoCompletionPort': {
+				const fileHandle = this.readArg(cpu, 0) >>> 0;
 				const existingPort = this.readArg(cpu, 1) >>> 0;
+				const completionKey = this.readArg(cpu, 2) >>> 0;
 				if (existingPort !== 0 && this.iocpPorts.has(existingPort)) {
+					if (fileHandle !== 0xffff_ffff && fileHandle !== 0) this.iocpBindings.set(fileHandle, { port: existingPort, key: completionKey });
 					this.returnStdcall(cpu, existingPort, 4);
 					return;
 				}
 				const handle = this.nextIocpHandle;
 				this.nextIocpHandle += 4;
 				this.iocpPorts.set(handle, []);
+				if (fileHandle !== 0xffff_ffff && fileHandle !== 0) this.iocpBindings.set(fileHandle, { port: handle, key: completionKey });
 				this.returnStdcall(cpu, handle, 4);
 				return;
 			}
@@ -16057,6 +16138,38 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			// explorer.exe looks for an already running shell (Progman, Shell_TrayWnd) before it creates its own
+			case 'FindWindowExA':
+			case 'FindWindowExW': {
+				const isWide = fn === 'FindWindowExW';
+				const rawParent = this.readArg(cpu, 0);
+				const childAfter = this.readArg(cpu, 1);
+				const lpClass = this.readArg(cpu, 2);
+				const lpTitle = this.readArg(cpu, 3);
+				// HWND_MESSAGE (-3) has no message-only windows here, so it finds nothing
+				if (rawParent === 0xffff_fffd) {
+					this.returnStdcall(cpu, 0, 4);
+					return;
+				}
+				const wantClass = lpClass > 0xffff ? this.readStr(lpClass, isWide).toLowerCase() : null;
+				const wantTitle = lpTitle !== 0 ? this.readStr(lpTitle, isWide).toLowerCase() : null;
+				let passedAfter = childAfter === 0;
+				let found = 0;
+				for (const w of this.windows.values()) {
+					if (w.parentHwnd !== rawParent) continue;
+					if (!passedAfter) {
+						if (w.hwnd === childAfter) passedAfter = true;
+						continue;
+					}
+					if (wantClass !== null && w.className.toLowerCase() !== wantClass) continue;
+					if (wantTitle !== null && w.text.toLowerCase() !== wantTitle) continue;
+					found = w.hwnd;
+					break;
+				}
+				this.returnStdcall(cpu, found, 4);
+				return;
+			}
+
 			case 'BeginDeferWindowPos': {
 				this.returnStdcall(cpu, 0x000b_0001, 1);
 				return;
@@ -16344,7 +16457,18 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetShellWindow': {
-				this.returnStdcall(cpu, 0, 0);
+				this.returnStdcall(cpu, this.registeredShellHwnd, 0);
+				return;
+			}
+
+			// explorer.exe registers its desktop (Progman) window; GetShellWindow reports it back
+			case 'SetShellWindow':
+			case 'SetShellWindowEx': {
+				const argc = fn === 'SetShellWindowEx' ? 2 : 1;
+				const hwnd = this.readArg(cpu, 0);
+				const ok = hwnd === 0 || this.windows.has(hwnd);
+				if (ok) this.registeredShellHwnd = hwnd;
+				this.returnStdcall(cpu, ok ? 1 : 0, argc);
 				return;
 			}
 
@@ -29363,6 +29487,14 @@ export class Win32HleSubsystem {
 					this.mem.writeU8(pInfo + 283, 0);
 				}
 				this.returnStdcall(cpu, 0, 1); // STATUS_SUCCESS
+				return;
+			}
+
+			// NT 4.0 explorer.exe asks this at startup to pick workstation or server shell defaults
+			case 'RtlGetNtProductType': {
+				const pType = this.readArg(cpu, 0);
+				if (pType !== 0) this.mem.writeU32(pType, WIN32_COMPAT_PROFILES[this.compatProfile].productType || 1);
+				this.returnStdcall(cpu, 1, 1);
 				return;
 			}
 

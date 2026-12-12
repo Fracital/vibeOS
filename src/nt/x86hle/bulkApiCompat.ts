@@ -2117,6 +2117,8 @@ export function tryDispatchBulkApiCompat(
 	if (norm === 'shlwapi' || norm === 'pathcch' || norm.startsWith('api-ms-win-core-path')) {
 		return dispatchShlwapiAndPath(cpu, mem, fn);
 	}
+	// NT 4.0 shell32 exported the Str* helpers before shlwapi existed, and its explorer.exe imports them from there
+	if (norm === 'shell32' && fn.startsWith('Str')) return dispatchShlwapiAndPath(cpu, mem, fn);
 	if (norm === 'comctl32') return dispatchComctl32(cpu, mem, fn);
 	if (norm === 'kernel32' || norm === 'kernelbase') return dispatchKernel32Compat(cpu, mem, fn);
 	if (norm === 'user32') return dispatchUser32Compat(cpu, mem, fn);

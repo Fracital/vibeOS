@@ -144,6 +144,7 @@ class CallProfiler {
 		this.resolveApiSetDll = resolveApiSetDll;
 		this.names = new Map();
 		this.stack = [];
+		this.last = [];
 		this.phase = new Map();
 		this.boot = this.phase;
 		this.hleMs = 0;
@@ -197,7 +198,10 @@ class CallProfiler {
 	}
 
 	enter(thunk) {
-		this.stack.push({ name: this.nameFor(thunk), t0: performance.now(), child: 0 });
+		const name = this.nameFor(thunk);
+		this.stack.push({ name, t0: performance.now(), child: 0 });
+		this.last.push(name);
+		if (this.last.length > 40) this.last.shift();
 	}
 
 	leave() {
@@ -426,6 +430,10 @@ async function runProfile(profile) {
 		out.exec = null;
 	}
 	out.crash = crash;
+	if (crash || firstWindow === null) {
+		out.lastCalls = prof.last.slice();
+		out.eip = `0x${((hle.cpu?.eip ?? 0) >>> 0).toString(16)}`;
+	}
 	out.exited = exited;
 	out.errors = errors;
 	out.msgBoxes = msgBoxes;

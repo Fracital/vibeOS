@@ -783,6 +783,74 @@ fn rasterize_svg(b: &[u8]) -> Option<canvas::Image> {
 	}
 }
 
+// ---- compression (DecompressionStream / CompressionStream)
+
+fn crc32(b: &[u8]) -> u32 {
+	let mut c = !0u32;
+	for &x in b {
+		c ^= x as u32;
+		for _ in 0..8 {
+			c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+		}
+	}
+	!c
+}
+
+fn gunzip(b: &[u8]) -> Option<Vec<u8>> {
+	if b.len() < 18 || b[0] != 0x1f || b[1] != 0x8b {
+		return None;
+	}
+	let flg = b[3];
+	let mut i = 10;
+	if flg & 4 != 0 {
+		i += 2 + u16::from_le_bytes([b[i], b[i + 1]]) as usize;
+	}
+	for bit in [8u8, 16] {
+		if flg & bit != 0 {
+			while i < b.len() && b[i] != 0 {
+				i += 1;
+			}
+			i += 1;
+		}
+	}
+	if flg & 2 != 0 {
+		i += 2;
+	}
+	miniz_oxide::inflate::decompress_to_vec(b.get(i..)?).ok()
+}
+
+// (bytes, format, compress) -> bytes or null
+host!(h_inflate, |s, a, rv| {
+	let b = arg_bytes(&a, 0).unwrap_or_default();
+	let fmt = arg_str(s, &a, 1);
+	let out = if a.get(2).is_true() {
+		Some(match fmt.as_str() {
+			"deflate" => miniz_oxide::deflate::compress_to_vec_zlib(&b, 6),
+			"deflate-raw" => miniz_oxide::deflate::compress_to_vec(&b, 6),
+			_ => {
+				let mut o = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+				o.extend(miniz_oxide::deflate::compress_to_vec(&b, 6));
+				o.extend(crc32(&b).to_le_bytes());
+				o.extend((b.len() as u32).to_le_bytes());
+				o
+			}
+		})
+	} else {
+		match fmt.as_str() {
+			"deflate" => miniz_oxide::inflate::decompress_to_vec_zlib(&b).ok(),
+			"deflate-raw" => miniz_oxide::inflate::decompress_to_vec(&b).ok(),
+			_ => gunzip(&b),
+		}
+	};
+	match out {
+		Some(v) => {
+			let u = new_u8(s, v);
+			rv.set(u.into());
+		}
+		None => rv.set_null(),
+	}
+});
+
 // ---- loop, misc
 
 host!(h_now, |s, a, rv| { rv.set_double(now_ms()) });
@@ -1070,7 +1138,71 @@ fn install(cs: &mut v8::PinScope, host: v8::Local<v8::Object>) {
 		"storageSave" => h_storage_save,
 		"readFile" => h_read_file,
 		"fetch" => h_fetch,
+		"inflate" => h_inflate,
 	);
+}
+
+// ---- remote images: the page origin maps to the app root, other http(s) images download in the
+// background into ~/.cache/vibebox/native/img
+
+pub const ORIGIN: &str = "http://vibenative.localhost";
+
+unsafe extern "C" fn remote_fetch(url: *const std::ffi::c_char, path: *mut std::ffi::c_char, cap: usize) -> c_int {
+	let url = unsafe { CStr::from_ptr(url) }.to_string_lossy().into_owned();
+	let put = |p: &Path| -> c_int {
+		let b = p.to_string_lossy();
+		if b.len() + 1 > cap {
+			return -1;
+		}
+		unsafe {
+			std::ptr::copy_nonoverlapping(b.as_ptr(), path as *mut u8, b.len());
+			*path.add(b.len()) = 0;
+		}
+		0
+	};
+	if let Some(rest) = url.strip_prefix(ORIGIN) {
+		let Some(r) = try_rt() else { return -1 };
+		let Some(p) = resolve_local(&r.root, rest) else { return -1 };
+		if !p.exists() {
+			return -1;
+		}
+		return if put(&p) == 0 { 1 } else { -1 };
+	}
+	let dir = super::cli::bundle_dir().join("img");
+	let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+	for b in url.bytes() {
+		h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+	}
+	let file = dir.join(format!("{h:016x}"));
+	if put(&file) != 0 {
+		return -1;
+	}
+	if file.exists() {
+		return 1;
+	}
+	static PENDING: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+	if PENDING.lock().unwrap().contains(&h) {
+		return 0;
+	}
+	PENDING.lock().unwrap().push(h);
+	let tx = try_rt().map(|r| r.shared.tx.clone());
+	std::thread::spawn(move || {
+		let _ = std::fs::create_dir_all(&dir);
+		let tmp = file.with_extension("part");
+		let ok = std::process::Command::new("curl").args(["-fsSL", "--max-time", "60", "-o"]).arg(&tmp).arg("--").arg(&url).status().map(|s| s.success()).unwrap_or(false);
+		if ok {
+			let _ = std::fs::rename(&tmp, &file);
+		} else {
+			let _ = std::fs::write(&file, b"");
+		}
+		let _ = std::fs::remove_file(&tmp);
+		PENDING.lock().unwrap().retain(|x| *x != h);
+		let _ = with_doc(std::ptr::null_mut(), || unsafe { ffi::vibe_html_asset_arrived() });
+		if let Some(tx) = tx {
+			let _ = tx.send(Input::Wake);
+		}
+	});
+	0
 }
 
 // ---- engine events -> JS
@@ -1403,7 +1535,8 @@ fn deliver_input(r: &Rt, i: Input, pending_input: &mut Option<Instant>) -> bool 
 	let dpr = r.dpr as f64;
 	match i {
 		Input::Quit => return false,
-		Input::Wake => {}
+		// a surface write or a finished image download: draw on the next frame
+		Input::Wake => r.view_dirty.set(true),
 		Input::MouseMove { x, y } => {
 			pending_input.get_or_insert_with(Instant::now);
 			with_doc(r.doc, || unsafe { ffi::vibe_html_doc_mouse_move(x as f64 * dpr, y as f64 * dpr) });
@@ -1509,6 +1642,7 @@ pub(super) fn run(spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -> Re
 	let doc = {
 		let d = with_doc(std::ptr::null_mut(), || {
 			unsafe { ffi::vibe_html_set_event_hook(Some(event_hook), std::ptr::null_mut()) };
+			unsafe { ffi::vibe_html_set_remote_fetcher(Some(remote_fetch)) };
 			unsafe { ffi::vibe_html_doc_open_html(dir.as_ptr(), html.as_ptr(), spec.width as c_int, spec.height as c_int, spec.dpr) }
 		});
 		if d.is_null() {
@@ -1560,7 +1694,9 @@ pub(super) fn run(spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -> Re
 	RT.with(|s| *s.borrow_mut() = Some(r.clone()));
 	let result = (|| -> Result<(), String> {
 		let t0 = Instant::now();
-		run_source(&r, "vibenative:prelude.js", PRELUDE, false)?;
+		// VIBENATIVE_PRELUDE=path loads the prelude from disk (edit without a rebuild)
+		let prelude = std::env::var_os("VIBENATIVE_PRELUDE").and_then(|p| std::fs::read_to_string(p).ok());
+		run_source(&r, "vibenative:prelude.js", prelude.as_deref().unwrap_or(PRELUDE), false)?;
 		*r.js_event.borrow_mut() = get_fn(&r, "__vnEvent");
 		*r.js_tick.borrow_mut() = get_fn(&r, "__vnTick");
 		*r.js_raf.borrow_mut() = get_fn(&r, "__vnRaf");
@@ -1571,7 +1707,10 @@ pub(super) fn run(spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -> Re
 		for p in &spec.scripts {
 			let code = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
 			let module = p.extension().map(|e| e == "mjs").unwrap_or(false);
-			run_source(&r, &p.display().to_string(), &code, module)?;
+			// an uncaught exception at load is reported and the app keeps running, as in a browser
+			if let Err(e) = run_source(&r, &p.display().to_string(), &code, module) {
+				eprintln!("[{}] {e}", spec.name);
+			}
 		}
 		call_global(&r, &r.js_state, |s| vec![v8::String::new(s, "loaded").unwrap().into()]);
 		if std::env::var_os("VIBENATIVE_VERBOSE").is_some() {

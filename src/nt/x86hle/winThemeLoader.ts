@@ -1345,3 +1345,553 @@ export function applyCustomWindowsTheme(
 
 	return vars;
 }
+
+// ---------------------------------------------------------------------------
+// Compiled Vista/7 visual styles (aero.msstyles): the CMAP class list, the
+// VARIANT/NORMAL property records and the IMAGE resources, read straight from
+// the real file so uxtheme parts draw with the shipped sprites and metrics.
+// ---------------------------------------------------------------------------
+
+// vssym32.h TMT_* property ids used by the uxtheme engine below
+export const TMT = {
+	TRANSPARENT: 2201,
+	BORDERONLY: 2203,
+	COMPOSITED: 2204,
+	MIRRORIMAGE: 2209,
+	IMAGECOUNT: 2401,
+	ALPHALEVEL: 2402,
+	BORDERSIZE: 2403,
+	WIDTH: 2416,
+	HEIGHT: 2417,
+	IMAGEFILE: 3001,
+	IMAGEFILE1: 3002,
+	GLYPHIMAGEFILE: 3008,
+	MINSIZE: 3403,
+	NORMALSIZE: 3409,
+	SIZINGMARGINS: 3601,
+	CONTENTMARGINS: 3602,
+	CAPTIONMARGINS: 3603,
+	BORDERCOLOR: 3801,
+	FILLCOLOR: 3802,
+	TEXTCOLOR: 3803,
+	BGTYPE: 4001,
+	SIZINGTYPE: 4004,
+	HALIGN: 4005,
+	VALIGN: 4007,
+	IMAGELAYOUT: 4011,
+	GLYPHTYPE: 4012,
+} as const;
+
+// vssym32.h TMT type ids of the compiled records
+export const TMT_TYPE = {
+	ENUM: 200,
+	STRING: 201,
+	INT: 202,
+	BOOL: 203,
+	COLOR: 204,
+	MARGINS: 205,
+	FILENAME: 206,
+	SIZE: 207,
+	POSITION: 208,
+	RECT: 209,
+	FONT: 210,
+	INTLIST: 211,
+} as const;
+
+export interface MsstylesProperty {
+	classId: number;
+	partId: number;
+	stateId: number;
+	propId: number;
+	type: number;
+	// numbers for ENUM/INT/BOOL/COLOR/FILENAME (image resource id), arrays for
+	// MARGINS/RECT/SIZE/POSITION/INTLIST, text for STRING
+	value: number | number[] | string;
+}
+
+export interface MsstylesImage {
+	width: number;
+	height: number;
+	// straight (not premultiplied) RGBA
+	rgba: Uint8Array;
+}
+
+export interface ThemeDrawTarget {
+	width: number;
+	height: number;
+	rgba: Uint8Array | Uint8ClampedArray;
+}
+
+export interface ThemeRect {
+	left: number;
+	top: number;
+	right: number;
+	bottom: number;
+}
+
+export type PngDecoder = (bytes: Uint8Array) => MsstylesImage | null;
+
+interface RawPeResource {
+	type: number | string;
+	name: number | string;
+	data: Uint8Array;
+}
+
+// walks .rsrc directly: the GuestMemory based ResourceTable needs a mapped image
+function listRawPeResources(bytes: Uint8Array): RawPeResource[] {
+	const out: RawPeResource[] = [];
+	if (bytes.byteLength < 0x200 || bytes[0] !== 0x4d || bytes[1] !== 0x5a) return out;
+	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const pe = dv.getUint32(0x3c, true);
+	if (pe + 24 > bytes.byteLength || dv.getUint32(pe, true) !== 0x4550) return out;
+	const sectionCount = dv.getUint16(pe + 6, true);
+	const optSize = dv.getUint16(pe + 20, true);
+	const opt = pe + 24;
+	const dataDirs = opt + (dv.getUint16(opt, true) === 0x20b ? 112 : 96);
+	const rsrcRva = dv.getUint32(dataDirs + IMAGE_DIRECTORY_ENTRY_RESOURCE * 8, true);
+	const sections: Array<{ va: number; size: number; raw: number }> = [];
+	for (let i = 0; i < sectionCount; i++) {
+		const s = opt + optSize + i * 40;
+		sections.push({
+			va: dv.getUint32(s + 12, true),
+			size: Math.max(dv.getUint32(s + 8, true), dv.getUint32(s + 16, true)),
+			raw: dv.getUint32(s + 20, true),
+		});
+	}
+	const rvaToOff = (rva: number): number => {
+		for (const s of sections) if (rva >= s.va && rva < s.va + s.size) return rva - s.va + s.raw;
+		return -1;
+	};
+	const base = rvaToOff(rsrcRva);
+	if (base < 0) return out;
+	const readName = (raw: number): number | string => {
+		if ((raw & 0x8000_0000) === 0) return raw;
+		const p = base + (raw & 0x7fff_ffff);
+		const len = dv.getUint16(p, true);
+		let s = '';
+		for (let i = 0; i < len; i++) s += String.fromCharCode(dv.getUint16(p + 2 + i * 2, true));
+		return s;
+	};
+	const readDir = (off: number): Array<[number | string, number]> => {
+		const p = base + off;
+		if (p + 16 > bytes.byteLength) return [];
+		const n = dv.getUint16(p + 12, true) + dv.getUint16(p + 14, true);
+		const entries: Array<[number | string, number]> = [];
+		for (let i = 0; i < n; i++) {
+			entries.push([readName(dv.getUint32(p + 16 + i * 8, true)), dv.getUint32(p + 20 + i * 8, true)]);
+		}
+		return entries;
+	};
+	for (const [type, typeOff] of readDir(0)) {
+		for (const [name, nameOff] of readDir(typeOff & 0x7fff_ffff)) {
+			// the first language is enough: aero.msstyles carries 1033 only
+			const langs = readDir(nameOff & 0x7fff_ffff);
+			if (langs.length === 0) continue;
+			const entry = base + langs[0][1];
+			const off = rvaToOff(dv.getUint32(entry, true));
+			const size = dv.getUint32(entry + 4, true);
+			if (off < 0 || off + size > bytes.byteLength) continue;
+			out.push({ type, name, data: bytes.subarray(off, off + size) });
+		}
+	}
+	return out;
+}
+
+const propKey = (classId: number, partId: number, stateId: number, propId: number): number =>
+	((classId * 256 + partId) * 256 + stateId) * 16384 + propId;
+
+// uxtheme over a compiled .msstyles: property inheritance, part images and
+// DrawThemeBackground with the real sizing margins, image strips and alpha.
+export class MsstylesThemeDb {
+	readonly classNames: string[];
+	readonly variant: string;
+	private readonly classIndex = new Map<string, number>();
+	private readonly props = new Map<number, MsstylesProperty>();
+	private readonly partsDefined = new Set<number>();
+	private readonly images = new Map<number, Uint8Array>();
+	private readonly decoded = new Map<number, MsstylesImage | null>();
+	private readonly decodePng: PngDecoder;
+
+	private constructor(classNames: string[], variant: string, decodePng: PngDecoder) {
+		this.classNames = classNames;
+		this.variant = variant;
+		this.decodePng = decodePng;
+		classNames.forEach((n, i) => {
+			if (!this.classIndex.has(n.toLowerCase())) this.classIndex.set(n.toLowerCase(), i);
+		});
+	}
+
+	static fromPe(bytes: Uint8Array, decodePng: PngDecoder, variant = 'NORMAL'): MsstylesThemeDb | null {
+		const res = listRawPeResources(bytes);
+		const cmap = res.find((r) => typeof r.type === 'string' && r.type.toUpperCase() === 'CMAP');
+		const props = res.find(
+			(r) =>
+				typeof r.type === 'string' &&
+				r.type.toUpperCase() === 'VARIANT' &&
+				String(r.name).toUpperCase() === variant.toUpperCase(),
+		);
+		if (!cmap || !props) return null;
+		// CMAP: NUL terminated UTF-16 names; the zero words between them are
+		// alignment padding, not classes
+		const names: string[] = [];
+		let cur = '';
+		for (let i = 0; i + 1 < cmap.data.length; i += 2) {
+			const c = cmap.data[i] | (cmap.data[i + 1] << 8);
+			if (c === 0) {
+				if (cur.length > 0) names.push(cur);
+				cur = '';
+			} else cur += String.fromCharCode(c);
+		}
+		const db = new MsstylesThemeDb(names, variant, decodePng);
+		db.parseVariant(props.data);
+		for (const r of res) {
+			if (typeof r.type === 'string' && r.type.toUpperCase() === 'IMAGE' && typeof r.name === 'number') {
+				db.images.set(r.name, r.data);
+			}
+		}
+		return db;
+	}
+
+	private parseVariant(v: Uint8Array): void {
+		const dv = new DataView(v.buffer, v.byteOffset, v.byteLength);
+		let off = 0;
+		while (off + 32 <= v.byteLength) {
+			const propId = dv.getInt32(off, true);
+			const type = dv.getInt32(off + 4, true);
+			const classId = dv.getInt32(off + 8, true);
+			const partId = dv.getInt32(off + 12, true);
+			const stateId = dv.getInt32(off + 16, true);
+			const shortFlag = dv.getInt32(off + 20, true);
+			const size = dv.getInt32(off + 28, true);
+			if (
+				type < 200 ||
+				type > 250 ||
+				propId <= 0 ||
+				propId > 10000 ||
+				classId < 0 ||
+				classId >= this.classNames.length ||
+				partId < 0 ||
+				partId > 255 ||
+				stateId < 0 ||
+				stateId > 255 ||
+				size < 0 ||
+				size > 0x10000
+			) {
+				off += 4;
+				continue;
+			}
+			const d = off + 32;
+			let value: number | number[] | string = 0;
+			// records with shortFlag set keep their value (an image or string
+			// resource id) in the header and carry no data
+			if (shortFlag !== 0) {
+				value = shortFlag;
+			} else if (d + size <= v.byteLength) {
+				if (type === TMT_TYPE.STRING) {
+					let s = '';
+					for (let i = 0; i + 1 < size; i += 2) {
+						const c = v[d + i] | (v[d + i + 1] << 8);
+						if (c === 0) break;
+						s += String.fromCharCode(c);
+					}
+					value = s;
+				} else if (type === TMT_TYPE.MARGINS || type === TMT_TYPE.RECT) {
+					value = [0, 1, 2, 3].map((i) => dv.getInt32(d + i * 4, true));
+				} else if (type === TMT_TYPE.SIZE || type === TMT_TYPE.POSITION) {
+					value = size >= 8 ? [dv.getInt32(d, true), dv.getInt32(d + 4, true)] : [dv.getInt32(d, true), 0];
+				} else if (type === TMT_TYPE.INTLIST) {
+					const n = Math.min(dv.getInt32(d, true), (size - 4) >> 2);
+					const list: number[] = [];
+					for (let i = 0; i < n; i++) list.push(dv.getInt32(d + 4 + i * 4, true));
+					value = list;
+				} else if (size >= 4) {
+					value = dv.getInt32(d, true);
+				}
+			}
+			this.props.set(propKey(classId, partId, stateId, propId), { classId, partId, stateId, propId, type, value });
+			this.partsDefined.add(classId * 256 + partId);
+			off = (d + (shortFlag !== 0 ? 0 : size) + 7) & ~7;
+		}
+	}
+
+	get propertyCount(): number {
+		return this.props.size;
+	}
+
+	get imageCount(): number {
+		return this.images.size;
+	}
+
+	// OpenThemeData class list ("Window;Button") with an optional SetWindowTheme
+	// sub-app name: "TaskBarComposited" + "TaskBar" picks TaskBarComposited::TaskBar
+	resolveClass(classList: string, subAppName?: string | null): number {
+		for (const raw of classList.split(';')) {
+			const name = raw.trim();
+			if (!name) continue;
+			if (subAppName) {
+				const id = this.classIndex.get(`${subAppName}::${name}`.toLowerCase());
+				if (id !== undefined) return id;
+			}
+			const id = this.classIndex.get(name.toLowerCase());
+			if (id !== undefined) return id;
+		}
+		return -1;
+	}
+
+	className(classId: number): string {
+		return this.classNames[classId] ?? '';
+	}
+
+	private baseClassOf(classId: number): number {
+		const name = this.classNames[classId] ?? '';
+		const sep = name.indexOf('::');
+		if (sep < 0) return -1;
+		return this.classIndex.get(name.slice(sep + 2).toLowerCase()) ?? -1;
+	}
+
+	// uxtheme lookup order: the state, then state 0 of the part, then part 0,
+	// then the same in the base class of an "App::Class" name
+	getProp(classId: number, partId: number, stateId: number, propId: number): MsstylesProperty | undefined {
+		let cls = classId;
+		for (let depth = 0; cls >= 0 && depth < 4; depth++) {
+			const hit =
+				this.props.get(propKey(cls, partId, stateId, propId)) ??
+				(stateId !== 0 ? this.props.get(propKey(cls, partId, 0, propId)) : undefined) ??
+				(partId !== 0 ? this.props.get(propKey(cls, 0, 0, propId)) : undefined);
+			if (hit) return hit;
+			cls = this.baseClassOf(cls);
+		}
+		return undefined;
+	}
+
+	getInt(classId: number, partId: number, stateId: number, propId: number): number | undefined {
+		const p = this.getProp(classId, partId, stateId, propId);
+		return p && typeof p.value === 'number' ? p.value : undefined;
+	}
+
+	getArray(classId: number, partId: number, stateId: number, propId: number): number[] | undefined {
+		const p = this.getProp(classId, partId, stateId, propId);
+		return p && Array.isArray(p.value) ? p.value : undefined;
+	}
+
+	isPartDefined(classId: number, partId: number): boolean {
+		let cls = classId;
+		for (let depth = 0; cls >= 0 && depth < 4; depth++) {
+			if (this.partsDefined.has(cls * 256 + partId)) return true;
+			cls = this.baseClassOf(cls);
+		}
+		return false;
+	}
+
+	imageBytes(id: number): Uint8Array | null {
+		return this.images.get(id) ?? null;
+	}
+
+	getImage(id: number): MsstylesImage | null {
+		if (this.decoded.has(id)) return this.decoded.get(id) ?? null;
+		const bytes = this.images.get(id);
+		const img = bytes ? this.decodePng(bytes) : null;
+		this.decoded.set(id, img);
+		return img;
+	}
+
+	// the image strip and the frame of it that a part/state draws
+	partImage(
+		classId: number,
+		partId: number,
+		stateId: number,
+	): { image: MsstylesImage; sx: number; sy: number; sw: number; sh: number } | null {
+		const id =
+			this.getInt(classId, partId, stateId, TMT.IMAGEFILE) ?? this.getInt(classId, partId, stateId, TMT.IMAGEFILE1);
+		if (id === undefined) return null;
+		const image = this.getImage(id);
+		if (!image) return null;
+		const count = Math.max(1, this.getInt(classId, partId, stateId, TMT.IMAGECOUNT) ?? 1);
+		const horizontal = (this.getInt(classId, partId, stateId, TMT.IMAGELAYOUT) ?? 0) === 1;
+		const frame = Math.min(count - 1, Math.max(0, stateId - 1));
+		if (horizontal) {
+			const sw = Math.floor(image.width / count);
+			return { image, sx: sw * frame, sy: 0, sw, sh: image.height };
+		}
+		const sh = Math.floor(image.height / count);
+		return { image, sx: 0, sy: sh * frame, sw: image.width, sh };
+	}
+
+	// GetThemePartSize(TS_TRUE): the frame size of the part's image
+	partSize(classId: number, partId: number, stateId: number): { cx: number; cy: number } | null {
+		const img = this.partImage(classId, partId, stateId);
+		if (img) return { cx: img.sw, cy: img.sh };
+		const w = this.getInt(classId, partId, stateId, TMT.WIDTH);
+		const h = this.getInt(classId, partId, stateId, TMT.HEIGHT);
+		if (w !== undefined || h !== undefined) return { cx: w ?? 0, cy: h ?? 0 };
+		const size = this.getArray(classId, partId, stateId, TMT.NORMALSIZE) ?? this.getArray(classId, partId, stateId, TMT.MINSIZE);
+		return size ? { cx: size[0], cy: size[1] } : null;
+	}
+
+	contentRect(classId: number, partId: number, stateId: number, r: ThemeRect): ThemeRect {
+		const m = this.getArray(classId, partId, stateId, TMT.CONTENTMARGINS) ?? [0, 0, 0, 0];
+		return { left: r.left + m[0], top: r.top + m[2], right: r.right - m[1], bottom: r.bottom - m[3] };
+	}
+
+	isPartiallyTransparent(classId: number, partId: number, stateId: number): boolean {
+		if ((this.getInt(classId, partId, stateId, TMT.TRANSPARENT) ?? 0) !== 0) return true;
+		const img = this.partImage(classId, partId, stateId);
+		if (!img) return false;
+		const { image, sx, sy, sw, sh } = img;
+		for (let y = sy; y < sy + sh; y++) {
+			for (let x = sx; x < sx + sw; x++) {
+				if (image.rgba[(y * image.width + x) * 4 + 3] !== 255) return true;
+			}
+		}
+		return false;
+	}
+
+	// DrawThemeBackground into a 32-bit target: nine-grid by SIZINGMARGINS with
+	// stretch, tile or true size, BORDERONLY, and source-over alpha that keeps
+	// the destination alpha so glass areas stay translucent for the compositor
+	drawBackground(
+		target: ThemeDrawTarget,
+		classId: number,
+		partId: number,
+		stateId: number,
+		rect: ThemeRect,
+		clip?: ThemeRect | null,
+	): boolean {
+		const img = this.partImage(classId, partId, stateId);
+		const bgType = this.getInt(classId, partId, stateId, TMT.BGTYPE) ?? (img ? 0 : 1);
+		const cl = Math.max(0, rect.left, clip ? clip.left : 0);
+		const ct = Math.max(0, rect.top, clip ? clip.top : 0);
+		const cr = Math.min(target.width, rect.right, clip ? clip.right : target.width);
+		const cb = Math.min(target.height, rect.bottom, clip ? clip.bottom : target.height);
+		if (cr <= cl || cb <= ct) return true;
+		const bounds: ThemeRect = { left: cl, top: ct, right: cr, bottom: cb };
+		if (bgType === 2) return true;
+		if (bgType === 1 || !img) {
+			const fill = this.getInt(classId, partId, stateId, TMT.FILLCOLOR);
+			const border = this.getInt(classId, partId, stateId, TMT.BORDERCOLOR);
+			const borderSize = this.getInt(classId, partId, stateId, TMT.BORDERSIZE) ?? 1;
+			if (fill !== undefined) fillColorref(target, bounds, rect, fill, 0);
+			if (border !== undefined && borderSize > 0) fillColorref(target, bounds, rect, border, borderSize);
+			return fill !== undefined || border !== undefined;
+		}
+		const { image, sx, sy, sw, sh } = img;
+		const sizing = this.getInt(classId, partId, stateId, TMT.SIZINGTYPE) ?? 1;
+		const borderOnly = (this.getInt(classId, partId, stateId, TMT.BORDERONLY) ?? 0) !== 0;
+		const dw = rect.right - rect.left;
+		const dh = rect.bottom - rect.top;
+		if (sizing === 0) {
+			// true size: centered by default (HALIGN/VALIGN 1), never scaled up
+			const halign = this.getInt(classId, partId, stateId, TMT.HALIGN) ?? 1;
+			const valign = this.getInt(classId, partId, stateId, TMT.VALIGN) ?? 1;
+			const w = Math.min(sw, dw);
+			const h = Math.min(sh, dh);
+			const x = halign === 0 ? rect.left : halign === 2 ? rect.right - w : rect.left + ((dw - w) >> 1);
+			const y = valign === 0 ? rect.top : valign === 2 ? rect.bottom - h : rect.top + ((dh - h) >> 1);
+			blitScaled(target, bounds, image, sx, sy, sw, sh, x, y, w, h, false);
+			return true;
+		}
+		const m = this.getArray(classId, partId, stateId, TMT.SIZINGMARGINS) ?? [0, 0, 0, 0];
+		let [ml, mr, mt, mb] = m;
+		// a destination smaller than the margins shrinks them proportionally
+		if (ml + mr > dw && ml + mr > 0) {
+			const k = dw / (ml + mr);
+			ml = Math.floor(ml * k);
+			mr = dw - ml;
+		}
+		if (mt + mb > dh && mt + mb > 0) {
+			const k = dh / (mt + mb);
+			mt = Math.floor(mt * k);
+			mb = dh - mt;
+		}
+		const srcX = [sx, sx + m[0], sx + sw - m[1], sx + sw];
+		const srcY = [sy, sy + m[2], sy + sh - m[3], sy + sh];
+		const dstX = [rect.left, rect.left + ml, rect.right - mr, rect.right];
+		const dstY = [rect.top, rect.top + mt, rect.bottom - mb, rect.bottom];
+		const tile = sizing === 2;
+		for (let row = 0; row < 3; row++) {
+			for (let col = 0; col < 3; col++) {
+				if (borderOnly && row === 1 && col === 1) continue;
+				const ssw = srcX[col + 1] - srcX[col];
+				const ssh = srcY[row + 1] - srcY[row];
+				const ddw = dstX[col + 1] - dstX[col];
+				const ddh = dstY[row + 1] - dstY[row];
+				if (ssw <= 0 || ssh <= 0 || ddw <= 0 || ddh <= 0) continue;
+				blitScaled(target, bounds, image, srcX[col], srcY[row], ssw, ssh, dstX[col], dstY[row], ddw, ddh, tile && (row === 1 || col === 1));
+			}
+		}
+		return true;
+	}
+}
+
+function fillColorref(target: ThemeDrawTarget, bounds: ThemeRect, rect: ThemeRect, colorref: number, border: number): void {
+	const r = colorref & 0xff;
+	const g = (colorref >>> 8) & 0xff;
+	const b = (colorref >>> 16) & 0xff;
+	for (let y = bounds.top; y < bounds.bottom; y++) {
+		for (let x = bounds.left; x < bounds.right; x++) {
+			if (
+				border > 0 &&
+				x >= rect.left + border &&
+				x < rect.right - border &&
+				y >= rect.top + border &&
+				y < rect.bottom - border
+			) {
+				continue;
+			}
+			const o = (y * target.width + x) * 4;
+			target.rgba[o] = r;
+			target.rgba[o + 1] = g;
+			target.rgba[o + 2] = b;
+			target.rgba[o + 3] = 255;
+		}
+	}
+}
+
+// nearest-neighbour scale (or tile) of one source cell with source-over alpha
+function blitScaled(
+	target: ThemeDrawTarget,
+	bounds: ThemeRect,
+	image: MsstylesImage,
+	sx: number,
+	sy: number,
+	sw: number,
+	sh: number,
+	dx: number,
+	dy: number,
+	dw: number,
+	dh: number,
+	tile: boolean,
+): void {
+	const x0 = Math.max(dx, bounds.left);
+	const y0 = Math.max(dy, bounds.top);
+	const x1 = Math.min(dx + dw, bounds.right);
+	const y1 = Math.min(dy + dh, bounds.bottom);
+	const src = image.rgba;
+	const dst = target.rgba;
+	for (let y = y0; y < y1; y++) {
+		const ry = y - dy;
+		const syy = sy + (tile ? ry % sh : Math.min(sh - 1, Math.floor((ry * sh) / dh)));
+		for (let x = x0; x < x1; x++) {
+			const rx = x - dx;
+			const sxx = sx + (tile ? rx % sw : Math.min(sw - 1, Math.floor((rx * sw) / dw)));
+			const s = (syy * image.width + sxx) * 4;
+			const a = src[s + 3];
+			if (a === 0) continue;
+			const o = (y * target.width + x) * 4;
+			if (a === 255) {
+				dst[o] = src[s];
+				dst[o + 1] = src[s + 1];
+				dst[o + 2] = src[s + 2];
+				dst[o + 3] = 255;
+				continue;
+			}
+			const da = dst[o + 3];
+			const outA = a + ((da * (255 - a) + 127) / 255);
+			const k = a / outA;
+			dst[o] = Math.round(src[s] * k + dst[o] * (1 - k));
+			dst[o + 1] = Math.round(src[s + 1] * k + dst[o + 1] * (1 - k));
+			dst[o + 2] = Math.round(src[s + 2] * k + dst[o + 2] * (1 - k));
+			dst[o + 3] = Math.round(outA);
+		}
+	}
+}

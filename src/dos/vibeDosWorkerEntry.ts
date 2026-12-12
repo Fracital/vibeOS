@@ -481,6 +481,8 @@ export type VibeDosWorkerHostMessage =
 		ntDirectBoot?: boolean;
 		// the boot splash the page shows over this VM, null when none (see 'splash-hold')
 		splashHold?: WindowsBootSplashKind | null;
+		// guest kernel HLE (guestKernelHle.ts, win32kHle.ts) on for this VM
+		guestKernelHle?: boolean;
 	}
 	// the page shows (kind) or removed (null) its Windows boot splash over the VM
 	| { type: 'splash-hold'; kind: WindowsBootSplashKind | null }
@@ -677,6 +679,7 @@ export class VibeDosDedicatedWorker {
 	private lastWispUrl: string = DEFAULT_WISP_URL;
 	private lastNicIrq: number | undefined;
 	private lastCpuidMaxBasicLeaf: number | undefined;
+	private lastGuestKernelHle = false;
 	private remoteHdaDevice: ChunkedRemoteIdeBlockDevice | null = null;
 
 	private cyclesPerSlice = DEFAULT_CYCLES_PER_SLICE;
@@ -935,6 +938,7 @@ export class VibeDosDedicatedWorker {
 					nicIrq: this.lastNicIrq,
 					cpuidMaxBasicLeaf: this.lastCpuidMaxBasicLeaf,
 					splashHold: this.splashHoldKind,
+					guestKernelHle: this.lastGuestKernelHle,
 				});
 				return;
 			}
@@ -1341,6 +1345,8 @@ export class VibeDosDedicatedWorker {
 			msg.cpuidMaxBasicLeaf ??
 			(/winnt(?:31|35|4)/.test(this.lastHdaRemote?.url ?? '') ? 3 : undefined);
 		this.lastCpuidMaxBasicLeaf = cpuidMaxBasicLeaf;
+		const guestKernelHle = msg.guestKernelHle === true;
+		this.lastGuestKernelHle = guestKernelHle;
 		this.cyclesPerSlice = Math.max(
 			10_000,
 			Math.min(32_000_000, msg.cyclesPerSlice ?? DEFAULT_CYCLES_PER_SLICE)
@@ -1363,8 +1369,11 @@ export class VibeDosDedicatedWorker {
 				videoBuf = msg.fbBuffer ?? allocated.videoBuffer;
 			}
 
+			// AP workers have no callback table, so guest kernel HLE keeps every CPU in this worker,
+			// where a trap hit on any CPU dispatches through that CPU's own page tables
 			const canUseSmpWorkers =
 				cpuCount > 1 &&
+				!guestKernelHle &&
 				typeof SharedArrayBuffer !== 'undefined' &&
 				typeof Worker !== 'undefined' &&
 				(globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated !== false;
@@ -1378,6 +1387,7 @@ export class VibeDosDedicatedWorker {
 					cpuCount,
 					nicIrq,
 					cpuidMaxBasicLeaf,
+					guestKernelHle,
 				});
 			} else {
 				// Allocate a worker-private WebAssembly.Memory (shared when SMP AP workers are active)
@@ -1390,6 +1400,7 @@ export class VibeDosDedicatedWorker {
 					nicIrq,
 					cpuidMaxBasicLeaf,
 					shared: canUseSmpWorkers,
+					guestKernelHle,
 				});
 			}
 
@@ -2084,6 +2095,8 @@ export class VibeDosDedicatedWorker {
 	private canSpawnSmpApWorkers(machine: VibeDosMachine, cpuCount: number): boolean {
 		return (
 			cpuCount > 1 &&
+			// AP workers cannot dispatch guest kernel HLE traps (see handleBoot)
+			!machine.guestKernelHle.isEnabled() &&
 			machine.memory.isShared &&
 			typeof SharedArrayBuffer !== 'undefined' &&
 			typeof Worker !== 'undefined' &&

@@ -25,6 +25,14 @@ export function vibeDosEngineOf(vm: Pick<VmConfig, 'vibeDosEngine'>): VibeDosEng
 	return vm.vibeDosEngine === 'ts' ? 'ts' : 'rust';
 }
 
+// presets whose guest kernel HLE (src/dos/guestKernelHle.ts, with the win32k.sys pointer, input and
+// GDI traps of src/dos/win32kHle.ts) is on unless the VM's settings turn it off
+export const GUEST_KERNEL_HLE_PRESETS: ReadonlySet<string> = new Set(['vibedos-winxp']);
+
+export function guestKernelHleOf(vm: Pick<VmConfig, 'guestKernelHle' | 'presetKey'>): boolean {
+	return vm.guestKernelHle ?? (vm.presetKey !== undefined && GUEST_KERNEL_HLE_PRESETS.has(vm.presetKey));
+}
+
 export type VmOsFamily =
 	| 'dos'
 	| 'win31'
@@ -198,6 +206,8 @@ export interface VmConfig {
 	description: string;
 	engine?: VmEngine;
 	vibeDosEngine?: VibeDosEngine;
+	// guest kernel HLE on the TypeScript engine; unset: on for GUEST_KERNEL_HLE_PRESETS
+	guestKernelHle?: boolean;
 	cpuCount?: number;
 	cpuExecutionCap?: number;
 	paeNx?: boolean;

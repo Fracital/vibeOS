@@ -25,6 +25,7 @@ import {
 	VIBEDOS_MAX_MEMORY_MB,
 	VM_GROUPS,
 	vibeDosEngineOf,
+	guestKernelHleOf,
 	type VibeDosEngine,
 	createDefaultVms,
 	defaultEnable3d,
@@ -698,6 +699,13 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	);
 	jitCheck.setEnabled(false);
 	accelForm.addRow('Hardware Virtualization:', jitCheck);
+
+	// the kill switch for src/dos/guestKernelHle.ts and win32kHle.ts; applies at the next start
+	const hleCheck = new QCheckBox('Run win32k pointer, input and GDI routines as host code (TypeScript engine)', guestKernelHleOf(draft));
+	hleCheck.toggled.connect((v) => {
+		draft.guestKernelHle = v;
+	});
+	accelForm.addRow('Guest Kernel HLE:', hleCheck);
 
 	const accelStatusLabel = new QLabel('');
 	accelStatusLabel.element.className = 'vibebox-note';

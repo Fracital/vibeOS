@@ -72,6 +72,19 @@ export interface HyperVEnlightenmentsOptions {
 	onApicTprWrite?: (val: number) => void;
 }
 
+export interface HyperVEnlightenmentsState {
+	guestOsIdLo: number;
+	guestOsIdHi: number;
+	hypercallLo: number;
+	hypercallHi: number;
+	icrLo: number;
+	icrHi: number;
+	tpr: number;
+	eoiCount: number;
+	// last partition reference count handed out (100 ns ticks, hex)
+	timeRefTicks: string;
+}
+
 export class HyperVEnlightenments {
 	readonly maxVcpus: number;
 	readonly maxLogicalProcessors: number;
@@ -88,6 +101,9 @@ export class HyperVEnlightenments {
 
 	private readonly bootTimeMs: number;
 	private lastTimeRefTicks = 0n;
+	// added to the wall clock so a restored partition reference counter resumes from the value it
+	// had at capture instead of restarting near zero and stalling at +1 per read until it catches up
+	private timeRefBaseTicks = 0n;
 	private readonly onApicEoi?: () => void;
 	private readonly onApicIcrWrite?: (lo: number, hi: number) => void;
 	private readonly onApicTprRead?: () => number;
@@ -117,6 +133,40 @@ export class HyperVEnlightenments {
 		this.tpr = 0;
 		this.eoiCount = 0;
 		this.lastTimeRefTicks = 0n;
+		this.timeRefBaseTicks = 0n;
+	}
+
+	exportState(): HyperVEnlightenmentsState {
+		return {
+			guestOsIdLo: this.guestOsIdLo >>> 0,
+			guestOsIdHi: this.guestOsIdHi >>> 0,
+			hypercallLo: this.hypercallLo >>> 0,
+			hypercallHi: this.hypercallHi >>> 0,
+			icrLo: this.icrLo >>> 0,
+			icrHi: this.icrHi >>> 0,
+			tpr: this.tpr & 0xFF,
+			eoiCount: this.eoiCount,
+			timeRefTicks: this.lastTimeRefTicks.toString(16),
+		};
+	}
+
+	importState(state: HyperVEnlightenmentsState): void {
+		this.guestOsIdLo = (state.guestOsIdLo ?? 0) >>> 0;
+		this.guestOsIdHi = (state.guestOsIdHi ?? 0) >>> 0;
+		this.hypercallLo = (state.hypercallLo ?? 0) >>> 0;
+		this.hypercallHi = (state.hypercallHi ?? 0) >>> 0;
+		this.icrLo = (state.icrLo ?? 0) >>> 0;
+		this.icrHi = (state.icrHi ?? 0) >>> 0;
+		this.tpr = (state.tpr ?? 0) & 0xFF;
+		this.eoiCount = state.eoiCount ?? 0;
+		const saved = BigInt('0x' + (state.timeRefTicks || '0'));
+		this.lastTimeRefTicks = saved;
+		this.timeRefBaseTicks = saved - this.wallTimeRefTicks();
+	}
+
+	private wallTimeRefTicks(): bigint {
+		const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+		return BigInt(Math.floor(Math.max(0, nowMs - this.bootTimeMs) * 10_000));
 	}
 
 	cpuid(leaf: number): HyperVCpuidResult | null {
@@ -188,10 +238,7 @@ export class HyperVEnlightenments {
 
 	// Read monotonic 100ns partition reference counter (10 MHz ticks).
 	readTimeRefCount(cycles = 0): HyperVMsrValue {
-		const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-		const elapsedMs = Math.max(0, nowMs - this.bootTimeMs);
-		const wallTicks = BigInt(Math.floor(elapsedMs * 10_000));
-		const candidate = wallTicks + BigInt(cycles >>> 0);
+		const candidate = this.wallTimeRefTicks() + this.timeRefBaseTicks + BigInt(cycles >>> 0);
 		if (candidate > this.lastTimeRefTicks) {
 			this.lastTimeRefTicks = candidate;
 		} else {

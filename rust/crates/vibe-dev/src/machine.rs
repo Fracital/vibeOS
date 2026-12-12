@@ -34,6 +34,7 @@ use crate::ram::{Ram, RamBacking};
 use crate::snapshot::{self, flag, num};
 use crate::svga::Svga;
 use crate::vga::Vga;
+use crate::win32k_hle::{Win32kHle, CB_GUEST_HLE};
 
 pub use vibe_cpu::{CS, DS, ES, FS, GS, SS};
 
@@ -560,6 +561,8 @@ impl Bus for Hw {
 pub struct Board {
 	pub hw: Hw,
 	pub bios: Bios,
+	/// win32k.sys entry points run as host code (`FE 38 C0`, see win32k_hle.rs)
+	pub win32k: Win32kHle,
 }
 
 impl Bus for Board {
@@ -581,6 +584,9 @@ impl Bus for Board {
 		self.hw.io_write(port, size, value)
 	}
 	fn callback(&mut self, cpu: &mut Cpu, id: u8) -> bool {
+		if id == CB_GUEST_HLE && self.win32k.enabled {
+			return self.win32k.callback(cpu, &mut self.hw);
+		}
 		self.bios.callback(cpu, &mut self.hw, id)
 	}
 }
@@ -871,7 +877,7 @@ impl Machine {
 		hw.chip.repair_after_restore(idle);
 		bios.refresh_rom_stubs(&mut hw.ram);
 		let now = Instant::now();
-		Ok(Machine { cpu, board: Board { hw, bios }, unimplemented: Vec::new(), pit_time: now, pit_frac: 0.0, start: now, total_instructions: 0, trace: std::env::var("VIBEBOX_TRACE").ok().and_then(|s| s.parse().ok()).unwrap_or(0), trace_irq: std::env::var_os("VIBEBOX_TRACE_IRQ").is_some(), executor: None })
+		Ok(Machine { cpu, board: Board { hw, bios, win32k: Win32kHle::default() }, unimplemented: Vec::new(), pit_time: now, pit_frac: 0.0, start: now, total_instructions: 0, trace: std::env::var("VIBEBOX_TRACE").ok().and_then(|s| s.parse().ok()).unwrap_or(0), trace_irq: std::env::var_os("VIBEBOX_TRACE_IRQ").is_some(), executor: None })
 	}
 
 	/// Advances the PIT (and the RTC and TSC with it) to host time `now`.
@@ -968,6 +974,10 @@ impl Machine {
 		// stepFrame's guest clock: 10 ns per instruction for the HPET and the PM timer, and
 		// the local APIC timer counts instructions
 		self.board.hw.advance_devices(done * 10, done as f64);
+		if self.board.win32k.enabled {
+			self.board.win32k.poll(&self.cpu, &mut self.board.hw, done);
+			self.flush_win32k_ring();
+		}
 		done
 	}
 
@@ -1169,9 +1179,50 @@ impl Machine {
 
 	/// A scancode byte (set 1, with 0xE0 prefixes as separate bytes) from the host keyboard.
 	pub fn key(&mut self, scancode: u8) {
+		if self.board.win32k.enabled && self.board.win32k.is_keyboard_trapped() {
+			// win32k takes the key as a record (win32k_hle.rs); one key per batch rings the guest
+			self.board.win32k.push_scancode(scancode);
+			self.flush_win32k_ring();
+			self.cpu.sys.halted = false;
+			return;
+		}
 		self.board.hw.chip.push_scancode(scancode);
 		self.board.hw.service();
 		self.cpu.sys.halted = false;
+	}
+
+	fn flush_win32k_ring(&mut self) {
+		if self.board.win32k.ring.is_empty() {
+			return;
+		}
+		for b in std::mem::take(&mut self.board.win32k.ring) {
+			self.board.hw.chip.push_scancode(b);
+		}
+		self.board.hw.service();
+	}
+
+	/// True while win32k's mouse reader is trapped and the guest's PS/2 mouse reports, so
+	/// mouse_abs places the pointer exactly.
+	pub fn win32k_mouse_active(&self) -> bool {
+		self.board.win32k.enabled && self.board.win32k.is_input_trapped() && self.board.hw.chip.aux_reporting()
+	}
+
+	/// The pointer at (x, y) with `buttons` (bit 0 left, 1 right, 2 middle) and a wheel delta in
+	/// WHEEL_DELTA units, through win32k's raw input (win32k_hle.rs). False when that path is not
+	/// available; the caller then sends PS/2 motion.
+	pub fn mouse_abs(&mut self, x: i32, y: i32, buttons: u8, wheel: i32) -> bool {
+		if !self.win32k_mouse_active() {
+			return false;
+		}
+		let (w, h) = if self.board.hw.svga.is_enabled() { (self.board.hw.svga.xres as u32, self.board.hw.svga.yres as u32) } else { (640, 480) };
+		self.board.win32k.push_mouse(x, y, buttons, wheel, w, h);
+		// one zero packet completes win32k's pending mouse read; its records are replaced
+		if self.board.hw.chip.kbd_queue_len().1 == 0 {
+			self.board.hw.chip.push_mouse(0, 0, 0);
+		}
+		self.board.hw.service();
+		self.cpu.sys.halted = false;
+		true
 	}
 
 	/// Relative PS/2 mouse motion (dx right, dy down in host terms) and buttons (bit 0 left,

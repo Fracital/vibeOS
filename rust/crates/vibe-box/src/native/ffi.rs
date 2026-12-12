@@ -76,6 +76,8 @@ unsafe extern "C" {
 	pub fn vibe_html_doc_char(cp: c_uint);
 	pub fn vibe_html_doc_cursor() -> *const c_char;
 	pub fn vibe_html_set_event_hook(f: Option<EventHook>, user: *mut c_void);
+	pub fn vibe_html_set_remote_fetcher(f: Option<unsafe extern "C" fn(url: *const std::ffi::c_char, path: *mut std::ffi::c_char, cap: usize) -> c_int>);
+	pub fn vibe_html_asset_arrived();
 	pub fn vibe_html_timings(out: *mut Timings);
 	pub fn vibe_html_set_clock(ms: f64);
 	pub fn vibe_html_set_hide_scrollbars(hide: c_int);

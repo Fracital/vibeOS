@@ -376,8 +376,9 @@ fn move_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 		(v.x, v.y, v.w, v.h) = (x, y, w, h);
 		match &v.shell {
 			Shell::Window(win) => {
-				if resized && (win.default_width() != w as i32 || win.default_height() != h as i32) {
-					win.set_default_size(w as i32, h as i32);
+				let (cw, ch) = (win.width().max(win.default_width()), win.height().max(win.default_height()));
+				if resized && (cw != w as i32 || ch != h as i32) {
+					resize_window(win, &v.picture, w as i32, h as i32);
 				}
 			}
 			Shell::Popup(pop) => {
@@ -388,6 +389,24 @@ fn move_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			}
 		}
 	});
+}
+
+/// GTK 4 has no gtk_window_resize: a mapped window keeps its size when the default size changes.
+/// Growing goes through the picture's size request (the window grows to fit, then the request is
+/// dropped so the user can shrink it again); shrinking remaps the window at the new default size.
+fn resize_window(win: &gtk::ApplicationWindow, picture: &gtk::Picture, w: i32, h: i32) {
+	win.set_default_size(w, h);
+	if !win.is_mapped() {
+		return;
+	}
+	if w >= win.width() && h >= win.height() {
+		picture.set_size_request(w, h);
+		let p = picture.clone();
+		glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || p.set_size_request(-1, -1));
+	} else {
+		win.set_visible(false);
+		win.set_visible(true);
+	}
 }
 
 fn close_view(id: &str) {

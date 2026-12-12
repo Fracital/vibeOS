@@ -1615,10 +1615,24 @@ void dom_node_text_changed(Dom *dom, lxb_dom_node_t *text)
 
 lxb_dom_node_t *dom_node_parse_fragment(Dom *dom, lxb_dom_node_t *ctx, const char *html, size_t len)
 {
-    lxb_dom_node_t *frag = parse_fragment(dom, ctx, html, len);
-    if (frag != NULL) {
-        register_subtree(dom, frag);
+    /* lexbor hands back its parse root (an <html> element) holding the nodes: move them into a
+     * real DocumentFragment, which insertion takes apart */
+    lxb_dom_node_t *root = parse_fragment(dom, ctx, html, len);
+    if (root == NULL) {
+        return NULL;
     }
+    lxb_dom_node_t *frag = lxb_dom_interface_node(lxb_dom_document_create_document_fragment(lxb_dom_interface_document(dom->doc)));
+    if (frag == NULL) {
+        lxb_dom_node_destroy_deep(root);
+        return NULL;
+    }
+    while (root->first_child != NULL) {
+        lxb_dom_node_t *c = root->first_child;
+        lxb_dom_node_remove(c);
+        lxb_dom_node_insert_child(frag, c);
+    }
+    lxb_dom_node_destroy(root);
+    register_subtree(dom, frag);
     return frag;
 }
 

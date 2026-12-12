@@ -1,6 +1,1381 @@
 {
 	"schemaVersion": 1,
 	"launches": {
+		"vapp-atomicftp@win2k": {
+			"appId": "vapp-atomicftp@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/atomicftp.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/atomicftp.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/atomicftp.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-atomicweb@win2k": {
+			"appId": "vapp-atomicweb@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/atomicweb.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/atomicweb.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/atomicweb.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-audacity@win2k": {
+			"appId": "vapp-audacity@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/audacity.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/audacity.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/audacity.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-blender@win2k-1.60": {
+			"appId": "vapp-blender@win2k-1.60",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/blender.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/blender.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/blender.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-cavestory@win2k": {
+			"appId": "vapp-cavestory@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/cavestory.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/cavestory.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/cavestory.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-charmap@winxp": {
+			"appId": "vapp-charmap@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/charmap.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/charmap.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/charmap.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/companions/getuname.dll.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-cinebench@win2k-2000": {
+			"appId": "vapp-cinebench@win2k-2000",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "c:\\windows\\system32\\quicktime.qts.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/cinebench.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/cinebench.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/quicktime.qts.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/quicktime.qts.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-cmd@winxp": {
+			"appId": "vapp-cmd@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/cmd.manifest.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-dev-cpp@win2k": {
+			"appId": "vapp-dev-cpp@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/dev-cpp.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/dev-cpp.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/dev-cpp.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-dxdiag@winxp": {
+			"appId": "vapp-dxdiag@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/dxdiag.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/dxdiag.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-everything@win7": {
+			"appId": "vapp-everything@win7",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/everything.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/everything.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/everything.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-explorer@winxp": {
+			"appId": "vapp-explorer@winxp",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "desk.cpl",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/explorer.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/explorer.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/explorer.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/desk.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/desk.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/desk-cpl.vpack.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-fasm@win95-17332": {
+			"appId": "vapp-fasm@win95-17332",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/fasm.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/fasm.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/fasm.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-foxit@win7": {
+			"appId": "vapp-foxit@win7",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "oledlg.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "odbc32.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "c:\\program files\\foxit software\\foxit reader\\odbcint.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/foxit.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/foxit.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/foxit.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/oledlg.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/odbc32.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/oledlg.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/odbc32.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/odbcint.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/odbcint.vpack"
+			],
+			"extraUrls": []
+		},
+		"vapp-freecell@winxp": {
+			"appId": "vapp-freecell@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/freecell.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/freecell.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/freecell.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-freeciv@win2k-2.1.11": {
+			"appId": "vapp-freeciv@win2k-2.1.11",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/freeciv.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/freeciv.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-frontpage-express@win95": {
+			"appId": "vapp-frontpage-express@win95",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "mfc40.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "c:\\windows\\system32\\mfc40loc.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/frontpage-express.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/frontpage-express.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/mfc40.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/mfc40.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/mfc40loc.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/mfc40loc.vpack"
+			],
+			"extraUrls": []
+		},
+		"vapp-gimp@win2k-2.0": {
+			"appId": "vapp-gimp@win2k-2.0",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "usp10.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/gimp.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/gimp.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/usp10.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/usp10.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-hover@win95": {
+			"appId": "vapp-hover@win95",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/hover.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/hover.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/hover.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-hpsw@win2k": {
+			"appId": "vapp-hpsw@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/hpsw.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/hpsw.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-hypertrm@win2k": {
+			"appId": "vapp-hypertrm@win2k",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "riched32",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/hypertrm.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/hypertrm.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/hypertrm.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/riched32.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/riched32.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-idafree@win2k": {
+			"appId": "vapp-idafree@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/idafree.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/idafree.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/idafree.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-inferno@win2k": {
+			"appId": "vapp-inferno@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/inferno.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/inferno.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-inkscape@win2k": {
+			"appId": "vapp-inkscape@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/inkscape.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/inkscape.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-internet-explorer@win2k": {
+			"appId": "vapp-internet-explorer@win2k",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "btlog.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/internet-explorer.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/internet-explorer.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/btlog.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/btlog.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-jasspa@win2k": {
+			"appId": "vapp-jasspa@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/jasspa.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/jasspa.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/jasspa.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-lynx@win2k": {
+			"appId": "vapp-lynx@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/lynx.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/lynx.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-madonion@win2k": {
+			"appId": "vapp-madonion@win2k",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "c:\\windows\\system32\\mfc42loc.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/madonion.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/madonion.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/mfc42loc.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/mfc42loc.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-messenger@winme": {
+			"appId": "vapp-messenger@winme",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/messenger.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/messenger.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-microsoft-chat@win98": {
+			"appId": "vapp-microsoft-chat@win98",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "oledlg.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/microsoft-chat.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/microsoft-chat.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/microsoft-chat.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/oledlg.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/oledlg.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-milkytracker@win2k": {
+			"appId": "vapp-milkytracker@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/milkytracker.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/milkytracker.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/milkytracker.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-movie-maker@winxp": {
+			"appId": "vapp-movie-maker@winxp",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "wmvcore.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "shsvcs.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/movie-maker.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/movie-maker.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/wmvcore.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/wmvcore.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/shsvcs.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/shsvcs.vpack"
+			],
+			"extraUrls": []
+		},
+		"vapp-mshearts@winxp": {
+			"appId": "vapp-mshearts@winxp",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "c:\\windows\\system32\\mfc42loc.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/mshearts.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/mshearts.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/mshearts.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/companions/mfc42u.dll.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/mfc42loc.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/mfc42loc.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-msn-gaming-zone@winme": {
+			"appId": "vapp-msn-gaming-zone@winme",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/msn-gaming-zone.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/msn-gaming-zone.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-mspaint@winxp": {
+			"appId": "vapp-mspaint@winxp",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "c:\\windows\\system32\\mfc42loc.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/mspaint.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/mspaint.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/mspaint.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/companions/mfc42u.dll.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/mfc42loc.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/mfc42loc.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-nethack@win2k": {
+			"appId": "vapp-nethack@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/nethack.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/nethack.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/nethack.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-netmeeting@win2k": {
+			"appId": "vapp-netmeeting@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/netmeeting.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/netmeeting.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/netmeeting.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-netshow@win95": {
+			"appId": "vapp-netshow@win95",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "c:\\winnt\\system32\\msdxm.ocx",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "quartz.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/netshow.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/netshow.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/msdxm.ocx.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/msdxm.ocx.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/quartz.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/quartz.vpack"
+			],
+			"extraUrls": []
+		},
+		"vapp-notepad@winxp": {
+			"appId": "vapp-notepad@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/notepad.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/notepad.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/notepad.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-notepadpp@win2k": {
+			"appId": "vapp-notepadpp@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/notepadpp.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/notepadpp.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/notepadpp.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-online-services@winme": {
+			"appId": "vapp-online-services@winme",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/online-services.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/online-services.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-oracle-java@win7": {
+			"appId": "vapp-oracle-java@win7",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/oracle-java.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/oracle-java.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-outlook-express@win2k": {
+			"appId": "vapp-outlook-express@win2k",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "msoert2.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "msoeacct.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "inetcomm.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "c:\\program files\\outlook express\\acctres.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "c:\\program files\\outlook express\\inetres.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "c:\\winnt\\system32\\msident.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "c:\\program files\\outlook express\\msidntld.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "pstorec.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "atl.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "%programfiles%\\common files\\system\\directdb.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/outlook-express.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/outlook-express.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/msoert2.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/msoeacct.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/inetcomm.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/msoert2.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/msoeacct.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/inetcomm.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/acctres.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/acctres.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/inetres.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/inetres.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/msident.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/msident.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/msidntld.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/msidntld.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/pstorec.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/pstorec.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/atl.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/atl.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/directdb.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/directdb.vpack"
+			],
+			"extraUrls": []
+		},
+		"vapp-pce@win2k": {
+			"appId": "vapp-pce@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/pce.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/pce.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-picoxt@win2k": {
+			"appId": "vapp-picoxt@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/picoxt.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/picoxt.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/picoxt.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-pinball@winxp": {
+			"appId": "vapp-pinball@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/pinball.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/pinball.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/pinball.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-plus@winme": {
+			"appId": "vapp-plus@winme",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/plus.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/plus.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/plus.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-real@win95": {
+			"appId": "vapp-real@win95",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "pnui3240.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/real.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/real.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/pnui3240.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/pnui3240.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-regedit@winxp": {
+			"appId": "vapp-regedit@winxp",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "authz.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "aclui.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "ulib.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "clb.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/regedit.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/regedit.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/regedit.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/authz.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/aclui.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/ulib.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/clb.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/authz.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/aclui.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/ulib.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/clb.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-retrozilla@win2k": {
+			"appId": "vapp-retrozilla@win2k",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "c:\\program files\\retrozilla-protoweb\\xul.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/retrozilla.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/retrozilla.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/xul.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/xul.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-skifree@win32-freeware": {
+			"appId": "vapp-skifree@win32-freeware",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/skifree.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/skifree.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/skifree.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-sndrec32@win2k": {
+			"appId": "vapp-sndrec32@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/sndrec32.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/sndrec32.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/sndrec32.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-sndvol32@winxp": {
+			"appId": "vapp-sndvol32@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/sndvol32.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/sndvol32.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/sndvol32.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-sol@winxp": {
+			"appId": "vapp-sol@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/sol.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/sol.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/sol.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-spider@winxp": {
+			"appId": "vapp-spider@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/spider.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/spider.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/spider.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-superpi@win95": {
+			"appId": "vapp-superpi@win95",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/superpi.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/superpi.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/superpi.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-taskmgr@winxp": {
+			"appId": "vapp-taskmgr@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/taskmgr.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/taskmgr.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/taskmgr.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-vfp@winnt351": {
+			"appId": "vapp-vfp@winnt351",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "ctl3d32.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/vfp.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/vfp.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/ctl3d32.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/ctl3d32.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-vlc@win2k": {
+			"appId": "vapp-vlc@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/vlc.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/vlc.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-websvr@winme": {
+			"appId": "vapp-websvr@winme",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "infoadmn.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/websvr.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/websvr.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/infoadmn.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/infoadmn.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-winamp@win2k": {
+			"appId": "vapp-winamp@win2k",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "wmaudsdk.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "drmclien.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "strmdll.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "tapi32.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/winamp.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/winamp.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/wmaudsdk.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/wmaudsdk.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/drmclien.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/strmdll.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/drmclien.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/strmdll.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/tapi32.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/tapi32.vpack"
+			],
+			"extraUrls": []
+		},
+		"vapp-windows-accessories@winxp": {
+			"appId": "vapp-windows-accessories@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/windows-accessories.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/windows-accessories.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/windows-accessories.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-windows-mail@win7": {
+			"appId": "vapp-windows-mail@win7",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/windows-mail.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/windows-mail.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/windows-mail.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-windows-media-player@winxp": {
+			"appId": "vapp-windows-media-player@winxp",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "wmploc.dll",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/windows-media-player.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/windows-media-player.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/wmploc.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/wmploc.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-windows-messaging@win95": {
+			"appId": "vapp-windows-messaging@win95",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/windows-messaging.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/windows-messaging.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/windows-messaging.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-windows-photo-viewer@win7": {
+			"appId": "vapp-windows-photo-viewer@win7",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "sti.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "Program Files/Windows Photo Viewer/en-US/imagingdevices.exe.mui",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "Windows/System32/en-US/imagingdevices.exe.mui",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/windows-photo-viewer.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/windows-photo-viewer.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/sti.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/sti.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/imagingdevices.exe.mui.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/imagingdevices.exe.mui.vpack"
+			],
+			"extraUrls": []
+		},
+		"vapp-windows-sidebar@win7": {
+			"appId": "vapp-windows-sidebar@win7",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "atl.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "sfc_os.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "cryptui.dll",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "Program Files/Windows Sidebar/en-US/sidebar.exe.mui",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "Windows/System32/en-US/sidebar.exe.mui",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/windows-sidebar.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/windows-sidebar.vapp.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/atl.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/sfc_os.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/cryptui.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/atl.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/sfc_os.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/cryptui.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/sidebar.exe.mui.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/sidebar.exe.mui.vpack"
+			],
+			"extraUrls": []
+		},
+		"vapp-winmine@winxp": {
+			"appId": "vapp-winmine@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/winmine.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/winmine.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/winmine.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-winrar@win7": {
+			"appId": "vapp-winrar@win7",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/winrar.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/winrar.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/winrar.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-winver@winxp": {
+			"appId": "vapp-winver@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/winver.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/winver.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/winver.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-winzip@win2k": {
+			"appId": "vapp-winzip@win2k",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/winzip.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/winzip.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-wordpad@winxp": {
+			"appId": "vapp-wordpad@winxp",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/wordpad.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/wordpad.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"vapp-xaos@win2k-3.1": {
+			"appId": "vapp-xaos@win2k-3.1",
+			"bins": [],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/xaos.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/xaos.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/xaos.vapp.br"
+			],
+			"extraUrls": []
+		},
+		"win10-cmd@win10": {
+			"appId": "win10-cmd",
+			"bins": [
+				{
+					"osId": "win10",
+					"name": "cmd.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/cmd.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win10/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win10-notepad@win10": {
+			"appId": "win10-notepad",
+			"bins": [
+				{
+					"osId": "win10",
+					"name": "notepad.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/notepad.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/notepad.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win10/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win11-cmd@win11": {
+			"appId": "win11-cmd",
+			"bins": [
+				{
+					"osId": "win11",
+					"name": "cmd.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/cmd.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win11/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win11-notepad@win11": {
+			"appId": "win11-notepad",
+			"bins": [
+				{
+					"osId": "win11",
+					"name": "notepad.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/notepad.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/notepad.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win11/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win11-powershell@win11": {
+			"appId": "win11-powershell",
+			"bins": [
+				{
+					"osId": "win11",
+					"name": "powershell.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/powershell.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win11/catalog.json.br"
+			],
+			"extraUrls": []
+		},
 		"win2k-calc@winxp": {
 			"appId": "win2k-calc",
 			"bins": [
@@ -14,6 +1389,40 @@
 				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/calc.vsnap.br",
 				"https://pages.eli.gift/vibedos/catalogs/programs/calc.vpack.br",
 				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win2k-freecell@winxp": {
+			"appId": "win2k-freecell",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "freecell.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/freecell.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/companions/cards.dll.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/freecell.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win2k-hle-desktop": {
+			"appId": "win2k-hle-desktop",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "explorer.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/explorer.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/packs/registry-hives.vpack.br"
 			],
 			"extraUrls": []
 		},
@@ -33,6 +1442,55 @@
 			],
 			"extraUrls": []
 		},
+		"win2k-regedit@winxp": {
+			"appId": "win2k-regedit",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "regedit.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/regedit.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/regedit.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win2k-sol@winxp": {
+			"appId": "win2k-sol",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "sol.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/sol.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/companions/cards.dll.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/sol.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win2k-taskmgr@winxp": {
+			"appId": "win2k-taskmgr",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "taskmgr.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/taskmgr.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/taskmgr.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
 		"win2k-winmine@winxp": {
 			"appId": "win2k-winmine",
 			"bins": [
@@ -45,6 +1503,181 @@
 			"urls": [
 				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/winmine.vsnap.br",
 				"https://pages.eli.gift/vibedos/catalogs/programs/winmine.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win7-calc@win7": {
+			"appId": "win7-calc",
+			"bins": [
+				{
+					"osId": "win7",
+					"name": "calc.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/calc.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/calc.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win7-cmd@win7": {
+			"appId": "win7-cmd",
+			"bins": [
+				{
+					"osId": "win7",
+					"name": "cmd.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/cmd.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win7-notepad@win7": {
+			"appId": "win7-notepad",
+			"bins": [
+				{
+					"osId": "win7",
+					"name": "notepad.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/notepad.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/notepad.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win7-snippingtool@win7": {
+			"appId": "win7-snippingtool",
+			"bins": [
+				{
+					"osId": "win7",
+					"name": "SnippingTool.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/snippingtool.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win95-hle-desktop": {
+			"appId": "win95-hle-desktop",
+			"bins": [
+				{
+					"osId": "win95",
+					"name": "explorer.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/explorer.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win95/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win95/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/win95/packs/registry-hives.vpack.br"
+			],
+			"extraUrls": []
+		},
+		"winme-hle-desktop": {
+			"appId": "winme-hle-desktop",
+			"bins": [
+				{
+					"osId": "winme",
+					"name": "explorer.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/explorer.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winme/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winme/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/winme/packs/registry-hives.vpack.br"
+			],
+			"extraUrls": []
+		},
+		"winnt4-hle-desktop": {
+			"appId": "winnt4-hle-desktop",
+			"bins": [
+				{
+					"osId": "winnt4",
+					"name": "explorer.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/explorer.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/packs/registry-hives.vpack.br"
+			],
+			"extraUrls": []
+		},
+		"winxp-charmap@winxp": {
+			"appId": "winxp-charmap",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "charmap.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/charmap.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/companions/getuname.dll.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/charmap.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"winxp-clipbrd@winxp": {
+			"appId": "winxp-clipbrd",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "clipbrd.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/clipbrd.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"winxp-cmd@winxp": {
+			"appId": "winxp-cmd",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "cmd.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/cmd.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"winxp-dxdiag@winxp": {
+			"appId": "winxp-dxdiag",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "dxdiag.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/dxdiag.vpack.br",
 				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
 			],
 			"extraUrls": []
@@ -70,6 +1703,39 @@
 				"https://pages.eli.gift/vibedos/catalogs/programs/desk-cpl.vpack.br"
 			]
 		},
+		"winxp-mplay32@winxp": {
+			"appId": "winxp-mplay32",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "mplay32.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/mplay32.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/mplay32.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"winxp-mshearts@winxp": {
+			"appId": "winxp-mshearts",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "mshearts.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/mshearts.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/companions/mfc42u.dll.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/mshearts.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
 		"winxp-mspaint@winxp": {
 			"appId": "winxp-mspaint",
 			"bins": [
@@ -83,6 +1749,21 @@
 				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/mspaint.vsnap.br",
 				"https://pages.eli.gift/vibedos/catalogs/companions/mfc42u.dll.br",
 				"https://pages.eli.gift/vibedos/catalogs/programs/mspaint.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"winxp-osk@winxp": {
+			"appId": "winxp-osk",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "osk.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/osk.vpack.br",
 				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
 			],
 			"extraUrls": []
@@ -144,6 +1825,70 @@
 			],
 			"extraUrls": []
 		},
+		"winxp-sndvol32@winxp": {
+			"appId": "winxp-sndvol32",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "sndvol32.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/sndvol32.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/sndvol32.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"winxp-spider@winxp": {
+			"appId": "winxp-spider",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "spider.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/spider.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/spider.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"winxp-winver@winxp": {
+			"appId": "winxp-winver",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "winver.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/winver.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/winver.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"winxp-wordpad@win2k": {
+			"appId": "vapp-wordpad@winxp",
+			"bins": [
+				{
+					"osId": "win2k",
+					"name": "wordpad.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/companions/mfc42u.dll.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/wordpad.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br"
+			],
+			"extraUrls": []
+		},
 		"winxp-wordpad@winxp": {
 			"appId": "winxp-wordpad",
 			"bins": [
@@ -161,5 +1906,5 @@
 			"extraUrls": []
 		}
 	},
-	"generatedAt": "2026-12-12T02:52:29.952Z"
+	"generatedAt": "2026-12-12T03:53:59.491Z"
 }

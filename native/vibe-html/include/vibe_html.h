@@ -4,6 +4,7 @@
 //
 // One document at a time (the engine is a singleton, like the browser tab it stands in
 // for). Not thread safe: call everything from one thread.
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -82,6 +83,13 @@ const char *vibe_html_doc_cursor(void);              // CSS cursor name of the h
 // Every DOM event the engine fires (click, mousedown, keydown, input, focus, wheel, ...) goes to
 // fn instead of the page's inline handlers: target is the lexbor node of the target element
 // (NULL: the document); ev is an HtmlEvent (html_dom.h). Returns 0 to prevent the default.
+// Remote images (http:, https:): fetch(url, path, cap) writes the local file that holds or will
+// hold the body into path and returns 1 ready, 0 downloading (call vibe_html_asset_arrived when
+// the file is complete), -1 refused. Called with the engine lock held; must not block.
+typedef int (*VibeHtmlRemoteFetch)(const char *url, char *path, size_t cap);
+void vibe_html_set_remote_fetcher(VibeHtmlRemoteFetch fetch);
+void vibe_html_asset_arrived(void);
+
 typedef int (*VibeHtmlEventHook)(void *user, const void *ev, void *target, int bubbles);
 void vibe_html_set_event_hook(VibeHtmlEventHook fn, void *user);
 

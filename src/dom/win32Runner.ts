@@ -9161,6 +9161,13 @@ export function openRealExplorerDesktop(
 				throw new Error(`Could not locate real explorer.exe binary for ${profile} in software catalog.`);
 			};
 
+			// performance marks (vibeos-explorer:<profile>:<phase>) let tooling/smoke-hle-desktop.mjs
+			// report where the time from launch to an interactive desktop goes
+			const markBoot = (phase: string): void => {
+				performance.mark(`vibeos-explorer:${profile}:${phase}`);
+			};
+			markBoot('open');
+
 			const boot = async (): Promise<void> => {
 				try {
 					void ensureAppPreviewCatalogWarmed();
@@ -9173,6 +9180,7 @@ export function openRealExplorerDesktop(
 
 					const vibeKernel = await getKernel();
 					if (disposed || !renderer) return;
+					markBoot('kernel');
 
 					// Fetch explorer.exe in parallel with prefix provisioning and NT kernel/hive init.
 					let shellDlls: Record<string, Uint8Array> = {};
@@ -9184,8 +9192,18 @@ export function openRealExplorerDesktop(
 						: await Promise.all([
 							provisionWindowsPrefix(profile, vibeKernel.fs)
 								.catch(() => {})
-								.then(() => initNtKernelForProfile(vibeKernel.fs, profile)),
-							loadExplorerBinary(vibeKernel.fs),
+								.then(() => {
+									markBoot('prefix');
+									return initNtKernelForProfile(vibeKernel.fs, profile);
+								})
+								.then((nk) => {
+									markBoot('ntkernel');
+									return nk;
+								}),
+							loadExplorerBinary(vibeKernel.fs).then((bytes) => {
+								markBoot('exe');
+								return bytes;
+							}),
 						]);
 					if (disposed || !renderer) return;
 
@@ -9220,7 +9238,10 @@ export function openRealExplorerDesktop(
 							},
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
-								if (tree.windows.length > 0) sawShellWindow = true;
+								if (tree.windows.length > 0 && !sawShellWindow) {
+									sawShellWindow = true;
+									markBoot('first-window');
+								}
 								explorerTreeSink?.push(tree);
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
@@ -9316,6 +9337,7 @@ export function openRealExplorerDesktop(
 						}
 					}
 					if (disposed || !renderer) return;
+					markBoot('bundle');
 
 					detachRenderer = renderer.attachToKernel(hleKernel);
 					const initialTree = hleKernel.getWindowTreeSnapshot();
@@ -9857,8 +9879,12 @@ export function openPortableVapp(
 					// one request for the manifest, the archive, the snapshot and the AOT modules
 					// of this version (src/nt/appBundles.ts); the per-file fetches below answer
 					// from it
-					const bundleFetch: typeof fetch = (url, init) => fetchWithAppBundle(String(url), init);
-					const bundleOpen = openAppBundle(`vapp-${appId}@${options?.versionId ?? installOsId ?? 'default'}`);
+					// the bundle holds this version alone: its manifest and a cut-down archive under
+					// the URLs with #v=<key version>, read with bypassCache so the one-version
+					// manifest never stands in for the full one in the session's manifest cache
+					const bundleVersion = options?.versionId ?? installOsId ?? 'default';
+					const bundleFetch: typeof fetch = (url, init) => fetchWithAppBundle(`${String(url)}#v=${bundleVersion}`, init);
+					const bundleOpen = openAppBundle(`vapp-${appId}@${bundleVersion}`);
 					void bundleOpen.then((hit) => {
 						if (!hit) void defaultAotWasmLoader.prefetchAotModulesParallel([appId]);
 					});
@@ -9875,8 +9901,10 @@ export function openPortableVapp(
 							: Promise.resolve(null);
 					// Warm the portable manifest in parallel with kernel init, and immediately start
 					// compiling exact-SHA256 AOT .wasm.br modules for the exe and companion DLLs.
-					void fetchPortableAppManifest(appId, { signal: abortController.signal, fetchImpl: bundleFetch })
+					void bundleOpen
+						.then((hit) => (hit ? null : fetchPortableAppManifest(appId, { signal: abortController.signal })))
 						.then((manifest) => {
+							if (!manifest) return;
 							const ver = selectPortableAppVersion(manifest, installOsId, options?.versionId);
 							const peSha256s = ver.files
 								.filter((f) => f.role === 'exe' || f.role === 'dll')
@@ -9901,6 +9929,7 @@ export function openPortableVapp(
 					const ntKernel = await initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile);
 					if (disposed) return;
 
+					const bundleHit = await bundleOpen;
 					const installResult = await installPortableAppPackage(
 						appId,
 						installOsId,
@@ -9910,7 +9939,7 @@ export function openPortableVapp(
 							versionId: options?.versionId,
 							prefixPath: ntKernel.objectManager.prefix,
 							signal: abortController.signal,
-							fetchImpl: bundleFetch,
+							...(bundleHit ? { fetchImpl: bundleFetch, bypassCache: true } : {}),
 						},
 					);
 					if (disposed) return;

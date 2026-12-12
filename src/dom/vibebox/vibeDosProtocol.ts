@@ -71,6 +71,8 @@ export type HostToRunnerMsg =
 		cyclesPerSlice?: number;
 		bootTelemetry?: boolean;
 		splashHold?: WindowsBootSplashKind | null;
+		// guest kernel HLE (src/dos/guestKernelHle.ts, win32kHle.ts) on for this VM
+		guestKernelHle?: boolean;
 	}
 	| { type: 'set-boot-telemetry'; enabled: boolean }
 	| { type: 'watch-guest-windows'; enabled: boolean; children?: boolean; hideCursor?: boolean; intervalMs?: number }

@@ -32,7 +32,7 @@ import {
 } from './cpuidMsr';
 import { SimdUnit } from './sse2';
 import { execSse2Opcode0F, type Sse2Host } from './sse2Decode';
-import { X87MmxUnit, type X87MemAccess } from './x87Mmx';
+import { X87MmxUnit, type X87MemAccess, type X87MmxState } from './x87Mmx';
 import { YmmBank } from './avxFmaCrypto';
 import { X64Engine, X64Fault, type X64PhysMemory } from './x64';
 import { vexExecute, legacyExecute, legacyClaims, type VexHost } from './vexExec';
@@ -1102,6 +1102,11 @@ export class Cpu16 {
 			fsw: number;
 			ftw: number;
 		};
+		// optional: snapshots before 2026-12-11 kept only the FXSAVE image in simd, which goes
+		// stale between FXSAVEs, and no AVX upper halves
+		x87?: X87MmxState;
+		ymm?: number[];
+		ymmHi?: number[];
 		x64?: {
 			regs: string[];
 			rip: string;
@@ -1185,6 +1190,9 @@ export class Cpu16 {
 				fsw: this.simd.fsw & 0xFFFF,
 				ftw: this.simd.ftw & 0xFF,
 			},
+			x87: this.x87.exportState(),
+			ymm: Array.from(this.ymm.data),
+			ymmHi: Array.from(this.xsaveState.ymmHi),
 			x64: this.longMode64Active || (this.msrBank.efer & EFER_LMA) !== 0n
 				? {
 						regs: Array.from(x.regs, hex64),
@@ -1263,6 +1271,9 @@ export class Cpu16 {
 			fsw?: number;
 			ftw?: number;
 		};
+		x87?: X87MmxState;
+		ymm?: number[];
+		ymmHi?: number[];
 		x64?: {
 			regs: string[];
 			rip: string;
@@ -1407,6 +1418,24 @@ export class Cpu16 {
 			this.simd.reset();
 		}
 		if (typeof state.mxcsr === 'number') this.simd.mxcsr = state.mxcsr >>> 0;
+		if (state.x87) {
+			this.x87.importState(state.x87);
+		} else {
+			this.x87.reset();
+		}
+		this.fpuControlWord = this.x87.cw & 0xFFFF;
+		this.fpuStatusWord = this.x87.getStatusWord() & 0xFFFF;
+		this.fpuTagWord = this.x87.tw & 0xFFFF;
+		this.ymm.data.fill(0);
+		if (state.ymm) {
+			const len = Math.min(state.ymm.length, this.ymm.data.length);
+			for (let i = 0; i < len; i++) this.ymm.data[i] = state.ymm[i] & 0xFF;
+		}
+		this.xsaveState.ymmHi.fill(0);
+		if (state.ymmHi) {
+			const len = Math.min(state.ymmHi.length, this.xsaveState.ymmHi.length);
+			for (let i = 0; i < len; i++) this.xsaveState.ymmHi[i] = state.ymmHi[i] & 0xFF;
+		}
 		if (state.x64) {
 			const sx = state.x64;
 			const x = this.x64;

@@ -19,7 +19,7 @@
 // NtCreateFile and friends stay for code that calls ntdll directly.
 
 import type { NtFsLike, NtFsStat } from '../types';
-import { fsWriteState } from './fileReadCache';
+import { changedSince, fsWriteState, normalizeLogPath, writesSince, type FsWriteState } from './fileReadCache';
 
 export interface DirectVfsEntry {
 	name: string;
@@ -75,15 +75,24 @@ const childOf = (dir: string, name: string): string => (dir === '/' ? `/${name}`
 // entries kept across generations at most; a listing of System32 is about 3,000
 const MAX_CACHED_PATHS = 50_000;
 
+// a cached listing at least this long gets a lowercased name index for the case-insensitive
+// walk; a 10,000 entry directory cost 135 us per component match by linear scan
+const NAME_INDEX_MIN_ENTRIES = 32;
+
 export class DirectVfs {
 	private readonly fs: NtFsLike;
-	private readonly state: { gen: number };
+	private readonly state: FsWriteState;
 	private readonly openFiles = new Map<string, DirectFile>();
-	// hits keyed by lowercased path with the stored spelling; misses keyed by the exact
-	// spelling, since another spelling of a missing path may still exist
+	// hits keyed by lowercased path with the stored spelling; misses keyed by lowercased path
+	// with each exact spelling known missing, since another spelling of a missing path may
+	// still exist
 	private readonly statCache = new Map<string, { posixPath: string; stat: NtFsStat }>();
-	private readonly missCache = new Set<string>();
+	private readonly missCache = new Map<string, Set<string>>();
+	private missCount = 0;
 	private readonly listCache = new Map<string, DirectVfsEntry[] | null>();
+	// lowercased name -> entry for a cached listing, keyed by the cached array so a listing that
+	// is replaced or evicted takes its index with it
+	private readonly nameIndex = new WeakMap<DirectVfsEntry[], Map<string, DirectVfsEntry>>();
 	private cacheGen: number;
 
 	constructor(fs: NtFsLike) {
@@ -92,21 +101,91 @@ export class DirectVfs {
 		this.cacheGen = this.state.gen;
 	}
 
-	private syncCaches(): void {
-		if (this.state.gen === this.cacheGen) return;
+	private clearCaches(): void {
 		this.statCache.clear();
 		this.missCache.clear();
+		this.missCount = 0;
 		this.listCache.clear();
+	}
+
+	// drop what a mutation of `written` (lowercased) may have changed: the path and every parent
+	// up to the root (their listings and stats), and for rm and rename everything under it.
+	// Clearing all caches on every write made one log line written by an app re-list System32
+	// (10,000 fs calls in a 10,000 entry directory) on its next open there.
+	private evictRelated(written: string, recursive: boolean): void {
+		if (written === '/' && recursive) {
+			this.clearCaches();
+			return;
+		}
+		for (let p = written; ; p = parentOf(p)) {
+			this.statCache.delete(p);
+			const misses = this.missCache.get(p);
+			if (misses) {
+				this.missCount -= misses.size;
+				this.missCache.delete(p);
+			}
+			this.listCache.delete(p);
+			if (p === '/') break;
+		}
+		if (!recursive) return;
+		const under = written + '/';
+		for (const k of this.statCache.keys()) if (k.startsWith(under)) this.statCache.delete(k);
+		for (const [k, misses] of this.missCache) {
+			if (!k.startsWith(under)) continue;
+			this.missCount -= misses.size;
+			this.missCache.delete(k);
+		}
+		for (const k of this.listCache.keys()) if (k.startsWith(under)) this.listCache.delete(k);
+	}
+
+	private syncCaches(): void {
+		if (this.state.gen === this.cacheGen) return;
+		const writes = writesSince(this.state, this.cacheGen);
+		if (writes === null || writes.some((w) => w.paths === null)) {
+			this.clearCaches();
+		} else {
+			for (const w of writes) for (const p of w.paths!) this.evictRelated(p, w.recursive);
+		}
 		this.cacheGen = this.state.gen;
 	}
 
 	private remember(posixPath: string, st: NtFsStat | null): void {
-		if (this.statCache.size + this.missCache.size >= MAX_CACHED_PATHS) {
+		if (this.statCache.size + this.missCount >= MAX_CACHED_PATHS) {
 			this.statCache.clear();
 			this.missCache.clear();
+			this.missCount = 0;
 		}
-		if (st) this.statCache.set(posixPath.toLowerCase(), { posixPath, stat: st });
-		else this.missCache.add(posixPath);
+		const key = posixPath.toLowerCase();
+		if (st) {
+			this.statCache.set(key, { posixPath, stat: st });
+			return;
+		}
+		let misses = this.missCache.get(key);
+		if (!misses) {
+			misses = new Set();
+			this.missCache.set(key, misses);
+		}
+		if (!misses.has(posixPath)) {
+			misses.add(posixPath);
+			this.missCount++;
+		}
+	}
+
+	// the cached entry named `lowerName` in a listing, through the name index for long listings
+	private findChild(posixDir: string, entries: DirectVfsEntry[], lowerName: string): DirectVfsEntry | undefined {
+		const raw = this.listCache.get(posixDir.toLowerCase());
+		if (!raw || raw.length < NAME_INDEX_MIN_ENTRIES) return entries.find((e) => e.name.toLowerCase() === lowerName);
+		let index = this.nameIndex.get(raw);
+		if (!index) {
+			index = new Map();
+			// the first spelling wins, as the linear scan returned it
+			for (const e of raw) {
+				const k = e.name.toLowerCase();
+				if (!index.has(k)) index.set(k, e);
+			}
+			this.nameIndex.set(raw, index);
+		}
+		return index.get(lowerName);
 	}
 
 	// size and time of a file open for writing, which the fs may lag behind
@@ -122,7 +201,13 @@ export class DirectVfs {
 		this.syncCaches();
 		const hit = this.statCache.get(posixPath.toLowerCase());
 		if (hit) return this.overlayOpen(hit.posixPath, hit.stat);
-		return this.missCache.has(posixPath) ? null : undefined;
+		return this.missCache.get(posixPath.toLowerCase())?.has(posixPath) ? null : undefined;
+	}
+
+	// a result read at generation `gen` may be cached: nothing touching the path changed since,
+	// and the spelling is normalized, so the write log's paths can find it again for eviction
+	private cacheable(posixPath: string, gen: number): boolean {
+		return normalizeLogPath(posixPath) === posixPath.toLowerCase() && !changedSince(this.state, gen, posixPath);
 	}
 
 	async stat(posixPath: string): Promise<NtFsStat | null> {
@@ -135,7 +220,7 @@ export class DirectVfs {
 		} catch {
 			st = null;
 		}
-		if (gen === this.state.gen) this.remember(posixPath, st);
+		if (this.cacheable(posixPath, gen)) this.remember(posixPath, st);
 		return this.overlayOpen(posixPath, st);
 	}
 
@@ -169,7 +254,7 @@ export class DirectVfs {
 		} catch {
 			entries = null;
 		}
-		if (gen === this.state.gen) {
+		if (this.cacheable(posixDir, gen)) {
 			if (this.listCache.size >= 4096) this.listCache.clear();
 			this.listCache.set(posixDir.toLowerCase(), entries);
 			if (entries) {
@@ -217,7 +302,7 @@ export class DirectVfs {
 		for (; i < parts.length; i++) {
 			const entries = await this.list(cur);
 			const want = parts[i].toLowerCase();
-			const hit = entries?.find((e) => e.name.toLowerCase() === want);
+			const hit = entries ? this.findChild(cur, entries, want) : undefined;
 			if (!hit) return null;
 			cur = childOf(cur, hit.name);
 		}
@@ -279,9 +364,14 @@ export class DirectVfs {
 		if (this.openFiles.get(key) === file) this.openFiles.delete(key);
 	}
 
-	// the bytes are current unless something wrote to the fs since they were loaded
+	// the bytes are current unless something wrote this path since they were loaded; a write to
+	// another file only moves the generation they are current for
 	private current(file: DirectFile): boolean {
-		return file.bytes !== null && file.gen === this.state.gen;
+		if (file.bytes === null || file.gen < 0) return false;
+		if (file.gen === this.state.gen) return true;
+		if (changedSince(this.state, file.gen, file.posixPath)) return false;
+		file.gen = this.state.gen;
+		return true;
 	}
 
 	private async load(file: DirectFile): Promise<Uint8Array> {
@@ -295,7 +385,7 @@ export class DirectVfs {
 		}
 		file.bytes = bytes;
 		file.size = bytes.byteLength;
-		file.gen = gen === this.state.gen ? gen : -1;
+		file.gen = changedSince(this.state, gen, file.posixPath) ? -1 : this.state.gen;
 		return bytes;
 	}
 

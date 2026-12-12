@@ -3,7 +3,7 @@
 // (with SharedArrayBuffer + Web Worker inside that origin) and bridges control,
 // telemetry, and streamed remote disk chunks over a MessagePort.
 import type { WispNetStats } from '../../dos/wispNet';
-import { CatalogExtentBlockDevice } from '../../dos/catalogExtentBlockDevice';
+import { CatalogExtentBlockDevice, PackReadAhead } from '../../dos/catalogExtentBlockDevice';
 import { assetUrl } from '../types';
 import { stompFetch } from '../browser';
 import {
@@ -26,7 +26,7 @@ import {
 } from './vmBootPrefetch';
 import { PRIORITY_BLOCKING } from './vmAssetScheduler';
 import { decodeBrotliOffThread } from './brotliWorkerPool';
-import type { VmConfig, VmStorageSlot } from './model';
+import { guestKernelHleOf, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions } from './session';
 import type { VmProcessMeta, VmSession, VmSessionCallbacks, VmSessionStats } from './session';
 import {
@@ -120,7 +120,6 @@ const SANDBOX_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
 const RUNNER_HANDSHAKE_TIMEOUT_MS = 12000;
 const DEFAULT_REMOTE_CHUNK_SIZE = 262_144;
 const REMOTE_MAIN_CACHE_MAX_CHUNKS = 256;
-const VEXT_NEIGHBOR_PREFETCH_COUNT = 2;
 const MAX_VEXT_PREFETCH_IN_FLIGHT = 4;
 const WIN2K_EARLY_BOOT_PACK_IDS: readonly number[] = [
 	0, 1, 7, 67, 86, 87, 143, 145, 164, 165, 222, 232, 236, 249, 250, 251, 252, 257, 263, 275, 277,
@@ -471,6 +470,9 @@ class RemoteDiskChunkStream {
 	private vextPrefetchInFlight = 0;
 	private vextMapVersion = '';
 	private vextPackIndex: Map<string, number> | null = null;
+	private vextReadAhead: PackReadAhead | null = null;
+	private vextReadAheadEpoch = 0;
+	private vextReadAheadAbort: AbortController | null = null;
 
 	constructor(slot: VmStorageSlot) {
 		if (!slot.url) {
@@ -519,22 +521,28 @@ class RemoteDiskChunkStream {
 		return this.vextInitPromise;
 	}
 
-	private prefetchNeighborVextPacks(
-		dev: CatalogExtentBlockDevice,
-		startPackId: number,
-		count = VEXT_NEIGHBOR_PREFETCH_COUNT
-	): void {
-		// Prefetch only immediate sequential neighbors under a concurrency cap so scattered
-		// guest reads do not trigger a multi-megabyte .vpack.br download and brotli decode storm.
-		let launched = 0;
-		for (let offset = 1; offset <= count && launched < count; offset++) {
+	// Packs the guest is about to read when its chunk reads run in disk order, fetched under
+	// the prefetch cap; scattered reads start none, so they cause no download and brotli decode
+	// storm. A seek aborts what read-ahead still has in flight; a demand read waiting on an
+	// aborted pack fetches it itself (loadVextPack). This replaced fetching pack ids id+1 and
+	// id+2 after every demand load: ids do not follow the disk, and a simulated sequential read
+	// of the first 256 MiB of the win98 map (100 MB/s link, 30 ms RTT, 2026-12-11) stalled the
+	// guest 1,258 ms that way
+	// against 353 ms reading ahead by LBA, with 8.9 MiB of unneeded packs against 3.2.
+	private readAheadVextPacks(dev: CatalogExtentBlockDevice, startLba: number, sectorCount: number): void {
+		this.vextReadAhead ??= new PackReadAhead(dev);
+		const ahead = this.vextReadAhead.note(startLba, sectorCount);
+		if (this.vextReadAhead.epoch !== this.vextReadAheadEpoch) {
+			this.vextReadAheadEpoch = this.vextReadAhead.epoch;
+			this.vextReadAheadAbort?.abort();
+			this.vextReadAheadAbort = null;
+		}
+		for (const packId of ahead) {
 			if (this.vextPrefetchInFlight >= MAX_VEXT_PREFETCH_IN_FLIGHT) break;
-			const nextId = startPackId + offset;
-			if (nextId >= dev.packUrls.length) break;
-			if (dev.isPackLoaded(nextId) || this.vextPackInFlight.has(nextId)) continue;
-			launched++;
+			if (dev.isPackLoaded(packId) || this.vextPackInFlight.has(packId)) continue;
+			this.vextReadAheadAbort ??= new AbortController();
 			this.vextPrefetchInFlight++;
-			void this.loadVextPack(dev, nextId, undefined, false)
+			void this.loadVextPack(dev, packId, this.vextReadAheadAbort.signal)
 				.catch(() => {})
 				.finally(() => {
 					this.vextPrefetchInFlight = Math.max(0, this.vextPrefetchInFlight - 1);
@@ -573,7 +581,7 @@ class RemoteDiskChunkStream {
 					if (dev.isPackLoaded(packId) || this.vextPackInFlight.has(packId)) continue;
 					this.vextPrefetchInFlight++;
 					try {
-						await this.loadVextPack(dev, packId, signal, false);
+						await this.loadVextPack(dev, packId, signal);
 					} catch {
 						// Ignore speculative pre-warm failures; demand reads will retry.
 					} finally {
@@ -588,8 +596,7 @@ class RemoteDiskChunkStream {
 	private async loadVextPack(
 		dev: CatalogExtentBlockDevice,
 		packId: number,
-		signal?: AbortSignal,
-		prefetchNeighbors = true
+		signal?: AbortSignal
 	): Promise<void> {
 		if (dev.isPackLoaded(packId)) return;
 		// a prefetch decode that failed leaves the pack unloaded: fetch it here instead
@@ -614,9 +621,6 @@ class RemoteDiskChunkStream {
 			this.vextPackInFlight.delete(packId);
 		});
 		this.vextPackInFlight.set(packId, task);
-		if (prefetchNeighbors) {
-			this.prefetchNeighborVextPacks(dev, packId, VEXT_NEIGHBOR_PREFETCH_COUNT);
-		}
 		return task;
 	}
 
@@ -714,9 +718,10 @@ class RemoteDiskChunkStream {
 			const startLba = Math.floor(startByte / sectorSize);
 			const sectorCount = Math.ceil(byteLen / sectorSize);
 			const missingPacks = dev.collectMissingPackIdsForRange(startLba, sectorCount);
-			if (missingPacks.length > 0) {
-				await Promise.all(missingPacks.map((packId) => this.loadVextPack(dev, packId, signal)));
-			}
+			// demand loads are requested before read-ahead so they queue first
+			const demand = missingPacks.map((packId) => this.loadVextPack(dev, packId, signal));
+			this.readAheadVextPacks(dev, startLba, sectorCount);
+			if (demand.length > 0) await Promise.all(demand);
 			const out = new Uint8Array(sectorCount * sectorSize);
 			dev.readSectorsInto(startLba, sectorCount, out, 0);
 			const chunk = byteLen === out.byteLength ? out : out.subarray(0, byteLen);
@@ -1575,6 +1580,7 @@ export class VibeDosSession implements VmSession {
 					vmAotBytes,
 					bootTelemetry: this.bootTelemetryEnabled,
 					splashHold: this.splashHoldKind,
+					guestKernelHle: guestKernelHleOf(this.config),
 				},
 				transfer
 			);

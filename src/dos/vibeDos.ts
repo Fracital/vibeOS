@@ -125,7 +125,7 @@ export interface VibeDosOptions {
 	cpuCount?: number;
 	cpuidMaxBasicLeaf?: number;
 	nicIrq?: number;
-	// 'e1000' puts the Intel 82540EM at 00:06.0 in place of the RTL8029 at 00:03.0 (NT guests)
+	// 'e1000' puts the Intel 82540EM at 00:03.0 in place of the RTL8029 (Vista and later guests)
 	nicModel?: NicModel;
 	enableAhci?: boolean;
 	hdaBytes?: Uint8Array | IdeBlockDevice;
@@ -247,6 +247,8 @@ export class VibeDosMachine {
 			onNicBar0Relocate: (newBase) => this.nic.relocatePciBase(this.memory, newBase),
 			usbIoBase: this.usbTablet.ioBase,
 			onUsbBar4Relocate: (newBase) => this.usbTablet.relocateIoBase(this.memory, newBase),
+			ideBusMasterIoBase: this.ide.busMasterIoBase,
+			onIdeBar4Relocate: (newBase) => this.ide.relocateBusMaster(this.memory, newBase),
 			ahciMmioBase: this.ahci?.mmioBase,
 			ahciIrq: this.ahci?.irq,
 			onAhciBar5Relocate: this.ahci
@@ -426,7 +428,7 @@ export class VibeDosMachine {
 		return this.nicModel === 'e1000' ? this.e1000 : this.nic;
 	}
 
-	// Swaps the PCI network function between the RTL8029 (00:03.0) and the 82540EM (00:06.0) and
+	// Swaps the PCI network function at 00:03.0 between the RTL8029 and the 82540EM and
 	// rewrites the $PIR table to match. Call before the guest enumerates PCI: at cold boot, or from
 	// snapshot restore before the PCI state is imported. The NE2000 keeps its ISA ports either way.
 	setNicModel(model: NicModel): void {
@@ -465,7 +467,7 @@ export class VibeDosMachine {
 			disk = this.bios.attachBlockDevice(0x80, source, readOnly);
 		}
 		this.ide.attachDrive(0, disk.blockDevice, { readOnly: disk.readOnly });
-		this.ahci?.attachDrive(disk.blockDevice);
+		this.ahci?.attachDrive(disk.blockDevice, { readOnly: disk.readOnly });
 		return disk;
 	}
 
@@ -536,7 +538,7 @@ export class VibeDosMachine {
 				if (hddBytes.byteLength < 512) return false;
 				const disk = this.bios.attachDisk(0x80, hddBytes, true, 512);
 				this.ide.attachDrive(0, disk.blockDevice, { readOnly: true });
-				this.ahci?.attachDrive(disk.blockDevice);
+				this.ahci?.attachDrive(disk.blockDevice, { readOnly: true });
 				payload = hddBytes.subarray(0, Math.min(hddBytes.byteLength, Math.max(512, elTorito.sectorCount * 512)));
 				bootDrive = 0x80;
 			} else {
@@ -578,7 +580,7 @@ export class VibeDosMachine {
 				const disk = this.bios.attachBlockDevice(d, imageBytes, imageBytes.readOnly ?? false);
 				if (d === 0x80 || d === 0x81) {
 					this.ide.attachDrive((d - 0x80) as 0 | 1, disk.blockDevice, { readOnly: disk.readOnly });
-					if (d === 0x80) this.ahci?.attachDrive(disk.blockDevice);
+					if (d === 0x80) this.ahci?.attachDrive(disk.blockDevice, { readOnly: disk.readOnly });
 				}
 			}
 			if (d === 0x80) {
@@ -586,6 +588,11 @@ export class VibeDosMachine {
 				// Vista and later carry no RTL8029 driver but bind the 82540EM. An explicit nicModel
 				// option wins, and a snapshot restored afterwards switches to the snapshot's adapter.
 				if (!this.nicModelExplicit) this.setNicModel(this.bootProbe.loader === 'bootmgr' ? 'e1000' : 'ne2k');
+				// NT images were installed under QEMU and know its PCI identity; NTLDR-era images
+				// under an older QEMU with 0000:0000 bridges (see PciBus.setQemuSubsystemIds)
+				if (this.bootProbe.loader === 'ntldr' || this.bootProbe.loader === 'bootmgr') {
+					this.pci.setQemuSubsystemIds(this.bootProbe.loader === 'ntldr');
+				}
 			}
 		}
 
@@ -994,6 +1001,16 @@ export class VibeDosMachine {
 
 	injectHardwareScancode(scancode: number): void {
 		this.hltWarper.notifyInput(this.guestTimeNs);
+		if (this.guestKernelHle.isEnabled() && this.guestKernelHle.win32k.isKeyboardTrapped()) {
+			// win32k takes the key as a record (win32kHle.ts); a key per batch rings the guest
+			this.guestKernelHle.win32k.ringKeyboard ??= (bytes) => {
+				for (const b of bytes) this.memory.pushHardwareScancode(b);
+				this.cpu.halted = false;
+			};
+			this.guestKernelHle.win32k.pushScancode(scancode);
+			this.cpu.halted = false;
+			return;
+		}
 		this.memory.pushHardwareScancode(scancode);
 		this.cpu.halted = false;
 	}
@@ -1337,6 +1354,8 @@ export class VibeDosMachine {
 		lastMouseX: number | null;
 		lastMouseY: number | null;
 		lastMouseButtons: number;
+		guestTimeNs: number;
+		rtcWarpAccumNs: number;
 	} {
 		return {
 			cpuCount: this.cpuCount,
@@ -1344,6 +1363,8 @@ export class VibeDosMachine {
 			lastMouseX: this.lastMouseX,
 			lastMouseY: this.lastMouseY,
 			lastMouseButtons: this.lastMouseButtons,
+			guestTimeNs: this.guestTimeNs,
+			rtcWarpAccumNs: this.rtcWarpAccumNs,
 		};
 	}
 
@@ -1353,11 +1374,17 @@ export class VibeDosMachine {
 		lastMouseX: number | null;
 		lastMouseY: number | null;
 		lastMouseButtons: number;
+		// optional: snapshots before 2026-12-11 restarted guest time at zero, which the HLT warper
+		// input deadlines are measured against
+		guestTimeNs?: number;
+		rtcWarpAccumNs?: number;
 	}): void {
 		this.pitInsnAccum = meta.pitInsnAccum ?? 0;
 		this.lastMouseX = meta.lastMouseX ?? null;
 		this.lastMouseY = meta.lastMouseY ?? null;
 		this.lastMouseButtons = meta.lastMouseButtons ?? 0;
+		this.guestTimeNs = meta.guestTimeNs ?? 0;
+		this.rtcWarpAccumNs = meta.rtcWarpAccumNs ?? 0;
 	}
 
 	saveState(): Uint8Array {

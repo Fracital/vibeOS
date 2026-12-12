@@ -290,6 +290,69 @@ export function parseCatalogExtentMap(input: Uint8Array): CatalogExtentMapData {
 	return { totalSectors, sectorSize, packUrls, extents };
 }
 
+export interface PackReadAheadOptions {
+	// sectors past a sequential read whose packs are fetched ahead: the window starts at the
+	// minimum on the second sequential read and doubles per read up to the maximum
+	minWindowSectors?: number;
+	maxWindowSectors?: number;
+	// pack ids returned per read at most
+	maxPacks?: number;
+	// reads must run in order this many times before read-ahead starts
+	minRun?: number;
+}
+
+// Read-ahead in disk order for a guest reading sequential sectors. Pack ids do not follow the
+// disk: walking the winxp, winnt4 and win98 extent maps in LBA order, the next pack is the
+// current id plus one at 107 of 3,636, 17 of 553 and 48 of 2,746 pack changes, so fetching id
+// neighbours mostly downloads packs the guest is not about to read. This names the unloaded
+// packs that cover the sectors after the read instead.
+export class PackReadAhead {
+	private readonly dev: CatalogExtentBlockDevice;
+	private readonly minWindow: number;
+	private readonly maxWindow: number;
+	private readonly maxPacks: number;
+	private readonly minRun: number;
+	private nextLba = -1;
+	private run = 0;
+	private epochValue = 0;
+
+	constructor(dev: CatalogExtentBlockDevice, options: PackReadAheadOptions = {}) {
+		this.dev = dev;
+		this.minWindow = Math.max(1, options.minWindowSectors ?? 2048);
+		this.maxWindow = Math.max(this.minWindow, options.maxWindowSectors ?? 16384);
+		this.maxPacks = Math.max(1, options.maxPacks ?? 4);
+		this.minRun = Math.max(1, options.minRun ?? 2);
+	}
+
+	// moves on every random access; read-ahead started under an older epoch is stale and the
+	// caller cancels it
+	get epoch(): number {
+		return this.epochValue;
+	}
+
+	// records a guest read and returns the unloaded packs to fetch ahead, nearest first; empty
+	// for a random access or a run too short to trust
+	note(lba: number, count: number): number[] {
+		const end = lba + Math.max(1, count);
+		// overlapping or slightly skipped reads keep a run going (a chunk read twice, a filesystem
+		// skipping one cluster); anything farther is a seek
+		const slack = Math.max(256, count);
+		if (this.nextLba < 0 || lba > this.nextLba + slack || end < this.nextLba - slack) {
+			if (this.nextLba >= 0) this.epochValue++;
+			this.run = 1;
+			this.nextLba = end;
+			return [];
+		}
+		this.run++;
+		if (end > this.nextLba) this.nextLba = end;
+		if (this.run < this.minRun) return [];
+		const shift = Math.min(20, this.run - this.minRun);
+		const window = Math.min(this.maxWindow, this.minWindow * 2 ** shift);
+		const ahead = this.dev.collectMissingPackIdsForRange(this.nextLba, window);
+		return ahead.length > this.maxPacks ? ahead.slice(0, this.maxPacks) : ahead;
+	}
+}
+
 export class CatalogExtentBlockDevice implements IdeBlockDevice {
 	readonly totalSectors: number;
 	readonly sectorSize: number;

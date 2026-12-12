@@ -26,6 +26,8 @@ export type RustWorkerRequest =
 	| { type: 'wheel'; notches: number }
 	// the PS/2 mouse protocol: 0 (3-byte packets) or 3 (IntelliMouse 4-byte packets)
 	| { type: 'mouseProtocol'; id: number }
+	// the host display size the guest's EDID and dynamic VBE modes report
+	| { type: 'displayResize'; width: number; height: number }
 	// the page drew the last frame message; the worker may send the next
 	| { type: 'ack' }
 	// the canvas lost its pixels: the next frame lists every tile

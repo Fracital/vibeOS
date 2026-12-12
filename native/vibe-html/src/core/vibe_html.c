@@ -181,3 +181,8 @@ void vibe_html_set_event_hook(VibeHtmlEventHook fn, void *user)
 {
     events_set_script_hook((EventsScriptHook) fn, user);
 }
+
+void vibe_html_set_remote_fetcher(VibeHtmlRemoteFetch fetch)
+{
+    html_ui_backend_set_remote_image_fetcher((HtmlRemoteImageFetch) fetch);
+}

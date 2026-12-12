@@ -1,11 +1,30 @@
-// vibeDOS ATA/IDE hard disk controller (Primary channel 0x1F0..0x1F7, 0x3F6, IRQ14).
+// vibeDOS ATA/IDE hard disk controller (Primary channel 0x1F0..0x1F7, 0x3F6, IRQ14), with the
+// PIIX3 bus master IDE function (BMIDE registers at PCI 00:01.1 BAR4) for READ/WRITE DMA.
 
+import { dmaReadGuest, dmaWriteGuest } from './busDma';
 import type { DosMemory, IoPortHandler } from './memory';
 
 export const IDE_SECTOR_SIZE = 512;
 export const IDE_PRIMARY_BASE = 0x1F0;
 export const IDE_PRIMARY_CTRL = 0x3F6;
 export const IDE_PRIMARY_IRQ = 14;
+
+// PIIX3 BMIDE: 8 bytes per channel (command, status, PRD table pointer), 16 bytes in BAR4
+export const IDE_BUSMASTER_IO_BASE = 0xC000;
+export const IDE_BUSMASTER_IO_SIZE = 16;
+export const BM_CMD_START = 0x01;
+export const BM_CMD_READ = 0x08; // bus master writes memory (device to host)
+export const BM_ST_ACTIVE = 0x01;
+export const BM_ST_ERROR = 0x02;
+export const BM_ST_INTR = 0x04;
+export const BM_ST_DRV0_DMA = 0x20;
+export const BM_ST_DRV1_DMA = 0x40;
+// a PRD table cannot cross a 64 KiB boundary, so 8192 entries is the most a real one can hold;
+// the cap stops a table with no EOT bit from walking all of guest memory
+const BM_MAX_PRD_ENTRIES = 8192;
+// DMA moves at most this many sectors per device read, so a 65536 sector READ DMA EXT does not
+// allocate a 32 MiB buffer
+const DMA_CHUNK_SECTORS = 256;
 
 // ATA Status Register bits (0x1F7 / 0x3F6)
 export const ATA_SR_BSY = 0x80;
@@ -157,6 +176,20 @@ interface IdeDriveState {
 	cowOverlay: Map<number, Uint8Array>;
 	multipleSectors: number;
 	maxMultipleSectors: number;
+	// transfer mode chosen with SET FEATURES 0x03, echoed in IDENTIFY words 63 and 88 (-1 = none)
+	mwdmaMode: number;
+	udmaMode: number;
+}
+
+type DmaDirection = 'none' | 'read' | 'write';
+
+// cursor over a BMIDE physical region descriptor table
+interface PrdCursor {
+	next: number;
+	addr: number;
+	left: number;
+	eot: boolean;
+	entries: number;
 }
 
 function writeAtaString(words: Uint16Array, wordOffset: number, wordCount: number, text: string): void {
@@ -213,6 +246,25 @@ export class IdeController implements IoPortHandler {
 	private transferSectorsRemaining = 0;
 	private transferChunkSectors = 1;
 	private transferLbaMode = false;
+	private transferExt = false;
+
+	// 48-bit taskfile: the previous value of each register, read back while device control HOB is set
+	private hobFeatures = 0;
+	private hobSectorCount = 0;
+	private hobLbaLow = 0;
+	private hobLbaMid = 0;
+	private hobLbaHigh = 0;
+
+	// bus master IDE (index 0 primary; the secondary channel has no drives and only keeps its values)
+	private memory: DosMemory | null = null;
+	busMasterIoBase = IDE_BUSMASTER_IO_BASE;
+	private busMasterRegistered = false;
+	private readonly bmCommand = [0, 0];
+	private readonly bmStatus = [0, 0];
+	private readonly bmPrdt = [0, 0];
+	private dmaDir: DmaDirection = 'none';
+	private dmaLba = 0;
+	private dmaSectors = 0;
 
 	constructor(options?: IdeControllerOptions) {
 		this.basePort = (options?.basePort ?? IDE_PRIMARY_BASE) & 0xFFFF;
@@ -221,10 +273,25 @@ export class IdeController implements IoPortHandler {
 		this.onIrq = options?.onIrq ?? null;
 	}
 
-	attachToMemory(memory: DosMemory): void {
+	attachToMemory(memory: DosMemory, busMasterIoBase = IDE_BUSMASTER_IO_BASE): void {
 		this.onIrq = () => memory.raiseIrq(this.irq);
+		this.memory = memory;
 		memory.registerIoPortRange(this.basePort, this.basePort + 7, this);
 		memory.registerIoPortRange(this.ctrlPort, this.ctrlPort + 1, this);
+		this.relocateBusMaster(memory, busMasterIoBase);
+	}
+
+	// PCI BAR4 moved (the BIOS or the guest PCI driver reassigned the BMIDE window)
+	relocateBusMaster(memory: DosMemory, newBase: number): void {
+		const base = newBase & 0xFFF0;
+		if (base === 0) return;
+		if (this.busMasterRegistered) {
+			if (base === this.busMasterIoBase) return;
+			memory.unregisterIoPortRange(this.busMasterIoBase, this.busMasterIoBase + IDE_BUSMASTER_IO_SIZE - 1);
+		}
+		this.busMasterIoBase = base;
+		memory.registerIoPortRange(base, base + IDE_BUSMASTER_IO_SIZE - 1, this);
+		this.busMasterRegistered = true;
 	}
 
 	attachDrive(
@@ -260,7 +327,12 @@ export class IdeController implements IoPortHandler {
 			cowOverlay: new Map<number, Uint8Array>(),
 			multipleSectors: 1,
 			maxMultipleSectors: 16,
+			mwdmaMode: -1,
+			udmaMode: 2,
 		};
+		// the BIOS sets the drive DMA capable bits for drives it found; Windows 9x ESDI_506 and the
+		// NT pciide miniport only turn on DMA for a drive whose bit is set
+		this.bmStatus[0] |= slot === 0 ? BM_ST_DRV0_DMA : BM_ST_DRV1_DMA;
 
 		if (this.selectedDriveIndex() === slot) {
 			this.statusReg = ATA_SR_DRDY | ATA_SR_DSC;
@@ -290,6 +362,8 @@ export class IdeController implements IoPortHandler {
 
 	private raiseInterrupt(): void {
 		this.irqPending = true;
+		// BMIDE status bit 2 follows the drive's INTRQ for PIO and DMA commands alike
+		this.bmStatus[0] |= BM_ST_INTR;
 		if ((this.controlReg & 0x02) === 0 && this.onIrq !== null) {
 			this.onIrq();
 		}
@@ -358,7 +432,36 @@ export class IdeController implements IoPortHandler {
 		return { lba, isLba: false };
 	}
 
+	private computeAddress48(): number {
+		return (
+			this.lbaLowReg +
+			this.lbaMidReg * 0x100 +
+			this.lbaHighReg * 0x10000 +
+			this.hobLbaLow * 0x1000000 +
+			this.hobLbaMid * 0x100000000 +
+			this.hobLbaHigh * 0x10000000000
+		);
+	}
+
+	private sectorCount48(): number {
+		const n = (this.hobSectorCount << 8) | this.sectorCountReg;
+		return n === 0 ? 65536 : n;
+	}
+
+	private updateRegistersFromLba48(lba: number): void {
+		this.lbaLowReg = lba & 0xFF;
+		this.lbaMidReg = Math.floor(lba / 0x100) & 0xFF;
+		this.lbaHighReg = Math.floor(lba / 0x10000) & 0xFF;
+		this.hobLbaLow = Math.floor(lba / 0x1000000) & 0xFF;
+		this.hobLbaMid = Math.floor(lba / 0x100000000) & 0xFF;
+		this.hobLbaHigh = Math.floor(lba / 0x10000000000) & 0xFF;
+	}
+
 	private updateRegistersFromLba(drive: IdeDriveState, lba: number, isLba: boolean): void {
+		if (this.transferExt) {
+			this.updateRegistersFromLba48(lba);
+			return;
+		}
 		if (isLba) {
 			this.lbaLowReg = lba & 0xFF;
 			this.lbaMidReg = (lba >>> 8) & 0xFF;
@@ -401,9 +504,9 @@ export class IdeController implements IoPortHandler {
 
 		words[47] = 0x8000 | (drive.maxMultipleSectors & 0xFF);
 		words[48] = 0x0001; // 32-bit PIO supported
-		words[49] = 0x0200; // LBA supported
+		words[49] = 0x0300; // LBA and DMA supported
 		words[51] = 0x0200; // PIO data transfer cycle timing mode
-		words[53] = 0x0003; // Words 54-58 and 64-70 are valid
+		words[53] = 0x0007; // Words 54-58, 64-70 and 88 are valid
 
 		words[54] = Math.min(16383, drive.currentCylinders);
 		words[55] = drive.currentHeads;
@@ -414,6 +517,8 @@ export class IdeController implements IoPortHandler {
 
 		words[60] = lba28Total & 0xFFFF;
 		words[61] = (lba28Total >>> 16) & 0xFFFF;
+		// multiword DMA 0..2 supported, high byte = the mode SET FEATURES selected
+		words[63] = 0x0007 | (drive.mwdmaMode >= 0 ? (0x0100 << drive.mwdmaMode) : 0);
 		words[64] = 0x0003; // PIO modes 3 and 4 supported
 		words[65] = 120;
 		words[66] = 120;
@@ -422,16 +527,25 @@ export class IdeController implements IoPortHandler {
 
 		words[80] = 0x007E; // ATA-1 through ATA-6
 		words[82] = 0x4000; // NOP supported
-		words[83] = 0x4000; // Word 83 valid
+		words[83] = 0x6400; // Word 83 valid, FLUSH CACHE EXT, 48-bit address feature set
 		words[84] = 0x4000;
 		words[85] = 0x4000;
-		words[86] = 0x0000;
+		words[86] = 0x2400; // FLUSH CACHE EXT and 48-bit addressing enabled
 		words[87] = 0x4000;
+		// Ultra DMA 0..5 supported, high byte = the selected mode
+		words[88] = 0x003F | (drive.udmaMode >= 0 ? (0x0100 << drive.udmaMode) : 0);
+		// hardware reset result: device 0 passed, 80-conductor cable detected (CBLID-)
+		words[93] = 0x6001;
+		words[100] = drive.totalSectors & 0xFFFF;
+		words[101] = Math.floor(drive.totalSectors / 0x10000) & 0xFFFF;
+		words[102] = Math.floor(drive.totalSectors / 0x100000000) & 0xFFFF;
+		words[103] = 0;
 
 		return buf;
 	}
 
 	private abortCommand(err = ATA_ER_ABRT): void {
+		this.dmaDir = 'none';
 		this.transferDir = 'none';
 		this.transferOffset = 0;
 		this.transferLength = 0;
@@ -487,7 +601,117 @@ export class IdeController implements IoPortHandler {
 			return;
 		}
 
+		this.dmaDir = 'none';
+		this.transferExt = false;
+
 		switch (cmd) {
+			case 0x24: // READ SECTORS EXT
+			case 0x29: // READ MULTIPLE EXT
+			case 0x34: // WRITE SECTORS EXT
+			case 0x39: { // WRITE MULTIPLE EXT
+				const count = this.sectorCount48();
+				const lba = this.computeAddress48();
+				if (lba + count > drive.totalSectors) {
+					this.abortCommand(ATA_ER_IDNF);
+					return;
+				}
+				this.transferExt = true;
+				this.transferLba = lba;
+				this.transferLbaMode = true;
+				this.transferSectorsRemaining = count;
+				const multiple = cmd === 0x29 || cmd === 0x39;
+				this.transferChunkSectors = multiple ? Math.max(1, drive.multipleSectors) : 1;
+				if (cmd === 0x24 || cmd === 0x29) this.prepareNextReadChunk(drive);
+				else this.prepareNextWriteChunk();
+				return;
+			}
+
+			case 0xC8: // READ DMA (with retry)
+			case 0xC9: // READ DMA (without retry)
+			case 0xCA: // WRITE DMA (with retry)
+			case 0xCB: // WRITE DMA (without retry)
+			case 0x25: // READ DMA EXT
+			case 0x35: { // WRITE DMA EXT
+				const ext = cmd === 0x25 || cmd === 0x35;
+				let lba: number;
+				let count: number;
+				if (ext) {
+					lba = this.computeAddress48();
+					count = this.sectorCount48();
+				} else {
+					const addr = this.computeAddress(drive);
+					lba = addr.lba;
+					count = this.sectorCountReg === 0 ? 256 : this.sectorCountReg;
+				}
+				if (lba < 0 || lba + count > drive.totalSectors) {
+					this.abortCommand(ATA_ER_IDNF);
+					return;
+				}
+				this.transferDir = 'none';
+				this.transferExt = ext;
+				this.dmaDir = cmd === 0xC8 || cmd === 0xC9 || cmd === 0x25 ? 'read' : 'write';
+				this.dmaLba = lba;
+				this.dmaSectors = count;
+				// the drive waits with DRQ for the host to start the bus master engine
+				this.statusReg = ATA_SR_DRDY | ATA_SR_DSC | ATA_SR_DRQ;
+				this.tryStartDma();
+				return;
+			}
+
+			case 0x40: // READ VERIFY SECTORS
+			case 0x41: // READ VERIFY SECTORS (without retry)
+			case 0x42: { // READ VERIFY SECTORS EXT
+				const ext = cmd === 0x42;
+				const lba = ext ? this.computeAddress48() : this.computeAddress(drive).lba;
+				const count = ext ? this.sectorCount48() : (this.sectorCountReg === 0 ? 256 : this.sectorCountReg);
+				if (lba < 0 || lba + count > drive.totalSectors) {
+					this.abortCommand(ATA_ER_IDNF);
+					return;
+				}
+				this.statusReg = ATA_SR_DRDY | ATA_SR_DSC;
+				this.raiseInterrupt();
+				return;
+			}
+
+			case 0xF8: // READ NATIVE MAX ADDRESS
+			case 0x27: { // READ NATIVE MAX ADDRESS EXT
+				const max = Math.max(0, drive.totalSectors - 1);
+				if (cmd === 0x27) {
+					this.updateRegistersFromLba48(max);
+				} else {
+					const m = Math.min(max, 0x0FFFFFFF);
+					this.lbaLowReg = m & 0xFF;
+					this.lbaMidReg = (m >>> 8) & 0xFF;
+					this.lbaHighReg = (m >>> 16) & 0xFF;
+					this.driveHeadReg = (this.driveHeadReg & 0xF0) | ((m >>> 24) & 0x0F);
+				}
+				this.statusReg = ATA_SR_DRDY | ATA_SR_DSC;
+				this.raiseInterrupt();
+				return;
+			}
+
+			case 0xEF: { // SET FEATURES
+				if (this.featuresReg === 0x03) {
+					// set transfer mode: 00h/01h PIO default, 08h+n PIO n, 20h+n MWDMA n, 40h+n UDMA n
+					const mode = this.sectorCountReg;
+					const kind = mode & 0xF8;
+					const n = mode & 0x07;
+					if (kind === 0x20 && n <= 2) {
+						drive.mwdmaMode = n;
+						drive.udmaMode = -1;
+					} else if (kind === 0x40 && n <= 5) {
+						drive.udmaMode = n;
+						drive.mwdmaMode = -1;
+					} else if (!(mode <= 0x01 || (kind === 0x08 && n <= 4))) {
+						this.abortCommand(ATA_ER_ABRT);
+						return;
+					}
+				}
+				this.statusReg = ATA_SR_DRDY | ATA_SR_DSC;
+				this.raiseInterrupt();
+				return;
+			}
+
 			case 0xEC: { // IDENTIFY DEVICE
 				const buf = this.ensureTransferBuf(IDE_SECTOR_SIZE);
 				buf.set(this.buildIdentifyBlock(drive), 0);
@@ -569,7 +793,6 @@ export class IdeController implements IoPortHandler {
 
 			case 0xE7: // FLUSH CACHE
 			case 0xEA: // FLUSH CACHE EXT
-			case 0xEF: // SET FEATURES
 			case 0x70: // SEEK
 			case 0xE0: // STANDBY IMMEDIATE
 			case 0xE1: { // IDLE IMMEDIATE
@@ -596,6 +819,142 @@ export class IdeController implements IoPortHandler {
 				}
 				this.abortCommand(ATA_ER_ABRT);
 			}
+		}
+	}
+
+	// a DMA command runs once both halves are there: the ATA command and the BMIDE start bit, in
+	// either order (Linux and NT write the command first, some DOS drivers start the engine first)
+	private tryStartDma(): void {
+		if (this.dmaDir === 'none' || (this.bmCommand[0] & BM_CMD_START) === 0 || this.memory === null) return;
+		const drive = this.selectedDrive();
+		if (drive === null) return;
+		this.runDma(drive, this.memory);
+	}
+
+	private nextPrd(memory: DosMemory, c: PrdCursor): boolean {
+		if (c.eot || c.entries >= BM_MAX_PRD_ENTRIES) return false;
+		c.addr = memory.readPhysFast32(c.next) & 0xFFFFFFFE;
+		const ctl = memory.readPhysFast32((c.next + 4) >>> 0);
+		const count = ctl & 0xFFFE;
+		c.left = count === 0 ? 0x10000 : count;
+		c.eot = (ctl & 0x80000000) !== 0;
+		c.next = (c.next + 8) >>> 0;
+		c.entries++;
+		return true;
+	}
+
+	// moves len bytes between buf and the PRD regions; returns the bytes the table had room for
+	private copyPrd(memory: DosMemory, c: PrdCursor, buf: Uint8Array, len: number, toGuest: boolean): number {
+		let done = 0;
+		while (done < len) {
+			if (c.left === 0 && !this.nextPrd(memory, c)) break;
+			const take = Math.min(c.left, len - done);
+			if (toGuest) dmaWriteGuest(memory, c.addr, buf, done, take);
+			else dmaReadGuest(memory, c.addr, buf, done, take);
+			c.addr = (c.addr + take) >>> 0;
+			c.left -= take;
+			done += take;
+		}
+		return done;
+	}
+
+	private runDma(drive: IdeDriveState, memory: DosMemory): void {
+		const toGuest = this.dmaDir === 'read';
+		const cursor: PrdCursor = { next: this.bmPrdt[0] & 0xFFFFFFFC, addr: 0, left: 0, eot: false, entries: 0 };
+		let lba = this.dmaLba;
+		let remaining = this.dmaSectors;
+		let short = false;
+		while (remaining > 0) {
+			const n = Math.min(DMA_CHUNK_SECTORS, remaining);
+			const bytes = n * IDE_SECTOR_SIZE;
+			const buf = this.ensureTransferBuf(bytes);
+			if (toGuest) {
+				this.readDriveSectors(drive, lba, n, buf);
+				if (this.copyPrd(memory, cursor, buf, bytes, true) < bytes) short = true;
+			} else {
+				const got = this.copyPrd(memory, cursor, buf, bytes, false);
+				const whole = Math.floor(got / IDE_SECTOR_SIZE);
+				if (whole > 0) this.writeDriveSectors(drive, lba, buf.subarray(0, whole * IDE_SECTOR_SIZE));
+				if (got < bytes) short = true;
+			}
+			if (short) break;
+			lba += n;
+			remaining -= n;
+		}
+		this.dmaDir = 'none';
+		this.transferDir = 'none';
+		this.sectorCountReg = 0;
+		if (this.transferExt) this.hobSectorCount = 0;
+		if (short) {
+			// the PRD table ended before the drive's data did: the engine stops with its error bit set
+			this.bmStatus[0] = (this.bmStatus[0] & ~BM_ST_ACTIVE) | BM_ST_ERROR;
+			this.errorReg = ATA_ER_ABRT;
+			this.statusReg = ATA_SR_DRDY | ATA_SR_DSC | ATA_SR_ERR;
+			this.raiseInterrupt();
+			return;
+		}
+		// Active stays set when the table had room left (PRD sizes larger than the transfer), the
+		// case drivers detect as "interrupt with active"; an exact fit clears it
+		const prdLonger = cursor.left > 0 || !cursor.eot;
+		if (!prdLonger) this.bmStatus[0] &= ~BM_ST_ACTIVE;
+		this.statusReg = ATA_SR_DRDY | ATA_SR_DSC;
+		this.raiseInterrupt();
+	}
+
+	private isBusMasterPort(port: number): boolean {
+		return this.busMasterRegistered && port >= this.busMasterIoBase && port < this.busMasterIoBase + IDE_BUSMASTER_IO_SIZE;
+	}
+
+	private busMasterRead8(port: number): number {
+		const off = port - this.busMasterIoBase;
+		const ch = off >= 8 ? 1 : 0;
+		switch (off & 7) {
+			case 0: return this.bmCommand[ch] & 0x09;
+			case 2: return this.bmStatus[ch] & 0x67;
+			case 4: case 5: case 6: case 7:
+				return (this.bmPrdt[ch] >>> ((off & 3) * 8)) & 0xFF;
+			default: return 0;
+		}
+	}
+
+	private busMasterWrite8(port: number, value: number): void {
+		const off = port - this.busMasterIoBase;
+		const ch = off >= 8 ? 1 : 0;
+		const v = value & 0xFF;
+		switch (off & 7) {
+			case 0: {
+				const wasStarted = (this.bmCommand[ch] & BM_CMD_START) !== 0;
+				const start = (v & BM_CMD_START) !== 0;
+				// the direction bit is frozen while the engine runs
+				const dir = wasStarted ? (this.bmCommand[ch] & BM_CMD_READ) : (v & BM_CMD_READ);
+				this.bmCommand[ch] = dir | (start ? BM_CMD_START : 0);
+				if (start && !wasStarted) {
+					this.bmStatus[ch] |= BM_ST_ACTIVE;
+					if (ch === 0) this.tryStartDma();
+				} else if (!start && wasStarted) {
+					// stopping the engine ends any transfer it still had
+					this.bmStatus[ch] &= ~BM_ST_ACTIVE;
+					if (ch === 0 && this.dmaDir !== 'none') {
+						this.dmaDir = 'none';
+						this.statusReg = ATA_SR_DRDY | ATA_SR_DSC;
+					}
+				}
+				return;
+			}
+			case 2:
+				// bits 1 and 2 are write-1-to-clear, bits 5 and 6 are BIOS scratch, the rest read-only
+				this.bmStatus[ch] = (this.bmStatus[ch] & BM_ST_ACTIVE) |
+					(this.bmStatus[ch] & ~v & (BM_ST_ERROR | BM_ST_INTR)) |
+					(v & (BM_ST_DRV0_DMA | BM_ST_DRV1_DMA));
+				return;
+			case 4: case 5: case 6: case 7: {
+				const shift = (off & 3) * 8;
+				const next = ((this.bmPrdt[ch] & ~(0xFF << shift)) | (v << shift)) >>> 0;
+				this.bmPrdt[ch] = (next & 0xFFFFFFFC) >>> 0;
+				return;
+			}
+			default:
+				return;
 		}
 	}
 
@@ -662,6 +1021,13 @@ export class IdeController implements IoPortHandler {
 	}
 
 	private softwareReset(): void {
+		this.dmaDir = 'none';
+		this.transferExt = false;
+		this.hobFeatures = 0;
+		this.hobSectorCount = 0;
+		this.hobLbaLow = 0;
+		this.hobLbaMid = 0;
+		this.hobLbaHigh = 0;
 		this.transferDir = 'none';
 		this.transferOffset = 0;
 		this.transferLength = 0;
@@ -677,6 +1043,7 @@ export class IdeController implements IoPortHandler {
 	}
 
 	in8(port: number): number {
+		if (this.isBusMasterPort(port)) return this.busMasterRead8(port);
 		if (port === this.ctrlPort) {
 			// Alternate Status (does not clear pending interrupt)
 			return this.selectedDrive() !== null ? this.statusReg : 0x00;
@@ -689,13 +1056,14 @@ export class IdeController implements IoPortHandler {
 		}
 
 		const reg = port - this.basePort;
+		const hob = (this.controlReg & 0x80) !== 0;
 		switch (reg) {
 			case 0: return this.readDataByte();
-			case 1: return this.errorReg;
-			case 2: return this.sectorCountReg;
-			case 3: return this.lbaLowReg;
-			case 4: return this.lbaMidReg;
-			case 5: return this.lbaHighReg;
+			case 1: return hob ? this.hobFeatures : this.errorReg;
+			case 2: return hob ? this.hobSectorCount : this.sectorCountReg;
+			case 3: return hob ? this.hobLbaLow : this.lbaLowReg;
+			case 4: return hob ? this.hobLbaMid : this.lbaMidReg;
+			case 5: return hob ? this.hobLbaHigh : this.lbaHighReg;
 			case 6: return this.driveHeadReg;
 			case 7:
 				this.irqPending = false;
@@ -707,6 +1075,10 @@ export class IdeController implements IoPortHandler {
 
 	out8(port: number, value: number): void {
 		const v = value & 0xFF;
+		if (this.isBusMasterPort(port)) {
+			this.busMasterWrite8(port, v);
+			return;
+		}
 		if (port === this.ctrlPort) {
 			const prevSrst = (this.controlReg & 0x04) !== 0;
 			const nextSrst = (v & 0x04) !== 0;
@@ -718,13 +1090,16 @@ export class IdeController implements IoPortHandler {
 		}
 
 		const reg = port - this.basePort;
+		// any command block write clears device control HOB (ATA-6 7.9.6)
+		if (reg >= 1 && reg <= 6) this.controlReg &= ~0x80;
 		switch (reg) {
 			case 0: this.writeDataByte(v); break;
-			case 1: this.featuresReg = v; break;
-			case 2: this.sectorCountReg = v; break;
-			case 3: this.lbaLowReg = v; break;
-			case 4: this.lbaMidReg = v; break;
-			case 5: this.lbaHighReg = v; break;
+			// registers 1..5 are two deep for 48-bit commands: the old value moves to the HOB copy
+			case 1: this.hobFeatures = this.featuresReg; this.featuresReg = v; break;
+			case 2: this.hobSectorCount = this.sectorCountReg; this.sectorCountReg = v; break;
+			case 3: this.hobLbaLow = this.lbaLowReg; this.lbaLowReg = v; break;
+			case 4: this.hobLbaMid = this.lbaMidReg; this.lbaMidReg = v; break;
+			case 5: this.hobLbaHigh = this.lbaHighReg; this.lbaHighReg = v; break;
 			case 6:
 				this.driveHeadReg = v;
 				this.statusReg = this.selectedDrive() !== null ? (ATA_SR_DRDY | ATA_SR_DSC) : 0x00;
@@ -809,7 +1184,21 @@ export class IdeController implements IoPortHandler {
 			multipleSectors: number;
 			cowSectors: DirtySectorEntry[];
 			deviceDirtySectors: DirtySectorEntry[];
+			mwdmaMode?: number;
+			udmaMode?: number;
 		} | null>;
+		// fields below arrived with bus master DMA and 48-bit LBA; older snapshots lack them
+		transferExt?: boolean;
+		hob?: number[];
+		busMaster?: {
+			ioBase: number;
+			command: number[];
+			status: number[];
+			prdt: number[];
+			dmaDir: DmaDirection;
+			dmaLba: number;
+			dmaSectors: number;
+		};
 	} {
 		const drives = this.drives.map((d) => {
 			if (!d) return null;
@@ -826,6 +1215,8 @@ export class IdeController implements IoPortHandler {
 				multipleSectors: d.multipleSectors,
 				cowSectors,
 				deviceDirtySectors,
+				mwdmaMode: d.mwdmaMode,
+				udmaMode: d.udmaMode,
 			};
 		});
 		return {
@@ -851,6 +1242,17 @@ export class IdeController implements IoPortHandler {
 					? this.transferBuf.slice(0, this.transferLength)
 					: null,
 			drives,
+			transferExt: this.transferExt,
+			hob: [this.hobFeatures, this.hobSectorCount, this.hobLbaLow, this.hobLbaMid, this.hobLbaHigh],
+			busMaster: {
+				ioBase: this.busMasterIoBase,
+				command: [...this.bmCommand],
+				status: [...this.bmStatus],
+				prdt: [...this.bmPrdt],
+				dmaDir: this.dmaDir,
+				dmaLba: this.dmaLba,
+				dmaSectors: this.dmaSectors,
+			},
 		};
 	}
 
@@ -872,6 +1274,29 @@ export class IdeController implements IoPortHandler {
 		this.transferSectorsRemaining = state.transferSectorsRemaining;
 		this.transferChunkSectors = state.transferChunkSectors;
 		this.transferLbaMode = Boolean(state.transferLbaMode);
+		this.transferExt = Boolean(state.transferExt);
+		const hob = state.hob ?? [0, 0, 0, 0, 0];
+		this.hobFeatures = hob[0] & 0xFF;
+		this.hobSectorCount = hob[1] & 0xFF;
+		this.hobLbaLow = hob[2] & 0xFF;
+		this.hobLbaMid = hob[3] & 0xFF;
+		this.hobLbaHigh = hob[4] & 0xFF;
+		const bm = state.busMaster;
+		if (bm) {
+			if (this.memory !== null && bm.ioBase !== this.busMasterIoBase) this.relocateBusMaster(this.memory, bm.ioBase);
+			for (let ch = 0; ch < 2; ch++) {
+				this.bmCommand[ch] = (bm.command[ch] ?? 0) & 0x09;
+				this.bmStatus[ch] = (bm.status[ch] ?? 0) & 0x67;
+				this.bmPrdt[ch] = (bm.prdt[ch] ?? 0) >>> 0;
+			}
+			this.dmaDir = bm.dmaDir;
+			this.dmaLba = bm.dmaLba;
+			this.dmaSectors = bm.dmaSectors;
+		} else {
+			this.bmCommand[0] = this.bmCommand[1] = 0;
+			this.bmPrdt[0] = this.bmPrdt[1] = 0;
+			this.dmaDir = 'none';
+		}
 		if (state.transferData && state.transferData.byteLength > 0) {
 			const buf = this.ensureTransferBuf(state.transferData.byteLength);
 			buf.set(state.transferData, 0);
@@ -884,6 +1309,8 @@ export class IdeController implements IoPortHandler {
 			d.currentHeads = src.currentHeads;
 			d.currentSpt = src.currentSpt;
 			d.multipleSectors = src.multipleSectors;
+			if (typeof src.mwdmaMode === 'number') d.mwdmaMode = src.mwdmaMode;
+			if (typeof src.udmaMode === 'number') d.udmaMode = src.udmaMode;
 			d.cowOverlay.clear();
 			for (const entry of src.cowSectors) {
 				d.cowOverlay.set(entry.lba, new Uint8Array(entry.data));

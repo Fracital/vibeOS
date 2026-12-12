@@ -97,8 +97,12 @@ impl Engine for RustEngine {
 		self.m.mouse(dx, dy, buttons);
 	}
 
-	// vibe-dev has only the PS/2 mouse so far: absolute positions become relative motion
+	// win32k's raw input when its trap is armed (win32k_hle.rs), else relative PS/2 motion
 	fn mouse_abs(&mut self, x: i32, y: i32, buttons: u8) {
+		if self.m.mouse_abs(x, y, buttons, 0) {
+			self.last_mouse = Some((x, y));
+			return;
+		}
 		let (dx, dy) = match self.last_mouse {
 			Some((lx, ly)) => (x - lx, y - ly),
 			None => (0, 0),
@@ -130,5 +134,18 @@ impl Engine for RustEngine {
 
 	fn load(&mut self, _vds: &[u8]) -> Result<(), String> {
 		Err("vibe-dev cannot save or reload a running machine yet (Machine has restore, no save)".into())
+	}
+
+	// the win32k traps (VIBEBOX_WIN32K_HLE=1)
+	fn extra_stats(&mut self) -> String {
+		if !self.m.board.win32k.enabled {
+			return String::new();
+		}
+		let mut s = format!("executed instructions {}\n{}", self.m.total_instructions, self.m.board.win32k.describe());
+		for l in self.m.board.win32k.log.drain(..) {
+			s.push_str(&l);
+			s.push('\n');
+		}
+		s.trim_end().to_string()
 	}
 }

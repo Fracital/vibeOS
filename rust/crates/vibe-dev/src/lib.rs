@@ -30,6 +30,7 @@ pub mod snapshot;
 pub mod svga;
 pub mod usb_tablet;
 pub mod vga;
+pub mod win32k_hle;
 pub mod wisp_net;
 
 pub use machine::Machine;

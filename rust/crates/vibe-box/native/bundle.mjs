@@ -53,7 +53,7 @@ const plugin = {
 		}
 		if (id.endsWith('.css')) {
 			css.push({ id, text: readFileSync(id, 'utf8') });
-			return 'export default undefined;';
+			return { code: 'export default undefined;', moduleType: 'js' };
 		}
 		return null;
 	},

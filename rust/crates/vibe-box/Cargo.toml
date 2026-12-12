@@ -15,6 +15,7 @@ vibe-dev = { path = "../vibe-dev" }
 vibe-jit = { path = "../vibe-jit", features = ["machine"] }
 brotli-decompressor = "5"
 png = "0.17"
+miniz_oxide = "0.8"
 memmap2 = "0.9"
 v8 = "152.2.0"
 gtk4 = { version = "0.11", features = ["v4_14"] }

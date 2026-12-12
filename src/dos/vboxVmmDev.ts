@@ -41,6 +41,25 @@ export const VINF_SUCCESS = 0;
 export const VERR_INVALID_PARAMETER = -2;
 export const VERR_NOT_SUPPORTED = -12;
 
+export interface VBoxVmmDevState {
+	hostEvents: number;
+	guestFilterMask: number;
+	displayWidth: number;
+	displayHeight: number;
+	displayBpp: number;
+	displayIndex: number;
+	mouseFeatures: number;
+	mouseX: number;
+	mouseY: number;
+	guestInterfaceVersion: number;
+	guestOsType: number;
+	additionsMajor: number;
+	additionsMinor: number;
+	additionsBuild: number;
+	additionsRevision: number;
+	additionsFeatures: number;
+}
+
 export class VBoxVmmDev implements IoPortHandler {
 	ioBase: number;
 	mmioBase: number;
@@ -123,6 +142,48 @@ export class VBoxVmmDev implements IoPortHandler {
 		this.additionsBuild = 0;
 		this.additionsRevision = 0;
 		this.additionsFeatures = 0;
+	}
+
+	// BAR0/BAR1 bases come back through the PCI config restore; this is the register state a
+	// guest additions driver negotiated (filter mask, pending events, mouse features, guest info)
+	exportState(): VBoxVmmDevState {
+		return {
+			hostEvents: this.hostEvents >>> 0,
+			guestFilterMask: this.guestFilterMask >>> 0,
+			displayWidth: this.displayWidth >>> 0,
+			displayHeight: this.displayHeight >>> 0,
+			displayBpp: this.displayBpp >>> 0,
+			displayIndex: this.displayIndex >>> 0,
+			mouseFeatures: this.mouseFeatures >>> 0,
+			mouseX: this.mouseX,
+			mouseY: this.mouseY,
+			guestInterfaceVersion: this.guestInterfaceVersion >>> 0,
+			guestOsType: this.guestOsType >>> 0,
+			additionsMajor: this.additionsMajor,
+			additionsMinor: this.additionsMinor,
+			additionsBuild: this.additionsBuild >>> 0,
+			additionsRevision: this.additionsRevision >>> 0,
+			additionsFeatures: this.additionsFeatures >>> 0,
+		};
+	}
+
+	importState(state: VBoxVmmDevState): void {
+		this.hostEvents = (state.hostEvents ?? 0) >>> 0;
+		this.guestFilterMask = (state.guestFilterMask ?? 0) >>> 0;
+		this.displayWidth = (state.displayWidth ?? 1280) >>> 0;
+		this.displayHeight = (state.displayHeight ?? 720) >>> 0;
+		this.displayBpp = (state.displayBpp ?? 32) >>> 0;
+		this.displayIndex = (state.displayIndex ?? 0) >>> 0;
+		this.mouseFeatures = (state.mouseFeatures ?? 0) >>> 0;
+		this.mouseX = (state.mouseX ?? 0) & 0xFFFF;
+		this.mouseY = (state.mouseY ?? 0) & 0xFFFF;
+		this.guestInterfaceVersion = (state.guestInterfaceVersion ?? 0) >>> 0;
+		this.guestOsType = (state.guestOsType ?? 0) >>> 0;
+		this.additionsMajor = (state.additionsMajor ?? 0) & 0xFFFF;
+		this.additionsMinor = (state.additionsMinor ?? 0) & 0xFFFF;
+		this.additionsBuild = (state.additionsBuild ?? 0) >>> 0;
+		this.additionsRevision = (state.additionsRevision ?? 0) >>> 0;
+		this.additionsFeatures = (state.additionsFeatures ?? 0) >>> 0;
 	}
 
 	setGuestFilterMask(mask: number): void {

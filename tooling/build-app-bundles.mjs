@@ -12,10 +12,10 @@
 //     (snapshots, hives, portable app manifests and archives), as the URL serves it;
 //   - the AOT wasm modules of each of those binaries (by sha256: every part its shard
 //     catalogs/aot/shards/<xx>.json.br lists, else the single module public/catalogs/aot-index.json.br
-//     names), and the shard itself, as served, tagged for the AOT loader's CacheStorage, so
-//     the page and session workers find them there without a request. Shards and modules
-//     come from the edge, or from the local AOT build (--aot-dir, default
-//     ~/.cache/vibeos-aot-full) for binaries the edge does not have yet.
+//     names) as served, plus the part list as catalogs/aot/bundle-parts/<sha>.json, tagged for
+//     the AOT loader's CacheStorage, so the page and session workers find them there without
+//     a request. Shards and modules come from the edge, or from the local AOT build
+//     (--aot-dir, default ~/.cache/vibeos-aot-full) for binaries the edge does not have yet.
 // Bundles over 24 MiB are left out (Cloudflare Pages takes files up to 25 MiB); their launch
 // uses the per-file paths. With --base, entries that two or more bundles of one Windows
 // release share go to a base-<release> bundle that loads beside them.
@@ -151,6 +151,7 @@ const aotIndexPath = join(root, 'public/catalogs/aot-index.json.br');
 const aotIndex = existsSync(aotIndexPath) ? JSON.parse(brotliDecompressSync(readFileSync(aotIndexPath)).toString('utf8')) : { modules: {} };
 const { ensureCatalogBinary } = await import(join(root, 'src/nt/prefixManager.ts'));
 const { resolveCatalogAppForOs } = await import(join(root, 'src/nt/windowsCatalog.ts'));
+const { selectPortableAppVersion } = await import(join(root, 'src/nt/appPackageManager.ts'));
 
 async function fetchBody(url) {
 	const res = await fetch(url);
@@ -238,23 +239,62 @@ async function aotFilesFor(sha) {
 		shardCache.set(shardUrl, { body, parsed });
 	}
 	const shard = shardCache.get(shardUrl);
-	const files = [];
-	const parts = shard.parsed?.modules?.[sha]?.parts;
-	if (parts?.length) {
-		files.push({ url: shardUrl, body: shard.body });
-		for (const part of parts) {
-			const url = aotAbs(part.url);
-			const body = await aotBody(url);
-			if (body) files.push({ url, body });
-		}
-		return files;
-	}
 	const entry = aotIndex.modules?.[sha];
-	if (!entry) return files;
-	const url = aotAbs(entry.url);
-	const body = await aotBody(url);
-	if (body) files.push({ url, body });
+	const parts =
+		shard.parsed?.modules?.[sha]?.parts ?? (entry ? [{ part: 0, url: entry.url, rvaStart: 0, rvaEnd: 0xffffffff, blocks: entry.blockCount }] : null);
+	if (!parts?.length) return [];
+	// the part list the loader reads from CacheStorage before any manifest, shard or index
+	// lookup (bundle-parts/<sha>.json), in the page and in a program's session worker alike
+	const list = { parts: parts.map(({ part, url, rvaStart, rvaEnd, blocks }) => ({ part, url, rvaStart, rvaEnd, blocks })) };
+	const files = [{ url: `${AOT_BASE}/bundle-parts/${sha}.json`, body: new TextEncoder().encode(JSON.stringify(list)) }];
+	for (const part of parts) {
+		const url = aotAbs(part.url);
+		const body = await aotBody(url);
+		if (!body) return [];
+		files.push({ url, body });
+	}
 	return files;
+}
+
+// A portable app launch reads <app>.manifest.json.br and the whole multi-release
+// <app>.vapp.br (mspaint: 13 releases, 5.3 MB) for one version. The bundle holds that version
+// alone: a manifest listing only it and an archive of only its files, under the same URLs
+// with #v=<key version> (openPortableVapp asks for those, with bypassCache, so the cut-down
+// manifest never replaces the full one in the session's manifest cache).
+function reducePortableArchive(key, entries) {
+	const keyVersion = key.slice(key.indexOf('@') + 1);
+	const find = (re) => [...entries.values()].find((e) => e.meta.kind === 'url' && !e.meta.cache && re.test(e.meta.url));
+	const manifestEntry = find(/\.manifest\.json\.br$/);
+	const vappEntry = find(/\.vapp\.br$/);
+	if (!manifestEntry || !vappEntry) return;
+	const manifest = JSON.parse(brotliDecompressSync(manifestEntry.stored).toString('utf8'));
+	const archive = new Uint8Array(brotliDecompressSync(vappEntry.stored));
+	const ver = selectPortableAppVersion(manifest, keyVersion, keyVersion);
+	const chunks = [];
+	const offsets = new Map();
+	let size = 0;
+	const files = ver.files.map((f) => {
+		if (!offsets.has(f.sha256)) {
+			offsets.set(f.sha256, size);
+			chunks.push(archive.subarray(f.vappOffset, f.vappOffset + f.size));
+			size += f.size;
+		}
+		return { ...f, vappOffset: offsets.get(f.sha256) };
+	});
+	const reduced = new Uint8Array(size);
+	let at = 0;
+	for (const c of chunks) {
+		reduced.set(c, at);
+		at += c.byteLength;
+	}
+	const storedArchive = brotli(reduced);
+	const oneVersion = { ...manifest, versions: [{ ...ver, files }], vappRawBytes: size, vappBrBytes: storedArchive.byteLength, uniqueFileCount: offsets.size };
+	entries.delete(manifestEntry.id);
+	entries.delete(vappEntry.id);
+	const mUrl = `${manifestEntry.meta.url}#v=${keyVersion}`;
+	const vUrl = `${vappEntry.meta.url}#v=${keyVersion}`;
+	entries.set(`url:${mUrl}`, { id: `url:${mUrl}`, stored: brotli(new TextEncoder().encode(JSON.stringify(oneVersion))), meta: { kind: 'url', url: mUrl } });
+	entries.set(`url:${vUrl}`, { id: `url:${vUrl}`, stored: storedArchive, meta: { kind: 'url', url: vUrl } });
 }
 
 // Each entry: { id, meta, stored } where id dedupes across bundles (for --base).
@@ -351,6 +391,7 @@ async function collectEntries(key, launch) {
 			// not a release catalog
 		}
 	}
+	if (key.startsWith('vapp-')) reducePortableArchive(key, entries);
 	for (const sha of peShas) {
 		for (const { url, body } of await aotFilesFor(sha)) {
 			const id = `aot:${url}`;

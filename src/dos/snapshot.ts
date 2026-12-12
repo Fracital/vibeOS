@@ -255,6 +255,12 @@ export function saveVibeDosSnapshot(machine: VibeDosMachine): Uint8Array {
 		svga: {
 			...svgaRaw,
 			palette: bytesToBase64(svgaRaw.palette),
+			hwCursor: svgaRaw.hwCursor
+				? {
+						...svgaRaw.hwCursor,
+						rgba: svgaRaw.hwCursor.rgba ? bytesToBase64(svgaRaw.hwCursor.rgba) : null,
+					}
+				: undefined,
 		},
 		ide: {
 			...ideRaw,
@@ -303,6 +309,11 @@ export function saveVibeDosSnapshot(machine: VibeDosMachine): Uint8Array {
 		hpet: machine.hpet.exportState(),
 		acpiPm: machine.acpiPm.exportState(),
 		ahci: machine.ahci ? machine.ahci.exportState() : null,
+		vmmDev: machine.vmmDev.exportState(),
+		hyperv: machine.hyperv.exportState(),
+		hvRefTscPage: machine.hvRefTscPage.exportState(),
+		hvApicAssistPage: machine.hvApicAssistPage.exportState(),
+		audio: machine.audio.exportState(),
 	};
 
 	const encoder = new TextEncoder();
@@ -483,6 +494,12 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 			{
 				...meta.svga,
 				palette: base64ToBytes(meta.svga.palette),
+				hwCursor: meta.svga.hwCursor
+					? {
+							...meta.svga.hwCursor,
+							rgba: meta.svga.hwCursor.rgba ? base64ToBytes(meta.svga.hwCursor.rgba) : null,
+						}
+					: undefined,
 			},
 			machine.memory,
 		);
@@ -569,6 +586,37 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 		machine.acpiPm.importState(meta.acpiPm);
 	} else {
 		machine.acpiPm.reset();
+	}
+
+	// sections added 2026-12-11; snapshots without them get the power-on state, as before
+	if (meta.vmmDev) {
+		machine.vmmDev.importState(meta.vmmDev);
+	} else {
+		machine.vmmDev.reset();
+	}
+
+	if (meta.hyperv) {
+		machine.hyperv.importState(meta.hyperv);
+	} else {
+		machine.hyperv.reset();
+	}
+
+	if (meta.hvRefTscPage) {
+		machine.hvRefTscPage.importState(meta.hvRefTscPage);
+	} else {
+		machine.hvRefTscPage.reset();
+	}
+
+	if (meta.hvApicAssistPage) {
+		machine.hvApicAssistPage.importState(meta.hvApicAssistPage);
+	} else {
+		machine.hvApicAssistPage.reset();
+	}
+
+	if (meta.audio) {
+		machine.audio.importState(meta.audio);
+	} else {
+		machine.audio.reset();
 	}
 
 	if (machine.ahci) {

@@ -230,7 +230,6 @@ void vhn_html_set(lxb_dom_node_t *n, const char *html, size_t len)
     lxb_dom_node_t *frag = parse_in(n, html, len);
     if (frag) {
         vhn_insert(n, frag, NULL);
-        lxb_dom_node_destroy(frag);
     } else {
         engine_node_changed(eng(), n);
     }
@@ -239,16 +238,7 @@ void vhn_html_set(lxb_dom_node_t *n, const char *html, size_t len)
 // The parsed nodes of `html` in a new detached fragment (template / range parsing, outerHTML).
 void *vhn_parse(lxb_dom_node_t *ctx, const char *html, size_t len)
 {
-    lxb_dom_node_t *frag = parse_in(ctx, html, len);
-    if (!frag) return NULL;
-    lxb_dom_node_t *out = vhn_create_fragment();
-    while (out && frag->first_child) {
-        lxb_dom_node_t *c = frag->first_child;
-        lxb_dom_node_remove(c);
-        lxb_dom_node_insert_child(out, c);
-    }
-    lxb_dom_node_destroy(frag);
-    return out;
+    return parse_in(ctx, html, len);
 }
 
 // cloneNode(deep): the copy is detached and registered.

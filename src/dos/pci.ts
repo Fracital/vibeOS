@@ -259,6 +259,8 @@ export interface PciBusOptions {
 	onNicBar0Relocate?: (newBase: number) => void;
 	usbIoBase?: number;
 	onUsbBar4Relocate?: (newBase: number) => void;
+	ideBusMasterIoBase?: number;
+	onIdeBar4Relocate?: (newBase: number) => void;
 	ahciMmioBase?: number;
 	ahciIrq?: number;
 	onAhciBar5Relocate?: (newBase: number) => void;
@@ -322,7 +324,8 @@ export class PciBus implements IoPortHandler {
 			status: 0x0200,
 		}));
 
-		// 00:01.1: Intel 82371SB (PIIX3) IDE Controller
+		// 00:01.1: Intel 82371SB (PIIX3) IDE Controller, legacy channels plus BMIDE at BAR4
+		// (prog-if 0x80: bus master capable, both channels in compatibility mode)
 		this.addDevice(new PciDevice({
 			bus: 0,
 			slot: 1,
@@ -339,9 +342,10 @@ export class PciBus implements IoPortHandler {
 			bars: [
 				{
 					index: 4,
-					base: 0xC000,
+					base: (options?.ideBusMasterIoBase ?? 0xC000) & 0xFFF0,
 					size: 16,
 					isIo: true,
+					onRelocate: options?.onIdeBar4Relocate,
 				},
 			],
 		}));
@@ -521,6 +525,28 @@ export class PciBus implements IoPortHandler {
 
 	getDevice(bus: number, slot: number, func: number): PciDevice | null {
 		return this.devices.get(bdfKey(bus, slot, func)) ?? null;
+	}
+
+	// Gives the functions that model QEMU devices QEMU's subsystem IDs. Windows keys an installed
+	// PCI device by vendor, device, subsystem and revision, and the NT disk images were installed
+	// under QEMU: with the vendor:device subsystem the PciDevice default reports, every function
+	// looked like new hardware, VBEMP never bound to the VGA on Windows 2000, and XP raised a
+	// Found New Hardware wizard per device. Older QEMU (the Windows 2000 and XP images) left the
+	// i440FX and PIIX3 ISA bridges at 0000:0000; newer QEMU (Tiny 10) gives them 1AF4:1100 too.
+	setQemuSubsystemIds(legacyBridges: boolean): void {
+		const QEMU_MODELED = new Set([0x80861237, 0x80867000, 0x80867010, 0x80867020, 0x12341111, 0x10ec8029, 0x8086100e]);
+		for (const dev of this.devices.values()) {
+			const vendor = dev.config[0] | (dev.config[1] << 8);
+			const device = dev.config[2] | (dev.config[3] << 8);
+			const id = ((vendor << 16) | device) >>> 0;
+			if (!QEMU_MODELED.has(id)) continue;
+			const bridge = id === 0x80861237 || id === 0x80867000;
+			const [sv, sd] = bridge && legacyBridges ? [0, 0] : [0x1af4, 0x1100];
+			dev.config[0x2C] = sv & 0xFF;
+			dev.config[0x2D] = sv >>> 8;
+			dev.config[0x2E] = sd & 0xFF;
+			dev.config[0x2F] = sd >>> 8;
+		}
 	}
 
 	removeDevice(bus: number, slot: number, func: number): PciDevice | null {

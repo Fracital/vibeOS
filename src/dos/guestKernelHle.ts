@@ -32,7 +32,7 @@ import { CpuException, EXC_GP, EXC_UD } from './pmode';
 import { X64Fault } from './x64';
 import { decompressLznt1 } from '../nt/ntdll/rtl';
 import { sha1Blocks, sha256Blocks } from './shaBlocks';
-import { Win32kHle, type Win32kHleOptions } from './win32kHle';
+import { Win32kHle, win32kBaseFromModuleList, type Win32kHleOptions } from './win32kHle';
 import { GuestWinsockHle, type GuestWinsockHleOptions } from './guestWinsockHle';
 
 export const CB_GUEST_HLE = 0xC0;
@@ -719,6 +719,14 @@ export function pagingStateFor(cpu: Cpu16): GuestPagingState {
 	}
 	// compatibility-mode code runs in Cpu16's legacy path over 4-level page tables
 	return { cr0: cpu.mmu.cr0, cr3: BigInt(cpu.mmu.cr3 >>> 0), cr4: cpu.mmu.cr4, longMode: cpu.mmu.eferLma };
+}
+
+// The KPCR, from the base of GDT descriptor 0x30 (the kernel's FS on x86 Windows NT); 0 if absent.
+export function kpcrBase(cpu: Cpu16, space: GuestAddressSpace): bigint {
+	if (cpu.isLongMode64()) return 0n;
+	const d = space.readBytes(BigInt((cpu.gdtr.base + 0x30) >>> 0), 8);
+	if (d === null || (d[5] & 0x80) === 0) return 0n;
+	return BigInt((d[2] | (d[3] << 8) | (d[4] << 16) | (d[7] << 24)) >>> 0);
 }
 
 export function idtBaseFor(cpu: Cpu16): bigint {
@@ -1614,6 +1622,14 @@ export class GuestKernelHle {
 	readonly winsock: GuestWinsockHle;
 	private win32kEnabled: boolean;
 	private sinceWin32kPoll = 0;
+	// user-mode CR3 values seen at polls: their processes map session space
+	private readonly sessionCr3s: bigint[] = [];
+
+	private noteSessionCr3(cr3: bigint): void {
+		if (this.sessionCr3s.includes(cr3)) return;
+		this.sessionCr3s.unshift(cr3);
+		if (this.sessionCr3s.length > 4) this.sessionCr3s.pop();
+	}
 	private enabled: boolean;
 	private readonly exclude: Set<string>;
 	private readonly only: Set<string> | null;
@@ -1673,6 +1689,7 @@ export class GuestKernelHle {
 	onRestore(): void {
 		this.traps.forgetAll();
 		this.win32k.reset();
+		this.sessionCr3s.length = 0;
 		this.winsock.reset();
 		this.sinceWin32kPoll = WIN32K_POLL_PENDING;
 		this.kernelBase = -1n;
@@ -1707,12 +1724,17 @@ export class GuestKernelHle {
 		this.sincePoll += executed;
 		this.sinceWin32kPoll += executed;
 		if (this.win32kEnabled && this.sinceWin32kPoll >= (this.win32k.allArmed() ? WIN32K_POLL_ARMED : WIN32K_POLL_PENDING)) {
-			// only while the session's address space is current, so a later poll retries
+			// through the current address space or, when it maps no session space (an idle CPU runs
+			// in the System process), through a user-mode CR3 seen at an earlier poll
 			if (((cpu.mmu.cr0 & 0x80000001) >>> 0) === 0x80000001 && !cpu.isLongMode64()) {
-				const space = this.spaceFor(cpu);
-				if (this.win32k.mapsWin32kOrUnknown(space)) {
-					this.win32k.poll(space, this.sinceWin32kPoll, () => discoverKernelModules(space, idtBaseFor(cpu)));
-					this.sinceWin32kPoll = 0;
+				const cur = this.spaceFor(cpu);
+				if (cpu.cpl === 3) this.noteSessionCr3(cur.paging.cr3);
+				const spaces = [cur, ...this.sessionCr3s.filter((c) => c !== cur.paging.cr3).map((c) => this.spaceFor(cpu, c))];
+				for (const space of spaces) {
+					if (this.win32k.poll(space, this.sinceWin32kPoll, () => win32kBaseFromModuleList(space, idtBaseFor(cpu), kpcrBase(cpu, space)))) {
+						this.sinceWin32kPoll = 0;
+						break;
+					}
 				}
 			}
 		}

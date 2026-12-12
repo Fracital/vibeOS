@@ -1,5 +1,7 @@
-// Intel 82540EM Gigabit Ethernet controller, PCI 8086:100E with subsystem 8086:001E (PRO/1000 MT
-// Desktop Adapter). Windows Vista through 11 bind it with their inbox driver (nete1g32.inf on
+// Intel 82540EM Gigabit Ethernet controller, PCI 8086:100E revision 03 at 00:03.0 with subsystem
+// 1AF4:1100: the identity QEMU gives its e1000, which the Tiny images were installed with (Tiny 10
+// has E1G60 bound to exactly that device, so the driver starts with no new-hardware install).
+// Windows Vista through 11 bind it with their inbox driver (nete1g32.inf on
 // Tiny 10, nete1g3e.inf on Tiny 8.1 and 11; Tiny 7 was stripped of it). None of Windows 7 and later
 // carries a driver for the RTL8029 in ne2000.ts, so disks that boot BOOTMGR get this adapter while
 // NTLDR systems, DOS and Windows 9x keep the NE2000 (the SandboXP image has neither driver, not
@@ -21,14 +23,16 @@ import { PciDevice } from './pci';
 
 export const E1000_VENDOR_ID = 0x8086;
 export const E1000_DEVICE_ID = 0x100E;
-export const E1000_SUBSYSTEM_ID = 0x001E;
+export const E1000_SUBSYSTEM_VENDOR_ID = 0x1AF4;
+export const E1000_SUBSYSTEM_ID = 0x1100;
 export const E1000_MMIO_BASE = 0xFEBA0000;
 export const E1000_MMIO_SIZE = 0x20000;
 export const E1000_IO_BASE = 0xC400;
 export const E1000_IO_SIZE = 0x40;
-// INTA of slot 6 is GSI 10 in the DSDT _PRT (acpi.ts); the $PIR link for IRQ 10 is shared with UHCI
-export const E1000_DEFAULT_IRQ = 10;
-export const E1000_PCI_SLOT = 6;
+// the RTL8029's slot, which the NIC model replaces; INTA of slot 3 is GSI 11 in the DSDT _PRT
+// (acpi.ts) and the $PIR link for IRQ 11
+export const E1000_DEFAULT_IRQ = 11;
+export const E1000_PCI_SLOT = 3;
 
 // register byte offsets
 const CTRL = 0x0000;
@@ -145,7 +149,7 @@ const TX_BUF_SIZE = 0x10000 + 0x400;
 // subsystem and device IDs, 0x3F makes the sum of all words 0xBABA
 const EEPROM_TEMPLATE = [
 	0x0000, 0x0000, 0x0000, 0x0000, 0xFFFF, 0x0000, 0x0000, 0x0000,
-	0x3000, 0x1000, 0x6403, E1000_SUBSYSTEM_ID, 0x8086, E1000_DEVICE_ID, 0x8086, 0x3040,
+	0x3000, 0x1000, 0x6403, E1000_SUBSYSTEM_ID, E1000_SUBSYSTEM_VENDOR_ID, E1000_DEVICE_ID, 0x8086, 0x3040,
 	0x0008, 0x2000, 0x7E14, 0x0048, 0x1000, 0x00D8, 0x0000, 0x2700,
 	0x6CC9, 0x3150, 0x0722, 0x040B, 0x0984, 0x0000, 0xC000, 0x0706,
 	0x1008, 0x0000, 0x0F04, 0x7FFF, 0x4D01, 0xFFFF, 0xFFFF, 0xFFFF,
@@ -1056,7 +1060,7 @@ export function createE1000PciDevice(nic: E1000Nic, memory: DosMemory): PciDevic
 		headerType: 0x00,
 		command: 0x0007, // I/O, memory, bus master
 		status: 0x0200,
-		subsystemVendorId: E1000_VENDOR_ID,
+		subsystemVendorId: E1000_SUBSYSTEM_VENDOR_ID,
 		subsystemId: E1000_SUBSYSTEM_ID,
 		interruptLine: nic.irq,
 		interruptPin: 1,

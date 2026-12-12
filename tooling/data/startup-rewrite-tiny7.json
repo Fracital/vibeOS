@@ -1,0 +1,19 @@
+{
+	"os": "tiny7",
+	"edits": [
+		{
+			"op": "reg-dword",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows\\CurrentVersion\\DriverSearching",
+			"value": "SearchOrderConfig",
+			"data": 0,
+			"why": "drvinst.exe asked Windows Update (through DrUpdate.dll) for a driver for every unknown device on each boot and kept 10-13% of guest time for the 190 s after the desktop on the 2026-12-11 tiny7 resume profile; 0 is the 'never install driver software from Windows Update' setting of the Device Installation Settings dialog"
+		},
+		{
+			"op": "stub-dll",
+			"path": "\\Windows\\System32\\DrUpdate.dll",
+			"defaultRet": 2147500037,
+			"why": "Windows Update driver search client (DrUpdate.dll): there is no network path to Windows Update from the guest, so every search ends in a timeout; the stub fails each export with E_FAIL (0x80004005) at once and drvinst falls back to the local driver store"
+		}
+	]
+}

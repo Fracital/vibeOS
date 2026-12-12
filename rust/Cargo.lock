@@ -2479,6 +2479,7 @@ dependencies = [
  "brotli-decompressor",
  "gtk4",
  "memmap2",
+ "miniz_oxide 0.8.9",
  "png 0.17.16",
  "v8",
  "vibe-dev",
@@ -2536,6 +2537,13 @@ dependencies = [
  "rayon",
  "serde_json",
  "vibe-cpu",
+]
+
+[[package]]
+name = "vibe-hot"
+version = "0.1.0"
+dependencies = [
+ "brotli-decompressor",
 ]
 
 [[package]]

@@ -54,6 +54,7 @@ interface CoreExports {
 	vibe_wake(h: number): void;
 	vibe_mouse_protocol(h: number, id: number): number;
 	vibe_input_state(h: number): number;
+	vibe_request_display_resize(h: number, width: number, height: number): number;
 	vibe_input_state2(h: number): number;
 	vibe_input_state3(h: number): number;
 	vibe_text_screen(h: number): number;
@@ -511,6 +512,9 @@ self.onmessage = async (ev: MessageEvent<RustWorkerRequest>): Promise<void> => {
 				break;
 			case 'pointer':
 				if (x && h) pointer.pointer(msg.x, msg.y, msg.buttons);
+				break;
+			case 'displayResize':
+				if (x && h) x.vibe_request_display_resize(h, msg.width, msg.height);
 				break;
 			case 'mouseProtocol':
 				if (x && h) x.vibe_mouse_protocol(h, msg.id);

@@ -1248,3 +1248,42 @@ test('14. PM32 JIT XMM syncs with cpu.simd and does not miscompile MOVSS/MOVSD a
 	);
 	assert.ok(jit.cpu.jit.getStats().jitExecutions > 0, 'Expected JIT to execute MOVUPS block');
 });
+
+test('15. PM32 idle loop with a two-instruction STI window takes a pending interrupt under the JIT', () => {
+	// The multiprocessor XP idle loop polls with interrupts open for two NOPs:
+	//   0x21000: FA           CLI
+	//   0x21001: F3 90        PAUSE           (loop head)
+	//   0x21003: FB           STI
+	//   0x21004: 90 90        NOP; NOP
+	//   0x21006: FA           CLI
+	//   0x21007: EB F8        JMP 0x21001
+	// IRQ 0 (vector 0x20) is pending the whole time; its handler loads EAX and halts.
+	const runCase = (enableJit) => {
+		const mem = new DosMemory({ memoryMb: 4 });
+		const cpu = new Cpu16(mem);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		setupFlatPmode(mem, cpu, true);
+		writeBytes(mem, 0x21000, [0xFA, 0xF3, 0x90, 0xFB, 0x90, 0x90, 0xFA, 0xEB, 0xF8]);
+		writeBytes(mem, 0x22000, [0xB8, 0x34, 0x12, 0x00, 0x00, 0xF4]);
+		cpu.idtr = { base: 0x2000, limit: 0x7FF };
+		writeIdtGate32(mem, 0x2000, 0x20, 0x08, 0x22000);
+		mem.picMaster.vectorBase = 0x20;
+		mem.picMaster.imr = 0xFE;
+		mem.picSlave.imr = 0xFF;
+		cpu.eip = 0x21000;
+		cpu.regs[4] = 0x00040000;
+		cpu.eflags = 0x00000002;
+		// let the loop get hot before the interrupt arrives, so the JIT owns it
+		cpu.run(400);
+		mem.picMaster.raiseIrq(0);
+		cpu.run(2000);
+		return cpu;
+	};
+	const interp = runCase(false);
+	const jit = runCase(true);
+	assert.equal(interp.eax >>> 0, 0x1234, 'interpreter takes the interrupt in the STI window');
+	assert.equal(jit.eax >>> 0, 0x1234, 'JIT takes the interrupt in the STI window');
+	assert.equal(jit.halted, true);
+	assert.ok(jit.jit.getStats().jitInstructions > 100, 'the loop ran in WASM before the interrupt');
+});

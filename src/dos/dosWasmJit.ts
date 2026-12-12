@@ -3119,6 +3119,7 @@ export class DosWasmJit {
 
 			let executed: number;
 			this.smcInvalidatedInRun = false;
+			const ifBefore = s[8] & FLAG_IF;
 			try {
 				executed = block.fn(maxIters) >>> 0;
 			} catch (err) {
@@ -3152,7 +3153,9 @@ export class DosWasmJit {
 				break;
 			}
 			if (this.smcInvalidatedInRun || remaining <= 0 || (s[8] & FLAG_TF) !== 0) break;
-			if (totalExecuted >= nextIrqCheck) {
+			// a block that set IF (it ends one instruction after STI) gets the interrupt check now,
+			// not up to 64 instructions later, when the guest may have cleared IF again
+			if (totalExecuted >= nextIrqCheck || ((s[8] & FLAG_IF) !== 0 && ifBefore === 0)) {
 				nextIrqCheck = totalExecuted + 64;
 				if ((s[8] & FLAG_IF) !== 0 && (mem.hasPendingIrq() || (cpu.localApic !== null && cpu.localApic.hasPendingInterrupt()))) break;
 			}
@@ -4148,6 +4151,7 @@ export class DosWasmJit {
 		let isSelfLoop = false;
 		let sideExits = 0;
 		let hadFlagInterruptOp = false;
+		let stiWindowAt = -1;
 		let terminated = false;
 		let usesFs = false;
 		let usesEs = false;
@@ -4366,6 +4370,7 @@ export class DosWasmJit {
 		};
 
 		while (instrCount < MAX_BLOCK_INSTRS && cursor < maxBytes && cursor < crossPageStop) {
+			if (stiWindowAt >= 0 && instrCount >= stiWindowAt) break;
 			const instrStartCursor = cursor;
 			const codeMark = body.code.length;
 			currentInstrEip = (startEip + instrStartCursor) >>> 0;
@@ -4913,7 +4918,14 @@ export class DosWasmJit {
 						nextOp === 0xCF ||
 						nextOp === 0xCB ||
 						nextOp === 0xCA ||
-						nextOp === 0xEA
+						nextOp === 0xEA ||
+						// a branch right after STI could close a loop inside this block
+						(nextOp >= 0x70 && nextOp <= 0x7F) ||
+						(nextOp >= 0xE0 && nextOp <= 0xE3) ||
+						nextOp === 0xE9 ||
+						nextOp === 0xEB ||
+						nextOp === 0xC2 ||
+						nextOp === 0xC3
 					) {
 						cursor = instrStartCursor;
 						body.truncate(codeMark);
@@ -4925,6 +4937,10 @@ export class DosWasmJit {
 					body.localSet(LOC.EFLAGS);
 					hadFlagInterruptOp = true;
 					instrCount++;
+					// the instruction after STI still runs in its interrupt shadow; the block ends
+					// behind it so the run loop can deliver a pending interrupt. The MP idle loop
+					// (pause; sti; nop; nop; cli) otherwise never takes the clock interrupt.
+					stiWindowAt = instrCount + 1;
 					continue;
 				}
 

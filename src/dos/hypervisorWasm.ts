@@ -2287,6 +2287,28 @@ export interface Msr64Value {
 	hi: number;
 }
 
+export interface HyperVReferenceTscPageState {
+	msrLo: number;
+	msrHi: number;
+	tscSequence: number;
+	// hex; tscOffset is signed and may carry a leading '-'
+	tscScale: string;
+	tscOffset: string;
+	tscFreqHz: number;
+}
+
+export interface HyperVApicAssistPageState {
+	msrLo: number;
+	msrHi: number;
+	armed: boolean;
+	armedCount: number;
+	fastEoiCount: number;
+}
+
+function parseSignedHex(s: string): bigint {
+	return s.startsWith('-') ? -BigInt('0x' + s.slice(1)) : BigInt('0x' + s);
+}
+
 export class HyperVReferenceTscPage {
 	enabled = false;
 	gpa = 0n;
@@ -2322,6 +2344,32 @@ export class HyperVReferenceTscPage {
 
 	readMsr(): Msr64Value {
 		return { lo: this.msrLo >>> 0, hi: this.msrHi >>> 0 };
+	}
+
+	// the page bytes live in guest RAM and come back with it; this is the MSR and the values
+	// the next recalibrate or rewrite puts in the page
+	exportState(): HyperVReferenceTscPageState {
+		return {
+			msrLo: this.msrLo >>> 0,
+			msrHi: this.msrHi >>> 0,
+			tscSequence: this.tscSequence >>> 0,
+			tscScale: BigInt.asUintN(64, this.tscScale).toString(16),
+			tscOffset: BigInt.asIntN(64, this.tscOffset).toString(16),
+			tscFreqHz: this.tscFreqHz,
+		};
+	}
+
+	importState(state: HyperVReferenceTscPageState): void {
+		this.msrLo = (state.msrLo ?? 0) >>> 0;
+		this.msrHi = (state.msrHi ?? 0) >>> 0;
+		this.enabled = (this.msrLo & 1) !== 0;
+		this.gpa = ((BigInt(this.msrHi) << 32n) | BigInt(this.msrLo)) & ~0xFFFn;
+		this.tscSequence = (state.tscSequence ?? 1) >>> 0;
+		if (typeof state.tscFreqHz === 'number') this.tscFreqHz = Math.max(10_000_001, Math.floor(state.tscFreqHz));
+		this.tscScale = state.tscScale
+			? BigInt.asUintN(64, BigInt('0x' + state.tscScale))
+			: HyperVReferenceTscPage.computeTscScale(this.tscFreqHz);
+		this.tscOffset = state.tscOffset ? BigInt.asIntN(64, parseSignedHex(state.tscOffset)) : 0n;
 	}
 
 	writeMsr(lo: number, hi: number, guestMem?: Uint8Array): void {
@@ -2402,6 +2450,28 @@ export class HyperVApicAssistPage {
 
 	readMsr(): Msr64Value {
 		return { lo: this.msrLo >>> 0, hi: this.msrHi >>> 0 };
+	}
+
+	// armed must survive: an interrupt delivered with NoEOIRequired set before capture is only
+	// retired by consumeEoiAssist, and a dropped armed flag would leave its ISR bit set forever
+	exportState(): HyperVApicAssistPageState {
+		return {
+			msrLo: this.msrLo >>> 0,
+			msrHi: this.msrHi >>> 0,
+			armed: this.armed,
+			armedCount: this.armedCount,
+			fastEoiCount: this.fastEoiCount,
+		};
+	}
+
+	importState(state: HyperVApicAssistPageState): void {
+		this.msrLo = (state.msrLo ?? 0) >>> 0;
+		this.msrHi = (state.msrHi ?? 0) >>> 0;
+		this.enabled = (this.msrLo & 1) !== 0;
+		this.gpa = ((BigInt(this.msrHi) << 32n) | BigInt(this.msrLo)) & ~0xFFFn;
+		this.armed = Boolean(state.armed) && this.enabled;
+		this.armedCount = state.armedCount ?? 0;
+		this.fastEoiCount = state.fastEoiCount ?? 0;
 	}
 
 	writeMsr(lo: number, hi: number, guestMem?: Uint8Array): void {

@@ -138,9 +138,64 @@ test('a listing answers later stats without touching the fs', async () => {
 	assert.equal(vfs.statSync('/c/w/A.DLL').size, 2);
 	assert.equal(vfs.statSync('/c/w/sub').isDirectory, true);
 	assert.equal(fs.calls.stat, statsBefore);
-	// any fs write drops the cached results
+	// a write drops what it can change: the listing that holds the new file and its parents,
+	// not the stat of a sibling
 	await fs.writeFileBytes('/c/w/c.txt', new Uint8Array(1));
+	assert.equal(vfs.listSync('/c/w'), undefined);
+	assert.equal(vfs.listSync('/c'), undefined);
+	assert.equal(vfs.statSync('/c/w/a.dll').size, 2);
+	// a write to the file itself, under another spelling, drops its stat
+	await fs.writeFileBytes('/C/W/A.dll', new Uint8Array(3));
 	assert.equal(vfs.statSync('/c/w/a.dll'), undefined);
+	assert.equal(vfs.statSync('/c/w/sub').isDirectory, true);
+	// a write the log cannot place (a Windows spelling) drops everything
+	await fs.writeFileBytes('C:\\w\\d.txt', new Uint8Array(1));
+	assert.equal(vfs.statSync('/c/w/sub'), undefined);
+});
+
+test('an unrelated write keeps open file bytes; a write to the file reloads them', async () => {
+	const fs = memFs({ '/c/data/big.bin': 'abcdefgh', '/c/app/log.txt': '' });
+	const vfs = new DirectVfs(fs);
+	const r = await vfs.open('/c/data/big.bin', false, OPEN_EXISTING);
+	assert.equal(new TextDecoder().decode(await vfs.read(r.file, 0, 4)), 'abcd');
+	const loads = fs.calls.readFileBytes;
+	await fs.writeFileBytes('/c/app/log.txt', new TextEncoder().encode('line'));
+	assert.equal(new TextDecoder().decode(vfs.readSync(r.file, 4, 4)), 'efgh');
+	assert.equal(fs.calls.readFileBytes, loads);
+	await fs.writeFileBytes('/c/data/big.bin', new TextEncoder().encode('ABCDEFGH'));
+	assert.equal(vfs.readSync(r.file, 0, 4), null);
+	assert.equal(new TextDecoder().decode(await vfs.read(r.file, 0, 4)), 'ABCD');
+	assert.equal(fs.calls.readFileBytes, loads + 1);
+});
+
+test('rm and rename evict everything under the path; mkdir clears a cached miss', async () => {
+	const fs = memFs({ '/c/d/x/a.txt': '1', '/c/d/y.txt': '2', '/c/e.txt': '3' });
+	const vfs = new DirectVfs(fs);
+	await vfs.list('/c/d/x');
+	await vfs.list('/c');
+	assert.equal(vfs.statSync('/c/d/x/a.txt').size, 1);
+	assert.equal(vfs.statSync('/c/e.txt').size, 1);
+	await fs.rm('/c/d');
+	assert.equal(vfs.statSync('/c/d/x/a.txt'), undefined);
+	assert.equal(vfs.listSync('/c/d/x'), undefined);
+	assert.equal(vfs.statSync('/c/e.txt').size, 1);
+	assert.equal(await vfs.stat('/c/newdir'), null);
+	assert.equal(vfs.statSync('/c/newdir'), null);
+	await fs.mkdir('/c/newdir');
+	assert.equal(vfs.statSync('/c/newdir'), undefined);
+});
+
+test('the walk finds a name in a 10,000 entry directory through the name index', async () => {
+	const seed = {};
+	for (let i = 0; i < 10_000; i++) seed[`/c/Big/Entry${i}.TXT`] = '';
+	const fs = memFs(seed);
+	const vfs = new DirectVfs(fs);
+	const r = await vfs.resolve('/c/big/ENTRY9999.txt');
+	assert.equal(r.posixPath, '/c/Big/Entry9999.TXT');
+	assert.equal(await vfs.resolve('/c/big/entry10000.txt'), null);
+	// a new file written into the directory is found after the listing is dropped and rebuilt
+	await fs.writeFileBytes('/c/Big/Late.TXT', new Uint8Array(1));
+	assert.equal((await vfs.resolve('/c/BIG/late.txt')).posixPath, '/c/Big/Late.TXT');
 });
 
 test('listDirWithStats is used when the fs has it', async () => {
@@ -155,4 +210,26 @@ test('listDirWithStats is used when the fs has it', async () => {
 	assert.equal(listed, 1);
 	assert.equal(entries[0].size, 9);
 	assert.equal(fs.calls.readdir, undefined);
+});
+
+test('the read cache keeps a file across writes to other paths and while a write is in flight refuses it', async () => {
+	const { GuestFileReadCache, fsWriteState, changedSince } = await import('./fileReadCache.ts');
+	const fs = memFs({ '/c/a.bin': 'abcd', '/c/log.txt': '' });
+	const cache = new GuestFileReadCache(fs);
+	assert.equal((await cache.read('/c/a.bin', 0, 2)).bytesRead, 2);
+	await fs.writeFileBytes('/c/log.txt', new Uint8Array(1));
+	assert.equal(cache.tryReadSync('/c/a.bin', 2, 2).bytesRead, 2);
+	const state = fsWriteState(fs);
+	const before = state.gen;
+	const inFlight = fs.writeFileBytes('/c/a.bin', new Uint8Array([9]));
+	// the wrapper logs the write before the fs call settles, so a read racing it is not cached
+	assert.equal(changedSince(state, before, '/c/a.bin'), true);
+	assert.equal(changedSince(state, before, '/c/other.bin'), false);
+	await inFlight;
+	assert.equal(fs.files.get('/c/a.bin')[0], 9);
+	assert.equal(cache.tryReadSync('/c/a.bin', 0, 1), null);
+	// more writes than the log holds fall back to treating every path as changed
+	const old = state.gen;
+	for (let i = 0; i < 200; i++) await fs.writeFileBytes('/c/log.txt', new Uint8Array(1));
+	assert.equal(changedSince(state, old, '/c/unrelated'), true);
 });

@@ -372,3 +372,53 @@ test('vSrcCopyS32D32Identity scrolls overlapping VRAM rows like the guest row lo
 		assert.deepEqual(m.lfb.vram.subarray(0, pitch * 40), want.subarray(0, pitch * 40));
 	}
 });
+
+test('ProcessKeyboardInput takes queued keys as records and rings once per batch', () => {
+	const m = machine();
+	const rings = [];
+	m.w.ringKeyboard = (bytes) => rings.push(bytes);
+	// 'a' make and break, then right arrow (E0 4D, E0 CD)
+	for (const b of [0x1e, 0x9e, 0xe0, 0x4d, 0xe0, 0xcd]) m.w.pushScancode(b);
+	assert.deepEqual(rings, [[0x1e]]);
+	assert.equal(m.w.pendingKeyRecords(), 4);
+	// DEVICEINFO: iosb at 0x28, KEYBOARD_INPUT_DATA[10] at 0x70; the doorbell delivered one record
+	const info = 0x30000;
+	m.dv.setInt32(info + 0x28, 0, true);
+	m.dv.setUint32(info + 0x2c, 12, true);
+	assert.equal(m.call('ProcessKeyboardInput', [info], { iosb: 0x28, data: 0x70 }).res, 'decline');
+	assert.equal(m.dv.getUint32(info + 0x2c, true), 4 * 12);
+	const rec = (k) => [m.dv.getUint16(info + 0x70 + k * 12 + 2, true), m.dv.getUint16(info + 0x70 + k * 12 + 4, true)];
+	assert.deepEqual([rec(0), rec(1), rec(2), rec(3)], [[0x1e, 0], [0x1e, 1], [0x4d, 2], [0x4d, 3]]);
+	// the next key rings again
+	m.w.pushScancode(0x30);
+	assert.deepEqual(rings, [[0x1e], [0x30]]);
+	// a second doorbell for a batch already delivered hands win32k no records
+	m.dv.setUint32(info + 0x2c, 12, true);
+	m.call('ProcessKeyboardInput', [info], { iosb: 0x28, data: 0x70 });
+	assert.equal(m.dv.getUint32(info + 0x2c, true), 12);
+	m.dv.setUint32(info + 0x2c, 12, true);
+	m.call('ProcessKeyboardInput', [info], { iosb: 0x28, data: 0x70 });
+	assert.equal(m.dv.getUint32(info + 0x2c, true), 0);
+});
+
+test('vSrcTranCopyS1D32 writes set bits only', () => {
+	const m = machine();
+	for (let i = 0; i < 4096; i++) m.ram[0x20000 + i] = (i * 37 + 11) & 0xff;
+	for (const srcLeft of [0, 3, 9]) {
+		for (const cx of [1, 7, 8, 17]) {
+			for (let i = 0; i < 3200 * 6; i++) m.lfb.vram[0x4000 + i] = (i * 5) & 0xff;
+			const ref = m.lfb.vram.slice();
+			const r = m.call('vSrcTranCopyS1D32', [0x20000, srcLeft, 16, LFB_BASE + 0x4000, 5, 5 + cx, 3200, 6, 0x00112233, 0x00ffeedd, 0]);
+			assert.equal(r.res, 'return');
+			const dv = new DataView(ref.buffer);
+			for (let y = 0; y < 6; y++) {
+				for (let i = 0; i < cx; i++) {
+					const b = (srcLeft & 7) + i;
+					const byte = m.ram[0x20000 + (srcLeft >> 3) + y * 16 + (b >> 3)];
+					if ((byte >> (7 - (b & 7))) & 1) dv.setUint32(0x4000 + (5 + i) * 4 + y * 3200, 0x00112233, true);
+				}
+			}
+			assert.deepEqual(m.lfb.vram.subarray(0x4000, 0x4000 + 3200 * 6), ref.subarray(0x4000, 0x4000 + 3200 * 6), `srcLeft ${srcLeft} cx ${cx}`);
+		}
+	}
+});

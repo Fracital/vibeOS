@@ -1,10 +1,20 @@
 # win32k.sys HLE
 
-`src/dos/win32kHle.ts` runs a few entry points of a Windows NT guest's own win32k.sys as host
-TypeScript, through the guest kernel HLE trap (`src/dos/guestKernelHle.ts`, opcode `FE 38 C0`
-written over the first three bytes of the function). The guest then stops executing those
-functions as emulated x86. It is part of the guest kernel HLE layer, so it runs only on the
-TypeScript engine and only when the machine is created with `guestKernelHle: true`.
+`src/dos/win32kHle.ts` (TypeScript engine) and `rust/crates/vibe-dev/src/win32k_hle.rs` (Rust
+engine) run a few entry points of a Windows NT guest's own win32k.sys as host code, through the
+guest kernel HLE trap (opcode `FE 38 C0` written over the first three bytes of the function). The
+guest then stops executing those functions as emulated x86.
+
+- TypeScript: part of the guest kernel HLE layer (`src/dos/guestKernelHle.ts`), on when the
+  machine is created with `guestKernelHle: true`. In vibeBox that is the per-VM setting Settings >
+  System > Acceleration > Guest Kernel HLE (`VmConfig.guestKernelHle`), on by default for the
+  presets in `GUEST_KERNEL_HLE_PRESETS` (Windows XP, which therefore runs on the TypeScript
+  engine). With it on, every CPU runs in the machine worker: AP workers have no callback table.
+- Rust: `Board.win32k`, off by default; `VIBEBOX_WIN32K_HLE=1` turns it on in vibebox, and
+  vibe-wasm exports `vibe_win32k_enable`, `vibe_win32k_set_group`, `vibe_win32k_set_diff`,
+  `vibe_win32k_status`, `vibe_win32k_cursor`, `vibe_win32k_buffer` and `vibe_win32k_mouse`.
+  vibebox has `--abs X,Y,BUTTONS` (pointer through win32k) and `--settle N` (run until idle and
+  print the busy instructions) steps.
 
 ## Traps
 
@@ -13,9 +23,11 @@ TypeScript engine and only when the machine is created with `guestKernelHle: tru
 | `EngSetPointerShape` | cursor | Records the pointer shape (1bpp AND/XOR, color plus AND mask through the XLATEOBJ, or the 32bpp premultiplied alpha surface XP builds for shadowed cursors) as straight RGBA, answers `SPS_ACCEPT_NOEXCLUDE` and creates no sprite. |
 | `EngMovePointer` | cursor | Records the position and visibility (`x == -1` hides). |
 | `ProcessMouseInput` | input | Replaces the `MOUSE_INPUT_DATA` records of the read that completed with the host's own: absolute moves (`MOUSE_MOVE_ABSOLUTE`), button transitions, wheel deltas. The guest code then runs on them. |
+| `ProcessKeyboardInput` | input | Replaces the `KEYBOARD_INPUT_DATA` records with queued host keys (make code, `KEY_BREAK`, `KEY_E0`, `KEY_E1`), up to ten per read. One PS/2 key per batch rings the guest. |
 | `vSrcAlignCopyMemory` | gdi | memmove of one scanline (RAM, VRAM or both). |
 | `vSrcCopyS32D32Identity` | gdi | A whole 32bpp source copy blt with no color translation, row by row in the guest's order. |
 | `vSrcOpaqCopyS1D32` | gdi | 1bpp to 32bpp opaque expansion (opaque text, mono bitmaps). |
+| `vSrcTranCopyS1D32` | gdi | 1bpp to 32bpp transparent expansion (text over a background). |
 
 `machine.guestKernelHle.win32k` is the `Win32kHle` instance:
 
@@ -39,10 +51,15 @@ TypeScript engine and only when the machine is created with `guestKernelHle: tru
 
 win32k.sys is found at a fixed session space base (0xbf800000 on XP and Server 2003,
 0xa0000000 on NT 4.0 and 2000, searched in 64 KiB steps over 16 MiB) and otherwise in
-`PsLoadedModuleList` (Vista and later, where session images move: Windows 7 x86 puts win32k near
-0x95500000). Discovery and revalidation run only while the current CR3 maps session space, and
-traps carry `sessionSpace: true` so that the kernel layer never revalidates them through the CR3
-they were installed with, whose process may have exited.
+`PsLoadedModuleList` (Vista and later, where session images move: Windows 7 x86 puts win32k at
+0x954B0000 in the Tiny 7 state). The list head comes from the KPCR (base of GDT descriptor 0x30,
+`KdVersionBlock` at +0x34, its `PsLoadedModuleList` at +0x18) or from ntoskrnl's export, ntoskrnl
+found from the page fault handler; Windows 7 with the 2018 KVA shadow keeps its interrupt
+handlers outside ntoskrnl, so only the KPCR route works there. The list walk reads names and
+`DllBase` only, so any CR3 can do it. Traps are installed and revalidated through an address
+space that maps session space: the current CR3, or a user-mode CR3 seen at an earlier poll (an
+idle CPU runs in the System process, which maps none). Traps carry `sessionSpace: true` so that
+the kernel layer never revalidates them through the CR3 they were installed with.
 
 - `EngSetPointerShape`, `EngMovePointer`: exports. The entry must match `8B FF 55 8B EC` (XP SP2
   and later) or `55 8B EC` (NT 4.0, 2000, XP before SP2). XP SP3 5.1.2600.5512: RVA 0x138BBA and
@@ -53,11 +70,21 @@ they were installed with, whose process may have exited.
   after the entry: `cmp [edi+iosb], ebx; jl` and `lea esi, [edi+Data]` (0x28 and 0x58 on XP
   SP3). RVA 0x8660E on XP SP3. It is also the only caller of `xxxMoveEventAbsolute` (RVA
   0x86298), which writes `gptCursorAsync` (VA 0xBF9ABA38 on XP SP3).
+- `ProcessKeyboardInput`: `8BFF558BEC 53 56 57 E8???????? A1???????? 85C0 8B7508 74?? 8378??00
+  77?? 8B7E?? 8D46??`; `mov edi, [esi+iosb.Information]` and `lea eax, [esi+keyboard.Data]`
+  give 0x28 and 0x70 on XP SP3. RVA 0x8B39D. Both readers are also listed in win32k's
+  `aDeviceTemplate` (.data, RVA 0x19AE34 on XP SP3): `IOCTL_MOUSE_QUERY_ATTRIBUTES` 0xF0000, attr
+  offset 0x4C, size 0x0C, data offset 0x58, size 0xF0, then the reader; `IOCTL_KEYBOARD_QUERY_
+  ATTRIBUTES` 0xB0000, 0x4C, 0x1C, 0x70, 0x78, reader. That table is the fallback to locate the
+  readers and their buffers on other builds.
 - `vSrcAlignCopyMemory`: `8BFF558BEC 8B450C 8B4D08 3BC1 72`, accepted only when the MMX loop
   `0F 6F 06 0F 7F 07` follows within 160 bytes. RVA 0xB92A3 on XP SP3.
 - `vSrcCopyS32D32Identity`: `8BFF558BEC 51 53 56 8B7508 837E0C00 8B4624 8B4E04 57 8D3C81 8B462C
   8B4E08 8D1C81` (the `4 * xSrcStart` and `4 * xDstStart` address forms). RVA 0x36E54 on XP SP3.
   The 24bpp twin right after it (`8D3C7F`, RVA 0x38BC6) is not trapped.
+- `vSrcTranCopyS1D32`: `8BFF558BEC 8B450C 8B4D18 8B5514 53 56 8B7520 57 8BF8 C1F803 034508
+  8D148A` (`pjDst + 4 * DstLeft`). RVA 0x70014 on XP SP3; the 16bpp twin (`8D144A`) is at
+  0x143F1F. Windows 7's win32k carries the same bytes, and so does its `vSrcCopyS32D32Identity`.
 - `vSrcOpaqCopyS1D32`: `8BFF558BEC 83EC24 8B550C A1???????? 8B4D18 53 56 8BF2 C1FA03 035508
   8945FC 8B4514 8D0488` (the security cookie load, `SrcLeft >> 3`, the expansion table). RVA
   0xFA305 on XP SP3.

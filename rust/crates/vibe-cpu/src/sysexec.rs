@@ -168,7 +168,12 @@ impl<'a, B: Bus> Ctx<'a, B> {
 
 	fn xlate(&mut self, lin: u64, acc: Access) -> Result<u64, Fault> {
 		let cpl = self.cpu.sys.cpl;
-		self.cpu.sys.translate(self.bus, lin, acc, cpl)
+		// SMAP lets EFLAGS.AC open user pages to explicit supervisor accesses, and to implicit
+		// ones (descriptor tables, TSS) below CPL 3 only
+		self.cpu.sys.smap_ok = self.cpu.rflags & FLAG_AC != 0 && !(self.cpu.sys.supervisor && cpl == 3);
+		let r = self.cpu.sys.translate(self.bus, lin, acc, cpl);
+		self.cpu.sys.smap_ok = true;
+		r
 	}
 
 	pub(super) fn read_paged(&mut self, lin: u64, out: &mut [u8]) -> Result<(), Fault> {
@@ -407,8 +412,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			Cli | Sti | Hlt | Pushf | Pushfd | Pushfq | Popf | Popfd | Popfq => self.flag_ops(m),
 			Lgdt | Lidt | Sgdt | Sidt | Lldt | Sldt | Ltr | Str | Lmsw | Smsw | Clts | Invlpg | Wbinvd | Invd | Clflush | Clflushopt
 			| Lar | Lsl | Verr | Verw | Arpl => self.desc_ops(m),
-			Cpuid | Rdtsc | Rdtscp | Rdmsr | Wrmsr | Rdpmc | Sysenter | Sysexit | Syscall | Sysret | Swapgs | Xgetbv | Xsetbv
-			| Bound | Enter | Ud0 | Ud1 | Ud2 | Rdrand | Rdseed | Rdpid | Monitor | Mwait => self.misc_ops(m),
+			Cpuid | Rdtsc | Rdtscp | Rdmsr | Wrmsr | Rdpmc | Sysenter | Sysexit | Sysexitq | Syscall | Sysret | Sysretq | Swapgs | Xgetbv | Xsetbv
+			| Bound | Enter | Ud0 | Ud1 | Ud2 | Rdrand | Rdseed | Rdpid | Monitor | Mwait | Stac | Clac | Invpcid | Rdfsbase | Rdgsbase
+			| Wrfsbase | Wrgsbase => self.misc_ops(m),
 			_ => return None,
 		};
 		Some(r)

@@ -1,6 +1,9 @@
 // vibeDOS AHCI 1.2 SATA host controller (Intel ICH9 8086:2922, BAR5 MMIO)
-// Implements single-port SATA disk access for Windows 7 msahci.sys / Linux ahci.
+// Implements single-port SATA disk access for Windows 7 msahci.sys / Linux ahci, with native
+// command queuing (READ/WRITE FPDMA QUEUED). No port multiplier and no FIS-based switching:
+// CAP.SPM and CAP.FBSS stay clear, so PxFBS and PxSNTF read as zero.
 
+import { dmaReadGuest, dmaWriteGuest } from './busDma';
 import { IDE_SECTOR_SIZE, type IdeBlockDevice } from './ide';
 import type { DosMemory, MmioHandler } from './memory';
 
@@ -25,6 +28,29 @@ const PXCMD_CR = 0x00008000;
 
 const PXIS_DHRS = 0x00000001; // Device to Host Register FIS Interrupt
 const PXIS_PSS = 0x00000002;  // PIO Setup FIS Interrupt
+const PXIS_SDBS = 0x00000008; // Set Device Bits FIS Interrupt (NCQ completion)
+const PXIS_TFES = 0x40000000; // Task File Error Status
+
+// CAP: SNCQ, SAM, SCLO, ISS=Gen1, PMD, NCS=31 (32 slots), NP=0 (1 port); SPM and FBSS clear
+const AHCI_CAP = 0x41149F00;
+
+const ATA_ERR_ABRT = 0x04;
+const ATA_ERR_IDNF = 0x10;
+
+function bytesToB64(bytes: Uint8Array): string {
+	let s = '';
+	for (let i = 0; i < bytes.length; i += 0x8000) {
+		s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+	}
+	return btoa(s);
+}
+
+function b64ToBytes(text: string): Uint8Array {
+	const s = atob(text);
+	const out = new Uint8Array(s.length);
+	for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+	return out;
+}
 
 function writeIdentifyString(buf: Uint8Array, wordIndex: number, wordCount: number, text: string): void {
 	const byteLen = wordCount * 2;
@@ -61,6 +87,9 @@ export interface AhciControllerState {
 	pxSerr: number;
 	pxSact: number;
 	pxCi: number;
+	// copy-on-write sectors written to a read-only disk, base64 encoded (absent in older snapshots)
+	cowSectors?: Array<{ lba: number; data: string }>;
+	ncqError?: { tag: number; status: number; error: number } | null;
 }
 
 export class AhciController {
@@ -89,6 +118,14 @@ export class AhciController {
 	private pxSerr = 0;
 	private pxSact = 0;
 	private pxCi = 0;
+
+	// writes to a read-only disk (base image without writeSectors) land here instead of vanishing,
+	// which left Windows 7 reading back stale sectors and corrupting NTFS
+	private useCow = false;
+	private readonly cowOverlay = new Map<number, Uint8Array>();
+	// failed NCQ command, reported through READ LOG EXT page 10h
+	private ncqError: { tag: number; status: number; error: number } | null = null;
+	private halted = false;
 
 	private readonly mmioHandler: MmioHandler;
 
@@ -131,8 +168,11 @@ export class AhciController {
 		memory.registerMmio(this.mmioBase, AHCI_MMIO_SIZE, this.mmioHandler);
 	}
 
-	attachDrive(device: IdeBlockDevice | null): void {
+	attachDrive(device: IdeBlockDevice | null, options?: { readOnly?: boolean }): void {
 		this.device = device;
+		this.cowOverlay.clear();
+		this.useCow = device !== null &&
+			((options?.readOnly ?? false) || (device.readOnly ?? false) || typeof device.writeSectors !== 'function');
 		if (device) {
 			this.pxSsts = AHCI_SSTS_PRESENT_ACTIVE;
 			this.pxSig = AHCI_SIG_ATA;
@@ -161,6 +201,8 @@ export class AhciController {
 		this.pxSerr = 0;
 		this.pxSact = 0;
 		this.pxCi = 0;
+		this.ncqError = null;
+		this.halted = false;
 	}
 
 	exportState(): AhciControllerState {
@@ -182,6 +224,10 @@ export class AhciController {
 			pxSerr: this.pxSerr >>> 0,
 			pxSact: this.pxSact >>> 0,
 			pxCi: this.pxCi >>> 0,
+			cowSectors: Array.from(this.cowOverlay.entries())
+				.sort((a, b) => a[0] - b[0])
+				.map(([lba, data]) => ({ lba, data: bytesToB64(data) })),
+			ncqError: this.ncqError ? { ...this.ncqError } : null,
 		};
 	}
 
@@ -216,6 +262,9 @@ export class AhciController {
 		this.pxSerr = (state.pxSerr ?? 0) >>> 0;
 		this.pxSact = (state.pxSact ?? 0) >>> 0;
 		this.pxCi = (state.pxCi ?? 0) >>> 0;
+		this.cowOverlay.clear();
+		for (const e of state.cowSectors ?? []) this.cowOverlay.set(e.lba, b64ToBytes(e.data));
+		this.ncqError = state.ncqError ? { ...state.ncqError } : null;
 	}
 
 	private updateInterrupt(): void {
@@ -233,8 +282,8 @@ export class AhciController {
 		const off = offset & 0xFFC;
 		switch (off) {
 			// Global HBA Control
-			case 0x00: // CAP: NP=0 (1 port), NCS=31 (32 slots), PMD=1, SAM=1, ISS=1 (Gen1), SCLO=1, SNCQ=0
-				return 0x01149F00;
+			case 0x00: // CAP
+				return AHCI_CAP;
 			case 0x04: // GHC
 				return this.ghc >>> 0;
 			case 0x08: // IS
@@ -261,6 +310,8 @@ export class AhciController {
 			case 0x130: return this.pxSerr >>> 0;
 			case 0x134: return this.pxSact >>> 0;
 			case 0x138: return this.pxCi >>> 0;
+			case 0x13C: return 0; // PxSNTF: no port multiplier behind the port
+			case 0x140: return 0; // PxFBS: FIS-based switching not supported (CAP.FBSS = 0)
 			default:
 				return 0;
 		}
@@ -289,6 +340,10 @@ export class AhciController {
 			case 0x10C: this.pxFbu = v; return;
 			case 0x110: // PxIS (write-1-to-clear)
 				this.pxIs = (this.pxIs & ~v) >>> 0;
+				if ((v & PXIS_TFES) !== 0 && this.halted) {
+					this.halted = false;
+					if (this.pxCi !== 0 && (this.pxCmd & PXCMD_ST) !== 0) this.processCommandList();
+				}
 				this.updateInterrupt();
 				return;
 			case 0x114: // PxIE
@@ -300,10 +355,21 @@ export class AhciController {
 					// Command List Override clears BSY/DRQ and self-clears CLO bit immediately.
 					this.pxTfd = (this.pxTfd & ~0x88) | 0x40;
 				}
+				const wasStarted = (this.pxCmd & PXCMD_ST) !== 0;
 				const writable = v & ~(PXCMD_CLO | PXCMD_FR | PXCMD_CR);
 				const fr = (writable & PXCMD_FRE) !== 0 ? PXCMD_FR : 0;
 				const cr = (writable & PXCMD_ST) !== 0 ? PXCMD_CR : 0;
 				this.pxCmd = (writable | fr | cr) >>> 0;
+				const started = (writable & PXCMD_ST) !== 0;
+				if (wasStarted && !started) {
+					// AHCI 1.3 3.3.14: clearing ST clears PxCI and PxSACT; Linux EH does this to
+					// recover from a failed NCQ command
+					this.pxCi = 0;
+					this.pxSact = 0;
+				} else if (!wasStarted && started) {
+					this.halted = false;
+					if (this.pxCi !== 0) this.processCommandList();
+				}
 				return;
 			}
 			case 0x12C: { // PxSCTL
@@ -397,7 +463,7 @@ export class AhciController {
 		setIdentifyWord(buf, 63, 0x0407); // Multiword DMA 0..2
 		setIdentifyWord(buf, 64, 0x0003); // PIO modes 3 & 4
 		setIdentifyWord(buf, 75, 0x001F); // Queue depth 32
-		setIdentifyWord(buf, 76, 0x0002); // SATA Gen1 (1.5 Gbps)
+		setIdentifyWord(buf, 76, 0x0102); // NCQ supported, SATA Gen1 (1.5 Gbps)
 		setIdentifyWord(buf, 80, 0x01F0); // ATA/ATAPI-4..8
 		setIdentifyWord(buf, 82, 0x346B); // Write cache, look-ahead, NOP
 		setIdentifyWord(buf, 83, 0x7400); // 48-bit LBA + FLUSH CACHE EXT
@@ -420,13 +486,11 @@ export class AhciController {
 		let written = 0;
 		for (let i = 0; i < prdtl && written < src.byteLength; i++) {
 			const ent = (ctba + 0x80 + i * 16) >>> 0;
-			const dba = this.memory.readPhysFast32(ent);
+			const dba = this.memory.readPhysFast32(ent) & 0xFFFFFFFE;
 			const dbc = this.memory.readPhysFast32((ent + 12) >>> 0);
 			const chunkLen = ((dbc & 0x3FFFFF) + 1) >>> 0;
 			const toCopy = Math.min(chunkLen, src.byteLength - written);
-			for (let j = 0; j < toCopy; j++) {
-				this.memory.writePhysFast8((dba + j) >>> 0, src[written + j]);
-			}
+			dmaWriteGuest(this.memory, dba, src, written, toCopy);
 			written += toCopy;
 		}
 		return written;
@@ -438,16 +502,74 @@ export class AhciController {
 		let copied = 0;
 		for (let i = 0; i < prdtl && copied < totalBytes; i++) {
 			const ent = (ctba + 0x80 + i * 16) >>> 0;
-			const dba = this.memory.readPhysFast32(ent);
+			const dba = this.memory.readPhysFast32(ent) & 0xFFFFFFFE;
 			const dbc = this.memory.readPhysFast32((ent + 12) >>> 0);
 			const chunkLen = ((dbc & 0x3FFFFF) + 1) >>> 0;
 			const toCopy = Math.min(chunkLen, totalBytes - copied);
-			for (let j = 0; j < toCopy; j++) {
-				out[copied + j] = this.memory.readPhysFast8((dba + j) >>> 0);
-			}
+			dmaReadGuest(this.memory, dba, out, copied, toCopy);
 			copied += toCopy;
 		}
 		return out;
+	}
+
+	private totalSectors(): number {
+		return this.device ? Math.floor(this.device.sizeBytes / IDE_SECTOR_SIZE) : 0;
+	}
+
+	private readDisk(lba: number, count: number): Uint8Array {
+		const data = this.device!.readSectors(lba, count);
+		if (this.cowOverlay.size > 0) {
+			for (let i = 0; i < count; i++) {
+				const s = this.cowOverlay.get(lba + i);
+				if (s) data.set(s, i * IDE_SECTOR_SIZE);
+			}
+		}
+		return data;
+	}
+
+	private writeDisk(lba: number, data: Uint8Array): void {
+		if (!this.useCow && this.device!.writeSectors) {
+			this.device!.writeSectors(lba, data);
+			return;
+		}
+		const count = Math.floor(data.byteLength / IDE_SECTOR_SIZE);
+		for (let i = 0; i < count; i++) {
+			this.cowOverlay.set(lba + i, data.slice(i * IDE_SECTOR_SIZE, (i + 1) * IDE_SECTOR_SIZE));
+		}
+	}
+
+	// READ LOG EXT pages: 00h (log directory) and 10h (NCQ command error)
+	private buildLogPage(page: number): Uint8Array | null {
+		const buf = new Uint8Array(IDE_SECTOR_SIZE);
+		if (page === 0x00) {
+			buf[0] = 0x01; // general purpose logging version 1
+			buf[0x10 * 2] = 1; // log 10h is one page long
+			return buf;
+		}
+		if (page === 0x10) {
+			const e = this.ncqError;
+			// NQ (bit 7) set when the failed command was not queued; here it always was
+			buf[0] = e ? e.tag & 0x1F : 0x80;
+			buf[2] = e ? e.status : 0;
+			buf[3] = e ? e.error : 0;
+			let sum = 0;
+			for (let i = 0; i < 511; i++) sum += buf[i];
+			buf[511] = (0x100 - (sum & 0xFF)) & 0xFF;
+			// reading the log is what clears the NCQ error condition
+			this.ncqError = null;
+			return buf;
+		}
+		return null;
+	}
+
+	private writeSdbFis(status: number, error: number, completed: number): void {
+		if (!this.memory || this.pxFb === 0) return;
+		const base = (this.pxFb + 0x58) >>> 0;
+		this.memory.writePhysFast8(base, 0xA1); // Set Device Bits FIS
+		this.memory.writePhysFast8((base + 1) >>> 0, 0x40); // I bit
+		this.memory.writePhysFast8((base + 2) >>> 0, status & 0x77);
+		this.memory.writePhysFast8((base + 3) >>> 0, error & 0xFF);
+		this.memory.writePhysFast32((base + 4) >>> 0, completed >>> 0);
 	}
 
 	private processCommandList(): void {
@@ -456,6 +578,9 @@ export class AhciController {
 		for (let slot = 0; slot < 32; slot++) {
 			const bit = (1 << slot) >>> 0;
 			if ((this.pxCi & bit) === 0) continue;
+			// a task file error halts the command list until software restarts the port (ST 0 -> 1)
+			// or acknowledges TFES in PxIS
+			if (this.halted) break;
 
 			const hdrAddr = (this.pxClb + slot * 32) >>> 0;
 			const dw0 = this.memory.readPhysFast32(hdrAddr);
@@ -474,6 +599,7 @@ export class AhciController {
 			}
 
 			const cmd = this.memory.readPhysFast8((ctba + 2) >>> 0);
+			const feat0 = this.memory.readPhysFast8((ctba + 3) >>> 0);
 			const lba0 = this.memory.readPhysFast8((ctba + 4) >>> 0);
 			const lba1 = this.memory.readPhysFast8((ctba + 5) >>> 0);
 			const lba2 = this.memory.readPhysFast8((ctba + 6) >>> 0);
@@ -481,6 +607,7 @@ export class AhciController {
 			const lba3 = this.memory.readPhysFast8((ctba + 8) >>> 0);
 			const lba4 = this.memory.readPhysFast8((ctba + 9) >>> 0);
 			const lba5 = this.memory.readPhysFast8((ctba + 10) >>> 0);
+			const feat1 = this.memory.readPhysFast8((ctba + 11) >>> 0);
 			const cnt0 = this.memory.readPhysFast8((ctba + 12) >>> 0);
 			const cnt1 = this.memory.readPhysFast8((ctba + 13) >>> 0);
 
@@ -490,12 +617,43 @@ export class AhciController {
 				((lba4 | (lba5 << 8)) * 0x100000000);
 			const count28 = cnt0 === 0 ? 256 : cnt0;
 			const count48 = (cnt0 | (cnt1 << 8)) === 0 ? 65536 : (cnt0 | (cnt1 << 8));
+			const total = this.totalSectors();
+			const inRange = (lba: number, n: number): boolean => lba + n <= total;
 
 			let transferred = 0;
 			let status = 0x50; // DRDY | DSC
 			let error = 0x00;
 			let d2hCount = 0;
 			let isPio = false;
+
+			if (cmd === 0x60 || cmd === 0x61) {
+				// READ / WRITE FPDMA QUEUED: sector count in the features field, tag in count 7:3
+				const tag = (cnt0 >>> 3) & 0x1F;
+				const n = (feat0 | (feat1 << 8)) === 0 ? 65536 : (feat0 | (feat1 << 8));
+				this.pxCi = (this.pxCi & ~bit) >>> 0;
+				if (!inRange(lba48, n)) {
+					this.ncqError = { tag, status: 0x41, error: ATA_ERR_IDNF };
+					this.pxTfd = (0x41 | (ATA_ERR_IDNF << 8)) >>> 0;
+					this.writeD2hFis(0x41, ATA_ERR_IDNF, 0, lba48, true);
+					this.pxIs |= PXIS_TFES;
+					this.halted = true;
+					break;
+				}
+				if (cmd === 0x60) {
+					transferred = this.writeToPrdt(ctba, prdtl, this.readDisk(lba48, n));
+				} else {
+					const bytes = n * IDE_SECTOR_SIZE;
+					this.writeDisk(lba48, this.readFromPrdt(ctba, prdtl, bytes));
+					transferred = bytes;
+				}
+				this.memory.writePhysFast32((hdrAddr + 4) >>> 0, transferred >>> 0);
+				// the device clears its tag with a Set Device Bits FIS; the HBA mirrors it in PxSACT
+				this.pxSact = (this.pxSact & ~((1 << tag) >>> 0)) >>> 0;
+				this.pxTfd = 0x50;
+				this.writeSdbFis(0x50, 0, (1 << tag) >>> 0);
+				this.pxIs |= PXIS_SDBS;
+				continue;
+			}
 
 			switch (cmd) {
 				case 0xEC: { // IDENTIFY DEVICE
@@ -507,37 +665,64 @@ export class AhciController {
 				case 0x20: // READ SECTORS (PIO 28-bit)
 				case 0xC4: // READ MULTIPLE
 				case 0xC8: { // READ DMA (28-bit)
-					const data = this.device.readSectors(lba28, count28);
-					transferred = this.writeToPrdt(ctba, prdtl, data);
 					isPio = cmd === 0x20 || cmd === 0xC4;
+					if (!inRange(lba28, count28)) {
+						status = 0x51;
+						error = ATA_ERR_IDNF;
+						break;
+					}
+					transferred = this.writeToPrdt(ctba, prdtl, this.readDisk(lba28, count28));
 					break;
 				}
 				case 0x24: // READ SECTORS EXT (PIO 48-bit)
 				case 0x29: // READ MULTIPLE EXT
 				case 0x25: { // READ DMA EXT (48-bit)
-					const data = this.device.readSectors(lba48, count48);
-					transferred = this.writeToPrdt(ctba, prdtl, data);
 					isPio = cmd === 0x24 || cmd === 0x29;
+					if (!inRange(lba48, count48)) {
+						status = 0x51;
+						error = ATA_ERR_IDNF;
+						break;
+					}
+					transferred = this.writeToPrdt(ctba, prdtl, this.readDisk(lba48, count48));
 					break;
 				}
 				case 0x30: // WRITE SECTORS (PIO 28-bit)
 				case 0xC5: // WRITE MULTIPLE
 				case 0xCA: { // WRITE DMA (28-bit)
-					const totalBytes = count28 * IDE_SECTOR_SIZE;
-					const data = this.readFromPrdt(ctba, prdtl, totalBytes);
-					this.device.writeSectors?.(lba28, data);
-					transferred = totalBytes;
 					isPio = cmd === 0x30 || cmd === 0xC5;
+					if (!inRange(lba28, count28)) {
+						status = 0x51;
+						error = ATA_ERR_IDNF;
+						break;
+					}
+					const totalBytes = count28 * IDE_SECTOR_SIZE;
+					this.writeDisk(lba28, this.readFromPrdt(ctba, prdtl, totalBytes));
+					transferred = totalBytes;
 					break;
 				}
 				case 0x34: // WRITE SECTORS EXT (PIO 48-bit)
 				case 0x39: // WRITE MULTIPLE EXT
 				case 0x35: { // WRITE DMA EXT (48-bit)
-					const totalBytes = count48 * IDE_SECTOR_SIZE;
-					const data = this.readFromPrdt(ctba, prdtl, totalBytes);
-					this.device.writeSectors?.(lba48, data);
-					transferred = totalBytes;
 					isPio = cmd === 0x34 || cmd === 0x39;
+					if (!inRange(lba48, count48)) {
+						status = 0x51;
+						error = ATA_ERR_IDNF;
+						break;
+					}
+					const totalBytes = count48 * IDE_SECTOR_SIZE;
+					this.writeDisk(lba48, this.readFromPrdt(ctba, prdtl, totalBytes));
+					transferred = totalBytes;
+					break;
+				}
+				case 0x2F: { // READ LOG EXT
+					const page = this.buildLogPage(lba0);
+					if (page === null) {
+						status = 0x51;
+						error = ATA_ERR_ABRT;
+						break;
+					}
+					transferred = this.writeToPrdt(ctba, prdtl, page);
+					isPio = true;
 					break;
 				}
 				case 0xE7: // FLUSH CACHE
@@ -555,7 +740,7 @@ export class AhciController {
 				default:
 					// Unsupported ATA command: return ABRT cleanly
 					status = 0x51; // DRDY | DSC | ERR
-					error = 0x04;  // ABRT
+					error = ATA_ERR_ABRT;
 					break;
 			}
 
@@ -563,13 +748,18 @@ export class AhciController {
 			this.memory.writePhysFast32((hdrAddr + 4) >>> 0, transferred >>> 0);
 			this.pxCi = (this.pxCi & ~bit) >>> 0;
 			this.pxTfd = (status | (error << 8)) >>> 0;
-			if (isPio) {
+			if (isPio && (status & 0x01) === 0) {
 				this.writePioSetupFis(status, error, transferred);
 				this.writeD2hFis(status, error, d2hCount, 0, true);
 				this.pxIs |= PXIS_PSS | PXIS_DHRS;
 			} else {
 				this.writeD2hFis(status, error, d2hCount, 0, true);
 				this.pxIs |= PXIS_DHRS;
+			}
+			if ((status & 0x01) !== 0) {
+				this.pxIs |= PXIS_TFES;
+				this.halted = true;
+				break;
 			}
 		}
 

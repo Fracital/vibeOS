@@ -525,7 +525,9 @@ const styleMethods = {
 const styleNames = (el) => (vn.getAttr(el._id, 'style') || '').split(';').map((d) => d.split(':')[0].trim()).filter(Boolean);
 const makeStyle = (el) => new Proxy({}, {
 	get(_, p) {
+		if (p === Symbol.iterator) return () => styleNames(el)[Symbol.iterator]();
 		if (typeof p === 'symbol') return undefined;
+		if (/^\d+$/.test(p)) return styleNames(el)[Number(p)];
 		if (p in styleMethods) return (...a) => styleMethods[p](el, ...a);
 		if (p === 'cssText') return vn.getAttr(el._id, 'style') || '';
 		if (p === 'length') return styleNames(el).length;
@@ -1353,8 +1355,36 @@ class Blob {
 	bytes() { return Promise.resolve(this._b.slice()); }
 	text() { return Promise.resolve(vn.utf8Decode(this._b)); }
 	slice(a = 0, b = this._b.length, type = '') { const x = new Blob([], { type }); x._b = this._b.slice(a, b); return x; }
-	stream() { const b = this._b; return { getReader: () => { let done = false; return { read: () => Promise.resolve(done ? { done: true } : ((done = true), { done: false, value: b })), releaseLock() {}, cancel() { return Promise.resolve(); } }; } }; }
+	stream() { return new ReadableStream({ _bytes: Promise.resolve(this._b) }); }
 }
+// whole-body streams: enough for fetch bodies, Blob.stream() and (De)CompressionStream pipes
+class ReadableStream {
+	constructor(src = {}) {
+		if (src._bytes) { this._p = src._bytes; return; }
+		const chunks = [];
+		let close;
+		this._p = new Promise((res) => { close = res; });
+		const ctl = { enqueue: (c) => chunks.push(c instanceof Uint8Array ? c : typeof c === 'string' ? vn.utf8Encode(c) : new Uint8Array(c)), close: () => close(concatBytes(chunks)), error: () => close(new Uint8Array(0)), desiredSize: 1 };
+		Promise.resolve().then(() => src.start && src.start(ctl)).then(async () => {
+			if (src.pull) { for (let i = 0; i < 1e6 && !ctl._done; i++) { const n = chunks.length; await src.pull(ctl); if (chunks.length === n) break; } }
+		});
+		const origClose = ctl.close;
+		ctl.close = () => { ctl._done = true; origClose(); };
+	}
+	_bytes() { return this._p; }
+	get locked() { return false; }
+	getReader() { let done = false; return { read: () => (done ? Promise.resolve({ done: true, value: undefined }) : this._p.then((b) => ((done = true), { done: false, value: b }))), releaseLock() {}, cancel() { return Promise.resolve(); }, closed: this._p.then(() => undefined) }; }
+	pipeThrough(t) { return t._pipe(this); }
+	pipeTo(w) { return this._p.then((b) => w.write && w.write(b)).then(() => w.close && w.close()); }
+	tee() { return [this, new ReadableStream({ _bytes: this._p })]; }
+	cancel() { return Promise.resolve(); }
+	async *[Symbol.asyncIterator]() { yield await this._p; }
+}
+const concatBytes = (chunks) => { const n = chunks.reduce((a, c) => a + c.length, 0); const o = new Uint8Array(n); let k = 0; for (const c of chunks) { o.set(c, k); k += c.length; } return o; };
+class DecompressionStream { constructor(f) { this.format = f; } _pipe(rs) { return new ReadableStream({ _bytes: rs._bytes().then((b) => { const r = vn.inflate(b, this.format, false); if (!r) throw new TypeError('DecompressionStream: corrupt data'); return r; }) }); } }
+class CompressionStream { constructor(f) { this.format = f; } _pipe(rs) { return new ReadableStream({ _bytes: rs._bytes().then((b) => vn.inflate(b, this.format, true)) }); } }
+class TextDecoderStream { constructor() {} _pipe(rs) { const p = rs._bytes().then((b) => vn.utf8Decode(b)); return { _bytes: () => p.then((t) => vn.utf8Encode(t)), getReader: () => { let d = false; return { read: () => (d ? Promise.resolve({ done: true }) : p.then((t) => ((d = true), { done: false, value: t }))), releaseLock() {} }; } }; } }
+Object.assign(G, { ReadableStream, DecompressionStream, CompressionStream, TextDecoderStream });
 class File extends Blob { constructor(parts, name, opts = {}) { super(parts, opts); this.name = name; this.lastModified = opts.lastModified || Date.now(); } }
 class FileReader extends EventTarget {
 	constructor() { super(); this.result = null; this.readyState = 0; this.error = null; }
@@ -1381,7 +1411,8 @@ class Headers {
 }
 class Response {
 	constructor(body = null, init = {}) {
-		this._b = body == null ? new Uint8Array(0) : body instanceof Uint8Array ? body : body instanceof Blob ? body._b : body instanceof ArrayBuffer ? new Uint8Array(body) : ArrayBuffer.isView(body) ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength) : vn.utf8Encode(String(body));
+		this._p = body instanceof ReadableStream ? body._bytes() : null;
+		this._b = this._p ? new Uint8Array(0) : body == null ? new Uint8Array(0) : body instanceof Uint8Array ? body : body instanceof Blob ? body._b : body instanceof ArrayBuffer ? new Uint8Array(body) : ArrayBuffer.isView(body) ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength) : vn.utf8Encode(String(body));
 		this.status = init.status ?? 200;
 		this.statusText = init.statusText ?? '';
 		this.headers = init.headers instanceof Headers ? init.headers : new Headers(init.headers);
@@ -1391,12 +1422,13 @@ class Response {
 		this.bodyUsed = false;
 	}
 	get ok() { return this.status >= 200 && this.status < 300; }
-	get body() { return new Blob([this._b]).stream(); }
-	arrayBuffer() { this.bodyUsed = true; return Promise.resolve(this._b.slice().buffer); }
-	bytes() { this.bodyUsed = true; return Promise.resolve(this._b.slice()); }
-	text() { this.bodyUsed = true; return Promise.resolve(vn.utf8Decode(this._b)); }
+	_whole() { this.bodyUsed = true; return this._p ? this._p : Promise.resolve(this._b); }
+	get body() { return new ReadableStream({ _bytes: this._p || Promise.resolve(this._b) }); }
+	arrayBuffer() { return this._whole().then((b) => b.slice().buffer); }
+	bytes() { return this._whole().then((b) => b.slice()); }
+	text() { return this._whole().then((b) => vn.utf8Decode(b)); }
 	json() { return this.text().then((t) => JSON.parse(t)); }
-	blob() { this.bodyUsed = true; return Promise.resolve(new Blob([this._b], { type: this.headers.get('content-type') || '' })); }
+	blob() { return this._whole().then((b) => new Blob([b], { type: this.headers.get('content-type') || '' })); }
 	clone() { return new Response(this._b.slice(), { status: this.status, statusText: this.statusText, headers: new Headers(this.headers), url: this.url }); }
 	static json(v, init) { return new Response(JSON.stringify(v), Object.assign({ headers: { 'content-type': 'application/json' } }, init)); }
 	static error() { return new Response(null, { status: 0 }); }
@@ -1613,8 +1645,105 @@ class TreeWalker {
 G.NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 };
 G.TreeWalker = TreeWalker;
 G.document = wrap(vn.document());
+// XML documents (DOMParser with an XML type): a small case-preserving tree in JS, separate from the
+// rendered document, with the read API parsers use
+const xmlEnt = (t) => t.replace(/&(#x[0-9a-f]+|#\d+|lt|gt|amp|quot|apos);/gi, (m, e) => e[0] === '#' ? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }[e.toLowerCase()]);
+class XNode {
+	constructor(type, name) { this.nodeType = type; this.nodeName = name; this.childNodes = []; this.parentNode = null; this._attrs = []; this.data = ''; }
+	get tagName() { return this.nodeType === 1 ? this.nodeName : undefined; }
+	get localName() { return this.nodeName.replace(/^.*:/, ''); }
+	get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
+	get firstChild() { return this.childNodes[0] || null; }
+	get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
+	get firstElementChild() { return this.children[0] || null; }
+	get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
+	get childElementCount() { return this.children.length; }
+	get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
+	_sib(d, el) { const p = this.parentNode; if (!p) return null; const a = p.childNodes; for (let i = a.indexOf(this) + d; i >= 0 && i < a.length; i += d) if (!el || a[i].nodeType === 1) return a[i]; return null; }
+	get nextSibling() { return this._sib(1, false); }
+	get previousSibling() { return this._sib(-1, false); }
+	get nextElementSibling() { return this._sib(1, true); }
+	get previousElementSibling() { return this._sib(-1, true); }
+	get textContent() { return this.nodeType === 3 || this.nodeType === 4 || this.nodeType === 8 ? this.data : this.childNodes.map((n) => (n.nodeType === 8 ? '' : n.textContent)).join(''); }
+	set textContent(v) { const t = new XNode(3, '#text'); t.data = String(v); t.parentNode = this; this.childNodes = [t]; }
+	get nodeValue() { return this.nodeType === 1 ? null : this.data; }
+	get attributes() { const a = this._attrs.map(([name, value]) => ({ name, localName: name, value, nodeName: name, nodeValue: value })); a.getNamedItem = (n) => a.find((x) => x.name === n) || null; a.item = (i) => a[i] || null; return a; }
+	getAttribute(n) { const a = this._attrs.find((x) => x[0] === n); return a ? a[1] : null; }
+	getAttributeNS(_, n) { return this.getAttribute(n); }
+	hasAttribute(n) { return this._attrs.some((x) => x[0] === n); }
+	setAttribute(n, v) { const a = this._attrs.find((x) => x[0] === n); if (a) a[1] = String(v); else this._attrs.push([n, String(v)]); }
+	removeAttribute(n) { this._attrs = this._attrs.filter((x) => x[0] !== n); }
+	getAttributeNames() { return this._attrs.map((x) => x[0]); }
+	appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.childNodes.push(c); return c; }
+	removeChild(c) { const i = this.childNodes.indexOf(c); if (i >= 0) this.childNodes.splice(i, 1); c.parentNode = null; return c; }
+	_all() { const out = []; const walk = (n) => { for (const c of n.childNodes) if (c.nodeType === 1) { out.push(c); walk(c); } }; walk(this); return out; }
+	getElementsByTagName(t) { return this._all().filter((e) => t === '*' || e.nodeName === t || e.localName === t); }
+	getElementsByTagNameNS(_, t) { return this.getElementsByTagName(t); }
+	_match(sel) {
+		// compound: tag, #id, .class, [attr], [attr=value]
+		const m = /^([\w:*-]*)((?:[#.][\w-]+|\[[^\]]+\])*)$/.exec(sel.trim());
+		if (!m) return false;
+		if (m[1] && m[1] !== '*' && this.nodeName !== m[1] && this.localName !== m[1]) return false;
+		for (const part of m[2].match(/[#.][\w-]+|\[[^\]]+\]/g) || []) {
+			if (part[0] === '#' && this.getAttribute('id') !== part.slice(1)) return false;
+			if (part[0] === '.' && !(this.getAttribute('class') || '').split(/\s+/).includes(part.slice(1))) return false;
+			if (part[0] === '[') { const [k, v] = part.slice(1, -1).split('='); const val = this.getAttribute(k.trim()); if (val == null || (v !== undefined && val !== v.trim().replace(/^["']|["']$/g, ''))) return false; }
+		}
+		return true;
+	}
+	matches(sel) { return String(sel).split(',').some((alt) => { const parts = alt.trim().split(/\s*(>)\s*|\s+/).filter(Boolean); let el = this; let i = parts.length - 1; if (!el._match(parts[i])) return false; i--; while (i >= 0) { if (parts[i] === '>') { el = el.parentElement; i--; if (!el || !el._match(parts[i])) return false; i--; } else { let p = el.parentElement; while (p && !p._match(parts[i])) p = p.parentElement; if (!p) return false; el = p; i--; } } return true; }); }
+	querySelectorAll(sel) { return this._all().filter((e) => e.matches(sel)); }
+	querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+	closest(sel) { for (let e = this; e && e.nodeType === 1; e = e.parentNode) if (e.matches(sel)) return e; return null; }
+	get outerHTML() { if (this.nodeType === 3) return this.data.replace(/&/g, '&amp;').replace(/</g, '&lt;'); if (this.nodeType !== 1) return ''; const a = this._attrs.map(([k, v]) => ` ${k}="${v.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`).join(''); return this.childNodes.length ? `<${this.nodeName}${a}>${this.innerHTML}</${this.nodeName}>` : `<${this.nodeName}${a}/>`; }
+	get innerHTML() { return this.childNodes.map((c) => c.outerHTML).join(''); }
+}
+const parseXml = (src) => {
+	const doc = new XNode(9, '#document');
+	let cur = doc, i = 0, err = null;
+	const add = (n) => { n.parentNode = cur; cur.childNodes.push(n); };
+	while (i < src.length) {
+		const lt = src.indexOf('<', i);
+		const text = src.slice(i, lt < 0 ? src.length : lt);
+		if (text && cur !== doc) { const t = new XNode(3, '#text'); t.data = xmlEnt(text); add(t); }
+		if (lt < 0) break;
+		if (src.startsWith('<!--', lt)) { const e = src.indexOf('-->', lt); const c = new XNode(8, '#comment'); c.data = src.slice(lt + 4, e < 0 ? src.length : e); add(c); i = e < 0 ? src.length : e + 3; continue; }
+		if (src.startsWith('<![CDATA[', lt)) { const e = src.indexOf(']]>', lt); const c = new XNode(4, '#cdata-section'); c.data = src.slice(lt + 9, e < 0 ? src.length : e); add(c); i = e < 0 ? src.length : e + 3; continue; }
+		if (src[lt + 1] === '?' || src[lt + 1] === '!') { const e = src.indexOf('>', lt); i = e < 0 ? src.length : e + 1; continue; }
+		const gt = src.indexOf('>', lt);
+		if (gt < 0) { err = 'unclosed tag'; break; }
+		let tag = src.slice(lt + 1, gt);
+		if (tag[0] === '/') {
+			const name = tag.slice(1).trim();
+			if (cur.nodeName !== name) { err = 'mismatched </' + name + '>'; break; }
+			cur = cur.parentNode;
+			i = gt + 1;
+			continue;
+		}
+		// attribute values may contain '>'
+		let end = gt;
+		while ((tag.match(/"/g) || []).length % 2 || (tag.match(/'/g) || []).length % 2) { end = src.indexOf('>', end + 1); if (end < 0) { err = 'unclosed attribute'; break; } tag = src.slice(lt + 1, end); }
+		if (err) break;
+		const self = tag.endsWith('/');
+		if (self) tag = tag.slice(0, -1);
+		const nm = /^([^\s/>]+)/.exec(tag);
+		if (!nm) { err = 'bad tag'; break; }
+		const el = new XNode(1, nm[1]);
+		const re = /([^\s=]+)\s*=\s*("([^"]*)"|'([^']*)')/g;
+		let am;
+		while ((am = re.exec(tag.slice(nm[1].length)))) el._attrs.push([am[1], xmlEnt(am[3] ?? am[4] ?? '')]);
+		add(el);
+		if (!self) cur = el;
+		i = end + 1;
+	}
+	if (!err && cur !== doc) err = 'unclosed <' + cur.nodeName + '>';
+	if (err) { const pe = new XNode(1, 'parsererror'); pe.textContent = err; doc.childNodes = [pe]; pe.parentNode = doc; }
+	Object.defineProperty(doc, 'documentElement', { get: () => doc.firstElementChild });
+	return doc;
+};
 G.DOMParser = class DOMParser {
-	parseFromString(s) {
+	parseFromString(s, type = 'text/html') {
+		if (/xml|svg/.test(type)) return parseXml(String(s));
 		const f = wrap(vn.parse(G.document.body._id, String(s).replace(/^[\s\S]*<body[^>]*>/i, '').replace(/<\/body>[\s\S]*$/i, '')));
 		const body = G.document.createElement('body');
 		body.appendChild(f);

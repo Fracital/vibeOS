@@ -128,6 +128,70 @@ function oplRateStep(rate: number, sampleRate: number, isAttack: boolean): numbe
 	return Math.min(1.0, 1.0 / Math.max(1, durationSec * sampleRate));
 }
 
+export interface Opl3SynthState {
+	regs0: number[];
+	regs1: number[];
+	channels: OplChannel[];
+	indexBank0: number;
+	indexBank1: number;
+	opl3Mode: boolean;
+	timer1Preset: number;
+	timer2Preset: number;
+	timer1Running: boolean;
+	timer2Running: boolean;
+	timer1Masked: boolean;
+	timer2Masked: boolean;
+	timer1AccumUs: number;
+	timer2AccumUs: number;
+	statusReg: number;
+}
+
+export interface SoundBlaster16State {
+	irq: number;
+	dma8: number;
+	dma16: number;
+	mixerAddr: number;
+	mixerRegs: number[];
+	irqStatus: number;
+	resetState: number;
+	readQueue: number[];
+	activeCmd: number;
+	expectedParams: number;
+	paramBuf: number[];
+	testReg: number;
+	speakerOn: boolean;
+	sampleRate: number;
+	inputSampleRate: number;
+	dmaActive: boolean;
+	dma16Active: boolean;
+	dmaAutoInit: boolean;
+	dmaExitAutoInit: boolean;
+	dmaPaused8: boolean;
+	dmaPaused16: boolean;
+	dmaSigned: boolean;
+	dmaStereo: boolean;
+	dmaBlockSize: number;
+	dmaRemaining: number;
+	silenceRemaining: number;
+	dmaSampleAccum: number;
+	currentLeft: number;
+	currentRight: number;
+	directDacLevel: number;
+	prevLeft?: number;
+	prevRight?: number;
+	outLeft?: number;
+	outRight?: number;
+	gate?: number;
+	streaming?: boolean;
+}
+
+export interface AudioHardwareState {
+	opl3: Opl3SynthState;
+	sb16: SoundBlaster16State;
+	mpu401: { uartMode: boolean; rxQueue: number[] };
+	speaker: { enabled: boolean; frequencyHz: number; phase: number };
+}
+
 export class Opl3Synth {
 	readonly regs: [Uint8Array, Uint8Array] = [new Uint8Array(256), new Uint8Array(256)];
 	private readonly channels: OplChannel[] = [];
@@ -178,6 +242,58 @@ export class Opl3Synth {
 		this.timer2AccumUs = 0;
 		this.statusReg = 0;
 		this.lastClockUs = nowMicros();
+	}
+
+	// channels carry the live envelope and phase of every operator, which the register file
+	// alone cannot rebuild: a note held across a snapshot keeps sounding instead of cutting out
+	exportState(): Opl3SynthState {
+		return {
+			regs0: Array.from(this.regs[0]),
+			regs1: Array.from(this.regs[1]),
+			channels: this.channels.map((ch) => ({ ...ch, mod: { ...ch.mod }, car: { ...ch.car } })),
+			indexBank0: this.indexBank0 & 0xFF,
+			indexBank1: this.indexBank1 & 0xFF,
+			opl3Mode: this.opl3Mode,
+			timer1Preset: this.timer1Preset & 0xFF,
+			timer2Preset: this.timer2Preset & 0xFF,
+			timer1Running: this.timer1Running,
+			timer2Running: this.timer2Running,
+			timer1Masked: this.timer1Masked,
+			timer2Masked: this.timer2Masked,
+			timer1AccumUs: this.timer1AccumUs,
+			timer2AccumUs: this.timer2AccumUs,
+			statusReg: this.statusReg & 0xFF,
+		};
+	}
+
+	importState(state: Opl3SynthState): void {
+		this.reset();
+		for (let i = 0; i < 256; i++) {
+			this.regs[0][i] = (state.regs0?.[i] ?? 0) & 0xFF;
+			this.regs[1][i] = (state.regs1?.[i] ?? 0) & 0xFF;
+		}
+		for (let i = 0; i < 18; i++) {
+			const src = state.channels?.[i];
+			if (!src) continue;
+			this.channels[i] = {
+				...makeOplChannel(),
+				...src,
+				mod: { ...makeOplOperator(), ...src.mod },
+				car: { ...makeOplOperator(), ...src.car },
+			};
+		}
+		this.indexBank0 = (state.indexBank0 ?? 0) & 0xFF;
+		this.indexBank1 = (state.indexBank1 ?? 0) & 0xFF;
+		this.opl3Mode = Boolean(state.opl3Mode);
+		this.timer1Preset = (state.timer1Preset ?? 0) & 0xFF;
+		this.timer2Preset = (state.timer2Preset ?? 0) & 0xFF;
+		this.timer1Running = Boolean(state.timer1Running);
+		this.timer2Running = Boolean(state.timer2Running);
+		this.timer1Masked = Boolean(state.timer1Masked);
+		this.timer2Masked = Boolean(state.timer2Masked);
+		this.timer1AccumUs = state.timer1AccumUs ?? 0;
+		this.timer2AccumUs = state.timer2AccumUs ?? 0;
+		this.statusReg = (state.statusReg ?? 0) & 0xFF;
 	}
 
 	attachToMemory(memory: DosMemory): void {
@@ -545,6 +661,17 @@ export class SoundBlaster16 {
 	private currentLeft = 0;
 	private currentRight = 0;
 	private directDacLevel = 0;
+	// output smoothing, render-side only (not part of the snapshot: it settles within 5 ms).
+	// prev* is the DSP sample before current*, so output interpolates between them instead of a
+	// zero-order hold; out* is the last level sent, held and decayed when the DSP stops between
+	// single-cycle blocks or pauses, where dropping straight to 0 clicked; gate ramps speaker
+	// on/off over 2 ms
+	private prevLeft = 0;
+	private prevRight = 0;
+	private outLeft = 0;
+	private outRight = 0;
+	private gate = 0;
+	private streaming = false;
 
 	private attachedMemory: DosMemory | null = null;
 	private readonly portHandler: IoPortHandler;
@@ -564,6 +691,92 @@ export class SoundBlaster16 {
 
 		this.resetMixer();
 		this.resetDsp();
+	}
+
+	// a capture in the middle of a DMA block keeps its position, so the resumed guest gets its
+	// end-of-block IRQ at the right sample instead of a fresh, silent DSP
+	exportState(): SoundBlaster16State {
+		return {
+			irq: this.irq,
+			dma8: this.dma8,
+			dma16: this.dma16,
+			mixerAddr: this.mixerAddr & 0xFF,
+			mixerRegs: Array.from(this.mixerRegs),
+			irqStatus: this.irqStatus & 0x07,
+			resetState: this.resetState,
+			readQueue: this.readQueue.slice(),
+			activeCmd: this.activeCmd & 0xFF,
+			expectedParams: this.expectedParams,
+			paramBuf: this.paramBuf.slice(),
+			testReg: this.testReg & 0xFF,
+			speakerOn: this.speakerOn,
+			sampleRate: this.sampleRate,
+			inputSampleRate: this.inputSampleRate,
+			dmaActive: this.dmaActive,
+			dma16Active: this.dma16Active,
+			dmaAutoInit: this.dmaAutoInit,
+			dmaExitAutoInit: this.dmaExitAutoInit,
+			dmaPaused8: this.dmaPaused8,
+			dmaPaused16: this.dmaPaused16,
+			dmaSigned: this.dmaSigned,
+			dmaStereo: this.dmaStereo,
+			dmaBlockSize: this.dmaBlockSize,
+			dmaRemaining: this.dmaRemaining,
+			silenceRemaining: this.silenceRemaining,
+			dmaSampleAccum: this.dmaSampleAccum,
+			currentLeft: this.currentLeft,
+			currentRight: this.currentRight,
+			directDacLevel: this.directDacLevel,
+			prevLeft: this.prevLeft,
+			prevRight: this.prevRight,
+			outLeft: this.outLeft,
+			outRight: this.outRight,
+			gate: this.gate,
+			streaming: this.streaming,
+		};
+	}
+
+	importState(state: SoundBlaster16State): void {
+		this.resetMixer();
+		this.resetDsp();
+		this.irq = state.irq ?? this.irq;
+		this.dma8 = state.dma8 ?? this.dma8;
+		this.dma16 = state.dma16 ?? this.dma16;
+		this.mixerAddr = (state.mixerAddr ?? 0) & 0xFF;
+		if (state.mixerRegs) {
+			for (let i = 0; i < 256; i++) this.mixerRegs[i] = (state.mixerRegs[i] ?? 0) & 0xFF;
+		}
+		this.irqStatus = (state.irqStatus ?? 0) & 0x07;
+		this.resetState = state.resetState ?? 0;
+		this.readQueue.push(...(state.readQueue ?? []).map((b) => b & 0xFF));
+		this.activeCmd = (state.activeCmd ?? 0) & 0xFF;
+		this.expectedParams = state.expectedParams ?? 0;
+		this.paramBuf.push(...(state.paramBuf ?? []).map((b) => b & 0xFF));
+		this.testReg = (state.testReg ?? 0) & 0xFF;
+		this.speakerOn = Boolean(state.speakerOn);
+		this.sampleRate = state.sampleRate ?? 22050;
+		this.inputSampleRate = state.inputSampleRate ?? 22050;
+		this.dmaActive = Boolean(state.dmaActive);
+		this.dma16Active = Boolean(state.dma16Active);
+		this.dmaAutoInit = Boolean(state.dmaAutoInit);
+		this.dmaExitAutoInit = Boolean(state.dmaExitAutoInit);
+		this.dmaPaused8 = Boolean(state.dmaPaused8);
+		this.dmaPaused16 = Boolean(state.dmaPaused16);
+		this.dmaSigned = Boolean(state.dmaSigned);
+		this.dmaStereo = Boolean(state.dmaStereo);
+		this.dmaBlockSize = state.dmaBlockSize ?? 0x800;
+		this.dmaRemaining = state.dmaRemaining ?? 0;
+		this.silenceRemaining = state.silenceRemaining ?? 0;
+		this.dmaSampleAccum = state.dmaSampleAccum ?? 0;
+		this.currentLeft = state.currentLeft ?? 0;
+		this.currentRight = state.currentRight ?? 0;
+		this.directDacLevel = state.directDacLevel ?? 0;
+		this.prevLeft = state.prevLeft ?? this.currentLeft;
+		this.prevRight = state.prevRight ?? this.currentRight;
+		this.outLeft = state.outLeft ?? this.currentLeft;
+		this.outRight = state.outRight ?? this.currentRight;
+		this.gate = state.gate ?? (this.speakerOn && (this.dmaActive || this.dma16Active) ? 1 : 0);
+		this.streaming = state.streaming ?? (this.dmaActive || this.dma16Active);
 	}
 
 	attachToMemory(memory: DosMemory): void {
@@ -976,10 +1189,15 @@ export class SoundBlaster16 {
 		const gainL = masterL * voiceL;
 		const gainR = masterR * voiceR;
 
-		const paused = this.dma16Active ? this.dmaPaused16 : this.dmaPaused8;
 		const rateRatio = Math.max(1, this.sampleRate) / Math.max(1, outputSampleRate);
+		const rate = Math.max(1, outputSampleRate);
+		const gateStep = 1 / (0.002 * rate);
+		const holdDecay = Math.exp(-1 / (0.005 * rate));
 
 		for (let f = 0; f < numFrames; f++) {
+			let haveSource = false;
+			let srcL = 0;
+			let srcR = 0;
 			if (this.silenceRemaining > 0) {
 				this.dmaSampleAccum += rateRatio;
 				while (this.dmaSampleAccum >= 1 && this.silenceRemaining > 0) {
@@ -989,22 +1207,51 @@ export class SoundBlaster16 {
 						this.triggerIrq(false, targetMem);
 					}
 				}
-				continue;
+				this.streaming = false;
+			} else {
+				const paused = this.dma16Active ? this.dmaPaused16 : this.dmaPaused8;
+				if (this.dmaActive && !paused && dma != null && targetMem != null) {
+					if (!this.streaming) {
+						// resume from the level the output decayed to, not from a stale sample
+						this.streaming = true;
+						this.currentLeft = this.outLeft;
+						this.currentRight = this.outRight;
+						this.prevLeft = this.outLeft;
+						this.prevRight = this.outRight;
+					}
+					this.dmaSampleAccum += rateRatio;
+					while (this.dmaSampleAccum >= 1 && this.dmaActive) {
+						this.dmaSampleAccum -= 1;
+						this.prevLeft = this.currentLeft;
+						this.prevRight = this.currentRight;
+						this.pullDmaFrame(dma, targetMem);
+					}
+					const t = Math.min(1, this.dmaSampleAccum);
+					srcL = this.prevLeft + (this.currentLeft - this.prevLeft) * t;
+					srcR = this.prevRight + (this.currentRight - this.prevRight) * t;
+					haveSource = true;
+				} else {
+					this.streaming = false;
+					if (this.directDacLevel !== 0) {
+						srcL = this.directDacLevel;
+						srcR = this.directDacLevel;
+						haveSource = true;
+					}
+				}
 			}
 
-			if (this.dmaActive && !paused && dma != null && targetMem != null) {
-				this.dmaSampleAccum += rateRatio;
-				while (this.dmaSampleAccum >= 1 && this.dmaActive) {
-					this.dmaSampleAccum -= 1;
-					this.pullDmaFrame(dma, targetMem);
-				}
-				if (this.speakerOn) {
-					out[f * 2] += this.currentLeft * gainL;
-					out[f * 2 + 1] += this.currentRight * gainR;
-				}
-			} else if (this.speakerOn && this.directDacLevel !== 0) {
-				out[f * 2] += this.directDacLevel * gainL;
-				out[f * 2 + 1] += this.directDacLevel * gainR;
+			if (haveSource) {
+				this.outLeft = srcL;
+				this.outRight = srcR;
+			} else {
+				this.outLeft *= holdDecay;
+				this.outRight *= holdDecay;
+			}
+			if (this.speakerOn) this.gate = Math.min(1, this.gate + gateStep);
+			else this.gate = Math.max(0, this.gate - gateStep);
+			if (this.gate > 0) {
+				out[f * 2] += this.outLeft * this.gate * gainL;
+				out[f * 2 + 1] += this.outRight * this.gate * gainR;
 			}
 		}
 	}
@@ -1059,6 +1306,16 @@ export class PcSpeaker {
 		this.enabled = false;
 		this.frequencyHz = 0;
 		this.phase = 0;
+	}
+
+	exportState(): AudioHardwareState['speaker'] {
+		return { enabled: this.enabled, frequencyHz: this.frequencyHz, phase: this.phase };
+	}
+
+	importState(state: AudioHardwareState['speaker']): void {
+		this.enabled = Boolean(state.enabled);
+		this.frequencyHz = state.frequencyHz ?? 0;
+		this.phase = state.phase ?? 0;
 	}
 
 	setFrequency(hz: number): void {
@@ -1120,6 +1377,17 @@ export class Mpu401 {
 		this.uartMode = false;
 		this.rxQueue.length = 0;
 		this.txBuffer.length = 0;
+	}
+
+	// txBuffer is the outgoing MIDI log the host drains, so it is not guest state
+	exportState(): AudioHardwareState['mpu401'] {
+		return { uartMode: this.uartMode, rxQueue: this.rxQueue.slice() };
+	}
+
+	importState(state: AudioHardwareState['mpu401']): void {
+		this.uartMode = Boolean(state.uartMode);
+		this.rxQueue.length = 0;
+		this.rxQueue.push(...(state.rxQueue ?? []).map((b) => b & 0xFF));
 	}
 
 	attachToMemory(memory: DosMemory): void {
@@ -1450,6 +1718,32 @@ export class AudioHardware {
 		this.speaker.reset();
 		this.mpu401.reset();
 		this.rtc.reset();
+	}
+
+	// the gameport is host input and the MC146818 here is not on the bus (DosMemory owns the
+	// CMOS), so neither is part of the snapshot
+	exportState(): AudioHardwareState {
+		return {
+			opl3: this.opl3.exportState(),
+			sb16: this.sb16.exportState(),
+			mpu401: this.mpu401.exportState(),
+			speaker: this.speaker.exportState(),
+		};
+	}
+
+	importState(state: AudioHardwareState): void {
+		if (state.opl3) this.opl3.importState(state.opl3);
+		else this.opl3.reset();
+		if (state.sb16) {
+			this.sb16.importState(state.sb16);
+		} else {
+			this.sb16.resetMixer();
+			this.sb16.resetDsp();
+		}
+		if (state.mpu401) this.mpu401.importState(state.mpu401);
+		else this.mpu401.reset();
+		if (state.speaker) this.speaker.importState(state.speaker);
+		else this.speaker.reset();
 	}
 
 	// Mixes SB16 DMA/DAC + OPL3 FM Synth + PC Speaker into an interleaved stereo Float32Array.

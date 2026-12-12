@@ -14,6 +14,7 @@ import { assetUrl } from '../types';
 import { isVextUrl } from '../vmDiskMount';
 import { GuestWindowLayer } from './guestWindowLayer';
 import { RustCursor } from './vibeRustCursor';
+import { alignGuestDisplaySize } from './seamlessMode';
 import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
 import { VibeDosSession, decompressVdsSnapshot, fetchCachedSnapshotBytes, loadDiskSlotBytes } from './vibeDosBridge';
@@ -46,7 +47,15 @@ export function rustEngineFallbackReason(vm: VmConfig, options?: { cold?: boolea
 	if (vm.bootMenu) return 'the boot menu is on, and vibeDOS RS only resumes saved states';
 	if (!vm.stateImageUrl) return 'the VM has no saved state, and vibeDOS RS has no cold boot yet';
 	if (vibeBoxStore.isSavedStateDiscarded(vm.id)) return 'the saved state was discarded, and vibeDOS RS has no cold boot yet';
-	const preset = vm.presetKey ? RUST_FALLBACK_PRESETS.get(vm.presetKey) : undefined;
+	// localStorage vibebox.rustEngine.force = 1 skips the preset list, to check a listed preset on
+	// vibe-dev (cold boots still need the TS engine)
+	let forced = false;
+	try {
+		forced = localStorage.getItem('vibebox.rustEngine.force') === '1';
+	} catch {
+		// storage blocked: the list applies
+	}
+	const preset = vm.presetKey && !forced ? RUST_FALLBACK_PRESETS.get(vm.presetKey) : undefined;
 	if (preset) return preset;
 	return null;
 }
@@ -191,6 +200,9 @@ export class VibeRustSession implements VmSession {
 	private host: RustHostStats = { render: null, hostFps: 0, paintMs: 0, tilesPerFrame: 0, guestWindows: 0, streamedPacks: 0, streamedBytes: 0, mouseReporting: false, kernelMouse: null, wheel: null, inputState: 0, inputState2: 0, inputState3: 0 };
 	private paintWindow = { frames: 0, ms: 0, tiles: 0, since: performance.now() };
 	private paintedFrames = 0;
+	private seamless = false;
+	private seamlessFrame: { width: number; height: number; rgba: Uint8ClampedArray } | null = null;
+	private seamlessFrameAt = -1;
 	private readonly cursor: RustCursor;
 	// one canvas per guest top-level window over the screen canvas, from the list the worker reads
 	private windowCanvases = true;
@@ -708,8 +720,18 @@ export class VibeRustSession implements VmSession {
 		requestAnimationFrame(() => this.placeOverlay());
 	}
 
+	// the host size the guest's EDID and dynamic VBE modes report (vibe_request_display_resize), as
+	// the TS engine's request-display-resize
 	requestGuestResize(width: number, height: number): void {
-		this.fb?.requestGuestResize?.(width, height);
+		if (this.fb) return this.fb.requestGuestResize?.(width, height);
+		const aligned = alignGuestDisplaySize(width, height);
+		if (aligned) this.send({ type: 'displayResize', width: aligned.width, height: aligned.height });
+	}
+
+	// nearest keeps guest pixels square; linear and crt both smooth (the 2D canvas has no CRT pass)
+	setShaderMode(mode: 'nearest' | 'linear' | 'crt'): void {
+		this.fb && (this.fb as { setShaderMode?: (m: string) => void }).setShaderMode?.(mode);
+		if (this.canvas) this.canvas.style.imageRendering = mode === 'nearest' ? 'pixelated' : 'auto';
 	}
 
 	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean } {
@@ -806,12 +828,29 @@ export class VibeRustSession implements VmSession {
 		return this.lastScreenshot;
 	}
 
+	// Seamless: the runtime keys the wallpaper out of requestSeamlessFrame's frames into its own
+	// canvas (runtime.ts compositeSeamlessFrame), so the display canvas turns invisible but keeps
+	// taking input, the guest window canvases stay on top, and the guest is asked for the size of
+	// the vibeOS desktop (the browser window less the 26 px panel), as the TS session does.
 	setSeamlessMode(enabled: boolean, onPointerNorm?: (normX: number, normY: number) => void): void {
-		this.fb?.setSeamlessMode?.(enabled, onPointerNorm);
+		if (this.fb) return this.fb.setSeamlessMode?.(enabled, onPointerNorm);
+		this.seamless = enabled;
+		this.seamlessFrame = null;
+		if (this.canvas) this.canvas.style.opacity = enabled ? '0' : '';
+		if (this.overlay) this.overlay.style.display = enabled ? '' : this.windowCanvases ? '' : 'none';
+		if (enabled) this.requestGuestResize(window.innerWidth, Math.max(200, window.innerHeight - 26));
 	}
 
+	// the display canvas read back once per painted frame; the same object until something changes,
+	// which the runtime takes as "no new frame"
 	requestSeamlessFrame(): { width: number; height: number; rgba: Uint8ClampedArray } | null {
-		return this.fb?.requestSeamlessFrame?.() ?? null;
+		if (this.fb) return this.fb.requestSeamlessFrame?.() ?? null;
+		if (!this.seamless || !this.ctx || !this.canvas || this.width <= 0 || this.height <= 0) return null;
+		if (this.seamlessFrame && this.seamlessFrameAt === this.paintedFrames) return this.seamlessFrame;
+		const img = this.ctx.getImageData(0, 0, this.width, this.height);
+		this.seamlessFrame = { width: img.width, height: img.height, rgba: img.data };
+		this.seamlessFrameAt = this.paintedFrames;
+		return this.seamlessFrame;
 	}
 
 	async saveState(): Promise<ArrayBuffer> {

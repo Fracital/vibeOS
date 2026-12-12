@@ -29,6 +29,7 @@ import type {
 	Win32WindowSnapshot,
 	Win32WindowTreeSnapshot,
 } from '../x86hle/win32Hle';
+import type { GuestMemory } from '../x86hle/memory';
 import {
 	NeRelocSourceType,
 	NeRelocTargetType,
@@ -44,6 +45,7 @@ import {
 	type NeImage,
 	type NeMenuItemTemplate,
 } from './neLoader';
+import { win16ApiByName, win16ApiByOrdinal } from './win16ApiTable';
 
 // Win16 protected-mode memory layout in DosMemory (4+ MiB flat RAM).
 const GDT_BASE = 0x0000_1000;
@@ -1066,7 +1068,13 @@ const MODULE_ORDINAL_TABLES: Readonly<Record<string, Readonly<Record<number, str
 	SOUND: SOUND_ORDINALS,
 };
 
+// the generated signature table (names checked against the real Windows 3.1 exports) wins over the
+// hand tables above, which had ordinals such as USER 241 (CreateDialogParam, not GetCursorPos) and
+// GDI 440/443 (SetDIBits and SetDIBitsToDevice, swapped) wrong; the hand tables still name the
+// register-convention entries the generated table leaves out
 export function resolveWin16OrdinalName(moduleName: string, ordinal: number): string | null {
+	const sig = win16ApiByOrdinal(moduleName, ordinal);
+	if (sig) return sig.name;
 	const table = MODULE_ORDINAL_TABLES[moduleName.toUpperCase()];
 	return table ? (table[ordinal] ?? null) : null;
 }
@@ -2000,9 +2008,13 @@ export class Win16Hle {
 				if (name === 'GetSystemmsecCount') {
 					return { argBytes: 0, retVal: (Date.now() - this.startTimeMs) >>> 0, is32: true };
 				}
-				return { argBytes: 0, retVal: 0 };
-			case 'SOUND':
-				return { argBytes: 0, retVal: 0 };
+				return this.unresolvedApi(mod, name);
+			case 'SOUND': {
+				// no PC speaker voices: OpenSound reports none, the rest succeed silently
+				const sig = win16ApiByName(mod, name);
+				const retVal = name === 'OpenSound' ? 0xffff : 0;
+				return { argBytes: sig?.argBytes ?? 0, retVal, is32: sig?.ret32 ?? false };
+			}
 			case 'OLECLI': {
 				if (name === '#41' || name === 'OleRegisterClientDoc') {
 					const lpLhDoc = this.pPtr(ss, argBase, 16, 12);
@@ -2012,12 +2024,56 @@ export class Win16Hle {
 				if (name === '#42' || name === 'OleRevokeClientDoc') {
 					return { argBytes: 4, retVal: 0 };
 				}
-				return { argBytes: 0, retVal: 0 };
+				return this.unresolvedApi(mod, name);
 			}
 			default:
-				this.recordUnresolved(`${mod}!${name}`);
-				return { argBytes: 0, retVal: 0 };
+				return this.unresolvedApi(mod, name);
 		}
+	}
+
+	// an API without a handler still pops its pascal arguments and returns 0, so the caller's stack
+	// stays balanced; the argument size comes from the generated signature table
+	private unresolvedApi(mod: string, name: string): { argBytes: number; retVal: number; is32?: boolean } {
+		this.recordUnresolved(`${mod}!${name}`);
+		const sig = win16ApiByName(mod, name);
+		return { argBytes: sig?.argBytes ?? 0, retVal: 0, is32: sig?.ret32 ?? false };
+	}
+
+	// the GDI engine reads DIB headers and bits by linear address; Win16 linear addresses are offsets
+	// into DosMemory's RAM, so a view over that buffer serves as its guest memory
+	private linearMemoryView: GuestMemory | null = null;
+
+	private linearMemory(): GuestMemory {
+		if (this.linearMemoryView) return this.linearMemoryView;
+		const dm = this.mem.memory;
+		const ram = dm.ram;
+		const dv = dm.ramView;
+		const view = {
+			u8: ram,
+			u32: dm.ram32,
+			readU8: (a: number) => ram[a >>> 0] ?? 0,
+			readU16: (a: number) => (a + 1 < ram.length ? dv.getUint16(a >>> 0, true) : 0),
+			readI16: (a: number) => (a + 1 < ram.length ? dv.getInt16(a >>> 0, true) : 0),
+			readU32: (a: number) => (a + 3 < ram.length ? dv.getUint32(a >>> 0, true) : 0),
+			readI32: (a: number) => (a + 3 < ram.length ? dv.getInt32(a >>> 0, true) : 0),
+		};
+		this.linearMemoryView = view as unknown as GuestMemory;
+		return this.linearMemoryView;
+	}
+
+	private adjustWindowRect16(lpRect: NeFarAddress, style: number, hasMenu: boolean): void {
+		if (!lpRect.selector) return;
+		const left = this.mem.readI16(lpRect.selector, lpRect.offset);
+		const top = this.mem.readI16(lpRect.selector, lpRect.offset + 2);
+		const right = this.mem.readI16(lpRect.selector, lpRect.offset + 4);
+		const bottom = this.mem.readI16(lpRect.selector, lpRect.offset + 6);
+		const hasCaption = (style & 0x00c0_0000) === 0x00c0_0000;
+		const border = (style & 0x0004_0000) !== 0 ? 4 : (style & 0x0080_0000) !== 0 ? 1 : 0;
+		const topPad = border + (hasCaption ? 19 : 0) + (hasMenu ? 19 : 0);
+		this.mem.writeU16(lpRect.selector, lpRect.offset, (left - border) & 0xffff);
+		this.mem.writeU16(lpRect.selector, lpRect.offset + 2, (top - topPad) & 0xffff);
+		this.mem.writeU16(lpRect.selector, lpRect.offset + 4, (right + border) & 0xffff);
+		this.mem.writeU16(lpRect.selector, lpRect.offset + 6, (bottom + border) & 0xffff);
 	}
 
 	private recordUnresolved(sig: string): void {
@@ -2852,8 +2908,7 @@ export class Win16Hle {
 				return { argBytes: 12, retVal: 0 };
 			}
 			default:
-				this.recordUnresolved(`KERNEL!${name}`);
-				return { argBytes: 0, retVal: 0 };
+				return this.unresolvedApi('KERNEL', name);
 		}
 	}
 
@@ -3828,8 +3883,12 @@ export class Win16Hle {
 				return { argBytes: 8, retVal: 0 };
 			case 'DlgDirList':
 				return { argBytes: 12, retVal: 0 };
-			case 'AdjustWindowRect':
-				return { argBytes: 8, retVal: 1 };
+			case 'AdjustWindowRect': {
+				// PASCAL: LPRECT(4), DWORD dwStyle(4), BOOL bMenu(2) -> 10 bytes
+				const lpRect = this.pPtr(ss, argBase, 10, 0);
+				this.adjustWindowRect16(lpRect, this.pU32(ss, argBase, 10, 4), this.pU16(ss, argBase, 10, 8) !== 0);
+				return { argBytes: 10, retVal: 1 };
+			}
 			case 'MapDialogRect': {
 				const lpR = this.pPtr(ss, argBase, 6, 2);
 				if (lpR.selector) {
@@ -4348,28 +4407,16 @@ export class Win16Hle {
 				return this.dispatchUser('DefWindowProc', ss, argBase, retCs, retIp, sp);
 			}
 			case 'TrackPopupMenu':
-				return { argBytes: 20, retVal: 0 };
+				return { argBytes: 16, retVal: 0 };
 			case 'CreateWindowEx': {
-				// PASCAL: dwExStyle (4 bytes) pushed first (highest address), followed by CreateWindow's 26 bytes at argBase..argBase+25.
+				// PASCAL: dwExStyle (4 bytes) pushed first (highest address), followed by CreateWindow's 30 bytes at argBase..argBase+29.
 				const res = this.dispatchUser('CreateWindow', ss, argBase, retCs, retIp, sp);
-				return { ...res, argBytes: 30 };
+				return { ...res, argBytes: 34 };
 			}
 			case 'AdjustWindowRectEx': {
 				// PASCAL: LPRECT(4), DWORD dwStyle(4), BOOL bMenu(2), DWORD dwExStyle(4) -> 14 bytes total
 				const lpRect = this.pPtr(ss, argBase, 14, 0);
-				const style = this.pU32(ss, argBase, 14, 4);
-				const hasMenu = this.pU16(ss, argBase, 14, 8) !== 0;
-				const left = this.mem.readI16(lpRect.selector, lpRect.offset);
-				const top = this.mem.readI16(lpRect.selector, lpRect.offset + 2);
-				const right = this.mem.readI16(lpRect.selector, lpRect.offset + 4);
-				const bottom = this.mem.readI16(lpRect.selector, lpRect.offset + 6);
-				const hasCaption = (style & 0x00c0_0000) === 0x00c0_0000;
-				const border = (style & 0x0004_0000) !== 0 ? 4 : (style & 0x0080_0000) !== 0 ? 1 : 0;
-				const topPad = border + (hasCaption ? 19 : 0) + (hasMenu ? 19 : 0);
-				this.mem.writeU16(lpRect.selector, lpRect.offset, (left - border) & 0xffff);
-				this.mem.writeU16(lpRect.selector, lpRect.offset + 2, (top - topPad) & 0xffff);
-				this.mem.writeU16(lpRect.selector, lpRect.offset + 4, (right + border) & 0xffff);
-				this.mem.writeU16(lpRect.selector, lpRect.offset + 6, (bottom + border) & 0xffff);
+				this.adjustWindowRect16(lpRect, this.pU32(ss, argBase, 14, 4), this.pU16(ss, argBase, 14, 8) !== 0);
 				return { argBytes: 14, retVal: 1 };
 			}
 			case 'ClipCursor':
@@ -4413,8 +4460,7 @@ export class Win16Hle {
 			case 'ClearCommBreak':
 				return { argBytes: 2, retVal: 0 };
 			default:
-				this.recordUnresolved(`USER!${name}`);
-				return { argBytes: 0, retVal: 0 };
+				return this.unresolvedApi('USER', name);
 		}
 	}
 
@@ -4786,14 +4832,15 @@ export class Win16Hle {
 				return { argBytes: 2, retVal: this.toGdi16(this.gdi.createPatternBrush(hBmp32)) };
 			}
 			case 'CreateFont': {
-				const height = this.pI16(ss, argBase, 22, 0);
-				const width = this.pI16(ss, argBase, 22, 2);
-				const weight = this.pI16(ss, argBase, 22, 8);
-				const italic = this.pU16(ss, argBase, 22, 10) !== 0;
-				const underline = this.pU16(ss, argBase, 22, 12) !== 0;
-				const lpFace = this.pPtr(ss, argBase, 22, 18);
+				// five ints, eight BYTE arguments pushed as words, then lpszFace: 30 bytes
+				const height = this.pI16(ss, argBase, 30, 0);
+				const width = this.pI16(ss, argBase, 30, 2);
+				const weight = this.pI16(ss, argBase, 30, 8);
+				const italic = (this.pU16(ss, argBase, 30, 10) & 0xff) !== 0;
+				const underline = (this.pU16(ss, argBase, 30, 12) & 0xff) !== 0;
+				const lpFace = this.pPtr(ss, argBase, 30, 26);
 				const face = lpFace.selector ? this.mem.readCString(lpFace.selector, lpFace.offset) : 'MS Sans Serif';
-				return { argBytes: 22, retVal: this.toGdi16(this.gdi.createFont(height, width, weight, italic, underline, face)) };
+				return { argBytes: 30, retVal: this.toGdi16(this.gdi.createFont(height, width, weight, italic, underline, face)) };
 			}
 			case 'CreateFontIndirect': {
 				const lpLf = this.pPtr(ss, argBase, 4, 0);
@@ -4944,15 +4991,60 @@ export class Win16Hle {
 			case 'CreatePalette':
 				return { argBytes: 4, retVal: (this.nextDummyRgn++) & 0xffff };
 			case 'SelectPalette':
+			case 'GDISelectPalette':
 				return { argBytes: 6, retVal: 0 };
 			case 'RealizePalette':
+			case 'GDIRealizePalette':
 				return { argBytes: 2, retVal: 0 };
-			case 'StretchDIBits':
-				return { argBytes: 28, retVal: 0 };
-			case 'SetDIBitsToDevice':
-				return { argBytes: 24, retVal: 0 };
+			case 'StretchDIBits': {
+				// hdc, xDest, yDest, wDest, hDest, xSrc, ySrc, wSrc, hSrc, lpBits, lpbmi, iUsage, dwRop: 32 bytes
+				const hdc = this.toGdi32(this.pU16(ss, argBase, 32, 0));
+				const bits = this.pPtr(ss, argBase, 32, 18);
+				const bmi = this.pPtr(ss, argBase, 32, 22);
+				if (!hdc || !bmi.selector) return { argBytes: 32, retVal: 0 };
+				const lines = this.gdi.stretchDiBits(
+					hdc,
+					this.pI16(ss, argBase, 32, 2),
+					this.pI16(ss, argBase, 32, 4),
+					this.pI16(ss, argBase, 32, 6),
+					this.pI16(ss, argBase, 32, 8),
+					this.pI16(ss, argBase, 32, 10),
+					this.pI16(ss, argBase, 32, 12),
+					this.pI16(ss, argBase, 32, 14),
+					this.pI16(ss, argBase, 32, 16),
+					this.linearMemory(),
+					this.mem.resolveFarPtr(bits.selector, bits.offset),
+					this.mem.resolveFarPtr(bmi.selector, bmi.offset),
+					this.pU32(ss, argBase, 32, 28) || SRCCOPY,
+					this.pU16(ss, argBase, 32, 26),
+				);
+				return { argBytes: 32, retVal: lines & 0xffff };
+			}
+			case 'SetDIBitsToDevice': {
+				// hdc, xDest, yDest, cx, cy, xSrc, ySrc, uStartScan, cScanLines, lpBits, lpbmi, fuColorUse: 28 bytes
+				const hdc = this.toGdi32(this.pU16(ss, argBase, 28, 0));
+				const bits = this.pPtr(ss, argBase, 28, 18);
+				const bmi = this.pPtr(ss, argBase, 28, 22);
+				if (!hdc || !bmi.selector) return { argBytes: 28, retVal: 0 };
+				const lines = this.gdi.setDiBitsToDevice(
+					hdc,
+					this.pI16(ss, argBase, 28, 2),
+					this.pI16(ss, argBase, 28, 4),
+					this.pI16(ss, argBase, 28, 6),
+					this.pI16(ss, argBase, 28, 8),
+					this.pI16(ss, argBase, 28, 10),
+					this.pI16(ss, argBase, 28, 12),
+					this.linearMemory(),
+					this.mem.resolveFarPtr(bits.selector, bits.offset),
+					this.mem.resolveFarPtr(bmi.selector, bmi.offset),
+					this.pU16(ss, argBase, 28, 14),
+					this.pU16(ss, argBase, 28, 16),
+					this.pU16(ss, argBase, 28, 26),
+				);
+				return { argBytes: 28, retVal: lines & 0xffff };
+			}
 			case 'GetDIBits':
-				return { argBytes: 20, retVal: 0 };
+				return { argBytes: 18, retVal: 0 };
 			case 'CreateDIBitmap': {
 				// PASCAL: HDC(2), LPBITMAPINFOHEADER(4), DWORD(4), LPCVOID(4), LPBITMAPINFO(4), UINT(2) = 20 bytes
 				const lpHdr = this.pPtr(ss, argBase, 20, 2);
@@ -4971,8 +5063,44 @@ export class Win16Hle {
 				const h32 = this.gdi.createBitmap(w, h, 1, 24);
 				return { argBytes: 20, retVal: this.toGdi16(h32) };
 			}
-			case 'SetDIBits':
-				return { argBytes: 20, retVal: 0 };
+			case 'SetDIBits': {
+				// hdc, hbmp, uStartScan, cScanLines, lpBits, lpbmi, fuColorUse: 18 bytes
+				const hdc = this.toGdi32(this.pU16(ss, argBase, 18, 0));
+				const hbm = this.toGdi32(this.pU16(ss, argBase, 18, 2));
+				const start = this.pU16(ss, argBase, 18, 4);
+				const count = this.pU16(ss, argBase, 18, 6);
+				const bits = this.pPtr(ss, argBase, 18, 8);
+				const bmi = this.pPtr(ss, argBase, 18, 12);
+				if (!hbm || !bmi.selector || !count) return { argBytes: 18, retVal: 0 };
+				const bmiLin = this.mem.resolveFarPtr(bmi.selector, bmi.offset);
+				const mem = this.linearMemory();
+				const biSize = mem.readU32(bmiLin);
+				const width = biSize === 12 ? mem.readU16(bmiLin + 4) : mem.readI32(bmiLin + 4);
+				const rawH = biSize === 12 ? mem.readU16(bmiLin + 6) : mem.readI32(bmiLin + 8);
+				const height = Math.abs(rawH);
+				// bottom-up scan lines start at the bottom edge of the bitmap
+				const destY = rawH < 0 ? start : height - start - count;
+				const tmpDc = this.gdi.createCompatibleDc(hdc);
+				const prev = this.gdi.selectObject(tmpDc, hbm);
+				const lines = this.gdi.setDiBitsToDevice(
+					tmpDc,
+					0,
+					destY,
+					width,
+					count,
+					0,
+					0,
+					mem,
+					this.mem.resolveFarPtr(bits.selector, bits.offset),
+					bmiLin,
+					start,
+					count,
+					this.pU16(ss, argBase, 18, 16),
+				);
+				if (prev) this.gdi.selectObject(tmpDc, prev);
+				this.gdi.deleteDc(tmpDc);
+				return { argBytes: 18, retVal: lines & 0xffff };
+			}
 			case 'SetTextJustification':
 				return { argBytes: 6, retVal: 1 };
 			case 'FloodFill':
@@ -5094,12 +5222,11 @@ export class Win16Hle {
 				return { argBytes: 14, retVal: lastRet & 0xffff };
 			}
 			default:
-				this.recordUnresolved(`GDI!${name}`);
-				return { argBytes: 0, retVal: 0 };
+				return this.unresolvedApi('GDI', name);
 		}
 	}
 
-	private dispatchKeyboard(name: string, ss: number, argBase: number): { argBytes: number; retVal: number } {
+	private dispatchKeyboard(name: string, ss: number, argBase: number): { argBytes: number; retVal: number; is32?: boolean } {
 		if (name === 'AnsiToOem' || name === 'OemToAnsi') {
 			const src = this.pPtr(ss, argBase, 8, 0);
 			const dst = this.pPtr(ss, argBase, 8, 4);
@@ -5117,10 +5244,10 @@ export class Win16Hle {
 			const code = this.pU16(ss, argBase, 4, 0);
 			return { argBytes: 4, retVal: code };
 		}
-		return { argBytes: 0, retVal: 0 };
+		return this.unresolvedApi('KEYBOARD', name);
 	}
 
-	private dispatchShell(name: string, ss: number, argBase: number): { argBytes: number; retVal: number } {
+	private dispatchShell(name: string, ss: number, argBase: number): { argBytes: number; retVal: number; is32?: boolean } {
 		switch (name) {
 			case 'DragAcceptFiles':
 				return { argBytes: 4, retVal: 0 };
@@ -5138,11 +5265,11 @@ export class Win16Hle {
 				return { argBytes: 12, retVal: 1 };
 			}
 			default:
-				return { argBytes: 0, retVal: 0 };
+				return this.unresolvedApi('SHELL', name);
 		}
 	}
 
-	private dispatchCommDlg(name: string, _ss: number, _argBase: number): { argBytes: number; retVal: number } {
+	private dispatchCommDlg(name: string, _ss: number, _argBase: number): { argBytes: number; retVal: number; is32?: boolean } {
 		switch (name) {
 			case 'GetOpenFileName':
 			case 'GetSaveFileName':
@@ -5151,9 +5278,9 @@ export class Win16Hle {
 			case 'PrintDlg':
 				return { argBytes: 4, retVal: 0 };
 			case 'CommDlgExtendedError':
-				return { argBytes: 0, retVal: 0 };
+				return { argBytes: 0, retVal: 0, is32: true };
 			default:
-				return { argBytes: 0, retVal: 0 };
+				return this.unresolvedApi('COMMDLG', name);
 		}
 	}
 

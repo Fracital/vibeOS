@@ -158,7 +158,10 @@ export function ntDirectBootFromDisk(machine: VibeDosMachine, options: NtDirectB
 		const noExecute = optionValue(entry.options, 'NOEXECUTE');
 		const wantPae = /\/PAE\b/i.test(entry.options) || (noExecute != null && noExecute.toUpperCase() !== 'ALWAYSOFF');
 		const explicitKernel = optionValue(entry.options, 'KERNEL');
-		const pae = !explicitKernel && wantPae && !/\/NOPAE\b/i.test(entry.options) && part.read(`${sys32}\\ntkrnlpa.exe`) !== null;
+		const explicitIsPae = explicitKernel ? /pa(?:mp)?\.exe$/i.test(explicitKernel) : false;
+		const pae = explicitKernel
+			? explicitIsPae
+			: wantPae && !/\/NOPAE\b/i.test(entry.options) && part.read(`${sys32}\\ntkrnlpa.exe`) !== null;
 		const kernelName = explicitKernel ?? (pae ? 'ntkrnlpa.exe' : 'ntoskrnl.exe');
 		const halName = optionValue(entry.options, 'HAL') ?? 'hal.dll';
 		const kernelBytes = need(`${sys32}\\${kernelName}`);
