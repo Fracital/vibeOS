@@ -347,6 +347,17 @@ export interface WorkerLike {
 
 export type WorkerFactory = (url: string) => WorkerLike;
 
+// Guest timers (waitable timers, timer queue timers, registered wait timeouts) run on the
+// guest clock, which Sleep moves forward instead of blocking. The HLE registers these so a
+// wait sees a due timer as signalled and an idle wait lets guest time run to the next one.
+export interface GuestTimerHooks {
+	// signals every timer object whose due time has passed
+	poll(): void;
+	// moves the guest clock to the next due time within ms (Infinity: any) and returns the
+	// milliseconds moved, 0 when nothing is due in that span
+	advance(ms: number): number;
+}
+
 export type CooperativeThreadRunner = (
 	thread: ManagedThread,
 	stopWhen?: () => boolean,
@@ -390,6 +401,7 @@ export class Win32ThreadManager {
 	private readonly namedMutexes = new Map<string, number>();
 
 	private cooperativeRunner?: CooperativeThreadRunner;
+	private timerHooks: GuestTimerHooks | null = null;
 	private readonly workerScriptUrl?: string;
 	private readonly maxPoolWorkers: number;
 	private readonly workerFactory?: WorkerFactory;
@@ -442,6 +454,40 @@ export class Win32ThreadManager {
 
 	setCooperativeRunner(runner: CooperativeThreadRunner | undefined): void {
 		this.cooperativeRunner = runner;
+	}
+
+	setTimerHooks(hooks: GuestTimerHooks | null): void {
+		this.timerHooks = hooks;
+	}
+
+	getTimerHooks(): GuestTimerHooks | null {
+		return this.timerHooks;
+	}
+
+	// a wait nothing in this process can satisfy: guest time runs forward to each due timer,
+	// the threads its callbacks wake run, until the object signals or the timeout is spent
+	private async runGuestTimers(
+		timeoutMs: number,
+		callerTid: number,
+		signalled: () => boolean,
+		acquire: () => boolean,
+	): Promise<boolean> {
+		const hooks = this.timerHooks;
+		if (!hooks) return false;
+		let left = timeoutMs === INFINITE ? Number.POSITIVE_INFINITY : timeoutMs;
+		// bounded so a periodic timer that never wakes the waiter cannot spin forever
+		for (let round = 0; round < 10_000 && left > 0; round++) {
+			const step = hooks.advance(left);
+			if (step <= 0) return false;
+			left -= step;
+			hooks.poll();
+			if (acquire()) return true;
+			for (const t of this.getRunnableCooperativeThreads(callerTid)) {
+				await this.runThreadCooperative(t, signalled);
+				if (acquire()) return true;
+			}
+		}
+		return false;
 	}
 
 	private allocHandle(): number {
@@ -847,6 +893,7 @@ export class Win32ThreadManager {
 		callerTid = this.currentTid,
 	): Promise<number> {
 		const h = handle >>> 0;
+		this.timerHooks?.poll();
 
 		const thread = this.threadsByHandle.get(h);
 		if (thread) {
@@ -874,7 +921,7 @@ export class Win32ThreadManager {
 				}
 				if (done()) return WAIT_OBJECT_0;
 				const hasWorker = [...this.threadsByHandle.values()].some((t) => t.workerBacked && !t.terminated);
-				if (!hasWorker) return WAIT_TIMEOUT;
+				if (!hasWorker) return (await this.runGuestTimers(timeoutMs, callerTid, done, done)) ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 			}
 			const deadline = timeoutMs === INFINITE ? Number.POSITIVE_INFINITY : Date.now() + timeoutMs;
 			while (true) {
@@ -921,7 +968,10 @@ export class Win32ThreadManager {
 			if (timeoutMs === 0) return WAIT_TIMEOUT;
 			// Without a worker-backed peer thread nothing can signal this event while we block.
 			const hasWorker = [...this.threadsByHandle.values()].some((t) => t.workerBacked && !t.terminated);
-			if (!hasWorker) return WAIT_TIMEOUT;
+			if (!hasWorker) {
+				const signalled = (): boolean => this.futexLoad(obj.futexSlot) === 1;
+				return (await this.runGuestTimers(timeoutMs, callerTid, signalled, tryAcquireEvent)) ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+			}
 
 			const deadline = timeoutMs === INFINITE ? Date.now() + 1000 : Date.now() + timeoutMs;
 			while (true) {

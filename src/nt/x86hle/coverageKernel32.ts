@@ -1030,11 +1030,11 @@ const LOCALES: ReadonlyArray<[number, string, string]> = [
 	[0x0804, 'zh-CN', 'Chinese (PRC)'],
 	[0x0404, 'zh-TW', 'Chinese (Taiwan)'],
 ];
-const localeByLcid = (lcid: number): [number, string, string] | undefined => {
+export const localeByLcid = (lcid: number): [number, string, string] | undefined => {
 	const id = lcid === 0 || lcid === 0x400 || lcid === 0x800 || lcid === 0x7f ? 0x0409 : lcid & 0xffff;
 	return LOCALES.find((l) => l[0] === id);
 };
-const localeByName = (name: string): [number, string, string] | undefined => {
+export const localeByName = (name: string): [number, string, string] | undefined => {
 	if (name === '' || name === '!x-sys-default-locale') return LOCALES[0];
 	return LOCALES.find((l) => l[1].toLowerCase() === name.toLowerCase());
 };
