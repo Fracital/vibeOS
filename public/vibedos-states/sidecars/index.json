@@ -1,13 +1,13 @@
 {
 	"states": {
 		"/vibedos-states/winxp.vds.br": {
-			"bytes": 23339927,
-			"sha256": "5a9a2767c1c17b482968cc059e0e91ac6601479ca22fc90554753bfbf26469ce",
+			"bytes": 25611845,
+			"sha256": "f427a0feec53378ecb61dcc865f7cbdce19f6dbad1397195d667a980886c4ef3",
 			"drive": 128,
 			"dirs": "winxp.dirs.br",
 			"icons": "winxp.icons.br",
 			"overlay": "winxp.ovl.br",
-			"sectors": 9286
+			"sectors": 13710
 		},
 		"https://pages.eli.gift/vibedos/states/tiny10.vds.br": {
 			"bytes": 180520202,
