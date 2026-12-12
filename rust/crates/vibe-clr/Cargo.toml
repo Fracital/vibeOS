@@ -1,0 +1,21 @@
+[package]
+name = "vibe-clr"
+version = "0.1.0"
+description = ".NET CLR for vibeOS: zero-copy ECMA-335 metadata reader, type system, CIL interpreter with a mark-sweep heap, and the base class library subset the TypeScript CLR (src/nt/clr) implements"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# rlib for the CLI and other crates, cdylib for the wasm32 module the browser worker loads
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "vibe-clr"
+path = "src/main.rs"
+
+[dependencies]
+rustc-hash = "2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2.105"

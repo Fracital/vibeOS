@@ -2498,6 +2498,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-clr"
+version = "0.1.0"
+dependencies = [
+ "rustc-hash",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "vibe-cpu"
 version = "0.1.0"
 dependencies = [
