@@ -292,6 +292,9 @@ pub struct Heap {
 	pub live: usize,
 	pub allocated_since_gc: usize,
 	pub next_id: u32,
+	// objects allocated by the native call currently running (collector roots until it returns)
+	pub temps: Vec<Ref>,
+	pub track: bool,
 }
 
 impl Default for Heap {
@@ -305,7 +308,7 @@ impl Heap {
 		let mut objs = Vec::with_capacity(1 << 16);
 		// handle 0 is null
 		objs.push(Obj { class: ClassId(0), id: 0, mark: false, body: Body::Free, extra: None, native: None });
-		Heap { objs, free: Vec::new(), live: 0, allocated_since_gc: 0, next_id: 1 }
+		Heap { objs, free: Vec::new(), live: 0, allocated_since_gc: 0, next_id: 1, temps: Vec::new(), track: false }
 	}
 
 	pub fn alloc(&mut self, class: ClassId, body: Body, native: Option<Box<NativeData>>) -> Ref {
@@ -314,13 +317,18 @@ impl Heap {
 		let o = Obj { class, id, mark: false, body, extra: None, native };
 		self.live += 1;
 		self.allocated_since_gc += 1;
-		if let Some(i) = self.free.pop() {
+		let r = if let Some(i) = self.free.pop() {
 			self.objs[i as usize] = o;
-			return Ref(NonZeroU32::new(i).unwrap());
+			Ref(NonZeroU32::new(i).unwrap())
+		} else {
+			let i = self.objs.len() as u32;
+			self.objs.push(o);
+			Ref(NonZeroU32::new(i).unwrap())
+		};
+		if self.track {
+			self.temps.push(r);
 		}
-		let i = self.objs.len() as u32;
-		self.objs.push(o);
-		Ref(NonZeroU32::new(i).unwrap())
+		r
 	}
 
 	#[inline]

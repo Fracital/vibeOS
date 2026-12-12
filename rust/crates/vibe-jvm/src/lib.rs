@@ -3,6 +3,7 @@
 pub mod buffers;
 pub mod classfile;
 pub mod clock;
+pub mod gc;
 pub mod gl;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gl_gles;

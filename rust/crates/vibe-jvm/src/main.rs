@@ -76,6 +76,10 @@ fn real_main() -> i32 {
 	let t0_ms = vibe_jvm::clock::millis_f64();
 	let t0 = Instant::now();
 	let mut vm = Vm::new(cp, opts);
+	if let Some(n) = std::env::var("VIBE_JVM_GC_MIN").ok().and_then(|v| v.parse().ok()) {
+		vm.gc_min_threshold = n;
+		vm.gc_threshold = n;
+	}
 	if std::env::var_os("VIBE_JVM_PROF").is_some() {
 		vm.enable_profiler();
 	}
@@ -147,6 +151,8 @@ fn real_main() -> i32 {
 				fps
 			);
 		}
+		let g = &vm.gc_stats;
+		eprintln!("[vibe-jvm] gc collections={} freed={} live={} heap_slots={} gc_ms={:.1}", g.collections, g.freed, g.last_live, vm.heap.objs.len(), g.total_ns as f64 / 1e6);
 		let s = &vm.stats;
 		let secs = t_run.as_secs_f64();
 		eprintln!(

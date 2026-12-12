@@ -520,7 +520,10 @@ fn register_system(vm: &mut Vm) {
 		}
 	});
 	reg(vm, s, "getenv", "(Ljava/lang/String;)Ljava/lang/String;", |_, _| Ok(NULL));
-	reg(vm, s, "gc", "()V", |_, _| Ok(Value::Void));
+	reg(vm, s, "gc", "()V", |vm, _| {
+		vm.gc();
+		Ok(Value::Void)
+	});
 	reg(vm, s, "loadLibrary", "(Ljava/lang/String;)V", |_, _| Ok(Value::Void));
 	reg(vm, s, "load", "(Ljava/lang/String;)V", |_, _| Ok(Value::Void));
 	reg(vm, s, "exit", "(I)V", |_, a| Err(Throw::Fatal(format!("System.exit({})", arg(a, 0).i()))));

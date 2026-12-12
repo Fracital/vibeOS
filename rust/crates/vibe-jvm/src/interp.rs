@@ -1571,6 +1571,11 @@ impl Vm {
 					let _ = handle_kind::INVOKE_STATIC;
 				}
 				0xbb => {
+					// allocation sites are the collector's safepoints: every live ref is in a slot
+					if self.heap.allocated_since_gc >= self.gc_threshold {
+						sync_out!();
+						self.gc();
+					}
 					let idx = u2!(1);
 					sync_out!();
 					let sym = tri!(self.resolve_class_ref(cid, idx));
@@ -1582,6 +1587,11 @@ impl Vm {
 					pc += 3;
 				}
 				0xbc => {
+					// allocation sites are the collector's safepoints: every live ref is in a slot
+					if self.heap.allocated_since_gc >= self.gc_threshold {
+						sync_out!();
+						self.gc();
+					}
 					let at = u1!(1);
 					let n = pop_i!();
 					sync_out!();
@@ -1590,6 +1600,11 @@ impl Vm {
 					pc += 2;
 				}
 				0xbd => {
+					// allocation sites are the collector's safepoints: every live ref is in a slot
+					if self.heap.allocated_since_gc >= self.gc_threshold {
+						sync_out!();
+						self.gc();
+					}
 					let idx = u2!(1);
 					let n = pop_i!();
 					sync_out!();
@@ -1689,6 +1704,11 @@ impl Vm {
 					}
 				}
 				0xc5 => {
+					// allocation sites are the collector's safepoints: every live ref is in a slot
+					if self.heap.allocated_since_gc >= self.gc_threshold {
+						sync_out!();
+						self.gc();
+					}
 					let idx = u2!(1);
 					let dims = u1!(3) as usize;
 					let mut lens = vec![0i32; dims];

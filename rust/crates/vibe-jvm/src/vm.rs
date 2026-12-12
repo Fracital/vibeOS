@@ -311,6 +311,9 @@ pub struct Vm {
 	pub thread_start_hook: Option<Rc<ThreadStartHook>>,
 	pub lwjgl: Option<crate::lwjgl::Shared>,
 	pub prof: Option<Box<Prof>>,
+	pub gc_threshold: usize,
+	pub gc_min_threshold: usize,
+	pub gc_stats: crate::gc::GcStats,
 	pub st: crate::natives::NativeState,
 	pub jit: Option<Box<crate::jit::Jit>>,
 	stack: *mut u64,
@@ -415,6 +418,9 @@ impl Vm {
 			thread_start_hook: None,
 			lwjgl: None,
 			prof: None,
+			gc_threshold: 1 << 20,
+			gc_min_threshold: 1 << 20,
+			gc_stats: Default::default(),
 			st: crate::natives::NativeState::default(),
 			jit: None,
 			stack,
@@ -1490,6 +1496,16 @@ impl Vm {
 	pub fn call_native(&mut self, n: NativeId, args: &[Value]) -> JResult<Value> {
 		let f = self.natives[n.0 as usize].clone();
 		self.native_depth += 1;
+		let saved_track = std::mem::replace(&mut self.heap.track, true);
+		let temps_len = self.heap.temps.len();
+		let r = self.call_native_inner(n, &f, args);
+		self.heap.temps.truncate(temps_len);
+		self.heap.track = saved_track;
+		self.native_depth -= 1;
+		r
+	}
+
+	fn call_native_inner(&mut self, n: NativeId, f: &NativeFn, args: &[Value]) -> JResult<Value> {
 		if self.prof.is_some() {
 			let t = crate::clock::nanos();
 			let r = f(self, args);
@@ -1499,12 +1515,9 @@ impl Vm {
 				e.0 += 1;
 				e.1 += dt;
 			}
-			self.native_depth -= 1;
 			return r;
 		}
-		let r = f(self, args);
-		self.native_depth -= 1;
-		r
+		f(self, args)
 	}
 
 	pub fn enable_profiler(&mut self) {
@@ -1638,6 +1651,7 @@ impl Vm {
 			crate::jit::try_compile(self, mid);
 		}
 		self.frames.push(mid);
+		let saved_track = std::mem::replace(&mut self.heap.track, false);
 		if PROF_TICK.load(std::sync::atomic::Ordering::Relaxed) && self.prof.is_some() {
 			PROF_TICK.store(false, std::sync::atomic::Ordering::Relaxed);
 			self.prof_sample();
@@ -1650,6 +1664,7 @@ impl Vm {
 			self.interpret(mid, base)
 		};
 		self.frames.pop();
+		self.heap.track = saved_track;
 		r
 	}
 
