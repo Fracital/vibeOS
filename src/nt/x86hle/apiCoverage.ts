@@ -3,6 +3,7 @@
 
 import './coverageKernel32';
 import './coverageShlwapi';
+import './coverageShlwapiPrivate';
 import './coverageUser32';
 import './coverageGdi32';
 import './coverageOle32';
