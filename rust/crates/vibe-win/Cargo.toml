@@ -1,0 +1,12 @@
+[package]
+name = "vibe-win"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Complete Rust rewrite of all Windows subsystems for vibeOS: NT boot daemons, Win32k/GDI/DWM/Themes/Fonts, Explorer/CMD/Control/MSI/MMC, NTDLL/Kernel32/Pipes/COM/Security, and DirectDraw/Audio/Win16/HLE."
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
