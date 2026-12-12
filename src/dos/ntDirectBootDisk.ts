@@ -11,7 +11,7 @@ import { FatVolume } from './fatPatch';
 import { BootHive, findBootDrivers, findNlsFileNames, selectControlSet } from './ntBootHive';
 import { bootNtKernelDirect, peOsVersion, type NtDirectBootResult, type NtLoaderFile } from './ntDirectBoot';
 import { readBiosDisks } from './ntDetect';
-import { ntfsLookup, ntfsReadFile, readNtfsVolume, type NtfsFile, type NtfsVolume } from './ntfsExtentMap';
+import { NtfsBootReader } from './ntfsBootReader';
 import type { VibeDosMachine } from './vibeDos';
 
 export interface NtDirectBootOutcome {
@@ -27,7 +27,7 @@ type ReadFile = (path: string) => Uint8Array | null;
 
 // NT releases this loader has booted to the desktop headless (kernel, HAL, boot drivers and
 // logon all came up); others keep the BIOS path until they are verified
-export const VERIFIED_NT_VERSIONS = new Set(['4.0', '5.1']);
+export const VERIFIED_NT_VERSIONS = new Set(['4.0', '5.0', '5.1']);
 
 export interface NtDirectBootOptions {
 	// boot NT releases outside VERIFIED_NT_VERSIONS too (test harnesses)
@@ -103,44 +103,6 @@ export function oemFontResource(file: Uint8Array | null): Uint8Array | null {
 	return null;
 }
 
-function residentData(vol: NtfsVolume, read: (lba: number, count: number) => Uint8Array, file: NtfsFile): Uint8Array | null {
-	const mft = vol.files.get(0);
-	if (!mft) return null;
-	const recordOffset = file.record * vol.recordBytes;
-	let lba = -1;
-	for (const [vcn, lcn, len] of mft.runs) {
-		const start = vcn * vol.clusterBytes;
-		if (recordOffset >= start && recordOffset < start + len * vol.clusterBytes && lcn >= 0) {
-			lba = vol.partitionLba + (lcn * vol.clusterBytes + (recordOffset - start)) / 512;
-			break;
-		}
-	}
-	if (lba < 0) return null;
-	const rec = read(lba, vol.recordBytes / 512).slice();
-	const dv = new DataView(rec.buffer);
-	if (dv.getUint32(0, true) !== 0x454c4946) return null;
-	const usaOff = dv.getUint16(4, true);
-	const usaCount = dv.getUint16(6, true);
-	for (let i = 1; i < usaCount; i++) {
-		const at = i * 512 - 2;
-		if (at + 2 <= rec.byteLength) dv.setUint16(at, dv.getUint16(usaOff + i * 2, true), true);
-	}
-	let o = dv.getUint16(0x14, true);
-	while (o + 8 <= rec.byteLength) {
-		const type = dv.getUint32(o, true);
-		if (type === 0xffffffff) break;
-		const len = dv.getUint32(o + 4, true);
-		if (len === 0) break;
-		if (type === 0x80 && rec[o + 8] === 0 && rec[o + 9] === 0) {
-			const clen = dv.getUint32(o + 0x10, true);
-			const coff = dv.getUint16(o + 0x14, true);
-			return rec.slice(o + coff, o + coff + clen);
-		}
-		o += len;
-	}
-	return null;
-}
-
 function openPartition(machine: VibeDosMachine, probe: BootDiskProbe): { read: ReadFile; fs: 'fat' | 'ntfs' } {
 	const dev = machine.bios.getDisk(0x80)!.blockDevice;
 	const read = (lba: number, count: number): Uint8Array => dev.readSectors(lba, count);
@@ -150,15 +112,8 @@ function openPartition(machine: VibeDosMachine, probe: BootDiskProbe): { read: R
 		return { fs: 'fat', read: (path) => vol.readFile(path) };
 	}
 	if (probe.fileSystem === 'ntfs') {
-		const vol = readNtfsVolume(read, probe.partitionLba);
-		return {
-			fs: 'ntfs',
-			read: (path) => {
-				const f = ntfsLookup(vol, path);
-				if (!f || f.isDir) return null;
-				return f.resident ? residentData(vol, read, f) : ntfsReadFile(vol, read, f);
-			},
-		};
+		const vol = new NtfsBootReader(read, probe.partitionLba);
+		return { fs: 'ntfs', read: (path) => vol.readFile(path) };
 	}
 	throw new Error(`boot partition is ${probe.fileSystem}, not FAT or NTFS`);
 }
@@ -173,7 +128,17 @@ export function ntDirectBootFromDisk(machine: VibeDosMachine, options: NtDirectB
 
 	let lowMemory: Uint8Array | null = null;
 	try {
-		const part = openPartition(machine, probe);
+		const opened = openPartition(machine, probe);
+		// a file the loader probes for (ntkrnlpa.exe) is read again when it is loaded
+		const cache = new Map<string, Uint8Array | null>();
+		const part = {
+			fs: opened.fs,
+			read: (path: string) => {
+				const key = path.toLowerCase();
+				if (!cache.has(key)) cache.set(key, opened.read(path));
+				return cache.get(key) ?? null;
+			},
+		};
 		const iniBytes = part.read('\\BOOT.INI');
 		if (!iniBytes) return fail('no BOOT.INI on the boot partition');
 		const entry = parseBootIni(new TextDecoder('latin1').decode(iniBytes));

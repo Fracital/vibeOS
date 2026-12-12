@@ -240,6 +240,9 @@ export function bootNtKernelDirect(machine: VibeDosMachine, cfg: NtLoaderConfig)
 	const ram = machine.memory.ram;
 	const view = new DataView(ram.buffer, ram.byteOffset, ram.byteLength);
 	const nt5 = cfg.ntMajor >= 5;
+	// XP's memory manager: it reclaims the identity map above the loader's highest page and
+	// reads LoaderPagesSpanned from the larger extension; NT 4 and 2000 keep the 16 MB identity map
+	const xpMm = cfg.ntMajor > 5 || (cfg.ntMajor === 5 && cfg.ntMinor >= 1);
 	const ebdaSeg = ram[0x40e] | (ram[0x40f] << 8);
 	const layout = new PhysicalLayout(Math.min(machine.memory.ramSize, 0xe0000000), ebdaSeg > 0 ? ebdaSeg << 4 : 0x9fc00);
 	const heap = new LoaderHeap(layout, ram);
@@ -382,6 +385,13 @@ export function bootNtKernelDirect(machine: VibeDosMachine, cfg: NtLoaderConfig)
 	byName.set('ntoskrnl.exe', kernel);
 	const hal = loadImage(cfg.hal, LoaderHalCode);
 	byName.set('hal.dll', hal);
+	// the debugger transport DLL comes right after the HAL, under its own lower-case name, as
+	// the loader loads it on its own before it binds the kernel
+	const kd = kernel.imports.find((n) => n.toLowerCase() === 'kdcom.dll');
+	if (kd) {
+		const file = cfg.resolveImport('kdcom.dll', false);
+		if (file) byName.set('kdcom.dll', loadImage({ ...file, name: 'kdcom.dll' }, LoaderSystemCode));
+	}
 	loadImports(kernel, false);
 	loadImports(hal, false);
 	const bootDriverImages: Array<{ entry: BootDriverEntry; img: LoadedImage }> = [];
@@ -457,7 +467,7 @@ export function bootNtKernelDirect(machine: VibeDosMachine, cfg: NtLoaderConfig)
 
 	// 4. processor pages: PCR and USER_SHARED_DATA (mapped high by the HAL page table), TSS, GDT
 	// with the IDT behind it in the same page, the loader stack the kernel starts on
-	const pcrPage = layout.alloc(2, nt5 ? LoaderMemoryData : LoaderStartupPcrPage, 1, LOW_LIMIT_PAGE);
+	const pcrPage = layout.alloc(2, xpMm ? LoaderMemoryData : LoaderStartupPcrPage, 1, LOW_LIMIT_PAGE);
 	ram.fill(0, pcrPage * PAGE, (pcrPage + 2) * PAGE);
 	// the kernel's KTSS carries the 8 KB I/O permission map past the hardware TSS, and
 	// KiInitializeTSS2 fills all of it in place
@@ -544,7 +554,7 @@ export function bootNtKernelDirect(machine: VibeDosMachine, cfg: NtLoaderConfig)
 	let highest = layout.highestUsed();
 	// a page table maps 4 MB, or 2 MB with PAE (512 eight-byte entries)
 	const ptSpan = cfg.pae ? 512 : 1024;
-	const identPdes = nt5 ? Math.ceil((highest + 1) / ptSpan) : Math.ceil(Math.min(layout.pages, IDENTITY_LIMIT_PAGE) / ptSpan);
+	const identPdes = xpMm ? Math.ceil((highest + 1) / ptSpan) : Math.ceil(Math.min(layout.pages, IDENTITY_LIMIT_PAGE) / ptSpan);
 	const pdPage = layout.alloc(cfg.pae ? 5 : 1, LoaderMemoryData, 1, LOW_LIMIT_PAGE);
 	const halPtPage = layout.alloc(cfg.pae ? 2 : 1, LoaderMemoryData, 1, LOW_LIMIT_PAGE);
 	const identPt: number[] = [];
@@ -555,7 +565,7 @@ export function bootNtKernelDirect(machine: VibeDosMachine, cfg: NtLoaderConfig)
 	}
 	if (nt5) {
 		const ext = lp + 0x68;
-		u32(ext + 0x00, 0x40);
+		u32(ext + 0x00, xpMm ? 0x40 : 0x28);
 		// PROFILE_PARAMETER_BLOCK: no docking station detected, docking state unknown
 		u16(ext + 0x04, 2);
 		u16(ext + 0x08, 3);
@@ -575,7 +585,11 @@ export function bootNtKernelDirect(machine: VibeDosMachine, cfg: NtLoaderConfig)
 		const typeAt = (p: number) => {
 			const t = layout.types[p];
 			if (t !== 0) return t;
-			return layout.usable[p] ? LoaderFree : nt5 || cfg.ntMajor >= 4 ? LoaderSpecialMemory : LoaderFirmwarePermanent;
+			// before XP the loader hands memory above 16 MB over as firmware temporary: the
+			// memory manager builds its PFN database from free memory it can reach through KSEG0
+			// and takes the rest once phase 0 is done
+			if (layout.usable[p]) return !xpMm && p >= IDENTITY_LIMIT_PAGE ? LoaderFirmwareTemporary : LoaderFree;
+			return cfg.ntMajor >= 4 ? LoaderSpecialMemory : LoaderFirmwarePermanent;
 		};
 		for (let p = 0; p < layout.pages; p++) {
 			const t = typeAt(p);
@@ -601,7 +615,7 @@ export function bootNtKernelDirect(machine: VibeDosMachine, cfg: NtLoaderConfig)
 		u32(d.phys + 0x10, r.count);
 	}
 	highest = layout.highestUsed();
-	if (nt5) u32(lp + 0x68 + 0x28, highest + 2);
+	if (xpMm) u32(lp + 0x68 + 0x28, highest + 2);
 
 	const pd = pdPage * PAGE;
 	const halPt = halPtPage * PAGE;

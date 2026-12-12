@@ -66,6 +66,15 @@ const CmResourceTypeDeviceSpecific = 5;
 
 const PIR_ROM_PHYS = 0xfe400;
 
+// NTDETECT asks the PCI BIOS for the slot entries (INT 1Ah B10Eh) and writes its own header
+// in front of them: signature, version and size, with the router, exclusive IRQ, compatible
+// router, miniport and checksum fields left zero, so the HAL uses the routing it finds
+function irqRoutingTable(ram: Uint8Array, length: number): Uint8Array {
+	const t = ram.slice(PIR_ROM_PHYS, PIR_ROM_PHYS + length);
+	t.fill(0, 8, 32);
+	return t;
+}
+
 export function readBiosDisks(machine: VibeDosMachine): BiosDiskInfo[] {
 	const out: BiosDiskInfo[] = [];
 	for (let drive = 0x80; drive < 0x84; drive++) {
@@ -348,7 +357,7 @@ export function buildConfigurationTree(machine: VibeDosMachine, heap: DetectHeap
 								cls: PeripheralClass,
 								type: RealModeIrqRoutingTable,
 								id: 'PCI Real-mode IRQ Routing Table',
-								data: new PartialList().specific(ram.slice(PIR_ROM_PHYS, PIR_ROM_PHYS + pirLen)).bytes(),
+								data: new PartialList().specific(irqRoutingTable(ram, pirLen)).bytes(),
 							},
 						]
 					: [],
@@ -378,8 +387,9 @@ export function buildConfigurationTree(machine: VibeDosMachine, heap: DetectHeap
 		heap,
 		{
 			cls: SystemClass,
-			// MaximumType of the kernel's CONFIGURATION_TYPE enum: NT 5 added three types
-			type: nt5 ? 41 : 38,
+			// MaximumType of the kernel's CONFIGURATION_TYPE enum: 2000 added docking information and
+			// the IRQ routing table, XP the real-mode PCI enumeration
+			type: opts.ntMajor > 5 || (opts.ntMajor === 5 && opts.ntMinor >= 1) ? 41 : nt5 ? 40 : 38,
 			affinity: 0,
 			id: 'AT/AT COMPATIBLE',
 			data: systemData,
