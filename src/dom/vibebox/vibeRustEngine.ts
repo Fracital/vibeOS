@@ -13,6 +13,7 @@
 import { assetUrl } from '../types';
 import { isVextUrl } from '../vmDiskMount';
 import { GuestWindowLayer } from './guestWindowLayer';
+import { BrowserMicCapture } from './micCapture';
 import { RustCursor } from './vibeRustCursor';
 import { alignGuestDisplaySize } from './seamlessMode';
 import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
@@ -234,6 +235,8 @@ export class VibeRustSession implements VmSession {
 	private keyboardEnabled = true;
 	private mouseEnabled = true;
 	private audioMuted = true;
+	private guestMicDemanded = false;
+	private readonly micCapture: BrowserMicCapture;
 	private startedAt: number | null = null;
 	private width = 720;
 	private height = 400;
@@ -266,6 +269,12 @@ export class VibeRustSession implements VmSession {
 		this.vmId = config.id;
 		this.config = config;
 		this.audioMuted = !config.audioEnabled;
+		this.micCapture = new BrowserMicCapture({
+			onPcm: (samples, sampleRate) => {
+				if (!this.worker || !this.running || this.paused || this.audioMuted || this.destroyed) return;
+				this.send({ type: 'micPcm', samples, sampleRate }, [samples.buffer]);
+			},
+		});
 		this.cursor = new RustCursor(() => this.canvas, config.osFamily !== 'dos', /^(win7|win81|win10|win11)$/.test(config.osFamily));
 		this.lastCursorSet = this.defaultCursorSet();
 		if (!rustEngineFallbackReason(config)) {
@@ -288,6 +297,21 @@ export class VibeRustSession implements VmSession {
 		if (active && this.config.osFamily !== 'dos' && !this.cursor.hasKnownCursor()) {
 			const set = this.lastCursorSet ?? this.defaultCursorSet();
 			if (set) this.cursor.shape(set, this.lastCursorName || 'arrow', false);
+		}
+	}
+
+	private syncMicCaptureState(): void {
+		const shouldRun =
+			this.guestMicDemanded &&
+			this.running &&
+			!this.paused &&
+			!this.audioMuted &&
+			!this.destroyed &&
+			this.worker !== null;
+		if (shouldRun) {
+			void this.micCapture.start();
+		} else {
+			this.micCapture.stop();
 		}
 	}
 
@@ -382,6 +406,7 @@ export class VibeRustSession implements VmSession {
 		this.startedAt = Date.now();
 		this.running = true;
 		this.paused = false;
+		this.syncMicCaptureState();
 		this.send({ type: 'run' });
 		progress('Running', 1);
 		cb.onReady?.();
@@ -479,6 +504,10 @@ export class VibeRustSession implements VmSession {
 			case 'diskFetch':
 				this.host.streamedPacks += ev.packs;
 				this.host.streamedBytes += ev.bytes;
+				break;
+			case 'micDemand':
+				this.guestMicDemanded = ev.active;
+				this.syncMicCaptureState();
 				break;
 		}
 	}
@@ -736,6 +765,8 @@ export class VibeRustSession implements VmSession {
 	}
 
 	private stopWorker(): void {
+		this.guestMicDemanded = false;
+		this.micCapture.stop();
 		this.bootAbort?.abort();
 		this.bootAbort = null;
 		this.waiters.splice(0).forEach((w) => w.reject(new Error('vibeDOS RS machine stopped')));
@@ -761,6 +792,7 @@ export class VibeRustSession implements VmSession {
 		if (this.fb) return this.fb.stop();
 		this.running = false;
 		this.paused = false;
+		this.syncMicCaptureState();
 		this.send({ type: 'pause' });
 		vibeBoxStore.setState(this.vmId, 'powered-off');
 		this.callbacks.onStopped?.();
@@ -770,6 +802,7 @@ export class VibeRustSession implements VmSession {
 		if (this.fb) return this.fb.pause();
 		if (!this.running || this.paused) return;
 		this.paused = true;
+		this.syncMicCaptureState();
 		this.send({ type: 'pause' });
 		vibeBoxStore.setState(this.vmId, 'paused');
 	}
@@ -779,6 +812,7 @@ export class VibeRustSession implements VmSession {
 		if (!this.worker || this.destroyed) return;
 		this.paused = false;
 		this.running = true;
+		this.syncMicCaptureState();
 		this.send({ type: 'run' });
 		vibeBoxStore.setState(this.vmId, 'running');
 	}
@@ -905,10 +939,11 @@ export class VibeRustSession implements VmSession {
 		return Boolean(this.canvas) && document.pointerLockElement === this.canvas;
 	}
 
-	// vibe-dev's sound devices have no host output in the browser build yet
+	// vibe-dev's sound devices have no host output in the browser build yet; mute still gates mic capture
 	setAudioMuted(muted: boolean): void {
 		if (this.fb) return this.fb.setAudioMuted(muted);
 		this.audioMuted = muted;
+		this.syncMicCaptureState();
 	}
 
 	setCableConnected(connected: boolean): void {
@@ -1101,6 +1136,8 @@ export class VibeRustSession implements VmSession {
 	async restoreState(buf: ArrayBuffer): Promise<void> {
 		if (this.fb) return this.fb.restoreState(buf);
 		if (!this.worker) throw new Error('vibeDOS RS is not running');
+		this.guestMicDemanded = false;
+		this.micCapture.stop();
 		this.paintedFrames = 0;
 		if (this.splashHoldKind !== null) {
 			this.send({ type: 'splashHold', kind: this.splashHoldKind });
@@ -1110,6 +1147,7 @@ export class VibeRustSession implements VmSession {
 		await restored;
 		this.running = true;
 		this.paused = false;
+		this.syncMicCaptureState();
 		this.send({ type: 'run' });
 		vibeBoxStore.setState(this.vmId, 'running');
 	}

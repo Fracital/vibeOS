@@ -87,6 +87,9 @@ interface CoreExports {
 	vibe_last_error_len(h: number): number;
 	vibe_panic_message(): number;
 	vibe_panic_message_len(): number;
+	vibe_mic_buf_ptr?(h: number): number;
+	vibe_push_mic_pcm?(h: number, samples: number, sampleRate: number): void;
+	vibe_is_audio_recording?(h: number): number;
 }
 
 // wasm32 addresses come back from exports as signed i32: every one past 2 GiB (XP and 7 guests with a
@@ -161,6 +164,17 @@ let splashLastSampleMs = 0;
 let splashDesktopSamples = 0;
 let restoredMachine = false;
 let pendingDisplayResize: { width: number; height: number } | null = null;
+let lastMicDemand = false;
+const MIC_BUF_CAP = 16384;
+
+function pollMicDemand(): void {
+	if (!x || !h || !x.vibe_is_audio_recording) return;
+	const active = x.vibe_is_audio_recording(h) !== 0;
+	if (active !== lastMicDemand) {
+		lastMicDemand = active;
+		post({ type: 'micDemand', active });
+	}
+}
 
 function flushPendingDisplayResize(): void {
 	if (!pendingDisplayResize || !x || !h || !restoredMachine) return;
@@ -433,6 +447,7 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	const now = performance.now();
 	present(now);
 	if (splashHoldKind === null) pollCursor(now, true);
+	pollMicDemand();
 	post({ type: 'restored', ms: performance.now() - t0 });
 }
 
@@ -654,6 +669,7 @@ function slice(): void {
 			pollCursor(t1);
 		}
 		stats(t1);
+		pollMicDemand();
 		schedule(x.vibe_is_halted(h) !== 0);
 	} catch (err) {
 		looping = false;
@@ -765,6 +781,20 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				break;
 			case 'splashHold':
 				setSplashHold(msg.kind ?? null);
+				break;
+			case 'micPcm':
+				if (x && h && x.vibe_mic_buf_ptr && x.vibe_push_mic_pcm && msg.samples.length > 0) {
+					const ptr = x.vibe_mic_buf_ptr(h) >>> 0;
+					if (ptr) {
+						const total = msg.samples.length;
+						const rate = Math.max(4000, Math.min(192000, Math.round(msg.sampleRate || 48000)));
+						for (let off = 0; off < total; off += MIC_BUF_CAP) {
+							const n = Math.min(MIC_BUF_CAP, total - off);
+							new Int16Array(mem(), ptr, n).set(msg.samples.subarray(off, off + n));
+							x.vibe_push_mic_pcm(h, n, rate);
+						}
+					}
+				}
 				break;
 		}
 	} catch (err) {

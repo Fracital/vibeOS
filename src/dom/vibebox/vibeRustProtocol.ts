@@ -33,7 +33,9 @@ export type RustWorkerRequest =
 	// the canvas lost its pixels: the next frame lists every tile
 	| { type: 'invalidate' }
 	// measurement: n full-screen conversions on the tile path, and n on the old full-frame path
-	| { type: 'bench'; n: number };
+	| { type: 'bench'; n: number }
+	// mono Int16 PCM captured from the host browser microphone for guest SB16 ADC recording
+	| { type: 'micPcm'; samples: Int16Array; sampleRate: number };
 
 export interface RustRenderStats {
 	// pool threads converting tiles (1 on the single-threaded build)
@@ -73,6 +75,8 @@ export type RustWorkerEvent =
 	// an application cursor), or a Win16/9x cursor image read from guest memory (rgba null: none known)
 	| { type: 'cursorShape'; set: string; name: string | null; hidden: boolean }
 	| { type: 'cursorImage'; id: number; width: number; height: number; hotX: number; hotY: number; rgba: Uint8Array | null }
+	// true while the guest has an active unpaused SB16 ADC DMA recording transfer
+	| { type: 'micDemand'; active: boolean }
 	| { type: 'error'; message: string; panic: string };
 
 // machine worker to each pool worker, as in rust/crates/vibe-dev/src/pool.rs: first this setup

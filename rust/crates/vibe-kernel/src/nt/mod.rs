@@ -26,4 +26,5 @@ pub mod ssdt;
 pub mod status;
 pub mod storage_usb;
 pub mod virt_hyperv;
+pub mod vm_sched_fast;
 pub mod win32k_bridge;

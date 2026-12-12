@@ -32,6 +32,8 @@ use vibe_dev::display::Display;
 use vibe_dev::guest_windows::{self, Root};
 use vibe_dev::machine::MachineConfig;
 
+pub const MIC_BUF_CAP: usize = 16384;
+
 pub struct Host {
 	ram_mb: u32,
 	cpu_count: u32,
@@ -49,6 +51,7 @@ pub struct Host {
 	windows_json: String,
 	host_dom_cursor_active: bool,
 	cursor_json: String,
+	mic_buf: Vec<i16>,
 }
 
 thread_local! {
@@ -109,6 +112,7 @@ pub extern "C" fn vibe_create_machine(ram_mb: u32, cpu_count: u32) -> *mut Host 
 		windows_json: String::new(),
 		host_dom_cursor_active: true,
 		cursor_json: String::new(),
+		mic_buf: vec![0i16; MIC_BUF_CAP],
 	}))
 }
 
@@ -1122,4 +1126,40 @@ pub extern "C" fn vibe_win32k_buffer() -> *const u8 {
 pub unsafe extern "C" fn vibe_win32k_mouse(h: *mut Host, x: i32, y: i32, buttons: u32, wheel: i32) -> u32 {
 	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
 	m.mouse_abs(x, y, buttons as u8, wheel) as u32
+}
+
+/// Scratch buffer (MIC_BUF_CAP i16 samples) into which the worker copies mono Int16 PCM before
+/// calling vibe_push_mic_pcm.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_mic_buf_ptr(h: *mut Host) -> *mut i16 {
+	unsafe { host(h) }.map(|h| h.mic_buf.as_mut_ptr()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Feeds `samples` mono signed 16-bit PCM frames (previously written at vibe_mic_buf_ptr) at
+/// `sample_rate` Hz into the guest SB16 ADC ring buffer.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_push_mic_pcm(h: *mut Host, samples: u32, sample_rate: u32) {
+	let Some(h) = (unsafe { host(h) }) else { return };
+	let n = (samples as usize).min(h.mic_buf.len());
+	if n == 0 {
+		return;
+	}
+	if let Some(m) = h.machine.as_mut() {
+		m.push_mic_pcm(&h.mic_buf[..n], sample_rate);
+	}
+}
+
+/// 1 while the guest has an active unpaused SB16 ADC DMA recording transfer, else 0.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_is_audio_recording(h: *mut Host) -> u32 {
+	unsafe { host(h) }.and_then(|h| h.machine.as_ref()).map(|m| m.is_audio_recording() as u32).unwrap_or(0)
 }

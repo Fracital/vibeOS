@@ -2043,6 +2043,10 @@ impl AudioHardware {
 		self.sb16.is_recording()
 	}
 
+	pub fn step_recording(&mut self, ctx: &mut DevCtx, elapsed_sec: f64) {
+		self.sb16.step_recording(elapsed_sec, ctx.dma.as_deref_mut(), &mut ctx.mem, ctx.irq);
+	}
+
 	/// mixAudioSamples: SB16 DMA or direct DAC, OPL3 FM and the PC speaker as interleaved
 	/// stereo clamped to [-1, 1]. `speaker` is (port 0x61 as read through the chipset, PIT
 	/// channel 2 reload), the two values syncFromMemory reads; None leaves the speaker as is

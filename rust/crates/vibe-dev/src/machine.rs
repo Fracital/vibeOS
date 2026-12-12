@@ -23,9 +23,11 @@ use vibe_cpu::{Bus, Cpu, Mode, Segment};
 
 use crate::acpi::{AcpiPm, AcpiPmEvent};
 use crate::apic::{IoApic, LocalApic, APIC_DELIVERY_FIXED, APIC_SHORTHAND_ALL_INCL, APIC_SHORTHAND_NONE, APIC_SHORTHAND_SELF, IO_APIC_BASE, IO_APIC_SIZE, LOCAL_APIC_BASE, LOCAL_APIC_SIZE};
+use crate::audio::AudioHardware;
 use crate::bios::Bios;
 use crate::device::{DevCtx, Device, IrqEvent, IrqSink, PhysMem};
 use crate::disk::Disk;
+use crate::dma::DualDma;
 use crate::guest_windows::Root;
 use crate::hpet::{Hpet, HPET_BASE, HPET_SIZE};
 use crate::hyperv::{
@@ -84,6 +86,10 @@ pub struct Hw {
 	pub usb_tablet: UsbTablet,
 	/// VirtualBox VMMDev PCI device (BAR0 0xC300, BAR1 0xFEBE0000, IRQ 9).
 	pub vmm_dev: VBoxVmmDev,
+	/// Dual Intel 8237A ISA DMA controller (ports 0x00-0x0F, 0x81-0x8F, 0xC0-0xDF).
+	pub dma: DualDma,
+	/// Sound Blaster 16 (0x220), OPL3 (0x388), MPU-401 (0x330), PC speaker and gameport (0x201).
+	pub audio: AudioHardware,
 	/// Nanosecond accumulator for 1 kHz UHCI frame processing.
 	usb_frame_ns: u64,
 	/// Nanosecond accumulator for periodic 8042 IRQ1/IRQ12 watchdog re-arming.
@@ -336,6 +342,15 @@ impl Hw {
 		(base..base.saturating_add(crate::vbox_vmmdev::IO_SIZE)).contains(&port)
 	}
 
+	fn audio_port(&self, port: u16) -> bool {
+		let sb = self.audio.sb16.base_port;
+		let mp = self.audio.mpu401.base_port;
+		(sb..=sb + 0x0F).contains(&port)
+			|| (0x388..=0x38B).contains(&port)
+			|| (mp..=mp + 1).contains(&port)
+			|| port == self.audio.gameport.port
+	}
+
 	/// A port access on one of the Device-trait devices; None when no device decodes the
 	/// port at this width (the caller splits it, as memory.ts in16/in32 do).
 	fn dev_in(&mut self, port: u16, size: u8) -> Option<u32> {
@@ -357,6 +372,12 @@ impl Hw {
 		} else if self.vmm_dev_port(port) {
 			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.vmm_dev.port_in(&mut ctx, port, size)
+		} else if DualDma::owns_port(port) {
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.dma.port_in(&mut ctx, port, size)
+		} else if self.audio_port(port) {
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
+			self.audio.port_in(&mut ctx, port, size)
 		} else {
 			return None;
 		};
@@ -383,6 +404,12 @@ impl Hw {
 		} else if self.vmm_dev_port(port) {
 			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.vmm_dev.port_out(&mut ctx, port, size, v)
+		} else if DualDma::owns_port(port) {
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.dma.port_out(&mut ctx, port, size, v)
+		} else if self.audio_port(port) {
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
+			self.audio.port_out(&mut ctx, port, size, v)
 		} else {
 			return false;
 		};
@@ -542,6 +569,10 @@ impl Hw {
 				let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 				self.usb_tablet.process_frame(&mut ctx);
 			}
+		}
+		if self.audio.is_recording() && ns > 0 {
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
+			self.audio.step_recording(&mut ctx, ns as f64 / 1e9);
 		}
 		self.service();
 	}
@@ -1236,6 +1267,8 @@ impl Machine {
 			"inPortMouse": hw.inport_mouse.export(),
 			"usbTablet": hw.usb_tablet.export(),
 			"vmmDev": hw.vmm_dev.export(),
+			"dma": hw.dma.export(),
+			"audio": hw.audio.export(),
 		});
 		snapshot::serialize(&meta, &hw.ram, &hw.svga.vram, &hw.vga.planes)
 	}
@@ -1384,6 +1417,14 @@ impl Machine {
 		if meta["vmmDev"].is_object() {
 			vmm_dev.import(&meta["vmmDev"]);
 		}
+		let mut dma = DualDma::new();
+		if meta["dma"].is_object() {
+			dma.import(&meta["dma"]);
+		}
+		let mut audio = AudioHardware::new(guest_time_ns as f64 / 1000.0);
+		if meta["audio"].is_object() {
+			audio.import(&meta["audio"]);
+		}
 		// Strip VBoxVmmDev (80EE:CAFE) from PCI config space unless Guest Additions already
 		// negotiated with it, so Windows never raises "Found New Hardware: Base System Device".
 		let vmmdev_active = vmm_dev.guest_filter_mask != 0 || vmm_dev.guest_interface_version != 0 || vmm_dev.additions_major != 0;
@@ -1444,6 +1485,8 @@ impl Machine {
 			inport_mouse,
 			usb_tablet,
 			vmm_dev,
+			dma,
+			audio,
 			usb_frame_ns: 0,
 			kbd_watchdog_ns: 0,
 			pit2_gate: false,
@@ -1995,6 +2038,16 @@ impl Machine {
 	pub fn set_legacy_mice_attached(&mut self, attached: bool) {
 		self.board.hw.serial_mouse.set_mouse_attached(attached);
 		self.board.hw.inport_mouse.set_mouse_attached(attached);
+	}
+
+	/// Feeds mono signed 16-bit PCM samples captured from the host microphone into the SB16 ADC.
+	pub fn push_mic_pcm(&mut self, samples: &[i16], sample_rate: u32) {
+		self.board.hw.audio.push_mic_pcm(samples, sample_rate);
+	}
+
+	/// True when the guest has an active unpaused SB16 ADC DMA recording transfer.
+	pub fn is_audio_recording(&self) -> bool {
+		self.board.hw.audio.is_recording()
 	}
 
 	/// Returns the single active mouse transport selected by priority.

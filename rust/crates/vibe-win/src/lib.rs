@@ -42,6 +42,7 @@
 //! - [`wireless_bt`]: `wlanapi`, `bluetooth`/BLE GATT, `winusb`, `portabledeviceapi` WPD/MTP, and `sensors`/`location`.
 
 pub mod accessibility;
+pub mod advapi32_hot;
 pub mod auth_sec;
 pub mod boot;
 pub mod bootloader;
@@ -71,6 +72,7 @@ pub mod net_dlls;
 pub mod netstack;
 pub mod newdev;
 pub mod ntdll;
+pub mod ole32_hot;
 pub mod runtime;
 pub mod services;
 pub mod setup;
@@ -89,4 +91,5 @@ pub mod wininet;
 pub mod winrt;
 pub mod wireless_bt;
 pub mod wmi;
+pub mod ws2_32_hot;
 pub mod xaml_dcomp;
