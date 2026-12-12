@@ -255,6 +255,77 @@ export interface VibeHotExports {
 	hot_io_parse_ntfs_boot?: (bootPtr: number, bootLen: number, outFields: number) => number;
 	hot_io_ntfs_decode_runs?: (runsPtr: number, runsLen: number, startVcn: bigint) => number;
 	hot_io_ntfs_lznt1_decompress?: (inPtr: number, inLen: number) => number;
+	// vibe-win NT executive exports (nt_exec)
+	hot_crypto_sha256?: (dataPtr: number, dataLen: number) => number;
+	hot_crypto_hmac_sha256?: (keyPtr: number, keyLen: number, dataPtr: number, dataLen: number) => number;
+	hot_crypto_aes256_cbc_encrypt?: (
+		keyPtr: number,
+		keyLen: number,
+		ivPtr: number,
+		ivLen: number,
+		ptPtr: number,
+		ptLen: number,
+	) => number;
+	hot_crypto_aes256_cbc_decrypt?: (
+		keyPtr: number,
+		keyLen: number,
+		ivPtr: number,
+		ivLen: number,
+		ctPtr: number,
+		ctLen: number,
+	) => number;
+	hot_crypto_dpapi_protect?: (
+		dataPtr: number,
+		dataLen: number,
+		descPtr: number,
+		descLen: number,
+		entropyPtr: number,
+		entropyLen: number,
+		flags: number,
+	) => number;
+	hot_crypto_dpapi_unprotect?: (
+		blobPtr: number,
+		blobLen: number,
+		entropyPtr: number,
+		entropyLen: number,
+		flags: number,
+	) => number;
+	hot_search_create?: (withDefaults: number) => number;
+	hot_search_destroy?: (handle: number) => void;
+	hot_search_upsert?: (
+		handle: number,
+		idPtr: number,
+		idLen: number,
+		titlePtr: number,
+		titleLen: number,
+		subtitlePtr: number,
+		subtitleLen: number,
+		keywordsPtr: number,
+		keywordsLen: number,
+		category: number,
+		targetPtr: number,
+		targetLen: number,
+		useCount: number,
+		lastUsedMs: bigint,
+	) => number;
+	hot_search_query?: (
+		handle: number,
+		queryPtr: number,
+		queryLen: number,
+		limit: number,
+		categoryMask: number,
+		nowMs: bigint,
+	) => number;
+	hot_wmi_exec_query?: (nsPtr: number, nsLen: number, wqlPtr: number, wqlLen: number) => number;
+	hot_wow64_redirect_fs_path?: (pathPtr: number, pathLen: number, disabled: number) => number;
+	hot_wow64_redirect_reg_path?: (
+		pathPtr: number,
+		pathLen: number,
+		isWow64: number,
+		samDesired: number,
+	) => number;
+	hot_scm_plan_boot_waves?: () => number;
+	hot_boot_pipeline_run?: (eraCode: number) => number;
 }
 
 let cachedExports: VibeHotExports | null = null;

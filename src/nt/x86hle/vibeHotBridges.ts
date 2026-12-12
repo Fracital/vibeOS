@@ -827,3 +827,386 @@ export function hotIoNtfsLznt1Decompress(input: Uint8Array): Uint8Array | null {
 	);
 	return readResultBytes(ex, resLen);
 }
+
+// ---------------------------------------------------------------------------
+// vibe-win NT executive bridges: Crypto, SearchIndexer, WMI, WOW64, SCM, Boot
+// ---------------------------------------------------------------------------
+
+export function hotCryptoSha256(data: Uint8Array): Uint8Array | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_crypto_sha256 || !ex.hot_result_ptr) return null;
+
+	const resLen = withScratchBytes(ex, data, (ptr, len) => ex.hot_crypto_sha256!(ptr, len) | 0);
+	return readResultBytes(ex, resLen);
+}
+
+export function hotCryptoHmacSha256(key: Uint8Array, data: Uint8Array): Uint8Array | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_crypto_hmac_sha256 || !ex.hot_result_ptr) return null;
+
+	const resLen = withScratchBytes(ex, key, (kPtr, kLen) =>
+		withScratchBytes(ex, data, (dPtr, dLen) =>
+			ex.hot_crypto_hmac_sha256!(kPtr, kLen, dPtr, dLen) | 0,
+		),
+	);
+	return readResultBytes(ex, resLen);
+}
+
+export function hotCryptoAes256CbcEncrypt(
+	key: Uint8Array,
+	iv: Uint8Array,
+	plaintext: Uint8Array,
+): Uint8Array | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_crypto_aes256_cbc_encrypt || !ex.hot_result_ptr) return null;
+
+	const resLen = withScratchBytes(ex, key, (kPtr, kLen) =>
+		withScratchBytes(ex, iv, (ivPtr, ivLen) =>
+			withScratchBytes(ex, plaintext, (ptPtr, ptLen) =>
+				ex.hot_crypto_aes256_cbc_encrypt!(kPtr, kLen, ivPtr, ivLen, ptPtr, ptLen) | 0,
+			),
+		),
+	);
+	return readResultBytes(ex, resLen);
+}
+
+export function hotCryptoAes256CbcDecrypt(
+	key: Uint8Array,
+	iv: Uint8Array,
+	ciphertext: Uint8Array,
+): Uint8Array | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_crypto_aes256_cbc_decrypt || !ex.hot_result_ptr) return null;
+
+	const resLen = withScratchBytes(ex, key, (kPtr, kLen) =>
+		withScratchBytes(ex, iv, (ivPtr, ivLen) =>
+			withScratchBytes(ex, ciphertext, (ctPtr, ctLen) =>
+				ex.hot_crypto_aes256_cbc_decrypt!(kPtr, kLen, ivPtr, ivLen, ctPtr, ctLen) | 0,
+			),
+		),
+	);
+	return readResultBytes(ex, resLen);
+}
+
+export interface HotDpapiUnprotected {
+	data: Uint8Array;
+	description: string;
+	flags: number;
+}
+
+export function hotCryptoDpapiProtect(
+	data: Uint8Array,
+	description = '',
+	entropy: Uint8Array | null = null,
+	flags = 0,
+): Uint8Array | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_crypto_dpapi_protect || !ex.hot_result_ptr) return null;
+
+	const descBytes = textEncoder.encode(description);
+	const entBytes = entropy ?? new Uint8Array(0);
+	const resLen = withScratchBytes(ex, data, (dPtr, dLen) =>
+		withScratchBytes(ex, descBytes, (descPtr, descLen) =>
+			withScratchBytes(ex, entBytes, (ePtr, eLen) =>
+				ex.hot_crypto_dpapi_protect!(dPtr, dLen, descPtr, descLen, ePtr, eLen, flags >>> 0) | 0,
+			),
+		),
+	);
+	return readResultBytes(ex, resLen);
+}
+
+export function hotCryptoDpapiUnprotect(
+	blob: Uint8Array,
+	entropy: Uint8Array | null = null,
+	flags = 0,
+): HotDpapiUnprotected | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_crypto_dpapi_unprotect || !ex.hot_result_ptr) return null;
+
+	const entBytes = entropy ?? new Uint8Array(0);
+	const resLen = withScratchBytes(ex, blob, (bPtr, bLen) =>
+		withScratchBytes(ex, entBytes, (ePtr, eLen) =>
+			ex.hot_crypto_dpapi_unprotect!(bPtr, bLen, ePtr, eLen, flags >>> 0) | 0,
+		),
+	);
+	const buf = readResultBytes(ex, resLen);
+	if (!buf || buf.byteLength < 12) return null;
+
+	const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+	const outFlags = dv.getUint32(0, true);
+	const descLen = dv.getUint32(4, true);
+	if (8 + descLen + 4 > buf.byteLength) return null;
+	const description = textDecoder.decode(buf.subarray(8, 8 + descLen));
+	const dataOff = 8 + descLen;
+	const dataLen = dv.getUint32(dataOff, true);
+	if (dataOff + 4 + dataLen > buf.byteLength) return null;
+	const data = buf.slice(dataOff + 4, dataOff + 4 + dataLen);
+	return { data, description, flags: outFlags };
+}
+
+export const HOT_SEARCH_CATEGORY = {
+	Apps: 0,
+	Files: 1,
+	Settings: 2,
+	ControlPanel: 3,
+	StartMenu: 4,
+} as const;
+
+export interface HotSearchDocumentInput {
+	id: string;
+	title: string;
+	subtitle?: string;
+	keywords?: string[];
+	category?: number;
+	target: string;
+	useCount?: number;
+	lastUsedMs?: bigint | number;
+}
+
+export interface HotSearchHit {
+	id: string;
+	title: string;
+	subtitle: string;
+	category: 'Apps' | 'Files' | 'Settings' | 'ControlPanel' | 'StartMenu';
+	target: string;
+	score: number;
+}
+
+export class HotSearchIndexer {
+	private handle: number;
+
+	private constructor(handle: number) {
+		this.handle = handle;
+	}
+
+	static create(withDefaults = true): HotSearchIndexer | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_search_create) return null;
+		const handle = ex.hot_search_create(withDefaults ? 1 : 0) >>> 0;
+		if (handle === 0) return null;
+		return new HotSearchIndexer(handle);
+	}
+
+	upsert(doc: HotSearchDocumentInput): number | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_search_upsert || this.handle === 0) return null;
+
+		const idBytes = textEncoder.encode(doc.id);
+		const titleBytes = textEncoder.encode(doc.title);
+		const subBytes = textEncoder.encode(doc.subtitle ?? '');
+		const kwBytes = textEncoder.encode((doc.keywords ?? []).join('\n'));
+		const targetBytes = textEncoder.encode(doc.target);
+		const cat = (doc.category ?? HOT_SEARCH_CATEGORY.Files) >>> 0;
+		const useCount = (doc.useCount ?? 0) >>> 0;
+		const lastUsedMs = BigInt(doc.lastUsedMs ?? 0);
+
+		const count = withScratchBytes(ex, idBytes, (idPtr, idLen) =>
+			withScratchBytes(ex, titleBytes, (tPtr, tLen) =>
+				withScratchBytes(ex, subBytes, (sPtr, sLen) =>
+					withScratchBytes(ex, kwBytes, (kPtr, kLen) =>
+						withScratchBytes(ex, targetBytes, (tgPtr, tgLen) =>
+							ex.hot_search_upsert!(
+								this.handle,
+								idPtr,
+								idLen,
+								tPtr,
+								tLen,
+								sPtr,
+								sLen,
+								kPtr,
+								kLen,
+								cat,
+								tgPtr,
+								tgLen,
+								useCount,
+								lastUsedMs,
+							) | 0,
+						),
+					),
+				),
+			),
+		);
+		return count < 0 ? null : count;
+	}
+
+	query(
+		text: string,
+		limit = 10,
+		categoryMask = 0,
+		nowMs: bigint | number = 0n,
+	): HotSearchHit[] | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_search_query || !ex.hot_result_ptr || this.handle === 0) return null;
+
+		const qBytes = textEncoder.encode(text);
+		const resLen = withScratchBytes(ex, qBytes, (qPtr, qLen) =>
+			ex.hot_search_query!(
+				this.handle,
+				qPtr,
+				qLen,
+				limit >>> 0,
+				categoryMask >>> 0,
+				BigInt(nowMs),
+			) | 0,
+		);
+		const json = readResultString(ex, resLen);
+		if (json === null) return null;
+		return JSON.parse(json) as HotSearchHit[];
+	}
+
+	destroy(): void {
+		const ex = getVibeHotExports();
+		if (ex && ex.hot_search_destroy && this.handle !== 0) {
+			ex.hot_search_destroy(this.handle);
+		}
+		this.handle = 0;
+	}
+}
+
+export interface HotWmiRow {
+	className: string;
+	namespace: string;
+	properties: Record<string, null | boolean | number | string | string[] | number[]>;
+}
+
+export function hotWmiExecQuery(wql: string, namespace = 'root\\cimv2'): HotWmiRow[] | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_wmi_exec_query || !ex.hot_result_ptr) return null;
+
+	const nsBytes = textEncoder.encode(namespace);
+	const wqlBytes = textEncoder.encode(wql);
+	const resLen = withScratchBytes(ex, nsBytes, (nsPtr, nsLen) =>
+		withScratchBytes(ex, wqlBytes, (wPtr, wLen) =>
+			ex.hot_wmi_exec_query!(nsPtr, nsLen, wPtr, wLen) | 0,
+		),
+	);
+	const json = readResultString(ex, resLen);
+	if (json === null) return null;
+	return JSON.parse(json) as HotWmiRow[];
+}
+
+export const HOT_KEY_WOW64_64KEY = 0x0100;
+export const HOT_KEY_WOW64_32KEY = 0x0200;
+
+export function hotWow64RedirectFsPath(path: string, disabled = false): string | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_wow64_redirect_fs_path || !ex.hot_result_ptr) return null;
+
+	const pathBytes = textEncoder.encode(path);
+	const resLen = withScratchBytes(ex, pathBytes, (pPtr, pLen) =>
+		ex.hot_wow64_redirect_fs_path!(pPtr, pLen, disabled ? 1 : 0) | 0,
+	);
+	return readResultString(ex, resLen);
+}
+
+export function hotWow64RedirectRegPath(
+	path: string,
+	isWow64 = true,
+	samDesired = 0,
+): string | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_wow64_redirect_reg_path || !ex.hot_result_ptr) return null;
+
+	const pathBytes = textEncoder.encode(path);
+	const resLen = withScratchBytes(ex, pathBytes, (pPtr, pLen) =>
+		ex.hot_wow64_redirect_reg_path!(pPtr, pLen, isWow64 ? 1 : 0, samDesired >>> 0) | 0,
+	);
+	return readResultString(ex, resLen);
+}
+
+export interface HotScmBootWavePlan {
+	waves: string[][];
+	cycleWarnings: string[][];
+	skippedDisabled: string[];
+	missingDependencies: [string, string][];
+}
+
+export function hotScmPlanBootWaves(): HotScmBootWavePlan | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_scm_plan_boot_waves || !ex.hot_result_ptr) return null;
+
+	const resLen = ex.hot_scm_plan_boot_waves() | 0;
+	const json = readResultString(ex, resLen);
+	if (json === null) return null;
+	return JSON.parse(json) as HotScmBootWavePlan;
+}
+
+export const HOT_BOOT_ERA = {
+	Win31: 0,
+	Win95: 1,
+	Win98: 2,
+	WinMe: 3,
+	WinNt4: 4,
+	Win2k: 5,
+	WinXp: 6,
+	WinVista: 7,
+	Win7: 8,
+	Win81: 9,
+	Win10: 10,
+	Win11: 11,
+	ReactOs: 12,
+} as const;
+
+export interface HotBootDisplayMode {
+	width: number;
+	height: number;
+	bpp: number;
+	refreshHz: number;
+	driver: string;
+}
+
+export interface HotBootMountedVolume {
+	driveLetter: string;
+	label: string;
+	filesystem: string;
+	totalMb: number;
+	freeMb: number;
+	isSystem: boolean;
+}
+
+export interface HotBootServiceWave {
+	wave: number;
+	svchostGroups: string[];
+	services: string[];
+}
+
+export interface HotBootStep {
+	component: string;
+	detail: string;
+	elapsedUs: number;
+}
+
+export interface HotBootPhase {
+	title: string;
+	status: 'Completed' | 'Skipped' | 'Failed';
+	elapsedUs: number;
+	steps: HotBootStep[];
+}
+
+export interface HotBootReport {
+	era: string;
+	eraCode: number;
+	computerName: string;
+	bootloader: string;
+	zeroGuestBytecode: boolean;
+	shellExecutable: string;
+	shellPid: number;
+	dwmActive: boolean;
+	taskbarLive: boolean;
+	totalBootUs: number;
+	languageIndicator: string;
+	displayMode: HotBootDisplayMode;
+	mountedVolumes: HotBootMountedVolume[];
+	serviceWaves: HotBootServiceWave[];
+	phases: HotBootPhase[];
+}
+
+export function hotBootPipelineRun(eraCode: number): HotBootReport | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_boot_pipeline_run || !ex.hot_result_ptr) return null;
+
+	const resLen = ex.hot_boot_pipeline_run(eraCode >>> 0) | 0;
+	const json = readResultString(ex, resLen);
+	if (json === null) return null;
+	return JSON.parse(json) as HotBootReport;
+}

@@ -465,3 +465,209 @@ test('vibe-io: CRC32, MBR, FAT BPB, NTFS boot, data runs, and LZNT1', () => {
 	assert.ok(decomp);
 	assert.equal(new TextDecoder().decode(decomp), 'hello ntfs');
 });
+
+// ---------------------------------------------------------------------------
+// vibe-win NT executive tests (nt_exec): Crypto, Search, WMI, WOW64, SCM, Boot
+// ---------------------------------------------------------------------------
+
+test('vibe-win nt_exec: crypto SHA-256, HMAC-SHA256, AES-256-CBC, and DPAPI', async () => {
+	const nodeCrypto = await import('node:crypto');
+	const enc = new TextEncoder();
+	const dec = new TextDecoder();
+
+	// SHA-256 ("abc" NIST vector + empty string)
+	const shaAbc = bridges.hotCryptoSha256(enc.encode('abc'));
+	assert.ok(shaAbc && shaAbc.byteLength === 32);
+	assert.equal(
+		Buffer.from(shaAbc).toString('hex'),
+		'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+	);
+
+	const shaEmpty = bridges.hotCryptoSha256(new Uint8Array(0));
+	assert.ok(shaEmpty && shaEmpty.byteLength === 32);
+	assert.equal(
+		Buffer.from(shaEmpty).toString('hex'),
+		'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+	);
+
+	// HMAC-SHA256 verified against Node crypto
+	const hmacKey = enc.encode('vibeos-hmac-secret-key');
+	const hmacMsg = enc.encode('The quick brown fox jumps over the lazy dog');
+	const hmacRes = bridges.hotCryptoHmacSha256(hmacKey, hmacMsg);
+	assert.ok(hmacRes && hmacRes.byteLength === 32);
+	const expectedHmac = nodeCrypto.createHmac('sha256', hmacKey).update(hmacMsg).digest('hex');
+	assert.equal(Buffer.from(hmacRes).toString('hex'), expectedHmac);
+
+	// AES-256-CBC encrypt/decrypt verified against Node crypto
+	const aesKey = new Uint8Array(32).map((_, i) => (i * 7 + 3) & 0xff);
+	const aesIv = new Uint8Array(16).map((_, i) => (i * 11 + 5) & 0xff);
+	const plaintext = enc.encode('vibeOS AES-256-CBC WASM roundtrip payload across multiple blocks!');
+	const ct = bridges.hotCryptoAes256CbcEncrypt(aesKey, aesIv, plaintext);
+	assert.ok(ct && ct.byteLength > plaintext.byteLength && ct.byteLength % 16 === 0);
+
+	const nodeCipher = nodeCrypto.createCipheriv('aes-256-cbc', aesKey, aesIv);
+	const expectedCt = Buffer.concat([nodeCipher.update(plaintext), nodeCipher.final()]);
+	assert.equal(Buffer.from(ct).toString('hex'), expectedCt.toString('hex'));
+
+	const pt = bridges.hotCryptoAes256CbcDecrypt(aesKey, aesIv, ct);
+	assert.ok(pt);
+	assert.equal(dec.decode(pt), dec.decode(plaintext));
+
+	// Bad key length / tampered ciphertext rejected
+	assert.equal(bridges.hotCryptoAes256CbcEncrypt(new Uint8Array(16), aesIv, plaintext), null);
+	const badCt = ct.slice();
+	badCt[badCt.length - 1] ^= 0xff;
+	assert.equal(bridges.hotCryptoAes256CbcDecrypt(aesKey, aesIv, badCt), null);
+
+	// DPAPI protect/unprotect with entropy and scope flags
+	const secret = enc.encode('chrome-dpapi-master-key-0123456789');
+	const entropy = enc.encode('vibeos-app-entropy');
+	const blob = bridges.hotCryptoDpapiProtect(secret, 'Browser Safe Storage', entropy, 0x04);
+	assert.ok(blob && blob.byteLength > secret.byteLength + 32);
+
+	const unp = bridges.hotCryptoDpapiUnprotect(blob, entropy, 0);
+	assert.ok(unp);
+	assert.equal(unp.description, 'Browser Safe Storage');
+	assert.equal(unp.flags, 0x04);
+	assert.equal(dec.decode(unp.data), dec.decode(secret));
+
+	// Wrong entropy or tampered blob fails authentication
+	assert.equal(bridges.hotCryptoDpapiUnprotect(blob, enc.encode('wrong-entropy'), 0), null);
+	const tamperedBlob = blob.slice();
+	tamperedBlob[tamperedBlob.length - 1] ^= 0x01;
+	assert.equal(bridges.hotCryptoDpapiUnprotect(tamperedBlob, entropy, 0), null);
+});
+
+test('vibe-win nt_exec: SearchIndexer create, upsert, ranked query, category mask, destroy', () => {
+	const idx = bridges.HotSearchIndexer.create(true);
+	assert.ok(idx, 'HotSearchIndexer.create should return a handle');
+
+	try {
+		// Query built-in Windows entry
+		const noteHits = idx.query('notepad', 5);
+		assert.ok(noteHits && noteHits.length >= 1);
+		assert.equal(noteHits[0].id, 'app:notepad');
+		assert.equal(noteHits[0].category, 'Apps');
+
+		// Upsert custom document and verify ranking + category filtering
+		const count = idx.upsert({
+			id: 'app:doom',
+			title: 'DOOM Eternal',
+			subtitle: 'Classic FPS',
+			keywords: ['shooter', 'idtech', 'vulkan'],
+			category: bridges.HOT_SEARCH_CATEGORY.Apps,
+			target: 'C:\\Games\\Doom\\doom.exe',
+			useCount: 12,
+			lastUsedMs: 5000n,
+		});
+		assert.ok(count !== null && count >= 12);
+
+		const doomHits = idx.query('doom', 5, 1 << bridges.HOT_SEARCH_CATEGORY.Apps, 6000n);
+		assert.ok(doomHits && doomHits.length >= 1);
+		assert.equal(doomHits[0].id, 'app:doom');
+		assert.equal(doomHits[0].target, 'C:\\Games\\Doom\\doom.exe');
+		assert.ok(doomHits[0].score > 0);
+
+		// Filtering to Settings category excludes the Apps hit
+		const settingsOnly = idx.query('doom', 5, 1 << bridges.HOT_SEARCH_CATEGORY.Settings, 6000n);
+		assert.ok(settingsOnly && settingsOnly.length === 0);
+	} finally {
+		idx.destroy();
+	}
+});
+
+test('vibe-win nt_exec: WMI / WQL queries against CIMv2 system state', () => {
+	const osRows = bridges.hotWmiExecQuery('SELECT Caption, BuildNumber, OSArchitecture FROM Win32_OperatingSystem');
+	assert.ok(osRows && osRows.length === 1);
+	assert.equal(osRows[0].className, 'Win32_OperatingSystem');
+	assert.ok(typeof osRows[0].properties.Caption === 'string');
+	assert.ok(typeof osRows[0].properties.BuildNumber === 'string');
+
+	const procRows = bridges.hotWmiExecQuery("SELECT ProcessId, Name FROM Win32_Process WHERE Name = 'smss.exe'");
+	assert.ok(procRows && procRows.length === 1);
+	assert.equal(procRows[0].properties.Name, 'smss.exe');
+	assert.equal(procRows[0].properties.ProcessId, 340);
+
+	const diskRows = bridges.hotWmiExecQuery("SELECT DeviceID, FileSystem FROM Win32_LogicalDisk WHERE DeviceID = 'C:'");
+	assert.ok(diskRows && diskRows.length === 1);
+	assert.equal(diskRows[0].properties.FileSystem, 'NTFS');
+
+	// Invalid WQL syntax returns null
+	assert.equal(bridges.hotWmiExecQuery('NOT VALID WQL'), null);
+});
+
+test('vibe-win nt_exec: WOW64 file system and registry path redirectors', () => {
+	// File system redirection
+	assert.equal(
+		bridges.hotWow64RedirectFsPath('C:\\Windows\\System32\\kernel32.dll', false),
+		'C:\\Windows\\SysWOW64\\kernel32.dll',
+	);
+	assert.equal(
+		bridges.hotWow64RedirectFsPath('C:\\Windows\\Sysnative\\cmd.exe', false),
+		'C:\\Windows\\System32\\cmd.exe',
+	);
+	assert.equal(
+		bridges.hotWow64RedirectFsPath('C:\\Windows\\System32\\drivers\\etc\\hosts', false),
+		'C:\\Windows\\System32\\drivers\\etc\\hosts',
+	);
+	assert.equal(
+		bridges.hotWow64RedirectFsPath('C:\\Windows\\System32\\kernel32.dll', true),
+		'C:\\Windows\\System32\\kernel32.dll',
+	);
+
+	// Registry redirection
+	assert.equal(
+		bridges.hotWow64RedirectRegPath('HKLM\\SOFTWARE\\Acme\\Widget', true, 0),
+		'HKLM\\SOFTWARE\\Wow6432Node\\Acme\\Widget',
+	);
+	assert.equal(
+		bridges.hotWow64RedirectRegPath('HKLM\\SOFTWARE\\Acme\\Widget', true, bridges.HOT_KEY_WOW64_64KEY),
+		'HKLM\\SOFTWARE\\Acme\\Widget',
+	);
+	assert.equal(
+		bridges.hotWow64RedirectRegPath('HKLM\\SOFTWARE\\Acme\\Widget', false, bridges.HOT_KEY_WOW64_32KEY),
+		'HKLM\\SOFTWARE\\Wow6432Node\\Acme\\Widget',
+	);
+	assert.equal(
+		bridges.hotWow64RedirectRegPath('HKLM\\SOFTWARE\\Classes\\.txt', true, 0),
+		'HKLM\\SOFTWARE\\Classes\\.txt',
+	);
+});
+
+test('vibe-win nt_exec: SCM parallel boot wave planner', () => {
+	const plan = bridges.hotScmPlanBootWaves();
+	assert.ok(plan);
+	assert.ok(Array.isArray(plan.waves) && plan.waves.length >= 2);
+	assert.deepEqual(plan.cycleWarnings, []);
+	const allServices = plan.waves.flat();
+	assert.ok(allServices.includes('RpcSs'), 'RpcSs should appear in SCM boot waves');
+	assert.ok(allServices.length >= 10);
+});
+
+test('vibe-win nt_exec: VibeBootPipeline runs across Windows eras', () => {
+	const xp = bridges.hotBootPipelineRun(bridges.HOT_BOOT_ERA.WinXp);
+	assert.ok(xp);
+	assert.equal(xp.era, 'Windows XP');
+	assert.equal(xp.eraCode, bridges.HOT_BOOT_ERA.WinXp);
+	assert.equal(xp.zeroGuestBytecode, true);
+	assert.equal(xp.taskbarLive, true);
+	assert.equal(xp.dwmActive, false);
+	assert.equal(xp.phases.length, 5);
+	assert.ok(xp.phases.every((p) => p.status === 'Completed'));
+
+	const win10 = bridges.hotBootPipelineRun(bridges.HOT_BOOT_ERA.Win10);
+	assert.ok(win10);
+	assert.equal(win10.era, 'Windows 10');
+	assert.equal(win10.dwmActive, true);
+	assert.equal(win10.displayMode.width, 1280);
+	assert.equal(win10.displayMode.height, 720);
+	assert.ok(win10.serviceWaves.length >= 1);
+	assert.ok(win10.mountedVolumes.length >= 1);
+	assert.ok(win10.shellPid > 0);
+
+	const win11 = bridges.hotBootPipelineRun(bridges.HOT_BOOT_ERA.Win11);
+	assert.ok(win11 && win11.era === 'Windows 11' && win11.dwmActive === true);
+
+	// Invalid era code returns null
+	assert.equal(bridges.hotBootPipelineRun(999), null);
+});
