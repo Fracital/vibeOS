@@ -79,6 +79,8 @@ struct TlbEntry {
 	/// virtual page number + 1, 0 when empty
 	tag: u64,
 	phys: u64,
+	/// generation counter matching System::tlb_gen[tlb_bucket(flags)]
+	epoch: u32,
 	/// TLB_* bits
 	flags: u8,
 }
@@ -93,6 +95,16 @@ const TLB_GLOBAL: u8 = 8;
 const TLB_LARGE: u8 = 16;
 
 const TLB_SIZE: usize = 2048;
+/// Distinct large-page virtual ranges tracked so INVLPG on a 4 KiB page does not evict
+/// unrelated 2 MiB / 4 MiB / 1 GiB kernel mappings.
+const TLB_LARGE_TRACK: usize = 16;
+
+#[inline]
+fn tlb_bucket(flags: u8) -> usize {
+	// bit 3 = TLB_GLOBAL, bit 4 = TLB_LARGE -> 4 buckets:
+	// 0: non-global 4 KiB, 1: global 4 KiB, 2: non-global large, 3: global large
+	((flags >> 3) & 3) as usize
+}
 
 #[derive(Clone)]
 pub struct System {
@@ -144,8 +156,12 @@ pub struct System {
 	pub apic_id: u32,
 	pub cpu_count: u32,
 	tlb: Vec<TlbEntry>,
-	/// Some TLB entry has TLB_LARGE, so INVLPG has to scan.
-	tlb_large: bool,
+	/// Generation counters per (TLB_GLOBAL, TLB_LARGE) bucket; flushes increment in O(1).
+	tlb_gen: [u32; 4],
+	/// Active large-page virtual ranges (base_lin, mask) cached in the TLB.
+	tlb_large_ranges: [(u64, u64); TLB_LARGE_TRACK],
+	/// Number of valid entries in `tlb_large_ranges`, or > TLB_LARGE_TRACK on overflow.
+	tlb_large_count: u8,
 }
 
 impl Default for System {
@@ -188,7 +204,9 @@ impl Default for System {
 			apic_id: 0,
 			cpu_count: 1,
 			tlb: vec![TlbEntry::default(); TLB_SIZE],
-			tlb_large: false,
+			tlb_gen: [1; 4],
+			tlb_large_ranges: [(0, 0); TLB_LARGE_TRACK],
+			tlb_large_count: 0,
 		}
 	}
 }
@@ -214,48 +232,87 @@ impl System {
 		self.efer & EFER_LMA != 0
 	}
 
-	/// Drops every TLB entry, global pages included (CR0 and CR4 paging-mode changes,
-	/// INVPCID type 2, snapshot restore).
-	pub fn flush_tlb(&mut self) {
+	/// Hard-clears the TLB backing array on generation wraparound (once per 2^32 flushes).
+	fn reset_tlb(&mut self) {
 		for e in self.tlb.iter_mut() {
 			e.tag = 0;
+			e.epoch = 0;
 		}
-		self.tlb_large = false;
+		self.tlb_gen = [1; 4];
+		self.tlb_large_count = 0;
 	}
 
-	/// Drops the non-global TLB entries, as a CR3 load does. Without CR4.PGE nothing is
-	/// global and this is a full flush.
+	fn record_large_page(&mut self, base: u64, mask: u64) {
+		let lc = self.tlb_large_count as usize;
+		if lc > TLB_LARGE_TRACK {
+			return;
+		}
+		if self.tlb_large_ranges[..lc].iter().any(|&(b, m)| b == base && m == mask) {
+			return;
+		}
+		if lc < TLB_LARGE_TRACK {
+			self.tlb_large_ranges[lc] = (base, mask);
+			self.tlb_large_count = (lc + 1) as u8;
+		} else {
+			self.tlb_large_count = (TLB_LARGE_TRACK + 1) as u8;
+		}
+	}
+
+	/// Drops every TLB entry, global pages included (CR0 and CR4 paging-mode changes,
+	/// INVPCID type 2, snapshot restore) in O(1).
+	pub fn flush_tlb(&mut self) {
+		for i in 0..4 {
+			let next = self.tlb_gen[i].wrapping_add(1);
+			if next == 0 {
+				self.reset_tlb();
+				return;
+			}
+			self.tlb_gen[i] = next;
+		}
+		self.tlb_large_count = 0;
+	}
+
+	/// Drops the non-global TLB entries, as a CR3 load does, in O(1). Without CR4.PGE
+	/// nothing is global and this is a full flush.
 	pub fn flush_tlb_nonglobal(&mut self) {
 		if self.cr4 & CR4_PGE == 0 {
 			return self.flush_tlb();
 		}
-		let mut large = false;
-		for e in self.tlb.iter_mut() {
-			if e.flags & TLB_GLOBAL == 0 {
-				e.tag = 0;
-			} else if e.tag != 0 && e.flags & TLB_LARGE != 0 {
-				large = true;
+		for i in [0, 2] {
+			let next = self.tlb_gen[i].wrapping_add(1);
+			if next == 0 {
+				self.reset_tlb();
+				return;
 			}
+			self.tlb_gen[i] = next;
 		}
-		self.tlb_large = large;
 	}
 
-	/// INVLPG: drops the page holding `lin`, global or not. A large page is cached in one
-	/// slot per 4 KiB page touched, and INVLPG of any address in it has to drop them all, so
-	/// every large entry goes.
+	/// INVLPG: drops the page holding `lin`, global or not, in O(1). A large page is cached
+	/// in one slot per 4 KiB page touched, and INVLPG of any address inside a tracked large
+	/// page invalidates the large-page buckets in O(1); INVLPG of an unrelated 4 KiB page
+	/// leaves cached large pages intact.
 	pub fn flush_page(&mut self, lin: u64) {
 		let vpn = lin >> 12;
 		let e = &mut self.tlb[(vpn as usize) & (TLB_SIZE - 1)];
 		if e.tag == vpn + 1 {
 			e.tag = 0;
 		}
-		if self.tlb_large {
-			for e in self.tlb.iter_mut() {
-				if e.flags & TLB_LARGE != 0 {
-					e.tag = 0;
+		let lc = self.tlb_large_count as usize;
+		if lc > 0 {
+			let hit = lc > TLB_LARGE_TRACK
+				|| self.tlb_large_ranges[..lc].iter().any(|&(base, mask)| (lin & mask) == base);
+			if hit {
+				for i in [2, 3] {
+					let next = self.tlb_gen[i].wrapping_add(1);
+					if next == 0 {
+						self.reset_tlb();
+						return;
+					}
+					self.tlb_gen[i] = next;
 				}
+				self.tlb_large_count = 0;
 			}
-			self.tlb_large = false;
 		}
 	}
 
@@ -278,7 +335,7 @@ impl System {
 		let vpn = lin >> 12;
 		let slot = (vpn as usize) & (TLB_SIZE - 1);
 		let e = self.tlb[slot];
-		if e.tag == vpn + 1 {
+		if e.tag == vpn + 1 && e.epoch == self.tlb_gen[tlb_bucket(e.flags)] {
 			let ok = (!user || e.flags & TLB_USER != 0)
 				&& (acc != Access::Write || e.flags & TLB_WRITE != 0)
 				&& (acc != Access::Fetch || e.flags & TLB_NX == 0)
@@ -457,10 +514,12 @@ impl System {
 		}
 		if page_size > 0x1000 {
 			flags |= TLB_LARGE;
-			self.tlb_large = true;
+			let mask = !(page_size - 1);
+			self.record_large_page(lin & mask, mask);
 		}
 		let vpn = lin >> 12;
-		self.tlb[slot] = TlbEntry { tag: vpn + 1, phys, flags };
+		let epoch = self.tlb_gen[tlb_bucket(flags)];
+		self.tlb[slot] = TlbEntry { tag: vpn + 1, phys, epoch, flags };
 		Ok(phys | (lin & 0xFFF))
 	}
 }

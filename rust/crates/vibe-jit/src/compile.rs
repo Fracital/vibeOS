@@ -25,6 +25,8 @@ pub const HELPER_DIV64: u32 = 1;
 pub const HELPER_CRC32: u32 = 2;
 pub const HELPER_PDEP_PEXT: u32 = 3;
 pub const HELPER_COMI: u32 = 4;
+pub const HELPER_REP_STOS: u32 = 5;
+pub const HELPER_REP_MOVS: u32 = 6;
 
 const RAX: usize = 0;
 const RCX: usize = 1;
@@ -159,6 +161,17 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 	match ins.mnemonic() {
 		// MOV r/m,Sreg reads a selector; MOV Sreg,r/m (a segment load) stays interpreted
 		Mov if ins.op_count() == 2 && ins.op1_kind() == OpKind::Register && ins.op1_register().is_segment_register() => is_gpr_op(ins, 0),
+		// MOV r, CR0/CR4/CR8 and MOV CR8, r (KeGetCurrentIrql / KeRaiseIrql / KeLowerIrql)
+		Mov if ins.op_count() == 2
+			&& ins.op0_kind() == OpKind::Register
+			&& ins.op1_kind() == OpKind::Register
+			&& matches!(ins.op1_register(), Register::CR0 | Register::CR4 | Register::CR8)
+			&& ins.op0_register().is_gpr() => true,
+		Mov if ins.op_count() == 2
+			&& ins.op0_kind() == OpKind::Register
+			&& ins.op1_kind() == OpKind::Register
+			&& ins.op0_register() == Register::CR8
+			&& ins.op1_register().is_gpr() => true,
 		Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc | Dec | Neg | Not | Mov | Movzx | Movsx | Movsxd | Lea | Xchg | Imul | Mul
 		| Div | Idiv => gpr_ops(ins),
 		Bswap => ins.op_register(0).size() >= 4,
@@ -187,6 +200,26 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Cmpxchg8b | Cmpxchg16b => true,
 		Andn | Bextr | Blsi | Blsmsk | Blsr | Bzhi | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Adcx | Adox | Crc32 => gpr_ops(ins),
 		Swapgs | Rdtsc | Rdtscp | Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase | Ldmxcsr | Stmxcsr | Comiss | Comisd | Ucomiss | Ucomisd => true,
+		Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu | Xorps | Xorpd | Orps | Orpd | Andps | Andpd | Andnps | Andnpd => {
+			ins.op_count() == 2
+				&& (ins.op0_kind() == OpKind::Memory || ins.op0_register().is_xmm())
+				&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
+		}
+		Pxor | Por | Pand | Pandn => {
+			ins.op_count() == 2
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_xmm()
+				&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
+		}
+		Movq | Movd => {
+			ins.op_count() == 2
+				&& ((ins.op0_kind() == OpKind::Register
+					&& ins.op0_register().is_xmm()
+					&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm() || ins.op1_register().is_gpr()))
+					|| (ins.op1_kind() == OpKind::Register
+						&& ins.op1_register().is_xmm()
+						&& (ins.op0_kind() == OpKind::Memory || ins.op0_register().is_gpr())))
+		}
 		Shld | Shrd => gpr_ops(ins) || ins.op2_kind() == OpKind::Register,
 		Salc => true,
 		Pusha | Pushad | Popa | Popad => true,
@@ -383,6 +416,7 @@ struct Tr<'a, 'b> {
 	crc32_sig: SigRef,
 	pdep_sig: SigRef,
 	comi_sig: SigRef,
+	rep_sig: SigRef,
 	mem_base: Option<Value>,
 	mem_size: Option<Value>,
 	cs_limit: u64,
@@ -438,6 +472,7 @@ const OFF_TSC_AUX: i32 = offset_of!(JitState, tsc_aux) as i32;
 const OFF_CPL: i32 = offset_of!(JitState, cpl) as i32;
 const OFF_CR0: i32 = offset_of!(JitState, cr0) as i32;
 const OFF_CR4: i32 = offset_of!(JitState, cr4) as i32;
+const OFF_CR8: i32 = offset_of!(JitState, cr8) as i32;
 const OFF_MXCSR: i32 = offset_of!(JitState, mxcsr) as i32;
 const OFF_MXCSR_MASK: i32 = offset_of!(JitState, mxcsr_mask) as i32;
 const fn off_xmm(i: usize) -> i32 {
@@ -522,6 +557,14 @@ pub(crate) fn translate(
 	comi.params.push(AbiParam::new(types::I32));
 	comi.returns.push(AbiParam::new(types::I64));
 	let comi_sig = b.import_signature(comi);
+	let mut rep_s = Signature::new(CallConv::SystemV);
+	rep_s.params.push(AbiParam::new(types::I64));
+	rep_s.params.push(AbiParam::new(types::I64));
+	rep_s.params.push(AbiParam::new(types::I64));
+	rep_s.params.push(AbiParam::new(types::I64));
+	rep_s.params.push(AbiParam::new(types::I32));
+	rep_s.returns.push(AbiParam::new(types::I64));
+	let rep_sig = b.import_signature(rep_s);
 	let mut probe = Signature::new(CallConv::SystemV);
 	probe.params.push(AbiParam::new(types::I64));
 	probe.params.push(AbiParam::new(types::I64));
@@ -584,6 +627,7 @@ pub(crate) fn translate(
 		crc32_sig,
 		pdep_sig,
 		comi_sig,
+		rep_sig,
 		mem_base,
 		mem_size,
 		cs_limit: st.cs_limit as u64,
@@ -1555,6 +1599,45 @@ impl Tr<'_, '_> {
 		let pos = self.c(size);
 		let neg = self.c(size.wrapping_neg());
 		let step = self.b.ins().select(df, neg, pos);
+		// Bulk page-chunk fast path for forward REP STOS / REP MOVS when count >= 4.
+		if rep && matches!(m, Stosb | Stosw | Stosd | Stosq | Movsb | Movsw | Movsd | Movsq) {
+			let cx = self.gget(RCX, a);
+			let fwd = self.b.ins().icmp_imm_s(IntCC::Equal, df, 0);
+			let big = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, cx, 4);
+			let go_bulk = self.b.ins().band(fwd, big);
+			let bulk_blk = self.b.create_block();
+			let after_bulk = self.b.create_block();
+			self.b.ins().brif(go_bulk, bulk_blk, &[], after_bulk, &[]);
+			self.b.switch_to_block(bulk_blk);
+			let done_elems = if matches!(m, Stosb | Stosw | Stosd | Stosq) {
+				let di = self.gget(RDI, a);
+				let val = self.gget(RAX, bits);
+				let cfg = self.b.ins().iconst(types::I32, (size | ((a as u64) << 8)) as i64);
+				let f = self.sym(RELOC_HELPER, HELPER_REP_STOS);
+				let call = self.b.ins().call_indirect(self.rep_sig, f, &[self.st, di, cx, val, cfg]);
+				self.b.inst_results(call)[0]
+			} else {
+				let si = self.gget(RSI, a);
+				let di = self.gget(RDI, a);
+				let cfg = self.b.ins().iconst(types::I32, (size | ((a as u64) << 8) | ((src_seg as u64) << 16)) as i64);
+				let f = self.sym(RELOC_HELPER, HELPER_REP_MOVS);
+				let call = self.b.ins().call_indirect(self.rep_sig, f, &[self.st, si, di, cx, cfg]);
+				self.b.inst_results(call)[0]
+			};
+			let delta = if size == 1 { done_elems } else { self.b.ins().ishl_imm_s(done_elems, size.trailing_zeros() as i64) };
+			if matches!(m, Movsb | Movsw | Movsd | Movsq) {
+				let si = self.gget(RSI, a);
+				let nsi = self.b.ins().iadd(si, delta);
+				self.gset(RSI, a, nsi);
+			}
+			let di = self.gget(RDI, a);
+			let ndi = self.b.ins().iadd(di, delta);
+			self.gset(RDI, a, ndi);
+			let ncx = self.b.ins().isub(cx, done_elems);
+			self.gset(RCX, a, ncx);
+			self.b.ins().jump(after_bulk, &[]);
+			self.b.switch_to_block(after_bulk);
+		}
 		let head = self.b.create_block();
 		let body = self.b.create_block();
 		let done = self.b.create_block();
@@ -1734,6 +1817,13 @@ impl Tr<'_, '_> {
 		match m {
 			Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test => self.alu2(),
 			Inc | Dec | Neg | Not => self.alu1(),
+			Mov if ins.op0_kind() == OpKind::Register
+				&& ins.op1_kind() == OpKind::Register
+				&& (ins.op0_register() == Register::CR8
+					|| matches!(ins.op1_register(), Register::CR0 | Register::CR4 | Register::CR8)) =>
+			{
+				self.mov_cr();
+			}
 			Mov | Movzx => {
 				let v = self.read_op(1);
 				self.write_op(0, v);
@@ -1958,6 +2048,9 @@ impl Tr<'_, '_> {
 			}
 			Ldmxcsr | Stmxcsr => self.mxcsr_op(m == Ldmxcsr),
 			Comiss | Comisd | Ucomiss | Ucomisd => self.comi(m),
+			Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu => self.sse_mov128(matches!(m, Movaps | Movapd | Movdqa)),
+			Movq | Movd => self.sse_mov_dq(m == Movq),
+			Pxor | Xorps | Xorpd | Por | Orps | Orpd | Pand | Andps | Andpd | Pandn | Andnps | Andnpd => self.sse_bitop(m),
 			Movbe => {
 				let w = self.op_bits(0).max(self.op_bits(1));
 				let v = self.read_op(1);
@@ -2931,6 +3024,143 @@ impl Tr<'_, '_> {
 		self.check(ok_or_xm, UD);
 		self.check(ok, XM);
 		self.set_arith(res);
+	}
+
+	fn mov_cr(&mut self) {
+		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
+		let ok = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
+		self.check(ok, GP);
+		let w = if self.is64() { 64 } else { 32 };
+		if self.ins.op0_register() == Register::CR8 {
+			let src = reg_loc(self.ins.op_register(1)).0;
+			let v = self.gget(src, w);
+			let v = self.b.ins().band_imm_s(v, 0xF);
+			self.b.ins().store(mf(), v, self.st, OFF_CR8);
+		} else {
+			let off = match self.ins.op_register(1) {
+				Register::CR0 => OFF_CR0,
+				Register::CR4 => OFF_CR4,
+				_ => OFF_CR8,
+			};
+			let v = self.b.ins().load(types::I64, mf(), self.st, off);
+			let dst = reg_loc(self.ins.op_register(0)).0;
+			self.gset(dst, w, v);
+		}
+	}
+
+	fn load_xmm(&mut self, r: usize) -> (Value, Value) {
+		let lo = self.b.ins().load(types::I64, mf(), self.st, off_xmm(r));
+		let hi = self.b.ins().load(types::I64, mf(), self.st, off_xmm(r) + 8);
+		(lo, hi)
+	}
+
+	fn store_xmm(&mut self, r: usize, lo: Value, hi: Value) {
+		self.b.ins().store(mf(), lo, self.st, off_xmm(r));
+		self.b.ins().store(mf(), hi, self.st, off_xmm(r) + 8);
+	}
+
+	fn check_sse_align(&mut self, lin: Value) {
+		let mis = self.b.ins().band_imm_s(lin, 15);
+		let aligned = self.b.ins().icmp_imm_s(IntCC::Equal, mis, 0);
+		let mxcsr = self.b.ins().uload32(mf(), self.st, OFF_MXCSR);
+		let mm = self.b.ins().band_imm_s(mxcsr, 1 << 17);
+		let mm_ok = self.b.ins().icmp_imm_s(IntCC::NotEqual, mm, 0);
+		let ok = self.b.ins().bor(aligned, mm_ok);
+		self.check(ok, GP);
+	}
+
+	fn sse_mov128(&mut self, aligned: bool) {
+		self.check_sse_enabled();
+		if self.ins.op0_kind() == OpKind::Memory {
+			let r1 = self.ins.op_register(1) as usize - Register::XMM0 as usize;
+			let a = self.mem_lin(16, None);
+			if aligned {
+				self.check_sse_align(a);
+			}
+			let (lo, hi) = self.load_xmm(r1);
+			self.mem_write_block(a, 8, &[lo, hi]);
+		} else {
+			let r0 = self.ins.op_register(0) as usize - Register::XMM0 as usize;
+			let (lo, hi) = if self.ins.op1_kind() == OpKind::Memory {
+				let a = self.mem_lin(16, None);
+				if aligned {
+					self.check_sse_align(a);
+				}
+				self.mem_read_16(a)
+			} else {
+				let r1 = self.ins.op_register(1) as usize - Register::XMM0 as usize;
+				self.load_xmm(r1)
+			};
+			self.store_xmm(r0, lo, hi);
+		}
+	}
+
+	fn sse_mov_dq(&mut self, quad: bool) {
+		self.check_sse_enabled();
+		let n = if quad { 8 } else { 4 };
+		if self.ins.op0_kind() == OpKind::Register && self.ins.op0_register().is_xmm() {
+			let r0 = self.ins.op_register(0) as usize - Register::XMM0 as usize;
+			let lo = match self.ins.op1_kind() {
+				OpKind::Register if self.ins.op1_register().is_xmm() => {
+					let r1 = self.ins.op_register(1) as usize - Register::XMM0 as usize;
+					self.b.ins().load(types::I64, mf(), self.st, off_xmm(r1))
+				}
+				OpKind::Memory => {
+					let a = self.mem_lin(n as u64, None);
+					self.mem_read(a, n)
+				}
+				_ => self.read_op(1),
+			};
+			let z = self.c(0);
+			self.store_xmm(r0, lo, z);
+		} else {
+			let r1 = self.ins.op_register(1) as usize - Register::XMM0 as usize;
+			let lo = if quad {
+				self.b.ins().load(types::I64, mf(), self.st, off_xmm(r1))
+			} else {
+				self.b.ins().uload32(mf(), self.st, off_xmm(r1))
+			};
+			if self.ins.op0_kind() == OpKind::Memory {
+				let a = self.mem_lin(n as u64, None);
+				self.mem_write(a, n, lo);
+			} else {
+				self.write_op(0, lo);
+			}
+		}
+	}
+
+	fn sse_bitop(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
+		self.check_sse_enabled();
+		let r0 = self.ins.op_register(0) as usize - Register::XMM0 as usize;
+		if matches!(m, Pxor | Xorps | Xorpd)
+			&& self.ins.op1_kind() == OpKind::Register
+			&& self.ins.op_register(1) == self.ins.op_register(0)
+		{
+			let z = self.c(0);
+			self.store_xmm(r0, z, z);
+			return;
+		}
+		let (slo, shi) = if self.ins.op1_kind() == OpKind::Memory {
+			let a = self.mem_lin(16, None);
+			self.check_sse_align(a);
+			self.mem_read_16(a)
+		} else {
+			let r1 = self.ins.op_register(1) as usize - Register::XMM0 as usize;
+			self.load_xmm(r1)
+		};
+		let (dlo, dhi) = self.load_xmm(r0);
+		let (lo, hi) = match m {
+			Pxor | Xorps | Xorpd => (self.b.ins().bxor(dlo, slo), self.b.ins().bxor(dhi, shi)),
+			Por | Orps | Orpd => (self.b.ins().bor(dlo, slo), self.b.ins().bor(dhi, shi)),
+			Pand | Andps | Andpd => (self.b.ins().band(dlo, slo), self.b.ins().band(dhi, shi)),
+			_ => {
+				let ndlo = self.b.ins().bnot(dlo);
+				let ndhi = self.b.ins().bnot(dhi);
+				(self.b.ins().band(ndlo, slo), self.b.ins().band(ndhi, shi))
+			}
+		};
+		self.store_xmm(r0, lo, hi);
 	}
 }
 

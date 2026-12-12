@@ -588,3 +588,106 @@ fn xsetbv_validation() {
 	run(&mut cpu, &mut bus, &[0x0F, 0x01, 0xD1]).unwrap();
 	assert_eq!(cpu.sys.xcr0, 7);
 }
+
+#[test]
+fn large_global_pages_survive_unrelated_invlpg_and_cr3_switches() {
+	let (mut cpu, mut bus) = machine();
+	// Map a 2 MiB global kernel page at 0x20_0000 -> phys 0x20_0000 (P|W|PS|G)
+	// and a 4 KiB non-global user page at 0x20000 -> phys 0x20000 (P|W|U)
+	cpu.sys.cr4 |= CR4_PGE;
+	bus.put64(PD + 8, 0x20_0000 | 0x183); // PDE[1]: 2 MiB large + Global
+	bus.put64(PT + (0x20000 >> 12) * 8, 0x20000 | 7);
+	bus.put64(0x20_0000, 0xDEAD_BEEF_CAFE_BABE);
+	bus.put64(0x20000, 0x1111_2222_3333_4444);
+
+	// Warm both entries in the TLB
+	assert_eq!(cpu.sys.translate(&mut bus, 0x20_0000, Access::Read, 0).unwrap(), 0x20_0000);
+	assert_eq!(cpu.sys.translate(&mut bus, 0x20000, Access::Read, 0).unwrap(), 0x20000);
+
+	// Unmap both in the page tables behind the TLB's back
+	bus.put64(PD + 8, 0);
+	bus.put64(PT + (0x20000 >> 12) * 8, 0);
+
+	// 1. INVLPG on the unrelated 4 KiB page drops 0x20000 but keeps the 2 MiB kernel page hot!
+	cpu.sys.flush_page(0x20000);
+	assert!(cpu.sys.translate(&mut bus, 0x20000, Access::Read, 0).is_err());
+	assert_eq!(cpu.sys.translate(&mut bus, 0x20_0000, Access::Read, 0).unwrap(), 0x20_0000);
+
+	// 2. Repeated CR3 reloads (context switches) also keep the 2 MiB global page hot!
+	for _ in 0..16 {
+		cpu.sys.flush_tlb_nonglobal();
+	}
+	assert_eq!(cpu.sys.translate(&mut bus, 0x20_0000, Access::Read, 0).unwrap(), 0x20_0000);
+
+	// 3. INVLPG inside the 2 MiB page drops it immediately
+	cpu.sys.flush_page(0x20_1234);
+	assert!(cpu.sys.translate(&mut bus, 0x20_0000, Access::Read, 0).is_err());
+}
+
+#[test]
+fn bulk_rep_stos_and_rep_movs_are_bit_exact() {
+	let (mut cpu, mut bus) = machine();
+	// Map 8 contiguous writable pages at 0x20000..0x28000 and 0x30000..0x38000
+	for p in (0x20000u64..0x28000).step_by(0x1000) {
+		bus.put64(PT + (p >> 12) * 8, p | 3);
+	}
+	for p in (0x30000u64..0x38000).step_by(0x1000) {
+		bus.put64(PT + (p >> 12) * 8, p | 3);
+	}
+	// Make sure Flat has enough backing memory
+	bus.0.resize(0x40000, 0);
+
+	// 1. Unaligned multi-page REP STOSD (F3 AB): 2500 dwords (10000 bytes) starting at 0x20003
+	cpu.gpr[RAX] = 0x1234_5678;
+	cpu.gpr[7] = 0x20003; // RDI
+	cpu.gpr[RCX] = 2500;
+	let ic0 = cpu.sys.icount;
+	run(&mut cpu, &mut bus, &[0xF3, 0xAB]).unwrap();
+	assert_eq!(cpu.gpr[RCX], 0);
+	assert_eq!(cpu.gpr[7], 0x20003 + 2500 * 4);
+	assert_eq!(cpu.sys.icount, ic0); // step() doesn't bump icount; run_step() bumps by 1
+	for i in 0..2500usize {
+		let off = 0x20003 + i * 4;
+		let v = u32::from_le_bytes(bus.0[off..off + 4].try_into().unwrap());
+		assert_eq!(v, 0x1234_5678, "mismatch at dword {i}");
+	}
+	assert_eq!(bus.0[0x20002], 0);
+	assert_eq!(bus.0[0x20003 + 10000], 0);
+
+	// 2. Unaligned multi-page REP MOVSB (F3 A4): copy 10000 bytes from 0x20003 to 0x30005
+	for i in 0..10000usize {
+		bus.0[0x20003 + i] = ((i * 73 + 19) & 0xFF) as u8;
+	}
+	cpu.gpr[6] = 0x20003; // RSI
+	cpu.gpr[7] = 0x30005; // RDI
+	cpu.gpr[RCX] = 10000;
+	run(&mut cpu, &mut bus, &[0xF3, 0xA4]).unwrap();
+	assert_eq!(cpu.gpr[RCX], 0);
+	assert_eq!(cpu.gpr[6], 0x20003 + 10000);
+	assert_eq!(cpu.gpr[7], 0x30005 + 10000);
+	assert_eq!(&bus.0[0x30005..0x30005 + 10000], &bus.0[0x20003..0x20003 + 10000]);
+
+	// 3. Forward overlapping REP MOVSB (src=0x30000, dst=0x30001, count=32): must repeat byte 0!
+	bus.0[0x30000] = 0xA5;
+	for i in 1..33 {
+		bus.0[0x30000 + i] = i as u8;
+	}
+	cpu.gpr[6] = 0x30000;
+	cpu.gpr[7] = 0x30001;
+	cpu.gpr[RCX] = 32;
+	run(&mut cpu, &mut bus, &[0xF3, 0xA4]).unwrap();
+	assert_eq!(cpu.gpr[RCX], 0);
+	assert_eq!(&bus.0[0x30000..0x30021], &[0xA5u8; 33]);
+
+	// 4. Precise page-fault commit on REP STOSB crossing into unmapped page 0x28000
+	bus.put64(PT + (0x28000 >> 12) * 8, 0);
+	cpu.sys.flush_page(0x28000);
+	cpu.gpr[RAX] = 0xCC;
+	cpu.gpr[7] = 0x27F00;
+	cpu.gpr[RCX] = 0x200; // 0x100 bytes mapped, then 0x28000 unmapped -> #PF
+	assert_eq!(run(&mut cpu, &mut bus, &[0xF3, 0xAA]), Err(vector::PF));
+	assert_eq!(cpu.sys.cr2, 0x28000);
+	assert_eq!(cpu.gpr[7], 0x28000);
+	assert_eq!(cpu.gpr[RCX], 0x100);
+	assert_eq!(&bus.0[0x27F00..0x28000], &[0xCCu8; 0x100]);
+}

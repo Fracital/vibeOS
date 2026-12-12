@@ -1338,6 +1338,18 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		Ok(())
 	}
 
+	fn max_chunk_elems(&self, seg: usize, off: u64, lin: u64, size: u64, asz: u32) -> u64 {
+		let max_page = (0x1000 - (lin & 0xFFF)) / size;
+		let max_off = if self.is64() {
+			mask(asz)
+		} else {
+			(self.cpu.seg[seg].limit as u64).min(mask(asz))
+		};
+		let rem = max_off - off;
+		let max_seg = if rem == u64::MAX { u64::MAX / size } else { (rem + 1) / size };
+		max_page.min(max_seg)
+	}
+
 	fn string(&mut self) -> Result<(), Fault> {
 		use Mnemonic::*;
 		let m = self.ins.mnemonic();
@@ -1349,15 +1361,116 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		let rep = f3 || f2;
 		let compares = matches!(m, Cmpsb | Cmpsw | Cmpsd | Cmpsq | Scasb | Scasw | Scasd | Scasq);
 		let src_seg = seg_index(self.ins.memory_segment());
-		let step = if self.flag(DF) { size.wrapping_neg() } else { size };
+		let df = self.flag(DF);
+		let step = if df { size.wrapping_neg() } else { size };
 		// a 32-bit address size in 64-bit mode writes the index registers zero-extended
 		let wbits = a;
+		let paging = self.cpu.sys.cr0 & CR0_PG != 0;
+		let mut bulk_buf = [0u8; 4096];
+		let mut stos_filled = 0usize;
 		loop {
-			if rep && self.gget(RCX, a) == 0 {
+			let count = if rep { self.gget(RCX, a) } else { 1 };
+			if rep && count == 0 {
 				break;
 			}
 			let si = self.gget(RSI, a);
 			let di = self.gget(RDI, a);
+			// Bulk page-chunk fast path for forward REP MOVS / REP STOS on RAM pages.
+			if rep && !df && count >= 2 {
+				match m {
+					Stosb | Stosw | Stosd | Stosq => {
+						let d_lin = self.linear(ES, di, size)?;
+						let d_phys = if paging { self.xlate(d_lin, Access::Write)? } else { d_lin };
+						let chunk_elems = count.min(self.max_chunk_elems(ES, di, d_lin, size, a));
+						if chunk_elems >= 2 {
+							let chunk_bytes = (chunk_elems * size) as usize;
+							let mut probe = [0u8; 1];
+							if self.bus.peek(d_phys, &mut probe) {
+								if chunk_bytes > stos_filled {
+									let v = self.gget(RAX, bits);
+									match size {
+										1 => bulk_buf[stos_filled..chunk_bytes].fill(v as u8),
+										2 => {
+											let pat = (v as u16).to_le_bytes();
+											if pat == [0, 0] {
+												bulk_buf[stos_filled..chunk_bytes].fill(0);
+											} else {
+												for c in bulk_buf[stos_filled..chunk_bytes].chunks_exact_mut(2) {
+													c.copy_from_slice(&pat);
+												}
+											}
+										}
+										4 => {
+											let pat = (v as u32).to_le_bytes();
+											if pat == [0; 4] {
+												bulk_buf[stos_filled..chunk_bytes].fill(0);
+											} else {
+												for c in bulk_buf[stos_filled..chunk_bytes].chunks_exact_mut(4) {
+													c.copy_from_slice(&pat);
+												}
+											}
+										}
+										_ => {
+											let pat = v.to_le_bytes();
+											if pat == [0; 8] {
+												bulk_buf[stos_filled..chunk_bytes].fill(0);
+											} else {
+												for c in bulk_buf[stos_filled..chunk_bytes].chunks_exact_mut(8) {
+													c.copy_from_slice(&pat);
+												}
+											}
+										}
+									}
+									stos_filled = chunk_bytes;
+								}
+								if self.bus.write(d_phys, &bulk_buf[..chunk_bytes]) {
+									self.gset(RDI, wbits, di.wrapping_add(chunk_bytes as u64) & mask(a));
+									let c = count - chunk_elems;
+									self.gset(RCX, wbits, c);
+									self.cpu.journal.clear();
+									self.cpu.checkpoint = Some((self.cpu.gpr, self.ip, self.cpu.rflags));
+									if c == 0 {
+										break;
+									}
+									continue;
+								}
+							}
+						}
+					}
+					Movsb | Movsw | Movsd | Movsq => {
+						let s_lin = self.linear(src_seg, si, size)?;
+						let s_phys = if paging { self.xlate(s_lin, Access::Read)? } else { s_lin };
+						let d_lin = self.linear(ES, di, size)?;
+						let d_phys = if paging { self.xlate(d_lin, Access::Write)? } else { d_lin };
+						let chunk_elems = count
+							.min(self.max_chunk_elems(src_seg, si, s_lin, size, a))
+							.min(self.max_chunk_elems(ES, di, d_lin, size, a));
+						if chunk_elems >= 2 {
+							let chunk_bytes = (chunk_elems * size) as usize;
+							// Forward overlap (s_phys < d_phys < s_phys + chunk_bytes) repeats
+							// earlier elements in element-by-element order; keep slow path there.
+							let no_hazard = d_phys <= s_phys || d_phys >= s_phys.wrapping_add(chunk_bytes as u64);
+							let mut probe = [0u8; 1];
+							if no_hazard && self.bus.peek(s_phys, &mut probe) && self.bus.peek(d_phys, &mut probe) {
+								let slice = &mut bulk_buf[..chunk_bytes];
+								if self.bus.read(s_phys, slice) && self.bus.write(d_phys, slice) {
+									self.gset(RSI, wbits, si.wrapping_add(chunk_bytes as u64) & mask(a));
+									self.gset(RDI, wbits, di.wrapping_add(chunk_bytes as u64) & mask(a));
+									let c = count - chunk_elems;
+									self.gset(RCX, wbits, c);
+									self.cpu.journal.clear();
+									self.cpu.checkpoint = Some((self.cpu.gpr, self.ip, self.cpu.rflags));
+									if c == 0 {
+										break;
+									}
+									continue;
+								}
+							}
+						}
+					}
+					_ => {}
+				}
+			}
 			let mut uses_si = false;
 			let mut uses_di = false;
 			match m {
@@ -1409,7 +1522,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			if !rep {
 				break;
 			}
-			let c = self.gget(RCX, a).wrapping_sub(1) & mask(a);
+			let c = count.wrapping_sub(1) & mask(a);
 			self.gset(RCX, wbits, c);
 			// this iteration is architecturally complete: a fault in a later one keeps it
 			self.cpu.journal.clear();

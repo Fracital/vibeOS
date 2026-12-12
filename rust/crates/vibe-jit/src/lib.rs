@@ -157,6 +157,7 @@ pub struct JitState {
 	pub cpl: u32,
 	pub cr0: u64,
 	pub cr4: u64,
+	pub cr8: u64,
 	pub mxcsr: u32,
 	pub mxcsr_mask: u32,
 	pub xmm: [u128; 16],
@@ -196,6 +197,7 @@ impl JitState {
 			cpl: 3,
 			cr0: 0x11,
 			cr4: (1 << 9) | (1 << 10),
+			cr8: 0,
 			mxcsr: 0x1F80,
 			mxcsr_mask: 0xFFFF,
 			xmm: [0; 16],
@@ -270,6 +272,168 @@ pub fn lazy_arith(l: &LazyFlags) -> u64 {
 		_ => (0, 0, 0),
 	};
 	f | cf * CF | of * OF | af * AF
+}
+
+unsafe extern "C" fn helper_rep_stos(st: *mut JitState, di: u64, count: u64, val: u64, cfg: u32) -> u64 {
+	let st = unsafe { &*st };
+	let size = (cfg & 0xFF) as u64;
+	let asz = (cfg >> 8) & 0xFF;
+	let is64 = st.mode == 64;
+	let amask = mask(asz);
+	let es_base = if is64 { 0 } else { st.seg_base[ES] };
+	let max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
+	let mut buf = [0u8; 4096];
+	let mut filled = 0usize;
+	let mut done = 0u64;
+	while done < count {
+		let cur_di = di.wrapping_add(done.wrapping_mul(size)) & amask;
+		if cur_di > max_off || max_off - cur_di < size - 1 {
+			break;
+		}
+		let d_lin = if is64 {
+			let top = (cur_di as i64) >> 47;
+			if top != 0 && top != -1 {
+				break;
+			}
+			cur_di
+		} else {
+			es_base.wrapping_add(cur_di) & 0xFFFF_FFFF
+		};
+		let max_page = (0x1000 - (d_lin & 0xFFF)) / size;
+		let rem_off = max_off - cur_di;
+		let max_seg = if rem_off == u64::MAX { u64::MAX / size } else { (rem_off + 1) / size };
+		let chunk_elems = (count - done).min(max_page).min(max_seg);
+		if chunk_elems == 0 {
+			break;
+		}
+		let chunk_bytes = (chunk_elems * size) as usize;
+		if chunk_bytes > filled {
+			match size {
+				1 => buf[filled..chunk_bytes].fill(val as u8),
+				2 => {
+					let pat = (val as u16).to_le_bytes();
+					if pat == [0, 0] {
+						buf[filled..chunk_bytes].fill(0);
+					} else {
+						for c in buf[filled..chunk_bytes].chunks_exact_mut(2) {
+							c.copy_from_slice(&pat);
+						}
+					}
+				}
+				4 => {
+					let pat = (val as u32).to_le_bytes();
+					if pat == [0; 4] {
+						buf[filled..chunk_bytes].fill(0);
+					} else {
+						for c in buf[filled..chunk_bytes].chunks_exact_mut(4) {
+							c.copy_from_slice(&pat);
+						}
+					}
+				}
+				_ => {
+					let pat = val.to_le_bytes();
+					if pat == [0; 8] {
+						buf[filled..chunk_bytes].fill(0);
+					} else {
+						for c in buf[filled..chunk_bytes].chunks_exact_mut(8) {
+							c.copy_from_slice(&pat);
+						}
+					}
+				}
+			}
+			filled = chunk_bytes;
+		}
+		if let Some(bw) = st.bus_write {
+			if unsafe { bw(st.bus_ctx, d_lin, buf.as_ptr(), chunk_bytes as u32) } != 0 {
+				break;
+			}
+		} else {
+			if st.mem_base.is_null() || d_lin.checked_add(chunk_bytes as u64).is_none_or(|e| e > st.mem_size) {
+				break;
+			}
+			unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), st.mem_base.add(d_lin as usize), chunk_bytes) };
+		}
+		done += chunk_elems;
+	}
+	done
+}
+
+unsafe extern "C" fn helper_rep_movs(st: *mut JitState, si: u64, di: u64, count: u64, cfg: u32) -> u64 {
+	let st = unsafe { &*st };
+	let size = (cfg & 0xFF) as u64;
+	let asz = (cfg >> 8) & 0xFF;
+	let src_seg = ((cfg >> 16) & 0xFF) as usize;
+	let is64 = st.mode == 64;
+	let amask = mask(asz);
+	let s_base = if is64 {
+		if src_seg == FS || src_seg == GS { st.seg_base[src_seg] } else { 0 }
+	} else {
+		st.seg_base[src_seg]
+	};
+	let d_base = if is64 { 0 } else { st.seg_base[ES] };
+	let s_max_off = if is64 { amask } else { (st.seg_limit[src_seg] as u64).min(amask) };
+	let d_max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
+	let mut buf = [0u8; 4096];
+	let mut done = 0u64;
+	while done < count {
+		let cur_si = si.wrapping_add(done.wrapping_mul(size)) & amask;
+		let cur_di = di.wrapping_add(done.wrapping_mul(size)) & amask;
+		if cur_si > s_max_off || s_max_off - cur_si < size - 1 || cur_di > d_max_off || d_max_off - cur_di < size - 1 {
+			break;
+		}
+		let s_lin = if is64 {
+			let a = s_base.wrapping_add(cur_si);
+			let top = (a as i64) >> 47;
+			if top != 0 && top != -1 {
+				break;
+			}
+			a
+		} else {
+			s_base.wrapping_add(cur_si) & 0xFFFF_FFFF
+		};
+		let d_lin = if is64 {
+			let a = d_base.wrapping_add(cur_di);
+			let top = (a as i64) >> 47;
+			if top != 0 && top != -1 {
+				break;
+			}
+			a
+		} else {
+			d_base.wrapping_add(cur_di) & 0xFFFF_FFFF
+		};
+		let s_page = (0x1000 - (s_lin & 0xFFF)) / size;
+		let d_page = (0x1000 - (d_lin & 0xFFF)) / size;
+		let s_rem = s_max_off - cur_si;
+		let d_rem = d_max_off - cur_di;
+		let s_seg_max = if s_rem == u64::MAX { u64::MAX / size } else { (s_rem + 1) / size };
+		let d_seg_max = if d_rem == u64::MAX { u64::MAX / size } else { (d_rem + 1) / size };
+		let chunk_elems = (count - done).min(s_page).min(d_page).min(s_seg_max).min(d_seg_max);
+		if chunk_elems == 0 {
+			break;
+		}
+		let chunk_bytes = (chunk_elems * size) as usize;
+		if d_lin > s_lin && d_lin < s_lin.wrapping_add(chunk_bytes as u64) {
+			break;
+		}
+		if let (Some(br), Some(bw)) = (st.bus_read, st.bus_write) {
+			if unsafe { br(st.bus_ctx, s_lin, buf.as_mut_ptr(), chunk_bytes as u32) } != 0 {
+				break;
+			}
+			if unsafe { bw(st.bus_ctx, d_lin, buf.as_ptr(), chunk_bytes as u32) } != 0 {
+				break;
+			}
+		} else {
+			if st.mem_base.is_null()
+				|| s_lin.checked_add(chunk_bytes as u64).is_none_or(|e| e > st.mem_size)
+				|| d_lin.checked_add(chunk_bytes as u64).is_none_or(|e| e > st.mem_size)
+			{
+				break;
+			}
+			unsafe { std::ptr::copy(st.mem_base.add(s_lin as usize), st.mem_base.add(d_lin as usize), chunk_bytes) };
+		}
+		done += chunk_elems;
+	}
+	done
 }
 
 unsafe extern "C" fn helper_materialize(st: *mut JitState) {
@@ -938,6 +1102,8 @@ impl Jit {
 				(compile::RELOC_HELPER, compile::HELPER_CRC32) => helper_crc32 as *const () as u64,
 				(compile::RELOC_HELPER, compile::HELPER_PDEP_PEXT) => helper_pdep_pext as *const () as u64,
 				(compile::RELOC_HELPER, compile::HELPER_COMI) => helper_comi as *const () as u64,
+				(compile::RELOC_HELPER, compile::HELPER_REP_STOS) => helper_rep_stos as *const () as u64,
+				(compile::RELOC_HELPER, compile::HELPER_REP_MOVS) => helper_rep_movs as *const () as u64,
 				_ => panic!("vibe-jit: unknown relocation {ns}:{idx}"),
 			};
 			code[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());

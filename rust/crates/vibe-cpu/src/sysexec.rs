@@ -166,7 +166,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		self.fault_code(vector::GP, code)
 	}
 
-	fn xlate(&mut self, lin: u64, acc: Access) -> Result<u64, Fault> {
+	pub(super) fn xlate(&mut self, lin: u64, acc: Access) -> Result<u64, Fault> {
 		let cpl = self.cpu.sys.cpl;
 		// SMAP lets EFLAGS.AC open user pages to explicit supervisor accesses, and to implicit
 		// ones (descriptor tables, TSS) below CPL 3 only

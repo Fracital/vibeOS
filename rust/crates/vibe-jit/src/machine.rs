@@ -483,6 +483,7 @@ impl BlockExecutor for JitExecutor {
 		st.cpl = cpu.sys.cpl as u32;
 		st.cr0 = cpu.sys.cr0;
 		st.cr4 = cpu.sys.cr4;
+		st.cr8 = cpu.sys.cr8;
 		st.mxcsr = cpu.fpu.mxcsr;
 		st.mxcsr_mask = if cpu.amd { 0x2_FFFF } else { 0xFFFF };
 		st.xmm = cpu.fpu.xmm;
@@ -533,7 +534,9 @@ impl BlockExecutor for JitExecutor {
 		cpu.seg[vibe_cpu::FS].base = st.seg_base[vibe_cpu::FS];
 		cpu.seg[vibe_cpu::GS].base = st.seg_base[vibe_cpu::GS];
 		cpu.sys.kernel_gs_base = st.kernel_gs_base;
+		cpu.sys.cr8 = st.cr8;
 		cpu.fpu.mxcsr = st.mxcsr;
+		cpu.fpu.xmm = st.xmm;
 		cpu.sys.icount = cpu.sys.icount.wrapping_add(retired);
 		cpu.sys.inhibit = false;
 		STATS.jit_insns.fetch_add(retired, Ordering::Relaxed);

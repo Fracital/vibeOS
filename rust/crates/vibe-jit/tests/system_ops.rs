@@ -210,3 +210,132 @@ fn ldmxcsr_stmxcsr_and_ucomiss_ucomisd() {
 	});
 	assert_eq!(exit, Exit::Fault(7));
 }
+
+#[test]
+fn mov_cr0_cr4_cr8_and_cpl_check() {
+	// mov rax, cr8; mov rbx, cr0; mov rcx, cr4; mov rdx, 0x1F; mov cr8, rdx; mov rsi, cr8; ud2
+	let code = [
+		0x44, 0x0F, 0x20, 0xC0, // mov rax, cr8
+		0x0F, 0x20, 0xC3, // mov rbx, cr0
+		0x0F, 0x20, 0xE1, // mov rcx, cr4
+		0x48, 0xC7, 0xC2, 0x1F, 0x00, 0x00, 0x00, // mov rdx, 0x1F
+		0x44, 0x0F, 0x22, 0xC2, // mov cr8, rdx
+		0x44, 0x0F, 0x20, 0xC6, // mov rsi, cr8
+		0x0F, 0x0B, // ud2
+	];
+	let (st, _, exit) = run_flat(&code, 64, |st, _| {
+		st.cpl = 0;
+		st.cr0 = 0x8005_0033;
+		st.cr4 = 0x0000_06F8;
+		st.cr8 = 2;
+	});
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.gpr[0], 2); // RAX = old CR8
+	assert_eq!(st.gpr[3], 0x8005_0033); // RBX = CR0
+	assert_eq!(st.gpr[1], 0x0000_06F8); // RCX = CR4
+	assert_eq!(st.cr8, 0xF); // CR8 masked to 4 bits
+	assert_eq!(st.gpr[6], 0xF); // RSI = new CR8
+
+	// CPL 3 must raise #GP (13) on MOV RAX, CR8 and MOV CR8, RAX
+	let (_, _, exit) = run_flat(&[0x44, 0x0F, 0x20, 0xC0], 64, |st, _| {
+		st.cpl = 3;
+	});
+	assert_eq!(exit, Exit::Fault(13));
+	let (_, _, exit) = run_flat(&[0x44, 0x0F, 0x22, 0xC0], 64, |st, _| {
+		st.cpl = 3;
+	});
+	assert_eq!(exit, Exit::Fault(13));
+}
+
+#[test]
+fn sse_moves_and_bitwise_ops_and_alignment() {
+	// movdqu xmm0, [rsi]; pxor xmm1, xmm1; movq xmm2, rax; movd xmm3, ebx;
+	// por xmm1, xmm0; pand xmm1, xmm2; movaps [rdi], xmm1; movq rdx, xmm1; movd ecx, xmm3; ud2
+	let code = [
+		0xF3, 0x0F, 0x6F, 0x06, // movdqu xmm0, [rsi]
+		0x66, 0x0F, 0xEF, 0xC9, // pxor xmm1, xmm1
+		0x66, 0x48, 0x0F, 0x6E, 0xD0, // movq xmm2, rax
+		0x66, 0x0F, 0x6E, 0xDB, // movd xmm3, ebx
+		0x66, 0x0F, 0xEB, 0xC8, // por xmm1, xmm0
+		0x66, 0x0F, 0xDB, 0xCA, // pand xmm1, xmm2
+		0x0F, 0x29, 0x0F, // movaps [rdi], xmm1
+		0x66, 0x48, 0x0F, 0x7E, 0xCA, // movq rdx, xmm1
+		0x66, 0x0F, 0x7E, 0xD9, // movd ecx, xmm3
+		0x0F, 0x0B, // ud2
+	];
+	let (st, mem, exit) = run_flat(&code, 64, |st, mem| {
+		st.gpr[6] = 0x2003; // RSI (unaligned!)
+		st.gpr[7] = 0x2020; // RDI (16-byte aligned)
+		st.gpr[0] = 0x00FF_00FF_00FF_00FF; // RAX
+		st.gpr[3] = 0xCAFE_BABE; // RBX
+		st.xmm[1] = u128::MAX;
+		let src: u128 = 0x1122_3344_5566_7788_99AA_BBCC_DDEE_FF00;
+		mem[0x2003..0x2013].copy_from_slice(&src.to_le_bytes());
+	});
+	assert_eq!(exit, Exit::Fault(6));
+	let expected_lo = 0x99AA_BBCC_DDEE_FF00u64 & 0x00FF_00FF_00FF_00FFu64;
+	assert_eq!(st.xmm[1], expected_lo as u128);
+	assert_eq!(st.xmm[3], 0xCAFE_BABEu128);
+	assert_eq!(st.gpr[2], expected_lo);
+	assert_eq!(st.gpr[1], 0xCAFE_BABE);
+	assert_eq!(u128::from_le_bytes(mem[0x2020..0x2030].try_into().unwrap()), expected_lo as u128);
+
+	// Unaligned MOVAPS raises #GP (13)
+	let (_, _, exit) = run_flat(&[0x0F, 0x28, 0x06], 64, |st, _| {
+		st.gpr[6] = 0x2008;
+	});
+	assert_eq!(exit, Exit::Fault(13));
+
+	// Unaligned MOVAPS succeeds when AMD MXCSR.MM (bit 17) is set
+	let (st, _, exit) = run_flat(&[0x0F, 0x28, 0x06, 0x0F, 0x0B], 64, |st, mem| {
+		st.gpr[6] = 0x2008;
+		st.mxcsr |= 1 << 17;
+		mem[0x2008..0x2018].copy_from_slice(&0xDEAD_BEEF_u128.to_le_bytes());
+	});
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.xmm[0], 0xDEAD_BEEF_u128);
+}
+
+#[test]
+fn bulk_rep_stos_and_movs_in_jit() {
+	// rep stosd (F3 AB); ud2
+	let (st, mem, exit) = run_flat(&[0xF3, 0xAB, 0x0F, 0x0B], 64, |st, _| {
+		st.gpr[0] = 0xA1B2_C3D4;
+		st.gpr[7] = 0x2004;
+		st.gpr[1] = 1500;
+	});
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.gpr[1], 0);
+	assert_eq!(st.gpr[7], 0x2004 + 1500 * 4);
+	for i in 0..1500usize {
+		let off = 0x2004 + i * 4;
+		assert_eq!(u32::from_le_bytes(mem[off..off + 4].try_into().unwrap()), 0xA1B2_C3D4);
+	}
+
+	// rep movsb (F3 A4) across multiple pages + forward overlap test
+	let (st, mem, exit) = run_flat(&[0xF3, 0xA4, 0x0F, 0x0B], 64, |st, mem| {
+		for i in 0..5000usize {
+			mem[0x2003 + i] = ((i * 31 + 7) & 0xFF) as u8;
+		}
+		st.gpr[6] = 0x2003;
+		st.gpr[7] = 0x4005;
+		st.gpr[1] = 5000;
+	});
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.gpr[1], 0);
+	assert_eq!(&mem[0x4005..0x4005 + 5000], &mem[0x2003..0x2003 + 5000]);
+
+	// Forward overlap (src=0x2000, dst=0x2001, count=16) must repeat byte 0
+	let (st, mem, exit) = run_flat(&[0xF3, 0xA4, 0x0F, 0x0B], 64, |st, mem| {
+		mem[0x2000] = 0x5A;
+		for i in 1..17 {
+			mem[0x2000 + i] = i as u8;
+		}
+		st.gpr[6] = 0x2000;
+		st.gpr[7] = 0x2001;
+		st.gpr[1] = 16;
+	});
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.gpr[1], 0);
+	assert_eq!(&mem[0x2000..0x2011], &[0x5Au8; 17]);
+}
