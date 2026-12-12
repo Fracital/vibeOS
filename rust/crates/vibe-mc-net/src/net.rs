@@ -47,7 +47,7 @@ pub struct Shared {
 	pub online: AtomicUsize,
 	pub sample: Mutex<Vec<(String, u128)>>,
 	pub game: Mutex<mpsc::Sender<Event>>,
-	next_conn: AtomicU64,
+	pub(crate) next_conn: AtomicU64,
 }
 
 impl Shared {
@@ -56,7 +56,7 @@ impl Shared {
 		Arc::new(Shared { config, key, online: AtomicUsize::new(0), sample: Mutex::new(Vec::new()), game: Mutex::new(game), next_conn: AtomicU64::new(1) })
 	}
 
-	fn send(&self, ev: Event) {
+	pub(crate) fn send(&self, ev: Event) {
 		let _ = self.game.lock().unwrap().send(ev);
 	}
 }
@@ -82,7 +82,8 @@ fn chat_text(s: &str) -> serde_json::Value {
 
 pub async fn serve(shared: Arc<Shared>) -> io::Result<()> {
 	let listener = TcpListener::bind(shared.config.bind).await?;
-	eprintln!("vibe-mc: listening on {} (Minecraft Java {}, protocols {}, TCP and WebSocket)", shared.config.bind, version::RANGE_NAME, version::protocol_list());
+	let modern: Vec<String> = crate::mcdata::JAVA_VERSIONS.iter().map(|(p, n)| format!("{n} ({p})")).collect();
+	eprintln!("vibe-mc: listening on {} (Minecraft Java {}, protocols {}, and {}; TCP and WebSocket)", shared.config.bind, version::RANGE_NAME, version::protocol_list(), modern.join(", "));
 	loop {
 		let (stream, addr) = listener.accept().await?;
 		let _ = stream.set_nodelay(true);
@@ -172,7 +173,7 @@ async fn accept_websocket(shared: Arc<Shared>, stream: TcpStream, addr: SocketAd
 	res
 }
 
-struct PacketReader<R> {
+pub(crate) struct PacketReader<R> {
 	r: R,
 	buf: Vec<u8>,
 	start: usize,
@@ -212,7 +213,7 @@ impl<R: AsyncRead + Unpin> PacketReader<R> {
 	}
 
 	/// The next packet with framing and compression removed: VarInt id and fields.
-	async fn next(&mut self) -> io::Result<Vec<u8>> {
+	pub(crate) async fn next(&mut self) -> io::Result<Vec<u8>> {
 		loop {
 			let pending = &self.buf[self.start..];
 			if let Some((len, n)) = peek_varint(pending).map_err(io::Error::other)? {
@@ -297,8 +298,9 @@ async fn writer<W: AsyncWrite + Unpin>(mut w: W, mut rx: UnboundedReceiver<Out>)
 			match msg {
 				Out::Packet(p) => frame_into(&mut buf, &p, None, threshold),
 				Out::Chunk(c) => {
-					let f = chunk::frame_as(&c, format);
-					frame_into(&mut buf, &f.payload, Some(&f.compressed), threshold);
+					for f in chunk::frames_as(&c, format).iter() {
+						frame_into(&mut buf, &f.payload, Some(&f.compressed), threshold);
+					}
 				}
 				Out::Raw(b) => buf.extend_from_slice(&b),
 				Out::Compression(t) => threshold = Some(t),
@@ -388,9 +390,11 @@ async fn handle<R: AsyncRead + Unpin>(shared: &Arc<Shared>, reader: &mut PacketR
 async fn status<R: AsyncRead + Unpin>(shared: &Shared, reader: &mut PacketReader<R>, tx: &OutTx, protocol: i32) -> io::Result<()> {
 	// a supported client sees its own version, so the server list shows it as compatible; any
 	// other is told the range and shown as incompatible
-	let (vname, vproto) = match version::lookup(protocol) {
-		Some(v) => (v.name, v.protocol),
-		None => (version::RANGE_NAME, PROTOCOL_VERSION),
+	let modern = crate::mcdata::JAVA_VERSIONS.iter().find(|(p, _)| *p == protocol);
+	let (vname, vproto) = match (version::lookup(protocol), modern) {
+		(Some(v), _) => (v.name, v.protocol),
+		(None, Some((p, n))) => (*n, *p),
+		(None, None) => (version::RANGE_NAME, PROTOCOL_VERSION),
 	};
 	for _ in 0..2 {
 		let p = reader.next().await?;
@@ -424,7 +428,7 @@ async fn status<R: AsyncRead + Unpin>(shared: &Shared, reader: &mut PacketReader
 }
 
 fn unsupported_message(protocol: i32) -> String {
-	let names: Vec<&str> = version::SUPPORTED.iter().map(|v| v.name).collect();
+	let names: Vec<&str> = version::SUPPORTED.iter().map(|v| v.name).chain(crate::mcdata::JAVA_VERSIONS.iter().map(|(_, n)| *n)).collect();
 	format!("This server accepts Minecraft {} ({}); your client speaks protocol {protocol}.", version::RANGE_NAME, names.join(", "))
 }
 
@@ -444,9 +448,11 @@ async fn login<R: AsyncRead + Unpin>(shared: &Arc<Shared>, reader: &mut PacketRe
 		return Err(io::Error::other("expected Login Start"));
 	}
 	let name = r.string(16).map_err(|e| io::Error::other(e.0))?;
-	let Some(ver) = version::lookup(protocol) else {
+	let legacy = version::lookup(protocol);
+	let modern = if legacy.is_none() { crate::mcdata::java(protocol) } else { None };
+	if legacy.is_none() && modern.is_none() {
 		return Err(login_disconnect(tx, &unsupported_message(protocol)));
-	};
+	}
 	if !valid_name(&name) {
 		return Err(login_disconnect(tx, "Invalid player name"));
 	}
@@ -464,7 +470,10 @@ async fn login<R: AsyncRead + Unpin>(shared: &Arc<Shared>, reader: &mut PacketRe
 	let (uuid, name, properties) = if must_auth {
 		let key = shared.key.as_ref().expect("server key exists when auth is not offline");
 		let verify: [u8; 4] = rand::random();
-		let _ = tx.send(Out::Packet(Packet::new(0x01).string("").prefixed(&key.public_der).prefixed(&verify).build()));
+		let req = Packet::new(0x01).string("").prefixed(&key.public_der).prefixed(&verify);
+		// 1.20.5 added "should authenticate" at the end
+		let req = if protocol >= 766 { req.bool(true) } else { req };
+		let _ = tx.send(Out::Packet(req.build()));
 		let p = reader.next().await?;
 		let mut r = Reader::new(&p);
 		if r.varint().ok() != Some(1) {
@@ -501,6 +510,9 @@ async fn login<R: AsyncRead + Unpin>(shared: &Arc<Shared>, reader: &mut PacketRe
 		let _ = tx.send(Out::Compression(t));
 		reader.threshold = Some(t);
 	}
+	let Some(ver) = legacy else {
+		return crate::modern::session(shared, reader, tx, modern.unwrap(), uuid, name, properties, addr, must_auth).await;
+	};
 	let _ = tx.send(Out::Packet(Packet::new(0x02).string(&proto::uuid_string(uuid)).string(&name).build()));
 	let _ = tx.send(Out::Format(ver.chunk));
 	let conn = shared.next_conn.fetch_add(1, Ordering::Relaxed);
@@ -512,7 +524,7 @@ async fn login<R: AsyncRead + Unpin>(shared: &Arc<Shared>, reader: &mut PacketRe
 	);
 	let teleport = Arc::new(Mutex::new(None));
 	let sink = NetSink::new(tx.clone(), ver, teleport.clone());
-	shared.send(Event::Join { conn, name, uuid, properties, sink });
+	shared.send(Event::Join { conn, name, uuid, properties, sink: Box::new(sink) });
 	let res = play(shared, reader, tx, conn, ver, &teleport).await;
 	shared.send(Event::Leave { conn });
 	res
@@ -686,6 +698,8 @@ pub async fn serve_vlan(shared: Arc<Shared>, url: String, room: String, name: St
 		vlan::encode_txt(&[
 			("game", "minecraft".into()),
 			("edition", "bedrock".into()),
+			("version", crate::mcdata::BEDROCK_VERSION.into()),
+			("protocol", crate::mcdata::BEDROCK_PROTOCOL.to_string()),
 			("motd", s.config.motd.clone()),
 			("players", s.online.load(Ordering::Relaxed).to_string()),
 			("max", s.config.max_players.to_string()),
@@ -695,9 +709,9 @@ pub async fn serve_vlan(shared: Arc<Shared>, url: String, room: String, name: St
 		vlan::encode_txt(&[
 			("game", "minecraft".into()),
 			("edition", "java".into()),
-			("version", version::RANGE_NAME.into()),
+			("version", "1.8-1.21.11".into()),
 			("protocol", PROTOCOL_VERSION.to_string()),
-			("protocols", version::protocol_list()),
+			("protocols", format!("{},{}", version::protocol_list(), crate::mcdata::JAVA_VERSIONS.iter().map(|(p, _)| p.to_string()).collect::<Vec<_>>().join(","))),
 			("motd", s.config.motd.clone()),
 			("players", s.online.load(Ordering::Relaxed).to_string()),
 			("max", s.config.max_players.to_string()),

@@ -7,9 +7,10 @@
 //!         [--bedrock-port 19132|off] [--bedrock-protocol N] [--bedrock-version TEXT]
 //! ```
 //!
-//! Java clients from 1.8 to 1.12.2 connect on the TCP port. Bedrock clients find the server
-//! (LAN discovery and server list pings) and log in on UDP `--bedrock-port` of the same address;
-//! `--bedrock-protocol` and `--bedrock-version` only set what the pong advertises.
+//! Java clients from 1.8 to 1.12.2 and 1.16.5, 1.20.1, 1.20.4, 1.20.6, 1.21.1, 1.21.4 and
+//! 1.21.11 connect on the TCP port. Bedrock 1.26.60 clients find the server (LAN discovery and
+//! server list pings) and play on UDP `--bedrock-port` of the same address; `--bedrock-protocol`
+//! and `--bedrock-version` only change what the pong advertises.
 //!
 //! `--vlan` also hosts the server on that Wisp relay's virtual LAN (holyWisp extension 0xE6):
 //! the public lobby unless `--vlan-room` names a room. `--vlan-key` keeps the client key (default

@@ -222,27 +222,46 @@ pub static SB_1_12_1: [Option<Sb>; 0x30] = sb_table(&[
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChunkFormat {
 	/// 1.8: two bytes per block, little-endian, and a 16-bit section mask
-	V1_8 = 0,
+	V1_8,
 	/// 1.9 to 1.9.2: palette sections, no block entity list
-	V1_9 = 1,
+	V1_9,
 	/// 1.9.4: the block entity list follows the data
-	V1_9_4 = 2,
-	V1_10 = 3,
-	V1_11 = 4,
-	V1_12 = 5,
+	V1_9_4,
+	V1_10,
+	V1_11,
+	V1_12,
+	/// a Java version from 1.13 on, by its index in `mcdata::JAVA_VERSIONS`
+	Modern(u8),
+	/// Bedrock Level Chunk
+	Bedrock,
 }
 
-pub const CHUNK_FORMATS: usize = 6;
+pub const CHUNK_FORMATS: usize = 6 + crate::mcdata::JAVA_VERSIONS.len() + 1;
 
 impl ChunkFormat {
-	/// The Minecraft minor version whose blocks the format may carry (8 to 12).
+	/// The Minecraft minor version whose blocks the format may carry (8 to 12); the modern
+	/// formats map every 1.12 block themselves.
 	pub fn block_level(self) -> u8 {
 		match self {
 			ChunkFormat::V1_8 => 8,
 			ChunkFormat::V1_9 | ChunkFormat::V1_9_4 => 9,
 			ChunkFormat::V1_10 => 10,
 			ChunkFormat::V1_11 => 11,
-			ChunkFormat::V1_12 => 12,
+			_ => 12,
+		}
+	}
+
+	/// The format's place in a snapshot's frame cache.
+	pub fn slot(self) -> usize {
+		match self {
+			ChunkFormat::V1_8 => 0,
+			ChunkFormat::V1_9 => 1,
+			ChunkFormat::V1_9_4 => 2,
+			ChunkFormat::V1_10 => 3,
+			ChunkFormat::V1_11 => 4,
+			ChunkFormat::V1_12 => 5,
+			ChunkFormat::Modern(i) => 6 + i as usize,
+			ChunkFormat::Bedrock => CHUNK_FORMATS - 1,
 		}
 	}
 }

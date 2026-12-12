@@ -1,7 +1,8 @@
 //! Headless Java Edition client for testing servers: server list ping, offline login, chunk
 //! reception and decoding, walking, and block breaking and placing, as any of protocols 47
-//! (1.8.x), 107 to 110 (1.9.x), 210 (1.10.x), 315 and 316 (1.11.x), 338 and 340 (1.12.x) with
-//! `--protocol N` (340 by default).
+//! (1.8.x), 107 to 110 (1.9.x), 210 (1.10.x), 315 and 316 (1.11.x), 338 and 340 (1.12.x), and
+//! 754 (1.16.5), 763 (1.20.1), 765 (1.20.4), 766 (1.20.6), 767 (1.21.1), 769 (1.21.4) and 774
+//! (1.21.11) through the generated protocol tables, with `--protocol N` (340 by default).
 //!
 //! ```text
 //! cargo run --release -p vibe-mc-net --example bot -- ping tcp://127.0.0.1:25565
@@ -24,7 +25,9 @@ use flate2::read::ZlibDecoder;
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::Message;
+use vibe_mc_net::mcdata::JavaData;
 use vibe_mc_net::proto::{BlockPos, Packet, Reader, peek_varint, put_varint};
+use vibe_mc_net::protodef::V;
 
 /// Microseconds since the Unix epoch, for `--trace` lines two bots on one host can line up.
 fn now_us() -> u128 {
@@ -533,6 +536,209 @@ async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, s
 	Ok(())
 }
 
+/// Joins as a Java client from 1.13 on (1.16.5 to 1.21.11), speaking through the same protocol
+/// tables the server reads (generated from minecraft-data), so this checks the server's use of
+/// them: login, configuration, Join Game, chunks, movement, digging, placing and chat.
+async fn modern_join(target: &str, name: &str, d: &'static JavaData, walk: u32, build: bool, stay: u64) -> io::Result<()> {
+	let bad = |e: vibe_mc_net::proto::ProtoError| io::Error::other(e.0);
+	let t0 = Instant::now();
+	let mut c = connect(target, 2, d.protocol).await?;
+	let enc = |state: &str, name: &str, v: V| d.proto.encode(state, "toServer", name, &v);
+	c.send(enc("login", "login_start", V::obj([("username", name.into()), ("playerUUID", V::U128(vibe_mc_net::auth::offline_uuid(name)))])).map_err(bad)?).await?;
+	loop {
+		let p = c.recv().await?;
+		let (n, v) = d.proto.decode("login", "toClient", &p).map_err(bad)?;
+		match n.as_str() {
+			"compress" => c.threshold = Some(v.get("threshold").and_then(V::i).unwrap_or(0) as usize),
+			"disconnect" => return Err(io::Error::other(format!("disconnected during login: {:?}", v.get("reason")))),
+			"success" => {
+				println!("login success as {} with Minecraft {} (protocol {}) after {:.1} ms", v.get("username").and_then(V::s).unwrap_or(""), d.name, d.protocol, t0.elapsed().as_secs_f64() * 1e3);
+				break;
+			}
+			_ => {}
+		}
+	}
+	let settings = V::obj([("locale", "en_us".into()), ("viewDistance", 8.into()), ("chatColors", true.into()), ("skinParts", 0x7F.into()), ("mainHand", 1.into())]);
+	if d.has("configuration", "toClient", "finish_configuration") {
+		c.send(enc("login", "login_acknowledged", V::obj([])).map_err(bad)?).await?;
+		c.send(enc("configuration", "settings", settings.clone()).map_err(bad)?).await?;
+		let mut registries = 0;
+		loop {
+			let p = c.recv().await?;
+			let (n, v) = d.proto.decode("configuration", "toClient", &p).map_err(bad)?;
+			match n.as_str() {
+				"select_known_packs" => c.send(enc("configuration", "select_known_packs", v).map_err(bad)?).await?,
+				"registry_data" => registries += 1,
+				"feature_flags" => println!("configuration: feature flags {:?}", v.get("features")),
+				"keep_alive" => c.send(enc("configuration", "keep_alive", v).map_err(bad)?).await?,
+				"disconnect" => return Err(io::Error::other(format!("disconnected during configuration: {:?}", v.get("reason")))),
+				"finish_configuration" => {
+					println!("configuration: {registries} registry packets, finished after {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
+					c.send(enc("configuration", "finish_configuration", V::obj([])).map_err(bad)?).await?;
+					break;
+				}
+				_ => {}
+			}
+		}
+	} else {
+		c.send(enc("play", "settings", settings).map_err(bad)?).await?;
+	}
+	let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+	let (mut x, mut y, mut z) = (0.0f64, 0.0f64, 0.0f64);
+	let mut have_pos = false;
+	let mut walked = 0u32;
+	let mut built = !build;
+	let mut seq = 1i64;
+	let mut last_step = Instant::now();
+	let deadline = Instant::now() + Duration::from_secs(stay.max(5) + 10);
+	let mut stay_until: Option<Instant> = None;
+	let with_ground = |mut v: V| {
+		v.set("onGround", true.into());
+		v.set("flags", V::obj([("onGround", true.into())]));
+		v
+	};
+	while Instant::now() < deadline {
+		let p = match tokio::time::timeout(Duration::from_millis(50), c.recv()).await {
+			Ok(r) => r?,
+			Err(_) => Vec::new(),
+		};
+		if !p.is_empty() {
+			let (n, v) = match d.proto.decode("play", "toClient", &p) {
+				Ok(x) => x,
+				Err(_) => continue,
+			};
+			*counts.entry(n.clone()).or_default() += 1;
+			match n.as_str() {
+				"kick_disconnect" => return Err(io::Error::other(format!("kicked: {:?}", v.get("reason")))),
+				"keep_alive" => c.send(enc("play", "keep_alive", v).map_err(bad)?).await?,
+				"login" => println!("join game: entity {}", v.get("entityId").and_then(V::i).unwrap_or(0)),
+				"position" => {
+					x = v.get("x").and_then(V::f).unwrap_or(0.0);
+					y = v.get("y").and_then(V::f).unwrap_or(0.0);
+					z = v.get("z").and_then(V::f).unwrap_or(0.0);
+					let tid = v.get("teleportId").and_then(V::i).unwrap_or(0);
+					c.send(enc("play", "teleport_confirm", V::obj([("teleportId", tid.into())])).map_err(bad)?).await?;
+					c.send(enc("play", "position_look", with_ground(V::obj([("x", x.into()), ("y", y.into()), ("z", z.into()), ("yaw", 0.0f32.into()), ("pitch", 0.0f32.into())]))).map_err(bad)?).await?;
+					println!("position ({x:.2}, {y:.2}, {z:.2}) teleport {tid}");
+					have_pos = true;
+				}
+				"map_chunk" => {
+					if (v.get("x"), v.get("z")) == (Some(&V::I(0)), Some(&V::I(0))) {
+						if let Some(V::B(data)) = v.get("chunkData") {
+							let column = modern_column(d, data);
+							println!("chunk (0, 0): {} data bytes, state ids at x 0 z 0 from y 0 up: {column:?}; the server's table says bedrock {}, dirt {}, grass {}", data.len(), d.block(7 << 4), d.block(3 << 4), d.block(2 << 4));
+						}
+					}
+				}
+				"block_change" => println!("block change at ({}, {}, {}) to state {}", v.at("location/x").and_then(V::i).unwrap_or(0), v.at("location/y").and_then(V::i).unwrap_or(0), v.at("location/z").and_then(V::i).unwrap_or(0), v.get("type").and_then(V::i).unwrap_or(-1)),
+				"system_chat" | "chat" => {
+					let t = v.get("content").or_else(|| v.get("message")).cloned().unwrap_or_default();
+					let t = match t {
+						V::S(s) => s,
+						V::Nbt(Some(tag)) => format!("{tag:?}"),
+						other => format!("{other:?}"),
+					};
+					println!("chat: {t}");
+				}
+				"named_entity_spawn" | "spawn_entity" => println!("player entity {} spawned", v.get("entityId").and_then(V::i).unwrap_or(0)),
+				"player_info" => {
+					if let Some(V::A(items)) = v.get("data") {
+						for it in items {
+							if let Some(nm) = it.get("name").or_else(|| it.at("player/name")).and_then(V::s) {
+								println!("player list adds {nm}");
+							}
+						}
+					}
+				}
+				_ => {}
+			}
+		}
+		if !have_pos || last_step.elapsed() < Duration::from_millis(50) {
+			continue;
+		}
+		last_step = Instant::now();
+		if walked < walk {
+			x += 0.2;
+			walked += 1;
+			c.send(enc("play", "position", with_ground(V::obj([("x", x.into()), ("y", y.into()), ("z", z.into())]))).map_err(bad)?).await?;
+			if walked == walk {
+				println!("walked to ({x:.2}, {y:.2}, {z:.2})");
+			}
+			continue;
+		}
+		if !built {
+			built = true;
+			let below = BlockPos::new(x.floor() as i32 + 2, y as i32 - 1, z.floor() as i32);
+			let loc = |p: BlockPos| V::obj([("x", p.x.into()), ("y", p.y.into()), ("z", p.z.into())]);
+			c.send(enc("play", "block_dig", V::obj([("status", 0.into()), ("location", loc(below)), ("face", 1.into()), ("sequence", seq.into())])).map_err(bad)?).await?;
+			seq += 1;
+			for at in [BlockPos::new(below.x, below.y - 1, below.z), BlockPos::new(below.x + 1, below.y, below.z)] {
+				let place = V::obj([("hand", 0.into()), ("location", loc(at)), ("direction", 1.into()), ("cursorX", 0.5f32.into()), ("cursorY", 1.0f32.into()), ("cursorZ", 0.5f32.into()), ("sequence", seq.into())]);
+				c.send(enc("play", "block_place", place).map_err(bad)?).await?;
+				seq += 1;
+			}
+			let msg = format!("built a block with Minecraft {}", d.name);
+			let chat = if d.has("play", "toServer", "chat_message") {
+				enc("play", "chat_message", V::obj([("message", msg.as_str().into()), ("timestamp", 0.into()), ("salt", 0.into())]))
+			} else {
+				enc("play", "chat", V::obj([("message", msg.as_str().into())]))
+			};
+			c.send(chat.map_err(bad)?).await?;
+			println!("broke ({}, {}, {}), placed it back and placed one on ({}, {}, {})", below.x, below.y, below.z, below.x + 1, below.y, below.z);
+			continue;
+		}
+		let until = *stay_until.get_or_insert_with(|| Instant::now() + Duration::from_secs(stay));
+		if Instant::now() >= until {
+			break;
+		}
+	}
+	let summary: Vec<String> = counts.iter().map(|(k, v)| format!("{k}x{v}")).collect();
+	println!("packets: {}", summary.join(" "));
+	println!("chunks received: {}", counts.get("map_chunk").copied().unwrap_or(0));
+	Ok(())
+}
+
+/// State ids at x 0, z 0 for y 0 to 5 from a Chunk Data payload, decoded independently of the
+/// server's encoder: section by section, palettes and packed longs.
+fn modern_column(d: &JavaData, data: &[u8]) -> Vec<u32> {
+	let mut r = Reader::new(data);
+	let old = d.protocol < 757;
+	let prefixed = d.protocol < 770;
+	let skip = if old { 0 } else { ((0 - d.min_y) / 16) as usize };
+	let read_container = |r: &mut Reader, entries: usize, keep: bool| -> Option<Vec<u32>> {
+		let bits = r.u8().ok()? as usize;
+		if bits == 0 {
+			let v = r.varint().ok()? as u32;
+			if prefixed {
+				r.varint().ok()?;
+			}
+			return Some(vec![v; entries]);
+		}
+		let palette: Option<Vec<u32>> = if bits <= 8 { Some((0..r.varint().ok()?).map(|_| r.varint().unwrap_or(0) as u32).collect()) } else { None };
+		let per = 64 / bits;
+		let longs = if prefixed { r.varint().ok()? as usize } else { entries.div_ceil(per) };
+		let packed: Vec<u64> = (0..longs).map(|_| r.i64().unwrap_or(0) as u64).collect();
+		if !keep {
+			return Some(Vec::new());
+		}
+		Some((0..entries).map(|i| {
+			let e = ((packed[i / per] >> ((i % per) * bits)) & ((1 << bits) - 1)) as u32;
+			palette.as_ref().map(|p| p.get(e as usize).copied().unwrap_or(u32::MAX)).unwrap_or(e)
+		}).collect())
+	};
+	for i in 0..=skip {
+		let _count = r.i16().ok();
+		let blocks = read_container(&mut r, 4096, i == skip).unwrap_or_default();
+		if !old {
+			read_container(&mut r, 64, false);
+		}
+		if i == skip {
+			return (0..6).map(|y| blocks.get(y << 8).copied().unwrap_or(u32::MAX)).collect();
+		}
+	}
+	Vec::new()
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
 	let args: Vec<String> = std::env::args().skip(1).collect();
@@ -544,7 +750,10 @@ async fn main() {
 			let name = opt("--name").unwrap_or_else(|| "vibebot".into());
 			let walk = opt("--walk").and_then(|v| v.parse().ok()).unwrap_or(20);
 			let stay = opt("--stay").and_then(|v| v.parse().ok()).unwrap_or(0);
-			join(t, &name, protocol, walk, args.iter().any(|a| a == "--build"), stay, args.iter().any(|a| a == "--trace")).await
+			match vibe_mc_net::mcdata::java(protocol) {
+				Some(d) => modern_join(t, &name, d, walk, args.iter().any(|a| a == "--build"), stay).await,
+				None => join(t, &name, protocol, walk, args.iter().any(|a| a == "--build"), stay, args.iter().any(|a| a == "--trace")).await,
+			}
 		}
 		_ => {
 			eprintln!("usage: bot ping|join <tcp://host:port | ws://host:port | wisp+wss://relay/host:port> [--name N] [--walk STEPS] [--build] [--stay SECS] [--protocol N] [--trace]");

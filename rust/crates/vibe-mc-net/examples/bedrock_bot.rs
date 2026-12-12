@@ -7,6 +7,10 @@
 //! cargo run --release -p vibe-mc-net --example bedrock_bot -- join vlan+ws://127.0.0.1:6017/ --name Steve --protocol 800
 //! ```
 //!
+//! `join` then plays when the protocol is the server's (the default, from the generated tables):
+//! resource packs, Start Game, chunks (decoded here to check the block hashes), Player Spawn,
+//! then `--walk N` steps, `--build` (break, place, chat) and `--stay SECS` watching others.
+//!
 //! `vlan+ws://relay/` joins the relay's virtual LAN lobby and pings 255.255.255.255:19132 as a
 //! Bedrock client's LAN discovery does; the relay hands back each answer with the address it came
 //! from, and `join` connects to the first server that answered. The Login carries a JWT chain
@@ -16,6 +20,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use vibe_mc_net::bedrock::{self, Framing};
+use vibe_mc_net::mcdata;
+use vibe_mc_net::protodef::V;
 use vibe_mc_net::proto::put_varint;
 use vibe_mc_net::raknet::{self, Session};
 use vibe_mc_net::vlan::{self, PROTO_UDP, Vlan, VlanStream};
@@ -117,7 +123,7 @@ fn login_packet(name: &str, protocol: i32, version: &str) -> Vec<u8> {
 
 /// Pumps the link until `want` returns Some for a received packet, sending what the session
 /// queues (ACKs and resends included) on the way.
-async fn until<T>(link: &mut Link, s: &mut Session, what: &str, mut want: impl FnMut(&[u8]) -> Option<T>) -> Result<T, String> {
+async fn until<T>(link: &mut Link, s: &mut Session, left: &mut Vec<Vec<u8>>, what: &str, mut want: impl FnMut(&[u8]) -> Option<T>) -> Result<T, String> {
 	let deadline = Instant::now() + Duration::from_secs(5);
 	loop {
 		for d in s.flush(Instant::now()) {
@@ -127,11 +133,14 @@ async fn until<T>(link: &mut Link, s: &mut Session, what: &str, mut want: impl F
 			return Err(format!("no {what} in 5 s"));
 		}
 		let Some(d) = link.recv(Duration::from_millis(20)).await else { continue };
-		for p in s.receive(&d, Instant::now()) {
+		let mut got = s.receive(&d, Instant::now()).into_iter();
+		while let Some(p) = got.next() {
 			if p.first() == Some(&raknet::ID_DISCONNECT) {
 				return Err(format!("disconnected while waiting for {what}"));
 			}
 			if let Some(t) = want(&p) {
+				// what came in with it is for whoever reads next
+				left.extend(got);
 				for d in s.flush(Instant::now()) {
 					link.send(d).await;
 				}
@@ -141,7 +150,7 @@ async fn until<T>(link: &mut Link, s: &mut Session, what: &str, mut want: impl F
 	}
 }
 
-async fn join(target: &str, name: &str, protocol: i32, version: &str) -> Result<(), String> {
+async fn join(target: &str, name: &str, protocol: i32, version: &str, walk: u32, build: bool, stay: u64) -> Result<(), String> {
 	let t0 = Instant::now();
 	let (server, vlan_session) = discover(target, t0).await?;
 	let mut link = match &vlan_session {
@@ -189,12 +198,13 @@ async fn join(target: &str, name: &str, protocol: i32, version: &str) -> Result<
 	let (seen_as, _) = raknet::read_address(&d[25..]).ok_or("bad address in Open Connection Reply 2")?;
 	println!("raknet: open connection with MTU {mtu} after {:.1} ms; the server sees us as {seen_as}", ms(t1));
 	let mut s = Session::new(mtu as usize);
+	let mut left: Vec<Vec<u8>> = Vec::new();
 	let mut cr = vec![raknet::ID_CONNECTION_REQUEST];
 	cr.extend_from_slice(&guid.to_be_bytes());
 	cr.extend_from_slice(&1i64.to_be_bytes());
 	cr.push(0);
 	s.send(&cr);
-	until(&mut link, &mut s, "Connection Request Accepted", |p| (p.first() == Some(&raknet::ID_CONNECTION_ACCEPTED)).then_some(())).await?;
+	until(&mut link, &mut s, &mut left, "Connection Request Accepted", |p| (p.first() == Some(&raknet::ID_CONNECTION_ACCEPTED)).then_some(())).await?;
 	let mut ni = vec![raknet::ID_NEW_INCOMING];
 	raknet::put_address(&mut ni, server);
 	for _ in 0..raknet::SYSTEM_ADDRESSES {
@@ -207,11 +217,11 @@ async fn join(target: &str, name: &str, protocol: i32, version: &str) -> Result<
 	let mut ping = vec![raknet::ID_CONNECTED_PING];
 	ping.extend_from_slice(&42i64.to_be_bytes());
 	s.send_unreliable(&ping);
-	until(&mut link, &mut s, "Connected Pong", |p| (p.first() == Some(&raknet::ID_CONNECTED_PONG) && p.get(1..9) == Some(&42i64.to_be_bytes()[..])).then_some(())).await?;
+	until(&mut link, &mut s, &mut left, "Connected Pong", |p| (p.first() == Some(&raknet::ID_CONNECTED_PONG) && p.get(1..9) == Some(&42i64.to_be_bytes()[..])).then_some(())).await?;
 	println!("raknet: connected ping answered after {:.1} ms", ms(t1));
 	let t2 = Instant::now();
 	s.send(&bedrock::encode_batch(Framing::Plain, &[bedrock::game_packet(bedrock::ID_REQUEST_NETWORK_SETTINGS, &protocol.to_be_bytes())]));
-	let ns = until(&mut link, &mut s, "Network Settings", |p| {
+	let ns = until(&mut link, &mut s, &mut left, "Network Settings", |p| {
 		if p.first() != Some(&raknet::ID_GAME) {
 			return None;
 		}
@@ -225,7 +235,7 @@ async fn join(target: &str, name: &str, protocol: i32, version: &str) -> Result<
 	println!("bedrock: Network Settings after {:.1} ms: compression threshold {threshold}, algorithm {algorithm}", ms(t2));
 	let framing = Framing::Deflate { header: protocol >= bedrock::ALGORITHM_HEADER_SINCE };
 	s.send(&bedrock::encode_batch(framing, &[login_packet(name, protocol, version)]));
-	let status = until(&mut link, &mut s, "Play Status", |p| {
+	let status = until(&mut link, &mut s, &mut left, "Play Status", |p| {
 		if p.first() != Some(&raknet::ID_GAME) {
 			return None;
 		}
@@ -241,12 +251,200 @@ async fn join(target: &str, name: &str, protocol: i32, version: &str) -> Result<
 		_ => "other",
 	};
 	println!("bedrock: Play Status {status} ({what}) after {:.1} ms from Network Settings", ms(t2));
-	match until(&mut link, &mut s, "RakNet disconnect", |_| None::<()>).await {
-		Err(e) if e.starts_with("disconnected") => println!("raknet: server disconnected after {:.1} ms in all", ms(t0)),
-		Err(e) => println!("raknet: {e}"),
-		Ok(()) => {}
+	if status != 0 {
+		match until(&mut link, &mut s, &mut left, "RakNet disconnect", |_| None::<()>).await {
+			Err(e) if e.starts_with("disconnected") => println!("raknet: server disconnected after {:.1} ms in all", ms(t0)),
+			Err(e) => println!("raknet: {e}"),
+			Ok(()) => {}
+		}
+		return Ok(());
 	}
+	play(&mut link, &mut s, framing, name, walk, build, stay, t0, left).await?;
 	drop(vlan_session);
+	Ok(())
+}
+
+fn enc(name: &str, v: V) -> Vec<u8> {
+	mcdata::bedrock().proto.encode("game", "both", name, &v).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// The block hash at x 0, z 0, y `y` (0 to 15) of sub-chunk `index` in a Level Chunk payload,
+/// read with this bot's own decoder.
+fn chunk_hash(payload: &[u8], index: usize, y: usize) -> Option<i32> {
+	let mut p = 0;
+	let uvar = |p: &mut usize| -> Option<u64> {
+		let mut v = 0u64;
+		for i in 0..10 {
+			let b = *payload.get(*p)?;
+			*p += 1;
+			v |= ((b & 0x7F) as u64) << (7 * i);
+			if b & 0x80 == 0 {
+				return Some(v);
+			}
+		}
+		None
+	};
+	let zz = |u: u64| ((u >> 1) as i32) ^ -((u & 1) as i32);
+	for sy in 0..24 {
+		if payload.get(p)? != &9 {
+			return None;
+		}
+		p += 3;
+		let bits = (payload[p] >> 1) as usize;
+		p += 1;
+		let mut idx_of = 0usize;
+		if bits > 0 {
+			let per = 32 / bits;
+			let words = 4096usize.div_ceil(per);
+			if sy == index {
+				let i = y;
+				let w = u32::from_le_bytes(payload.get(p + (i / per) * 4..p + (i / per) * 4 + 4)?.try_into().ok()?);
+				idx_of = ((w >> ((i % per) * bits)) & ((1 << bits) - 1)) as usize;
+			}
+			p += words * 4;
+			let n = zz(uvar(&mut p)?) as usize;
+			let mut pal = Vec::new();
+			for _ in 0..n {
+				pal.push(zz(uvar(&mut p)?));
+			}
+			if sy == index {
+				return pal.get(idx_of).copied();
+			}
+		} else {
+			let v = zz(uvar(&mut p)?);
+			if sy == index {
+				return Some(v);
+			}
+		}
+	}
+	None
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn play(link: &mut Link, s: &mut Session, framing: Framing, name: &str, walk: u32, build: bool, stay: u64, t0: Instant, left: Vec<Vec<u8>>) -> Result<(), String> {
+	let mut queue: std::collections::VecDeque<Vec<u8>> = left.into();
+	let send = |pk: Vec<Vec<u8>>, s: &mut Session| s.send(&bedrock::encode_batch(framing, &pk));
+	let mut eid = 0i64;
+	let (mut x, mut y, mut z) = (0.0f64, 0.0f64, 0.0f64);
+	let mut spawned = false;
+	let mut counts: std::collections::BTreeMap<String, u32> = Default::default();
+	let mut walked = 0u32;
+	let mut built = !build;
+	let mut tick = 0i64;
+	let mut last_step = Instant::now();
+	let deadline = Instant::now() + Duration::from_secs(stay + 30);
+	let mut stay_until: Option<Instant> = None;
+	let d = mcdata::bedrock();
+	while Instant::now() < deadline {
+		for dg in s.flush(Instant::now()) {
+			link.send(dg).await;
+		}
+		if queue.is_empty() {
+			if let Some(dg) = link.recv(Duration::from_millis(10)).await {
+				queue.extend(s.receive(&dg, Instant::now()));
+			}
+		}
+		{
+			for p in queue.drain(..).collect::<Vec<_>>() {
+				if p.first() == Some(&raknet::ID_DISCONNECT) {
+					return Err("the server disconnected".into());
+				}
+				if p.first() != Some(&raknet::ID_GAME) {
+					continue;
+				}
+				for g in bedrock::decode_batch(framing, &p[1..]).map_err(|e| e.to_string())? {
+					let Ok((n, v)) = d.proto.decode("game", "both", &g) else { continue };
+					*counts.entry(n.clone()).or_default() += 1;
+					match n.as_str() {
+						"resource_packs_info" => send(vec![enc("resource_pack_client_response", V::obj([("response_status", "have_all_packs".into())]))], s),
+						"resource_pack_stack" => {
+							send(vec![enc("resource_pack_client_response", V::obj([("response_status", "completed".into())])), enc("request_chunk_radius", V::obj([("chunk_radius", 4.into()), ("max_radius", 4.into())]))], s);
+						}
+						"start_game" => {
+							eid = v.get("runtime_entity_id").and_then(V::i).unwrap_or(0);
+							x = v.at("player_position/x").and_then(V::f).unwrap_or(0.0);
+							y = v.at("player_position/y").and_then(V::f).unwrap_or(0.0);
+							z = v.at("player_position/z").and_then(V::f).unwrap_or(0.0);
+							println!("start game after {:.1} ms: entity {eid}, eyes at ({x:.2}, {y:.2}, {z:.2}), hashed block ids {:?}", ms(t0), v.get("block_network_ids_are_hashes"));
+						}
+						"item_registry" => println!("item registry: {} items", match v.get("itemstates") { Some(V::A(a)) => a.len(), _ => 0 }),
+						"level_chunk" => {
+							if (v.get("x"), v.get("z")) == (Some(&V::I(0)), Some(&V::I(0))) {
+								if let Some(V::B(pl)) = v.get("payload") {
+									let col: Vec<Option<i32>> = (0..5).map(|yy| chunk_hash(pl, 4, yy)).collect();
+									println!(
+										"level chunk (0, 0): {} bytes; hashes at x 0 z 0 from y 0 up: {col:?}; the table says bedrock {}, dirt {}, grass {}, air {}",
+										pl.len(),
+										d.block(7 << 4),
+										d.block(3 << 4),
+										d.block(2 << 4),
+										d.block(0)
+									);
+								}
+							}
+						}
+						"play_status" => {
+							if v.get("status").and_then(V::s) == Some("player_spawn") {
+								println!("player spawn after {:.1} ms, {} chunks so far", ms(t0), counts.get("level_chunk").copied().unwrap_or(0));
+								spawned = true;
+								send(vec![enc("set_local_player_as_initialized", V::obj([("runtime_entity_id", eid.into())]))], s);
+							}
+						}
+						"add_player" => println!("player {} ({}) added at ({:.1}, {:.1}, {:.1})", v.get("username").and_then(V::s).unwrap_or(""), v.get("runtime_id").and_then(V::i).unwrap_or(0), v.at("position/x").and_then(V::f).unwrap_or(0.0), v.at("position/y").and_then(V::f).unwrap_or(0.0), v.at("position/z").and_then(V::f).unwrap_or(0.0)),
+						"update_block" => println!("update block at ({}, {}, {}) to {}", v.at("position/x").and_then(V::i).unwrap_or(0), v.at("position/y").and_then(V::i).unwrap_or(0), v.at("position/z").and_then(V::i).unwrap_or(0), v.get("block_runtime_id").and_then(V::i).unwrap_or(0) as u32 as i32),
+						"text" => println!("text: {}", v.get("message").and_then(V::s).unwrap_or("")),
+						"remove_entity" => println!("entity {} removed", v.get("entity_id_self").and_then(V::i).unwrap_or(0)),
+						"disconnect" => return Err(format!("disconnected: {:?}", v.get("message"))),
+						_ => {}
+					}
+				}
+			}
+		}
+		if !spawned || last_step.elapsed() < Duration::from_millis(50) {
+			continue;
+		}
+		last_step = Instant::now();
+		tick += 1;
+		let auth = |x: f64, y: f64, z: f64, tick: i64, extra: Vec<(&str, V)>| {
+			let mut v = V::obj([("position", V::obj([("x", x.into()), ("y", y.into()), ("z", z.into())])), ("tick", tick.into())]);
+			for (k, val) in extra {
+				v.set(k, val);
+			}
+			enc("player_auth_input", v)
+		};
+		if walked < walk {
+			walked += 1;
+			x += 0.2;
+			send(vec![auth(x, y, z, tick, vec![])], s);
+			if walked == walk {
+				println!("walked to ({x:.2}, {:.2}, {z:.2}) (feet)", y - 1.62);
+			}
+			continue;
+		}
+		if !built {
+			built = true;
+			// eyes minus 1.62 lands a hair under a whole number, so round
+			let feet = (y - 1.62).round();
+			let below = (x.floor() as i64 + 2, feet as i64 - 1, z.floor() as i64);
+			let bp = |p: (i64, i64, i64)| V::obj([("x", p.0.into()), ("y", p.1.into()), ("z", p.2.into())]);
+			let breaking = V::A(vec![V::obj([("action", "start_break".into()), ("position", bp(below)), ("face", 1.into())])]);
+			let place_on = |p: (i64, i64, i64)| V::obj([("data", V::obj([("action_type", "click_block".into()), ("block_position", bp(p)), ("face", 1.into())]))]);
+			send(vec![auth(x, y, z, tick, vec![("block_action", breaking)])], s);
+			send(vec![auth(x, y, z, tick + 1, vec![("transaction", place_on((below.0, below.1 - 1, below.2)))])], s);
+			send(vec![auth(x, y, z, tick + 2, vec![("transaction", place_on((below.0 + 1, below.1, below.2)))])], s);
+			tick += 2;
+			send(vec![enc("text", V::obj([("type", "chat".into()), ("source_name", name.into()), ("message", format!("built a block with Bedrock {}", mcdata::BEDROCK_VERSION).into())]))], s);
+			println!("broke ({}, {}, {}), placed it back and placed one on ({}, {}, {})", below.0, below.1, below.2, below.0 + 1, below.1, below.2);
+			continue;
+		}
+		let until = *stay_until.get_or_insert_with(|| Instant::now() + Duration::from_secs(stay));
+		if Instant::now() >= until {
+			break;
+		}
+	}
+	let summary: Vec<String> = counts.iter().map(|(k, v)| format!("{k}x{v}")).collect();
+	println!("packets: {}", summary.join(" "));
+	println!("chunks received: {}", counts.get("level_chunk").copied().unwrap_or(0));
 	Ok(())
 }
 
@@ -258,12 +456,14 @@ async fn main() {
 		(Some("ping"), Some(t)) => discover(t, Instant::now()).await.map(|_| ()),
 		(Some("join"), Some(t)) => {
 			let name = opt("--name").unwrap_or_else(|| "BedrockBot".into());
-			let protocol = opt("--protocol").and_then(|v| v.parse().ok()).unwrap_or(bedrock::ALGORITHM_HEADER_SINCE);
-			let version = opt("--version").unwrap_or_else(|| "unknown".into());
-			join(t, &name, protocol, &version).await
+			let protocol = opt("--protocol").and_then(|v| v.parse().ok()).unwrap_or(mcdata::BEDROCK_PROTOCOL);
+			let version = opt("--version").unwrap_or_else(|| mcdata::BEDROCK_VERSION.into());
+			let walk = opt("--walk").and_then(|v| v.parse().ok()).unwrap_or(10);
+			let stay = opt("--stay").and_then(|v| v.parse().ok()).unwrap_or(0);
+			join(t, &name, protocol, &version, walk, args.iter().any(|a| a == "--build"), stay).await
 		}
 		_ => {
-			eprintln!("usage: bedrock_bot ping|join <udp://host:port | vlan+ws://relay/> [--name N] [--protocol N] [--version TEXT]");
+			eprintln!("usage: bedrock_bot ping|join <udp://host:port | vlan+ws://relay/> [--name N] [--protocol N] [--version TEXT] [--walk N] [--build] [--stay SECS]");
 			std::process::exit(2);
 		}
 	};

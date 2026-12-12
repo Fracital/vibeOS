@@ -198,6 +198,11 @@ impl<'a> Reader<'a> {
 		self.b.len() - self.p
 	}
 
+	/// The bytes not read yet, without consuming them.
+	pub fn peek_rest(&self) -> &'a [u8] {
+		&self.b[self.p..]
+	}
+
 	pub fn take(&mut self, n: usize) -> Result<&'a [u8]> {
 		if self.remaining() < n {
 			return err(format!("packet ends {} bytes early", n - self.remaining()));

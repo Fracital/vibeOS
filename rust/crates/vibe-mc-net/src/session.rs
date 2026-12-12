@@ -19,7 +19,7 @@ const TICK: Duration = Duration::from_millis(50);
 
 /// What connections tell the game thread. `conn` is the connection's own id.
 pub enum Event {
-	Join { conn: u64, name: String, uuid: u128, properties: Vec<(String, String, Option<String>)>, sink: NetSink },
+	Join { conn: u64, name: String, uuid: u128, properties: Vec<(String, String, Option<String>)>, sink: Box<dyn PlayerSink> },
 	Input { conn: u64, input: Input },
 	Leave { conn: u64 },
 	/// runs on the game thread with the game itself: how the host of a world opened to
@@ -228,7 +228,7 @@ pub fn run(mut game: Game, shared: Arc<Shared>, events: mpsc::Receiver<Event>) {
 		}
 		match events.recv_timeout(next - now) {
 			Ok(Event::Join { conn, name, uuid, properties, sink }) => {
-				let id = game.join(name, uuid, properties, Box::new(sink));
+				let id = game.join(name, uuid, properties, sink);
 				conns.insert(conn, id);
 				update_status(&shared, &game);
 			}

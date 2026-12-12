@@ -3,10 +3,9 @@
 //! the RakNet connection, Request Network Settings and Network Settings (compression), and an
 //! offline-mode Login whose identity is read from the client's JWT chain without verifying it.
 //!
-//! What it does not do yet is play: Start Game, the block palette, items and chunks are laid out
-//! differently in every Bedrock protocol, and the server has no tables for any of them. A client
-//! that logs in is told the server is outdated (Play Status 2) and the server logs which protocol
-//! and game version it asked for.
+//! A client of the protocol in the generated tables (mcdata::BEDROCK_PROTOCOL) goes on to the
+//! resource pack handshake and joins the world (bedrock_play.rs); any other is told which side is
+//! outdated (Play Status 1 or 2) and the server logs the protocol and game version it asked for.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -21,8 +20,17 @@ use flate2::write::DeflateEncoder;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 
+use std::sync::atomic::AtomicBool;
+
+use vibe_mc_core::Input;
+
+use crate::auth;
+use crate::bedrock_play::{self, BedrockSink, PeerTx, ToPeer};
+use crate::mcdata;
 use crate::net::Shared;
-use crate::proto::{Reader, peek_varint, put_varint};
+use crate::proto::{self, Reader, peek_varint, put_varint};
+use crate::protodef::V;
+use crate::session::Event;
 use crate::raknet::{self, Session};
 use crate::vlan::VlanSender;
 
@@ -53,8 +61,7 @@ const PEER_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct BedrockConfig {
 	pub port: u16,
-	/// the protocol number and game version the pong shows; no Bedrock version can play yet, so
-	/// by default these say so instead of naming one
+	/// the protocol number and game version the pong shows, by default the one that can play
 	pub advertise_protocol: i32,
 	pub advertise_version: String,
 	pub guid: u64,
@@ -62,7 +69,7 @@ pub struct BedrockConfig {
 
 impl BedrockConfig {
 	pub fn new(port: u16) -> Self {
-		BedrockConfig { port, advertise_protocol: 0, advertise_version: "Java 1.8-1.12.2 world".into(), guid: rand::random() }
+		BedrockConfig { port, advertise_protocol: mcdata::BEDROCK_PROTOCOL, advertise_version: mcdata::BEDROCK_VERSION.into(), guid: rand::random() }
 	}
 }
 
@@ -314,6 +321,17 @@ struct Conn {
 	framing: Framing,
 	protocol: Option<i32>,
 	close_at: Option<Instant>,
+	who: Option<Identity>,
+	/// the game's connection id once the player joined the world
+	joined: Option<u64>,
+	last: Option<(f64, f64, f64, f32, f32)>,
+	creative: Arc<AtomicBool>,
+}
+
+impl Conn {
+	fn new(mtu: usize) -> Self {
+		Conn { rak: Session::new(mtu), framing: Framing::Plain, protocol: None, close_at: None, who: None, joined: None, last: None, creative: Arc::new(AtomicBool::new(true)) }
+	}
 }
 
 struct Peer {
@@ -323,9 +341,27 @@ struct Peer {
 	last: Instant,
 }
 
-/// Runs the Bedrock side: every peer's RakNet state on one task, fed by `rx`.
+/// What every peer's handling shares.
+struct Ctx {
+	shared: Arc<Shared>,
+	cfg: BedrockConfig,
+	start: Instant,
+	peer_tx: PeerTx,
+}
+
+impl Ctx {
+	fn leave(&self, p: &Peer) {
+		if let Some(conn) = p.conn.as_ref().and_then(|c| c.joined) {
+			self.shared.send(Event::Leave { conn });
+		}
+	}
+}
+
+/// Runs the Bedrock side: every peer's RakNet state on one task, fed by `rx`, and what the game
+/// sends each Bedrock player.
 pub async fn serve(shared: Arc<Shared>, cfg: BedrockConfig, mut rx: mpsc::Receiver<BedrockIn>) {
-	let start = Instant::now();
+	let (peer_tx, mut peer_rx) = mpsc::unbounded_channel::<(PeerId, ToPeer)>();
+	let ctx = Ctx { shared, cfg, start: Instant::now(), peer_tx };
 	let mut peers: HashMap<PeerId, Peer> = HashMap::new();
 	let mut tick = tokio::time::interval(Duration::from_millis(10));
 	tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -339,14 +375,32 @@ pub async fn serve(shared: Arc<Shared>, cfg: BedrockConfig, mut rx: mpsc::Receiv
 					let now = Instant::now();
 					let p = peers.entry(peer).or_insert_with(|| Peer { from, reply, conn: None, last: now });
 					p.last = now;
-					datagram(&shared, &cfg, p, &data, start, now);
+					datagram(&ctx, peer, p, &data, now);
 					flush(p, now);
 				}
 				Some(BedrockIn::Closed(peer)) => {
-					peers.remove(&peer);
+					if let Some(p) = peers.remove(&peer) {
+						ctx.leave(&p);
+					}
 				}
 				None => return,
 			},
+			m = peer_rx.recv() => {
+				let Some((peer, msg)) = m else { continue };
+				let Some(p) = peers.get_mut(&peer) else { continue };
+				let Some(c) = &mut p.conn else { continue };
+				match msg {
+					ToPeer::Packets(pk) => c.rak.send(&encode_batch(c.framing, &pk)),
+					ToPeer::Chunk(snap) => {
+						for f in crate::chunk::frames_as(&snap, crate::version::ChunkFormat::Bedrock).iter() {
+							if !f.payload.is_empty() {
+								c.rak.send(&encode_batch(c.framing, std::slice::from_ref(&f.payload)));
+							}
+						}
+					}
+					ToPeer::Close => c.close_at = Some(Instant::now() + Duration::from_millis(500)),
+				}
+			}
 			_ = tick.tick() => {
 				let now = Instant::now();
 				peers.retain(|_, p| {
@@ -359,7 +413,11 @@ pub async fn serve(shared: Arc<Shared>, cfg: BedrockConfig, mut rx: mpsc::Receiv
 							p.reply.send(x);
 						}
 					}
-					!done && now.duration_since(p.last) < PEER_TIMEOUT
+					let keep = !done && now.duration_since(p.last) < PEER_TIMEOUT;
+					if !keep {
+						ctx.leave(p);
+					}
+					keep
 				});
 				for p in peers.values_mut() {
 					flush(p, now);
@@ -377,7 +435,8 @@ fn flush(p: &mut Peer, now: Instant) {
 	}
 }
 
-fn datagram(shared: &Shared, cfg: &BedrockConfig, p: &mut Peer, d: &[u8], start: Instant, now: Instant) {
+fn datagram(ctx: &Ctx, peer: PeerId, p: &mut Peer, d: &[u8], now: Instant) {
+	let (shared, cfg) = (&ctx.shared, &ctx.cfg);
 	let Some(&id) = d.first() else { return };
 	let magic_at = |at: usize| d.get(at..at + 16) == Some(&raknet::MAGIC[..]);
 	match id {
@@ -415,14 +474,14 @@ fn datagram(shared: &Shared, cfg: &BedrockConfig, p: &mut Peer, d: &[u8], start:
 			p.reply.send(b);
 			// a resent request (our reply was lost) keeps the session it already has
 			if p.conn.is_none() {
-				p.conn = Some(Conn { rak: Session::new(mtu as usize), framing: Framing::Plain, protocol: None, close_at: None });
+				p.conn = Some(Conn::new(mtu as usize));
 			}
 		}
 		_ if id & 0x80 != 0 => {
 			let from = p.from;
 			let Some(c) = &mut p.conn else { return };
 			for pkt in c.rak.receive(d, now) {
-				connected(shared, c, from, &pkt, start);
+				connected(ctx, peer, c, from, &pkt);
 			}
 		}
 		_ => {}
@@ -433,13 +492,13 @@ fn ms(start: Instant) -> i64 {
 	start.elapsed().as_millis() as i64
 }
 
-fn connected(_shared: &Shared, c: &mut Conn, from: SocketAddr, pkt: &[u8], start: Instant) {
+fn connected(ctx: &Ctx, peer: PeerId, c: &mut Conn, from: SocketAddr, pkt: &[u8]) {
 	let Some(&id) = pkt.first() else { return };
 	match id {
 		raknet::ID_CONNECTED_PING if pkt.len() >= 9 => {
 			let mut b = vec![raknet::ID_CONNECTED_PONG];
 			b.extend_from_slice(&pkt[1..9]);
-			b.extend_from_slice(&ms(start).to_be_bytes());
+			b.extend_from_slice(&ms(ctx.start).to_be_bytes());
 			c.rak.send_unreliable(&b);
 		}
 		raknet::ID_CONNECTION_REQUEST if pkt.len() >= 17 => {
@@ -451,7 +510,7 @@ fn connected(_shared: &Shared, c: &mut Conn, from: SocketAddr, pkt: &[u8], start
 				raknet::put_address(&mut b, any);
 			}
 			b.extend_from_slice(&pkt[9..17]);
-			b.extend_from_slice(&ms(start).to_be_bytes());
+			b.extend_from_slice(&ms(ctx.start).to_be_bytes());
 			c.rak.send(&b);
 		}
 		raknet::ID_NEW_INCOMING => {}
@@ -466,14 +525,26 @@ fn connected(_shared: &Shared, c: &mut Conn, from: SocketAddr, pkt: &[u8], start
 				}
 			};
 			for gp in packets {
-				game(c, from, &gp);
+				game(ctx, peer, c, from, &gp);
 			}
 		}
 		_ => {}
 	}
 }
 
-fn game(c: &mut Conn, from: SocketAddr, gp: &[u8]) {
+/// A name Java clients accept: letters, digits and underscores, 16 at most.
+fn java_name(s: &str) -> String {
+	let n: String = s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(16).collect();
+	if n.is_empty() { "BedrockPlayer".into() } else { n }
+}
+
+fn status(c: &mut Conn, which: &str) {
+	if let Some(p) = bedrock_play::encode("play_status", &V::obj([("status", which.into())])) {
+		c.rak.send(&encode_batch(c.framing, &[p]));
+	}
+}
+
+fn game(ctx: &Ctx, peer: PeerId, c: &mut Conn, from: SocketAddr, gp: &[u8]) {
 	let Some((id, body)) = split_packet(gp) else { return };
 	match id {
 		ID_REQUEST_NETWORK_SETTINGS if body.len() >= 4 => {
@@ -483,24 +554,77 @@ fn game(c: &mut Conn, from: SocketAddr, gp: &[u8]) {
 			c.rak.send(&encode_batch(Framing::Plain, &[network_settings()]));
 			c.framing = Framing::Deflate { header: protocol >= ALGORITHM_HEADER_SINCE };
 		}
-		ID_LOGIN => {
+		ID_LOGIN if c.who.is_none() => {
 			let Some(who) = parse_login(body) else {
 				eprintln!("vibe-mc: bedrock {from}: Login without a readable identity");
 				c.close_at = Some(Instant::now());
 				return;
 			};
+			let playable = who.protocol == mcdata::BEDROCK_PROTOCOL;
 			eprintln!(
-				"vibe-mc: bedrock: {} (xuid {}, client {} protocol {}, device {}) logged in from {from}, offline; no Bedrock protocol can play on this server yet, so it is told the server is outdated",
+				"vibe-mc: bedrock: {} (xuid {}, client {} protocol {}, device {}) logged in from {from}, offline{}",
 				who.name,
 				if who.xuid.is_empty() { "none" } else { &who.xuid },
 				who.game_version,
 				who.protocol,
-				who.device_os
+				who.device_os,
+				if playable { String::new() } else { format!("; this server plays Bedrock {} (protocol {}) only, so it is refused", mcdata::BEDROCK_VERSION, mcdata::BEDROCK_PROTOCOL) }
 			);
-			let status = game_packet(ID_PLAY_STATUS, &STATUS_FAILED_SERVER.to_be_bytes());
-			c.rak.send(&encode_batch(c.framing, &[status]));
-			// long enough for the status to be acknowledged before the RakNet disconnect
-			c.close_at = Some(Instant::now() + Duration::from_millis(500));
+			if !playable {
+				// status 2 tells a newer client the server is outdated, 1 tells an older one that it is
+				let code = if who.protocol > mcdata::BEDROCK_PROTOCOL { STATUS_FAILED_SERVER } else { 1 };
+				c.rak.send(&encode_batch(c.framing, &[game_packet(ID_PLAY_STATUS, &code.to_be_bytes())]));
+				c.close_at = Some(Instant::now() + Duration::from_millis(500));
+				return;
+			}
+			c.who = Some(who);
+			status(c, "login_success");
+			if let Some(p) = bedrock_play::encode("resource_packs_info", &V::obj([])) {
+				c.rak.send(&encode_batch(c.framing, &[p]));
+			}
+		}
+		_ if c.who.is_some() => {
+			let (name, v) = match mcdata::bedrock().proto.decode("game", "both", gp) {
+				Ok(x) => x,
+				// packets the server has no use for are not in its tables
+				Err(_) => return,
+			};
+			match name.as_str() {
+				"resource_pack_client_response" => match v.get("response_status").and_then(V::s) {
+					Some("have_all_packs") | Some("send_packs") => {
+						if let Some(p) = bedrock_play::encode("resource_pack_stack", &V::obj([("game_version", "*".into())])) {
+							c.rak.send(&encode_batch(c.framing, &[p]));
+						}
+					}
+					Some("completed") if c.joined.is_none() => {
+						let who = c.who.as_ref().unwrap();
+						let jname = java_name(&who.name);
+						let uuid = auth::offline_uuid(&jname);
+						let conn = ctx.shared.next_conn.fetch_add(1, Ordering::Relaxed);
+						c.joined = Some(conn);
+						eprintln!("vibe-mc: bedrock: {} joined the world as {jname} ({}) from {from} with Bedrock {}", who.name, proto::uuid_string(uuid), mcdata::BEDROCK_VERSION);
+						let sink = BedrockSink::new(peer, ctx.peer_tx.clone(), uuid, jname.clone(), ctx.shared.config.view_distance.min(12), ctx.shared.config.motd.clone(), c.creative.clone());
+						ctx.shared.send(Event::Join { conn, name: jname, uuid, properties: Vec::new(), sink: Box::new(sink) });
+					}
+					_ => {}
+				},
+				"request_chunk_radius" => {
+					let r = v.get("chunk_radius").and_then(V::i).unwrap_or(8).clamp(2, ctx.shared.config.view_distance as i64);
+					if let Some(p) = bedrock_play::encode("chunk_radius_update", &V::obj([("chunk_radius", r.into())])) {
+						c.rak.send(&encode_batch(c.framing, &[p]));
+					}
+					if let Some(conn) = c.joined {
+						ctx.shared.send(Event::Input { conn, input: Input::ViewDistance(r as i32) });
+					}
+				}
+				_ => {
+					if let Some(conn) = c.joined {
+						for input in bedrock_play::input(&name, &v, &mut c.last, c.creative.load(Ordering::Relaxed)) {
+							ctx.shared.send(Event::Input { conn, input });
+						}
+					}
+				}
+			}
 		}
 		_ => {}
 	}
@@ -509,7 +633,7 @@ fn game(c: &mut Conn, from: SocketAddr, gp: &[u8]) {
 /// Receives Bedrock datagrams on a UDP socket for `serve`.
 pub async fn listen_udp(bind: SocketAddr, tx: BedrockTx) -> io::Result<()> {
 	let sock = Arc::new(UdpSocket::bind(bind).await?);
-	eprintln!("vibe-mc: listening on UDP {bind} (Minecraft Bedrock: LAN discovery, RakNet, offline login)");
+	eprintln!("vibe-mc: listening on UDP {bind} (Minecraft Bedrock {}, protocol {}: LAN discovery, RakNet, offline login)", mcdata::BEDROCK_VERSION, mcdata::BEDROCK_PROTOCOL);
 	let mut buf = vec![0u8; 2048];
 	loop {
 		let (n, from) = match sock.recv_from(&mut buf).await {
