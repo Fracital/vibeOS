@@ -46,6 +46,7 @@ pub struct ClrRuntime {
 	input: Rc<RefCell<Vec<Vec<u16>>>>,
 	instructions: f64,
 	run_ms: f64,
+	unhandled: Option<String>,
 }
 
 impl Default for ClrRuntime {
@@ -58,7 +59,7 @@ impl Default for ClrRuntime {
 impl ClrRuntime {
 	#[wasm_bindgen(constructor)]
 	pub fn new() -> ClrRuntime {
-		ClrRuntime { libs: Rc::default(), out: Rc::default(), err: Rc::default(), input: Rc::default(), instructions: 0.0, run_ms: 0.0 }
+		ClrRuntime { libs: Rc::default(), out: Rc::default(), err: Rc::default(), input: Rc::default(), instructions: 0.0, run_ms: 0.0, unhandled: None }
 	}
 
 	// a private assembly the program references by name ("Lib" for Lib.dll)
@@ -71,6 +72,32 @@ impl ClrRuntime {
 	#[wasm_bindgen(js_name = pushInput)]
 	pub fn push_input(&mut self, line: &str) {
 		self.input.borrow_mut().push(line.encode_utf16().collect());
+	}
+
+	// runs the entry point of an .exe image (file layout, or mapped at its RVAs by a PE loader)
+	#[wasm_bindgen(js_name = runImage)]
+	pub fn run_image(&mut self, exe: Vec<u8>, path: &str, args: Vec<String>, mapped: bool) -> i32 {
+		let host = JsHost { out: self.out.clone(), err: self.err.clone(), input: self.input.clone() };
+		let mut rt = crate::host::new_runtime(Box::new(host));
+		let libs = self.libs.clone();
+		let mut opts = ProcessOptions {
+			path: if path.is_empty() { "C:\\apps\\app.exe".into() } else { path.to_string() },
+			args,
+			mapped,
+			read_assembly: Some(Box::new(move |name: &str, _dir: &str| libs.borrow().get(&name.to_ascii_lowercase()).cloned())),
+		};
+		let t0 = perf_now();
+		let res = run_in(&mut rt, exe, &mut opts);
+		self.run_ms = perf_now() - t0;
+		self.instructions = rt.instructions as f64;
+		self.unhandled = res.unhandled;
+		res.exit_code
+	}
+
+	// "Type: message" of the exception that ended the last run, if any
+	#[wasm_bindgen(getter)]
+	pub fn unhandled(&self) -> Option<String> {
+		self.unhandled.clone()
 	}
 
 	// runs the entry point of an .exe image; returns the process exit code

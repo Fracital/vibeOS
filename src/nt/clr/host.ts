@@ -97,6 +97,56 @@ async function preloadPrivateAssemblies(
 	return found;
 }
 
+// exception types that mean the Rust CLR (rust/crates/vibe-clr) lacks something the TS BCL may
+// have; a run ending on one of them is repeated on the TS CLR
+const RUST_GAP = /^System\.(MissingMethodException|MissingFieldException|TypeLoadException|NotSupportedException|NotImplementedException|InvalidProgramException)\b/;
+
+function preferredClrEngine(): 'rust' | 'ts' {
+	try {
+		return globalThis.localStorage?.getItem('vibeos.clr.engine') === 'ts' ? 'ts' : 'rust';
+	} catch {
+		return 'rust';
+	}
+}
+
+// the program on the Rust CLR (wasm32 build in ./vibeClrWasm); null when it should run on the TS
+// CLR instead. Output is held until the run ends, so a fallback never shows it twice.
+async function runOnRustClr(
+	mapped: Uint8Array,
+	privates: Map<string, Uint8Array>,
+	opts: ManagedProcessOptions,
+): Promise<ManagedProcessResult | null> {
+	let rt: import('./vibeClrWasm/vibe_clr.js').ClrRuntime;
+	try {
+		const mod = await import('./vibeClrWasm/vibe_clr.js');
+		await mod.default({ module_or_path: new URL('./vibeClrWasm/vibe_clr_bg.wasm', import.meta.url) });
+		rt = new mod.ClrRuntime();
+	} catch (err) {
+		opts.log?.(`Rust CLR unavailable: ${String(err)}`);
+		return null;
+	}
+	try {
+		for (const [name, bytes] of privates) rt.addAssembly(name, bytes);
+		const exitCode = rt.runImage(mapped, opts.path, opts.args ?? [], true);
+		const unhandled = rt.unhandled;
+		if (unhandled && RUST_GAP.test(unhandled)) {
+			opts.log?.(`Rust CLR stopped on ${unhandled}; running on the TS CLR`);
+			return null;
+		}
+		const out = rt.takeStdout();
+		const err = rt.takeStderr();
+		if (out) await opts.write(1, out);
+		if (err) await opts.write(2, err);
+		return unhandled ? { exitCode, unhandled } : { exitCode };
+	} catch (err) {
+		// a wasm trap: nothing was written yet, so the TS CLR can take over
+		opts.log?.(`Rust CLR failed: ${String(err)}`);
+		return null;
+	} finally {
+		rt.free();
+	}
+}
+
 export async function runManagedProcess(
 	image: Uint8Array | PeImageView,
 	opts: ManagedProcessOptions,
@@ -104,6 +154,12 @@ export async function runManagedProcess(
 	const view = image instanceof Uint8Array ? imageFromMapped(image) : image;
 	const slash = opts.path.lastIndexOf('\\');
 	const baseDirectory = slash >= 0 ? opts.path.slice(0, slash + 1) : 'C:\\';
+	// the Rust CLR has no P/Invoke or windowing services, so a host that installs them stays on TS
+	if (image instanceof Uint8Array && !opts.services && preferredClrEngine() === 'rust') {
+		const privates = opts.readAssembly ? await preloadPrivateAssemblies(view, baseDirectory, opts.readAssembly) : new Map<string, Uint8Array>();
+		const res = await runOnRustClr(image, privates, opts);
+		if (res) return res;
+	}
 	const rt = new ClrRuntime({ write: opts.write, log: opts.log });
 	rt.registerNatives([...coreTypes(), ...textTypes(), ...collectionTypes()]);
 	rt.baseDirectory = baseDirectory;
