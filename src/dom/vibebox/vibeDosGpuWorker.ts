@@ -39,7 +39,13 @@ export type VibeDosGpuWorkerInMsg =
 	| { type: 'set-active'; active: boolean }
 	| { type: 'set-filter'; filter: VibeDosGpuFilter }
 	| { type: 'set-shader-mode'; mode: VibeDosShaderMode }
-	| { type: 'capture'; reqId: number }
+	| {
+		type: 'capture';
+		reqId: number;
+		kind?: 'preview' | 'screenshot';
+		maxWidth?: number;
+		maxHeight?: number;
+	}
 	| { type: 'detach' }
 	| { type: 'stop' };
 
@@ -205,6 +211,54 @@ const GPU_TEX_USAGE_TEXTURE_BINDING = 0x04;
 const GPU_BUFFER_USAGE_COPY_DST = 0x08;
 const GPU_BUFFER_USAGE_UNIFORM = 0x40;
 const WEBGPU_INIT_TIMEOUT_MS = 2500;
+const PREVIEW_MAX_WIDTH = 640;
+const PREVIEW_MAX_HEIGHT = 480;
+
+// Downscale an OffscreenCanvas with iterative 2x mip steps so thin 1px strokes
+// of 8pt/9pt guest UI fonts stay legible instead of aliasing in a single pass.
+function downscaleOffscreenCanvas(
+	source: OffscreenCanvas,
+	maxWidth: number,
+	maxHeight: number
+): OffscreenCanvas {
+	const srcW = source.width;
+	const srcH = source.height;
+	if (srcW <= 0 || srcH <= 0 || (srcW <= maxWidth && srcH <= maxHeight)) {
+		return source;
+	}
+	const scale = Math.min(maxWidth / srcW, maxHeight / srcH);
+	const destW = Math.max(1, Math.round(srcW * scale));
+	const destH = Math.max(1, Math.round(srcH * scale));
+	if (destW >= srcW && destH >= srcH) {
+		return source;
+	}
+
+	let curCanvas: OffscreenCanvas = source;
+	let curW = srcW;
+	let curH = srcH;
+
+	while (curW > destW * 2 || curH > destH * 2) {
+		const nextW = curW > destW * 2 ? Math.max(destW, Math.ceil(curW / 2)) : curW;
+		const nextH = curH > destH * 2 ? Math.max(destH, Math.ceil(curH / 2)) : curH;
+		const step = new OffscreenCanvas(nextW, nextH);
+		const stepCtx = step.getContext('2d', { alpha: false });
+		if (!stepCtx) break;
+		stepCtx.imageSmoothingEnabled = true;
+		stepCtx.imageSmoothingQuality = 'high';
+		stepCtx.drawImage(curCanvas, 0, 0, curW, curH, 0, 0, nextW, nextH);
+		curCanvas = step;
+		curW = nextW;
+		curH = nextH;
+	}
+
+	const out = new OffscreenCanvas(destW, destH);
+	const outCtx = out.getContext('2d', { alpha: false });
+	if (!outCtx) return curCanvas;
+	outCtx.imageSmoothingEnabled = true;
+	outCtx.imageSmoothingQuality = 'high';
+	outCtx.drawImage(curCanvas, 0, 0, curW, curH, 0, 0, destW, destH);
+	return out;
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
 	return new Promise<T | null>((resolve, reject) => {
@@ -505,7 +559,7 @@ class VibeDosGpuRenderer {
 			}
 
 			case 'capture': {
-				void this.handleCapture(msg.reqId);
+				void this.handleCapture(msg.reqId, msg.kind, msg.maxWidth, msg.maxHeight);
 				return;
 			}
 
@@ -1313,14 +1367,27 @@ class VibeDosGpuRenderer {
 		}
 	}
 
-	private async handleCapture(reqId: number): Promise<void> {
+	public async capturePreview(
+		maxWidth = PREVIEW_MAX_WIDTH,
+		maxHeight = PREVIEW_MAX_HEIGHT
+	): Promise<string | null> {
 		if (this.initPromise) {
 			await this.initPromise;
 		}
 		if (this.stopped || !this.canvas || this.width <= 0 || this.height <= 0) {
-			this.post({ type: 'capture-result', reqId, dataUrl: null });
-			return;
+			return null;
 		}
+		const targetMaxW = Math.max(1, Math.round(maxWidth));
+		const targetMaxH = Math.max(1, Math.round(maxHeight));
+		return this.captureCanvasDataUrl(targetMaxW, targetMaxH);
+	}
+
+	private async captureCanvasDataUrl(maxWidth?: number, maxHeight?: number): Promise<string | null> {
+		if (!this.canvas || this.width <= 0 || this.height <= 0) return null;
+		const needsDownscale =
+			typeof maxWidth === 'number' &&
+			typeof maxHeight === 'number' &&
+			(this.width > maxWidth || this.height > maxHeight);
 
 		let dataUrl: string | null = null;
 		try {
@@ -1329,20 +1396,46 @@ class VibeDosGpuRenderer {
 			if (this.hasRenderedFrame) {
 				this.drawCurrentTexture();
 			}
-			const blob = await this.canvas.convertToBlob({ type: 'image/png' });
-			dataUrl = await blobToDataUrl(blob);
+			if (needsDownscale && maxWidth && maxHeight) {
+				const scaled = downscaleOffscreenCanvas(this.canvas, maxWidth, maxHeight);
+				const blob = await scaled.convertToBlob({ type: 'image/png' });
+				dataUrl = await blobToDataUrl(blob);
+			} else {
+				const blob = await this.canvas.convertToBlob({ type: 'image/png' });
+				dataUrl = await blobToDataUrl(blob);
+			}
 		} catch {
-			dataUrl = await this.captureFromSharedFallback();
+			dataUrl = await this.captureFromSharedFallback(maxWidth, maxHeight);
 		}
 
 		if (!dataUrl) {
-			dataUrl = await this.captureFromSharedFallback();
+			dataUrl = await this.captureFromSharedFallback(maxWidth, maxHeight);
+		}
+		return dataUrl;
+	}
+
+	private async handleCapture(
+		reqId: number,
+		kind?: 'preview' | 'screenshot',
+		maxWidth?: number,
+		maxHeight?: number
+	): Promise<void> {
+		if (this.initPromise) {
+			await this.initPromise;
+		}
+		if (this.stopped || !this.canvas || this.width <= 0 || this.height <= 0) {
+			this.post({ type: 'capture-result', reqId, dataUrl: null });
+			return;
 		}
 
+		const isPreview = kind === 'preview' || maxWidth !== undefined || maxHeight !== undefined;
+		const targetMaxW = isPreview ? Math.max(1, Math.round(maxWidth ?? PREVIEW_MAX_WIDTH)) : undefined;
+		const targetMaxH = isPreview ? Math.max(1, Math.round(maxHeight ?? PREVIEW_MAX_HEIGHT)) : undefined;
+		const dataUrl = await this.captureCanvasDataUrl(targetMaxW, targetMaxH);
 		this.post({ type: 'capture-result', reqId, dataUrl });
 	}
 
-	private async captureFromSharedFallback(): Promise<string | null> {
+	private async captureFromSharedFallback(maxWidth?: number, maxHeight?: number): Promise<string | null> {
 		if (!this.videoBytes || this.width <= 0 || this.height <= 0) return null;
 		try {
 			const byteLen = this.width * this.height * 4;
@@ -1350,11 +1443,14 @@ class VibeDosGpuRenderer {
 			const scratch = new OffscreenCanvas(this.width, this.height);
 			const ctx = scratch.getContext('2d', { alpha: false });
 			if (!ctx) return null;
-			ctx.imageSmoothingEnabled = false;
 			const img = ctx.createImageData(this.width, this.height);
 			img.data.set(this.videoBytes.subarray(0, byteLen));
 			ctx.putImageData(img, 0, 0);
-			const blob = await scratch.convertToBlob({ type: 'image/png' });
+			const out =
+				typeof maxWidth === 'number' && typeof maxHeight === 'number'
+					? downscaleOffscreenCanvas(scratch, maxWidth, maxHeight)
+					: scratch;
+			const blob = await out.convertToBlob({ type: 'image/png' });
 			return await blobToDataUrl(blob);
 		} catch {
 			return null;

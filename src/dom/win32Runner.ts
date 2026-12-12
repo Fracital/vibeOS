@@ -3567,6 +3567,60 @@ interface Win32LaunchPreviewLayer {
 	isDismissed: () => boolean;
 }
 
+function getWin32PreviewDpr(): number {
+	if (typeof window === 'undefined' || !Number.isFinite(window.devicePixelRatio)) {
+		return 1;
+	}
+	return Math.min(Math.max(window.devicePixelRatio, 1), 3);
+}
+
+// Iterative 2x mip downscaling prevents single-pass aliasing from dropping thin 1px
+// strokes of 8pt/9pt Win32 UI fonts inside scaled preview windows and catalog cards.
+function drawWin32PreviewMipDownscaled(
+	targetCtx: CanvasRenderingContext2D,
+	source: CanvasImageSource,
+	sx: number,
+	sy: number,
+	sw: number,
+	sh: number,
+	destW: number,
+	destH: number,
+): void {
+	targetCtx.imageSmoothingEnabled = true;
+	targetCtx.imageSmoothingQuality = 'high';
+
+	if (sw <= destW * 2 && sh <= destH * 2) {
+		targetCtx.drawImage(source, sx, sy, sw, sh, 0, 0, destW, destH);
+		return;
+	}
+
+	let curSrc: CanvasImageSource = source;
+	let curSx = sx;
+	let curSy = sy;
+	let curW = sw;
+	let curH = sh;
+
+	while (curW > destW * 2 || curH > destH * 2) {
+		const nextW = curW > destW * 2 ? Math.max(destW, Math.ceil(curW / 2)) : curW;
+		const nextH = curH > destH * 2 ? Math.max(destH, Math.ceil(curH / 2)) : curH;
+		const stepCanvas = document.createElement('canvas');
+		stepCanvas.width = nextW;
+		stepCanvas.height = nextH;
+		const stepCtx = stepCanvas.getContext('2d');
+		if (!stepCtx) break;
+		stepCtx.imageSmoothingEnabled = true;
+		stepCtx.imageSmoothingQuality = 'high';
+		stepCtx.drawImage(curSrc, curSx, curSy, curW, curH, 0, 0, nextW, nextH);
+		curSrc = stepCanvas;
+		curSx = 0;
+		curSy = 0;
+		curW = nextW;
+		curH = nextH;
+	}
+
+	targetCtx.drawImage(curSrc, curSx, curSy, curW, curH, 0, 0, destW, destH);
+}
+
 function buildStaticDomPreviewNode(
 	domPreview: AppPreviewDomSnapshot,
 	profile?: Win32CompatProfile,
@@ -3585,8 +3639,11 @@ function buildStaticDomPreviewNode(
 	wrap.style.overflow = 'hidden';
 	wrap.style.pointerEvents = 'none';
 	wrap.style.userSelect = 'none';
-	wrap.style.fontFamily = '"Tahoma", "MS Sans Serif", sans-serif';
+	wrap.style.fontFamily = isModernWin32CompatProfile(profile)
+		? '"Segoe UI", "Tahoma", "Open Sans", sans-serif'
+		: '"Tahoma", "Open Sans", "MS Sans Serif", sans-serif';
 	wrap.style.fontSize = '11px';
+	wrap.style.textRendering = 'optimizeLegibility';
 
 	if (hasConsole) {
 		wrap.style.background = '#000000';
@@ -3735,6 +3792,7 @@ function createWin32LaunchPreviewLayer(options: {
 
 	let dismissed = false;
 	let appliedPreviewUrl = '';
+	let resizeObserver: ResizeObserver | null = null;
 
 	const mountPreviewEntry = (entry: AppPreviewCatalogEntry, isLate: boolean): void => {
 		if (dismissed || !entry.previewUrl || appliedPreviewUrl === entry.previewUrl) return;
@@ -3751,49 +3809,69 @@ function createWin32LaunchPreviewLayer(options: {
 			}
 		}
 
-		const img = document.createElement('img');
-		img.alt = '';
-		img.draggable = false;
-		img.decoding = 'sync';
-		img.style.position = 'absolute';
-		img.style.display = 'none';
-		img.style.imageRendering = 'auto';
-		img.style.pointerEvents = 'none';
-		img.style.userSelect = 'none';
+		const canvas = document.createElement('canvas');
+		canvas.style.position = 'absolute';
+		canvas.style.inset = '0';
+		canvas.style.width = '100%';
+		canvas.style.height = '100%';
+		canvas.style.display = 'none';
+		canvas.style.imageRendering = 'auto';
+		canvas.style.pointerEvents = 'none';
+		canvas.style.userSelect = 'none';
+		canvas.setAttribute('aria-hidden', 'true');
 
-		img.onload = () => {
-			if (dismissed) return;
+		const img = new Image();
+		img.decoding = 'sync';
+
+		const drawLaunchPreview = (): void => {
+			if (dismissed || !canvas.isConnected || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
 			const nw = img.naturalWidth;
 			const nh = img.naturalHeight;
 			// Captured PNGs include a 3px bevel border on each side and a 21px classic
 			// titlebar (24px top total). Crop them out so the real menu bar and GDI
 			// client area fill the host window 1:1 with no double titlebar.
-			if (nw > 12 && nh > 32) {
-				const innerW = nw - 6;
-				const innerH = nh - 27;
-				img.style.width = `${(nw / innerW) * 100}%`;
-				img.style.height = `${(nh / innerH) * 100}%`;
-				img.style.left = `${(-3 / innerW) * 100}%`;
-				img.style.top = `${(-24 / innerH) * 100}%`;
-			} else {
-				img.style.left = '0';
-				img.style.top = '0';
-				img.style.width = '100%';
-				img.style.height = '100%';
+			const sx = nw > 12 && nh > 32 ? 3 : 0;
+			const sy = nw > 12 && nh > 32 ? 24 : 0;
+			const sw = nw > 12 && nh > 32 ? nw - 6 : nw;
+			const sh = nw > 12 && nh > 32 ? nh - 27 : nh;
+
+			const rect = layer.getBoundingClientRect();
+			const cssW = rect.width > 1 ? rect.width : sw;
+			const cssH = rect.height > 1 ? rect.height : sh;
+			const dpr = getWin32PreviewDpr();
+			const backingW = Math.max(1, Math.round(cssW * dpr));
+			const backingH = Math.max(1, Math.round(cssH * dpr));
+			if (canvas.width !== backingW) canvas.width = backingW;
+			if (canvas.height !== backingH) canvas.height = backingH;
+			const ctx = canvas.getContext('2d');
+			if (!ctx) return;
+			ctx.clearRect(0, 0, backingW, backingH);
+			drawWin32PreviewMipDownscaled(ctx, img, sx, sy, sw, sh, backingW, backingH);
+			canvas.style.display = 'block';
+		};
+
+		img.onload = () => {
+			if (dismissed) return;
+			drawLaunchPreview();
+			if (typeof ResizeObserver !== 'undefined') {
+				resizeObserver?.disconnect();
+				resizeObserver = new ResizeObserver(() => {
+					drawLaunchPreview();
+				});
+				resizeObserver.observe(layer);
 			}
-			img.style.display = 'block';
 		};
 		img.onerror = () => {
-			img.style.display = 'none';
+			canvas.style.display = 'none';
 		};
 		img.src = entry.previewUrl;
 
 		const domPreview = (entry as AppPreviewCatalogEntryWithDom).domPreview;
 		const domNode = domPreview ? buildStaticDomPreviewNode(domPreview, profile) : null;
 		if (domNode) {
-			layer.replaceChildren(img, domNode);
+			layer.replaceChildren(canvas, domNode);
 		} else {
-			layer.replaceChildren(img);
+			layer.replaceChildren(canvas);
 		}
 	};
 
@@ -3812,6 +3890,10 @@ function createWin32LaunchPreviewLayer(options: {
 	const dismiss = (): void => {
 		if (dismissed) return;
 		dismissed = true;
+		if (resizeObserver) {
+			resizeObserver.disconnect();
+			resizeObserver = null;
+		}
 		if (layer.parentNode) {
 			layer.remove();
 		}
@@ -10844,18 +10926,71 @@ export function openPortableAppCatalog(
 
 					const preview = previewCatalog?.entries?.[item.appId.toLowerCase()];
 					if (preview?.previewUrl) {
-						const thumb = document.createElement('img');
-						thumb.src = preview.previewUrl;
-						thumb.alt = `${item.displayName} preview`;
-						thumb.loading = 'lazy';
+						const thumb = document.createElement('canvas');
+						thumb.setAttribute('role', 'img');
+						thumb.setAttribute('aria-label', `${item.displayName} preview`);
 						thumb.style.width = '100%';
 						thumb.style.height = '112px';
-						thumb.style.objectFit = 'cover';
-						thumb.style.objectPosition = 'top left';
+						thumb.style.display = 'block';
+						thumb.style.imageRendering = 'auto';
 						thumb.style.borderRadius = '3px';
 						thumb.style.border = '1px solid #e5e7eb';
 						thumb.style.background = '#d4d0c8';
-						thumb.addEventListener('error', () => thumb.remove());
+
+						const thumbImg = new Image();
+						thumbImg.decoding = 'async';
+						let thumbObserver: ResizeObserver | null = null;
+
+						const drawCatalogThumb = (): void => {
+							if (!thumb.isConnected) {
+								thumbObserver?.disconnect();
+								thumbObserver = null;
+								return;
+							}
+							const nw = thumbImg.naturalWidth;
+							const nh = thumbImg.naturalHeight;
+							if (nw <= 0 || nh <= 0) return;
+							const rect = thumb.getBoundingClientRect();
+							const cssW = rect.width > 1 ? rect.width : 220;
+							const cssH = rect.height > 1 ? rect.height : 112;
+							const dpr = getWin32PreviewDpr();
+							const backingW = Math.max(1, Math.round(cssW * dpr));
+							const backingH = Math.max(1, Math.round(cssH * dpr));
+							if (thumb.width !== backingW) thumb.width = backingW;
+							if (thumb.height !== backingH) thumb.height = backingH;
+							const ctx = thumb.getContext('2d');
+							if (!ctx) return;
+
+							// Match object-fit: cover + object-position: top left
+							const targetAspect = backingW / backingH;
+							const srcAspect = nw / nh;
+							let sw = nw;
+							let sh = nh;
+							if (srcAspect > targetAspect) {
+								sw = Math.max(1, Math.round(nh * targetAspect));
+							} else {
+								sh = Math.max(1, Math.round(nw / targetAspect));
+							}
+							ctx.clearRect(0, 0, backingW, backingH);
+							drawWin32PreviewMipDownscaled(ctx, thumbImg, 0, 0, sw, sh, backingW, backingH);
+						};
+
+						thumbImg.onload = () => {
+							if (!thumb.isConnected) return;
+							drawCatalogThumb();
+							if (typeof ResizeObserver !== 'undefined') {
+								thumbObserver = new ResizeObserver(() => {
+									drawCatalogThumb();
+								});
+								thumbObserver.observe(thumb);
+							}
+						};
+						thumbImg.onerror = () => {
+							thumbObserver?.disconnect();
+							thumbObserver = null;
+							thumb.remove();
+						};
+						thumbImg.src = preview.previewUrl;
 						card.append(thumb);
 					}
 

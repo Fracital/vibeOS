@@ -1,12 +1,12 @@
 // Windows boot splash overlays shown over a vibeBox VM while it boots (Win3.0, Win3.1/3.11,
-// Win95/98/ME, Win2000, WinXP, Win7, Win8.1, Win10, Win11), so the emulated boot's text
+// Win95/98/ME, WinNT4, Win2000, WinXP, Win7, Win8.1, Win10, Win11), so the emulated boot's text
 // mode loaders and slow stretches never show. The XP, 7, 8.1, 10 and 11 screens are
 // drawn on a canvas at the guest's own boot resolution from bitmaps taken from the guest
 // disks and match framebuffer captures of those guests pixel for pixel (see
 // buildBootScreen). They run on the page clock, independent of VM worker load.
 
 export type WindowsBootSplashKind =
-	'win30' | 'win31' | 'win95' | 'win98' | 'winme' | 'win2k' | 'winxp' | 'win7' | 'win81' | 'win10' | 'win11';
+	'win30' | 'win31' | 'win95' | 'win98' | 'winme' | 'winnt4' | 'win2k' | 'winxp' | 'win7' | 'win81' | 'win10' | 'win11';
 
 export interface WindowsBootSplashController {
 	readonly kind: WindowsBootSplashKind;
@@ -34,6 +34,9 @@ export function detectWindowsBootSplashKind(vm: {
 	if (hay.includes('win7') || hay.includes('tiny7') || hay.includes('windows 7')) return 'win7';
 	if (hay.includes('winxp') || hay.includes('windows xp') || hay.includes('sandboxp')) return 'winxp';
 	if (hay.includes('win2k') || hay.includes('win2000') || hay.includes('windows 2000')) return 'win2k';
+	if (hay.includes('winnt4') || hay.includes('windows nt 4') || hay.includes('nt 4.0') || /\bnt4\b/.test(hay)) {
+		return 'winnt4';
+	}
 	if (hay.includes('winme') || hay.includes('windows me')) return 'winme';
 	if (hay.includes('win98') || hay.includes('windows 98')) return 'win98';
 	if (hay.includes('win95') || hay.includes('windows 95')) return 'win95';
@@ -155,6 +158,12 @@ export function classifyBootFrame(
 		// Ignore a lone 1-cell blinking cursor anywhere on an otherwise blank text screen.
 		if (nonBlack <= 2) return 'blank-or-cursor';
 		return 'text-output';
+	}
+
+	// Windows 95/98/ME LOGO.SYS boot splash runs in 320x200 / 320x400 Mode 13h;
+	// keep our 1:1 splash up until the 640x480+ desktop appears.
+	if ((kind === 'win95' || kind === 'win98' || kind === 'winme') && w <= 320) {
+		return 'boot-splash';
 	}
 
 	// Windows 2000 ntoskrnl.exe graphical splash is 640x480 with a predominantly white background.
@@ -569,6 +578,56 @@ function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): Spl
 	};
 }
 
+// Real Windows NT 4.0 ntoskrnl.exe 640x480 VGA blue kernel boot screen (NT 4.0 has no boot bitmap).
+function buildWinNt4Content(): SplashBuildResult {
+	const stage = document.createElement('div');
+	stage.className = 'vb-splash-stage vb-splash-winnt4';
+	stage.style.background = '#0000aa';
+
+	const width = 640;
+	const height = 480;
+	const canvas = document.createElement('canvas');
+	canvas.className = 'vb-splash-screen';
+	canvas.width = width;
+	canvas.height = height;
+	canvas.setAttribute('aria-hidden', 'true');
+	stage.appendChild(canvas);
+
+	const ctx = canvas.getContext('2d', { alpha: false });
+	if (ctx) {
+		ctx.fillStyle = '#0000aa';
+		ctx.fillRect(0, 0, width, height);
+		ctx.fillStyle = '#ffffff';
+		ctx.font = '16px "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace';
+		ctx.textBaseline = 'top';
+		ctx.fillText('Microsoft (R) Windows NT (TM) Version 4.0 (Build 1381)', 16, 16);
+		ctx.fillText('1 System Processor [256 MB Memory]', 16, 36);
+	}
+
+	const fit = (): void => {
+		const cw = stage.clientWidth;
+		const ch = stage.clientHeight;
+		if (cw <= 0 || ch <= 0) return;
+		const dpr = window.devicePixelRatio || 1;
+		const raw = Math.min(cw / width, ch / height) * dpr;
+		const whole = Math.round(raw);
+		const scale = (whole >= 1 && Math.abs(raw - whole) <= raw * 0.01 ? whole : raw) / dpr;
+		canvas.style.width = `${width * scale}px`;
+		canvas.style.height = `${height * scale}px`;
+		canvas.classList.toggle('vb-splash-screen-down', raw < 1);
+	};
+	const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
+	observer?.observe(stage);
+
+	return {
+		node: stage,
+		startAnim: fit,
+		dispose(): void {
+			observer?.disconnect();
+		},
+	};
+}
+
 // Real Windows 2000 ntoskrnl.exe BITMAP #1 (640x480) + animated shimmer & progress bar at (262, 438).
 function buildWin2kContent(): SplashBuildResult {
 	const stage = document.createElement('div');
@@ -665,6 +724,7 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 	else if (kind === 'win7') built = buildBootScreen(kind, WIN7_SCREEN);
 	else if (kind === 'winxp') built = buildBootScreen(kind, WINXP_SCREEN);
 	else if (kind === 'win2k') built = buildWin2kContent();
+	else if (kind === 'winnt4') built = buildWinNt4Content();
 	else if (kind === 'win95' || kind === 'win98' || kind === 'winme') built = buildWin9xContent(kind);
 	else if (kind === 'win31') built = buildWin31Content();
 	else built = buildWin30Content();

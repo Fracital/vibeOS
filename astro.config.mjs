@@ -48,8 +48,8 @@ const entryOnlyModule = /(?:\/src\/pages\/index\.astro|\/src\/dom\/(?:desktop|ap
 // Separate-origin vibeDOS host page and emulator runtime stay out of the main
 // desktop chunk; vibeDosProtocol.ts is a tiny zero-dep leaf shared by both, and
 // brotliDecode lives in its own lazy chunk so desktop does not pull in vibedos-host.
-const vibeDosBrotliModule = /\/src\/dos\/brotliDecode(?:\.ts|Vendor\.js)$/;
-const vibeDosHostModule = /(?:\/src\/pages\/vibedos-host\.astro|\/src\/dom\/vibebox\/vibeDos(?:Host|GpuWorker)\.ts$|\/src\/dos\/(?!brotliDecode(?:\.ts|Vendor\.js)$))/;
+const vibeDosBrotliModule = /\/src\/dos\/(?:brotliDecode(?:\.ts|Vendor\.js)|vibeHot\.ts)$/;
+const vibeDosHostModule = /(?:\/src\/pages\/vibedos-host\.astro|\/src\/dom\/vibebox\/vibeDos(?:Host|GpuWorker)\.ts$|\/src\/dos\/(?!brotliDecode(?:\.ts|Vendor\.js)$|vibeHot\.ts$))/;
 const vibeDosProtocolModule = /\/src\/dom\/vibebox\/vibeDosProtocol\.ts$/;
 
 // only the two self-contained pixbuf modules may take the literal-pool path.

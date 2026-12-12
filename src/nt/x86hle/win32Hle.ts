@@ -1851,6 +1851,11 @@ export class Win32HleSubsystem {
 	private readonly resources = new Map<number, GuestResourceHandle>();
 	private nextResourceHandle = 0x0005_0010;
 	private nextSyncHandle = 0x0006_0010;
+	private readonly gdiplusBitmaps = new Map<
+		number,
+		{ width: number; height: number; stride: number; format: number; scan0: number; rgba: Uint8Array }
+	>();
+	private nextGdiplusHandle = 0x6d00_0010;
 	private unhandledExceptionFilter = 0;
 	private cxxCatchReturnThunk = 0;
 	private lastCxxExceptionObj = 0;
@@ -8956,6 +8961,122 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'GetLogicalProcessorInformation': {
+				// BOOL GetLogicalProcessorInformation(PSYSTEM_LOGICAL_PROCESSOR_INFORMATION Buffer, PDWORD ReturnedLength)
+				const pBuf = this.readArg(cpu, 0) >>> 0;
+				const pRetLen = this.readArg(cpu, 1) >>> 0;
+				if (pRetLen === 0) {
+					this.mem.setLastError(87); // ERROR_INVALID_PARAMETER
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
+				const is64 = this.isX64Cpu(cpu);
+				const cpus = Math.max(1, Math.min(32, this.cpuCount));
+				const entrySize = is64 ? 32 : 24;
+				const required = cpus * entrySize;
+				const avail = this.mem.readU32(pRetLen);
+				this.mem.writeU32(pRetLen, required >>> 0);
+				if (pBuf === 0 || avail < required) {
+					this.mem.setLastError(122); // ERROR_INSUFFICIENT_BUFFER
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
+				this.mem.zero(pBuf, required);
+				for (let i = 0; i < cpus; i++) {
+					const off = (pBuf + i * entrySize) >>> 0;
+					const mask = (1 << i) >>> 0;
+					if (is64) {
+						this.mem.writeU64(off + 0, BigInt(mask));
+						this.mem.writeU32(off + 8, 0); // RelationProcessorCore
+					} else {
+						this.mem.writeU32(off + 0, mask);
+						this.mem.writeU32(off + 4, 0); // RelationProcessorCore
+					}
+				}
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
+			case 'GetLogicalProcessorInformationEx': {
+				// BOOL GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP RelationshipType, PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Buffer, PDWORD ReturnedLength)
+				const relType = this.readArg(cpu, 0) >>> 0;
+				const pBuf = this.readArg(cpu, 1) >>> 0;
+				const pRetLen = this.readArg(cpu, 2) >>> 0;
+				if (pRetLen === 0) {
+					this.mem.setLastError(87); // ERROR_INVALID_PARAMETER
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				const is64 = this.isX64Cpu(cpu);
+				const cpus = Math.max(1, Math.min(32, this.cpuCount));
+				const allMask = cpus >= 32 ? 0xffff_ffff : ((1 << cpus) - 1) >>> 0;
+				const procRelSize = is64 ? 48 : 44; // 8 header + 24 PROCESSOR_RELATIONSHIP + 12/16 GROUP_AFFINITY
+				const numaRelSize = is64 ? 48 : 44; // 8 header + 24 NUMA_NODE_RELATIONSHIP + 12/16 GROUP_AFFINITY
+				const cacheRelSize = is64 ? 56 : 52; // 8 header + 32 CACHE_RELATIONSHIP + 12/16 GROUP_AFFINITY
+				const groupRelSize = is64 ? 80 : 76; // 8 header + 24 GROUP_RELATIONSHIP + 44/48 PROCESSOR_GROUP_INFO
+				let required = 0;
+				if (relType === 0) required = cpus * procRelSize; // RelationProcessorCore
+				else if (relType === 1) required = numaRelSize; // RelationNumaNode
+				else if (relType === 2) required = cacheRelSize; // RelationCache
+				else if (relType === 3) required = procRelSize; // RelationProcessorPackage
+				else if (relType === 4) required = groupRelSize; // RelationGroup
+				else if (relType === 0xffff) required = cpus * procRelSize + procRelSize; // RelationAll
+				else required = procRelSize;
+				const avail = this.mem.readU32(pRetLen);
+				this.mem.writeU32(pRetLen, required >>> 0);
+				if (pBuf === 0 || avail < required) {
+					this.mem.setLastError(122); // ERROR_INSUFFICIENT_BUFFER
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				this.mem.zero(pBuf, required);
+				const writeProcRel = (off: number, rel: number, mask: number): void => {
+					this.mem.writeU32(off + 0, rel);
+					this.mem.writeU32(off + 4, procRelSize);
+					this.mem.writeU16(off + 30, 1); // GroupCount
+					if (is64) this.mem.writeU64(off + 32, BigInt(mask >>> 0));
+					else this.mem.writeU32(off + 32, mask >>> 0);
+				};
+				if (relType === 0 || relType === 0xffff) {
+					let cur = pBuf;
+					for (let i = 0; i < cpus; i++) {
+						writeProcRel(cur, 0, (1 << i) >>> 0);
+						cur = (cur + procRelSize) >>> 0;
+					}
+					if (relType === 0xffff) writeProcRel(cur, 3, allMask);
+				} else if (relType === 1) {
+					this.mem.writeU32(pBuf + 0, 1);
+					this.mem.writeU32(pBuf + 4, numaRelSize);
+					this.mem.writeU16(pBuf + 30, 1); // GroupCount
+					if (is64) this.mem.writeU64(pBuf + 32, BigInt(allMask >>> 0));
+					else this.mem.writeU32(pBuf + 32, allMask >>> 0);
+				} else if (relType === 2) {
+					this.mem.writeU32(pBuf + 0, 2);
+					this.mem.writeU32(pBuf + 4, cacheRelSize);
+					this.mem.writeU8(pBuf + 8, 1); // Level = L1
+					this.mem.writeU8(pBuf + 9, 8); // Associativity
+					this.mem.writeU16(pBuf + 10, 64); // LineSize
+					this.mem.writeU32(pBuf + 12, 32768); // CacheSize
+					this.mem.writeU32(pBuf + 16, 0); // CacheUnified
+					this.mem.writeU16(pBuf + 38, 1); // GroupCount
+					if (is64) this.mem.writeU64(pBuf + 40, BigInt(allMask >>> 0));
+					else this.mem.writeU32(pBuf + 40, allMask >>> 0);
+				} else if (relType === 4) {
+					this.mem.writeU32(pBuf + 0, 4);
+					this.mem.writeU32(pBuf + 4, groupRelSize);
+					this.mem.writeU16(pBuf + 8, 1); // MaximumGroupCount
+					this.mem.writeU16(pBuf + 10, 1); // ActiveGroupCount
+					this.mem.writeU8(pBuf + 32, cpus); // MaximumProcessorCount
+					this.mem.writeU8(pBuf + 33, cpus); // ActiveProcessorCount
+					if (is64) this.mem.writeU64(pBuf + 72, BigInt(allMask >>> 0));
+					else this.mem.writeU32(pBuf + 72, allMask >>> 0);
+				} else {
+					writeProcRel(pBuf, relType === 3 ? 3 : 0, allMask);
+				}
+				this.returnStdcall(cpu, 1, 3);
+				return;
+			}
+
 			case 'GlobalMemoryStatus': {
 				const lpBuf = this.readArg(cpu, 0);
 				if (lpBuf !== 0) {
@@ -9747,6 +9868,17 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'RaiseFailFastException': {
+				// VOID RaiseFailFastException(PEXCEPTION_RECORD pExceptionRecord, PCONTEXT pContextRecord, DWORD dwFlags)
+				const pRec = this.readArg(cpu, 0) >>> 0;
+				const code = pRec !== 0 ? this.mem.readU32(pRec) : 0xc000_0409;
+				this.exitCode = code >>> 0;
+				this.exited = true;
+				cpu.eax = code >>> 0;
+				cpu.halted = true;
+				return;
+			}
+
 			case 'RtlUnwind': {
 				await this.handleRtlUnwind(cpu);
 				return;
@@ -10086,6 +10218,20 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(lpThreadId, thread.tid);
 				}
 				this.returnStdcall(cpu, thread.handle, 6);
+				return;
+			}
+
+			case 'QueueUserWorkItem': {
+				// BOOL QueueUserWorkItem(LPTHREAD_START_ROUTINE Function, PVOID Context, ULONG Flags)
+				const fnAddr = this.readArg(cpu, 0) >>> 0;
+				const context = this.readArg(cpu, 1) >>> 0;
+				if (fnAddr === 0) {
+					this.mem.setLastError(87); // ERROR_INVALID_PARAMETER
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				this.threads.createThread(fnAddr, context, 0, 0);
+				this.returnStdcall(cpu, 1, 3);
 				return;
 			}
 
@@ -10538,6 +10684,17 @@ export class Win32HleSubsystem {
 			case 'AllocConsole': {
 				this.conhost.allocated = true;
 				this.returnStdcall(cpu, 1, 0);
+				return;
+			}
+
+			case 'OpenConsoleA':
+			case 'OpenConsoleW': {
+				// HANDLE OpenConsoleW(LPCWSTR lpConsoleDevice, DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwShareMode)
+				const devPtr = this.readArg(cpu, 0) >>> 0;
+				const devName = devPtr !== 0 ? this.readStr(devPtr, fn === 'OpenConsoleW').toLowerCase() : '';
+				this.conhost.allocated = true;
+				const handle = devName.includes('conin') ? this.stdInHandle : this.stdOutHandle;
+				this.returnStdcall(cpu, handle, 4);
 				return;
 			}
 
@@ -25423,17 +25580,21 @@ export class Win32HleSubsystem {
 			}
 
 			case 'RegDeleteKeyA':
-			case 'RegDeleteKeyW': {
+			case 'RegDeleteKeyW':
+			case 'RegDeleteKeyExA':
+			case 'RegDeleteKeyExW': {
+				const isEx = fn === 'RegDeleteKeyExA' || fn === 'RegDeleteKeyExW';
+				const argc = isEx ? 4 : 2;
 				const hKey = this.readArg(cpu, 0);
 				const lpSubKey = this.readArg(cpu, 1);
 				const base = this.resolveHkeyPrefix(hKey);
 				if (!base) {
-					this.returnStdcall(cpu, 6, 2);
+					this.returnStdcall(cpu, 6, argc);
 					return;
 				}
-				const sub = lpSubKey !== 0 ? this.readStr(lpSubKey, fn === 'RegDeleteKeyW') : '';
+				const sub = lpSubKey !== 0 ? this.readStr(lpSubKey, fn.endsWith('W')) : '';
 				const ok = this.kernel.registry.deleteKey(sub ? `${base}\\${sub}` : base);
-				this.returnStdcall(cpu, ok ? 0 : 2, 2);
+				this.returnStdcall(cpu, ok ? 0 : 2, argc);
 				return;
 			}
 
@@ -26073,6 +26234,82 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(pAccountType, 1); // LocalUserAccountType
 				}
 				this.returnStdcall(cpu, 0, 2);
+				return;
+			}
+
+			case 'LsaOpenPolicy': {
+				// NTSTATUS LsaOpenPolicy(PLSA_UNICODE_STRING SystemName, PLSA_OBJECT_ATTRIBUTES ObjectAttributes, ACCESS_MASK DesiredAccess, PLSA_HANDLE PolicyHandle)
+				const pHandle = this.readArg(cpu, 3) >>> 0;
+				if (pHandle === 0) {
+					this.returnStdcall(cpu, 0xc000_000d, 4); // STATUS_INVALID_PARAMETER
+					return;
+				}
+				this.mem.writeU32(pHandle, 0x0009_0001);
+				this.returnStdcall(cpu, 0, 4);
+				return;
+			}
+
+			case 'LsaQueryInformationPolicy': {
+				// NTSTATUS LsaQueryInformationPolicy(LSA_HANDLE PolicyHandle, POLICY_INFORMATION_CLASS InformationClass, PVOID *Buffer)
+				const infoClass = this.readArg(cpu, 1) >>> 0;
+				const ppBuf = this.readArg(cpu, 2) >>> 0;
+				if (ppBuf === 0) {
+					this.returnStdcall(cpu, 0xc000_000d, 3); // STATUS_INVALID_PARAMETER
+					return;
+				}
+				const buf = this.mem.heapAlloc(160, true);
+				if (buf === 0) {
+					this.mem.writeU32(ppBuf, 0);
+					this.returnStdcall(cpu, 0xc000_0017, 3); // STATUS_NO_MEMORY
+					return;
+				}
+				const writeDomainSid = (sidAddr: number): void => {
+					// S-1-5-21-1000-1001-1002
+					this.mem.writeU8(sidAddr + 0, 1);
+					this.mem.writeU8(sidAddr + 1, 4);
+					this.mem.writeBytes(sidAddr + 2, new Uint8Array([0, 0, 0, 0, 0, 5]));
+					this.mem.writeU32(sidAddr + 8, 21);
+					this.mem.writeU32(sidAddr + 12, 1000);
+					this.mem.writeU32(sidAddr + 16, 1001);
+					this.mem.writeU32(sidAddr + 20, 1002);
+				};
+				const domain = 'WORKGROUP';
+				const domainBytes = domain.length * 2;
+				if (infoClass === 3 || infoClass === 5) {
+					// PolicyPrimaryDomainInformation (3) / PolicyAccountDomainInformation (5)
+					const nameAddr = (buf + 16) >>> 0;
+					const sidAddr = (buf + 64) >>> 0;
+					this.mem.writeWString(nameAddr, domain);
+					writeDomainSid(sidAddr);
+					this.mem.writeU16(buf + 0, domainBytes);
+					this.mem.writeU16(buf + 2, domainBytes + 2);
+					this.mem.writeU32(buf + 4, nameAddr);
+					this.mem.writeU32(buf + 8, sidAddr);
+				} else if (infoClass === 12) {
+					// PolicyDnsDomainInformation (12)
+					const nameAddr = (buf + 48) >>> 0;
+					const sidAddr = (buf + 96) >>> 0;
+					this.mem.writeWString(nameAddr, domain);
+					writeDomainSid(sidAddr);
+					this.mem.writeU16(buf + 0, domainBytes);
+					this.mem.writeU16(buf + 2, domainBytes + 2);
+					this.mem.writeU32(buf + 4, nameAddr);
+					this.mem.writeU32(buf + 40, sidAddr);
+				}
+				this.mem.writeU32(ppBuf, buf);
+				this.returnStdcall(cpu, 0, 3);
+				return;
+			}
+
+			case 'LsaClose': {
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'LsaFreeMemory': {
+				const ptr = this.readArg(cpu, 0) >>> 0;
+				if (ptr !== 0) this.mem.heapFree(ptr);
+				this.returnStdcall(cpu, 0, 1);
 				return;
 			}
 
@@ -28720,7 +28957,112 @@ export class Win32HleSubsystem {
 				this.returnStdcall(cpu, 0, 3); // Ok
 				return;
 			}
-			case 'GdipDisposeImage':
+			case 'GdipCreateBitmapFromHBITMAP': {
+				// GpStatus GdipCreateBitmapFromHBITMAP(HBITMAP hbm, HPALETTE hpal, GpBitmap **bitmap)
+				const hbm = this.readArg(cpu, 0) >>> 0;
+				const ppBmp = this.readArg(cpu, 2) >>> 0;
+				if (hbm === 0 || ppBmp === 0) {
+					if (ppBmp !== 0) this.mem.writeU32(ppBmp, 0);
+					this.returnStdcall(cpu, 2, 3); // InvalidParameter
+					return;
+				}
+				const obj = this.gdi.getObject(hbm);
+				const width = obj && obj.kind === 'bitmap' ? obj.surface.width : 1;
+				const height = obj && obj.kind === 'bitmap' ? obj.surface.height : 1;
+				const rgba =
+					obj && obj.kind === 'bitmap' ? new Uint8Array(obj.surface.rgba) : new Uint8Array(width * height * 4);
+				const handle = this.nextGdiplusHandle >>> 0;
+				this.nextGdiplusHandle = (this.nextGdiplusHandle + 4) >>> 0;
+				this.gdiplusBitmaps.set(handle, {
+					width,
+					height,
+					stride: width * 4,
+					format: 0x0026_200a, // PixelFormat32bppARGB
+					scan0: 0,
+					rgba,
+				});
+				this.mem.writeU32(ppBmp, handle);
+				this.returnStdcall(cpu, 0, 3); // Ok
+				return;
+			}
+			case 'GdipCreateBitmapFromScan0': {
+				// GpStatus GdipCreateBitmapFromScan0(INT width, INT height, INT stride, PixelFormat format, BYTE *scan0, GpBitmap **bitmap)
+				const width = this.readArg(cpu, 0) | 0;
+				const height = this.readArg(cpu, 1) | 0;
+				const stride = this.readArg(cpu, 2) | 0;
+				const format = this.readArg(cpu, 3) >>> 0;
+				const scan0 = this.readArg(cpu, 4) >>> 0;
+				const ppBmp = this.readArg(cpu, 5) >>> 0;
+				if (width <= 0 || height <= 0 || ppBmp === 0) {
+					if (ppBmp !== 0) this.mem.writeU32(ppBmp, 0);
+					this.returnStdcall(cpu, 2, 6); // InvalidParameter
+					return;
+				}
+				const absStride = Math.abs(stride) || width * 4;
+				const rgba = new Uint8Array(width * height * 4);
+				if (scan0 !== 0 && ((format >> 8) & 0xff) === 32) {
+					for (let y = 0; y < height; y++) {
+						const rowAddr = (scan0 + (stride < 0 ? (height - 1 - y) * absStride : y * absStride)) >>> 0;
+						const row = this.mem.readBytes(rowAddr, width * 4);
+						for (let x = 0; x < width; x++) {
+							const si = x * 4;
+							const di = (y * width + x) * 4;
+							// GDI+ 32bpp ARGB is BGRA in little-endian memory
+							rgba[di + 0] = row[si + 2];
+							rgba[di + 1] = row[si + 1];
+							rgba[di + 2] = row[si + 0];
+							rgba[di + 3] = row[si + 3];
+						}
+					}
+				}
+				const handle = this.nextGdiplusHandle >>> 0;
+				this.nextGdiplusHandle = (this.nextGdiplusHandle + 4) >>> 0;
+				this.gdiplusBitmaps.set(handle, { width, height, stride: stride || width * 4, format, scan0, rgba });
+				this.mem.writeU32(ppBmp, handle);
+				this.returnStdcall(cpu, 0, 6); // Ok
+				return;
+			}
+			case 'GdipGetImageWidth': {
+				const img = this.gdiplusBitmaps.get(this.readArg(cpu, 0) >>> 0);
+				const pW = this.readArg(cpu, 1) >>> 0;
+				if (pW !== 0) this.mem.writeU32(pW, img ? img.width >>> 0 : 0);
+				this.returnStdcall(cpu, img ? 0 : 2, 2);
+				return;
+			}
+			case 'GdipGetImageHeight': {
+				const img = this.gdiplusBitmaps.get(this.readArg(cpu, 0) >>> 0);
+				const pH = this.readArg(cpu, 1) >>> 0;
+				if (pH !== 0) this.mem.writeU32(pH, img ? img.height >>> 0 : 0);
+				this.returnStdcall(cpu, img ? 0 : 2, 2);
+				return;
+			}
+			case 'GdipGetImagePixelFormat': {
+				const img = this.gdiplusBitmaps.get(this.readArg(cpu, 0) >>> 0);
+				const pFmt = this.readArg(cpu, 1) >>> 0;
+				if (pFmt !== 0) this.mem.writeU32(pFmt, img ? img.format >>> 0 : 0x0026_200a);
+				this.returnStdcall(cpu, img ? 0 : 2, 2);
+				return;
+			}
+			case 'GdipCreateHBITMAPFromBitmap': {
+				const img = this.gdiplusBitmaps.get(this.readArg(cpu, 0) >>> 0);
+				const phbm = this.readArg(cpu, 1) >>> 0;
+				if (!img || phbm === 0) {
+					if (phbm !== 0) this.mem.writeU32(phbm, 0);
+					this.returnStdcall(cpu, 2, 3);
+					return;
+				}
+				const surf = createSurface(img.width, img.height, 0);
+				surf.rgba.set(img.rgba);
+				const hbm = this.gdi.createBitmapFromSurface(surf, 32);
+				this.mem.writeU32(phbm, hbm);
+				this.returnStdcall(cpu, 0, 3);
+				return;
+			}
+			case 'GdipDisposeImage': {
+				this.gdiplusBitmaps.delete(this.readArg(cpu, 0) >>> 0);
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
 			case 'GdipDeleteGraphics': {
 				this.returnStdcall(cpu, 0, 1);
 				return;

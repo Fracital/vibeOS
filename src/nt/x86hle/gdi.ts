@@ -7,6 +7,12 @@
 
 import type { GuestMemory } from './memory';
 import {
+	hotGdiAlphaBlend,
+	hotGdiRop3Blt,
+	hotGdiStretchBlt,
+	hotGdiTransparentBlt,
+} from '../../dos/vibeHot';
+import {
 	FontContext,
 	drawTextRun,
 	encodeOutlineTextMetric,
@@ -3574,11 +3580,14 @@ export class GdiEngine {
 		// Fast path: PATINVERT (D ^ P) with solid brush
 		if (!hasComplexClip && ropU === PATINVERT && !isPatternBrush) {
 			const span = colEnd - colStart;
-			for (let row = rowStart; row < rowEnd; row++) {
-				let dIdx = (y + row) * dstW + (x + colStart);
-				const dEnd = dIdx + span;
-				for (; dIdx < dEnd; dIdx++) {
-					dstU32[dIdx] = ((dstU32[dIdx] ^ solidPatRgb) | 0xff00_0000) >>> 0;
+			const rows = rowEnd - rowStart;
+			if (!hotGdiRop3Blt(dstU32, dstW, x + colStart, y + rowStart, span, rows, null, 0, 0, 0, ropIdx, solidPatRgb, false)) {
+				for (let row = rowStart; row < rowEnd; row++) {
+					let dIdx = (y + row) * dstW + (x + colStart);
+					const dEnd = dIdx + span;
+					for (; dIdx < dEnd; dIdx++) {
+						dstU32[dIdx] = ((dstU32[dIdx] ^ solidPatRgb) | 0xff00_0000) >>> 0;
+					}
 				}
 			}
 			dstSurface.dirty = true;
@@ -3620,12 +3629,15 @@ export class GdiEngine {
 				} else {
 					// Window/display SRCCOPY forces opaque alpha (0xFF) so 32bpp BGRX DIBSections never turn invisible
 					const srcU32 = getSurfaceU32(srcSurface);
-					for (let row = sRowStart; row < sRowEnd; row++) {
-						let dIdx = (y + row) * dstW + (x + sColStart);
-						let sIdx = (srcOy + row) * srcW + (srcOx + sColStart);
-						const dEnd = dIdx + span;
-						for (; dIdx < dEnd; dIdx++, sIdx++) {
-							dstU32[dIdx] = (srcU32[sIdx] | 0xff00_0000) >>> 0;
+					const sRows = sRowEnd - sRowStart;
+					if (!hotGdiRop3Blt(dstU32, dstW, x + sColStart, y + sRowStart, span, sRows, srcU32, srcW, srcOx + sColStart, srcOy + sRowStart, ropIdx, 0, false)) {
+						for (let row = sRowStart; row < sRowEnd; row++) {
+							let dIdx = (y + row) * dstW + (x + sColStart);
+							let sIdx = (srcOy + row) * srcW + (srcOx + sColStart);
+							const dEnd = dIdx + span;
+							for (; dIdx < dEnd; dIdx++, sIdx++) {
+								dstU32[dIdx] = (srcU32[sIdx] | 0xff00_0000) >>> 0;
+							}
 						}
 					}
 				}
@@ -3653,8 +3665,13 @@ export class GdiEngine {
 				(ropU === MERGECOPY && !isPatternBrush))
 		) {
 			const srcW = srcSurface.width;
-			const srcU32 = srcSurface === dstSurface ? new Uint32Array(dstU32) : getSurfaceU32(srcSurface);
 			const span = colEnd - colStart;
+			const rows = rowEnd - rowStart;
+			if (hotGdiRop3Blt(dstU32, dstW, x + colStart, y + rowStart, span, rows, getSurfaceU32(srcSurface), srcW, srcOx + colStart, srcOy + rowStart, ropIdx, solidPatRgb, false)) {
+				dstSurface.dirty = true;
+				return true;
+			}
+			const srcU32 = srcSurface === dstSurface ? new Uint32Array(dstU32) : getSurfaceU32(srcSurface);
 			for (let row = rowStart; row < rowEnd; row++) {
 				let dIdx = (y + row) * dstW + (x + colStart);
 				let sIdx = (srcOy + row) * srcW + (srcOx + colStart);
@@ -3696,6 +3713,41 @@ export class GdiEngine {
 			}
 			dstSurface.dirty = true;
 			return true;
+		}
+
+		// Bulk WASM ternary ROP3 fast path for any solid-pattern ROP when source is null or in-bounds
+		if (
+			!hasComplexClip &&
+			!needsMonoConv &&
+			!isPatternBrush &&
+			(srcSurface === null ||
+				(srcOy + rowStart >= 0 &&
+					srcOy + rowEnd <= srcSurface.height &&
+					srcOx + colStart >= 0 &&
+					srcOx + colEnd <= srcSurface.width))
+		) {
+			const span = colEnd - colStart;
+			const rows = rowEnd - rowStart;
+			if (
+				hotGdiRop3Blt(
+					dstU32,
+					dstW,
+					x + colStart,
+					y + rowStart,
+					span,
+					rows,
+					srcSurface ? getSurfaceU32(srcSurface) : null,
+					srcSurface ? srcSurface.width : 0,
+					srcOx + colStart,
+					srcOy + rowStart,
+					ropIdx,
+					solidPatRgb,
+					ropU === SRCCOPY && dstDc.isMemoryDc,
+				)
+			) {
+				dstSurface.dirty = true;
+				return true;
+			}
 		}
 
 		// Handle overlapping self-blits safely for general ternary ROP fallback
@@ -3831,11 +3883,47 @@ export class GdiEngine {
 		const hasComplexClip = dstDc.clipRects !== null;
 		const brush = this.getBrushObj(dstDc);
 		const span = colEnd - colStart;
+		const rows = rowEnd - rowStart;
 		const dstW = dstSurface.width;
+		const srcW = srcSurface ? srcSurface.width : 0;
+		const isPatternBrush =
+			brush !== null && ((brush.style === BS_PATTERN && brush.pattern !== undefined) || brush.style === BS_HATCHED);
+		const solidPatRgb = brush && brush.colorRef >= 0 ? brush.colorRef & 0x00ff_ffff : 0;
+
+		if (!hasComplexClip && !needsMonoConv && (ropU === SRCCOPY || !isPatternBrush)) {
+			if (
+				hotGdiStretchBlt(
+					getSurfaceU32(dstSurface),
+					dstW,
+					dstX0 + colStart,
+					dstY0 + rowStart,
+					span,
+					rows,
+					srcSurface ? getSurfaceU32(srcSurface) : null,
+					srcW,
+					srcSurface ? srcSurface.height : 0,
+					rowStart,
+					colStart,
+					absDw,
+					absDh,
+					absSw,
+					absSh,
+					srcX0,
+					srcY0,
+					flipX,
+					flipY,
+					ropIdx,
+					solidPatRgb,
+					ropU === SRCCOPY && dstDc.isMemoryDc,
+				)
+			) {
+				dstSurface.dirty = true;
+				return true;
+			}
+		}
 
 		// Precompute horizontal source column mapping once per StretchBlt call
 		const srcColMap = new Int32Array(span);
-		const srcW = srcSurface ? srcSurface.width : 0;
 		let allColsInBounds = srcSurface !== null;
 		for (let i = 0; i < span; i++) {
 			const col = colStart + i;
@@ -3879,9 +3967,6 @@ export class GdiEngine {
 		}
 
 		const srcData = srcSurface === dstSurface && srcSurface ? new Uint8ClampedArray(srcSurface.rgba) : srcSurface?.rgba ?? null;
-		const isPatternBrush =
-			brush !== null && ((brush.style === BS_PATTERN && brush.pattern !== undefined) || brush.style === BS_HATCHED);
-		const solidPatRgb = brush && brush.colorRef >= 0 ? brush.colorRef & 0x00ff_ffff : 0;
 		const solidPr = solidPatRgb & 0xff;
 		const solidPg = (solidPatRgb >>> 8) & 0xff;
 		const solidPb = (solidPatRgb >>> 16) & 0xff;
@@ -3987,6 +4072,38 @@ export class GdiEngine {
 
 		// Fast 1:1 unstretched path with pre-clamped source and destination bounds
 		const hasComplexClip = dstDc.clipRects !== null;
+		if (!hasComplexClip) {
+			const tRowStart = Math.max(0, clip.top - dstY0);
+			const tRowEnd = Math.min(dh, clip.bottom - dstY0);
+			const tColStart = Math.max(0, clip.left - dstX0);
+			const tColEnd = Math.min(dw, clip.right - dstX0);
+			if (tRowStart >= tRowEnd || tColStart >= tColEnd) return true;
+			if (
+				hotGdiTransparentBlt(
+					dstU32,
+					dstW,
+					dstX0 + tColStart,
+					dstY0 + tRowStart,
+					tColEnd - tColStart,
+					tRowEnd - tRowStart,
+					getSurfaceU32(srcSurface),
+					srcW,
+					srcSurface.height,
+					tRowStart,
+					tColStart,
+					dw,
+					dh,
+					sw,
+					sh,
+					srcX0,
+					srcY0,
+					keyRgb24,
+				)
+			) {
+				dstSurface.dirty = true;
+				return true;
+			}
+		}
 		if (!hasComplexClip && dw === sw && dh === sh) {
 			const rowStart = Math.max(0, clip.top - dstY0, -srcY0);
 			const rowEnd = Math.min(dh, clip.bottom - dstY0, srcSurface.height - srcY0);
@@ -4084,17 +4201,48 @@ export class GdiEngine {
 		if (rowStart >= rowEnd || colStart >= colEnd) return true;
 
 		const span = colEnd - colStart;
+		const rows = rowEnd - rowStart;
+		const dstU32 = getSurfaceU32(dstSurface);
+		const dstW = dstSurface.width;
+		const srcW = srcSurface.width;
+		const preserveDstAlpha = dstDc.isMemoryDc;
+
+		if (
+			!hasComplexClip &&
+			hotGdiAlphaBlend(
+				dstU32,
+				dstW,
+				dstX0 + colStart,
+				dstY0 + rowStart,
+				span,
+				rows,
+				getSurfaceU32(srcSurface),
+				srcW,
+				srcSurface.height,
+				rowStart,
+				colStart,
+				dw,
+				dh,
+				sw,
+				sh,
+				srcX0,
+				srcY0,
+				sca,
+				useSrcAlpha,
+				preserveDstAlpha,
+			)
+		) {
+			dstSurface.dirty = true;
+			return true;
+		}
+
 		const srcColMap = new Int32Array(span);
 		for (let i = 0; i < span; i++) {
 			srcColMap[i] = srcX0 + Math.floor(((colStart + i) * sw) / dw);
 		}
 
-		const dstU32 = getSurfaceU32(dstSurface);
 		const srcU32 = srcSurface === dstSurface ? new Uint32Array(dstU32) : getSurfaceU32(srcSurface);
-		const dstW = dstSurface.width;
-		const srcW = srcSurface.width;
 		const invSca = 255 - sca;
-		const preserveDstAlpha = dstDc.isMemoryDc;
 
 		for (let row = rowStart; row < rowEnd; row++) {
 			const sRow = srcY0 + Math.floor((row * sh) / dh);

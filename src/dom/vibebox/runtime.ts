@@ -1178,26 +1178,14 @@ export function launchVmRuntime(
 			// place it comes down, so it also tells the worker to stop converting and publishing
 			// frames the splash would hide (setSplashHold)
 			const syncBootTelemetry = (enabled: boolean): void => {
+				const holdKind = enabled && osBootSplash ? osBootSplash.kind : null;
 				if (session instanceof VibeDosSession) {
 					session.setBootTelemetryEnabled(enabled);
-					session.setSplashHold(enabled && osBootSplash ? osBootSplash.kind : null);
+					session.setSplashHold(holdKind);
+				} else if (session instanceof VibeRustSession) {
+					session.setSplashHold(holdKind);
 				}
 			};
-			if (session instanceof VibeDosSession) {
-				session.setBootProgressListener((info) => {
-					if (closed || !osBootSplash?.isVisible()) return;
-					const pct = Math.max(0, Math.min(99, Math.round(info.percent)));
-					const text = info.moduleName
-						? pct > 0
-							? `Starting up... Loading ${info.moduleName} (${pct}%)`
-							: `Starting up... Loading ${info.moduleName}`
-						: pct > 0
-							? `Starting up... (${pct}%)`
-							: 'Starting up...';
-					bootProgressStatusText = text;
-					showStatus(text);
-				});
-			}
 			let osSplashRevealTimer = 0;
 			let osSplashDesktopConfirmCount = 0;
 			let osSplashTextOutputSinceMs = 0;
@@ -1285,13 +1273,8 @@ export function launchVmRuntime(
 				// costs one empty reply; the poll decides only after the hold ends ('timeout', restore).
 				osSplashRevealTimer = window.setInterval(checkOsSplashReveal, 900);
 			};
-			if (session instanceof VibeDosSession) {
-				// the worker classifies the hidden screen itself and publishes that frame when
-				// it shows a STOP/error screen or the logon/desktop
-				session.setSplashReleaseListener((reason) => {
-					if (closed || !osBootSplash?.isVisible()) return;
-					if (reason === 'desktop' || reason === 'error') dismissOsSplashImmediate();
-				});
+			if (osBootSplash) {
+				biosOverlay.hidden = true;
 			}
 			restoreOverlay.style.overflow = 'hidden';
 
@@ -3576,8 +3559,8 @@ export function launchVmRuntime(
 
 			// Authentic VirtualBox Reset Confirmation Dialog (toggleable via "Do not show this message again")
 			const performReset = (): void => {
-				session.reset();
 				startBiosSplash();
+				session.reset();
 				emulatorReady = true;
 				syncPauseOverlay();
 				showStatus('Machine reset');
@@ -4700,7 +4683,7 @@ export function launchVmRuntime(
 						!vibeBoxStore.isSavedStateDiscarded(vmId)) ||
 					Boolean(pendingRestoreBytes);
 				const savedPreviewSrc = isRestoringSaved ? resolveSavedPreviewUrl() : null;
-				if (isRestoringSaved && savedPreviewSrc) {
+				if (!osBootSplash && isRestoringSaved && savedPreviewSrc) {
 					showRestoreOverlay(savedPreviewSrc);
 					showStatus(`Restoring ${cleanVmDisplayName(vm.name)}...`);
 				} else {
@@ -4863,7 +4846,7 @@ export function launchVmRuntime(
 			};
 
 			let unsubSessionGpu: (() => void) | null = null;
-			const bindSessionGpu = (): void => {
+			const bindSessionListeners = (): void => {
 				unsubSessionGpu?.();
 				unsubSessionGpu =
 					session instanceof VibeDosSession
@@ -4871,6 +4854,30 @@ export function launchVmRuntime(
 								if (!closed) syncLeds();
 							})
 						: null;
+				if (session instanceof VibeDosSession) {
+					session.setBootProgressListener((info) => {
+						if (closed || !osBootSplash?.isVisible()) return;
+						const pct = Math.max(0, Math.min(99, Math.round(info.percent)));
+						const text = info.moduleName
+							? pct > 0
+								? `Starting up... Loading ${info.moduleName} (${pct}%)`
+								: `Starting up... Loading ${info.moduleName}`
+							: pct > 0
+								? `Starting up... (${pct}%)`
+								: 'Starting up...';
+						bootProgressStatusText = text;
+						showStatus(text);
+					});
+					session.setSplashReleaseListener((reason) => {
+						if (closed || !osBootSplash?.isVisible()) return;
+						if (reason === 'desktop' || reason === 'error') dismissOsSplashImmediate();
+					});
+				} else if (session instanceof VibeRustSession) {
+					session.setSplashReleaseListener((reason) => {
+						if (closed || !osBootSplash?.isVisible()) return;
+						if (reason === 'desktop' || reason === 'error') dismissOsSplashImmediate();
+					});
+				}
 			};
 
 			const restartWithCurrentConfig = async (cold = true): Promise<void> => {
@@ -4888,11 +4895,11 @@ export function launchVmRuntime(
 					acpiShutdown: (closeAfter = false) => triggerAcpiShutdown(closeAfter),
 					powerOffAndClose: performPowerOffAndClose,
 				});
-				bindSessionGpu();
+				bindSessionListeners();
 				await startSession(cold);
 			};
 
-			bindSessionGpu();
+			bindSessionListeners();
 			syncLeds();
 			updateWindowTitle();
 			applyDisplayScale();
@@ -4935,6 +4942,9 @@ export function launchVmRuntime(
 				syncBootTelemetry(false);
 				if (session instanceof VibeDosSession) {
 					session.setBootProgressListener(null);
+					session.setSplashReleaseListener(null);
+				} else if (session instanceof VibeRustSession) {
+					session.setSplashReleaseListener(null);
 				}
 				osBootSplash?.dispose();
 				for (const item of leds.values()) {

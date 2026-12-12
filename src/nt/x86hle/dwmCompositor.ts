@@ -2850,6 +2850,65 @@ export class DwmCompositor {
 		return Array.from(this.thumbnails.values());
 	}
 
+	private drawThumbnailMipDownscaled(
+		targetCtx: CanvasRenderingContext2D,
+		source: HTMLCanvasElement,
+		sx: number,
+		sy: number,
+		sw: number,
+		sh: number,
+		destW: number,
+		destH: number,
+	): void {
+		targetCtx.imageSmoothingEnabled = true;
+		targetCtx.imageSmoothingQuality = 'high';
+
+		if (sw <= destW * 2 && sh <= destH * 2) {
+			targetCtx.drawImage(source, sx, sy, sw, sh, 0, 0, destW, destH);
+			return;
+		}
+
+		let curSrc: CanvasImageSource = source;
+		let curSx = sx;
+		let curSy = sy;
+		let curW = sw;
+		let curH = sh;
+
+		while (curW > destW * 2 || curH > destH * 2) {
+			const nextW = curW > destW * 2 ? Math.max(destW, Math.ceil(curW / 2)) : curW;
+			const nextH = curH > destH * 2 ? Math.max(destH, Math.ceil(curH / 2)) : curH;
+			let stepCanvas: HTMLCanvasElement | OffscreenCanvas | null = null;
+			if (typeof OffscreenCanvas !== 'undefined') {
+				stepCanvas = new OffscreenCanvas(nextW, nextH);
+			} else if (this.documentRef) {
+				const c = this.documentRef.createElement('canvas');
+				c.width = nextW;
+				c.height = nextH;
+				stepCanvas = c;
+			}
+			if (!stepCanvas || typeof stepCanvas.getContext !== 'function') {
+				break;
+			}
+			const stepCtx = stepCanvas.getContext('2d') as
+				| CanvasRenderingContext2D
+				| OffscreenCanvasRenderingContext2D
+				| null;
+			if (!stepCtx) {
+				break;
+			}
+			stepCtx.imageSmoothingEnabled = true;
+			stepCtx.imageSmoothingQuality = 'high';
+			stepCtx.drawImage(curSrc, curSx, curSy, curW, curH, 0, 0, nextW, nextH);
+			curSrc = stepCanvas;
+			curSx = 0;
+			curSy = 0;
+			curW = nextW;
+			curH = nextH;
+		}
+
+		targetCtx.drawImage(curSrc, curSx, curSy, curW, curH, 0, 0, destW, destH);
+	}
+
 	public renderThumbnailPreview(
 		handle: number,
 		targetCanvas?: HTMLCanvasElement | null,
@@ -2864,14 +2923,25 @@ export class DwmCompositor {
 		}
 		const destW = Math.max(1, Math.floor(record.destination.right - record.destination.left));
 		const destH = Math.max(1, Math.floor(record.destination.bottom - record.destination.top));
+		const dpr =
+			typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
+				? Math.min(Math.max(window.devicePixelRatio, 1), 3)
+				: 1;
+		const backingW = Math.max(1, Math.round(destW * dpr));
+		const backingH = Math.max(1, Math.round(destH * dpr));
 		const canvas =
 			targetCanvas ??
 			(this.documentRef ? this.documentRef.createElement('canvas') : null);
 		if (!canvas) {
 			return null;
 		}
-		canvas.width = destW;
-		canvas.height = destH;
+		canvas.width = backingW;
+		canvas.height = backingH;
+		if (canvas.style) {
+			canvas.style.width = `${destW}px`;
+			canvas.style.height = `${destH}px`;
+			canvas.style.imageRendering = 'auto';
+		}
 		const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
 		if (!ctx) {
 			return canvas;
@@ -2879,7 +2949,7 @@ export class DwmCompositor {
 
 		ctx.save();
 		ctx.globalAlpha = record.opacity / 255;
-		ctx.clearRect(0, 0, destW, destH);
+		ctx.clearRect(0, 0, backingW, backingH);
 		if (source.clientCanvas) {
 			const sx = record.source ? record.source.left : 0;
 			const sy = record.source ? record.source.top : 0;
@@ -2889,18 +2959,16 @@ export class DwmCompositor {
 			const sh = record.source
 				? Math.max(1, record.source.bottom - record.source.top)
 				: source.clientCanvas.height || source.height;
-			// a thumbnail shrinks the window several times over; the default 'low' quality
-			// samples bilinearly from a few source pixels and drops strokes of the 8pt UI font
-			ctx.imageSmoothingEnabled = true;
-			ctx.imageSmoothingQuality = 'high';
-			ctx.drawImage(source.clientCanvas, sx, sy, sw, sh, 0, 0, destW, destH);
+			// A thumbnail shrinks the window several times over; DPR-aware backing resolution
+			// plus iterative 2x mip downscaling preserves thin strokes of 8pt UI fonts.
+			this.drawThumbnailMipDownscaled(ctx, source.clientCanvas, sx, sy, sw, sh, backingW, backingH);
 		} else {
 			const metrics = UxThemeRenderer.getThemeMetrics(source.styleProfile ?? this.profile);
 			ctx.fillStyle = metrics.palette.COLOR_WINDOW;
-			ctx.fillRect(0, 0, destW, destH);
+			ctx.fillRect(0, 0, backingW, backingH);
 			if (!record.sourceClientAreaOnly) {
 				ctx.fillStyle = metrics.palette.COLOR_ACTIVECAPTION;
-				ctx.fillRect(0, 0, destW, Math.max(8, Math.round(destH * 0.14)));
+				ctx.fillRect(0, 0, backingW, Math.max(Math.round(8 * dpr), Math.round(backingH * 0.14)));
 			}
 		}
 		ctx.restore();
@@ -2919,6 +2987,7 @@ export class DwmCompositor {
 		el.style.transform = `translate3d(${record.destination.left}px, ${record.destination.top}px, 0)`;
 		el.style.width = `${w}px`;
 		el.style.height = `${h}px`;
+		el.style.imageRendering = 'auto';
 	}
 
 	public DwmGetColorizationColor(): { colorization: number; opaqueBlend: boolean } {

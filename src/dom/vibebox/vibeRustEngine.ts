@@ -18,8 +18,20 @@ import { alignGuestDisplaySize } from './seamlessMode';
 import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
 import { VibeDosSession, decompressVdsSnapshot, fetchCachedSnapshotBytes, loadDiskSlotBytes } from './vibeDosBridge';
-import { domCodeToPs2Scancodes, type GuestWindowInfo } from './vibeDosProtocol';
+import { domCodeToPs2Scancodes, type GuestWindowInfo, type VibeDosSplashReleaseReason } from './vibeDosProtocol';
+import type { WindowsBootSplashKind } from './osBootSplash';
 import type { RustRenderStats, RustWorkerEvent, RustWorkerRequest } from './vibeRustProtocol';
+
+type EngineWorkerRequest =
+	| RustWorkerRequest
+	| { type: 'splashHold'; kind: WindowsBootSplashKind | null };
+
+type EngineFrameEvent = Extract<RustWorkerEvent, { type: 'frame' }> & { isGraphical?: boolean };
+
+type EngineWorkerEvent =
+	| Exclude<RustWorkerEvent, { type: 'frame' }>
+	| EngineFrameEvent
+	| { type: 'splashRelease'; reason: VibeDosSplashReleaseReason };
 
 export const VIBE_CORE_WASM_URL = '/vibedos-wasm/vibe-core.wasm';
 export const VIBE_CORE_MT_WASM_URL = '/vibedos-wasm/vibe-core-mt.wasm';
@@ -173,7 +185,7 @@ export class VibeRustSession implements VmSession {
 	// set when this VM runs on the TypeScript engine instead; every call goes there
 	private fb: VmSession | null = null;
 	private worker: Worker | null = null;
-	private waiters: { type: RustWorkerEvent['type']; resolve: (ev: RustWorkerEvent) => void; reject: (err: Error) => void }[] = [];
+	private waiters: { type: EngineWorkerEvent['type']; resolve: (ev: EngineWorkerEvent) => void; reject: (err: Error) => void }[] = [];
 	private callbacks: VmSessionCallbacks = {};
 	private container: HTMLElement | null = null;
 	private canvas: HTMLCanvasElement | null = null;
@@ -192,6 +204,9 @@ export class VibeRustSession implements VmSession {
 	private startedAt: number | null = null;
 	private width = 720;
 	private height = 400;
+	private isGraphical = false;
+	private splashHoldKind: WindowsBootSplashKind | null = null;
+	private splashReleaseListener: ((reason: VibeDosSplashReleaseReason) => void) | null = null;
 	private buttons = 0;
 	private totalInstructions = 0;
 	private text = '';
@@ -241,7 +256,7 @@ export class VibeRustSession implements VmSession {
 		const cb = this.callbacks;
 		const progress = (label: string, f: number): void => cb.onProgress?.(label, f);
 		const threaded = canShareMemory();
-		progress(`Loading vibeDOS RS (${threaded ? 'vibe-core-mt.wasm' : 'vibe-core.wasm'})...`, 0.05);
+		progress(`Starting ${this.config.name}...`, 0.05);
 		const abort = new AbortController();
 		const modulePromise: Promise<{ module: WebAssembly.Module; mt: boolean }> = threaded
 			? loadModule(VIBE_CORE_MT_WASM_URL).then(
@@ -258,28 +273,33 @@ export class VibeRustSession implements VmSession {
 		const [{ module, mt }, stateBuf, fda, hda] = await Promise.all([modulePromise, statePromise, fdaPromise, hdaPromise]);
 		if (gen !== this.generation || this.destroyed) return;
 		if (!stateBuf) throw new Error(`saved state ${this.config.stateImageUrl} could not be fetched`);
-		progress('Decoding saved state...', 0.75);
+		progress(`Starting ${this.config.name}...`, 0.75);
 		const vds = await decompressVdsSnapshot(stateBuf);
 		if (gen !== this.generation || this.destroyed) return;
 
 		this.stopWorker();
 		this.sized = false;
+		this.isGraphical = false;
+		this.paintedFrames = 0;
 		// keep new URL(...) inline inside new Worker(...) so Vite bundles the worker
 		const worker = new Worker(new URL('./vibeRustWorker.ts', import.meta.url), { type: 'module' });
 		this.worker = worker;
-		worker.onmessage = (ev: MessageEvent<RustWorkerEvent>) => this.onWorker(worker, ev.data);
+		worker.onmessage = (ev: MessageEvent<EngineWorkerEvent>) => this.onWorker(worker, ev.data);
 		worker.onerror = (ev) => this.onWorker(worker, { type: 'error', message: ev.message || 'vibeRustWorker failed to load', panic: '' });
 		const want = mt ? poolThreads() : 1;
 		const ready = this.waitFor('ready');
 		this.send({ type: 'init', module, threads: want, ramMb: this.config.memoryMb, cpuCount: Math.max(1, this.config.cpuCount ?? 1) });
-		const r = (await ready) as Extract<RustWorkerEvent, { type: 'ready' }>;
+		const r = (await ready) as Extract<EngineWorkerEvent, { type: 'ready' }>;
 		console.info(`vibeDOS RS: ${this.config.name} on ${r.threaded ? `vibe-core-mt.wasm, ${r.threads} tile threads` : 'vibe-core.wasm, 1 thread'}`);
+		if (this.splashHoldKind !== null) {
+			this.send({ type: 'splashHold', kind: this.splashHoldKind });
+		}
 		for (const d of [fda, hda]) {
 			if (!d) continue;
 			if (d.type === 'diskVext') this.send(d, [d.map]);
 			else this.send(d, [d.bytes]);
 		}
-		progress('Restoring saved state...', 0.85);
+		progress(`Starting ${this.config.name}...`, 0.85);
 		const restored = this.waitFor('restored');
 		this.send({ type: 'restore', vds }, [vds]);
 		await restored;
@@ -288,7 +308,7 @@ export class VibeRustSession implements VmSession {
 		this.running = true;
 		this.paused = false;
 		this.send({ type: 'run' });
-		progress('Running on vibeDOS RS', 1);
+		progress('Running', 1);
 		cb.onReady?.();
 	}
 
@@ -301,21 +321,23 @@ export class VibeRustSession implements VmSession {
 		this.canvas = null;
 		this.ctx = null;
 		const fb = new VibeDosSession(this.config);
+		if (this.splashHoldKind !== null) fb.setSplashHold(this.splashHoldKind);
+		if (this.splashReleaseListener) fb.setSplashReleaseListener(this.splashReleaseListener);
 		this.fb = fb;
 		await fb.start(this.container!, this.callbacks, options);
 		// the runtime looks VMs up here; keep this wrapper, which forwards to the TS session
 		if (!this.destroyed) activeVmSessions.set(this.vmId, this);
 	}
 
-	private send(msg: RustWorkerRequest, transfer: Transferable[] = []): void {
+	private send(msg: EngineWorkerRequest, transfer: Transferable[] = []): void {
 		this.worker?.postMessage(msg, transfer);
 	}
 
-	private waitFor(type: RustWorkerEvent['type']): Promise<RustWorkerEvent> {
+	private waitFor(type: EngineWorkerEvent['type']): Promise<EngineWorkerEvent> {
 		return new Promise((resolve, reject) => this.waiters.push({ type, resolve, reject }));
 	}
 
-	private onWorker(worker: Worker, ev: RustWorkerEvent): void {
+	private onWorker(worker: Worker, ev: EngineWorkerEvent): void {
 		if (worker !== this.worker) return;
 		if (ev.type === 'error') {
 			const msg = ev.panic ? `${ev.message} (${ev.panic})` : ev.message;
@@ -332,6 +354,10 @@ export class VibeRustSession implements VmSession {
 		switch (ev.type) {
 			case 'frame':
 				this.paint(ev);
+				break;
+			case 'splashRelease':
+				this.splashHoldKind = null;
+				this.splashReleaseListener?.(ev.reason);
 				break;
 			case 'stats':
 				this.totalInstructions = ev.totalInstructions;
@@ -378,19 +404,21 @@ export class VibeRustSession implements VmSession {
 	}
 
 	// puts each changed tile on the screen canvas and on every guest window canvas it overlaps
-	private paint(f: Extract<RustWorkerEvent, { type: 'frame' }>): void {
+	private paint(f: EngineFrameEvent): void {
 		const t0 = performance.now();
 		const canvas = this.canvas;
 		const ctx = this.ctx;
 		if (canvas && ctx) {
-			if (!this.sized || f.width !== this.width || f.height !== this.height || canvas.width !== f.width || canvas.height !== f.height) {
+			const nextGraphical = typeof f.isGraphical === 'boolean' ? f.isGraphical : !(f.width === 720 && f.height === 400);
+			if (!this.sized || f.width !== this.width || f.height !== this.height || nextGraphical !== this.isGraphical || canvas.width !== f.width || canvas.height !== f.height) {
 				this.sized = true;
 				this.width = f.width;
 				this.height = f.height;
+				this.isGraphical = nextGraphical;
 				canvas.width = f.width;
 				canvas.height = f.height;
 				this.placeOverlay();
-				this.callbacks.onScreenSize?.(f.width, f.height, true);
+				this.callbacks.onScreenSize?.(f.width, f.height, this.isGraphical);
 			}
 			const rects = new Uint16Array(f.rects);
 			let off = 0;
@@ -734,9 +762,29 @@ export class VibeRustSession implements VmSession {
 		if (this.canvas) this.canvas.style.imageRendering = mode === 'nearest' ? 'pixelated' : 'auto';
 	}
 
+	// Holds boot frames in the Rust worker while the page's Windows boot splash covers the VM,
+	// releasing on desktop or BSOD identically to VibeDosSession.setSplashHold.
+	setSplashHold(kind: WindowsBootSplashKind | null): void {
+		this.splashHoldKind = kind;
+		if (this.fb instanceof VibeDosSession) {
+			this.fb.setSplashHold(kind);
+			return;
+		}
+		if (this.worker) {
+			this.send({ type: 'splashHold', kind });
+		}
+	}
+
+	setSplashReleaseListener(listener: ((reason: VibeDosSplashReleaseReason) => void) | null): void {
+		this.splashReleaseListener = listener;
+		if (this.fb instanceof VibeDosSession) {
+			this.fb.setSplashReleaseListener(listener);
+		}
+	}
+
 	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean } {
 		if (this.fb) return this.fb.getNativeDisplaySize();
-		return { width: this.width, height: this.height, isGraphical: true };
+		return { width: this.width, height: this.height, isGraphical: this.isGraphical };
 	}
 
 	getInstance(): unknown {
@@ -845,7 +893,7 @@ export class VibeRustSession implements VmSession {
 	// which the runtime takes as "no new frame"
 	requestSeamlessFrame(): { width: number; height: number; rgba: Uint8ClampedArray } | null {
 		if (this.fb) return this.fb.requestSeamlessFrame?.() ?? null;
-		if (!this.seamless || !this.ctx || !this.canvas || this.width <= 0 || this.height <= 0) return null;
+		if ((!this.seamless && this.paintedFrames === 0) || !this.ctx || !this.canvas || this.width <= 0 || this.height <= 0) return null;
 		if (this.seamlessFrame && this.seamlessFrameAt === this.paintedFrames) return this.seamlessFrame;
 		const img = this.ctx.getImageData(0, 0, this.width, this.height);
 		this.seamlessFrame = { width: img.width, height: img.height, rgba: img.data };
@@ -862,6 +910,10 @@ export class VibeRustSession implements VmSession {
 		if (this.fb) return this.fb.restoreState(buf);
 		if (!this.worker) throw new Error('vibeDOS RS is not running');
 		const vds = await decompressVdsSnapshot(buf);
+		this.paintedFrames = 0;
+		if (this.splashHoldKind !== null) {
+			this.send({ type: 'splashHold', kind: this.splashHoldKind });
+		}
 		const restored = this.waitFor('restored');
 		this.send({ type: 'restore', vds }, [vds]);
 		await restored;

@@ -989,6 +989,11 @@ export class ModernWin32DllPack {
 				this.returnStdcall(cpu, res >>> 0, 3);
 				return true;
 			}
+			case 'RpcBindingSetOption': {
+				// RPC_STATUS RpcBindingSetOption(RPC_BINDING_HANDLE hBinding, unsigned long option, ULONG_PTR optionValue)
+				this.returnStdcall(cpu, RPC_S_OK, 3);
+				return true;
+			}
 			default:
 				return false;
 		}

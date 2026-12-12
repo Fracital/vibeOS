@@ -260,7 +260,7 @@ static CssColor accent_of(const Widgets *w, const CssComputed *st)
 static int accent_is_light(const CssComputed *st, CssColor accent)
 {
     if (!st || st->accent_color_auto) return 0;
-    return widgets_contrast_ratio(accent, rgba(0x20, 0x21, 0x24, 255)) > widgets_contrast_ratio(accent, rgba(255, 255, 255, 255));
+    return widgets_contrast_ratio(accent, rgba(255, 255, 255, 255)) < 3.0f;
 }
 
 static float resolve_len(CssLength l, float ref, float fallback)

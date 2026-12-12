@@ -69,6 +69,8 @@ const PRESETS: &[Preset] = &[
 const USAGE: &str = "usage:
   vibebox [gui [PRESET]]   open vibeBox: the browser vibeBox's manager, VM windows, settings and
                            wizard on the vibeNative runtime (PRESET: select and start it)
+  vibebox desktop [opts]   open the full native vibeOS desktop (windowed by default; pass
+                           --size WxH, --ms N, --png PATH, --click X,Y, --headless)
   vibebox list
   vibebox run [options] <preset|snapshot.vds[.br]> [steps]
   vibebox aot-compile [options] <preset|snapshot> [steps]   compile every block the steps
@@ -583,8 +585,45 @@ fn run(o: RunOpts) -> Result<(), String> {
 	run_steps(e.as_mut(), &o, &mut tools)
 }
 
+fn run_desktop(extra: &[String]) -> ExitCode {
+	let entry = repo_root().join("rust/crates/vibe-box/native/desktop/entry.ts");
+	let has_headless = extra.iter().any(|a| matches!(a.as_str(), "--ms" | "--png" | "--frames" | "--headless" | "--bench"));
+	let has_window = extra.iter().any(|a| a == "--window");
+	let mut native_args: Vec<String> = Vec::with_capacity(extra.len() + 3);
+	native_args.push("run".into());
+	native_args.push(entry.display().to_string());
+	if !has_headless && !has_window {
+		native_args.push("--window".into());
+	}
+	for a in extra {
+		if a != "--headless" {
+			native_args.push(a.clone());
+		}
+	}
+	match native::main(&native_args) {
+		Ok(()) => ExitCode::SUCCESS,
+		Err(e) => {
+			eprintln!("vibeos desktop: {e}");
+			ExitCode::FAILURE
+		}
+	}
+}
+
 fn main() -> ExitCode {
+	let argv0 = std::env::args().next().unwrap_or_default();
+	let invoked_as_vibeos = Path::new(&argv0).file_name().and_then(|s| s.to_str()).map(|s| s == "vibeos").unwrap_or(false);
 	let args: Vec<String> = std::env::args().skip(1).collect();
+	if invoked_as_vibeos {
+		match args.first().map(String::as_str) {
+			None => return run_desktop(&[]),
+			Some("-h" | "--help") => {
+				eprintln!("{USAGE}");
+				return ExitCode::SUCCESS;
+			}
+			Some(a) if a.starts_with('-') => return run_desktop(&args),
+			_ => {}
+		}
+	}
 	match args.first().map(String::as_str) {
 		// no arguments (the desktop entry, or typing `vibebox`): vibeBox's own interface, the
 		// browser vibeBox in the vibeNative runtime; `gui PRESET` selects and starts a machine
@@ -595,6 +634,7 @@ fn main() -> ExitCode {
 				ExitCode::FAILURE
 			}
 		},
+		Some("desktop") => run_desktop(&args[1..]),
 		Some("list") => list(),
 		Some("native") => match native::main(&args[1..]) {
 			Ok(()) => ExitCode::SUCCESS,

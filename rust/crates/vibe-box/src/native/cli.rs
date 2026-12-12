@@ -136,6 +136,7 @@ fn run(args: &[String]) -> Result<(), String> {
 			"--key" => steps.push(Step::Key(val()?)),
 			"--png" => steps.push(Step::Png(PathBuf::from(val()?))),
 			"--window" => window = true,
+			"--headless" => window = false,
 			"--bench" => bench = true,
 			s if !s.starts_with("--") && script.is_none() => script = Some(PathBuf::from(s)),
 			s => return Err(format!("unknown option {s}")),

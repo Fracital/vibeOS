@@ -299,6 +299,104 @@ function attachmentLabel(att: string): string {
 	}
 }
 
+function getPreviewDpr(): number {
+	if (typeof window === 'undefined' || !Number.isFinite(window.devicePixelRatio)) {
+		return 1;
+	}
+	return Math.min(Math.max(window.devicePixelRatio, 1), 3);
+}
+
+// Iterative 2x mip downscaling preserves 1px strokes of 8pt/9pt guest UI fonts
+// when a 640x480 or 1024x768 framebuffer shrinks into a manager preview box.
+function drawImageMipDownscaled(
+	targetCtx: CanvasRenderingContext2D,
+	source: CanvasImageSource,
+	srcW: number,
+	srcH: number,
+	destX: number,
+	destY: number,
+	destW: number,
+	destH: number
+): void {
+	targetCtx.imageSmoothingEnabled = true;
+	targetCtx.imageSmoothingQuality = 'high';
+
+	if (srcW <= destW * 2 && srcH <= destH * 2) {
+		targetCtx.drawImage(source, 0, 0, srcW, srcH, destX, destY, destW, destH);
+		return;
+	}
+
+	let curSrc: CanvasImageSource = source;
+	let curW = srcW;
+	let curH = srcH;
+
+	while (curW > destW * 2 || curH > destH * 2) {
+		const nextW = curW > destW * 2 ? Math.max(destW, Math.ceil(curW / 2)) : curW;
+		const nextH = curH > destH * 2 ? Math.max(destH, Math.ceil(curH / 2)) : curH;
+		const stepCanvas = document.createElement('canvas');
+		stepCanvas.width = nextW;
+		stepCanvas.height = nextH;
+		const stepCtx = stepCanvas.getContext('2d');
+		if (!stepCtx) break;
+		stepCtx.imageSmoothingEnabled = true;
+		stepCtx.imageSmoothingQuality = 'high';
+		stepCtx.drawImage(curSrc, 0, 0, curW, curH, 0, 0, nextW, nextH);
+		curSrc = stepCanvas;
+		curW = nextW;
+		curH = nextH;
+	}
+
+	targetCtx.drawImage(curSrc, 0, 0, curW, curH, destX, destY, destW, destH);
+}
+
+function renderCrispContainPreview(
+	canvas: HTMLCanvasElement,
+	img: HTMLImageElement,
+	cssBoxW: number,
+	cssBoxH: number,
+	fillBg?: string
+): void {
+	const nw = img.naturalWidth;
+	const nh = img.naturalHeight;
+	if (nw <= 0 || nh <= 0) return;
+
+	const availW = Math.max(1, Math.floor(cssBoxW));
+	const availH = Math.max(1, Math.floor(cssBoxH));
+	const dpr = getPreviewDpr();
+
+	if (fillBg) {
+		const backingW = Math.max(1, Math.round(availW * dpr));
+		const backingH = Math.max(1, Math.round(availH * dpr));
+		if (canvas.width !== backingW) canvas.width = backingW;
+		if (canvas.height !== backingH) canvas.height = backingH;
+		const ctx = canvas.getContext('2d');
+		if (!ctx) return;
+		ctx.fillStyle = fillBg;
+		ctx.fillRect(0, 0, backingW, backingH);
+		const scale = Math.min(backingW / nw, backingH / nh);
+		const drawW = Math.max(1, Math.round(nw * scale));
+		const drawH = Math.max(1, Math.round(nh * scale));
+		const offsetX = Math.floor((backingW - drawW) / 2);
+		const offsetY = Math.floor((backingH - drawH) / 2);
+		drawImageMipDownscaled(ctx, img, nw, nh, offsetX, offsetY, drawW, drawH);
+		return;
+	}
+
+	const scale = Math.min(availW / nw, availH / nh);
+	const cssW = Math.max(1, Math.round(nw * scale));
+	const cssH = Math.max(1, Math.round(nh * scale));
+	const backingW = Math.max(1, Math.round(cssW * dpr));
+	const backingH = Math.max(1, Math.round(cssH * dpr));
+	if (canvas.width !== backingW) canvas.width = backingW;
+	if (canvas.height !== backingH) canvas.height = backingH;
+	canvas.style.width = `${cssW}px`;
+	canvas.style.height = `${cssH}px`;
+	const ctx = canvas.getContext('2d');
+	if (!ctx) return;
+	ctx.clearRect(0, 0, backingW, backingH);
+	drawImageMipDownscaled(ctx, img, nw, nh, 0, 0, backingW, backingH);
+}
+
 function openPreferencesDialog(
 	api: DesktopAPI,
 	parentWindow: DesktopWindow,
@@ -569,6 +667,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			let selectedNetId: string | null = null;
 			let netDraft: VirtualNetwork | null = null;
 			let activeContextMenu: HTMLElement | null = null;
+			let previewResizeObserver: ResizeObserver | null = null;
 			const childDialogs = new ChildDialogTracker();
 
 			const dismissContextMenu = (): void => {
@@ -2118,11 +2217,43 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					vibeBoxStore.getPreview(vm.id) ||
 					(STATIC_VIBEDOS_PREVIEWS.has(vm.id) ? `/vibedos-previews/${vm.id}.png` : undefined);
 				if (previewUrl) {
-					const img = document.createElement('img');
-					img.className = 'vibebox-preview-img';
+					const canvas = document.createElement('canvas');
+					canvas.className = 'vibebox-preview-img';
+					canvas.style.imageRendering = 'auto';
+					canvas.style.display = 'block';
+					canvas.style.flex = '0 0 auto';
+					canvas.setAttribute('role', 'img');
+					canvas.setAttribute('aria-label', `${previewDisplayName} preview`);
+					previewBox.appendChild(canvas);
+
+					const img = new Image();
+					img.decoding = 'async';
+					const drawPreview = (): void => {
+						if (!canvas.isConnected || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+						const rect = previewBox.getBoundingClientRect();
+						// Subtract 8px padding on each side of .vibebox-preview-box.
+						const boxW = rect.width > 24 ? rect.width - 16 : 360;
+						const boxH = rect.height > 24 ? rect.height - 16 : 270;
+						renderCrispContainPreview(canvas, img, boxW, boxH);
+					};
+					img.onload = () => {
+						if (!canvas.isConnected) return;
+						drawPreview();
+						if (typeof ResizeObserver !== 'undefined') {
+							previewResizeObserver?.disconnect();
+							previewResizeObserver = new ResizeObserver(() => {
+								drawPreview();
+							});
+							previewResizeObserver.observe(previewBox);
+						}
+					};
+					img.onerror = () => {
+						if (!canvas.isConnected) return;
+						const emptyMsg = document.createElement('span');
+						emptyMsg.textContent = session ? 'Waiting for video frame...' : 'No preview';
+						previewBox.replaceChildren(emptyMsg);
+					};
 					img.src = previewUrl;
-					img.alt = `${previewDisplayName} preview`;
-					previewBox.appendChild(img);
 				} else {
 					const emptyMsg = document.createElement('span');
 					emptyMsg.textContent = session ? 'Waiting for video frame...' : 'No preview';
@@ -2267,10 +2398,19 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						if (snap.id === selectedSnapId) item.classList.add('vqt-selected');
 
 						if (snap.previewDataUrl) {
-							const thumb = document.createElement('img');
+							const thumb = document.createElement('canvas');
 							thumb.className = 'vibebox-snap-thumb';
-							thumb.src = snap.previewDataUrl;
-							thumb.alt = snap.name;
+							thumb.style.imageRendering = 'auto';
+							thumb.style.display = 'block';
+							thumb.setAttribute('role', 'img');
+							thumb.setAttribute('aria-label', snap.name);
+							const snapImg = new Image();
+							snapImg.decoding = 'async';
+							snapImg.onload = () => {
+								if (!thumb.isConnected) return;
+								renderCrispContainPreview(thumb, snapImg, 72, 48, '#000000');
+							};
+							snapImg.src = snap.previewDataUrl;
 							item.appendChild(thumb);
 						} else {
 							const placeholder = document.createElement('div');
@@ -2859,6 +2999,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			};
 
 			const renderRightPane = (): void => {
+				if (previewResizeObserver) {
+					previewResizeObserver.disconnect();
+					previewResizeObserver = null;
+				}
 				if (activeTool === 'welcome') {
 					renderWelcomeView();
 					return;
@@ -2951,6 +3095,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				if (snapshotPrefetchTimer !== null) {
 					window.clearTimeout(snapshotPrefetchTimer);
 					snapshotPrefetchTimer = null;
+				}
+				if (previewResizeObserver) {
+					previewResizeObserver.disconnect();
+					previewResizeObserver = null;
 				}
 				unsubscribe();
 				window.clearInterval(telemetryTimer);

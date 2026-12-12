@@ -13,9 +13,19 @@
 // frame exists on this path. A frame is sent only after the page acknowledged the previous one;
 // changes in between accumulate in Rust and go out with the next frame.
 import { CatalogExtentBlockDevice } from '../../dos/catalogExtentBlockDevice';
-import type { GuestWindowEra, GuestWindowInfo } from './vibeDosProtocol';
+import { classifyBootFrame, type WindowsBootSplashKind } from './osBootSplash';
+import type { GuestWindowEra, GuestWindowInfo, VibeDosSplashReleaseReason } from './vibeDosProtocol';
 import { RustGuestPointer } from './vibeRustGuestPointer';
 import { RUST_DISK_CHUNK, type RustPoolSetup, type RustRenderStats, type RustWorkerEvent, type RustWorkerRequest } from './vibeRustProtocol';
+
+type WorkerRequest =
+	| RustWorkerRequest
+	| { type: 'splashHold'; kind: WindowsBootSplashKind | null };
+
+type WorkerEvent =
+	| RustWorkerEvent
+	| { type: 'frame'; width: number; height: number; isGraphical: boolean; count: number; rects: ArrayBuffer; pixels: ArrayBuffer }
+	| { type: 'splashRelease'; reason: VibeDosSplashReleaseReason };
 
 interface CoreExports {
 	memory?: WebAssembly.Memory;
@@ -94,8 +104,13 @@ const CURSOR_POLL_MS = 100;
 // the threaded module's memory: 32 MiB initial as linked, 4 GiB maximum (XP's disk fits)
 const MT_INITIAL_PAGES = 512;
 const MT_MAXIMUM_PAGES = 65536;
+// splash hold sampling matches vibeDosWorkerEntry.ts: classify every 250 ms while the page's
+// era boot splash hides the VM, lift immediately on BSOD/error or after 2 desktop samples
+const SPLASH_SAMPLE_INTERVAL_MS = 250;
+const SPLASH_DESKTOP_CONFIRM_SAMPLES = 2;
+const SPLASH_HOLD_MAX_MS = 300_000;
 
-const post = (msg: RustWorkerEvent, transfer: Transferable[] = []): void => (self as unknown as Worker).postMessage(msg, transfer);
+const post = (msg: WorkerEvent, transfer: Transferable[] = []): void => (self as unknown as Worker).postMessage(msg, transfer);
 const utf8 = new TextDecoder();
 
 let x: CoreExports | null = null;
@@ -121,6 +136,10 @@ let lastWindowsJson = '';
 let lastCursorPoll = 0;
 let lastWheelOk: boolean | null = null;
 let ramView: Uint8Array | null = null;
+let splashHoldKind: WindowsBootSplashKind | null = null;
+let splashHoldSinceMs = 0;
+let splashLastSampleMs = 0;
+let splashDesktopSamples = 0;
 
 // guest RAM as a view of the module's memory, rebuilt when memory grows (the old buffer detaches or,
 // for shared memory, stays at the old length)
@@ -313,22 +332,92 @@ function restore(vds: ArrayBuffer): void {
 	if (rc !== 0) throw new Error(str(x!.vibe_last_error(h), x!.vibe_last_error_len(h)) || 'restore failed');
 	ramView = null;
 	pointer.reset();
+	splashHoldSinceMs = 0;
+	splashLastSampleMs = 0;
+	splashDesktopSamples = 0;
 	post({ type: 'restored', ms: performance.now() - t0 });
 }
 
-function present(): void {
+function isGuestGraphical(ex: CoreExports, width: number, height: number): boolean {
+	ex.vibe_text_screen(h);
+	if (ex.vibe_text_len(h) > 0) return false;
+	return !(width === 720 && height === 400);
+}
+
+function setSplashHold(kind: WindowsBootSplashKind | null): void {
+	const wasHeld = splashHoldKind !== null;
+	splashHoldKind = kind;
+	splashHoldSinceMs = 0;
+	splashLastSampleMs = 0;
+	splashDesktopSamples = 0;
+	if (wasHeld && kind === null && x && h) {
+		x.vibe_display_invalidate(h);
+		inflight = false;
+	}
+}
+
+// Classify the guest screen while the page's era boot splash covers the VM.
+// Returns the release reason when the splash should lift, or null while holding.
+function sampleSplashHold(ex: CoreExports, now: number): VibeDosSplashReleaseReason | null {
+	if (splashHoldSinceMs === 0) splashHoldSinceMs = now;
+	let reason: VibeDosSplashReleaseReason | null = null;
+	if (now - splashHoldSinceMs >= SPLASH_HOLD_MAX_MS) {
+		reason = 'timeout';
+	} else if (splashLastSampleMs === 0 || now - splashLastSampleMs >= SPLASH_SAMPLE_INTERVAL_MS) {
+		splashLastSampleMs = now;
+		const ptr = ex.vibe_get_framebuffer(h) >>> 0;
+		const width = ex.vibe_get_screen_width(h);
+		const height = ex.vibe_get_screen_height(h);
+		const graphical = isGuestGraphical(ex, width, height);
+		if (ptr && width > 0 && height > 0) {
+			const rgba = new Uint8ClampedArray(mem(), ptr, width * height * 4);
+			const cls = classifyBootFrame({ width, height, rgba }, graphical, splashHoldKind);
+			if (cls === 'bsod-or-error') {
+				reason = 'error';
+			} else if (cls === 'desktop-or-ui') {
+				if (++splashDesktopSamples >= SPLASH_DESKTOP_CONFIRM_SAMPLES) reason = 'desktop';
+			} else {
+				splashDesktopSamples = 0;
+			}
+		} else {
+			splashDesktopSamples = 0;
+		}
+	}
+	if (reason !== null) {
+		splashHoldKind = null;
+		splashHoldSinceMs = 0;
+		splashLastSampleMs = 0;
+		splashDesktopSamples = 0;
+	}
+	return reason;
+}
+
+function present(now: number): void {
 	const ex = x!;
+	let released: VibeDosSplashReleaseReason | null = null;
+	if (splashHoldKind !== null) {
+		released = sampleSplashHold(ex, now);
+		if (released === null) return;
+		// Publish the full frame before splashRelease so the canvas already holds the live
+		// desktop or BSOD on the exact frame the page lifts the splash.
+		ex.vibe_display_invalidate(h);
+	}
 	const t0 = performance.now();
 	const n = ex.vibe_display_present(h);
 	let dv = new DataView(mem());
 	const seq = dv.getUint32(header + OFF_SEQ, true);
-	if (seq & 1) return;
+	if (seq & 1) {
+		if (released !== null) post({ type: 'splashRelease', reason: released });
+		return;
+	}
 	if (n === 0) {
 		dv.setUint32(header + OFF_CONSUMED, seq, true);
+		if (released !== null) post({ type: 'splashRelease', reason: released });
 		return;
 	}
 	const width = dv.getUint32(header + OFF_WIDTH, true);
 	const height = dv.getUint32(header + OFF_HEIGHT, true);
+	const isGraphical = isGuestGraphical(ex, width, height);
 	const atlas = dv.getUint32(header + OFF_ATLAS, true);
 	const rects = new Uint16Array(n * 4);
 	let total = 0;
@@ -360,7 +449,8 @@ function present(): void {
 	win.frames++;
 	win.tiles += n;
 	win.convertMs += performance.now() - t0;
-	post({ type: 'frame', width, height, count: n, rects: rects.buffer, pixels: pixels.buffer }, [rects.buffer, pixels.buffer]);
+	post({ type: 'frame', width, height, isGraphical, count: n, rects: rects.buffer, pixels: pixels.buffer }, [rects.buffer, pixels.buffer]);
+	if (released !== null) post({ type: 'splashRelease', reason: released });
 }
 
 // full-screen conversion cost of the tile path against the full-frame path the page used before
@@ -457,9 +547,11 @@ function slice(): void {
 		const t1 = performance.now();
 		win.slices++;
 		win.runMs += t1 - t0;
-		if (!inflight) present();
-		pollWindows(t1);
-		pollCursor(t1);
+		if (!inflight) present(t1);
+		if (splashHoldKind === null) {
+			pollWindows(t1);
+			pollCursor(t1);
+		}
 		stats(t1);
 		schedule(x.vibe_is_halted(h) !== 0);
 	} catch (err) {
@@ -475,7 +567,7 @@ function startLoop(): void {
 	schedule(false);
 }
 
-self.onmessage = async (ev: MessageEvent<RustWorkerRequest>): Promise<void> => {
+self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 	const msg = ev.data;
 	if (failed && msg.type !== 'init') return;
 	try {
@@ -534,6 +626,9 @@ self.onmessage = async (ev: MessageEvent<RustWorkerRequest>): Promise<void> => {
 			case 'invalidate':
 				if (x && h) x.vibe_display_invalidate(h);
 				inflight = false;
+				break;
+			case 'splashHold':
+				setSplashHold(msg.kind ?? null);
 				break;
 		}
 	} catch (err) {

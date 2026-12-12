@@ -119,6 +119,7 @@ function openPartition(machine: VibeDosMachine, probe: BootDiskProbe): { read: R
 }
 
 export function ntDirectBootFromDisk(machine: VibeDosMachine, options: NtDirectBootOptions = {}): NtDirectBootOutcome {
+	if (machine.ntDirectBootOutcome?.ok) return machine.ntDirectBootOutcome;
 	const t0 = performance.now();
 	const fail = (reason: string): NtDirectBootOutcome => ({ ok: false, reason, ms: performance.now() - t0 });
 	const disk = machine.bios.getDisk(0x80);
@@ -221,7 +222,9 @@ export function ntDirectBootFromDisk(machine: VibeDosMachine, options: NtDirectB
 			fastDetect: /\/FASTDETECT\b/i.test(entry.options),
 			pae,
 		});
-		return { ok: true, reason: 'entered KiSystemStartup', ms: performance.now() - t0, systemRoot: root, ntVersion: `${ver.major}.${ver.minor}`, result };
+		const outcome: NtDirectBootOutcome = { ok: true, reason: 'entered KiSystemStartup', ms: performance.now() - t0, systemRoot: root, ntVersion: `${ver.major}.${ver.minor}`, result };
+		machine.ntDirectBootOutcome = outcome;
+		return outcome;
 	} catch (e) {
 		if (lowMemory) machine.memory.ram.set(lowMemory, 0);
 		return fail((e as Error).message);

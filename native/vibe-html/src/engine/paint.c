@@ -2623,6 +2623,7 @@ static void collect(Collector *c, Box *b, int catches_fixed)
 {
     for (Box *child = b->first_child; child; child = child->next) {
         if (box_is_text(child)) continue;
+        if (child->flags & BOXF_ELLIPSIS_CLIPPED) continue;
         if (box_fixed(child) && !catches_fixed) continue;
         if (paint_is_stacking_context(child)) {
             collector_add(c, child, 1);

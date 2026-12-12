@@ -376,7 +376,7 @@ static void svg_rewrite_tag(SvgBuf *out, const char *tag, const char *tag_end, c
 /* The document with the rgba() paints of its leaf elements rewritten; NULL when it has
  * none (or on allocation failure: the original is used). */
 static char *svg_rewrite_rgba(const char *text, const size_t len, size_t *out_len) {
-    static const char *const leaves[] = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "stop"};
+    static const char *const leaves[] = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "stop", "g", "svg"};
     const char *end = text + len;
     int found = 0;
     for (const char *p = text; p + 5 <= end && !found; p++) found = !memcmp(p, "rgba(", 5);

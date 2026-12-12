@@ -1378,7 +1378,7 @@ export class VibeDosSession implements VmSession {
 			}
 
 			trace.mark('disks-ready');
-			this.callbacks.onProgress?.(`Starting isolated vibeDOS host...`, 0.88);
+			this.callbacks.onProgress?.(`Starting ${displayName}...`, 0.88);
 			let { target, mounted } = await runnerPromise;
 			runnerSettled = true;
 
@@ -1491,16 +1491,14 @@ export class VibeDosSession implements VmSession {
 							const meta = inspectVdsSnapshotHeader(buf);
 							const compat = checkSnapshotCompatibility(meta, memoryMb, cpuCount);
 							if (!compat.supported) {
-								this.callbacks.onProgress?.(
-									compat.reason ?? 'Unsupported snapshot format; cold booting.',
-									1,
+								console.warn(
+									`vibeDOS: ${compat.reason ?? 'Unsupported snapshot format; cold booting.'}`
 								);
 							} else if (!compat.compatible) {
 								// the worker builds the snapshot's own machine, so a settings change
 								// resumes instantly and applies on the next cold boot
-								this.callbacks.onProgress?.(
-									`${compat.reason} Resuming on the snapshot's hardware; the new settings apply on the next cold boot.`,
-									1,
+								console.info(
+									`vibeDOS: ${compat.reason} Resuming on the snapshot's hardware; the new settings apply on the next cold boot.`
 								);
 								stateBytes = buf;
 								transfer.push(buf);

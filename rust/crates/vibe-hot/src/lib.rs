@@ -7,6 +7,7 @@
 //! the profiles that picked these functions.
 
 pub mod brotli;
+pub mod gdi;
 
 /// A buffer of LEN bytes in linear memory for the caller to fill; release it with hot_free.
 #[unsafe(no_mangle)]
@@ -23,6 +24,27 @@ pub extern "C" fn hot_alloc(len: usize) -> *mut u8 {
 /// PTR must come from hot_alloc(LEN) and not be freed twice.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hot_free(ptr: *mut u8, len: usize) {
+	if ptr.is_null() {
+		return;
+	}
+	unsafe { drop(Vec::from_raw_parts(ptr, 0, len.max(1))) };
+}
+
+/// A 4-byte aligned buffer of LEN u32 pixels in linear memory; release with hot_free_u32.
+#[unsafe(no_mangle)]
+pub extern "C" fn hot_alloc_u32(len: usize) -> *mut u32 {
+	let mut v = Vec::<u32>::with_capacity(len.max(1));
+	let p = v.as_mut_ptr();
+	std::mem::forget(v);
+	p
+}
+
+/// Frees a u32 buffer from hot_alloc_u32. LEN must match the allocation length.
+///
+/// # Safety
+/// PTR must come from hot_alloc_u32(LEN) and not be freed twice.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hot_free_u32(ptr: *mut u32, len: usize) {
 	if ptr.is_null() {
 		return;
 	}

@@ -161,7 +161,8 @@ enum {
     BOXF_VBAR              = 1u << 25,  /* vertical scrollbar present           */
     BOXF_HBAR              = 1u << 26,  /* horizontal scrollbar present         */
     BOXF_ELLIPSIS          = 1u << 27,  /* text-overflow: ellipsis applies      */
-    BOXF_TEXT_CONTROL      = 1u << 28   /* text-like <input> / <select>: baseline = inner text baseline */
+    BOXF_TEXT_CONTROL      = 1u << 28,  /* text-like <input> / <select>: baseline = inner text baseline */
+    BOXF_ELLIPSIS_CLIPPED  = 1u << 29   /* inline-level box dropped by text-overflow: ellipsis */
 };
 
 enum { BOX_DIRTY_SELF = 1, BOX_DIRTY_CHILD = 2 };

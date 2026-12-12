@@ -600,7 +600,11 @@ static void end_line(Lines *L, int forced)
             }
             it->end = best;
             it->w = best_w;
-            /* items after it are clipped away */
+            /* items after it are clipped away; mark their boxes so stacking-context
+             * collection in paint.c does not paint dropped inline-blocks at (0,0) */
+            for (size_t k = (size_t)ell_item + 1; k < L->items.len; k++) {
+                if (L->items.data[k].box) L->items.data[k].box->flags |= BOXF_ELLIPSIS_CLIPPED;
+            }
             L->items.len = (size_t)ell_item + 1;
         }
     }
@@ -652,6 +656,7 @@ static void end_line(Lines *L, int forced)
             L->states.data[it->state].has_content = 1;
         } else if (it->kind == ITEM_ATOMIC) {
             Box *ab = it->box;
+            ab->flags &= ~BOXF_ELLIPSIS_CLIPPED;
             o->y = bl - it->A;
             o->h = it->A + it->D;
             ab->lx = o->x + ab->margin[CSS_LEFT];

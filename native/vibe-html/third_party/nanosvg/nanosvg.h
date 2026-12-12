@@ -906,11 +906,19 @@ static NSVGgradient* nsvg__createGradient(NSVGparser* p, const char* id, const f
 		x2 = nsvg__convertToPixels(p, data->linear.x2, ox, sw);
 		y2 = nsvg__convertToPixels(p, data->linear.y2, oy, sh);
 		// Calculate transform aligned to the line
-		dx = x2 - x1;
-		dy = y2 - y1;
-		grad->xform[0] = dy; grad->xform[1] = -dx;
-		grad->xform[2] = dx; grad->xform[3] = dy;
-		grad->xform[4] = x1; grad->xform[5] = y1;
+		if (data->units == NSVG_OBJECT_SPACE && sw > 0.0f && sh > 0.0f) {
+			float du = (x2 - x1) / sw;
+			float dv = (y2 - y1) / sh;
+			grad->xform[0] = dv * sw; grad->xform[1] = -du * sh;
+			grad->xform[2] = du * sw; grad->xform[3] = dv * sh;
+			grad->xform[4] = x1; grad->xform[5] = y1;
+		} else {
+			dx = x2 - x1;
+			dy = y2 - y1;
+			grad->xform[0] = dy; grad->xform[1] = -dx;
+			grad->xform[2] = dx; grad->xform[3] = dy;
+			grad->xform[4] = x1; grad->xform[5] = y1;
+		}
 	} else {
 		float cx, cy, fx, fy, r;
 		cx = nsvg__convertToPixels(p, data->radial.cx, ox, sw);

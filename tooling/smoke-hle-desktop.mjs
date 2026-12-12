@@ -406,7 +406,8 @@ async function runProfile(profile) {
 	const taskSw = wins.find((w) => w.className === 'MSTaskSwWClass');
 	const checks = {};
 	checks.tray = Boolean(tray && tray.visible);
-	if (tray) checks.trayFlush = tray.y + tray.height === H && tray.x <= 0 && tray.x + tray.width >= W;
+	// classic shells (95/98/ME/2000) extend the taskbar 2 px past the left, right and bottom edges so its 3D border sits off-screen
+	if (tray) checks.trayFlush = tray.y + tray.height >= H && tray.y + tray.height <= H + 4 && tray.x <= 0 && tray.x + tray.width >= W;
 	if (taskSw) {
 		let p = byHwnd.get(taskSw.parentHwnd);
 		while (p && p !== tray) p = byHwnd.get(p.parentHwnd);
@@ -478,7 +479,7 @@ if (process.env.SMOKE_HLE_DESKTOP_CHILD) {
 		const r = await new Promise((done) => {
 			const child = fork(import.meta.filename, args, {
 				env: { ...process.env, SMOKE_HLE_DESKTOP_CHILD: profile },
-				execArgv: ['--max-old-space-size=6144'],
+				execArgv: ['--max-old-space-size=6144', '--experimental-transform-types'],
 				stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
 			});
 			let got = null;

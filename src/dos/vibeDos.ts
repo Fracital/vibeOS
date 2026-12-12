@@ -58,6 +58,7 @@ import {
 import { GuestKernelHle } from './guestKernelHle';
 import { detectGuestKernelMouse } from './guestMouseSync';
 import { probeBootDisk, type BootDiskProbe } from './bootDiskProbe';
+import { ntDirectBootFromDisk, type NtDirectBootOutcome } from './ntDirectBootDisk';
 import { E1000Nic, E1000_PCI_SLOT, createE1000PciDevice } from './e1000';
 import type { GuestNic, NicModel } from './guestNic';
 import { Ne2000Nic } from './ne2000';
@@ -116,7 +117,7 @@ export {
 	saveVibeDosSnapshot,
 	splitMouseDelta,
 };
-export type { DiskImage, DosFsLike, DosMemoryOptions, IdeBlockDevice, SnapshotSummary, SvgaFrame, VideoFrame };
+export type { DiskImage, DosFsLike, DosMemoryOptions, IdeBlockDevice, NtDirectBootOutcome, SnapshotSummary, SvgaFrame, VideoFrame };
 
 export interface VibeDosOptions {
 	shared?: boolean;
@@ -131,6 +132,8 @@ export interface VibeDosOptions {
 	hdaBytes?: Uint8Array | IdeBlockDevice;
 	// guest kernel function HLE (guestKernelHle.ts), off unless true
 	guestKernelHle?: boolean;
+	// boot NTLDR disks through the TypeScript NT loader (ntDirectBootDisk.ts), on unless false
+	directNtBoot?: boolean;
 }
 
 export type VibeDosMachineOptions = VibeDosOptions;
@@ -154,6 +157,9 @@ export class VibeDosMachine {
 	private nicModelExplicit = false;
 	// what the last hard disk cold boot loads (bootDiskProbe.ts)
 	bootProbe: BootDiskProbe | null = null;
+	// outcome of the TypeScript NT loader on the last cold boot (ntDirectBootDisk.ts)
+	ntDirectBootOutcome: NtDirectBootOutcome | null = null;
+	private directNtBoot = true;
 	private ne2000PciDevice: PciDevice | null = null;
 	readonly pci: PciBus;
 	readonly serialMouse: SerialMouse;
@@ -421,6 +427,9 @@ export class VibeDosMachine {
 			this.nicModelExplicit = true;
 			this.setNicModel(options.nicModel);
 		}
+		if (options?.directNtBoot !== undefined) {
+			this.directNtBoot = options.directNtBoot;
+		}
 	}
 
 	// the adapter the host network stack attaches to
@@ -472,9 +481,15 @@ export class VibeDosMachine {
 	}
 
 	// Load a 512-byte boot sector (MBR / VBR) or El Torito CD-ROM boot image and prepare real BIOS boot.
-	bootDiskImage(imageBytes: Uint8Array | IdeBlockDevice, drive = 0x00): boolean {
+	bootDiskImage(
+		imageBytes: Uint8Array | IdeBlockDevice,
+		drive = 0x00,
+		options?: { directNtBoot?: boolean },
+	): boolean {
 		const requestedDrive = drive & 0xFF;
 		this.bios.setElToritoSpec(null);
+		this.bootProbe = null;
+		this.ntDirectBootOutcome = null;
 
 		const readRange = (byteOff: number, byteLen: number): Uint8Array => {
 			if (imageBytes instanceof Uint8Array) {
@@ -649,6 +664,11 @@ export class VibeDosMachine {
 		this.cpu.halted = false;
 		this.cpu.terminated = false;
 		this.resetRequested = false;
+
+		const allowDirectNtBoot = options?.directNtBoot ?? this.directNtBoot;
+		if (allowDirectNtBoot && bootDrive === 0x80 && this.bootProbe?.loader === 'ntldr') {
+			this.ntDirectBootOutcome = ntDirectBootFromDisk(this);
+		}
 		return true;
 	}
 

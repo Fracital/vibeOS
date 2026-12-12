@@ -971,6 +971,12 @@ export class LiberNtDllPack {
 	private readonly bandSiteRebars = new Map<number, number>();
 	private readonly registeredClassFactories = new Map<string, { factory: number; cookie: number }>();
 	private nextComClassCookie = 1;
+	private readonly oleStorages = new Map<
+		number,
+		{ name: string; clsid: Uint8Array; streams: Map<string, number>; storages: Map<string, number> }
+	>();
+	private readonly oleStreams = new Map<number, { name: string; data: Uint8Array; pos: number }>();
+	private readonly oleMonikers = new Map<number, { clsid: Uint8Array }>();
 
 	setInvokeStdcallCallback(cb: ((fnAddr: number, args: number[]) => Promise<number>) | null): void {
 		this.invokeStdcallCb = cb;
@@ -1128,6 +1134,102 @@ export class LiberNtDllPack {
 		mem.writeU32(obj, vtable);
 		mem.writeU32(obj + 4, 1); // refCount
 		this.dxDiagContainers.set(obj, node);
+		return obj;
+	}
+
+	private allocOleStorage(mem: GuestMemory, name: string): number {
+		const vtable = this.getOrCreateComVtable(mem, 'IStorage', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'CreateStream',
+			'OpenStream',
+			'CreateStorage',
+			'OpenStorage',
+			'CopyTo',
+			'MoveElementTo',
+			'Commit',
+			'Revert',
+			'EnumElements',
+			'DestroyElement',
+			'RenameElement',
+			'SetElementTimes',
+			'SetClass',
+			'SetStateBits',
+			'Stat',
+		]);
+		if (vtable === 0) return 0;
+		const obj = mem.heapAlloc(16, true);
+		if (obj === 0) return 0;
+		mem.writeU32(obj, vtable);
+		mem.writeU32(obj + 4, 1);
+		this.oleStorages.set(obj, {
+			name,
+			clsid: new Uint8Array(16),
+			streams: new Map(),
+			storages: new Map(),
+		});
+		return obj;
+	}
+
+	private allocOleStream(mem: GuestMemory, name: string): number {
+		const vtable = this.getOrCreateComVtable(mem, 'IStream', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'Read',
+			'Write',
+			'Seek',
+			'SetSize',
+			'CopyTo',
+			'Commit',
+			'Revert',
+			'LockRegion',
+			'UnlockRegion',
+			'Stat',
+			'Clone',
+		]);
+		if (vtable === 0) return 0;
+		const obj = mem.heapAlloc(16, true);
+		if (obj === 0) return 0;
+		mem.writeU32(obj, vtable);
+		mem.writeU32(obj + 4, 1);
+		this.oleStreams.set(obj, { name, data: new Uint8Array(0), pos: 0 });
+		return obj;
+	}
+
+	private allocClassMoniker(mem: GuestMemory, clsid: Uint8Array): number {
+		const vtable = this.getOrCreateComVtable(mem, 'IMoniker', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'GetClassID',
+			'IsDirty',
+			'Load',
+			'Save',
+			'GetSizeMax',
+			'BindToObject',
+			'BindToStorage',
+			'Reduce',
+			'ComposeWith',
+			'Enum',
+			'IsEqual',
+			'Hash',
+			'IsRunning',
+			'GetTimeOfLastChange',
+			'Inverse',
+			'CommonPrefixWith',
+			'RelativePathTo',
+			'GetDisplayName',
+			'ParseDisplayName',
+			'IsSystemMoniker',
+		]);
+		if (vtable === 0) return 0;
+		const obj = mem.heapAlloc(16, true);
+		if (obj === 0) return 0;
+		mem.writeU32(obj, vtable);
+		mem.writeU32(obj + 4, 1);
+		this.oleMonikers.set(obj, { clsid });
 		return obj;
 	}
 
@@ -2472,6 +2574,89 @@ export class LiberNtDllPack {
 				const sid = readArg(cpu, 0);
 				if (sid !== 0) mem.heapFree(sid);
 				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
+			case 'RtlInitializeSid': {
+				const sid = readArg(cpu, 0) >>> 0;
+				const pAuth = readArg(cpu, 1) >>> 0;
+				const subCount = readArg(cpu, 2) & 0xff;
+				if (sid === 0 || pAuth === 0 || subCount > 15) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 3);
+					return true;
+				}
+				mem.writeU8(sid + 0, 1);
+				mem.writeU8(sid + 1, subCount);
+				mem.writeBytes(sid + 2, mem.readBytes(pAuth, 6));
+				for (let i = 0; i < subCount; i++) {
+					mem.writeU32(sid + 8 + i * 4, 0);
+				}
+				returnStdcall(cpu, STATUS_SUCCESS, 3);
+				return true;
+			}
+
+			case 'RtlValidSid': {
+				const sid = readArg(cpu, 0) >>> 0;
+				const valid = sid !== 0 && mem.readU8(sid) === 1 && mem.readU8(sid + 1) <= 15;
+				returnStdcall(cpu, valid ? 1 : 0, 1);
+				return true;
+			}
+
+			case 'RtlSubAuthoritySid': {
+				const sid = readArg(cpu, 0) >>> 0;
+				const idx = readArg(cpu, 1) >>> 0;
+				returnStdcall(cpu, sid !== 0 ? (sid + 8 + idx * 4) >>> 0 : 0, 2);
+				return true;
+			}
+
+			case 'RtlSubAuthorityCountSid': {
+				const sid = readArg(cpu, 0) >>> 0;
+				returnStdcall(cpu, sid !== 0 ? (sid + 1) >>> 0 : 0, 1);
+				return true;
+			}
+
+			case 'RtlLengthSid': {
+				const sid = readArg(cpu, 0) >>> 0;
+				returnStdcall(cpu, sid !== 0 ? (8 + mem.readU8(sid + 1) * 4) >>> 0 : 0, 1);
+				return true;
+			}
+
+			case 'RtlLengthRequiredSid': {
+				const count = readArg(cpu, 0) & 0xff;
+				returnStdcall(cpu, (8 + count * 4) >>> 0, 1);
+				return true;
+			}
+
+			case 'RtlInitializeResource': {
+				const resPtr = readArg(cpu, 0) >>> 0;
+				if (resPtr !== 0) {
+					// RTL_RESOURCE is 92 bytes on x86
+					mem.zero(resPtr, 92);
+				}
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
+			case 'RtlAcquireResourceShared':
+			case 'RtlAcquireResourceExclusive': {
+				returnStdcall(cpu, 1, 2);
+				return true;
+			}
+
+			case 'RtlReleaseResource':
+			case 'RtlDeleteResource': {
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
+			case 'WinSqmSetDWORD':
+			case 'WinSqmIncrementDWORD': {
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'WinSqmIsOptedIn': {
+				returnStdcall(cpu, 0, 0);
 				return true;
 			}
 
@@ -4242,6 +4427,557 @@ export class LiberNtDllPack {
 				return true;
 			}
 
+			case 'StgCreateDocfile': {
+				// HRESULT StgCreateDocfile(const WCHAR *pwcsName, DWORD grfMode, DWORD reserved, IStorage **ppstgOpen)
+				const pwcsName = readArg(cpu, 0) >>> 0;
+				const ppstgOpen = readArg(cpu, 3) >>> 0;
+				if (ppstgOpen === 0) {
+					returnStdcall(cpu, 0x8003_0009, 4); // STG_E_INVALIDPOINTER
+					return true;
+				}
+				const name = pwcsName !== 0 ? mem.readWString(pwcsName) : '';
+				const obj = this.allocOleStorage(mem, name);
+				if (obj === 0) {
+					mem.writeU32(ppstgOpen, 0);
+					returnStdcall(cpu, E_OUTOFMEMORY, 4);
+					return true;
+				}
+				mem.writeU32(ppstgOpen, obj);
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+
+			case 'CreateClassMoniker': {
+				// HRESULT CreateClassMoniker(REFCLSID rclsid, LPMONIKER *ppmk)
+				const rclsid = readArg(cpu, 0) >>> 0;
+				const ppmk = readArg(cpu, 1) >>> 0;
+				if (rclsid === 0 || ppmk === 0) {
+					if (ppmk !== 0) mem.writeU32(ppmk, 0);
+					returnStdcall(cpu, E_INVALIDARG, 2);
+					return true;
+				}
+				const clsidBytes = new Uint8Array(mem.readBytes(rclsid, 16));
+				const obj = this.allocClassMoniker(mem, clsidBytes);
+				if (obj === 0) {
+					mem.writeU32(ppmk, 0);
+					returnStdcall(cpu, E_OUTOFMEMORY, 2);
+					return true;
+				}
+				mem.writeU32(ppmk, obj);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'IStorage::QueryInterface': {
+				const self = readArg(cpu, 0) >>> 0;
+				const ppv = readArg(cpu, 2) >>> 0;
+				if (ppv === 0) {
+					returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const ref = (mem.readU32(self + 4) + 1) >>> 0;
+				mem.writeU32(self + 4, ref);
+				mem.writeU32(ppv, self);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IStorage::AddRef': {
+				const self = readArg(cpu, 0) >>> 0;
+				const ref = (mem.readU32(self + 4) + 1) >>> 0;
+				mem.writeU32(self + 4, ref);
+				returnStdcall(cpu, ref, 1);
+				return true;
+			}
+			case 'IStorage::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const cur = mem.readU32(self + 4);
+				const next = cur > 0 ? cur - 1 : 0;
+				mem.writeU32(self + 4, next);
+				if (next === 0) {
+					this.oleStorages.delete(self);
+					mem.heapFree(self);
+				}
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IStorage::CreateStream': {
+				const self = readArg(cpu, 0) >>> 0;
+				const pwcsName = readArg(cpu, 1) >>> 0;
+				const ppstm = readArg(cpu, 5) >>> 0;
+				if (ppstm === 0) {
+					returnStdcall(cpu, 0x8003_0009, 6);
+					return true;
+				}
+				const name = pwcsName !== 0 ? mem.readWString(pwcsName) : '';
+				const stm = this.allocOleStream(mem, name);
+				const stg = this.oleStorages.get(self);
+				if (stg && stm !== 0) stg.streams.set(name.toLowerCase(), stm);
+				mem.writeU32(ppstm, stm);
+				returnStdcall(cpu, stm !== 0 ? S_OK : E_OUTOFMEMORY, 6);
+				return true;
+			}
+			case 'IStorage::OpenStream': {
+				const self = readArg(cpu, 0) >>> 0;
+				const pwcsName = readArg(cpu, 1) >>> 0;
+				const ppstm = readArg(cpu, 5) >>> 0;
+				if (ppstm === 0) {
+					returnStdcall(cpu, 0x8003_0009, 6);
+					return true;
+				}
+				const name = pwcsName !== 0 ? mem.readWString(pwcsName) : '';
+				const stg = this.oleStorages.get(self);
+				const existing = stg?.streams.get(name.toLowerCase()) ?? 0;
+				if (existing === 0) {
+					mem.writeU32(ppstm, 0);
+					returnStdcall(cpu, 0x8003_0002, 6); // STG_E_FILENOTFOUND
+					return true;
+				}
+				const ref = (mem.readU32(existing + 4) + 1) >>> 0;
+				mem.writeU32(existing + 4, ref);
+				mem.writeU32(ppstm, existing);
+				returnStdcall(cpu, S_OK, 6);
+				return true;
+			}
+			case 'IStorage::CreateStorage': {
+				const self = readArg(cpu, 0) >>> 0;
+				const pwcsName = readArg(cpu, 1) >>> 0;
+				const ppstg = readArg(cpu, 5) >>> 0;
+				if (ppstg === 0) {
+					returnStdcall(cpu, 0x8003_0009, 6);
+					return true;
+				}
+				const name = pwcsName !== 0 ? mem.readWString(pwcsName) : '';
+				const child = this.allocOleStorage(mem, name);
+				const stg = this.oleStorages.get(self);
+				if (stg && child !== 0) stg.storages.set(name.toLowerCase(), child);
+				mem.writeU32(ppstg, child);
+				returnStdcall(cpu, child !== 0 ? S_OK : E_OUTOFMEMORY, 6);
+				return true;
+			}
+			case 'IStorage::OpenStorage': {
+				const self = readArg(cpu, 0) >>> 0;
+				const pwcsName = readArg(cpu, 1) >>> 0;
+				const ppstg = readArg(cpu, 6) >>> 0;
+				if (ppstg === 0) {
+					returnStdcall(cpu, 0x8003_0009, 7);
+					return true;
+				}
+				const name = pwcsName !== 0 ? mem.readWString(pwcsName) : '';
+				const stg = this.oleStorages.get(self);
+				const existing = stg?.storages.get(name.toLowerCase()) ?? 0;
+				if (existing === 0) {
+					mem.writeU32(ppstg, 0);
+					returnStdcall(cpu, 0x8003_0002, 7); // STG_E_FILENOTFOUND
+					return true;
+				}
+				const ref = (mem.readU32(existing + 4) + 1) >>> 0;
+				mem.writeU32(existing + 4, ref);
+				mem.writeU32(ppstg, existing);
+				returnStdcall(cpu, S_OK, 7);
+				return true;
+			}
+			case 'IStorage::CopyTo':
+			case 'IStorage::MoveElementTo':
+			case 'IStorage::SetElementTimes':
+				returnStdcall(cpu, S_OK, 5);
+				return true;
+			case 'IStorage::Commit':
+			case 'IStorage::DestroyElement':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'IStorage::Revert':
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			case 'IStorage::EnumElements': {
+				const ppenum = readArg(cpu, 4) >>> 0;
+				if (ppenum !== 0) mem.writeU32(ppenum, 0);
+				returnStdcall(cpu, 0x8000_4001, 5); // E_NOTIMPL
+				return true;
+			}
+			case 'IStorage::RenameElement':
+			case 'IStorage::SetStateBits':
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			case 'IStorage::SetClass': {
+				const self = readArg(cpu, 0) >>> 0;
+				const pClsid = readArg(cpu, 1) >>> 0;
+				const stg = this.oleStorages.get(self);
+				if (stg && pClsid !== 0) stg.clsid.set(mem.readBytes(pClsid, 16));
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IStorage::Stat': {
+				const self = readArg(cpu, 0) >>> 0;
+				const pStat = readArg(cpu, 1) >>> 0;
+				const grfStatFlag = readArg(cpu, 2) >>> 0;
+				const stg = this.oleStorages.get(self);
+				if (pStat !== 0) {
+					mem.zero(pStat, 72);
+					if ((grfStatFlag & 1) === 0 && stg && stg.name.length > 0) {
+						const namePtr = mem.heapAlloc((stg.name.length + 1) * 2, true);
+						if (namePtr !== 0) {
+							mem.writeWString(namePtr, stg.name);
+							mem.writeU32(pStat + 0, namePtr);
+						}
+					}
+					mem.writeU32(pStat + 4, 1); // STGTY_STORAGE
+					if (stg) mem.writeBytes(pStat + 48, stg.clsid);
+				}
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+
+			case 'IStream::QueryInterface': {
+				const self = readArg(cpu, 0) >>> 0;
+				const ppv = readArg(cpu, 2) >>> 0;
+				if (ppv === 0) {
+					returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const ref = (mem.readU32(self + 4) + 1) >>> 0;
+				mem.writeU32(self + 4, ref);
+				mem.writeU32(ppv, self);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IStream::AddRef': {
+				const self = readArg(cpu, 0) >>> 0;
+				const ref = (mem.readU32(self + 4) + 1) >>> 0;
+				mem.writeU32(self + 4, ref);
+				returnStdcall(cpu, ref, 1);
+				return true;
+			}
+			case 'IStream::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const cur = mem.readU32(self + 4);
+				const next = cur > 0 ? cur - 1 : 0;
+				mem.writeU32(self + 4, next);
+				if (next === 0) {
+					this.oleStreams.delete(self);
+					mem.heapFree(self);
+				}
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IStream::Read': {
+				const self = readArg(cpu, 0) >>> 0;
+				const pv = readArg(cpu, 1) >>> 0;
+				const cb = readArg(cpu, 2) >>> 0;
+				const pcbRead = readArg(cpu, 3) >>> 0;
+				const stm = this.oleStreams.get(self);
+				if (!stm || pv === 0) {
+					if (pcbRead !== 0) mem.writeU32(pcbRead, 0);
+					returnStdcall(cpu, S_FALSE, 4);
+					return true;
+				}
+				const avail = Math.max(0, stm.data.length - stm.pos);
+				const n = Math.min(cb, avail);
+				if (n > 0) {
+					mem.writeBytes(pv, stm.data.subarray(stm.pos, stm.pos + n));
+					stm.pos += n;
+				}
+				if (pcbRead !== 0) mem.writeU32(pcbRead, n >>> 0);
+				returnStdcall(cpu, n === cb ? S_OK : S_FALSE, 4);
+				return true;
+			}
+			case 'IStream::Write': {
+				const self = readArg(cpu, 0) >>> 0;
+				const pv = readArg(cpu, 1) >>> 0;
+				const cb = readArg(cpu, 2) >>> 0;
+				const pcbWritten = readArg(cpu, 3) >>> 0;
+				const stm = this.oleStreams.get(self);
+				if (!stm || (cb > 0 && pv === 0)) {
+					if (pcbWritten !== 0) mem.writeU32(pcbWritten, 0);
+					returnStdcall(cpu, 0x8003_0009, 4);
+					return true;
+				}
+				const end = stm.pos + cb;
+				if (end > stm.data.length) {
+					const grown = new Uint8Array(end);
+					grown.set(stm.data);
+					stm.data = grown;
+				}
+				if (cb > 0) {
+					stm.data.set(mem.readBytes(pv, cb), stm.pos);
+					stm.pos = end;
+				}
+				if (pcbWritten !== 0) mem.writeU32(pcbWritten, cb >>> 0);
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'IStream::Seek': {
+				// HRESULT Seek(this, LARGE_INTEGER dlibMove (2 u32s), DWORD dwOrigin, ULARGE_INTEGER *plibNewPosition) -> 5 args
+				const self = readArg(cpu, 0) >>> 0;
+				const moveLo = readArg(cpu, 1) | 0;
+				const dwOrigin = readArg(cpu, 3) >>> 0;
+				const plibNew = readArg(cpu, 4) >>> 0;
+				const stm = this.oleStreams.get(self);
+				if (stm) {
+					const base = dwOrigin === 0 ? 0 : dwOrigin === 1 ? stm.pos : stm.data.length;
+					stm.pos = Math.max(0, base + moveLo);
+					if (plibNew !== 0) {
+						mem.writeU32(plibNew + 0, stm.pos >>> 0);
+						mem.writeU32(plibNew + 4, 0);
+					}
+				}
+				returnStdcall(cpu, S_OK, 5);
+				return true;
+			}
+			case 'IStream::SetSize': {
+				// HRESULT SetSize(this, ULARGE_INTEGER libNewSize (2 u32s)) -> 3 args
+				const self = readArg(cpu, 0) >>> 0;
+				const newSize = readArg(cpu, 1) >>> 0;
+				const stm = this.oleStreams.get(self);
+				if (stm) {
+					const next = new Uint8Array(newSize);
+					next.set(stm.data.subarray(0, Math.min(stm.data.length, newSize)));
+					stm.data = next;
+				}
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IStream::CopyTo': {
+				// HRESULT CopyTo(this, IStream *pstm, ULARGE_INTEGER cb (2 u32s), ULARGE_INTEGER *pcbRead, ULARGE_INTEGER *pcbWritten) -> 6 args
+				const pcbRead = readArg(cpu, 4) >>> 0;
+				const pcbWritten = readArg(cpu, 5) >>> 0;
+				if (pcbRead !== 0) mem.zero(pcbRead, 8);
+				if (pcbWritten !== 0) mem.zero(pcbWritten, 8);
+				returnStdcall(cpu, S_OK, 6);
+				return true;
+			}
+			case 'IStream::Commit':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'IStream::Revert':
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			case 'IStream::LockRegion':
+			case 'IStream::UnlockRegion':
+				// (this, ULARGE_INTEGER offset (2), ULARGE_INTEGER cb (2), DWORD lockType) -> 6 args
+				returnStdcall(cpu, S_OK, 6);
+				return true;
+			case 'IStream::Stat': {
+				const self = readArg(cpu, 0) >>> 0;
+				const pStat = readArg(cpu, 1) >>> 0;
+				const grfStatFlag = readArg(cpu, 2) >>> 0;
+				const stm = this.oleStreams.get(self);
+				if (pStat !== 0) {
+					mem.zero(pStat, 72);
+					if ((grfStatFlag & 1) === 0 && stm && stm.name.length > 0) {
+						const namePtr = mem.heapAlloc((stm.name.length + 1) * 2, true);
+						if (namePtr !== 0) {
+							mem.writeWString(namePtr, stm.name);
+							mem.writeU32(pStat + 0, namePtr);
+						}
+					}
+					mem.writeU32(pStat + 4, 2); // STGTY_STREAM
+					mem.writeU32(pStat + 8, stm ? stm.data.length >>> 0 : 0);
+				}
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IStream::Clone': {
+				const self = readArg(cpu, 0) >>> 0;
+				const ppstm = readArg(cpu, 1) >>> 0;
+				const stm = this.oleStreams.get(self);
+				if (ppstm === 0) {
+					returnStdcall(cpu, 0x8003_0009, 2);
+					return true;
+				}
+				const clone = this.allocOleStream(mem, stm?.name ?? '');
+				const cloneRec = this.oleStreams.get(clone);
+				if (stm && cloneRec) {
+					cloneRec.data = new Uint8Array(stm.data);
+					cloneRec.pos = stm.pos;
+				}
+				mem.writeU32(ppstm, clone);
+				returnStdcall(cpu, clone !== 0 ? S_OK : E_OUTOFMEMORY, 2);
+				return true;
+			}
+
+			case 'IMoniker::QueryInterface': {
+				const self = readArg(cpu, 0) >>> 0;
+				const ppv = readArg(cpu, 2) >>> 0;
+				if (ppv === 0) {
+					returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const ref = (mem.readU32(self + 4) + 1) >>> 0;
+				mem.writeU32(self + 4, ref);
+				mem.writeU32(ppv, self);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IMoniker::AddRef': {
+				const self = readArg(cpu, 0) >>> 0;
+				const ref = (mem.readU32(self + 4) + 1) >>> 0;
+				mem.writeU32(self + 4, ref);
+				returnStdcall(cpu, ref, 1);
+				return true;
+			}
+			case 'IMoniker::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const cur = mem.readU32(self + 4);
+				const next = cur > 0 ? cur - 1 : 0;
+				mem.writeU32(self + 4, next);
+				if (next === 0) {
+					this.oleMonikers.delete(self);
+					mem.heapFree(self);
+				}
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IMoniker::GetClassID': {
+				const pClassId = readArg(cpu, 1) >>> 0;
+				if (pClassId !== 0) {
+					// CLSID_ClassMoniker {0000031A-0000-0000-C000-000000000046}
+					mem.writeBytes(
+						pClassId,
+						new Uint8Array([0x1a, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]),
+					);
+				}
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IMoniker::IsDirty':
+				returnStdcall(cpu, S_FALSE, 1);
+				return true;
+			case 'IMoniker::Load':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'IMoniker::Save':
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			case 'IMoniker::GetSizeMax': {
+				const pcb = readArg(cpu, 1) >>> 0;
+				if (pcb !== 0) {
+					mem.writeU32(pcb + 0, 16);
+					mem.writeU32(pcb + 4, 0);
+				}
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IMoniker::BindToObject':
+			case 'IMoniker::BindToStorage': {
+				const ppv = readArg(cpu, 4) >>> 0;
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				returnStdcall(cpu, REGDB_E_CLASSNOTREG, 5);
+				return true;
+			}
+			case 'IMoniker::Reduce': {
+				const self = readArg(cpu, 0) >>> 0;
+				const ppmkReduced = readArg(cpu, 4) >>> 0;
+				if (ppmkReduced !== 0) {
+					const ref = (mem.readU32(self + 4) + 1) >>> 0;
+					mem.writeU32(self + 4, ref);
+					mem.writeU32(ppmkReduced, self);
+				}
+				returnStdcall(cpu, 0x0004_01e2, 5); // MK_S_REDUCED_TO_SELF
+				return true;
+			}
+			case 'IMoniker::ComposeWith': {
+				const ppmkComp = readArg(cpu, 3) >>> 0;
+				if (ppmkComp !== 0) mem.writeU32(ppmkComp, 0);
+				returnStdcall(cpu, 0x8000_4001, 4); // E_NOTIMPL
+				return true;
+			}
+			case 'IMoniker::Enum': {
+				const ppenum = readArg(cpu, 2) >>> 0;
+				if (ppenum !== 0) mem.writeU32(ppenum, 0);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IMoniker::IsEqual': {
+				const self = readArg(cpu, 0) >>> 0;
+				const other = readArg(cpu, 1) >>> 0;
+				const a = this.oleMonikers.get(self);
+				const b = this.oleMonikers.get(other);
+				if (a && b) {
+					let eq = true;
+					for (let i = 0; i < 16; i++) {
+						if (a.clsid[i] !== b.clsid[i]) {
+							eq = false;
+							break;
+						}
+					}
+					returnStdcall(cpu, eq ? S_OK : S_FALSE, 2);
+					return true;
+				}
+				returnStdcall(cpu, S_FALSE, 2);
+				return true;
+			}
+			case 'IMoniker::Hash': {
+				const self = readArg(cpu, 0) >>> 0;
+				const pdwHash = readArg(cpu, 1) >>> 0;
+				const mk = this.oleMonikers.get(self);
+				if (pdwHash !== 0) {
+					let h = 0;
+					if (mk) {
+						for (let i = 0; i < 16; i++) h = ((h * 31) + mk.clsid[i]) >>> 0;
+					}
+					mem.writeU32(pdwHash, h);
+				}
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IMoniker::IsRunning':
+				returnStdcall(cpu, S_FALSE, 4);
+				return true;
+			case 'IMoniker::GetTimeOfLastChange':
+				returnStdcall(cpu, 0x8004_01ea, 4); // MK_E_UNAVAILABLE
+				return true;
+			case 'IMoniker::Inverse': {
+				const ppmk = readArg(cpu, 1) >>> 0;
+				if (ppmk !== 0) mem.writeU32(ppmk, 0);
+				returnStdcall(cpu, 0x8004_01ec, 2); // MK_E_NOINVERSE
+				return true;
+			}
+			case 'IMoniker::CommonPrefixWith':
+			case 'IMoniker::RelativePathTo': {
+				const ppmkOut = readArg(cpu, 2) >>> 0;
+				if (ppmkOut !== 0) mem.writeU32(ppmkOut, 0);
+				returnStdcall(cpu, 0x8004_01ee, 3); // MK_E_NOPREFIX
+				return true;
+			}
+			case 'IMoniker::GetDisplayName': {
+				const self = readArg(cpu, 0) >>> 0;
+				const ppszName = readArg(cpu, 3) >>> 0;
+				const mk = this.oleMonikers.get(self);
+				if (ppszName === 0) {
+					returnStdcall(cpu, E_INVALIDARG, 4);
+					return true;
+				}
+				let text = 'clsid:00000000-0000-0000-0000-000000000000:';
+				if (mk) {
+					const dv = new DataView(mk.clsid.buffer, mk.clsid.byteOffset, 16);
+					const d1 = dv.getUint32(0, true).toString(16).padStart(8, '0').toUpperCase();
+					const d2 = dv.getUint16(4, true).toString(16).padStart(4, '0').toUpperCase();
+					const d3 = dv.getUint16(6, true).toString(16).padStart(4, '0').toUpperCase();
+					const hex = (b: number) => b.toString(16).padStart(2, '0').toUpperCase();
+					const c = mk.clsid;
+					text = `clsid:${d1}-${d2}-${d3}-${hex(c[8])}${hex(c[9])}-${hex(c[10])}${hex(c[11])}${hex(c[12])}${hex(c[13])}${hex(c[14])}${hex(c[15])}:`;
+				}
+				const buf = mem.heapAlloc((text.length + 1) * 2, true);
+				if (buf !== 0) mem.writeWString(buf, text);
+				mem.writeU32(ppszName, buf);
+				returnStdcall(cpu, buf !== 0 ? S_OK : E_OUTOFMEMORY, 4);
+				return true;
+			}
+			case 'IMoniker::ParseDisplayName': {
+				const pchEaten = readArg(cpu, 4) >>> 0;
+				const ppmkOut = readArg(cpu, 5) >>> 0;
+				if (pchEaten !== 0) mem.writeU32(pchEaten, 0);
+				if (ppmkOut !== 0) mem.writeU32(ppmkOut, 0);
+				returnStdcall(cpu, 0x8004_01e4, 6); // MK_E_SYNTAX
+				return true;
+			}
+			case 'IMoniker::IsSystemMoniker': {
+				const pdwMksys = readArg(cpu, 1) >>> 0;
+				if (pdwMksys !== 0) mem.writeU32(pdwMksys, 7); // MKSYS_CLASSMONIKER
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
 			default:
 				return false;
 		}
@@ -4885,6 +5621,18 @@ export class LiberNtDllPack {
 				return true;
 			}
 
+			case 'SHQueryValueExA':
+			case 'SHQueryValueExW': {
+				const hkey = readArg(cpu, 0);
+				const valName = readS(readArg(cpu, 1));
+				const pdwType = readArg(cpu, 3);
+				const pvData = readArg(cpu, 4);
+				const pcbData = readArg(cpu, 5);
+				const res = this.shRegQuery(kernel, mem, hkey, '', valName, pdwType, pvData, pcbData, isWide);
+				returnStdcall(cpu, res, 6);
+				return true;
+			}
+
 			case 'SHGetValueA':
 			case 'SHGetValueW': {
 				const hkey = readArg(cpu, 0);
@@ -5272,6 +6020,35 @@ export class LiberNtDllPack {
 					}
 				}
 				returnStdcall(cpu, S_OK, 7);
+				return true;
+			}
+
+			case 'DrawThemeParentBackground':
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+
+			case 'DrawThemeParentBackgroundEx':
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+
+			case 'GetCurrentThemeName': {
+				// HRESULT GetCurrentThemeName(LPWSTR pszThemeFileName, int cchMaxNameChars, LPWSTR pszColorBuff, int cchMaxColorChars, LPWSTR pszSizeBuff, int cchMaxSizeChars)
+				const pszFile = readArg(cpu, 0) >>> 0;
+				const cchFile = readArg(cpu, 1) | 0;
+				const pszColor = readArg(cpu, 2) >>> 0;
+				const cchColor = readArg(cpu, 3) | 0;
+				const pszSize = readArg(cpu, 4) >>> 0;
+				const cchSize = readArg(cpu, 5) | 0;
+				if (pszFile !== 0 && cchFile > 0) {
+					mem.writeWString(pszFile, 'C:\\Windows\\Resources\\Themes\\Aero\\Aero.msstyles', cchFile);
+				}
+				if (pszColor !== 0 && cchColor > 0) {
+					mem.writeWString(pszColor, 'NormalColor', cchColor);
+				}
+				if (pszSize !== 0 && cchSize > 0) {
+					mem.writeWString(pszSize, 'NormalSize', cchSize);
+				}
+				returnStdcall(cpu, S_OK, 6);
 				return true;
 			}
 
