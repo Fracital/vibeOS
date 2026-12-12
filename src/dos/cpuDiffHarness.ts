@@ -281,7 +281,9 @@ class Cpu16Runner {
 			mapped.push({ lin: BigInt(lin), phys: frame, prev: bytes });
 		}
 
-		cpu.cr4 = 0;
+		// CR4.OSFXSR, OSXMMEXCPT and OSXSAVE with x87, SSE and AVX enabled in XCR0, as Linux runs a process
+		cpu.cr4 = (1 << 9) | (1 << 10) | (1 << 18);
+		cpu.xsaveState.xcr0 = 7n;
 		cpu.cr3 = C16_PD;
 		cpu.cr0 = 0x80050033;
 		cpu.mmu.flushTlb(true);
@@ -494,11 +496,18 @@ class X64Runner {
 		cpu.msr.gsBase = BigInt('0x' + (c.gsb ?? '0'));
 		cpu.halted = false;
 		cpu.xmm.fill(0);
+		cpu.ymmHi.fill(0);
 		if (c.x) {
 			const xb = hexToBytes(c.x);
 			const per = xb.length / 16;
-			for (let r = 0; r < 16; r++) cpu.xmm.set(xb.subarray(r * per, r * per + 16), r * 16);
+			for (let r = 0; r < 16; r++) {
+				cpu.xmm.set(xb.subarray(r * per, r * per + 16), r * 16);
+				if (per === 32) cpu.ymmHi.set(xb.subarray(r * per + 16, r * per + 32), r * 16);
+			}
 		}
+		// a Linux process runs with CR4.OSXSAVE set and x87, SSE and AVX state enabled in XCR0
+		cpu.cr4 |= x64mod.CR4_OSXSAVE;
+		cpu.xcr0 = 7n;
 		cpu.mxcsr = c.mx ? parseInt(c.mx, 16) : 0x1F80;
 		cpu.fpuControlWord = c.f ? c.f.cw : 0x37F;
 		cpu.fpuStatusWord = c.f ? c.f.sw : 0;
@@ -550,9 +559,11 @@ class X64Runner {
 		};
 		const cmp = c.cmp ?? '';
 		if (cmp.includes('v')) {
-			// x64.ts has no upper ymm halves; they read back as zero
 			const xb = new Uint8Array(16 * 32);
-			for (let r = 0; r < 16; r++) xb.set(cpu.xmm.subarray(r * 16, r * 16 + 16), r * 32);
+			for (let r = 0; r < 16; r++) {
+				xb.set(cpu.xmm.subarray(r * 16, r * 16 + 16), r * 32);
+				xb.set(cpu.ymmHi.subarray(r * 16, r * 16 + 16), r * 32 + 16);
+			}
 			st.x = bytesToHex(xb);
 			st.mx = (cpu.mxcsr >>> 0).toString(16);
 		}

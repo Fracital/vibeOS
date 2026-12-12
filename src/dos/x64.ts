@@ -3,6 +3,7 @@
 // RDMSR/WRMSR, and PAE/4-level paging cleanly.
 
 import { X64WasmJit } from './x64WasmJit.ts';
+import { vexExecute, type VexHost } from './vexExec.ts';
 
 export const MASK64 = 0xFFFFFFFFFFFFFFFFn;
 export const SIGN64 = 0x8000000000000000n;
@@ -1009,6 +1010,11 @@ export class X64Engine {
 
 	xmm: Uint8Array;
 	xmmView: DataView;
+	// ymm upper halves: register r at ymmHiBase + r * ymmHiStride (cpu16 points these at its own bank)
+	ymmHi: Uint8Array;
+	ymmHiBase: number;
+	ymmHiStride: number;
+	private vexHost: VexHost | null = null;
 	mxcsr: number;
 	fpuControlWord: number;
 	fpuStatusWord: number;
@@ -1023,7 +1029,9 @@ export class X64Engine {
 	onMsrRead: ((msrId: number) => bigint | null) | null;
 	onMsrWrite: ((msrId: number, value: bigint) => boolean) | null;
 
-	constructor(phys?: X64PhysMemory) {
+	// xmm: optional shared xmm register file, so a host engine that runs the 32-bit modes sees the
+	// same registers (it must exist before the JIT captures it)
+	constructor(phys?: X64PhysMemory, xmm?: Uint8Array) {
 		this.phys = phys ?? new SimplePhysMemory();
 		this.msr = new MsrBank();
 		this.mmu = new X64PagingMmu(this.phys);
@@ -1052,7 +1060,10 @@ export class X64Engine {
 		this.gs = 0;
 		this.cpl = 0;
 
-		this.xmm = new Uint8Array(256);
+		this.xmm = xmm ?? new Uint8Array(256);
+		this.ymmHi = new Uint8Array(256);
+		this.ymmHiBase = 0;
+		this.ymmHiStride = 16;
 		this.xmmView = new DataView(this.xmm.buffer, this.xmm.byteOffset, this.xmm.byteLength);
 		this.mxcsr = 0x1F80;
 		this.fpuControlWord = 0x037F;
@@ -2381,9 +2392,104 @@ export class X64Engine {
 				this.execGroup5(p);
 				return;
 			}
+			case 0xC4:
+			case 0xC5:
+				this.execVex(op, p);
+				return;
 			default:
 				throw new X64Fault(VEC_UD, undefined, undefined, `Unsupported opcode 0x${op.toString(16)}`);
 		}
+	}
+
+	// VEX prefix: a preceding 66, F2, F3, LOCK or REX prefix makes it #UD
+	private execVex(op: number, p: DecodedPrefixes): void {
+		if (p.p66 || p.rep !== 0 || p.lock || p.hasRex) throw new X64Fault(VEC_UD);
+		this.vexPrefixes = p;
+		vexExecute(this.vexHost ??= this.makeVexHost(), op, this.fetchU8());
+	}
+
+	private vexPrefixes: DecodedPrefixes | null = null;
+	private vexModRm: DecodedModRm | null = null;
+
+	private makeVexHost(): VexHost {
+		// eslint-disable-next-line @typescript-eslint/no-this-alias
+		const e = this;
+		const addr = (off: number): bigint => (e.resolveAddr(e.vexModRm!, e.vexPrefixes!) + BigInt(off)) & MASK64;
+		return {
+			get vlo() { return e.xmm; },
+			get vhi() { return e.ymmHi; },
+			get vhiBase() { return e.ymmHiBase; },
+			get vhiStride() { return e.ymmHiStride; },
+			mode64: true,
+			avxUsable: () => (e.cr4 & CR4_OSXSAVE) !== 0n && (e.xcr0 & 6n) === 6n,
+			cr0Ts: () => (e.cr0 & CR0_TS) !== 0n,
+			getMxcsr: () => e.mxcsr,
+			setMxcsr: (v: number) => { e.mxcsr = v >>> 0; },
+			gpr32: (r: number) => Number(e.regs[r] & 0xFFFFFFFFn),
+			setGpr32: (r: number, v: number) => { e.regs[r] = BigInt(v >>> 0); },
+			gpr64: (r: number) => e.regs[r],
+			setGpr64: (r: number, v: bigint) => { e.regs[r] = v & MASK64; },
+			getFlags: () => Number(e.rflags & 0xFFFn),
+			setFlags: (v: number) => { e.rflags = (e.rflags & ~0x8D5n) | BigInt(v & 0x8D5); },
+			fetch8: () => e.fetchU8(),
+			decodeMem: (modrm: number, x: number, b: number) => {
+				const p = { ...e.vexPrefixes!, rexR: 0, rexX: x << 3, rexB: b << 3 };
+				e.vexPrefixes = p;
+				e.rip = (e.rip - 1n) & MASK64;
+				e.vexModRm = e.decodeModRm(p);
+				void modrm;
+			},
+			decodeVsib: (modrm: number, b: number): number => {
+				const sib = e.fetchU8();
+				const mod = modrm >>> 6;
+				const baseLow = sib & 7;
+				const base = baseLow | (b << 3);
+				let ea = 0n;
+				let isStack = false;
+				if (mod === 0 && baseLow === 5) {
+					ea = e.fetchS32() & MASK64;
+				} else {
+					ea = e.regs[base];
+					isStack = base === REG_RSP || base === REG_RBP;
+					if (mod === 1) ea = (ea + e.fetchS8()) & MASK64;
+					else if (mod === 2) ea = (ea + e.fetchS32()) & MASK64;
+				}
+				if (e.vexPrefixes!.seg !== 'none') isStack = false;
+				e.vexModRm = { mod, reg: 0, rm: 4, isMem: true, isRipRel: false, ripDisp: 0n, addr: ea, isStack };
+				return sib;
+			},
+			useRdi: () => {
+				const p = e.vexPrefixes!;
+				const di = p.p67 ? e.regs[REG_RDI] & 0xFFFFFFFFn : e.regs[REG_RDI];
+				e.vexModRm = { mod: 0, reg: 0, rm: 7, isMem: true, isRipRel: false, ripDisp: 0n, addr: di, isStack: false };
+			},
+			memRead: (off: number, dst: Uint8Array, dOff: number, len: number) => {
+				const a = addr(off);
+				const st = e.vexModRm!.isStack;
+				let i = 0;
+				for (; i + 4 <= len; i += 4) {
+					const v = e.readV32((a + BigInt(i)) & MASK64, 'read', e.cpl, st);
+					dst[dOff + i] = v & 0xFF;
+					dst[dOff + i + 1] = (v >>> 8) & 0xFF;
+					dst[dOff + i + 2] = (v >>> 16) & 0xFF;
+					dst[dOff + i + 3] = v >>> 24;
+				}
+				for (; i < len; i++) dst[dOff + i] = e.readV8((a + BigInt(i)) & MASK64, 'read', e.cpl, st);
+			},
+			memWrite: (off: number, src: Uint8Array, sOff: number, len: number) => {
+				const a = addr(off);
+				const st = e.vexModRm!.isStack;
+				let i = 0;
+				for (; i + 4 <= len; i += 4) {
+					const v = (src[sOff + i] | (src[sOff + i + 1] << 8) | (src[sOff + i + 2] << 16) | (src[sOff + i + 3] << 24)) >>> 0;
+					e.writeV32((a + BigInt(i)) & MASK64, v, e.cpl, st);
+				}
+				for (; i < len; i++) e.writeV8((a + BigInt(i)) & MASK64, src[sOff + i], e.cpl, st);
+			},
+			memLinear: () => Number(addr(0) & 0xFFFFFFFFn),
+			fault: (v: number): never => { throw new X64Fault(v, v === VEC_GP ? 0 : undefined); },
+			simdFault: (): never => { throw new X64Fault((e.cr4 & CR4_OSXMMEXCPT) !== 0n ? 19 : VEC_UD); },
+		};
 	}
 
 	private execGroup3(sz: number, p: DecodedPrefixes): void {

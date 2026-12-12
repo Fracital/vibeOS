@@ -35,6 +35,7 @@ import { execSse2Opcode0F, type Sse2Host } from './sse2Decode';
 import { X87MmxUnit, type X87MemAccess } from './x87Mmx';
 import { YmmBank } from './avxFmaCrypto';
 import { X64Engine, X64Fault, type X64PhysMemory } from './x64';
+import { vexExecute, type VexHost } from './vexExec';
 import {
 	CpuFaultError,
 	createXsaveState,
@@ -418,7 +419,11 @@ export class Cpu16 {
 			host.ramSize = mem.ramSize;
 			host.metaBase = x64MetaBase;
 		}
-		const eng = new X64Engine(phys);
+		// one register file for both engines: 64-bit code and compatibility mode code share xmm and ymm
+		const eng = new X64Engine(phys, this.simd.xmmBytes);
+		eng.ymmHi = this.ymm.data;
+		eng.ymmHiBase = 16;
+		eng.ymmHiStride = 32;
 		eng.onCpuid = (leaf: number, subleaf: number) => this.queryCpuid(leaf, subleaf);
 		eng.onMsrRead = (msrId: number) => this.readMsrU64(msrId);
 		eng.onMsrWrite = (msrId: number, value: bigint) => {
@@ -950,6 +955,8 @@ export class Cpu16 {
 		this.xsaveState.stMm.set(this.simd.stBytes);
 		this.xsaveState.mxcsr = this.simd.mxcsr >>> 0;
 		this.xsaveState.xmm.set(this.simd.xmmBytes);
+		// the live ymm upper halves sit at r * 32 + 16 in this.ymm; XSAVE keeps them packed
+		for (let r = 0; r < 16; r++) this.xsaveState.ymmHi.set(this.ymm.data.subarray(r * 32 + 16, r * 32 + 32), r * 16);
 	}
 
 	private syncXsaveStateToUnits(): void {
@@ -969,6 +976,7 @@ export class Cpu16 {
 		this.fpuTagWord = this.x87.tw & 0xFFFF;
 		this.simd.mxcsr = this.xsaveState.mxcsr >>> 0;
 		this.simd.xmmBytes.set(this.xsaveState.xmm);
+		for (let r = 0; r < 16; r++) this.ymm.data.set(this.xsaveState.ymmHi.subarray(r * 16, r * 16 + 16), r * 32 + 16);
 	}
 
 	reset(): void {
@@ -3569,6 +3577,8 @@ export class Cpu16 {
 				return;
 			}
 			case 0x68: this.pushOp(this.fetchOp()); return;
+				// a register operand is #UD (EVEX would need AVX-512, which CPUID does not report)
+				if (m.mod === 3) throw new CpuException(EXC_UD);
 			case 0x69: { // IMUL r, rm, imm16/32
 				const m = this.decodeModRm();
 				if (this.op32) {
@@ -3839,7 +3849,8 @@ export class Cpu16 {
 			case 0xC3:
 				this.eip = this.maskIp(this.popOp());
 				return;
-			case 0xC4: { // LES
+			case 0xC4: { // LES, or VEX in protected mode when the next byte has mod 3
+				if (this.tryVex(0xC4)) return;
 				const m = this.decodeModRm();
 				if (m.mod === 3) throw new CpuException(EXC_UD);
 				const off = this.op32 ? this.readMem32(m.segIdx, m.off) : this.readMem16(m.segIdx, m.off);
@@ -3848,7 +3859,8 @@ export class Cpu16 {
 				this.setRegOp(m.reg, off);
 				return;
 			}
-			case 0xC5: { // LDS
+			case 0xC5: { // LDS, or VEX
+				if (this.tryVex(0xC5)) return;
 				const m = this.decodeModRm();
 				if (m.mod === 3) throw new CpuException(EXC_UD);
 				const off = this.op32 ? this.readMem32(m.segIdx, m.off) : this.readMem16(m.segIdx, m.off);
@@ -4457,6 +4469,102 @@ export class Cpu16 {
 			this.writeRm8(m, this.testCond(op2 & 0x0F) ? 1 : 0);
 			return;
 		}
+
+	private vexHost: VexHost | null = null;
+	private vexM: ModRmResult | null = null;
+
+	private tryVex(b0: number): boolean {
+		if (!this.pmode || this.v86) return false;
+		const save = this.eip;
+		const b1 = this.fetch8();
+		if ((b1 & 0xC0) !== 0xC0) {
+			this.eip = save;
+			return false;
+		}
+		if (this.has66Prefix || this.repPrefix !== 0) throw new CpuException(EXC_UD);
+		vexExecute(this.vexHost ??= this.makeVexHost(), b0, b1);
+		return true;
+	}
+
+	private makeVexHost(): VexHost {
+		// eslint-disable-next-line @typescript-eslint/no-this-alias
+		const c = this;
+		const off = (k: number): number => (c.vexM!.off + k) >>> 0;
+		return {
+			vlo: this.simd.xmmBytes,
+			vhi: this.ymm.data,
+			vhiBase: 16,
+			vhiStride: 32,
+			mode64: false,
+			avxUsable: () => (c.mmu.cr4 & (1 << 18)) !== 0 && (c.xsaveState.xcr0 & 6n) === 6n,
+			cr0Ts: () => (c.mmu.cr0 & 8) !== 0,
+			getMxcsr: () => c.simd.mxcsr,
+			setMxcsr: (v: number) => { c.simd.mxcsr = v >>> 0; },
+			gpr32: (r: number) => c.regs[r & 7] >>> 0,
+			setGpr32: (r: number, v: number) => { c.regs[r & 7] = v >>> 0; },
+			gpr64: (r: number) => BigInt(c.regs[r & 7] >>> 0),
+			setGpr64: (r: number, v: bigint) => { c.regs[r & 7] = Number(v & 0xFFFFFFFFn) >>> 0; },
+			getFlags: () => c.eflags & 0x8D5,
+			setFlags: (v: number) => { c.eflags = ((c.eflags & ~0x8D5) | (v & 0x8D5)) >>> 0; },
+			fetch8: () => c.fetch8(),
+			decodeMem: () => {
+				c.eip = (c.eip - 1) >>> 0;
+				c.vexM = c.decodeModRm();
+			},
+			decodeVsib: (modrm: number): number => {
+				const sib = c.fetch8();
+				const mod = modrm >>> 6;
+				const base = sib & 7;
+				let o = 0;
+				let seg = SREG_DS;
+				if (mod === 0 && base === 5) o = c.fetch32();
+				else {
+					o = c.regs[base] >>> 0;
+					if (base === REG_ESP || base === REG_EBP) seg = SREG_SS;
+					if (mod === 1) o = (o + ((c.fetch8() << 24) >> 24)) >>> 0;
+					else if (mod === 2) o = (o + c.fetch32()) >>> 0;
+				}
+				const m = c.modrm;
+				m.mod = mod;
+				m.reg = 0;
+				m.rm = 4;
+				m.segIdx = c.segOverride >= 0 ? c.segOverride : seg;
+				m.off = o >>> 0;
+				c.vexM = m;
+				return sib;
+			},
+			useRdi: () => {
+				const m = c.modrm;
+				m.mod = 0;
+				m.segIdx = c.segOverride >= 0 ? c.segOverride : SREG_DS;
+				m.off = c.addr32 ? c.regs[REG_EDI] >>> 0 : c.regs[REG_EDI] & 0xFFFF;
+				c.vexM = m;
+			},
+			memRead: (k: number, dst: Uint8Array, d: number, len: number) => {
+				const seg = c.vexM!.segIdx;
+				let i = 0;
+				for (; i + 4 <= len; i += 4) {
+					const v = c.readMem32(seg, off(k + i));
+					dst[d + i] = v & 0xFF;
+					dst[d + i + 1] = (v >>> 8) & 0xFF;
+					dst[d + i + 2] = (v >>> 16) & 0xFF;
+					dst[d + i + 3] = v >>> 24;
+				}
+				for (; i < len; i++) dst[d + i] = c.readMem8(seg, off(k + i));
+			},
+			memWrite: (k: number, src: Uint8Array, d: number, len: number) => {
+				const seg = c.vexM!.segIdx;
+				let i = 0;
+				for (; i + 4 <= len; i += 4) {
+					c.writeMem32(seg, off(k + i), (src[d + i] | (src[d + i + 1] << 8) | (src[d + i + 2] << 16) | (src[d + i + 3] << 24)) >>> 0);
+				}
+				for (; i < len; i++) c.writeMem8(seg, off(k + i), src[d + i]);
+			},
+			memLinear: () => c.linearAddr(c.vexM!.segIdx, c.vexM!.off),
+			fault: (v: number): never => { throw new CpuException(v, v === EXC_GP ? 0 : null); },
+			simdFault: (): never => { throw new CpuException((c.mmu.cr4 & (1 << 10)) !== 0 ? 19 : EXC_UD); },
+		};
+	}
 
 		// 0F C8..CF: BSWAP r32
 		if (op2 >= 0xC8 && op2 <= 0xCF) {
