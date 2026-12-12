@@ -104,6 +104,44 @@ export function restore(raw: Uint8Array, cpus: number): string {
 	return JSON.stringify(summary);
 }
 
+// Cold-boots the attached disk image (floppy or streamed hard disk) without a saved snapshot.
+export function bootCold(memoryMb: number, cpus: number): string {
+	const mem = Math.max(16, Math.round(memoryMb || 256));
+	vm = new VibeDosMachine({
+		memoryMb: mem,
+		cpuCount: Math.max(1, Math.round(cpus || 1)),
+		guestKernelHle: traceFilters.length > 0,
+	});
+	if (traceFilters.length > 0) installTrace(vm);
+	for (const [drive, bytes] of pendingDisks) vm.attachDiskImage(drive, bytes, false);
+	if (pendingHda) vm.attachHda(pendingHda, false);
+
+	const floppy = pendingDisks.find(([d]) => d === 0x00);
+	const hdd = pendingDisks.find(([d]) => d === 0x80);
+	let booted = false;
+	if (pendingHda) {
+		booted = vm.bootDiskImage(pendingHda, 0x80);
+	} else if (hdd) {
+		booted = vm.bootDiskImage(hdd[1], 0x80);
+	} else if (floppy) {
+		booted = vm.bootDiskImage(floppy[1], 0x00);
+	} else if (pendingDisks.length > 0) {
+		const [drive, bytes] = pendingDisks[0];
+		booted = vm.bootDiskImage(bytes, drive);
+	} else {
+		throw new Error('cold boot needs at least one disk image (--disk or --vext)');
+	}
+	if (!booted) {
+		throw new Error('cold boot failed: attached disk has no bootable sector (0x55AA)');
+	}
+	mouseSync.reset();
+	sandboXpMouse = false;
+	lastX = lastY = null;
+	lastButtons = 0;
+	totalExecuted = 0;
+	return JSON.stringify({ ramSize: mem * 1024 * 1024, cold: true });
+}
+
 // installed HLE traps and their call counts, for --trace-dll summaries
 export function hleStats(): string {
 	const traps = machine().guestKernelHle.traps.installed;

@@ -138,9 +138,10 @@ function windowsLayer(): HTMLElement {
 
 function openWindow(spec: WindowSpec): DesktopWindow {
 	const layer = windowsLayer();
-	// the page's cwindow draws 20 px of frame below the requested height (desktop.ts openWindow)
+	// when GTK4 supplies the native HeaderBar and window frame, the section carries no extra 20 px xfwm frame
+	const framePad = document.documentElement.dataset.nativeChrome === 'gtk' ? 0 : 20;
 	const width = Math.min(SLOT_W, Math.max(spec.geometryHints ? 1 : spec.minWidth ?? 220, spec.width ?? 500));
-	const height = Math.min(SLOT_H, Math.max(spec.geometryHints ? 1 : (spec.minHeight ?? 100) + 20, (spec.height ?? 418) + 20));
+	const height = Math.min(SLOT_H, Math.max(spec.geometryHints ? 1 : (spec.minHeight ?? 100) + framePad, (spec.height ?? 418) + framePad));
 	const isFrameless = Boolean(spec.chrome || spec.frameless);
 	const id = `vo-window-${++serial}`;
 	const element = create('section', 'vo-window');

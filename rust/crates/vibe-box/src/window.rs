@@ -79,12 +79,24 @@ fn send_key(tx: &Sender<Input>, keycode: u32, release: bool) {
 }
 
 /// The guest thread: owns the engine, paces it to 60 frames a second, publishes frames.
-fn guest_thread(mut o: RunOpts, vds: crate::snapcache::SnapBytes, shared: Arc<Mutex<Shared>>, overlay_mode: Arc<AtomicU8>, rx: Receiver<Input>, t0: Instant) {
-	let mut e: Box<dyn Engine> = match crate::open_engine(o.engine, &o, &vds) {
-		Ok(e) => e,
-		Err(err) => {
-			shared.lock().unwrap().error = Some(err);
-			return;
+fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared: Arc<Mutex<Shared>>, overlay_mode: Arc<AtomicU8>, rx: Receiver<Input>, t0: Instant) {
+	let mut e: Box<dyn Engine> = match &vds {
+		Some(bytes) => match crate::open_engine(o.engine, &o, bytes) {
+			Ok(e) => e,
+			Err(err) => {
+				shared.lock().unwrap().error = Some(err);
+				return;
+			}
+		},
+		None => {
+			o.engine = EngineKind::Legacy;
+			match crate::open_cold_engine(&o) {
+				Ok(e) => e,
+				Err(err) => {
+					shared.lock().unwrap().error = Some(err);
+					return;
+				}
+			}
 		}
 	};
 	let mut tools = Tools::new(&o);
@@ -127,8 +139,12 @@ fn guest_thread(mut o: RunOpts, vds: crate::snapcache::SnapBytes, shared: Arc<Mu
 					// a saved state carries the guest across; an engine that cannot save hands
 					// over the snapshot the window started from instead, and says so
 					let (state, resumed) = match e.save() {
-						Some(b) => (b, true),
-						None => (vds.to_vec(), false),
+						Some(b) => (Some(b), true),
+						None => (vds.as_ref().map(|b| b.to_vec()), false),
+					};
+					let Some(state) = state else {
+						shared.lock().unwrap().error = Some("cannot switch engines without a snapshot".into());
+						continue;
 					};
 					match crate::open_engine(kind, &o, &state) {
 						Ok(next) => {
@@ -231,7 +247,8 @@ fn action(app: &gtk::Application, name: &str, f: impl Fn() + 'static) {
 	app.add_action(&a);
 }
 
-pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result<(), String> {
+pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -> Result<(), String> {
+	let desktop_theme = crate::theme::detect_desktop_theme();
 	let shared = Arc::new(Mutex::new(Shared::default()));
 	let initial_mode = initial_overlay_mode(o.profile_view);
 	let overlay_mode = Arc::new(AtomicU8::new(initial_mode as u8));
@@ -250,7 +267,11 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 	let txa = tx.clone();
 	app.connect_activate(move |app| {
 		let tx = txa.clone();
-		let win = gtk::ApplicationWindow::builder().application(app).title(&title).default_width(820).default_height(700).build();
+		let win = gtk::ApplicationWindow::builder().application(app).decorated(true).title(&title).default_width(820).default_height(700).build();
+		win.add_css_class("vb-window");
+		let (header, _) = crate::theme::build_headerbar(&title);
+		win.set_titlebar(Some(&header));
+		crate::theme::apply_gtk_theme(&gtk::prelude::WidgetExt::display(&win), &desktop_theme);
 
 		let menu = gio::Menu::new();
 		let machine = gio::Menu::new();
@@ -514,6 +535,7 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 			let (t, other) = (tx.clone(), if start_engine == EngineKind::Rust { EngineKind::Legacy } else { EngineKind::Rust });
 			glib::timeout_add_local_once(Duration::from_secs_f64(secs), move || drop(t.send(Input::SwitchEngine(other))));
 		}
+		crate::theme::center_window_on_monitor(&win, 820, 700);
 		win.present();
 		picture.grab_focus();
 	});
@@ -552,21 +574,25 @@ fn snapshot_widget(win: &gtk::ApplicationWindow, path: &str) -> Result<(), Strin
 /// cannot take the list down), on the engine picked here; the display window's Engine menu
 /// switches engines live after that.
 pub fn launcher() -> Result<(), String> {
+	let desktop_theme = crate::theme::detect_desktop_theme();
 	let exe = std::env::current_exe().map_err(|e| format!("cannot find the vibebox binary: {e}"))?;
-	let root = crate::repo_root();
 	let app = gtk::Application::builder().application_id("al.fracit.vibebox.manager").build();
 	app.connect_activate(move |app| {
 		if let Some(w) = app.active_window() {
 			w.present();
 			return;
 		}
-		let win = gtk::ApplicationWindow::builder().application(app).title("vibeBox").default_width(460).default_height(560).icon_name("vibebox").build();
+		let win = gtk::ApplicationWindow::builder().application(app).decorated(true).title("vibeBox").default_width(460).default_height(560).icon_name("vibebox").build();
+		win.add_css_class("vb-window");
+		let (header, _) = crate::theme::build_headerbar("vibeBox");
+		win.set_titlebar(Some(&header));
+		crate::theme::apply_gtk_theme(&gtk::prelude::WidgetExt::display(&win), &desktop_theme);
 
 		let list = gtk::ListBox::new();
 		list.set_selection_mode(gtk::SelectionMode::Single);
 		list.set_activate_on_single_click(false);
 		for p in crate::PRESETS {
-			let have = root.join(p.state).exists();
+			let have = !p.state.is_empty() && crate::snapcache::find_local_snapshot(p.state).is_some();
 			let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
 			row.set_margin_start(10);
 			row.set_margin_end(10);
@@ -627,6 +653,7 @@ pub fn launcher() -> Result<(), String> {
 			start.connect_clicked(move |_| l());
 		}
 		list.connect_row_activated(move |_, _| launch());
+		crate::theme::center_window_on_monitor(&win, 460, 560);
 		win.present();
 	});
 	app.run_with_args::<&str>(&[]);

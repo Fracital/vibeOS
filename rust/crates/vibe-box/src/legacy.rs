@@ -27,7 +27,7 @@ thread_local! {
 
 /// Exports of legacy/engine.ts that vibebox calls.
 const EXPORTS: &[&str] = &[
-	"attachDisk", "attachExtentHda", "restore", "save", "run", "halted", "key", "mouseAbs", "mouseRel", "frame", "frameSize", "videoDirty", "cpuState", "textScreen", "setTrace", "hleStats",
+	"attachDisk", "attachExtentHda", "restore", "bootCold", "save", "run", "halted", "key", "mouseAbs", "mouseRel", "frame", "frameSize", "videoDirty", "cpuState", "textScreen", "setTrace", "hleStats",
 ];
 
 // browser globals the engine touches (bundle grep: performance, TextEncoder, TextDecoder,
@@ -384,6 +384,11 @@ impl Legacy {
 	pub fn restore(&mut self, vds: &[u8], cpus: u32) -> Result<String, String> {
 		self.cpus = cpus;
 		self.call_string("restore", &[Arg::Bytes(vds), Arg::Num(cpus as f64)])
+	}
+
+	pub fn boot_cold(&mut self, memory_mb: u32, cpus: u32) -> Result<String, String> {
+		self.cpus = cpus;
+		self.call_string("bootCold", &[Arg::Num(memory_mb as f64), Arg::Num(cpus as f64)])
 	}
 
 	fn run_js(&mut self, budget: u64, deadline_ms: f64) -> RunStats {

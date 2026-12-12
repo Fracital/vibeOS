@@ -174,13 +174,19 @@ pub fn run(mut spec: AppSpec) -> Result<(), String> {
 	let (w, h) = (spec.width, spec.height);
 	let title = spec.name.clone();
 	let app = spawn(spec)?;
+	let desktop_theme = crate::theme::detect_desktop_theme();
 	let gapp = gtk::Application::builder().application_id("al.fracit.vibebox.native").flags(gio::ApplicationFlags::NON_UNIQUE).build();
 	let a2 = app.clone();
 	let erx = std::rc::Rc::new(std::cell::RefCell::new(erx));
 	let _ = wake;
 	gapp.connect_activate(move |gapp| {
-		let win = gtk::ApplicationWindow::builder().application(gapp).title(&title).default_width(w as i32).default_height(h as i32).build();
+		let win = gtk::ApplicationWindow::builder().application(gapp).decorated(true).title(&title).default_width(w as i32).default_height(h as i32).build();
+		win.add_css_class("vb-window");
+		let (header, title_label) = crate::theme::build_headerbar(&title);
+		win.set_titlebar(Some(&header));
+		crate::theme::apply_gtk_theme(&gtk::prelude::WidgetExt::display(&win), &desktop_theme);
 		let pic = gtk::Picture::new();
+		pic.add_css_class("vb-content");
 		pic.set_content_fit(gtk::ContentFit::Fill);
 		pic.set_can_shrink(true);
 		pic.set_hexpand(true);
@@ -201,7 +207,7 @@ pub fn run(mut spec: AppSpec) -> Result<(), String> {
 		sync_clipboard_from_gtk();
 		let last = std::cell::Cell::new(0u64);
 		let size = std::cell::Cell::new((w as i32, h as i32));
-		let (a, rx, wn) = (a2.clone(), erx.clone(), win.clone());
+		let (a, rx, wn, tl) = (a2.clone(), erx.clone(), win.clone(), title_label.clone());
 		pic.add_tick_callback(move |pic, _| {
 			let (pw, ph) = (pic.width(), pic.height());
 			if pw > 0 && ph > 0 && (pw, ph) != size.get() {
@@ -211,7 +217,10 @@ pub fn run(mut spec: AppSpec) -> Result<(), String> {
 			while let Ok(e) = rx.borrow().try_recv() {
 				match e {
 					AppEvent::Cursor(c) => pic.set_cursor_from_name(Some(if c == "auto" { "default" } else { &c })),
-					AppEvent::Title(t) => wn.set_title(Some(&t)),
+					AppEvent::Title(t) => {
+						wn.set_title(Some(&t));
+						tl.set_text(&t);
+					}
 					AppEvent::Fullscreen(on) => {
 						if on {
 							wn.fullscreen();
@@ -241,7 +250,10 @@ pub fn run(mut spec: AppSpec) -> Result<(), String> {
 							}
 						}
 						"win.close" => wn.close(),
-						"win.title" => wn.set_title(Some(&json)),
+						"win.title" => {
+							wn.set_title(Some(&json));
+							tl.set_text(&json);
+						}
 						_ => {}
 					},
 					AppEvent::Exited(err) => {
@@ -261,6 +273,7 @@ pub fn run(mut spec: AppSpec) -> Result<(), String> {
 			}
 			glib::ControlFlow::Continue
 		});
+		crate::theme::center_window_on_monitor(&win, w as i32, h as i32);
 		win.present();
 	});
 	gapp.run_with_args::<&str>(&[]);

@@ -21,6 +21,7 @@ enum Shell {
 
 struct ViewWin {
 	shell: Shell,
+	title_label: Option<gtk::Label>,
 	picture: gtk::Picture,
 	x: f32,
 	y: f32,
@@ -51,17 +52,9 @@ fn with_ui<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
 	UI.with(|u| u.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
 }
 
-pub fn install(app: AppHandle, gtk_app: gtk::Application) {
-	let css = gtk::CssProvider::new();
-	// the popup's own frame comes from the page CSS; GTK's popover chrome would draw a second one
-	css.load_from_string(
-		"popover.vb-popup, popover.vb-popup > contents { padding: 0; margin: 0; background: none; border: none; box-shadow: none; border-radius: 0; } window.vb-window { background: none; }",
-	);
+pub fn install(app: AppHandle, gtk_app: gtk::Application, theme: crate::theme::ThemeInfo) {
 	if let Some(d) = gdk::Display::default() {
-		gtk::style_context_add_provider_for_display(&d, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-		// innerWidth / innerHeight stay the page viewport: the UI keeps its menus inside them, and a
-		// window in a slot past the monitor's width would see its menus pulled into the first slot.
-		// A popup past its window's edge is the popover's to place on the screen.
+		crate::theme::apply_gtk_theme(&d, &theme);
 	}
 	UI.with(|u| *u.borrow_mut() = Some(Ui { app, gtk_app, views: HashMap::new(), pending: HashMap::new(), focused: None }));
 }
@@ -117,7 +110,12 @@ pub fn host(name: &str, a: &super::json::Json) {
 			let title = a.get("title").and_then(|v| v.as_str()).unwrap_or("vibeBox").to_string();
 			let center = a.get("center").and_then(|v| v.as_bool()).unwrap_or(false);
 			with_ui(|ui| match ui.views.get(&id) {
-				Some(ViewWin { shell: Shell::Window(w), .. }) => w.set_title(Some(&title)),
+				Some(ViewWin { shell: Shell::Window(w), title_label, .. }) => {
+					w.set_title(Some(&title));
+					if let Some(lbl) = title_label {
+						lbl.set_text(&title);
+					}
+				}
 				_ => {
 					ui.pending.insert(id.clone(), (title, center));
 				}
@@ -125,7 +123,14 @@ pub fn host(name: &str, a: &super::json::Json) {
 		}
 		"win.title" => {
 			let t = a.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
-			window_of(&id, |w| w.set_title(Some(&t)));
+			with_ui(|ui| {
+				if let Some(ViewWin { shell: Shell::Window(w), title_label, .. }) = ui.views.get(&id) {
+					w.set_title(Some(&t));
+					if let Some(lbl) = title_label {
+						lbl.set_text(&t);
+					}
+				}
+			});
 		}
 		"win.focus" => window_of(&id, |w| w.present()),
 		"win.minimize" => window_of(&id, |w| w.minimize()),
@@ -290,7 +295,7 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			return;
 		}
 		let picture = new_picture();
-		let shell = if id.starts_with("popup-") {
+		let (shell, title_label) = if id.starts_with("popup-") {
 			// the window whose slot holds the popup's corner, else the focused one
 			let parent = ui
 				.views
@@ -313,12 +318,15 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			pop.set_pointing_to(Some(&gdk::Rectangle::new((x - px) as i32, (y - py) as i32 - 1, w.ceil() as i32, 1)));
 			pop.popup();
 			wire_keys(&pop, &ui.app);
-			Shell::Popup(pop)
+			(Shell::Popup(pop), None)
 		} else {
-			let win = gtk::ApplicationWindow::builder().application(&ui.gtk_app).decorated(false).default_width(w as i32).default_height(h as i32).build();
+			let win = gtk::ApplicationWindow::builder().application(&ui.gtk_app).decorated(true).default_width(w as i32).default_height(h as i32).build();
 			win.add_css_class("vb-window");
+			picture.add_css_class("vb-content");
 			let (title, _center) = ui.pending.remove(id).unwrap_or_else(|| ("vibeBox".into(), false));
 			win.set_title(Some(&title));
+			let (header, title_label) = crate::theme::build_headerbar(&title);
+			win.set_titlebar(Some(&header));
 			win.set_child(Some(&picture));
 			wire_keys(&win, &ui.app);
 			{
@@ -361,11 +369,12 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 					}
 				});
 			}
+			crate::theme::center_window_on_monitor(&win, w as i32, h as i32);
 			win.present();
-			Shell::Window(win)
+			(Shell::Window(win), Some(title_label))
 		};
 		wire_input(id, &picture, &ui.app);
-		ui.views.insert(id.to_string(), ViewWin { shell, picture, x, y, w, h, press: None, frame_seq: 0 });
+		ui.views.insert(id.to_string(), ViewWin { shell, title_label, picture, x, y, w, h, press: None, frame_seq: 0 });
 	});
 	present(id);
 }

@@ -24,6 +24,7 @@ mod legacy;
 mod native;
 mod profile;
 mod snapcache;
+mod theme;
 mod ui;
 mod vbui;
 mod vext;
@@ -46,25 +47,34 @@ struct Preset {
 	/// streamed hard disk (edgeExtentUrl in src/dom/vibebox/model.ts), attached as drive 0x80
 	vext: Option<&'static str>,
 	cpus: u32,
+	memory_mb: u32,
 }
 
-// the states shipped in public/vibedos-states; cpus follow src/dom/vibebox/model.ts, since a state
-// restores only on the CPU count it was saved with
+// the states shipped in public/vibedos-states or hosted on pages.eli.gift/vibedos/states;
+// cpus follow src/dom/vibebox/model.ts and tinyPresets.ts
 const PRESETS: &[Preset] = &[
-	Preset { name: "msdos", label: "MS-DOS 4.0", state: "public/vibedos-states/msdos.vds.br", disk: Some((0, "scripts/v86/images/msdos4.img")), vext: None, cpus: 2 },
-	Preset { name: "msdos622", label: "MS-DOS 6.22", state: "public/vibedos-states/msdos622.vds.br", disk: None, vext: Some("msdos"), cpus: 2 },
-	Preset { name: "freedos", label: "FreeDOS", state: "public/vibedos-states/freedos.vds.br", disk: Some((0, "scripts/v86/images/freedos722.img")), vext: None, cpus: 2 },
-	Preset { name: "freegem", label: "FreeGEM", state: "public/vibedos-states/freegem.vds.br", disk: None, vext: Some("freegem"), cpus: 2 },
-	Preset { name: "drdos", label: "DR-DOS", state: "public/vibedos-states/drdos.vds.br", disk: None, vext: Some("drdos9"), cpus: 2 },
-	Preset { name: "win101", label: "Windows 1.01", state: "public/vibedos-states/win101.vds.br", disk: Some((0, "scripts/v86/images/windows101.img")), vext: None, cpus: 2 },
-	Preset { name: "win203", label: "Windows 2.03", state: "public/vibedos-states/win203.vds.br", disk: None, vext: Some("win2"), cpus: 2 },
-	Preset { name: "win30", label: "Windows 3.0", state: "public/vibedos-states/win30.vds.br", disk: None, vext: Some("win30"), cpus: 2 },
-	Preset { name: "win31", label: "Windows 3.1", state: "public/vibedos-states/win31.vds.br", disk: None, vext: Some("win31"), cpus: 2 },
-	Preset { name: "win95", label: "Windows 95", state: "public/vibedos-states/win95.vds.br", disk: None, vext: Some("win95"), cpus: 2 },
-	Preset { name: "win98", label: "Windows 98", state: "public/vibedos-states/win98.vds.br", disk: None, vext: Some("win98"), cpus: 2 },
-	Preset { name: "winme", label: "Windows Me", state: "public/vibedos-states/winme.vds.br", disk: None, vext: Some("winme"), cpus: 2 },
-	Preset { name: "winnt4", label: "Windows NT 4.0", state: "public/vibedos-states/winnt4.vds.br", disk: None, vext: Some("winnt4"), cpus: 2 },
-	Preset { name: "winxp", label: "Windows XP", state: "public/vibedos-states/winxp.vds.br", disk: None, vext: Some("winxp"), cpus: 2 },
+	Preset { name: "msdos", label: "MS-DOS 4.0", state: "public/vibedos-states/msdos.vds.br", disk: Some((0, "scripts/v86/images/msdos4.img")), vext: None, cpus: 2, memory_mb: 16 },
+	Preset { name: "msdos622", label: "MS-DOS 6.22", state: "public/vibedos-states/msdos622.vds.br", disk: None, vext: Some("msdos"), cpus: 2, memory_mb: 16 },
+	Preset { name: "freedos", label: "FreeDOS", state: "public/vibedos-states/freedos.vds.br", disk: Some((0, "scripts/v86/images/freedos722.img")), vext: None, cpus: 2, memory_mb: 16 },
+	Preset { name: "freegem", label: "FreeGEM", state: "public/vibedos-states/freegem.vds.br", disk: None, vext: Some("freegem"), cpus: 2, memory_mb: 32 },
+	Preset { name: "drdos", label: "DR-DOS", state: "public/vibedos-states/drdos.vds.br", disk: None, vext: Some("drdos9"), cpus: 2, memory_mb: 32 },
+	Preset { name: "win101", label: "Windows 1.01", state: "public/vibedos-states/win101.vds.br", disk: Some((0, "scripts/v86/images/windows101.img")), vext: None, cpus: 2, memory_mb: 16 },
+	Preset { name: "win203", label: "Windows 2.03", state: "public/vibedos-states/win203.vds.br", disk: None, vext: Some("win2"), cpus: 2, memory_mb: 16 },
+	Preset { name: "win30", label: "Windows 3.0", state: "public/vibedos-states/win30.vds.br", disk: None, vext: Some("win30"), cpus: 2, memory_mb: 32 },
+	Preset { name: "win31", label: "Windows 3.1", state: "public/vibedos-states/win31.vds.br", disk: None, vext: Some("win31"), cpus: 2, memory_mb: 64 },
+	Preset { name: "win95", label: "Windows 95", state: "public/vibedos-states/win95.vds.br", disk: None, vext: Some("win95"), cpus: 2, memory_mb: 128 },
+	Preset { name: "win98", label: "Windows 98", state: "public/vibedos-states/win98.vds.br", disk: None, vext: Some("win98"), cpus: 2, memory_mb: 256 },
+	Preset { name: "winme", label: "Windows Me", state: "public/vibedos-states/winme.vds.br", disk: None, vext: Some("winme"), cpus: 2, memory_mb: 256 },
+	Preset { name: "winnt31", label: "Windows NT 3.1", state: "https://pages.eli.gift/vibedos/states/winnt31.vds.br", disk: None, vext: Some("winnt31"), cpus: 2, memory_mb: 256 },
+	Preset { name: "winnt35", label: "Windows NT 3.51", state: "https://pages.eli.gift/vibedos/states/winnt35.vds.br", disk: None, vext: Some("winnt351"), cpus: 2, memory_mb: 512 },
+	Preset { name: "winnt4", label: "Windows NT 4.0", state: "public/vibedos-states/winnt4.vds.br", disk: None, vext: Some("winnt4"), cpus: 2, memory_mb: 256 },
+	Preset { name: "win2k", label: "Windows 2000", state: "https://pages.eli.gift/vibedos/states/win2k.vds.br", disk: None, vext: Some("win2k"), cpus: 2, memory_mb: 1024 },
+	Preset { name: "win2k-smp", label: "Windows 2000 SMP", state: "https://pages.eli.gift/vibedos/states/win2k-smp.vds.br", disk: None, vext: Some("win2k-smp"), cpus: 4, memory_mb: 2048 },
+	Preset { name: "winxp", label: "Windows XP", state: "public/vibedos-states/winxp.vds.br", disk: None, vext: Some("winxp"), cpus: 2, memory_mb: 512 },
+	Preset { name: "tiny7", label: "Windows 7 (Tiny 7)", state: "https://pages.eli.gift/vibedos/states/tiny7.vds.br", disk: None, vext: Some("win7"), cpus: 4, memory_mb: 2048 },
+	Preset { name: "tiny81", label: "Windows 8.1 (Tiny 8.1)", state: "", disk: None, vext: Some("win81"), cpus: 4, memory_mb: 2048 },
+	Preset { name: "tiny10", label: "Windows 10 (Tiny 10)", state: "https://pages.eli.gift/vibedos/states/tiny10.vds.br", disk: None, vext: Some("win10"), cpus: 4, memory_mb: 2048 },
+	Preset { name: "tiny11", label: "Windows 11 (Tiny 11)", state: "", disk: None, vext: Some("win11"), cpus: 4, memory_mb: 2048 },
 ];
 
 const USAGE: &str = "usage:
@@ -123,6 +133,8 @@ pub struct RunOpts {
 	pub html_ui: bool,
 	pub engine: EngineKind,
 	pub snapshot: String,
+	pub cold: bool,
+	pub memory_mb: u32,
 	pub cpus: u32,
 	pub disks: Vec<(u8, String)>,
 	pub vext: Option<String>,
@@ -211,16 +223,22 @@ fn parse_u64(s: &str) -> Result<u64, String> {
 }
 
 fn list() -> ExitCode {
-	let root = repo_root();
-	println!("{:<10} {:<16} {:>10}  disk", "preset", "system", "state");
+	println!("{:<10} {:<22} {:>10}  disk", "preset", "system", "state");
 	for p in PRESETS {
-		let size = std::fs::metadata(root.join(p.state)).map(|m| format!("{:.1} MB", m.len() as f64 / 1e6)).unwrap_or_else(|_| "missing".into());
+		let size = if p.state.is_empty() {
+			"cold boot".into()
+		} else {
+			snapcache::find_local_snapshot(p.state)
+				.and_then(|path| std::fs::metadata(path).ok())
+				.map(|m| format!("{:.1} MB", m.len() as f64 / 1e6))
+				.unwrap_or_else(|| if p.state.starts_with("http") { "remote".into() } else { "missing".into() })
+		};
 		let disk = match (p.disk, p.vext) {
 			(Some((d, img)), _) => format!("{d}={img}"),
 			(None, Some(v)) => format!("0x80=streamed {v}.vext.br"),
 			(None, None) => "(none)".into(),
 		};
-		println!("{:<10} {:<16} {:>10}  {}", p.name, p.label, size, disk);
+		println!("{:<10} {:<22} {:>10}  {}", p.name, p.label, size, disk);
 	}
 	ExitCode::SUCCESS
 }
@@ -235,6 +253,8 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 		html_ui: false,
 		engine: EngineKind::Rust,
 		snapshot: String::new(),
+		cold: false,
+		memory_mb: 0,
 		cpus: 0,
 		disks: Vec::new(),
 		vext: None,
@@ -282,6 +302,8 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 			"--html-ui" => o.html_ui = true,
 			"--seconds" => o.window_seconds = Some(val()?.parse().map_err(|_| "--seconds needs a number")?),
 			"--headless" => o.window = false,
+			"--cold" => o.cold = true,
+			"--memory" | "--ram" => o.memory_mb = val()?.parse().map_err(|_| "--memory needs a number (MB)")?,
 			"--cpus" => o.cpus = val()?.parse().map_err(|_| "--cpus needs a number")?,
 			"--disk" => {
 				let spec = val()?;
@@ -316,9 +338,16 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	match PRESETS.iter().find(|p| p.name == target) {
 		Some(p) => {
 			o.title = p.label.to_string();
-			o.snapshot = root.join(p.state).display().to_string();
+			o.snapshot = if p.state.is_empty() || p.state.starts_with("http://") || p.state.starts_with("https://") {
+				p.state.to_string()
+			} else {
+				root.join(p.state).display().to_string()
+			};
 			if o.cpus == 0 {
 				o.cpus = p.cpus;
+			}
+			if o.memory_mb == 0 {
+				o.memory_mb = p.memory_mb;
 			}
 			if o.disks.is_empty() {
 				if let Some((d, img)) = p.disk {
@@ -336,6 +365,9 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	}
 	if o.cpus == 0 {
 		o.cpus = 2;
+	}
+	if o.memory_mb == 0 {
+		o.memory_mb = 256;
 	}
 	if o.vext.as_deref() == Some("none") {
 		o.vext = None;
@@ -571,17 +603,64 @@ fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Re
 	Ok(())
 }
 
-fn run(o: RunOpts) -> Result<(), String> {
+/// Cold-boots a machine from its attached disk images without a saved snapshot (using the
+/// legacy TypeScript vibeDOS engine in embedded V8, which implements full BIOS/disk cold boot).
+pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 	let t0 = Instant::now();
-	let vds = read_snapshot(&o.snapshot)?;
-	println!("load {:.1} ms ({:.1} MB state)", t0.elapsed().as_secs_f64() * 1e3, vds.len() as f64 / 1e6);
+	let mut l = legacy::Legacy::new()?;
+	let t_load = t0.elapsed();
+	for (drive, p) in &o.disks {
+		let img = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
+		l.attach_disk(*drive, &img)?;
+	}
+	if let Some(v) = &o.vext {
+		l.attach_extent_hda(&read_vext(v)?)?;
+	}
+	if !o.trace_dll.is_empty() {
+		l.set_trace(&o.trace_dll)?;
+	}
+	l.boot_cold(o.memory_mb.max(16), o.cpus.max(1))?;
+	println!(
+		"[legacy] cold boot ({} MB, {} CPU): bundle {:.1} ms, V8 load {:.1} ms, boot {:.1} ms",
+		o.memory_mb.max(16),
+		o.cpus.max(1),
+		l.bundle_ms,
+		l.load_ms,
+		(t0.elapsed() - t_load).as_secs_f64() * 1e3
+	);
+	Ok(Box::new(l))
+}
+
+fn run(mut o: RunOpts) -> Result<(), String> {
+	let t0 = Instant::now();
+	let has_disk = !o.disks.is_empty() || o.vext.is_some();
+	let vds = if o.cold || o.snapshot.is_empty() {
+		None
+	} else {
+		match read_snapshot(&o.snapshot) {
+			Ok(bytes) => {
+				println!("load {:.1} ms ({:.1} MB state)", t0.elapsed().as_secs_f64() * 1e3, bytes.len() as f64 / 1e6);
+				Some(bytes)
+			}
+			Err(e) if has_disk => {
+				eprintln!("vibebox: {e}; falling back to cold boot from disk");
+				o.cold = true;
+				None
+			}
+			Err(e) => return Err(e),
+		}
+	};
 	if o.diff {
+		let vds = vds.ok_or("--diff requires a saved snapshot")?;
 		return devtools::diff(&o, &vds);
 	}
 	if o.window {
 		return window::run(&o, vds, t0);
 	}
-	let mut e = open_engine(o.engine, &o, &vds)?;
+	let mut e = match vds {
+		Some(bytes) => open_engine(o.engine, &o, &bytes)?,
+		None => open_cold_engine(&o)?,
+	};
 	let mut tools = devtools::Tools::new(&o);
 	if o.hot && o.engine == EngineKind::Legacy {
 		run_steps(e.as_mut(), &o, &mut tools)?;

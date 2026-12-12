@@ -72,12 +72,14 @@ fn ensure_bundle() -> Result<(PathBuf, PathBuf), String> {
 }
 
 /// The document: ui-js/shell.html with the bundled stylesheet inline (vibe-html loads URLs only
-/// under the document root, public/, and the bundle lives in the cache).
-fn document(css: &Path) -> Result<String, String> {
+/// under the document root, public/, and the bundle lives in the cache), adapted to the live
+/// desktop GTK/XFCE theme with a transparent root canvas and native GTK4 window chrome.
+fn document(css: &Path, theme: &crate::theme::ThemeInfo) -> Result<String, String> {
 	let shell = std::fs::read_to_string(ui_js().join("shell.html")).map_err(|e| format!("ui-js/shell.html: {e}"))?;
 	let sheet = std::fs::read_to_string(css).map_err(|e| format!("{}: {e}", css.display()))?;
 	// a "</style" inside the CSS would end the element early; the page's sheets have none
-	Ok(shell.replace("<link rel=\"stylesheet\" href=\"{{CSS}}\">", &format!("<style>\n{}\n</style>", sheet.replace("</style", "<\\/style"))))
+	let html = shell.replace("<link rel=\"stylesheet\" href=\"{{CSS}}\">", &format!("<style>\n{}\n</style>", sheet.replace("</style", "<\\/style")));
+	Ok(crate::theme::apply_to_shell_html(&html, theme, true))
 }
 
 /// `fs.*` host calls: the manager's Show in File Manager and Create Shortcut on Desktop, on the
@@ -107,8 +109,9 @@ fn fs_host(name: &str, arg: &str) -> String {
 }
 
 pub fn run(profile: Option<String>) -> Result<(), String> {
+	let desktop_theme = crate::theme::detect_desktop_theme();
 	let (js, css) = ensure_bundle()?;
-	let html = document(&css)?;
+	let html = document(&css, &desktop_theme)?;
 	let _ = native::paths::ensure();
 	let data = data_dir();
 	std::fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
@@ -152,7 +155,7 @@ pub fn run(profile: Option<String>) -> Result<(), String> {
 	let gtk_app = gtk::Application::builder().application_id("al.fracit.vibebox.ui").flags(gio::ApplicationFlags::NON_UNIQUE).build();
 	let started = std::cell::Cell::new(false);
 	{
-		let (app_cell, profile) = (app_cell.clone(), profile.clone());
+		let (app_cell, profile, desktop_theme) = (app_cell.clone(), profile.clone(), desktop_theme.clone());
 		let spec = std::cell::RefCell::new(Some(spec));
 		gtk_app.connect_activate(move |gapp| {
 			if started.replace(true) {
@@ -164,7 +167,7 @@ pub fn run(profile: Option<String>) -> Result<(), String> {
 			match native::spawn(spec) {
 				Ok(app) => {
 					let _ = app_cell.set(app.clone());
-					windows::install(app.clone(), gapp.clone());
+					windows::install(app.clone(), gapp.clone(), desktop_theme.clone());
 					app.post("open", &format!("{{\"profile\":{}}}", profile.as_deref().map(json::quote).unwrap_or_else(|| "null".into())));
 					// released once the manager window exists; the last window closing quits
 					glib::timeout_add_local_once(std::time::Duration::from_secs(10), move || drop(hold));

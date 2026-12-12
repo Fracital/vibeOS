@@ -146,14 +146,19 @@ impl Machines {
 		}
 		let root = crate::repo_root();
 		let public = root.join("public");
-		// the page fetches '/vibedos-states/x.vds.br' from its site root, which is public/
-		let state = a.get("state").and_then(Json::as_str).ok_or("this machine has no saved state, and native vibeBox cannot cold boot yet")?;
-		let snapshot = public.join(state.trim_start_matches('/'));
+		let state = a.get("state").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
 		let engine = if a.get("engine").and_then(Json::as_str) == Some("ts") { "--engine=legacy" } else { "--engine=rust" };
 		let mut args: Vec<String> = vec![engine.into()];
 		if let Some(n) = a.get("cpuCount").and_then(Json::as_f64) {
 			args.push("--cpus".into());
 			args.push((n.max(1.0) as u32).to_string());
+		}
+		if let Some(mb) = a.get("memoryMb").and_then(Json::as_f64) {
+			args.push("--memory".into());
+			args.push((mb.max(16.0) as u32).to_string());
+		}
+		if state.is_none() {
+			args.push("--cold".into());
 		}
 		let slot_url = |k: &str| a.get(k).and_then(|s| s.get("url")).and_then(Json::as_str).map(str::to_string);
 		match slot_url("hda") {
@@ -179,8 +184,22 @@ impl Machines {
 				args.push(format!("0={}", p.display()));
 			}
 		}
-		args.push(snapshot.display().to_string());
+		// Keep http(s) state URLs intact so snapcache::resolve_snapshot checks local caches
+		// (/tmp/vibedos-cache/states, ~/.cache/vibebox/states) before fetching remotely.
+		let target_arg = match state {
+			Some(s) if s.starts_with("http://") || s.starts_with("https://") => s.to_string(),
+			Some(s) => {
+				let p = public.join(s.trim_start_matches('/'));
+				if p.is_file() { p.display().to_string() } else { s.to_string() }
+			}
+			None => a.get("presetKey").and_then(Json::as_str).unwrap_or(id).to_string(),
+		};
+		args.push(target_arg);
 		let mut o = crate::parse_run(&args)?;
+		if state.is_none() {
+			o.cold = true;
+			o.snapshot.clear();
+		}
 		o.title = a.get("name").and_then(Json::as_str).unwrap_or(&o.title).to_string();
 		let surface_name = a.get("surface").and_then(Json::as_str).unwrap_or(id).to_string();
 		let app = self.app.get().cloned().ok_or("the UI is not running")?;
@@ -220,14 +239,35 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 		post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&e)));
 		post(&app, &vm, "stopped", "");
 	};
-	post(&app, &vm, "progress", "\"label\":\"Restoring saved state...\",\"fraction\":0.5");
-	let (vds, ram) = match crate::snapcache::load_with_ram(&o.snapshot) {
-		Ok((b, _, ram)) => (b, ram),
-		Err(e) => return fail(e),
+	let has_disk = !o.disks.is_empty() || o.vext.is_some();
+	let (vds, ram): (Option<crate::snapcache::SnapBytes>, Option<PathBuf>) = if o.cold || o.snapshot.is_empty() {
+		post(&app, &vm, "progress", "\"label\":\"Cold booting from disk...\",\"fraction\":0.5");
+		(None, None)
+	} else {
+		post(&app, &vm, "progress", "\"label\":\"Restoring saved state...\",\"fraction\":0.5");
+		match crate::snapcache::load_with_ram(&o.snapshot) {
+			Ok((b, _, ram)) => (Some(b), ram),
+			Err(e) if has_disk => {
+				eprintln!("vibebox: {vm}: {e}; falling back to cold boot from disk");
+				post(&app, &vm, "progress", "\"label\":\"Cold booting from disk...\",\"fraction\":0.5");
+				o.cold = true;
+				(None, None)
+			}
+			Err(e) => return fail(e),
+		}
 	};
-	let mut e: Box<dyn Engine> = match crate::open_engine_with_ram(o.engine, &o, &vds, ram.clone()) {
-		Ok(e) => e,
-		Err(err) => return fail(err),
+	let mut e: Box<dyn Engine> = match &vds {
+		Some(bytes) => match crate::open_engine_with_ram(o.engine, &o, bytes, ram.clone()) {
+			Ok(e) => e,
+			Err(err) => return fail(err),
+		},
+		None => {
+			o.engine = EngineKind::Legacy;
+			match crate::open_cold_engine(&o) {
+				Ok(e) => e,
+				Err(err) => return fail(err),
+			}
+		}
 	};
 	let engine_tag = |k: EngineKind| if k == EngineKind::Legacy { "ts" } else { "rust" };
 	post(&app, &vm, "engine", &format!("\"engine\":\"{}\"", engine_tag(o.engine)));
@@ -252,9 +292,15 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 				Cmd::Wheel(_, b) => e.mouse_rel(0, 0, b),
 				Cmd::Type(t) => crate::type_text(e.as_mut(), &t),
 				Cmd::Pause(p) => paused = p,
-				Cmd::Reset => match e.load(&vds) {
-					Ok(()) => {}
-					Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
+				Cmd::Reset => match &vds {
+					Some(bytes) => match e.load(bytes) {
+						Ok(()) => {}
+						Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
+					},
+					None => match crate::open_cold_engine(&o) {
+						Ok(next) => e = next,
+						Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
+					},
 				},
 				// the ACPI power button is not wired in vibe-dev; Ctrl+Alt+Del is the closest a
 				// guest gets to a shutdown request through the keyboard
@@ -263,8 +309,12 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 					let t = Instant::now();
 					let from = e.name();
 					let (state, resumed) = match e.save() {
-						Some(b) => (b, true),
-						None => (vds.to_vec(), false),
+						Some(b) => (Some(b), true),
+						None => (vds.as_ref().map(|b| b.to_vec()), false),
+					};
+					let Some(state) = state else {
+						post(&app, &vm, "error", "\"message\":\"cannot switch engines without a snapshot\"");
+						continue;
 					};
 					let ram_for = if resumed { None } else { ram.clone() };
 					match crate::open_engine_with_ram(kind, &o, &state, ram_for) {

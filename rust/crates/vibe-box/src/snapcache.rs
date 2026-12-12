@@ -73,15 +73,94 @@ fn safe_name(s: &str) -> String {
 	out
 }
 
-/// Fetches a URL into the cache once (curl, as the pack cache does) and returns the local path.
-fn fetch(url: &str) -> Result<PathBuf, String> {
-	let dir = cache_dir().join("download");
-	let file = dir.join(safe_name(url.trim_start_matches("https://").trim_start_matches("http://")));
-	if file.exists() {
-		return Ok(file);
+/// Extracts the base snapshot stem (for example `"tiny10"` from
+/// `"https://pages.eli.gift/vibedos/states/tiny10.vds.br"`, `"/vibedos-states/tiny10.vds"`,
+/// `"tiny10.vds.br"`, or `"tiny10"`).
+pub fn snapshot_stem(spec: &str) -> Option<String> {
+	let trimmed = spec.trim();
+	if trimmed.is_empty() {
+		return None;
 	}
-	std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-	let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+	let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+	let file = without_query.rsplit('/').next().unwrap_or(without_query);
+	if file.is_empty() {
+		return None;
+	}
+	let stem = file.strip_suffix(".br").unwrap_or(file);
+	let stem = stem.strip_suffix(".vds").unwrap_or(stem);
+	if stem.is_empty() { None } else { Some(stem.to_string()) }
+}
+
+/// Checks local snapshot locations without performing any network request.
+/// Lookup order:
+/// 1. Exact path and `<path>.br` (for non-URL specs)
+/// 2. `<repo_root>/public/<spec>` and `.br` (for `/vibedos-states/...` paths)
+/// 3. `<repo_root>/public/vibedos-states/<name>.vds.br` and `.vds`
+/// 4. `/tmp/vibedos-cache/states/<name>.vds.br` and `.vds`
+/// 5. `<cache_dir>/states/<name>.vds.br` and `.vds`
+/// 6. `<cache_dir>/download/<name>.vds.br` and `.vds`
+pub fn find_local_snapshot(spec: &str) -> Option<PathBuf> {
+	let trimmed = spec.trim();
+	if trimmed.is_empty() {
+		return None;
+	}
+	let is_url = trimmed.starts_with("http://") || trimmed.starts_with("https://");
+	let root = crate::repo_root();
+	if !is_url {
+		let direct = PathBuf::from(trimmed);
+		if direct.is_file() {
+			return Some(direct);
+		}
+		let direct_br = PathBuf::from(format!("{trimmed}.br"));
+		if direct_br.is_file() {
+			return Some(direct_br);
+		}
+		let rel = trimmed.trim_start_matches('/');
+		let pub_path = root.join("public").join(rel);
+		if pub_path.is_file() {
+			return Some(pub_path);
+		}
+		let pub_br = root.join("public").join(format!("{rel}.br"));
+		if pub_br.is_file() {
+			return Some(pub_br);
+		}
+		let root_path = root.join(rel);
+		if root_path.is_file() {
+			return Some(root_path);
+		}
+		let root_br = root.join(format!("{rel}.br"));
+		if root_br.is_file() {
+			return Some(root_br);
+		}
+	}
+
+	let stem = snapshot_stem(trimmed)?;
+	let dirs = [
+		root.join("public/vibedos-states"),
+		PathBuf::from("/tmp/vibedos-cache/states"),
+		cache_dir().join("states"),
+		cache_dir().join("download"),
+	];
+	for dir in dirs {
+		for ext in ["vds.br", "vds"] {
+			let cand = dir.join(format!("{stem}.{ext}"));
+			if cand.is_file() {
+				return Some(cand);
+			}
+		}
+	}
+	None
+}
+
+/// Fetches a URL into `dest` atomically via curl and returns `dest`.
+fn fetch_to(url: &str, dest: PathBuf) -> Result<PathBuf, String> {
+	if dest.is_file() {
+		return Ok(dest);
+	}
+	if let Some(dir) = dest.parent() {
+		std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+	}
+	let tmp = dest.with_extension(format!("{}.tmp", std::process::id()));
 	let ok = std::process::Command::new("curl")
 		.args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "600", "-o"])
 		.arg(&tmp)
@@ -89,11 +168,42 @@ fn fetch(url: &str) -> Result<PathBuf, String> {
 		.status()
 		.map(|s| s.success())
 		.unwrap_or(false);
-	if !ok || std::fs::rename(&tmp, &file).is_err() {
+	if !ok || std::fs::rename(&tmp, &dest).is_err() {
 		let _ = std::fs::remove_file(&tmp);
 		return Err(format!("cannot fetch {url}"));
 	}
-	Ok(file)
+	Ok(dest)
+}
+
+/// Fetches a URL into the cache once (curl, as the pack cache does) and returns the local path.
+fn fetch(url: &str) -> Result<PathBuf, String> {
+	let dir = cache_dir().join("download");
+	let file = dir.join(safe_name(url.trim_start_matches("https://").trim_start_matches("http://")));
+	fetch_to(url, file)
+}
+
+/// Resolves a snapshot spec (path, preset stem, `/vibedos-states/...`, or URL) to a local file,
+/// checking local directories first and auto-downloading from the remote state mirrors if missing.
+pub fn resolve_snapshot(spec: &str) -> Result<PathBuf, String> {
+	if let Some(local) = find_local_snapshot(spec) {
+		return Ok(local);
+	}
+	let trimmed = spec.trim();
+	if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+		return fetch(trimmed);
+	}
+	if let Some(stem) = snapshot_stem(trimmed) {
+		let dest = cache_dir().join("states").join(format!("{stem}.vds.br"));
+		for url in [
+			format!("https://pages.eli.gift/vibedos/states/{stem}.vds.br"),
+			format!("https://vibeos.fracit.al/vibedos-states/{stem}.vds.br"),
+		] {
+			if let Ok(path) = fetch_to(&url, dest.clone()) {
+				return Ok(path);
+			}
+		}
+	}
+	Err(format!("{trimmed}: snapshot not found locally or remotely"))
 }
 
 /// Writes the flat RAM image for `vds` to `ram` (through a temporary name). False when the
@@ -134,7 +244,7 @@ pub fn load_with_ram(spec: &str) -> Result<(SnapBytes, Origin, Option<PathBuf>),
 }
 
 fn load_inner(spec: &str) -> Result<(SnapBytes, Origin, Option<PathBuf>), String> {
-	let path = if spec.starts_with("http://") || spec.starts_with("https://") { fetch(spec)? } else { PathBuf::from(spec) };
+	let path = resolve_snapshot(spec)?;
 	if path.extension().and_then(|e| e.to_str()) != Some("br") {
 		return Ok((SnapBytes::Mapped(map(&path)?), Origin::Mapped, None));
 	}
@@ -171,4 +281,25 @@ fn load_inner(spec: &str) -> Result<(SnapBytes, Origin, Option<PathBuf>), String
 		}
 	}
 	Ok((SnapBytes::Owned(out), Origin::Decoded, kept))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn extracts_snapshot_stem_from_paths_and_urls() {
+		assert_eq!(snapshot_stem("tiny10").as_deref(), Some("tiny10"));
+		assert_eq!(snapshot_stem("tiny10.vds").as_deref(), Some("tiny10"));
+		assert_eq!(snapshot_stem("tiny10.vds.br").as_deref(), Some("tiny10"));
+		assert_eq!(snapshot_stem("/vibedos-states/winxp.vds.br").as_deref(), Some("winxp"));
+		assert_eq!(snapshot_stem("https://pages.eli.gift/vibedos/states/tiny10.vds.br").as_deref(), Some("tiny10"));
+	}
+
+	#[test]
+	fn resolves_shipped_msdos_and_winxp_snapshots_locally() {
+		assert!(find_local_snapshot("msdos").is_some());
+		assert!(find_local_snapshot("msdos.vds").is_some());
+		assert!(find_local_snapshot("/vibedos-states/winxp.vds.br").is_some());
+	}
 }
