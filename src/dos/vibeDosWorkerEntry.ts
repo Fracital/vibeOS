@@ -473,7 +473,8 @@ export type VibeDosWorkerHostMessage =
 		wispUrl?: string;
 		nicIrq?: number;
 		cpuidMaxBasicLeaf?: number;
-		// load the NT kernel straight into RAM on a cold boot of an NTLDR disk (ntDirectBootDisk.ts)
+		// a cold boot of an NTLDR disk starts the kernel from the TypeScript NT loader
+		// (ntDirectBootDisk.ts) unless this is false; false keeps NTLDR on the BIOS path
 		ntDirectBoot?: boolean;
 		// the boot splash the page shows over this VM, null when none (see 'splash-hold')
 		splashHold?: WindowsBootSplashKind | null;
@@ -1443,6 +1444,14 @@ export class VibeDosDedicatedWorker {
 				});
 				return;
 			}
+			if (msg.ntDirectBoot !== false && msg.bootDrive === 0x80 && !(msg.stateBytes && msg.stateBytes.byteLength >= 4)) {
+				// runs after bootDiskImage set up the BIOS boot and before a snapshot restore or the
+				// AOT compile; a disk the loader cannot take keeps that BIOS boot (DOS and 9x disks
+				// return at the boot sector check without reading anything else)
+				const direct = ntDirectBootFromDisk(machine);
+				if (direct.ok) console.info(`vibeDOS: NT ${direct.ntVersion} kernel started by the TypeScript loader in ${direct.ms.toFixed(0)} ms`);
+				else if (machine.bootProbe?.loader === 'ntldr' || machine.bootProbe?.loader === 'bootmgr') console.warn(`vibeDOS: NT loader not used, booting through the BIOS: ${direct.reason}`);
+			}
 
 			const bridge = new SharedControlBridge(ctrlBuf, videoBuf);
 			machine.setHostDomCursorActive(this.hostDomCursorActive);
@@ -1474,11 +1483,6 @@ export class VibeDosDedicatedWorker {
 				}
 			} else {
 				machine.cpu.jit.aotCompileReachable(machine.cpu, { maxBlocks: 256, maxTimeMs: 24 });
-			}
-			if (msg.ntDirectBoot && msg.bootDrive === 0x80 && !(msg.stateBytes && msg.stateBytes.byteLength >= 4)) {
-				// a disk the direct loader cannot take keeps the BIOS boot bootDiskImage set up
-				const direct = ntDirectBootFromDisk(machine);
-				if (!direct.ok) console.warn(`vibeDOS: direct NT boot not used: ${direct.reason}`);
 			}
 
 			// Spawn SMP AP workers after snapshot restore so AP threads never race with RAM restore
