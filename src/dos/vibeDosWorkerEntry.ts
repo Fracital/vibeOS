@@ -8,7 +8,13 @@ import { brotliDecode } from './brotliDecode';
 import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from '../dom/vibebox/snapshotGuard';
 import { classifyBootFrame, type WindowsBootSplashKind } from '../dom/vibebox/osBootSplash';
 import { GuestKernelMouseSync } from './guestMouseSync';
-import { NtGuestCursorState, WIN2K_CURSOR_LAYOUT, XP_CURSOR_LAYOUT } from './guestCursorState';
+import {
+	NtGuestCursorState,
+	Win16GuestCursorState,
+	WIN2K_CURSOR_LAYOUT,
+	XP_CURSOR_LAYOUT,
+	decodeWin16CursorShape,
+} from './guestCursorState';
 import { GuestWindowSync, type GuestWindowEra, type GuestWindowInfo } from './guestWindowSync';
 import { GuestCursorSpriteTracker } from './guestCursorSprite';
 import {
@@ -600,6 +606,17 @@ export type VibeDosWorkerOutMessage =
 	// the XP guest's system cursor by name (public/vibedos-boot/cursors-xp), null for an
 	// application cursor or when win32k's cursor state is not found; hidden: its show count < 0
 	| { type: 'guest-cursor-shape'; name: string | null; hidden: boolean }
+	// a Win16 or 9x guest's cursor read from guest memory (CURSORSHAPE behind USER's cursor
+	// handle): id is the handle, rgba null when no cursor handle is found
+	| {
+		type: 'guest-cursor-image';
+		id: number;
+		width: number;
+		height: number;
+		hotX: number;
+		hotY: number;
+		rgba: Uint8Array | null;
+	}
 	// the guest's windows front to back (see guestWindowSync.ts); era null: no window list found
 	| { type: 'guest-windows'; era: GuestWindowEra | null; windows: GuestWindowInfo[] }
 	| { type: 'state'; state: 'running' | 'paused' | 'stopped' | 'terminated'; exitCode?: number }
@@ -676,6 +693,9 @@ export class VibeDosDedicatedWorker {
 	// the XP guest's current system cursor, read from win32k (see guestCursorState.ts)
 	private readonly xpCursorState = new NtGuestCursorState();
 	private lastCursorShapeKey = '';
+	// Windows 3.1 and 98: the cursor handle in USER's data segment and the shape it points at
+	private readonly win16CursorState = new Win16GuestCursorState();
+	private lastWin16CursorHandle = -1;
 	private readonly guestWindowSync = new GuestWindowSync();
 	private guestWindowsWatch: { children: boolean; hideCursor: boolean; intervalMs: number } | null = null;
 	private guestWindowsAtMs = 0;
@@ -1130,6 +1150,8 @@ export class VibeDosDedicatedWorker {
 					this.guestMouseSync.reset();
 					this.xpCursorState.reset();
 					this.lastCursorShapeKey = '';
+					this.win16CursorState.reset();
+					this.lastWin16CursorHandle = -1;
 					this.guestWindowSync.reset();
 					this.guestWindowsKey = '';
 					this.machine.setHostDomCursorActive(this.hostDomCursorActive);
@@ -1488,6 +1510,8 @@ export class VibeDosDedicatedWorker {
 			this.guestMouseSync.reset();
 			this.xpCursorState.reset();
 			this.lastCursorShapeKey = '';
+			this.win16CursorState.reset();
+			this.lastWin16CursorHandle = -1;
 			this.guestWindowSync.reset();
 			this.guestWindowsKey = '';
 			machine.setHostDomCursorActive(this.hostDomCursorActive);
@@ -1689,6 +1713,10 @@ export class VibeDosDedicatedWorker {
 	// Bochs framebuffer); a CR3 seen while win32k or user code runs maps its session space
 	private reportXpCursorShape(machine: VibeDosMachine): void {
 		const target = this.guestMouseSync.getTarget();
+		if (target?.kind === 'win16-user') {
+			this.reportWin16CursorImage(machine, target.addr);
+			return;
+		}
 		if (target?.kind !== 'winxp-win32k' && target?.kind !== 'winnt-win32k') return;
 		this.xpCursorState.setLayout(target.kind === 'winxp-win32k' ? XP_CURSOR_LAYOUT : WIN2K_CURSOR_LAYOUT);
 		const eip = machine.cpu.eip >>> 0;
@@ -1701,6 +1729,25 @@ export class VibeDosDedicatedWorker {
 		if (key === this.lastCursorShapeKey) return;
 		this.lastCursorShapeKey = key;
 		this.post({ type: 'guest-cursor-shape', name, hidden });
+	}
+
+	// a new handle is decoded and posted once; the host keeps the image per handle
+	private reportWin16CursorImage(machine: VibeDosMachine, ptCursorPa: number): void {
+		const ram = machine.memory.ram;
+		const hit = this.win16CursorState.read(ram, machine.cpu, ptCursorPa);
+		const handle = hit ? hit.handle : 0;
+		if (handle === this.lastWin16CursorHandle) return;
+		this.lastWin16CursorHandle = handle;
+		if (!hit) {
+			this.post({ type: 'guest-cursor-image', id: 0, width: 0, height: 0, hotX: 0, hotY: 0, rgba: null });
+			return;
+		}
+		const img = decodeWin16CursorShape(ram, hit.shapePa, hit.handle);
+		this.cursorSprites.addKnownSprite(img.width, img.height, img.hotX, img.hotY, img.rgba.slice(), img.inverts);
+		this.post(
+			{ type: 'guest-cursor-image', id: img.handle, width: img.width, height: img.height, hotX: img.hotX, hotY: img.hotY, rgba: img.rgba },
+			[img.rgba.buffer as ArrayBuffer]
+		);
 	}
 
 	private applyMouseDelta(dx: number, dy: number, buttons: number): void {

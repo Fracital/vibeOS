@@ -677,6 +677,8 @@ class VibeDosHostApp {
 	// hides its cursor (show count below 0)
 	private guestSystemCursor: PixelCursorBitmap | null = null;
 	private guestCursorHidden = false;
+	// Win16 and 9x cursor images by guest handle (see 'guest-cursor-image')
+	private readonly guestCursorImageUrls = new Map<number, string>();
 	private fallbackCursorReady = false;
 	private fallbackCursorTimer = 0;
 	// guest cursor shapes as CSS cursor values, scaled to the guest's pixel scale on screen
@@ -1248,6 +1250,7 @@ class VibeDosHostApp {
 				this.guestCursorBitmap = null;
 				this.guestSpriteBitmap = null;
 				this.guestSystemCursor = null;
+				this.guestCursorImageUrls.clear();
 				this.guestCursorHidden = false;
 				this.resetMouseSync();
 				this.syncHostCursorState();
@@ -1625,6 +1628,7 @@ class VibeDosHostApp {
 				this.guestCursorBitmap = null;
 				this.guestSpriteBitmap = null;
 				this.guestSystemCursor = null;
+				this.guestCursorImageUrls.clear();
 				this.guestCursorHidden = false;
 				this.resetMouseSync();
 				this.syncHostCursorState();
@@ -1679,6 +1683,7 @@ class VibeDosHostApp {
 		this.guestCursorBitmap = null;
 		this.guestSpriteBitmap = null;
 		this.guestSystemCursor = null;
+		this.guestCursorImageUrls.clear();
 		this.guestCursorHidden = false;
 		this.fallbackCursor = /win7|tiny7|win81|tiny81|win10(?!\d)|tiny10|win11|tiny11/.test(
 			(msg.hdaRemote?.url ?? '').toLowerCase()
@@ -2085,6 +2090,24 @@ class VibeDosHostApp {
 					hasHardwareCursor: this.guestHasHardwareCursor,
 					softwareCursor: this.guestSoftwareCursor,
 				});
+				return;
+			}
+
+			case 'guest-cursor-image': {
+				if (!msg.rgba || msg.width <= 0 || msg.height <= 0) {
+					this.guestSystemCursor = null;
+				} else {
+					let url = this.guestCursorImageUrls.get(msg.id);
+					if (!url) {
+						url = rgbaToPngDataUrl(msg.width, msg.height, msg.rgba);
+						if (url) this.guestCursorImageUrls.set(msg.id, url);
+					}
+					this.guestSystemCursor = url
+						? { dataUrl: url, width: msg.width, height: msg.height, hotX: msg.hotX, hotY: msg.hotY }
+						: null;
+				}
+				this.guestCursorHidden = false;
+				this.updateCanvasCursor();
 				return;
 			}
 

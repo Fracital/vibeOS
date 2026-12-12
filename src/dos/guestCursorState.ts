@@ -198,3 +198,117 @@ export class NtGuestCursorState {
 		return null;
 	}
 }
+
+// Windows 3.1 and 98 run USER.EXE in 16-bit protected mode: the handle of the cursor shown sits
+// in USER's data segment at a fixed distance from ptCursor (found per build by watching which
+// word follows the pointer from the desktop arrow to a sizing border), and the handle is a
+// moveable global block whose selector (handle | 1, in the LDT) points at a CURSORSHAPE:
+// xHotSpot, yHotSpot, cx, cy, cbWidth (words), Planes, BitsPixel (bytes), then the AND mask and
+// the XOR mask, cbWidth * cy bytes each, rows top down. The shape is read from guest memory, so
+// an application's own cursor shows exactly as the guest would draw it.
+export const WIN16_CURSOR_OFFSETS: readonly number[] = [
+	63069, // Windows 3.1 (win31.vds.br)
+	3912, // Windows 98 SE (win98.vds.br)
+];
+
+export interface Win16CursorImage {
+	handle: number;
+	width: number;
+	height: number;
+	hotX: number;
+	hotY: number;
+	// straight RGBA, alpha 0 where the cursor is transparent; inverted pixels are black
+	rgba: Uint8Array;
+	// 1 where the cursor inverts the screen
+	inverts: Uint8Array;
+}
+
+export interface Win16CpuLike {
+	ldtr: { base: number };
+	mmu: { cr0: number; cr3: number; cr4: number };
+}
+
+function rd16(ram: Uint8Array, pa: number): number {
+	return ram[pa] | (ram[pa + 1] << 8);
+}
+
+function linearToPhysical(ram: Uint8Array, cpu: Win16CpuLike, lin: number): number {
+	if ((cpu.mmu.cr0 & 0x80000000) === 0) return lin >>> 0 < ram.length ? lin >>> 0 : -1;
+	return walkGuestPageTables(ram, cpu.mmu.cr3, cpu.mmu.cr4, lin >>> 0);
+}
+
+// physical address of the CURSORSHAPE behind HANDLE, or -1
+export function win16CursorShapeAt(ram: Uint8Array, cpu: Win16CpuLike, handle: number): number {
+	if ((cpu.mmu.cr0 & 1) === 0 || (handle & 4) === 0 || handle === 0xffff) return -1;
+	const desc = linearToPhysical(ram, cpu, (cpu.ldtr.base >>> 0) + ((handle | 1) & ~7));
+	if (desc < 0 || desc + 8 > ram.length || (ram[desc + 5] & 0x80) === 0) return -1;
+	const base = (rd16(ram, desc + 2) | (ram[desc + 4] << 16) | (ram[desc + 7] << 24)) >>> 0;
+	const p = linearToPhysical(ram, cpu, base);
+	if (p < 0 || p + 12 > ram.length) return -1;
+	const hx = rd16(ram, p);
+	const hy = rd16(ram, p + 2);
+	const cx = rd16(ram, p + 4);
+	const cy = rd16(ram, p + 6);
+	const wb = rd16(ram, p + 8);
+	if (cx < 8 || cx > 64 || cy < 8 || cy > 64 || hx >= cx || hy >= cy) return -1;
+	if (wb < cx / 8 || wb > cx / 8 + 2 || ram[p + 10] !== 1 || ram[p + 11] !== 1) return -1;
+	if (p + 12 + wb * cy * 2 > ram.length) return -1;
+	return p;
+}
+
+export function decodeWin16CursorShape(ram: Uint8Array, p: number, handle: number): Win16CursorImage {
+	const hotX = rd16(ram, p);
+	const hotY = rd16(ram, p + 2);
+	const width = rd16(ram, p + 4);
+	const height = rd16(ram, p + 6);
+	const wb = rd16(ram, p + 8);
+	const andAt = p + 12;
+	const xorAt = andAt + wb * height;
+	const rgba = new Uint8Array(width * height * 4);
+	const inverts = new Uint8Array(width * height);
+	for (let y = 0; y < height; y++) {
+		for (let x = 0; x < width; x++) {
+			const bit = 7 - (x & 7);
+			const and = (ram[andAt + y * wb + (x >> 3)] >> bit) & 1;
+			const xor = (ram[xorAt + y * wb + (x >> 3)] >> bit) & 1;
+			if (and && !xor) continue;
+			if (and && xor) inverts[y * width + x] = 1;
+			const d = (y * width + x) * 4;
+			const white = !and && xor;
+			rgba[d] = rgba[d + 1] = rgba[d + 2] = white ? 255 : 0;
+			rgba[d + 3] = 255;
+		}
+	}
+	return { handle, width, height, hotX, hotY, rgba, inverts };
+}
+
+export class Win16GuestCursorState {
+	private offset: number | null = null;
+
+	reset(): void {
+		this.offset = null;
+	}
+
+	// the handle and shape shown now, or null when no known offset holds a cursor handle
+	read(ram: Uint8Array, cpu: Win16CpuLike, ptCursorPa: number): { handle: number; shapePa: number } | null {
+		const tryAt = (off: number): { handle: number; shapePa: number } | null => {
+			const pa = ptCursorPa + off;
+			if (pa < 0 || pa + 2 > ram.length) return null;
+			const handle = rd16(ram, pa);
+			const shapePa = win16CursorShapeAt(ram, cpu, handle);
+			return shapePa >= 0 ? { handle, shapePa } : null;
+		};
+		if (this.offset !== null) {
+			const hit = tryAt(this.offset);
+			if (hit) return hit;
+		}
+		for (const off of WIN16_CURSOR_OFFSETS) {
+			const hit = tryAt(off);
+			if (hit) {
+				this.offset = off;
+				return hit;
+			}
+		}
+		return null;
+	}
+}

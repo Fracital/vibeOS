@@ -68,6 +68,37 @@ export class GuestCursorSpriteTracker {
 		this.erased = null;
 	}
 
+	// A shape read from the guest's own cursor data (Win16 and 9x CURSORSHAPE): it goes into the
+	// library as confirmed, so the guest's copy is erased from the first frame it shows instead
+	// of after the shape was learned from two positions. rgba: alpha 0 transparent, black or
+	// white opaque; inverts: 1 where the guest inverts the screen (AND 1, XOR 1).
+	addKnownSprite(width: number, height: number, hotX: number, hotY: number, rgba: Uint8Array, inverts: Uint8Array): void {
+		const n = width * height;
+		const mask = new Uint8Array(n);
+		const colors = new Uint32Array(n);
+		const xors = new Uint32Array(n);
+		for (let i = 0; i < n; i++) {
+			if (inverts[i]) {
+				mask[i] = 1;
+				// a color the framebuffer never holds: only the inverted background matches
+				colors[i] = 0xff000000;
+				xors[i] = RGB;
+			} else if (rgba[i * 4 + 3]) {
+				mask[i] = 1;
+				colors[i] = (rgba[i * 4] | (rgba[i * 4 + 1] << 8) | (rgba[i * 4 + 2] << 16)) >>> 0;
+				xors[i] = 0;
+			}
+		}
+		const sprite: GuestCursorSprite = { id: 0, width, height, hotX, hotY, rgba, mask, colors, xors };
+		for (const known of this.library) if (sameSprite(known, sprite)) return;
+		sprite.id = this.nextId++;
+		for (let i = this.library.length - 1; i >= 0; i--) {
+			if (isPieceOf(this.library[i], sprite)) this.library.splice(i, 1);
+		}
+		this.library.unshift(sprite);
+		if (this.library.length > MAX_LIBRARY) this.library.length = MAX_LIBRARY;
+	}
+
 	getActive(): GuestCursorSprite | null {
 		return this.active;
 	}
