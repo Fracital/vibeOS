@@ -3822,6 +3822,162 @@ function createWin32LaunchPreviewLayer(options: {
 	};
 }
 
+interface Win32WorkerSessionContext {
+	api: DesktopAPI;
+	win: DesktopWindow;
+	renderer: Win32HtmlRenderer;
+	hostSync: HostWindowSyncController;
+	ntKernel: NtKernel;
+	vibeFs: NtFsLike;
+	compatProfile: Win32CompatProfile | undefined;
+	// profile whose registry hives the page's prefix manager mounted for this launch
+	hiveProfile: Win32CompatProfile | undefined;
+	title: string;
+	exeName: string;
+	files: Record<string, Uint8Array>;
+	commandLine: string;
+	args: readonly string[];
+	cwd: string;
+	pid: number;
+	snapshot?: DecodedAppSnapshot;
+	memoryMb?: number;
+	maxMemoryMb?: number;
+	resolveDllBytes?: (dllName: string) => Promise<Uint8Array | null>;
+	isShellLauncherStub: boolean;
+	stderrChunks: string[];
+	sessionShutdown?: (flags: number) => void;
+	isDisposed(): boolean;
+	pushTree(tree: Win32WindowTreeSnapshot): void;
+	dismissPreview(): void;
+	closeImmediately(): void;
+	showError(heading: string, err: unknown): void;
+}
+
+// A GUI program in its own worker (src/dom/win32SessionWorker.ts): one core per program,
+// so a busy guest never stalls the desktop. The exit rules match the page-thread path.
+function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => void; detachRenderer: () => void } {
+	const { api, win, renderer, hostSync, ntKernel, compatProfile } = ctx;
+	let delegatedToShell = false;
+	const fileCopies: Record<string, ArrayBuffer> = {};
+	for (const [name, data] of Object.entries(ctx.files)) fileCopies[name] = data.slice().buffer;
+	const handleExit = (exitCode: number, stderr: string, stdout: string, instructions: number): void => {
+		if (ctx.isDisposed()) return;
+		if ((delegatedToShell && !hostSync.sawPrimaryWindow()) || (exitCode === 0 && hostSync.sawPrimaryWindow())) {
+			ctx.closeImmediately();
+			return;
+		}
+		if (exitCode === 0 && !stderr.trim()) {
+			console.info('[win32] %s exited 0 without a window after %d instructions', ctx.exeName, instructions);
+			ctx.closeImmediately();
+			return;
+		}
+		const extra = stderr.trim() || stdout.trim();
+		ctx.showError(
+			`${ctx.title} exited`,
+			new Error(
+				extra
+					? `${ctx.exeName} exited with code ${exitCode}\n\n${extra}`
+					: `${ctx.exeName} exited with code ${exitCode} after ${instructions} instructions.`,
+			),
+		);
+	};
+	const session = new Win32SessionWorker(
+		{
+			compatProfile,
+			prefix: ntKernel.objectManager.prefix,
+			hives: ctx.hiveProfile
+				? getDefaultPrefixManager()
+						.getMemoryHives(ctx.hiveProfile)
+						.map((h) => ({ mountPoint: h.mountPoint, bytes: h.bytes.slice().buffer }))
+				: [],
+			exeName: ctx.exeName,
+			files: fileCopies,
+			commandLine: ctx.commandLine,
+			args: ctx.args.length > 0 ? [...ctx.args] : undefined,
+			cwd: ctx.cwd,
+			pid: ctx.pid,
+			snapshot: ctx.snapshot,
+			memoryMb: ctx.memoryMb,
+			maxMemoryMb: ctx.maxMemoryMb,
+			resolvesDlls: !!ctx.resolveDllBytes,
+			maxWallMs: 14,
+		},
+		{
+			fs: { kernel: ntKernel.fs, vibe: ctx.vibeFs },
+			fileDialog: (req) => handleWin32FileDialog(ntKernel, req as Parameters<typeof handleWin32FileDialog>[1]),
+			fontDialog: (req) => openWin32FontDialog(api, req as Parameters<typeof openWin32FontDialog>[1], win, compatProfile),
+			colorDialog: (req) => openWin32ColorDialog(api, req as Parameters<typeof openWin32ColorDialog>[1], win, compatProfile),
+			shellExecute: (req) => {
+				if (ctx.isDisposed()) return false;
+				const ok = handleWin32ShellExecute(api, req as Parameters<typeof handleWin32ShellExecute>[1], compatProfile);
+				if (ok) {
+					delegatedToShell = true;
+					if (ctx.isShellLauncherStub && !hostSync.sawPrimaryWindow()) queueMicrotask(() => ctx.closeImmediately());
+				}
+				return ok;
+			},
+			runDialog: (req) => openWin32RunDialog(api, ntKernel, req as Parameters<typeof openWin32RunDialog>[2], win, compatProfile),
+			browseFolder: (req) => handleWin32BrowseFolder(ntKernel, req as Parameters<typeof handleWin32BrowseFolder>[1]),
+			resolveDll: (name) => (ctx.resolveDllBytes ? ctx.resolveDllBytes(name) : Promise.resolve(null)),
+			fetch: (url, init) => stompFetch(url, init as Parameters<typeof stompFetch>[1]),
+			listProcesses: () => win32SystemProvider.listProcesses(),
+			terminateProcess: (pid) => void win32SystemProvider.terminateProcess?.(pid),
+		},
+		(msg) => {
+			if (ctx.isDisposed()) return;
+			switch (msg.type) {
+				case 'window-tree':
+					ctx.pushTree(msg.tree);
+					return;
+				case 'framebuffer':
+					renderer.updateFramebuffer(msg.hwnd, msg.width, msg.height, msg.rgba);
+					ctx.dismissPreview();
+					return;
+				case 'audio':
+					renderer.playAudioPcm(msg.sampleRate, msg.channels, msg.format, msg.pcm);
+					return;
+				case 'stderr':
+					if (ctx.stderrChunks.length < 64) ctx.stderrChunks.push(msg.text);
+					return;
+				case 'shutdown':
+					ctx.sessionShutdown?.(msg.flags);
+					return;
+				case 'message-box':
+					ctx.dismissPreview();
+					openWin32MessageBox(api, msg.event, win);
+					return;
+				case 'open-help':
+					openWin32HtmlHelp(api, msg.req.helpFile, msg.req.command);
+					return;
+				case 'guest-exit':
+					if (
+						(delegatedToShell && !hostSync.sawPrimaryWindow()) ||
+						(msg.exitCode === 0 && (hostSync.sawPrimaryWindow() || msg.reason === 'post-quit'))
+					) {
+						ctx.closeImmediately();
+					}
+					return;
+				case 'loop-exit':
+					handleExit(msg.result.exitCode, msg.result.stderr, msg.result.stdout, msg.result.instructions);
+					return;
+				case 'loaded':
+					if (msg.restoredFromSnapshot) ctx.dismissPreview();
+					return;
+				case 'error':
+					ctx.showError(
+						msg.stage === 'boot' ? `Failed to launch ${ctx.title}` : `Win32 runtime error in ${ctx.exeName}`,
+						new Error(msg.message),
+					);
+					return;
+			}
+		},
+	);
+	const detachRenderer = renderer.attachToRemoteKernel((msg) => session.post(msg));
+	hostSync.attachKernel({ resizePrimaryWindow: (w, h) => session.resizePrimaryWindow(w, h) });
+	renderer.focusPrimaryWindow();
+	return { stop: () => session.stop(), detachRenderer };
+}
+
 export function openEmulatedWin2kApp(
 	api: DesktopAPI,
 	spec: Win2kAppSpec,
@@ -4239,119 +4395,34 @@ export function openEmulatedWin2kApp(
 						}
 						const vibeFs = (await getKernel()).fs as unknown as NtFsLike;
 						if (disposed || !renderer) return;
-						const fileCopies: Record<string, ArrayBuffer> = {};
-						for (const [name, data] of Object.entries(extracted.files)) fileCopies[name] = data.slice().buffer;
-						const handleExit = (exitCode: number, stderr: string, stdout: string, instructions: number): void => {
-							if (disposed) return;
-							if ((delegatedToShell && !hostSync.sawPrimaryWindow()) || (exitCode === 0 && hostSync.sawPrimaryWindow())) {
-								closeImmediately();
-								return;
-							}
-							if (exitCode === 0 && !stderr.trim()) {
-								console.info('[win32] %s exited 0 without a window after %d instructions', extracted.exeName, instructions);
-								closeImmediately();
-								return;
-							}
-							const extra = stderr.trim() || stdout.trim();
-							showError(
-								`${spec.title} exited`,
-								new Error(
-									extra
-										? `${extracted.exeName} exited with code ${exitCode}\n\n${extra}`
-										: `${extracted.exeName} exited with code ${exitCode} after ${instructions} instructions.`,
-								),
-							);
-						};
-						const session = new Win32SessionWorker(
-							{
-								compatProfile: resolvedCompatProfile,
-								prefix: ntKernel.objectManager.prefix,
-								hives: getDefaultPrefixManager()
-									.getMemoryHives(targetProfile)
-									.map((h) => ({ mountPoint: h.mountPoint, bytes: h.bytes.slice().buffer })),
-								exeName: extracted.exeName,
-								files: fileCopies,
-								commandLine,
-								args: launchArgs.length > 0 ? [...launchArgs] : undefined,
-								cwd: spec.cwd ?? (source === 'win2k' ? 'C:\\WINNT\\system32' : 'C:\\WINDOWS\\system32'),
-								pid: processHandle.pid,
-								snapshot: warmSnap,
-								maxWallMs: 14,
-							},
-							{
-								fs: { kernel: ntKernel.fs, vibe: vibeFs },
-								fileDialog: (req) => handleWin32FileDialog(ntKernel, req as Parameters<typeof handleWin32FileDialog>[1]),
-								fontDialog: (req) => openWin32FontDialog(api, req as Parameters<typeof openWin32FontDialog>[1], win, resolvedCompatProfile),
-								colorDialog: (req) => openWin32ColorDialog(api, req as Parameters<typeof openWin32ColorDialog>[1], win, resolvedCompatProfile),
-								shellExecute: (req) => {
-									if (disposed) return false;
-									const ok = handleWin32ShellExecute(api, req as Parameters<typeof handleWin32ShellExecute>[1], resolvedCompatProfile);
-									if (ok) {
-										delegatedToShell = true;
-										if (isShellLauncherStub && !hostSync.sawPrimaryWindow()) queueMicrotask(() => closeImmediately());
-									}
-									return ok;
-								},
-								runDialog: (req) =>
-									openWin32RunDialog(api, ntKernel, req as Parameters<typeof openWin32RunDialog>[2], win, resolvedCompatProfile),
-								browseFolder: (req) => handleWin32BrowseFolder(ntKernel, req as Parameters<typeof handleWin32BrowseFolder>[1]),
-								fetch: (url, init) => stompFetch(url, init as Parameters<typeof stompFetch>[1]),
-								listProcesses: () => win32SystemProvider.listProcesses(),
-								terminateProcess: (pid) => void win32SystemProvider.terminateProcess?.(pid),
-							},
-							(msg) => {
-								if (disposed || !renderer) return;
-								switch (msg.type) {
-									case 'window-tree':
-										treeSink.push(msg.tree);
-										return;
-									case 'framebuffer':
-										renderer.updateFramebuffer(msg.hwnd, msg.width, msg.height, msg.rgba);
-										previewLayer.dismiss();
-										return;
-									case 'audio':
-										renderer.playAudioPcm(msg.sampleRate, msg.channels, msg.format, msg.pcm);
-										return;
-									case 'stderr':
-										if (stderrChunks.length < 64) stderrChunks.push(msg.text);
-										return;
-									case 'shutdown':
-										sessionShutdown?.(msg.flags);
-										return;
-									case 'message-box':
-										previewLayer.dismiss();
-										openWin32MessageBox(api, msg.event, win);
-										return;
-									case 'open-help':
-										openWin32HtmlHelp(api, msg.req.helpFile, msg.req.command);
-										return;
-									case 'guest-exit':
-										if (
-											(delegatedToShell && !hostSync.sawPrimaryWindow()) ||
-											(msg.exitCode === 0 && (hostSync.sawPrimaryWindow() || msg.reason === 'post-quit'))
-										) {
-											closeImmediately();
-										}
-										return;
-									case 'loop-exit':
-										handleExit(msg.result.exitCode, msg.result.stderr, msg.result.stdout, msg.result.instructions);
-										return;
-									case 'loaded':
-										if (msg.restoredFromSnapshot) previewLayer.dismiss();
-										return;
-									case 'error':
-										showError(
-											msg.stage === 'boot' ? `Failed to launch ${spec.title}` : `Win32 runtime error in ${extracted.exeName}`,
-											new Error(msg.message),
-										);
-										return;
-								}
-							},
-						);
-						detachRenderer = renderer.attachToRemoteKernel((msg) => session.post(msg));
-						hostSync.attachKernel({ resizePrimaryWindow: (w, h) => session.resizePrimaryWindow(w, h) });
-						stepLoopHandle = { stop: () => session.stop(), isRunning: () => true };
-						renderer.focusPrimaryWindow();
+						const session = startWin32WorkerSession({
+							api,
+							win,
+							renderer,
+							hostSync,
+							ntKernel,
+							vibeFs,
+							compatProfile: resolvedCompatProfile,
+							hiveProfile: targetProfile,
+							title: spec.title,
+							exeName: extracted.exeName,
+							files: extracted.files,
+							commandLine,
+							args: launchArgs,
+							cwd: spec.cwd ?? (source === 'win2k' ? 'C:\\WINNT\\system32' : 'C:\\WINDOWS\\system32'),
+							pid: processHandle.pid,
+							snapshot: warmSnap,
+							isShellLauncherStub,
+							stderrChunks,
+							sessionShutdown,
+							isDisposed: () => disposed,
+							pushTree: (tree) => treeSink.push(tree),
+							dismissPreview: () => previewLayer.dismiss(),
+							closeImmediately,
+							showError,
+						});
+						detachRenderer = session.detachRenderer;
+						stepLoopHandle = { stop: session.stop, isRunning: () => true };
 						return;
 					}
 
@@ -10150,6 +10221,68 @@ export function openPortableVapp(
 
 					let delegatedToShell = false;
 					const isShellLauncherStub = /^(control|write)\.exe$/i.test(exeBasename);
+
+					const resolveVappDll = async (dllName: string): Promise<Uint8Array | null> => {
+						const lower = basenameOf(dllName).toLowerCase();
+						const localPath = dllVfsMap.get(lower) ?? dllVfsMap.get(`${lower}.dll`);
+						if (localPath) {
+							try {
+								return await ntKernel.fs.readFileBytes(localPath);
+							} catch {
+								// Fall through to catalog.
+							}
+						}
+						return tryLoadCatalogBinaryForProfile(ntKernel.fs, resolvedCompatProfile, dllName, abortController.signal);
+					};
+
+					// GUI programs run in their own worker, as in openEmulatedWin2kApp
+					const vappExeBytes = bundleFiles[exeBasename];
+					if (win32SessionWorkersEnabled() && vappExeBytes && peSubsystem(vappExeBytes) === 2) {
+						let warmSnap: DecodedAppSnapshot | undefined;
+						if (launchArgs.length === 0) {
+							const snap = await Promise.resolve(warmSnapshotPromise).catch(() => null);
+							if (
+								snap &&
+								snap.header.appId.toLowerCase() === appId.toLowerCase() &&
+								snap.header.versionId.toLowerCase() === installResult.versionId.toLowerCase()
+							) {
+								warmSnap = snap;
+							}
+						}
+						if (disposed || !renderer) return;
+						const session = startWin32WorkerSession({
+							api,
+							win,
+							renderer,
+							hostSync,
+							ntKernel,
+							vibeFs: vibeKernel.fs as unknown as NtFsLike,
+							compatProfile: resolvedCompatProfile,
+							hiveProfile: resolvedCompatProfile,
+							title: windowTitle,
+							exeName: exeBasename,
+							files: bundleFiles,
+							commandLine,
+							args: launchArgs,
+							cwd: cwdWin,
+							pid: processHandle.pid,
+							snapshot: warmSnap,
+							memoryMb: 64,
+							maxMemoryMb: 192,
+							resolveDllBytes: resolveVappDll,
+							isShellLauncherStub,
+							stderrChunks,
+							sessionShutdown,
+							isDisposed: () => disposed,
+							pushTree: (tree) => treeSink.push(tree),
+							dismissPreview: hideOverlay,
+							closeImmediately,
+							showError,
+						});
+						detachRenderer = session.detachRenderer;
+						stepLoopHandle = { stop: session.stop, isRunning: () => true };
+						return;
+					}
 
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,

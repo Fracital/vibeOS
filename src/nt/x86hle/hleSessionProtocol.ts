@@ -20,6 +20,7 @@ export type HleSessionRpcOp =
 	| 'shell-execute'
 	| 'run-dialog'
 	| 'browse-folder'
+	| 'resolve-dll'
 	| 'net-fetch';
 
 export interface HleSessionInit {
@@ -38,6 +39,11 @@ export interface HleSessionInit {
 	pid: number;
 	snapshot?: DecodedAppSnapshot;
 	processes: LiveWin32ProcessInfo[];
+	memoryMb?: number;
+	maxMemoryMb?: number;
+	// the page resolves DLLs the image imports but the bundle lacks (portable apps: the
+	// installed folder, then the catalog)
+	resolvesDlls?: boolean;
 	maxWallMs: number;
 }
 

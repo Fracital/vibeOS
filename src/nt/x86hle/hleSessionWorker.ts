@@ -5,7 +5,7 @@
 // and paints the window trees and framebuffers this worker posts.
 
 import { NtKernel } from '../ntoskrnl';
-import { mountRegfHiveLazy } from '../regfParser';
+import { mountAnyHiveLazy } from '../cregParser';
 import type { NtFsLike, NtFsStat } from '../types';
 import { restoreAppSnapshot } from './appSnapshot';
 import type {
@@ -148,7 +148,7 @@ async function boot(init: HleSessionInit): Promise<void> {
 	// the profile's registry hives, as the page's prefix manager loaded them
 	for (const h of init.hives) {
 		try {
-			mountRegfHiveLazy(nk.registry, h.mountPoint, new Uint8Array(h.bytes));
+			mountAnyHiveLazy(nk.registry, h.mountPoint, new Uint8Array(h.bytes));
 		} catch {
 			// a damaged hive leaves its keys unset, as on the page
 		}
@@ -159,6 +159,9 @@ async function boot(init: HleSessionInit): Promise<void> {
 		commandLine: init.commandLine,
 		pid: init.pid,
 		compatProfile: init.compatProfile,
+		memoryMb: init.memoryMb,
+		maxMemoryMb: init.maxMemoryMb,
+		resolveDllBytes: init.resolvesDlls ? (name) => rpc<Uint8Array | null>('resolve-dll', [name]) : undefined,
 		systemProvider,
 		netTransport: createFetchWinNetTransport(remoteFetch as Parameters<typeof createFetchWinNetTransport>[0]),
 		callbacks: {

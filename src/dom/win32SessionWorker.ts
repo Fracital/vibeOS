@@ -23,6 +23,7 @@ export interface Win32SessionWorkerServices {
 	shellExecute(req: unknown): boolean | Promise<boolean>;
 	runDialog(req: unknown): Promise<string | null>;
 	browseFolder(req: unknown): Promise<string | null>;
+	resolveDll(name: string): Promise<Uint8Array | null>;
 	fetch(url: string, init: RequestInit): Promise<Response>;
 	listProcesses(): LiveWin32ProcessInfo[];
 	terminateProcess(pid: number): void;
@@ -174,6 +175,13 @@ export class Win32SessionWorker {
 				return s.runDialog(args[0]);
 			case 'browse-folder':
 				return s.browseFolder(args[0]);
+			case 'resolve-dll': {
+				const bytes = await s.resolveDll(String(args[0]));
+				if (!bytes) return null;
+				const copy = bytes.slice();
+				transfer.push(copy.buffer);
+				return copy;
+			}
 			case 'net-fetch': {
 				const [url, init] = args as [string, { method: string; headers: Record<string, string>; body?: ArrayBuffer | string }];
 				const res = await s.fetch(url, { method: init.method, headers: init.headers, body: init.body });
