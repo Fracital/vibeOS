@@ -45,7 +45,7 @@ import {
 	encodeTextMetric,
 	fontEngineReady,
 } from '../fontEngine';
-import { Win32AudioEngine, type OnAudioPlayCallback } from './audio';
+import { Win32AudioEngine, type OnAudioPlayCallback, type OnAudioStopCallback } from './audio';
 import {
 	KEY_EVENT,
 	WINDOW_BUFFER_SIZE_EVENT,
@@ -1199,6 +1199,7 @@ export interface Win32HleCallbacks {
 	onInvokeWndProc?: (wndProc: number, hwnd: number, msg: number, wParam: number, lParam: number) => Promise<number>;
 	onInvokeStdcall?: (fnAddr: number, args: readonly number[]) => Promise<number>;
 	onAudioPlay?: OnAudioPlayCallback;
+	onAudioStop?: OnAudioStopCallback;
 	onConsoleUpdate?: (snapshot: ConhostSnapshot) => void;
 	onConsoleTitleChange?: (title: string) => void;
 	onExit?: (exitCode: number, reason: 'exit-process' | 'post-quit') => void;
@@ -1908,6 +1909,9 @@ export class Win32HleSubsystem {
 	interactiveMode = false;
 	waitingForMessage = false;
 	waitingForConsoleInput = false;
+	sleepUntilMs = 0;
+	waitHandleCount = 0;
+	private onWake: (() => void) | null = null;
 	private readonly osfFdTable = new Map<number, number>([
 		[0, HANDLE_STDIN],
 		[1, HANDLE_STDOUT],
@@ -2146,6 +2150,7 @@ export class Win32HleSubsystem {
 		}
 		this.audio = new Win32AudioEngine(mem, imports, {
 			onAudioPlay: this.callbacks.onAudioPlay,
+			onAudioStop: this.callbacks.onAudioStop,
 			startTimeMs: this.startTimeMs,
 		});
 		this.threads = options.threadManager ?? new Win32ThreadManager(mem, {
@@ -2157,6 +2162,8 @@ export class Win32HleSubsystem {
 		// ports, and parking a cooperative thread in a blocking recv instead of the whole process
 		this.net.setHostHooks({
 			postMessage: (hwnd, message, wParam, lParam) => {
+				const wasWaiting = this.waitingForMessage || this.waitingForConsoleInput;
+				this.waitingForMessage = false;
 				this.messageQueue.push({
 					hwnd,
 					message,
@@ -2166,8 +2173,13 @@ export class Win32HleSubsystem {
 					ptX: this.cursorX,
 					ptY: this.cursorY,
 				});
+				if (wasWaiting) this.onWake?.();
 			},
-			setEvent: (h) => this.threads.setEvent(h),
+			setEvent: (h) => {
+				const ok = this.threads.setEvent(h);
+				if (ok && (this.waitingForMessage || this.waitingForConsoleInput)) this.onWake?.();
+				return ok;
+			},
 			resetEvent: (h) => this.threads.resetEvent(h),
 			pollEvent: async (h) => (await this.threads.waitForSingleObject(h, 0, this.threads.getCurrentTid())) === 0,
 			postCompletion: (socket, bytes, overlapped) => {
@@ -2587,8 +2599,112 @@ export class Win32HleSubsystem {
 				}
 			}
 		}
+		const wasWaiting = this.waitingForMessage || this.waitingForConsoleInput;
 		this.waitingForMessage = false;
 		this.messageQueue.push(msg);
+		if (wasWaiting) this.onWake?.();
+	}
+
+	setWakeCallback(cb: (() => void) | null): void {
+		this.onWake = cb;
+	}
+
+	// Returns how many milliseconds the host stepLoop can sleep before the next
+	// message, paint, timer, hover check, sleep deadline, or handle poll is due.
+	// Infinity means the guest is completely idle until an external event arrives.
+	getNextWakeDelayMs(now = Date.now()): number {
+		if (this.messageQueue.length > 0 || this.themeChangedPending || this.activeDialogResult !== null) {
+			return 0;
+		}
+		for (const w of this.windows.values()) {
+			if (w.visible && w.needsPaint && w.wndProc !== 0) {
+				return 0;
+			}
+		}
+		let minDelay = Number.POSITIVE_INFINITY;
+		if (this.sleepUntilMs > 0) {
+			minDelay = Math.min(minDelay, Math.max(0, this.sleepUntilMs - now));
+		}
+		if (this.waitHandleCount > 0) {
+			minDelay = Math.min(minDelay, 50);
+		}
+		for (const timer of this.timers.values()) {
+			minDelay = Math.min(minDelay, Math.max(0, timer.nextFireMs - now));
+		}
+		for (const entry of this.trackedMouseWindows.values()) {
+			if ((entry.flags & 0x01 /* TME_HOVER */) !== 0 && !entry.hoverSent) {
+				minDelay = Math.min(minDelay, Math.max(0, entry.lastMoveTime + entry.hoverTime - now));
+			}
+		}
+		return minDelay;
+	}
+
+	// Releases held virtual keys (Shift, Ctrl, Alt, etc.) when the browser window
+	// loses focus or the tab is hidden so modifiers never stay stuck in HLE apps.
+	clearKeyState(emitKeyUp = false): void {
+		let anyDown = this.altTapVk !== 0;
+		if (!anyDown) {
+			for (let vk = 0; vk < 256; vk++) {
+				if ((this.keyState[vk] & 0x80) !== 0) {
+					anyDown = true;
+					break;
+				}
+			}
+		}
+		if (!anyDown) return;
+
+		const targetHwnd = this.focusHwnd || this.activeHwnd || 0;
+		const now = (Date.now() - this.startTimeMs) >>> 0;
+		const genericShiftDown = (this.keyState[0x10] & 0x80) !== 0;
+		const genericCtrlDown = (this.keyState[0x11] & 0x80) !== 0;
+		const genericAltDown = (this.keyState[0x12] & 0x80) !== 0;
+		let posted = false;
+
+		for (let vk = 0; vk < 256; vk++) {
+			const wasDown = (this.keyState[vk] & 0x80) !== 0;
+			if (!wasDown) continue;
+			if (vk === 0x14 || vk === 0x90 || vk === 0x91) {
+				this.keyState[vk] &= 0x01;
+			} else {
+				this.keyState[vk] = 0;
+			}
+			if (!emitKeyUp || targetHwnd === 0) continue;
+			if (vk === 0x01 || vk === 0x02 || vk === 0x04) continue;
+			if ((vk === 0xa0 || vk === 0xa1) && genericShiftDown) continue;
+			if ((vk === 0xa2 || vk === 0xa3) && genericCtrlDown) continue;
+			if ((vk === 0xa4 || vk === 0xa5) && genericAltDown) continue;
+			const isSys = vk === 0x12 || vk === 0x79;
+			this.messageQueue.push({
+				hwnd: targetHwnd,
+				message: isSys ? 0x0105 /* WM_SYSKEYUP */ : WM_KEYUP,
+				wParam: vk,
+				lParam: 0xc000_0001,
+				time: now,
+				ptX: this.cursorX,
+				ptY: this.cursorY,
+			});
+			posted = true;
+		}
+		this.altTapVk = 0;
+		this.captureHwnd = 0;
+		if (posted) {
+			const wasWaiting = this.waitingForMessage || this.waitingForConsoleInput;
+			this.waitingForMessage = false;
+			if (wasWaiting) this.onWake?.();
+		}
+	}
+
+	dispose(): void {
+		this.audio.dispose();
+		this.timers.clear();
+		this.trackedMouseWindows.clear();
+		this.messageQueue.length = 0;
+		this.keyState.fill(0);
+		this.altTapVk = 0;
+		this.captureHwnd = 0;
+		this.sleepUntilMs = 0;
+		this.waitHandleCount = 0;
+		this.onWake = null;
 	}
 
 	async pumpModalDialogMessages(): Promise<boolean> {
@@ -9954,6 +10070,7 @@ export class Win32HleSubsystem {
 			}
 
 			case 'SleepEx': {
+				const dwMs = this.readArg(cpu, 0) >>> 0;
 				// an alertable sleep runs queued Winsock completion routines and returns WAIT_IO_COMPLETION
 				if (this.readArg(cpu, 1) !== 0 && this.net.pendingCompletionRoutines > 0) {
 					this.net.runCompletionRoutines(cpu, (addr) => {
@@ -9962,7 +10079,24 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, 0xc0, 2);
 					return;
 				}
+				const adv = dwMs === 0 ? 1 : Math.min(dwMs, 1000);
+				this.virtualTimeOffsetMs += adv;
+				this.audio.advanceVirtualTime(adv);
 				this.returnStdcall(cpu, 0, 2);
+				if (
+					dwMs > 0 &&
+					this.interactiveMode &&
+					this.callbackDepth === 0 &&
+					this.messageQueue.length === 0
+				) {
+					for (const w of this.windows.values()) {
+						if (w.visible && w.parentHwnd === 0) {
+							this.sleepUntilMs = Math.max(this.sleepUntilMs, Date.now() + adv);
+							this.waitingForMessage = true;
+							break;
+						}
+					}
+				}
 				return;
 			}
 
@@ -9982,6 +10116,22 @@ export class Win32HleSubsystem {
 				this.virtualTimeOffsetMs += adv;
 				this.audio.advanceVirtualTime(adv);
 				this.returnStdcall(cpu, 0, 1);
+				// Yield the current frame when an interactive GUI app sleeps so
+				// PeekMessage + Sleep loops do not burn 100% of the frame budget.
+				if (
+					dwMs > 0 &&
+					this.interactiveMode &&
+					this.callbackDepth === 0 &&
+					this.messageQueue.length === 0
+				) {
+					for (const w of this.windows.values()) {
+						if (w.visible && w.parentHwnd === 0) {
+							this.sleepUntilMs = Math.max(this.sleepUntilMs, Date.now() + adv);
+							this.waitingForMessage = true;
+							break;
+						}
+					}
+				}
 				return;
 			}
 
@@ -16338,6 +16488,10 @@ export class Win32HleSubsystem {
 					if (hasWin) {
 						// Yield this frame with EIP still at the thunk so it re-enters on the next message/timer.
 						this.ensureShellDesktopAndTaskbar();
+						this.waitHandleCount = nCount;
+						if (dwMilliseconds !== 0xffff_ffff) {
+							this.sleepUntilMs = Math.max(this.sleepUntilMs, Date.now() + Math.min(dwMilliseconds, 1000));
+						}
 						this.waitingForMessage = true;
 						return;
 					}

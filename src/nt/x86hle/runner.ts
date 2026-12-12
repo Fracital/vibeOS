@@ -433,6 +433,8 @@ export class X86HleKernel {
 	// or async DOM events never interleave on the shared X86Cpu instance.
 	private cpuQueue: Promise<void> = Promise.resolve();
 	private activeStepLoopWake: (() => void) | null = null;
+	private activeStepLoopStop: (() => void) | null = null;
+	private disposed = false;
 
 	private enqueueCpuTask<T>(task: () => Promise<T>): Promise<T> {
 		const run = this.cpuQueue.then(task, task);
@@ -540,6 +542,30 @@ export class X86HleKernel {
 			},
 		});
 		this.win32.setModuleLookup(this.createModuleLookup());
+		this.win32.setWakeCallback(() => this.activeStepLoopWake?.());
+	}
+
+	clearKeyState(emitKeyUp = true): void {
+		this.win32.clearKeyState(emitKeyUp);
+	}
+
+	dispose(): void {
+		if (this.disposed) return;
+		this.disposed = true;
+		this.activeStepLoopStop?.();
+		this.activeStepLoopStop = null;
+		this.activeStepLoopWake = null;
+		this.timers.clear();
+		this.mountedBundleFiles.clear();
+		this.muiResources.clear();
+		this.muiChecked.clear();
+		this.pendingDllMains.length = 0;
+		this.pendingTlsCallbacks.length = 0;
+		this.aotPending.length = 0;
+		this.suspendedGuiThread = null;
+		this.jit?.invalidateAll();
+		this.cpu.jit.clear();
+		this.win32.dispose();
 	}
 
 	setScreenSize(width: number, height: number): void {
@@ -1301,6 +1327,8 @@ export class X86HleKernel {
 		this.win32.interactiveMode = true;
 		this.win32.waitingForMessage = false;
 		this.win32.waitingForConsoleInput = false;
+		this.win32.sleepUntilMs = 0;
+		this.win32.waitHandleCount = 0;
 		this.tickTimers(Date.now());
 
 		let steps = 0;
@@ -1454,8 +1482,38 @@ export class X86HleKernel {
 		};
 	}
 
+	// Returns -1 when the guest still has active CPU work to do this frame,
+	// a non-negative delay in ms when it is blocked waiting for a timer/sleep,
+	// or Infinity when completely idle until an external event arrives.
+	getNextIdleDelayMs(now = Date.now()): number {
+		if (this.disposed || this.win32.exited || (this.x64Cpu ? this.x64Cpu.halted : this.cpu.halted)) {
+			return Number.POSITIVE_INFINITY;
+		}
+		if (!this.win32.waitingForMessage && !this.win32.waitingForConsoleInput) {
+			return -1;
+		}
+		if (this.backgroundJit && (this.cpu.jit.pendingCompiles > 0 || (this.jit && this.jit.pendingCompiles > 0))) {
+			return -1;
+		}
+		if (
+			!this.win32.inCooperativeThread &&
+			this.threads
+				.getRunnableCooperativeThreads(this.threads.getCurrentTid())
+				.some((ct) => this.suspendedGuiThread?.thread !== ct)
+		) {
+			return -1;
+		}
+		let delay = this.win32.getNextWakeDelayMs(now);
+		for (const timer of this.timers.values()) {
+			const rem = Math.max(0, timer.lastFiredMs + timer.intervalMs - now);
+			if (rem < delay) delay = rem;
+		}
+		return delay;
+	}
+
 	// Cooperative browser/worker frame loop interleaving guest execution,
 	// WM_TIMER ticks, queued mouse/keyboard/WM_COMMAND events, and renders.
+	// Sleeps with zero rAF/timer churn when the guest is idle in GetMessage/WaitMessage.
 	stepLoop(options: X86HleStepLoopOptions = {}): X86HleStepLoopHandle {
 		const maxPerFrame = options.maxInstructionsPerFrame ?? 50_000;
 		const maxWallMs = options.maxWallMs ?? 12;
@@ -1463,6 +1521,7 @@ export class X86HleKernel {
 		let running = true;
 		let tickInFlight = false;
 		let wakeQueued = false;
+		let wakeMicrotaskQueued = false;
 		let totalSteps = 0;
 		let rafId: number | null = null;
 		let timeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -1483,6 +1542,21 @@ export class X86HleKernel {
 
 		const scheduleNext = () => {
 			if (!running) return;
+			cancelPending();
+			const idleDelay = this.getNextIdleDelayMs();
+			if (idleDelay >= 0) {
+				if (!Number.isFinite(idleDelay)) {
+					// Completely idle: wait for wakeNow() from input, resize, or network event.
+					return;
+				}
+				if (idleDelay > intervalMs) {
+					timeoutId = setTimeout(() => {
+						timeoutId = null;
+						void tick();
+					}, Math.min(idleDelay, 60_000));
+					return;
+				}
+			}
 			const g = globalThis as unknown as {
 				requestAnimationFrame?: (cb: () => void) => number;
 			};
@@ -1506,7 +1580,10 @@ export class X86HleKernel {
 				return;
 			}
 			cancelPending();
+			if (wakeMicrotaskQueued) return;
+			wakeMicrotaskQueued = true;
 			queueMicrotask(() => {
+				wakeMicrotaskQueued = false;
 				if (running && !tickInFlight) {
 					void tick();
 				}
@@ -1530,6 +1607,53 @@ export class X86HleKernel {
 			}, 0);
 		};
 
+		const onHostBlur = () => {
+			if (running) this.clearKeyState(true);
+		};
+		const onVisibilityChange = () => {
+			if (running && typeof document !== 'undefined' && document.hidden) {
+				this.clearKeyState(true);
+			}
+		};
+		if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+			window.addEventListener('blur', onHostBlur);
+		}
+		if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+			document.addEventListener('visibilitychange', onVisibilityChange);
+		}
+
+		const cleanup = (stopAudio: boolean) => {
+			running = false;
+			wakeQueued = false;
+			wakeMicrotaskQueued = false;
+			cancelPending();
+			if (yieldChannel) {
+				yieldChannel.port1.onmessage = null;
+				yieldChannel.port1.close();
+				yieldChannel.port2.close();
+			}
+			if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+				window.removeEventListener('blur', onHostBlur);
+			}
+			if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+				document.removeEventListener('visibilitychange', onVisibilityChange);
+			}
+			if (this.activeStepLoopWake === wakeNow) {
+				this.activeStepLoopWake = null;
+			}
+			if (this.activeStepLoopStop === stopLoop) {
+				this.activeStepLoopStop = null;
+			}
+			this.win32.clearKeyState(false);
+			if (stopAudio) {
+				this.win32.audio.stopAll();
+			}
+		};
+
+		const stopLoop = () => {
+			cleanup(true);
+		};
+
 		const tick = async () => {
 			if (!running || tickInFlight) return;
 			tickInFlight = true;
@@ -1540,10 +1664,7 @@ export class X86HleKernel {
 				if (!running) return;
 				if (options.onFrame) options.onFrame(frame);
 				if (frame.exited || frame.halted) {
-					running = false;
-					if (this.activeStepLoopWake === wakeNow) {
-						this.activeStepLoopWake = null;
-					}
+					cleanup(true);
 					if (options.onExit && this.loadedImage) {
 						options.onExit(this.buildRunResult(totalSteps));
 					}
@@ -1559,10 +1680,7 @@ export class X86HleKernel {
 					scheduleNext();
 				}
 			} catch (err) {
-				running = false;
-				if (this.activeStepLoopWake === wakeNow) {
-					this.activeStepLoopWake = null;
-				}
+				cleanup(true);
 				if (options.onError) {
 					options.onError(err);
 				}
@@ -1571,22 +1689,13 @@ export class X86HleKernel {
 			}
 		};
 
+		this.activeStepLoopStop?.();
 		this.activeStepLoopWake = wakeNow;
+		this.activeStepLoopStop = stopLoop;
 		scheduleNext();
 
 		return {
-			stop: () => {
-				running = false;
-				wakeQueued = false;
-				if (yieldChannel) {
-					yieldChannel.port1.onmessage = null;
-					yieldChannel.port1.close();
-				}
-				if (this.activeStepLoopWake === wakeNow) {
-					this.activeStepLoopWake = null;
-				}
-				cancelPending();
-			},
+			stop: stopLoop,
 			isRunning: () => running,
 		};
 	}
@@ -1970,6 +2079,7 @@ export class X86HleKernel {
 			ptX: 0,
 			ptY: 0,
 		});
+		this.activeStepLoopWake?.();
 	}
 
 	injectMouseEvent(hwnd: number, kind: X86HleMouseKind, x: number, y: number, buttons?: number): void {
@@ -2014,6 +2124,7 @@ export class X86HleKernel {
 			ptX: ix,
 			ptY: iy,
 		});
+		this.activeStepLoopWake?.();
 	}
 
 	// calls an export of a guest DLL loaded in the process as stdcall; null when the module or
@@ -2075,6 +2186,7 @@ export class X86HleKernel {
 			ptX: 0,
 			ptY: 0,
 		});
+		this.activeStepLoopWake?.();
 	}
 
 	injectClose(hwnd: number): void {
@@ -2091,19 +2203,22 @@ export class X86HleKernel {
 	}
 
 	async injectTabSelect(tabHwnd: number, index: number): Promise<void> {
-		return this.enqueueCpuTask(() => this.win32.selectTabControlItem(tabHwnd, index));
+		await this.enqueueCpuTask(() => this.win32.selectTabControlItem(tabHwnd, index));
+		this.activeStepLoopWake?.();
 	}
 
 	async resizeWindow(hwnd: number, width: number, height: number): Promise<void> {
-		return this.enqueueCpuTask(() => this.win32.resizeWindowFromHost(hwnd, width, height));
+		await this.enqueueCpuTask(() => this.win32.resizeWindowFromHost(hwnd, width, height));
+		this.activeStepLoopWake?.();
 	}
 
 	async resizePrimaryWindow(width: number, height: number): Promise<void> {
-		return this.enqueueCpuTask(async () => {
+		await this.enqueueCpuTask(async () => {
 			const primary = selectPrimaryWin32Window(this.win32.getWindowTreeSnapshot().windows);
 			if (!primary) return;
 			await this.win32.resizeWindowFromHost(primary.hwnd, width, height);
 		});
+		this.activeStepLoopWake?.();
 	}
 
 	registerTimer(hwnd: number, timerId: number, intervalMs: number): void {
@@ -2114,6 +2229,7 @@ export class X86HleKernel {
 			intervalMs: Math.max(10, Math.trunc(intervalMs)),
 			lastFiredMs: Date.now(),
 		});
+		this.activeStepLoopWake?.();
 	}
 
 	unregisterTimer(hwnd: number, timerId: number): void {
@@ -2172,6 +2288,7 @@ export type X86HleHostMessage =
 	| { type: 'tab-select'; hwnd: number; index: number }
 	| { type: 'resize-window'; hwnd: number; width: number; height: number }
 	| { type: 'step-frame'; maxInstructions?: number }
+	| { type: 'clear-keys' }
 	| { type: 'stop' }
 	| { type: 'vfs-response'; reqId: number; ok: boolean; data?: unknown; error?: string };
 
@@ -2243,10 +2360,14 @@ export function attachX86HleWorkerPort(
 	let activeLoop: X86HleStepLoopHandle | null = null;
 	const vfsRpc = createX86HleVfsRpcClient(port);
 
-	const stopActiveLoop = () => {
+	const stopActiveLoop = (disposeRunner = false) => {
 		if (activeLoop) {
 			activeLoop.stop();
 			activeLoop = null;
+		}
+		if (disposeRunner && activeRunner) {
+			activeRunner.dispose();
+			activeRunner = null;
 		}
 	};
 
@@ -2326,8 +2447,12 @@ export function attachX86HleWorkerPort(
 			}
 			return;
 		}
+		if (msg.type === 'clear-keys') {
+			activeRunner?.clearKeyState(true);
+			return;
+		}
 		if (msg.type === 'stop') {
-			stopActiveLoop();
+			stopActiveLoop(true);
 			return;
 		}
 		if (msg.type === 'step-frame') {
@@ -2350,7 +2475,7 @@ export function attachX86HleWorkerPort(
 			return;
 		}
 		if (msg.type === 'run-bundle') {
-			stopActiveLoop();
+			stopActiveLoop(true);
 			try {
 				const files: Record<string, Uint8Array> = {};
 				for (const [name, buf] of Object.entries(msg.files)) {
@@ -2409,7 +2534,7 @@ export function attachX86HleWorkerPort(
 			return;
 		}
 		if (msg.type === 'run-pe') {
-			stopActiveLoop();
+			stopActiveLoop(true);
 			try {
 				activeRunner = new X86HleKernel({
 					kernel,

@@ -10,6 +10,7 @@ import type { GuestMemory } from './memory';
 import type { HleImportRegistry } from './peLoader';
 
 export type OnAudioPlayCallback = (pcm: Float32Array, sampleRate: number, channels: number) => void;
+export type OnAudioStopCallback = () => void;
 
 export interface ParsedWavePcm {
 	pcm: Float32Array;
@@ -223,7 +224,9 @@ export function parseWavePcm(bytes: Uint8Array): ParsedWavePcm | null {
 export class Win32AudioEngine {
 	private readonly mem: GuestMemory;
 	private readonly imports: HleImportRegistry;
-	private readonly onAudioPlay?: OnAudioPlayCallback;
+	private onAudioPlay?: OnAudioPlayCallback;
+	private onAudioStop?: OnAudioStopCallback;
+	private disposed = false;
 	private readonly startTimeMs: number;
 	private virtualTimeOffsetMs = 0;
 
@@ -256,12 +259,86 @@ export class Win32AudioEngine {
 	constructor(
 		mem: GuestMemory,
 		imports: HleImportRegistry,
-		options: { onAudioPlay?: OnAudioPlayCallback; startTimeMs?: number } = {},
+		options: { onAudioPlay?: OnAudioPlayCallback; onAudioStop?: OnAudioStopCallback; startTimeMs?: number } = {},
 	) {
 		this.mem = mem;
 		this.imports = imports;
 		this.onAudioPlay = options.onAudioPlay;
+		this.onAudioStop = options.onAudioStop;
 		this.startTimeMs = options.startTimeMs ?? Date.now();
+	}
+
+	stopAll(): void {
+		for (const dev of this.waveOutDevs.values()) {
+			dev.paused = true;
+		}
+		for (const dsb of this.dsbObjects.values()) {
+			dsb.playing = false;
+		}
+		for (const client of this.audioClientObjects.values()) {
+			client.started = false;
+		}
+		this.onAudioStop?.();
+	}
+
+	dispose(): void {
+		if (this.disposed) return;
+		this.stopAll();
+		this.disposed = true;
+		this.onAudioPlay = undefined;
+		this.onAudioStop = undefined;
+		for (const dsb of this.dsbObjects.values()) {
+			try {
+				if (dsb.pcmAddr !== 0) this.mem.heapFree(dsb.pcmAddr);
+				this.mem.heapFree(dsb.objAddr);
+			} catch {
+				// Guest memory may already be torn down on process close.
+			}
+		}
+		for (const ds of this.dsObjects.values()) {
+			try {
+				this.mem.heapFree(ds.objAddr);
+			} catch {
+				// Ignore teardown errors.
+			}
+		}
+		for (const client of this.audioClientObjects.values()) {
+			try {
+				if (client.renderBufAddr !== 0) this.mem.heapFree(client.renderBufAddr);
+				this.mem.heapFree(client.objAddr);
+			} catch {
+				// Ignore teardown errors.
+			}
+		}
+		for (const render of this.audioRenderObjects.values()) {
+			try {
+				this.mem.heapFree(render.objAddr);
+			} catch {
+				// Ignore teardown errors.
+			}
+		}
+		for (const dev of this.mmDeviceObjects.values()) {
+			try {
+				this.mem.heapFree(dev.objAddr);
+			} catch {
+				// Ignore teardown errors.
+			}
+		}
+		for (const en of this.mmEnumObjects.values()) {
+			try {
+				this.mem.heapFree(en.objAddr);
+			} catch {
+				// Ignore teardown errors.
+			}
+		}
+		this.waveOutDevs.clear();
+		this.dsObjects.clear();
+		this.dsbObjects.clear();
+		this.avrtTasks.clear();
+		this.mmEnumObjects.clear();
+		this.mmDeviceObjects.clear();
+		this.audioClientObjects.clear();
+		this.audioRenderObjects.clear();
 	}
 
 	private readArg(cpu: X86Cpu, index: number): number {
@@ -283,6 +360,7 @@ export class Win32AudioEngine {
 	}
 
 	playWaveBytes(bytes: Uint8Array): boolean {
+		if (this.disposed) return false;
 		const parsed = parseWavePcm(bytes);
 		if (!parsed) return false;
 		if (this.onAudioPlay && parsed.pcm.length > 0) {
@@ -292,7 +370,7 @@ export class Win32AudioEngine {
 	}
 
 	playTone(freqHz: number, durationMs: number): void {
-		if (!this.onAudioPlay) return;
+		if (this.disposed || !this.onAudioPlay) return;
 		const sampleRate = 22050;
 		const clampedMs = Math.max(10, Math.min(2000, durationMs));
 		const samples = Math.floor((sampleRate * clampedMs) / 1000);
@@ -418,7 +496,7 @@ export class Win32AudioEngine {
 					const raw = this.mem.readBytes(lpData, dwBufferLength);
 					const pcm = pcmBytesToFloat32(raw, dev.bitsPerSample);
 					dev.bytesWritten = (dev.bytesWritten + dwBufferLength) >>> 0;
-					if (this.onAudioPlay && pcm.length > 0) {
+					if (!this.disposed && this.onAudioPlay && pcm.length > 0) {
 						this.onAudioPlay(pcm, dev.sampleRate, dev.channels);
 					}
 				}
@@ -695,6 +773,7 @@ export class Win32AudioEngine {
 		resolver?: AudioResourceResolver,
 	): Promise<boolean> {
 		if (pszSound === 0 || (fdwSound & SND_PURGE) !== 0) {
+			this.onAudioStop?.();
 			return true;
 		}
 
@@ -725,6 +804,7 @@ export class Win32AudioEngine {
 		if ((fdwSound & SND_FILENAME) !== 0 && resolver?.readWaveFile) {
 			const path = isWide ? this.mem.readWString(pszSound) : this.mem.readCString(pszSound);
 			const data = await resolver.readWaveFile(path);
+			if (this.disposed) return false;
 			if (data) return this.playWaveBytes(data);
 			return false;
 		}
@@ -1087,7 +1167,7 @@ export class Win32AudioEngine {
 						const gain = Math.max(0, Math.min(1, Math.pow(10, dsb.volume / 2000)));
 						for (let i = 0; i < pcm.length; i++) pcm[i] *= gain;
 					}
-					if (this.onAudioPlay && pcm.length > 0) {
+					if (!this.disposed && this.onAudioPlay && pcm.length > 0) {
 						this.onAudioPlay(pcm, dsb.sampleRate, dsb.channels);
 					}
 				}
@@ -1844,7 +1924,7 @@ export class Win32AudioEngine {
 					const byteCount = Math.min(numFrames * client.blockAlign, client.renderBufBytes);
 					const raw = this.mem.readBytes(client.renderBufAddr, byteCount);
 					const pcm = pcmBytesToFloat32(raw, client.bitsPerSample, client.isFloat);
-					if (this.onAudioPlay && pcm.length > 0) {
+					if (!this.disposed && this.onAudioPlay && pcm.length > 0) {
 						this.onAudioPlay(pcm, client.sampleRate, client.channels);
 					}
 				}

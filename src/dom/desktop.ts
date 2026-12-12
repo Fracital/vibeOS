@@ -393,6 +393,16 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// xfwm4 only hands focus to, cycles and hides windows of the current workspace;
 	// activating a window elsewhere would make src/dom/workspaces.ts switch to it.
 	const onCurrentWorkspace = (node: HTMLElement): boolean => !node.hidden && !node.classList.contains('vo-workspace-hidden');
+	const activateTopWindow = (exclude?: HTMLElement): void => {
+		const remaining = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')]
+			.filter(node => node !== exclude && !node.classList.contains('vo-window-closing') && onCurrentWorkspace(node));
+		remaining.sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex));
+		const nextTop = remaining.at(-1);
+		if(!nextTop)return;
+		const nextHandle = windowHandles.get(nextTop);
+		if(nextHandle)nextHandle.focus();
+		else nextTop.classList.add('vo-active');
+	};
 	let docklike: DocklikeTaskbar | null = null;
 	let panelPlugins: PanelManager | null = null;
 	let dismissMenus = () => {};
@@ -708,10 +718,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				if(!element.contains(restored) || isFrameTarget(restored)){
 					const holder = content.querySelector<HTMLElement>('.vo-gtk-holder');
 					if(holder)holder.focus({preventScroll: true});
-					else if(frameActivation){
+					else{
 						content.tabIndex = -1;
 						content.focus({preventScroll: true});
-					}else if(current instanceof HTMLElement && current.closest('.vo-window'))current.blur();
+					}
 				}
 			}
 			docklike?.refreshAll();
@@ -771,9 +781,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				element.remove();
 				nativeShellChanged();
 			}
-			const remaining = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')].filter(onCurrentWorkspace);
-			remaining.sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex));
-			if(remaining.length)remaining[remaining.length - 1].classList.add('vo-active');
+			activateTopWindow(element);
 			docklike?.refreshAll();
 		};
 		const releaseProcess = trackHtmlWindowProcess(spec, element, () => close(true));
@@ -792,9 +800,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				child.classList.remove('vo-active');
 				minimizedWithParent.add(child);
 			}
-			const remaining = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')].filter(onCurrentWorkspace);
-			remaining.sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex));
-			if(remaining.length)remaining[remaining.length - 1].classList.add('vo-active');
+			activateTopWindow(element);
 			docklike?.refreshAll();
 		};
 		let shadedHeight = 0;
@@ -2358,7 +2364,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}
 	};
 	window.addEventListener('blur', () => {
-		if(!applicationMenu.hidden)setMenu(false);
+		dismissMenus();
 	});
 	const createDesktopFile = async (kind: 'folder' | 'file'): Promise<void> => {
 		const name = window.prompt(kind === 'folder' ? 'New folder name:' : 'New file name:',
@@ -2525,10 +2531,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(workspaces.workspaceOf(node) !== workspace){
 				node.classList.remove('vo-active');
 				workspaces.moveTo(node, workspace);
-				const remaining = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')]
-					.filter(other => other !== node && onCurrentWorkspace(other));
-				remaining.sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex));
-				remaining.at(-1)?.classList.add('vo-active');
+				activateTopWindow(node);
 				docklike?.refreshAll();
 			}
 			if(typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y) &&
@@ -2822,6 +2825,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			event.stopPropagation();
 			return;
 		}
+		if(!xfwmAction && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === 'F4'){
+			const win = activeWindow();
+			if(win){
+				win.close();
+				event.preventDefault();
+				event.stopPropagation();
+				return;
+			}
+		}
 		const shortcuts = xfconf.getChannel('xfce4-keyboard-shortcuts');
 		if(!shortcuts['/general/enabled'])return;
 		const command = commandShortcutFor(event);
@@ -2888,6 +2900,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	};
 	document.addEventListener('keydown', desktopKeyDown, true);
 	document.addEventListener('keyup', desktopKeyUp, true);
+	window.addEventListener('blur', () => { superAlone = false; });
 	setXfwmFrameKeys(event => event.type === 'keydown' ? desktopKeyDown(event) : desktopKeyUp(event));
 
 	const onDesktopBackground = (target: EventTarget | null): boolean => target instanceof Element &&
@@ -2938,8 +2951,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	});
 	document.addEventListener('keydown', (event) => {
 		if(!keyboardGrabOwner() && event.key === 'Escape') {
-			setMenu(false);
-			desktopMenus.dismiss();
+			const hadAppMenu = !applicationMenu.hidden;
+			dismissMenus();
+			if(hadAppMenu){
+				event.preventDefault();
+				activeWindow()?.focus();
+			}
 		}
 	});
 	let desktopResizeFrame = 0;
