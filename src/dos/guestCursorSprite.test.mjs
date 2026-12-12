@@ -158,3 +158,23 @@ test('never learns a cursor cut off by the screen edge', () => {
 	}
 	assert.equal(t.getActive(), null, 'only 6 of 11 columns were ever on screen');
 });
+
+test('erases the half of an earlier cursor the guest has not cleaned up yet', () => {
+	const t = new GuestCursorSpriteTracker();
+	for (const [x, y] of [[150, 100], [40, 30], [70, 50]]) {
+		const px = desktop();
+		paint(px, x, y);
+		t.process(px, W, H, 0, H, { x, y }, true);
+	}
+	assert.ok(t.getActive());
+	// the guest has drawn the arrow at (20, 110) but only restored the bottom half at (70, 50)
+	const px = desktop();
+	const clean = new Uint32Array(px.buffer).slice();
+	paint(px, 70, 50);
+	const u = new Uint32Array(px.buffer);
+	for (let y = 60; y < 70; y++) for (let x = 70; x < 82; x++) u[y * W + x] = clean[y * W + x];
+	paint(px, 20, 110);
+	const r = t.process(px, W, H, 0, H, { x: 20, y: 110 }, true);
+	assert.ok(r.sprite);
+	assert.deepEqual(new Uint32Array(px.buffer), clean, 'no cursor pixels left at either position');
+});

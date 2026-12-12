@@ -134,6 +134,7 @@ export class GuestCursorSpriteTracker {
 				this.erased = match;
 				result.dirtyY0 = Math.min(result.dirtyY0, Math.max(0, match.oy));
 				result.dirtyY1 = Math.max(result.dirtyY1, Math.min(height, match.oy + match.sprite.height));
+				this.sweepLeftovers(fb, match.sprite, match.ox, match.oy, result);
 			} else {
 				this.erased = null;
 			}
@@ -145,7 +146,56 @@ export class GuestCursorSpriteTracker {
 		// learn on every unmatched frame: a frame taken mid-redraw yields a sprite that never
 		// matches anywhere else, and the confirmation step drops it
 		this.learnAt(fb, kx, ky);
+		if (erase && this.active) this.sweepLeftovers(fb, this.active, NaN, NaN, result);
 		return result;
+	}
+
+	// A guest that redraws its cursor while it moves leaves parts of it at earlier positions
+	// for a frame or two (a half-drawn cursor, or one a window drag painted over), which
+	// never match as a whole sprite and stayed on screen beside the host cursor. Every pixel
+	// at a recent kernel position that still shows this sprite's color (or its XOR with the
+	// background) goes back to the cached background, whether or not the rest of the sprite is
+	// there. (skipX, skipY) is the position eraseAt already handled.
+	private sweepLeftovers(
+		fb: Uint32Array,
+		s: GuestCursorSprite,
+		skipX: number,
+		skipY: number,
+		result: GuestCursorFrameResult
+	): void {
+		const bg = this.bg;
+		const valid = this.bgValid;
+		if (!bg || !valid) return;
+		const w = this.width;
+		const h = this.height;
+		for (const p of this.recent) {
+			const ox = p.x - s.hotX;
+			const oy = p.y - s.hotY;
+			if (ox === skipX && oy === skipY) continue;
+			let touched = false;
+			for (let j = 0; j < s.height; j++) {
+				const y = oy + j;
+				if (y < 0 || y >= h) continue;
+				for (let i = 0; i < s.width; i++) {
+					const si = j * s.width + i;
+					if (!s.mask[si]) continue;
+					const x = ox + i;
+					if (x < 0 || x >= w) continue;
+					const idx = y * w + x;
+					if (!valid[idx]) continue;
+					const v = fb[idx] & RGB;
+					const b = bg[idx] & RGB;
+					if (v === b) continue;
+					if (v !== s.colors[si] && v !== ((b ^ s.xors[si]) & RGB)) continue;
+					fb[idx] = bg[idx];
+					touched = true;
+				}
+			}
+			if (touched) {
+				result.dirtyY0 = Math.min(result.dirtyY0, Math.max(0, oy));
+				result.dirtyY1 = Math.max(result.dirtyY1, Math.min(h, oy + s.height));
+			}
+		}
 	}
 
 	private setActive(sprite: GuestCursorSprite | null, result: GuestCursorFrameResult): void {
