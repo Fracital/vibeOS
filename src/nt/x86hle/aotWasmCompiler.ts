@@ -200,6 +200,9 @@ export interface AotCompileResult {
 	totalInsns: number;
 	codeRvaStart: number;
 	codeRvaEnd: number;
+	// base relocations pointing into code, and how many passed plausibleCodeTrace
+	relocCandidates: number;
+	relocCandidatesKept: number;
 	blocks: AotBlockMeta[];
 }
 
@@ -1083,6 +1086,8 @@ interface DecodedBlock {
 	insnCount: number;
 	bodyCode: number[];
 	term: BlockTerminator;
+	// instructions that start with 00 00 (add [eax],al): zero-filled data decodes as these
+	zeroOps: number;
 }
 
 // Helper: check if any relocation overlaps [rva, rva + len) other than an exact 4-byte HIGHLOW at rva.
@@ -1343,9 +1348,11 @@ class BlockDecoder {
 		let insnCount = 0;
 		let term: BlockTerminator | null = null;
 
+		let zeroOps = 0;
 		while (insnCount < MAX_BLOCK_INSNS && this.rva - this.startRva < MAX_BLOCK_BYTES && this.canRead(1)) {
 			const insnStartRva = this.rva;
 			const codeMark = this.e.code.length;
+			if (this.canRead(2) && this.bytes[this.rva - this.regStart] === 0 && this.bytes[this.rva - this.regStart + 1] === 0) zeroOps++;
 
 			const res = this.decodeOneInsn();
 			if (res === 'unsupported') {
@@ -1375,6 +1382,7 @@ class BlockDecoder {
 			insnCount,
 			bodyCode: this.e.code,
 			term: term ?? { kind: 'fallthrough', nextRva: this.rva },
+			zeroOps,
 		};
 	}
 
@@ -2563,10 +2571,49 @@ function assembleWasmModule(
 
 // --- Seed discovery and CFG worklist ---
 
+// A block that ends without a terminator before the size limits stopped at an instruction the
+// decoder does not translate, a relocated opcode byte or the end of the section.
+function stoppedEarly(blk: DecodedBlock): boolean {
+	return blk.term.kind === 'fallthrough' && blk.insnCount < MAX_BLOCK_INSNS && blk.endRva - blk.startRva < MAX_BLOCK_BYTES - 16;
+}
+
+function successorRvas(blk: DecodedBlock): number[] {
+	const t = blk.term;
+	if (t.kind === 'jmp') return [t.targetRva];
+	if (t.kind === 'jcc' || t.kind === 'jecxz') return [t.targetRva, t.fallthroughRva];
+	if (t.kind === 'call') return [t.targetRva, t.returnRva];
+	if (t.kind === 'indirect_call') return [t.returnRva];
+	if (t.kind === 'fallthrough' && t.nextRva > blk.startRva) return [t.nextRva];
+	return [];
+}
+
+// Relocated pointers into code are usually function addresses (vtables, callbacks, jump
+// tables), but strings and data merged into .text decode too. A candidate is kept only when
+// every block reachable from it within `limit` blocks ends in a real terminator and none
+// decodes zero-filled bytes; anything else is treated as data and left to the run-time JIT.
+function plausibleCodeTrace(img: CodeImage, rva: number, known: Set<number>, limit = 256): boolean {
+	const local = new Set<number>();
+	const stack = [rva >>> 0];
+	let blocks = 0;
+	while (stack.length > 0 && blocks < limit) {
+		const r = stack.pop()! >>> 0;
+		if (known.has(r) || local.has(r)) continue;
+		local.add(r);
+		const reg = img.findRegion(r);
+		if (!reg) return false;
+		const blk = new BlockDecoder(img, reg, r).decode();
+		if (!blk || blk.zeroOps > 0 || stoppedEarly(blk)) return false;
+		blocks++;
+		for (const n of successorRvas(blk)) stack.push(n);
+	}
+	return blocks > 0;
+}
+
 function discoverAndCompileBlocks(
 	img: CodeImage,
 	seedRvas: number[],
 	maxBlocks: number,
+	candidateRvas: number[] = [],
 ): AotCompileResult | null {
 	const visited = new Set<number>();
 	const worklist: number[] = [];
@@ -2579,6 +2626,15 @@ function discoverAndCompileBlocks(
 	};
 
 	for (const rva of seedRvas) pushSeed(rva);
+	let candidatesKept = 0;
+	for (const rva of candidateRvas) {
+		const u = rva >>> 0;
+		if (visited.has(u) || !img.contains(u, 1)) continue;
+		if (plausibleCodeTrace(img, u, visited)) {
+			pushSeed(u);
+			candidatesKept++;
+		}
+	}
 
 	// Scan executable regions for Win32 x86-32 function prologues
 	for (const reg of img.regions) {
@@ -2655,6 +2711,8 @@ function discoverAndCompileBlocks(
 		totalInsns,
 		codeRvaStart: img.rvaStart,
 		codeRvaEnd: img.rvaEnd,
+		relocCandidates: candidateRvas.length,
+		relocCandidatesKept: candidatesKept,
 		blocks: decodedBlocks.map((b) => ({
 			startRva: b.startRva,
 			endRva: b.endRva,
@@ -2691,7 +2749,10 @@ export function compileCodeRegionToAotWasm(
 
 export function compilePeToAotWasm(
 	peBytes: Uint8Array,
-	options: { maxBlocks?: number } = {},
+	// relocSeeds: also start from base relocations whose target lies in executable code
+	// (filtered by plausibleCodeTrace), which reaches vtable methods and callbacks that no
+	// direct call or export names
+	options: { maxBlocks?: number; relocSeeds?: boolean } = {},
 ): AotCompileResult | null {
 	let info;
 	try {
@@ -2799,5 +2860,16 @@ export function compilePeToAotWasm(
 	}
 
 	const img = new CodeImage(regions, preferredImageBase, relocRvas, hasRelocs);
-	return discoverAndCompileBlocks(img, seeds, options.maxBlocks ?? DEFAULT_MAX_BLOCKS);
+	const candidates: number[] = [];
+	if (options.relocSeeds) {
+		for (const site of relocRvas) {
+			const off = rvaToFileOffset(site, info.sections);
+			if (off === null || off + 4 > peBytes.byteLength) continue;
+			const va = view.getUint32(off, true);
+			const rva = (va - preferredImageBase) >>> 0;
+			if (va >= preferredImageBase && img.contains(rva, 1)) candidates.push(rva);
+		}
+		candidates.sort((a, b) => a - b);
+	}
+	return discoverAndCompileBlocks(img, seeds, options.maxBlocks ?? DEFAULT_MAX_BLOCKS, candidates);
 }

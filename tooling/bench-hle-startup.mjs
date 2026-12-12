@@ -42,6 +42,10 @@ const argValue = (name, fallback) => {
 // cannot break a run partway through
 const srcRoot = resolve(argValue('src-root', repoRoot));
 const cacheDir = resolve(argValue('cache', join(homedir(), '.cache/vibeos-hle-bench')).replace(/^~/, homedir()));
+// --aot-dir serves the AOT catalog (index.json and <sha256>.wasm.br) from a local build of
+// tooling/build-aot-wasm-corpus.mjs instead of the edge copy; --aot-dir=none disables AOT
+const aotDirArg = argValue('aot-dir', '');
+const AOT_EDGE_BASE = 'https://pages.eli.gift/vibedos/catalogs/aot/';
 
 // --- shared: disk-cached fetch ------------------------------------------------
 
@@ -56,6 +60,11 @@ function installCachedFetch() {
 			return new Response(null, { status: 404 });
 		}
 		if (!/^https?:/.test(url)) return realFetch(input, init);
+		if (aotDirArg && url.startsWith(AOT_EDGE_BASE)) {
+			const local = join(resolve(aotDirArg.replace(/^~/, homedir())), url.slice(AOT_EDGE_BASE.length).split('?')[0]);
+			if (aotDirArg !== 'none' && existsSync(local)) return new Response(readFileSync(local), { status: 200 });
+			return new Response(null, { status: 404 });
+		}
 		const key = createHash('sha256').update(url).digest('hex');
 		const bodyPath = join(cacheDir, 'http', key);
 		const missPath = `${bodyPath}.404`;
@@ -843,7 +852,7 @@ async function runParent() {
 	const t0 = Date.now();
 	const runOne = (target) =>
 		new Promise((done) => {
-			const child = fork(import.meta.filename, ['--worker', `--cache=${cacheDir}`, `--budget-ms=${budgetMs}`, `--src-root=${srcRoot}`, `--hle-opts=${JSON.stringify(hleOptions)}`], {
+			const child = fork(import.meta.filename, ['--worker', `--cache=${cacheDir}`, `--budget-ms=${budgetMs}`, `--src-root=${srcRoot}`, `--hle-opts=${JSON.stringify(hleOptions)}`, ...(aotDirArg ? [`--aot-dir=${aotDirArg}`] : [])], {
 				execArgv: [`--max-old-space-size=${heapMb}`, '--no-warnings', '--stack-size=4000'],
 				stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
 			});
