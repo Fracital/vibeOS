@@ -43,7 +43,7 @@ import {openXfceSettings} from './xfceSettings';
 import {getKernel} from './kernel';
 import {xfconf, normalizeShortcut} from './xfconf';
 import {createXfwmEngine} from './xfwmTheme';
-import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmPlace, xfwmPlaceFrozen, frozenPlacementEnabled, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
+import {computeRestoreDragOrigin, createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, isDragButtonReleased, isWindowInteractivelyMovingOrResizing, lastUserInput, resolveDragEventPoint, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmPlace, xfwmPlaceFrozen, frozenPlacementEnabled, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
 import {installPortalFileInputHooks, registerPortalDesktopApi, registerPortalGuestFs} from '../vgtk/platform/xdgPortal';
 import * as portalGuestFs from './fsPromises';
 import type {Rect, TileMode} from './xfwmBehavior';
@@ -152,6 +152,11 @@ const create = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: strin
 // Hinted clients have their own minimum, which may be below the legacy
 // HTML frame floor (e.g. a four-column terminal).
 const hintedFrames = new WeakSet<HTMLElement>();
+const readLayoutPx = (element: HTMLElement, prop: 'left' | 'top' | 'width' | 'height', offset: number): number => {
+	if(offset !== 0)return offset;
+	const parsed = Number.parseFloat(element.style[prop]);
+	return Number.isFinite(parsed) ? parsed : offset;
+};
 const positionInsideDesktop = (element: HTMLElement, width: number, height: number, x: number, y: number, fitInside = false) => {
 	const leftMargin = workarea.left;
 	const rightBoundary = window.innerWidth - workarea.right;
@@ -161,15 +166,19 @@ const positionInsideDesktop = (element: HTMLElement, width: number, height: numb
 	const desktopWidth = Math.max(minWidth, rightBoundary - leftMargin);
 	const panelInset = workarea.top + workarea.bottom;
 	const desktopHeight = window.innerHeight;
-	const safeWidth = Math.min(Math.max(minWidth, width), desktopWidth);
-	const safeHeight = Math.min(Math.max(minHeight, height), Math.max(minHeight, desktopHeight - panelInset));
+	const rawWidth = Number.isFinite(width) && width > 0 ? width : readLayoutPx(element, 'width', element.offsetWidth);
+	const rawHeight = Number.isFinite(height) && height > 0 ? height : readLayoutPx(element, 'height', element.offsetHeight);
+	const safeWidth = Math.min(Math.max(minWidth, Number.isFinite(rawWidth) ? rawWidth : minWidth), desktopWidth);
+	const safeHeight = Math.min(Math.max(minHeight, Number.isFinite(rawHeight) ? rawHeight : minHeight), Math.max(minHeight, desktopHeight - panelInset));
 	const topMargin = workarea.top;
 	const bottomBoundary = desktopHeight - workarea.bottom;
+	const safeX = Number.isFinite(x) ? x : readLayoutPx(element, 'left', element.offsetLeft);
+	const safeY = Number.isFinite(y) ? y : readLayoutPx(element, 'top', element.offsetTop);
 	element.style.width = `${safeWidth}px`;
 	element.style.height = `${safeHeight}px`;
-	element.style.left = `${Math.min(Math.max(x, fitInside ? leftMargin : 60 - safeWidth), Math.max(leftMargin, rightBoundary - (fitInside ? safeWidth : 60)))}px`;
+	element.style.left = `${Math.min(Math.max(safeX, fitInside ? leftMargin : 60 - safeWidth), Math.max(leftMargin, rightBoundary - (fitInside ? safeWidth : 60)))}px`;
 	const maxTop = Math.max(topMargin, bottomBoundary - (fitInside ? safeHeight : titlebarHeight()));
-	element.style.top = `${fitInside && safeHeight >= desktopHeight - panelInset ? topMargin : Math.min(Math.max(y, topMargin), maxTop)}px`;
+	element.style.top = `${fitInside && safeHeight >= desktopHeight - panelInset ? topMargin : Math.min(Math.max(safeY, topMargin), maxTop)}px`;
 };
 
 // the work area as a rectangle in page coordinates
@@ -337,6 +346,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 
 	let topWindow = 100;
 	let serial = 0;
+	// Only one interactive pointer move/resize may be active at a time across the desktop.
+	let activePointerOpStop: (() => void) | null = null;
 	// raise_on_focus: the pending delayed raise
 	let raiseTimer = 0;
 	// wrap_workspaces and wrap_windows (workspaces.c, the edge windows of
@@ -460,11 +471,18 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const changed = (['top', 'right', 'bottom', 'left'] as const).some(edge => workarea[edge] !== next[edge]);
 		workarea = {...next};
 		if(changed)for(const element of windowsLayer.querySelectorAll<HTMLElement>('.vo-window')){
-			if(element.hidden)continue;
+			if(element.hidden || isWindowInteractivelyMovingOrResizing(element))continue;
 			if(element.classList.contains('vo-maximized'))fillWorkarea(element);
 			else if(!preserveHtmlWindows || element.hasAttribute('data-gtk-surface') ||
 				element.dataset.appId?.startsWith('native-') || element.querySelector('[data-native-port]'))
-				positionInsideDesktop(element,element.offsetWidth,element.offsetHeight,element.offsetLeft,element.offsetTop,true);
+				positionInsideDesktop(
+					element,
+					readLayoutPx(element, 'width', element.offsetWidth),
+					readLayoutPx(element, 'height', element.offsetHeight),
+					readLayoutPx(element, 'left', element.offsetLeft),
+					readLayoutPx(element, 'top', element.offsetTop),
+					true,
+				);
 		}
 		if(changed){gtkWmLayoutChanged();wmHostChanged();}
 		schedulePanelOcclusion();
@@ -524,6 +542,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const titlebar = create('div', 'vo-titlebar');
 		const titleIcon = create('img', 'vo-title-icon');
 		titleIcon.alt = '';
+		titleIcon.draggable = false;
 		const applicationIcon = () => {
 			const entry = extendedIdentity ? application().entry : undefined;
 			return entry?.icon ? entryIcon(entry.icon) : 'categories/24/applications-system.png';
@@ -768,9 +787,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		let onDestroy: void | (() => void);
 		let closed = false;
 		let clientPaint: ClientPaintHost | undefined;
+		let activeWindowOpStop: (() => void) | null = null;
 		const close = (force = false) => {
 			if(closed || (!force && spec.beforeClose && spec.beforeClose() === false))return;
 			closed = true;
+			activeWindowOpStop?.();
 			// Hide the entire frame synchronously before teardown removes backgrounds or surfaces
 			// so window titlebar buttons never flash without a frame behind them.
 			element.classList.add('vo-window-closing');
@@ -905,12 +926,18 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const startMove = (event: PointerEvent, handle: HTMLElement, point: PointerPoint = pagePoint, firstMotion?: PointerEvent): void => {
 			if(closed || element.classList.contains('vo-xfwm-fullscreen'))return;
 			if(maximized && !xfwmOption('/general/restore_on_move'))return;
-			const {x: startX, y: startY} = point(event);
-			let startLeft = element.offsetLeft;
-			let startTop = element.offsetTop;
+			const startPoint = point(event);
+			if(!Number.isFinite(startPoint.x) || !Number.isFinite(startPoint.y))return;
+			activePointerOpStop?.();
+			const {x: startX, y: startY} = startPoint;
+			let startLeft = readLayoutPx(element, 'left', element.offsetLeft);
+			let startTop = readLayoutPx(element, 'top', element.offsetTop);
 			focus();
-			// Capture on handle only, and defer mounting .vo-resize-shield until movement
-			// exceeds 3px so double-click-to-maximize on .vo-titlebar is never intercepted.
+			// Disable iframe pointer-events immediately on pointerdown so VM/web iframes
+			// cannot steal pointer events before the 3px drag threshold mounts .vo-resize-shield.
+			// Keep .vo-resize-shield deferred until movement exceeds 3px so double-click on
+			// .vo-titlebar is never intercepted.
+			document.body.classList.add('vo-dragging');
 			try { handle.setPointerCapture(event.pointerId); } catch { /* synthetic or detached */ }
 			const shield = create('div', 'vo-resize-shield');
 			shield.style.cursor = 'var(--vo-cursor-default, default)';
@@ -918,19 +945,22 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			let moved = false;
 			let box: HTMLElement | null = null;
 			let moving: HTMLElement = element;
-			let previous = elementRect(element);
+			let dragWidth = readLayoutPx(element, 'width', element.offsetWidth);
+			let dragHeight = readLayoutPx(element, 'height', element.offsetHeight);
+			let previous: Rect = {x: startLeft, y: startTop, width: dragWidth, height: dragHeight};
 			let pendingTile: TileMode | 'maximize' | null = null;
 			let dragArea = workareaRect();
 			let dragOthers = otherWindowRects(element);
-			let dragWidth = element.offsetWidth;
-			let dragHeight = element.offsetHeight;
 			let stopped = false;
 			let rafId = 0;
 			let pendingCoords: {x: number; y: number} | null = null;
 			const targetWindow = handle.ownerDocument.defaultView ?? window;
 			const windows = targetWindow === window ? [window] : [window, targetWindow];
+			const coordsFor = (current: PointerEvent): {x: number; y: number} | null =>
+				resolveDragEventPoint(current, targetWindow, window, handle.ownerDocument, point, pagePoint);
 			const applyMove = (x: number, y: number): void => {
-				const speed = mouseSettings.speed;
+				if(!Number.isFinite(x) || !Number.isFinite(y))return;
+				const speed = Number.isFinite(mouseSettings.speed) && mouseSettings.speed > 0 ? mouseSettings.speed : 1;
 				const dx = x - startX;
 				const dy = y - startY;
 				if(!moved){
@@ -945,24 +975,35 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 						moving = box;
 					}
 					element.classList.add('vo-xfwm-moving');
-					document.body.classList.add('vo-dragging');
 				}
 				// restore_on_move: a maximized or tiled window gets its size back
-				// under the pointer once it really moves
-				if((maximized || tiled) && Math.hypot(dx, dy) > 4){
-					const ratio = dragWidth ? (startX - element.offsetLeft) / dragWidth : 0.5;
-					const grabY = startY - element.offsetTop;
+				// under the pointer once it starts moving
+				if(maximized || tiled){
+					const beforeWidth = dragWidth;
 					if(maximized)toggleMaximize();
 					else{
 						const bounds = untile();
-						if(bounds)positionInsideDesktop(element, bounds.width, bounds.height, element.offsetLeft, element.offsetTop, true);
+						if(bounds)positionInsideDesktop(element, bounds.width, bounds.height, startLeft, startTop, true);
 					}
-					dragWidth = element.offsetWidth;
-					dragHeight = element.offsetHeight;
+					dragWidth = readLayoutPx(element, 'width', element.offsetWidth) || dragWidth;
+					dragHeight = readLayoutPx(element, 'height', element.offsetHeight) || dragHeight;
 					dragArea = workareaRect();
 					dragOthers = otherWindowRects(element);
-					startLeft = x - ratio * dragWidth - dx * speed;
-					startTop = y - grabY - dy * speed;
+					const restored = computeRestoreDragOrigin({
+						startX,
+						startY,
+						currentX: x,
+						currentY: y,
+						startLeft,
+						startTop,
+						beforeWidth,
+						afterWidth: dragWidth,
+						afterHeight: dragHeight,
+						speed,
+					});
+					startLeft = restored.startLeft;
+					startTop = restored.startTop;
+					previous = {x: Math.round(restored.anchorX), y: Math.round(restored.anchorY), width: dragWidth, height: dragHeight};
 					if(box)Object.assign(box.style, {width: element.style.width, height: element.style.height});
 				}
 				let nextX = startLeft + dx * speed;
@@ -989,12 +1030,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			};
 			const onMove = (current: PointerEvent) => {
 				if(stopped || current.pointerId !== event.pointerId)return;
-				if(current.pointerType === 'mouse' && current.buttons === 0){
+				if(isDragButtonReleased(current, event.button)){
 					flushMove();
 					stop();
 					return;
 				}
-				pendingCoords = point(current);
+				const nextCoords = coordsFor(current);
+				if(!nextCoords)return;
+				pendingCoords = nextCoords;
 				if(!rafId){
 					rafId = requestAnimationFrame(() => {
 						rafId = 0;
@@ -1007,13 +1050,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			};
 			const onCancel = (current: PointerEvent) => {
 				if(stopped || current.pointerId !== event.pointerId)return;
-				if(current.pointerType === 'mouse' && (current.buttons & 1) !== 0)return;
-				flushMove();
 				stop();
 			};
 			const onUp = (current: PointerEvent) => {
 				if(stopped || current.pointerId !== event.pointerId)return;
-				pendingCoords = point(current);
+				const nextCoords = coordsFor(current);
+				if(nextCoords)pendingCoords = nextCoords;
 				flushMove();
 				stop();
 			};
@@ -1024,6 +1066,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const stop = () => {
 				if(stopped)return;
 				stopped = true;
+				if(activePointerOpStop === stop)activePointerOpStop = null;
+				if(activeWindowOpStop === stop)activeWindowOpStop = null;
 				if(rafId){
 					cancelAnimationFrame(rafId);
 					rafId = 0;
@@ -1040,7 +1084,13 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				element.classList.remove('vo-xfwm-moving');
 				document.body.classList.remove('vo-dragging');
 				if(box){
-					positionInsideDesktop(element, element.offsetWidth, element.offsetHeight, box.offsetLeft, box.offsetTop);
+					positionInsideDesktop(
+						element,
+						readLayoutPx(element, 'width', element.offsetWidth),
+						readLayoutPx(element, 'height', element.offsetHeight),
+						readLayoutPx(box, 'left', box.offsetLeft),
+						readLayoutPx(box, 'top', box.offsetTop),
+					);
 					box.remove();
 				}
 				delete element.dataset.xfwmTileHint;
@@ -1048,6 +1098,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					if(!maximized)toggleMaximize();
 				}else if(pendingTile)tile(pendingTile);
 			};
+			activePointerOpStop = stop;
+			activeWindowOpStop = stop;
 			for(const w of windows){
 				w.addEventListener('pointermove', onMove, true);
 				w.addEventListener('pointerup', onUp, true);
@@ -1058,12 +1110,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		};
 		const startResize = (event: PointerEvent, handle: HTMLElement, edge: ResizeEdge, point: PointerPoint = pagePoint): void => {
 			if(closed || spec.resizable === false || maximized || element.classList.contains('vo-xfwm-fullscreen'))return;
+			const startPoint = point(event);
+			if(!Number.isFinite(startPoint.x) || !Number.isFinite(startPoint.y))return;
+			activePointerOpStop?.();
 			focus(true, frameFocusEnabled);
-			const {x: startX, y: startY} = point(event);
-			const left = element.offsetLeft;
-			const top = element.offsetTop;
-			const width = element.offsetWidth;
-			const height = element.offsetHeight;
+			const {x: startX, y: startY} = startPoint;
+			const left = readLayoutPx(element, 'left', element.offsetLeft);
+			const top = readLayoutPx(element, 'top', element.offsetTop);
+			const width = readLayoutPx(element, 'width', element.offsetWidth);
+			const height = readLayoutPx(element, 'height', element.offsetHeight);
 			const resizeExtents = frameExtents();
 			const minResizeWidth = spec.minWidth ?? 220;
 			const minResizeHeight = (spec.minHeight ?? 100) + 20;
@@ -1083,12 +1138,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			let pendingCoords: {x: number; y: number} | null = null;
 			const targetWindow = handle.ownerDocument.defaultView ?? window;
 			const windows = targetWindow === window ? [window] : [window, targetWindow];
+			const coordsFor = (current: PointerEvent): {x: number; y: number} | null =>
+				resolveDragEventPoint(current, targetWindow, window, handle.ownerDocument, point, pagePoint);
 			const fromLeft = edge.includes('left');
 			const fromRight = edge.includes('right');
 			const fromBottom = edge.includes('bottom');
 			const fromTop = edge.includes('top');
 			const applyResize = (x: number, y: number): void => {
-				if(maximized)return;
+				if(maximized || !Number.isFinite(x) || !Number.isFinite(y))return;
 				const dx = x - startX;
 				const dy = y - startY;
 				const desiredWidth = fromLeft ? width - dx : fromRight ? width + dx : width;
@@ -1117,13 +1174,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			};
 			const onMove = (current: PointerEvent) => {
 				if(stopped || current.pointerId !== event.pointerId)return;
-				if(current.pointerType === 'mouse' && current.buttons === 0){
+				if(isDragButtonReleased(current, event.button)){
 					flushResize();
 					stop();
 					return;
 				}
 				if(maximized)return;
-				pendingCoords = point(current);
+				const nextCoords = coordsFor(current);
+				if(!nextCoords)return;
+				pendingCoords = nextCoords;
 				if(!rafId){
 					rafId = requestAnimationFrame(() => {
 						rafId = 0;
@@ -1136,14 +1195,13 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			};
 			const onUp = (current: PointerEvent) => {
 				if(stopped || current.pointerId !== event.pointerId)return;
-				pendingCoords = point(current);
+				const nextCoords = coordsFor(current);
+				if(nextCoords)pendingCoords = nextCoords;
 				flushResize();
 				stop();
 			};
 			const onCancel = (current: PointerEvent) => {
 				if(stopped || current.pointerId !== event.pointerId)return;
-				if(current.pointerType === 'mouse' && (current.buttons & 1) !== 0)return;
-				flushResize();
 				stop();
 			};
 			const onBlur = () => {
@@ -1153,6 +1211,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const stop = () => {
 				if(stopped)return;
 				stopped = true;
+				if(activePointerOpStop === stop)activePointerOpStop = null;
+				if(activeWindowOpStop === stop)activeWindowOpStop = null;
 				if(rafId){
 					cancelAnimationFrame(rafId);
 					rafId = 0;
@@ -1169,10 +1229,18 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				element.classList.remove('vo-xfwm-resizing');
 				document.body.classList.remove('vo-resizing');
 				if(box){
-					positionInsideDesktop(element, box.offsetWidth, box.offsetHeight, box.offsetLeft, box.offsetTop);
+					positionInsideDesktop(
+						element,
+						readLayoutPx(box, 'width', box.offsetWidth),
+						readLayoutPx(box, 'height', box.offsetHeight),
+						readLayoutPx(box, 'left', box.offsetLeft),
+						readLayoutPx(box, 'top', box.offsetTop),
+					);
 					box.remove();
 				}
 			};
+			activePointerOpStop = stop;
+			activeWindowOpStop = stop;
 			for(const w of windows){
 				w.addEventListener('pointermove', onMove, true);
 				w.addEventListener('pointerup', onUp, true);
@@ -1184,6 +1252,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const move = (event: PointerEvent) => {
 				if(event.button !== 0 || closed)return;
 				if(!titlebarTarget(event.target))return;
+				event.preventDefault();
 				startMove(event, handle);
 			};
 			handle.addEventListener('pointerdown', move);
@@ -1253,7 +1322,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				return clientPaint;
 			},
 			setSize(width, height, options) {
-				if(maximized || closed)return;
+				if(maximized || closed || isWindowInteractivelyMovingOrResizing(element))return;
 				width = constrainWidth(width);
 				height = constrainHeight(height);
 				// GTK's initial configure can include an explicit client position
@@ -1271,19 +1340,28 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					})()
 					: options?.initial && spec.x == null && spec.y == null
 						? placeInitial(width, height)
-						: {x: element.offsetLeft, y: element.offsetTop};
+						: {x: readLayoutPx(element, 'left', element.offsetLeft), y: readLayoutPx(element, 'top', element.offsetTop)};
 				positionInsideDesktop(element, width, height, at.x, at.y, true);
 			},
 			setBounds(left, top, width, height) {
-				if(maximized || closed)return;
-				if(width !== element.offsetWidth)width = constrainWidth(width);
-				if(height !== element.offsetHeight)height = constrainHeight(height);
+				if(maximized || closed || isWindowInteractivelyMovingOrResizing(element))return;
+				const currentWidth = readLayoutPx(element, 'width', element.offsetWidth);
+				const currentHeight = readLayoutPx(element, 'height', element.offsetHeight);
+				if(width !== currentWidth)width = constrainWidth(width);
+				if(height !== currentHeight)height = constrainHeight(height);
 				positionInsideDesktop(element, width, height, left, top, true);
 			},
 			moveBy(dx, dy) {
-				if(maximized || closed)return;
+				if(maximized || closed || isWindowInteractivelyMovingOrResizing(element))return;
 				if(!Number.isFinite(dx) || !Number.isFinite(dy))return;
-				positionInsideDesktop(element, element.offsetWidth, element.offsetHeight, element.offsetLeft + dx, element.offsetTop + dy, true);
+				positionInsideDesktop(
+					element,
+					readLayoutPx(element, 'width', element.offsetWidth),
+					readLayoutPx(element, 'height', element.offsetHeight),
+					readLayoutPx(element, 'left', element.offsetLeft) + dx,
+					readLayoutPx(element, 'top', element.offsetTop) + dy,
+					true,
+				);
 			},
 			setTransientFor(parent) {
 				if(parent == null || parent.element === element){
@@ -2599,9 +2677,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				docklike?.refreshAll();
 			}
 			if(typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y) &&
-				!win.isMaximized() && !node.classList.contains('vo-xfwm-fullscreen')){
-				const width = node.offsetWidth || parseFloat(node.style.width) || 320;
-				const height = node.offsetHeight || parseFloat(node.style.height) || 240;
+				!win.isMaximized() && !node.classList.contains('vo-xfwm-fullscreen') && !isWindowInteractivelyMovingOrResizing(node)){
+				const width = readLayoutPx(node, 'width', node.offsetWidth) || 320;
+				const height = readLayoutPx(node, 'height', node.offsetHeight) || 240;
 				positionInsideDesktop(node, width, height, Math.round(x), Math.round(y), false);
 			}
 		},
@@ -3031,8 +3109,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const nodes = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')];
 			const regular: Array<{element: HTMLElement; w: number; h: number; x: number; y: number}> = [];
 			for(const element of nodes) {
-				if(element.classList.contains('vo-xfwm-fullscreen') || element.classList.contains('vo-maximized'))continue;
-				regular.push({element, w: element.offsetWidth, h: element.offsetHeight, x: element.offsetLeft, y: element.offsetTop});
+				if(element.classList.contains('vo-xfwm-fullscreen') || element.classList.contains('vo-maximized') || isWindowInteractivelyMovingOrResizing(element))continue;
+				regular.push({
+					element,
+					w: readLayoutPx(element, 'width', element.offsetWidth),
+					h: readLayoutPx(element, 'height', element.offsetHeight),
+					x: readLayoutPx(element, 'left', element.offsetLeft),
+					y: readLayoutPx(element, 'top', element.offsetTop),
+				});
 			}
 			for(const element of nodes) {
 				if(element.classList.contains('vo-xfwm-fullscreen')){

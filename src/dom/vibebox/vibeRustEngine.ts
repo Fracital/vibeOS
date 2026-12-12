@@ -21,6 +21,7 @@ import { VibeDosSession, fetchCachedSnapshotBytes, loadDiskSlotBytes } from './v
 import { fetchPersistedSmallAsset } from './vmBootPrefetch';
 import { PRIORITY_BLOCKING } from './vmAssetScheduler';
 import { ensureVibeHotLoaded } from '../../dos/vibeHot';
+import { computePaintedVideoRect, mapClientToGuestCoords } from '../../dos/mouseSync';
 import { domCodeToPs2Scancodes, type GuestWindowInfo, type VibeDosSplashReleaseReason } from './vibeDosProtocol';
 import type { WindowsBootSplashKind } from './osBootSplash';
 import type { RustRenderStats, RustWorkerEvent, RustWorkerRequest } from './vibeRustProtocol';
@@ -587,19 +588,22 @@ export class VibeRustSession implements VmSession {
 		// Outside Pointer Lock the host pointer's position goes to the worker in guest pixels, which
 		// puts it into the guest's own cursor position (vibeRustGuestPointer.ts), so the guest
 		// cursor sits exactly under the host one. Under Pointer Lock motion stays relative.
-		const guestXY = (ev: MouseEvent): { x: number; y: number } | null => {
+		// .vibebox-canvas uses object-fit: contain, so coordinates must map against the painted
+		// video sub-rect rather than the full letterboxed/pillarboxed canvas bounding box.
+		const guestXY = (ev: MouseEvent): { x: number; y: number; inside: boolean } | null => {
 			if (!this.canvas) return null;
 			const rect = this.canvas.getBoundingClientRect();
-			if (rect.width <= 0 || rect.height <= 0) return null;
-			return { x: ((ev.clientX - rect.left) * this.width) / rect.width, y: ((ev.clientY - rect.top) * this.height) / rect.height };
+			if (rect.width <= 0 || rect.height <= 0 || this.width <= 0 || this.height <= 0) return null;
+			return mapClientToGuestCoords(ev.clientX, ev.clientY, rect, this.width, this.height, 'contain');
 		};
 		const live = (): boolean => this.mouseEnabled && Boolean(this.worker) && this.running && !this.paused;
 		const sendLockedMove = (ev: MouseEvent): void => {
 			if (!live() || !this.canvas || document.pointerLockElement !== this.canvas) return;
 			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
 			const rect = this.canvas.getBoundingClientRect();
-			const sx = rect.width > 0 ? this.width / rect.width : 1;
-			const sy = rect.height > 0 ? this.height / rect.height : 1;
+			const painted = computePaintedVideoRect(rect, this.width, this.height, 'contain');
+			const sx = painted.width > 0 ? this.width / painted.width : 1;
+			const sy = painted.height > 0 ? this.height / painted.height : 1;
 			const dx = ev.movementX * sx;
 			const dy = ev.movementY * sy;
 			if (dx !== 0 || dy !== 0) this.send({ type: 'mouse', dx, dy, buttons: this.buttons });
@@ -610,7 +614,9 @@ export class VibeRustSession implements VmSession {
 			if (document.pointerLockElement === this.canvas) return;
 			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
 			const p = guestXY(ev);
-			if (p) this.send({ type: 'pointer', x: p.x, y: p.y, buttons: this.buttons });
+			if (!p) return;
+			if (!p.inside && this.buttons === 0) return;
+			this.send({ type: 'pointer', x: p.x, y: p.y, buttons: this.buttons });
 		};
 		const onButtons = (ev: PointerEvent): void => {
 			if (!live()) return;
@@ -675,13 +681,22 @@ export class VibeRustSession implements VmSession {
 		const canvas = this.canvas;
 		const overlay = this.overlay;
 		if (!canvas || !overlay) return;
-		overlay.style.left = `${canvas.offsetLeft}px`;
-		overlay.style.top = `${canvas.offsetTop}px`;
-		overlay.style.width = `${canvas.clientWidth}px`;
-		overlay.style.height = `${canvas.clientHeight}px`;
-		if (this.width > 0 && canvas.clientWidth > 0) {
-			this.layer?.setScale(canvas.clientWidth / this.width);
-			this.cursor.setScale(canvas.clientWidth / this.width);
+		const boxW = canvas.clientWidth;
+		const boxH = canvas.clientHeight;
+		const painted = computePaintedVideoRect(
+			{ left: 0, top: 0, width: boxW, height: boxH },
+			this.width,
+			this.height,
+			'contain'
+		);
+		overlay.style.left = `${canvas.offsetLeft + painted.left}px`;
+		overlay.style.top = `${canvas.offsetTop + painted.top}px`;
+		overlay.style.width = `${painted.width}px`;
+		overlay.style.height = `${painted.height}px`;
+		if (this.width > 0 && painted.width > 0) {
+			const scale = painted.width / this.width;
+			this.layer?.setScale(scale);
+			this.cursor.setScale(scale);
 		}
 	}
 

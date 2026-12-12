@@ -44,6 +44,7 @@ import './coverageImeUsp';
 import './coverageAdvapiCrypt';
 import './coverageSetupSpool';
 import './coverageShellStreams';
+import './newdevSilent';
 
 export { listCoverage, lookupCoverage, runCoverage, setCoverageEnabled } from './apiCoverageCore';
 export type { CoverageHost } from './apiCoverageCore';

@@ -219,6 +219,7 @@ pub struct HwCursor {
 	pub hot_y: i32,
 	pub width: u32,
 	pub height: u32,
+	pub revision: u64,
 	pub rgba: Option<Vec<u8>>,
 }
 
@@ -715,6 +716,7 @@ impl Svga {
 		self.hw_cursor.height = height;
 		self.hw_cursor.hot_x = hot_x;
 		self.hw_cursor.hot_y = hot_y;
+		self.hw_cursor.revision = self.hw_cursor.revision.wrapping_add(1);
 		self.hw_cursor.rgba = rgba;
 		if !self.host_dom_cursor_active && (had_visible || (visible && self.hw_cursor.rgba.is_some())) {
 			self.mark_full_dirty();
@@ -870,7 +872,7 @@ impl Svga {
 					| (((oy as u64) & 0xFFFF) << 16)
 					| (((self.hw_cursor.width as u64) & 0xFFFF) << 32)
 					| (((self.hw_cursor.height as u64) & 0xFFFF) << 48);
-				hash = hash.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ cursor_sig;
+				hash = hash.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ cursor_sig ^ self.hw_cursor.revision;
 			}
 		}
 		hash
@@ -929,6 +931,7 @@ impl Svga {
 				hot_y: hc["hotY"].as_i64().unwrap_or(0) as i32,
 				width: num(hc, "width") as u32,
 				height: num(hc, "height") as u32,
+				revision: self.hw_cursor.revision.wrapping_add(1),
 				rgba: if hc["rgba"].is_string() {
 					Some(b64(&hc["rgba"]))
 				} else if let Some(a) = hc["rgba"].as_array() {

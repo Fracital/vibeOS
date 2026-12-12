@@ -160,3 +160,72 @@ test('.cur and .ani decode: BGRA to RGBA, hot spot, rates and sequence', () => {
 	assert.deepEqual(parsed.rates, [2, 4, 5]);
 	assert.deepEqual([...parsed.frames[1].rgba.subarray(0, 4)], [0, 255, 0, 255]);
 });
+
+test('single-cursor suppression blanks Win10 SURFACE bitmaps while host DOM cursor is active and restores on capture', () => {
+	const ram = new Uint8Array(16 * 4096);
+	const pdPa = 0x1000;
+	const ptPa = 0x2000;
+	const curPa = 0x3000;
+	const curVa = 0xa0003000;
+	const maskPa = 0x4000;
+	const maskVa = 0xa0004000;
+	const colorPa = 0x5000;
+	const colorVa = 0xa0005000;
+	const surfPa = 0x6000;
+	const pairPa = 0x7000;
+
+	// Minimal 32-bit page directory + page table mapping CURSOR, mask bits, and color bits.
+	w32(ram, pdPa + ((curVa >>> 22) & 0x3ff) * 4, ptPa | 1);
+	w32(ram, ptPa + ((curVa >>> 12) & 0x3ff) * 4, curPa | 1);
+	w32(ram, ptPa + ((maskVa >>> 12) & 0x3ff) * 4, maskPa | 1);
+	w32(ram, ptPa + ((colorVa >>> 12) & 0x3ff) * 4, colorPa | 1);
+
+	const hbmMask = (5 << 16) | 0x0001;
+	const hbmColor = (5 << 16) | 0x0002;
+	w32(ram, curPa + 0x18, curVa); // self pointer
+	w32(ram, curPa + 0x20, 32512); // OCR_NORMAL
+	w32(ram, curPa + 0x24, 0x0001c001); // atomModName | RT_CURSOR << 16
+	w32(ram, curPa + 0x2c, 0); // flags (static cursor)
+	w32(ram, curPa + 0x34, hbmMask);
+	w32(ram, curPa + 0x38, hbmColor);
+
+	ram.fill(0x55, maskPa, maskPa + 64);
+	ram.fill(0xaa, colorPa, colorPa + 64);
+
+	// SURFACE headers for mask (double-height AND+XOR) and color.
+	w32(ram, surfPa, hbmMask);
+	w32(ram, surfPa + 20, hbmMask);
+	w32(ram, surfPa + 32, 16);
+	w32(ram, surfPa + 36, 32);
+	w32(ram, surfPa + 40, 64);
+	w32(ram, surfPa + 44, maskVa);
+
+	w32(ram, surfPa + 0x100, hbmColor);
+	w32(ram, surfPa + 0x100 + 20, hbmColor);
+	w32(ram, surfPa + 0x100 + 32, 16);
+	w32(ram, surfPa + 0x100 + 36, 16);
+	w32(ram, surfPa + 0x100 + 40, 64);
+	w32(ram, surfPa + 0x100 + 44, colorVa);
+
+	w32(ram, pairPa, curVa);
+	w32(ram, pairPa + 4, curVa);
+	w32(ram, pairPa + 24, 320);
+	w32(ram, pairPa + 28, 240);
+
+	const st = new ModernGuestCursorState();
+	st.setHostDomCursorActive(true);
+	let shape = null;
+	for (let i = 0; i < 6; i++) shape = st.read(ram, { x: 320, y: 240 });
+	assert.equal(shape?.name, 'arrow');
+	assert.equal(st.isSuppressed(), true);
+	assert.ok(ram.subarray(maskPa, maskPa + 32).every((b) => b === 0xff));
+	assert.ok(ram.subarray(maskPa + 32, maskPa + 64).every((b) => b === 0x00));
+	assert.ok(ram.subarray(colorPa, colorPa + 64).every((b) => b === 0x00));
+
+	// Disable host DOM cursor (Pointer Lock) -> guest cursor bitmaps restored cleanly.
+	st.setHostDomCursorActive(false);
+	st.read(ram, { x: 320, y: 240 });
+	assert.equal(st.isSuppressed(), false);
+	assert.ok(ram.subarray(maskPa, maskPa + 64).every((b) => b === 0x55));
+	assert.ok(ram.subarray(colorPa, colorPa + 64).every((b) => b === 0xaa));
+});

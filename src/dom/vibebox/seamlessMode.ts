@@ -10,6 +10,12 @@ import {
 	type GuestWindowInfo,
 	type SeamlessWindowRect,
 } from '../../dos/guestWindowSync';
+import {
+	classifyBootFrame,
+	hasBottomTaskbarUi,
+	type BootFrameClass,
+	type WindowsBootSplashKind,
+} from './osBootSplash';
 
 export {
 	filterSeamlessGuestWindows,
@@ -102,6 +108,165 @@ export interface SeamlessFrameResult {
 	mode: SeamlessOverlayMode;
 	usedWindowRects: boolean;
 	windowRectCount: number;
+	/** True when the visibility safety valve intervened to prevent an invisible/black void. */
+	safetyFallbackApplied: boolean;
+}
+
+export type SeamlessBootPhase = 'inactive' | 'waiting-for-desktop' | 'active' | 'suspended-reboot';
+
+export interface SeamlessBootGuardOptions {
+	splashKind?: WindowsBootSplashKind | null;
+	/** Consecutive desktop-or-ui frames required before engaging seamless compositing (default 2). */
+	confirmFrames?: number;
+	/** Consecutive non-desktop frames required to suspend active seamless compositing on reboot (default 2). */
+	suspendFrames?: number;
+}
+
+export interface SeamlessBootGuardFrameOptions {
+	isGraphical: boolean;
+	bootSplashVisible?: boolean;
+	screenText?: string;
+}
+
+export interface SeamlessBootGuardUpdate {
+	phase: SeamlessBootPhase;
+	prevPhase: SeamlessBootPhase;
+	changed: boolean;
+	shouldComposite: boolean;
+	frameClass: BootFrameClass;
+	statusHint: string | null;
+}
+
+/**
+ * Coordinates Seamless Mode activation and suspension across guest boot, mode-switch,
+ * BSOD, and reboot phases so seamless chroma-keying never hides a booting VM or renders
+ * a black void.
+ */
+export class SeamlessBootGuard {
+	private readonly splashKind: WindowsBootSplashKind | null;
+	private readonly confirmFrames: number;
+	private readonly suspendFrames: number;
+
+	private requested = false;
+	private phase: SeamlessBootPhase = 'inactive';
+	private desktopStable = false;
+	private desktopConfirmCount = 0;
+	private nonDesktopCount = 0;
+	private lastFrameClass: BootFrameClass = 'blank-or-cursor';
+
+	constructor(options?: SeamlessBootGuardOptions) {
+		this.splashKind = options?.splashKind ?? null;
+		this.confirmFrames = Math.max(1, Math.floor(options?.confirmFrames ?? 2));
+		this.suspendFrames = Math.max(1, Math.floor(options?.suspendFrames ?? 2));
+	}
+
+	isRequested(): boolean {
+		return this.requested;
+	}
+
+	getPhase(): SeamlessBootPhase {
+		return this.phase;
+	}
+
+	isCompositingActive(): boolean {
+		return this.phase === 'active';
+	}
+
+	getLastFrameClass(): BootFrameClass {
+		return this.lastFrameClass;
+	}
+
+	getStatusHint(): string | null {
+		if (this.phase === 'waiting-for-desktop') {
+			return 'Seamless mode waiting for desktop...';
+		}
+		if (this.phase === 'suspended-reboot') {
+			return 'Seamless mode paused during guest boot...';
+		}
+		return null;
+	}
+
+	requestEnable(): SeamlessBootPhase {
+		this.requested = true;
+		this.nonDesktopCount = 0;
+		this.phase = this.desktopStable ? 'active' : 'waiting-for-desktop';
+		return this.phase;
+	}
+
+	requestDisable(): SeamlessBootPhase {
+		this.requested = false;
+		this.nonDesktopCount = 0;
+		this.phase = 'inactive';
+		return this.phase;
+	}
+
+	reset(): void {
+		this.requested = false;
+		this.phase = 'inactive';
+		this.desktopStable = false;
+		this.desktopConfirmCount = 0;
+		this.nonDesktopCount = 0;
+		this.lastFrameClass = 'blank-or-cursor';
+	}
+
+	updateFrame(
+		frame: { width: number; height: number; rgba: Uint8ClampedArray } | null,
+		options: SeamlessBootGuardFrameOptions
+	): SeamlessBootGuardUpdate {
+		const prevPhase = this.phase;
+		const isValidFrame =
+			frame !== null &&
+			Number.isFinite(frame.width) &&
+			Number.isFinite(frame.height) &&
+			frame.width > 0 &&
+			frame.height > 0 &&
+			frame.rgba.length >= frame.width * frame.height * 4;
+
+		const frameClass: BootFrameClass = isValidFrame
+			? classifyBootFrame(frame, options.isGraphical, this.splashKind, options.screenText)
+			: 'blank-or-cursor';
+		this.lastFrameClass = frameClass;
+
+		const bootSplashVisible = Boolean(options.bootSplashVisible);
+		const isDesktopReady = !bootSplashVisible && options.isGraphical && frameClass === 'desktop-or-ui';
+
+		if (isDesktopReady) {
+			this.nonDesktopCount = 0;
+			this.desktopConfirmCount++;
+			if (this.desktopConfirmCount >= this.confirmFrames) {
+				this.desktopStable = true;
+				if (this.requested && this.phase !== 'active') {
+					this.phase = 'active';
+				}
+			}
+		} else {
+			this.desktopConfirmCount = 0;
+			// Immediately suspend on BSOD, boot splash overlay, or text-mode reboot so errors
+			// and boot progress are never obscured by stale seamless masking.
+			const immediateSuspend =
+				frameClass === 'bsod-or-error' || bootSplashVisible || !options.isGraphical;
+			this.nonDesktopCount++;
+			if (immediateSuspend || this.nonDesktopCount >= this.suspendFrames) {
+				this.desktopStable = false;
+				if (this.requested && this.phase === 'active') {
+					this.phase = 'suspended-reboot';
+				}
+			}
+		}
+
+		if (!this.requested) {
+			this.phase = 'inactive';
+		}
+
+		return {
+			phase: this.phase,
+			prevPhase,
+			changed: this.phase !== prevPhase,
+			shouldComposite: this.phase === 'active',
+			frameClass,
+			statusHint: this.getStatusHint(),
+		};
+	}
 }
 
 export interface RectLike {
@@ -252,6 +417,44 @@ function clampTaskbarHeight(height: number, taskbarHeightPx: number): number {
 	if (height <= 1) return 0;
 	const raw = Math.max(0, Math.floor(taskbarHeightPx));
 	return Math.min(height - 1, raw);
+}
+
+const NEAR_BLACK_WALLPAPER_THRESHOLD = 14;
+const DARK_WALLPAPER_MAX_TOLERANCE = 12;
+const SAFETY_VALVE_TRANSPARENT_RATIO = 0.98;
+
+function isNearBlackColor(r: number, g: number, b: number): boolean {
+	return (
+		r <= NEAR_BLACK_WALLPAPER_THRESHOLD &&
+		g <= NEAR_BLACK_WALLPAPER_THRESHOLD &&
+		b <= NEAR_BLACK_WALLPAPER_THRESHOLD
+	);
+}
+
+function hasVisibleTaskbarPixels(
+	rgba: Uint8ClampedArray,
+	width: number,
+	height: number,
+	taskbarTopY: number
+): boolean {
+	if (taskbarTopY >= height || width <= 0 || height <= 0) return false;
+	if (width >= 64 && height >= 64 && hasBottomTaskbarUi({ width, height, rgba })) {
+		return true;
+	}
+	const stepX = Math.max(1, Math.floor(width / 80));
+	const stepY = Math.max(1, Math.floor((height - taskbarTopY) / 16));
+	let litPixels = 0;
+	for (let y = taskbarTopY; y < height; y += stepY) {
+		const rowOff = y * width;
+		for (let x = 0; x < width; x += stepX) {
+			const off = (rowOff + x) * 4;
+			if (rgba[off] > 40 || rgba[off + 1] > 40 || rgba[off + 2] > 40) {
+				litPixels++;
+				if (litPixels >= 8) return true;
+			}
+		}
+	}
+	return false;
 }
 
 /**
@@ -428,11 +631,56 @@ export class SeamlessCompositor {
 	}
 
 	/**
+	 * Alias for processFrame() for callers using compositeFrame naming.
+	 */
+	compositeFrame(
+		rgba: Uint8ClampedArray,
+		width: number,
+		height: number,
+		windowRects?: readonly SeamlessWindowRect[] | null
+	): SeamlessFrameResult {
+		return this.processFrame(rgba, width, height, windowRects);
+	}
+
+	private applyRawOpaqueFallback(
+		rgba: Uint8ClampedArray,
+		width: number,
+		height: number,
+		taskbarTopY: number,
+		wallpaperColor: WallpaperColorSample,
+		windowRectCount: number
+	): SeamlessFrameResult {
+		const pixelCount = width * height;
+		this.usingWindowRects = false;
+		this.taskbarTopY = taskbarTopY;
+		this.alphaMask.fill(255);
+		for (let i = 0; i < pixelCount; i++) {
+			rgba[i * 4 + 3] = 255;
+		}
+		const fallbackResult: SeamlessFrameResult = {
+			width,
+			height,
+			taskbarTopY,
+			wallpaperColor,
+			opaquePixelCount: pixelCount,
+			transparentPixelCount: 0,
+			mode: this.mode,
+			usedWindowRects: false,
+			windowRectCount,
+			safetyFallbackApplied: true,
+		};
+		this.lastResult = fallbackResult;
+		return fallbackResult;
+	}
+
+	/**
 	 * Processes a guest RGBA framebuffer in-place.
 	 * When guest window rectangles are available (from guestWindowSync), only those
 	 * application window rectangles (plus optional taskbar) are kept opaque and all
 	 * guest desktop shell / icon pixels are made transparent (alpha = 0).
 	 * Otherwise falls back to edge flood-fill wallpaper masking with a bottom taskbar strip.
+	 * Includes dark/black wallpaper protection (Tiny 10) and a visibility safety valve
+	 * that prevents punching out >98% of the frame into an invisible/black void.
 	 */
 	processFrame(
 		rgba: Uint8ClampedArray,
@@ -440,12 +688,22 @@ export class SeamlessCompositor {
 		height: number,
 		windowRects?: readonly SeamlessWindowRect[] | null
 	): SeamlessFrameResult {
-		const pixelCount = width * height;
-		if (width <= 0 || height <= 0 || rgba.length < pixelCount * 4) {
+		const validDims =
+			Number.isFinite(width) &&
+			Number.isFinite(height) &&
+			width > 0 &&
+			height > 0;
+		const w = validDims ? Math.floor(width) : 0;
+		const h = validDims ? Math.floor(height) : 0;
+		const pixelCount = w * h;
+		if (!validDims || pixelCount <= 0 || rgba.length < pixelCount * 4) {
+			this.width = 0;
+			this.height = 0;
+			this.taskbarTopY = 0;
 			this.usingWindowRects = false;
 			const empty: SeamlessFrameResult = {
-				width: Math.max(0, width),
-				height: Math.max(0, height),
+				width: w,
+				height: h,
 				taskbarTopY: 0,
 				wallpaperColor: { r: 0, g: 0, b: 0, confidence: 0, sampleCount: 0 },
 				opaquePixelCount: 0,
@@ -453,29 +711,30 @@ export class SeamlessCompositor {
 				mode: this.mode,
 				usedWindowRects: false,
 				windowRectCount: 0,
+				safetyFallbackApplied: false,
 			};
 			this.lastResult = empty;
 			return empty;
 		}
 
 		this.ensureBuffers(pixelCount);
-		this.width = width;
-		this.height = height;
+		this.width = w;
+		this.height = h;
 
-		const taskbarH = clampTaskbarHeight(height, this.taskbarHeightPx);
-		const taskbarTopY = Math.max(0, height - taskbarH);
+		const taskbarH = clampTaskbarHeight(h, this.taskbarHeightPx);
+		const taskbarTopY = Math.max(0, h - taskbarH);
 		this.taskbarTopY = taskbarTopY;
 
 		if (this.mode === 'full') {
 			this.usingWindowRects = false;
-			const wallpaperColor = detectWallpaperColor(rgba, width, height, taskbarH);
+			const wallpaperColor = detectWallpaperColor(rgba, w, h, taskbarH);
 			this.alphaMask.fill(255);
 			for (let i = 0; i < pixelCount; i++) {
 				rgba[i * 4 + 3] = 255;
 			}
 			const fullResult: SeamlessFrameResult = {
-				width,
-				height,
+				width: w,
+				height: h,
 				taskbarTopY,
 				wallpaperColor,
 				opaquePixelCount: pixelCount,
@@ -483,6 +742,7 @@ export class SeamlessCompositor {
 				mode: 'full',
 				usedWindowRects: false,
 				windowRectCount: 0,
+				safetyFallbackApplied: false,
 			};
 			this.lastResult = fullResult;
 			return fullResult;
@@ -491,48 +751,98 @@ export class SeamlessCompositor {
 		const activeRects = windowRects !== undefined ? windowRects : this.guestWindowRects;
 		if (activeRects !== null) {
 			this.usingWindowRects = true;
-			this.taskbarTopY = height;
+			this.taskbarTopY = h;
 			const mask = this.alphaMask;
 			mask.fill(0);
 			for (let rIdx = 0; rIdx < activeRects.length; rIdx++) {
 				const r = activeRects[rIdx];
-				const x0 = Math.max(0, Math.min(width, Math.floor(r.x)));
-				const y0 = Math.max(0, Math.min(height, Math.floor(r.y)));
-				const x1 = Math.max(x0, Math.min(width, Math.ceil(r.x + r.width)));
-				const y1 = Math.max(y0, Math.min(height, Math.ceil(r.y + r.height)));
+				const x0 = Math.max(0, Math.min(w, Math.floor(r.x)));
+				const y0 = Math.max(0, Math.min(h, Math.floor(r.y)));
+				const x1 = Math.max(x0, Math.min(w, Math.ceil(r.x + r.width)));
+				const y1 = Math.max(y0, Math.min(h, Math.ceil(r.y + r.height)));
 				if (x1 <= x0 || y1 <= y0) continue;
 				for (let py = y0; py < y1; py++) {
-					mask.fill(255, py * width + x0, py * width + x1);
+					mask.fill(255, py * w + x0, py * w + x1);
 				}
 			}
 			let opaquePixelCount = 0;
 			for (let i = 0; i < pixelCount; i++) {
-				const a = mask[i];
-				rgba[i * 4 + 3] = a;
-				if (a > 0) opaquePixelCount++;
+				if (mask[i] > 0) opaquePixelCount++;
+			}
+
+			// Visibility safety valve: never render an empty/invisible void when 0 guest windows
+			// are reported (e.g. during boot, logon, or desktop with no open apps) or when >98%
+			// of the frame would disappear.
+			const transparentRatio = (pixelCount - opaquePixelCount) / pixelCount;
+			if (activeRects.length === 0 || transparentRatio > SAFETY_VALVE_TRANSPARENT_RATIO) {
+				const hasTaskbar = taskbarH > 0 && hasVisibleTaskbarPixels(rgba, w, h, taskbarTopY);
+				if (hasTaskbar) {
+					this.usingWindowRects = false;
+					this.taskbarTopY = taskbarTopY;
+					mask.fill(255, taskbarTopY * w, pixelCount);
+					opaquePixelCount = 0;
+					for (let i = 0; i < pixelCount; i++) {
+						const a = mask[i];
+						rgba[i * 4 + 3] = a;
+						if (a > 0) opaquePixelCount++;
+					}
+					const taskbarFallbackResult: SeamlessFrameResult = {
+						width: w,
+						height: h,
+						taskbarTopY,
+						wallpaperColor: { r: 0, g: 0, b: 0, confidence: 0, sampleCount: 0 },
+						opaquePixelCount,
+						transparentPixelCount: pixelCount - opaquePixelCount,
+						mode: 'mask',
+						usedWindowRects: false,
+						windowRectCount: activeRects.length,
+						safetyFallbackApplied: true,
+					};
+					this.lastResult = taskbarFallbackResult;
+					return taskbarFallbackResult;
+				}
+				return this.applyRawOpaqueFallback(
+					rgba,
+					w,
+					h,
+					taskbarTopY,
+					{ r: 0, g: 0, b: 0, confidence: 0, sampleCount: 0 },
+					activeRects.length
+				);
+			}
+
+			for (let i = 0; i < pixelCount; i++) {
+				rgba[i * 4 + 3] = mask[i];
 			}
 			const rectResult: SeamlessFrameResult = {
-				width,
-				height,
-				taskbarTopY: height,
+				width: w,
+				height: h,
+				taskbarTopY: h,
 				wallpaperColor: { r: 0, g: 0, b: 0, confidence: 0, sampleCount: 0 },
 				opaquePixelCount,
 				transparentPixelCount: pixelCount - opaquePixelCount,
 				mode: 'mask',
 				usedWindowRects: true,
 				windowRectCount: activeRects.length,
+				safetyFallbackApplied: false,
 			};
 			this.lastResult = rectResult;
 			return rectResult;
 		}
 
 		this.usingWindowRects = false;
-		const wallpaperColor = detectWallpaperColor(rgba, width, height, taskbarH);
+		const wallpaperColor = detectWallpaperColor(rgba, w, h, taskbarH);
 
 		const wr = wallpaperColor.r;
 		const wg = wallpaperColor.g;
 		const wb = wallpaperColor.b;
-		const tolSq = this.tolerance * this.tolerance;
+		const nearBlackWallpaper = isNearBlackColor(wr, wg, wb);
+		// On pure-black wallpapers (Tiny 10), tighten tolerance so dark-mode UI chrome and
+		// dark window borders (#181818-#222222) are not eaten by wallpaper flood-fill.
+		const effectiveTolerance = nearBlackWallpaper
+			? Math.min(this.tolerance, DARK_WALLPAPER_MAX_TOLERANCE)
+			: this.tolerance;
+		const tolSq = effectiveTolerance * effectiveTolerance;
 
 		const matchesWallpaper = (idx: number): boolean => {
 			const off = idx * 4;
@@ -554,8 +864,8 @@ export class SeamlessCompositor {
 			let qTail = 0;
 
 			const trySeed = (x: number, y: number): void => {
-				if (x < 0 || x >= width || y < 0 || y >= taskbarTopY) return;
-				const idx = y * width + x;
+				if (x < 0 || x >= w || y < 0 || y >= taskbarTopY) return;
+				const idx = y * w + x;
 				if (visited[idx]) return;
 				if (!matchesWallpaper(idx)) return;
 				visited[idx] = 1;
@@ -565,13 +875,13 @@ export class SeamlessCompositor {
 			// Seed from all four borders of the desktop region above the taskbar.
 			if (taskbarTopY > 0) {
 				const lastDesktopY = taskbarTopY - 1;
-				for (let x = 0; x < width; x++) {
+				for (let x = 0; x < w; x++) {
 					trySeed(x, 0);
 					trySeed(x, lastDesktopY);
 				}
 				for (let y = 1; y < lastDesktopY; y++) {
 					trySeed(0, y);
-					trySeed(width - 1, y);
+					trySeed(w - 1, y);
 				}
 			}
 
@@ -580,8 +890,8 @@ export class SeamlessCompositor {
 				mask[idx] = 0;
 				transparentPixelCount++;
 
-				const x = idx % width;
-				const y = (idx - x) / width;
+				const x = idx % w;
+				const y = (idx - x) / w;
 
 				if (x > 0) {
 					const left = idx - 1;
@@ -590,7 +900,7 @@ export class SeamlessCompositor {
 						queue[qTail++] = left;
 					}
 				}
-				if (x + 1 < width) {
+				if (x + 1 < w) {
 					const right = idx + 1;
 					if (!visited[right] && matchesWallpaper(right)) {
 						visited[right] = 1;
@@ -598,14 +908,14 @@ export class SeamlessCompositor {
 					}
 				}
 				if (y > 0) {
-					const up = idx - width;
+					const up = idx - w;
 					if (!visited[up] && matchesWallpaper(up)) {
 						visited[up] = 1;
 						queue[qTail++] = up;
 					}
 				}
 				if (y + 1 < taskbarTopY) {
-					const down = idx + width;
+					const down = idx + w;
 					if (!visited[down] && matchesWallpaper(down)) {
 						visited[down] = 1;
 						queue[qTail++] = down;
@@ -613,7 +923,7 @@ export class SeamlessCompositor {
 				}
 			}
 		} else {
-			const desktopPixelLimit = taskbarTopY * width;
+			const desktopPixelLimit = taskbarTopY * w;
 			for (let idx = 0; idx < desktopPixelLimit; idx++) {
 				if (matchesWallpaper(idx)) {
 					mask[idx] = 0;
@@ -627,13 +937,63 @@ export class SeamlessCompositor {
 			}
 		}
 
+		// Visibility safety valve:
+		// 1) If >98% of the entire frame would be keyed out to transparent/empty, or
+		// 2) On a near-black wallpaper where >98% of the desktop area is transparent AND the
+		//    bottom taskbar strip has no visible lit UI (blank black boot / mode-switch frame),
+		// never render an invisible/black void.
+		const transparentRatio = transparentPixelCount / pixelCount;
+		const desktopPixelCount = taskbarTopY * w;
+		const desktopTransparentRatio =
+			desktopPixelCount > 0 ? transparentPixelCount / desktopPixelCount : 1;
+		const hasTaskbar = taskbarH > 0 && hasVisibleTaskbarPixels(rgba, w, h, taskbarTopY);
+
+		if (
+			transparentRatio > SAFETY_VALVE_TRANSPARENT_RATIO ||
+			(nearBlackWallpaper && desktopTransparentRatio > SAFETY_VALVE_TRANSPARENT_RATIO && !hasTaskbar)
+		) {
+			if (hasTaskbar) {
+				// Live dark-wallpaper desktop (e.g. Tiny 10) with a visible taskbar and no open windows:
+				// preserve the bottom taskbar strip + any non-black desktop UI pixels.
+				mask.fill(255, desktopPixelCount, pixelCount);
+				let opaquePixelCount = 0;
+				for (let i = 0; i < pixelCount; i++) {
+					if (i < desktopPixelCount && mask[i] === 0) {
+						const off = i * 4;
+						if (rgba[off] > 18 || rgba[off + 1] > 18 || rgba[off + 2] > 18) {
+							mask[i] = 255;
+						}
+					}
+					const a = mask[i];
+					rgba[i * 4 + 3] = a;
+					if (a > 0) opaquePixelCount++;
+				}
+				const safeTaskbarResult: SeamlessFrameResult = {
+					width: w,
+					height: h,
+					taskbarTopY,
+					wallpaperColor,
+					opaquePixelCount,
+					transparentPixelCount: pixelCount - opaquePixelCount,
+					mode: 'mask',
+					usedWindowRects: false,
+					windowRectCount: 0,
+					safetyFallbackApplied: true,
+				};
+				this.lastResult = safeTaskbarResult;
+				return safeTaskbarResult;
+			}
+
+			return this.applyRawOpaqueFallback(rgba, w, h, taskbarTopY, wallpaperColor, 0);
+		}
+
 		for (let i = 0; i < pixelCount; i++) {
 			rgba[i * 4 + 3] = mask[i];
 		}
 
 		const result: SeamlessFrameResult = {
-			width,
-			height,
+			width: w,
+			height: h,
 			taskbarTopY,
 			wallpaperColor,
 			opaquePixelCount: pixelCount - transparentPixelCount,
@@ -641,6 +1001,7 @@ export class SeamlessCompositor {
 			mode: 'mask',
 			usedWindowRects: false,
 			windowRectCount: 0,
+			safetyFallbackApplied: false,
 		};
 		this.lastResult = result;
 		return result;

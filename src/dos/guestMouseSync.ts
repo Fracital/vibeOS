@@ -36,8 +36,9 @@ const KNOWN_WINNT_WIN32K_OFFSETS: readonly number[] = [
 ];
 
 const KNOWN_WINXP_WIN32K_OFFSETS: readonly number[] = [
-	0x0387ba38, // Windows XP SP3 (gptCursorAsync)
+	0x041d3a38, // Windows XP SP3 (snapshot regenerated 2026-12-12)
 	0x0383ca38, // Windows XP SP3 (snapshot regenerated 2026-12-11)
+	0x0387ba38, // Windows XP SP3 (gptCursorAsync)
 ];
 
 // 10-byte constant header immediately preceding USER.EXE ptCursor across Win 1.01..Win ME.
@@ -283,17 +284,32 @@ function scanWin16User(ram: Uint8Array, w: number, h: number): number {
 	return -1;
 }
 
-function validateWinXpWin32kAt(ram: Uint8Array, addr: number, w: number, h: number, slack = 0): boolean {
+function validateWinXpWin32kAt(
+	ram: Uint8Array,
+	addr: number,
+	w: number,
+	h: number,
+	slack = 0,
+	strictClip = true,
+): boolean {
 	if (addr < 16 || addr + 56 > ram.length || (addr & 3) !== 0) return false;
 	// Windows XP win32k!gptCursorAsync layout:
 	// -16..-4: four zero dwords
 	// +0: x (0 <= x < w), +4: y (0 <= y < h), +8: gtimeCursorAsync (> 0)
 	// +12..+28: live flag, queue pointer, and a time stamp and point win32k writes while it
 	// processes a move (seen as +20/+24 = 440, 372 and +28 = a time stamp), so not checked
-	// +32..+44: four zero dwords (including grcCursorClip.left=0, top=0 at +40/+44)
-	// +48: grcCursorClip.right === w, +52: grcCursorClip.bottom === h
-	if (readI32(ram, addr + 48) !== w || readI32(ram, addr + 52) !== h) return false;
-	if (readI32(ram, addr + 40) !== 0 || readI32(ram, addr + 44) !== 0) return false;
+	// +32..+36: two zero dwords
+	// +40..+52: grcCursorClip (left, top, right, bottom); full screen (0, 0, w, h) on initial
+	// detection, or any valid sub-rect during ongoing validation so ClipCursor() does not drop sync.
+	const clipL = readI32(ram, addr + 40);
+	const clipT = readI32(ram, addr + 44);
+	const clipR = readI32(ram, addr + 48);
+	const clipB = readI32(ram, addr + 52);
+	if (strictClip) {
+		if (clipL !== 0 || clipT !== 0 || clipR !== w || clipB !== h) return false;
+	} else {
+		if (clipL < 0 || clipT < 0 || clipR > w || clipB > h || clipR <= clipL || clipB <= clipT) return false;
+	}
 	const x = readI32(ram, addr);
 	const y = readI32(ram, addr + 4);
 	if (x < -slack || x >= w + slack || y < -slack || y >= h + slack) return false;
@@ -356,6 +372,7 @@ function validateNtFamilyAt(
 	w: number,
 	h: number,
 	slack = 0,
+	strictClip = true,
 ): boolean {
 	switch (kind) {
 		case 'winnt31-gpsi':
@@ -365,7 +382,7 @@ function validateNtFamilyAt(
 		case 'winnt-win32k':
 			return validateWinNtWin32kAt(ram, addr, w, h, slack);
 		case 'winxp-win32k':
-			return validateWinXpWin32kAt(ram, addr, w, h, slack);
+			return validateWinXpWin32kAt(ram, addr, w, h, slack, strictClip);
 		default:
 			return false;
 	}
@@ -621,7 +638,7 @@ export class GuestKernelMouseSync {
 			case 'win16-user':
 				return validateWin16UserAt(ram, target.addr, w, h, false, 1);
 			default:
-				return validateNtFamilyAt(ram, target.kind, target.addr, w, h, 1);
+				return validateNtFamilyAt(ram, target.kind, target.addr, w, h, 1, false);
 		}
 	}
 

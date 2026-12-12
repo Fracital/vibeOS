@@ -124,6 +124,33 @@ impl MouseRouter {
 		}
 	}
 
+	/// Updates the tracked guest pointer position (used when kernel-RAM sync writes coordinates
+	/// directly and sends a 1-count PS/2 nudge, so `last_pos()` stays aligned with the host cursor).
+	pub fn set_last_pos(&mut self, x: f64, y: f64) {
+		self.last_x = Some(x.max(0.0));
+		self.last_y = Some(y.max(0.0));
+	}
+
+	/// Splits a PS/2 relative delta `(dx, dy)` (PS/2 Y-up sign) into `MAX_UNACCEL_MOUSE_STEP`-bounded
+	/// micro-packets so Windows 9x/NT/2k/XP never applies ballistic pointer acceleration.
+	fn push_ps2_unaccel(chip: &mut Chipset, dx: i32, dy: i32, buttons: u8, prev_buttons: u8) {
+		let limit = MAX_UNACCEL_MOUSE_STEP.max(1);
+		let mut rx = dx;
+		let mut ry = dy;
+		if rx == 0 && ry == 0 {
+			chip.push_mouse(0, 0, buttons);
+			return;
+		}
+		while rx != 0 || ry != 0 {
+			let sx = rx.clamp(-limit, limit);
+			let sy = ry.clamp(-limit, limit);
+			rx -= sx;
+			ry -= sy;
+			let b = if rx == 0 && ry == 0 { buttons } else { prev_buttons };
+			chip.push_mouse(sx, sy, b);
+		}
+	}
+
 	/// Selects the single highest-priority active mouse transport.
 	pub fn select_transport(&self, chip: &Chipset, serial_mouse: &SerialMouse, inport_mouse: &InPortMouse, usb_tablet: &UsbTablet, vmm_dev: &VBoxVmmDev, win32k: &Win32kHle) -> MouseTransport {
 		if win32k.enabled && win32k.is_input_trapped() && chip.aux_reporting() {
@@ -207,7 +234,7 @@ impl MouseRouter {
 				};
 				let (ix, iy) = self.subpixel.add(dx, dy);
 				if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
-					t.chip.push_mouse(ix as i32, -(iy as i32), btn);
+					Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), btn, self.last_buttons);
 				}
 			}
 			MouseTransport::SerialMouse => {
@@ -699,6 +726,7 @@ pub struct ModernCursorSuppressor {
 	blanked_handles: HashSet<u32>,
 	surf_scan_at: usize,
 	blanked_chunks: Vec<BlankedChunk>,
+	suppress_retries: u32,
 }
 
 impl Default for ModernCursorSuppressor {
@@ -722,6 +750,7 @@ impl Default for ModernCursorSuppressor {
 			blanked_handles: HashSet::new(),
 			surf_scan_at: 0,
 			blanked_chunks: Vec::new(),
+			suppress_retries: 0,
 		}
 	}
 }
@@ -751,6 +780,7 @@ impl ModernCursorSuppressor {
 		self.blanked_handles.clear();
 		self.surf_scan_at = 0;
 		self.blanked_chunks.clear();
+		self.suppress_retries = 0;
 	}
 
 	fn add_object(&mut self, va: u32, id: u32, acon: bool) {
@@ -950,6 +980,10 @@ impl ModernCursorSuppressor {
 					self.phase = ScanPhase::Ready;
 					return true;
 				}
+			} else if self.candidates.len() == 1 {
+				self.pair_pa = Some(self.candidates[0]);
+				self.phase = ScanPhase::Ready;
+				return true;
 			}
 			return false;
 		}
@@ -1207,6 +1241,10 @@ impl ModernCursorSuppressor {
 	/// Applies or restores modern Windows cursor blanking based on `host_dom_cursor_active`.
 	pub fn update_suppression(&mut self, ram: &mut [u8], log_lo: u32, log_hi: u32, host_dom_cursor_active: bool) {
 		if host_dom_cursor_active {
+			if self.suppress_phase == SuppressPhase::Failed && self.suppress_retries < 4 && (log_lo != 0 || log_hi != 0) {
+				self.suppress_retries += 1;
+				self.suppress_phase = SuppressPhase::Idle;
+			}
 			if self.suppress_phase == SuppressPhase::Idle {
 				self.init_suppression(ram, log_lo, log_hi);
 			}
@@ -1230,6 +1268,17 @@ impl ModernCursorSuppressor {
 			self.clear_phys_current(ram);
 			self.suppress_phase = SuppressPhase::Restored;
 		}
+	}
+
+	/// Syncs suppression using the current logical cursor pointer stored at `pair_pa`.
+	pub fn sync_suppression(&mut self, ram: &mut [u8], host_dom_cursor_active: bool) {
+		let Some(pair_pa) = self.pair_pa else {
+			return;
+		};
+		let at = (pair_pa >> 2) + (self.ptr_bytes >> 2);
+		let lo = r32_ram(ram, at);
+		let hi = if self.ptr_bytes == 8 { r32_ram(ram, at + 1) } else { 0 };
+		self.update_suppression(ram, lo, hi, host_dom_cursor_active);
 	}
 
 	/// Advances discovery/suppression and reads the active modern Windows cursor shape.
@@ -1363,7 +1412,7 @@ impl MouseEngine {
 		self.router.host_dom_cursor_active = active;
 		svga.set_host_dom_cursor_active(active);
 		if self.modern_cursor.is_located() {
-			self.modern_cursor.update_suppression(ram, 0, 0, active);
+			self.modern_cursor.sync_suppression(ram, active);
 		}
 		self.legacy_cursor.sync(ram, root, active);
 	}
@@ -1750,5 +1799,84 @@ mod tests {
 		assert_eq!(restored, 1);
 		assert!(!legacy.is_suppressed());
 		assert_eq!(i32::from_le_bytes(ram[phys..phys + 4].try_into().unwrap()), 0);
+	}
+
+	#[test]
+	fn ps2_move_abs_splits_deltas_into_unaccelerated_steps() {
+		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+		chip.set_aux_state(true, true, Some(true));
+		let mut engine = MouseEngine::default();
+		engine.router.set_last_pos(100.0, 100.0);
+
+		let tr = {
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 800,
+				screen_h: 600,
+			};
+			engine.router.move_abs(&mut targets, 111.0, 93.0, 1)
+		};
+		assert_eq!(tr, MouseTransport::Ps2Aux);
+
+		// Drain 3-byte PS/2 packets and verify every step is within MAX_UNACCEL_MOUSE_STEP and sums to (+11, +7 Y-up).
+		let mut sum_x = 0i32;
+		let mut sum_y = 0i32;
+		let mut packets = 0usize;
+		let mut last_btn = 0u8;
+		while chip.kbd_queue_len().1 >= 3 {
+			let b0 = chip.in8(0x60);
+			let b1 = chip.in8(0x60);
+			let b2 = chip.in8(0x60);
+			let dx = if (b0 & 0x10) != 0 { (b1 as i32) - 256 } else { b1 as i32 };
+			let dy = if (b0 & 0x20) != 0 { (b2 as i32) - 256 } else { b2 as i32 };
+			assert!(dx.abs() <= MAX_UNACCEL_MOUSE_STEP, "dx {dx} exceeds MAX_UNACCEL_MOUSE_STEP");
+			assert!(dy.abs() <= MAX_UNACCEL_MOUSE_STEP, "dy {dy} exceeds MAX_UNACCEL_MOUSE_STEP");
+			sum_x += dx;
+			sum_y += dy;
+			last_btn = b0 & 7;
+			packets += 1;
+		}
+		assert!(packets >= 6, "expected multiple micro-packets, got {packets}");
+		assert_eq!((sum_x, sum_y), (11, 7));
+		assert_eq!(last_btn, 1, "button state must land on the final packet");
+	}
+
+	#[test]
+	fn svga_hw_cursor_shape_change_invalidates_tile_hash_only_when_host_cursor_inactive() {
+		let mut svga = Svga::new(4 * 1024 * 1024);
+		svga.xres = 64;
+		svga.yres = 64;
+		svga.virt_width = 64;
+		svga.bpp = 32;
+		svga.enable = DISPI_ENABLED | 0x40;
+
+		let red = vec![0xFF, 0x00, 0x00, 0xFF].repeat(16);
+		let blue = vec![0x00, 0x00, 0xFF, 0xFF].repeat(16);
+		svga.set_hw_cursor(true, 4, 4, 0, 0, Some(red));
+		svga.move_hw_cursor(10, 10);
+
+		// While host DOM cursor is active, tile hash must not include hw_cursor at all (single-cursor guarantee).
+		assert!(svga.is_host_dom_cursor_active());
+		let h_suppressed_1 = svga.rect_hash(0, 0, 64, 64);
+		svga.set_hw_cursor(true, 4, 4, 0, 0, Some(blue.clone()));
+		let h_suppressed_2 = svga.rect_hash(0, 0, 64, 64);
+		assert_eq!(h_suppressed_1, h_suppressed_2);
+
+		// When host DOM cursor is inactive (raw capture), changing shape at same position must change tile hash.
+		svga.set_host_dom_cursor_active(false);
+		let h_raw_1 = svga.rect_hash(0, 0, 64, 64);
+		svga.set_hw_cursor(true, 4, 4, 0, 0, Some(blue));
+		let h_raw_2 = svga.rect_hash(0, 0, 64, 64);
+		assert_ne!(h_raw_1, h_raw_2);
 	}
 }

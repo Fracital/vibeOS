@@ -119,6 +119,7 @@ export const WINLOGON_ERAS: readonly WinlogonEra[] = [
 ];
 
 export type WinlogonLogonStyle =
+	| 'absent'
 	| 'win31-classic'
 	| 'win9x-network'
 	| 'nt-gina'
@@ -322,11 +323,11 @@ const ERA_PROFILES: Record<WinlogonEra, WinlogonEraProfile> = {
 		userinitChain: ['progman.exe'],
 		shellExecutable: 'progman.exe',
 		shellPath: 'C:\\WINDOWS\\progman.exe',
-		logonStyle: 'win31-classic',
-		sasBannerTitle: 'Microsoft Windows 3.1',
-		sasPromptText: 'Enter your user name to start Program Manager.',
+		logonStyle: 'absent',
+		sasBannerTitle: '',
+		sasPromptText: '',
 		accentColor: '#000080',
-		backgroundCss: '#008080',
+		backgroundCss: 'transparent',
 		supportsCtrlAltDelNotice: false,
 		defaultUser: 'User',
 		defaultDomain: 'WORKGROUP',
@@ -338,11 +339,11 @@ const ERA_PROFILES: Record<WinlogonEra, WinlogonEraProfile> = {
 		userinitChain: ['explorer.exe'],
 		shellExecutable: 'explorer.exe',
 		shellPath: 'C:\\WINDOWS\\explorer.exe',
-		logonStyle: 'win9x-network',
-		sasBannerTitle: 'Welcome to Windows 95',
-		sasPromptText: 'Type a user name and password to log on to Windows.',
+		logonStyle: 'absent',
+		sasBannerTitle: '',
+		sasPromptText: '',
 		accentColor: '#000080',
-		backgroundCss: '#008080',
+		backgroundCss: 'transparent',
 		supportsCtrlAltDelNotice: false,
 		defaultUser: 'User',
 		defaultDomain: 'WORKGROUP',
@@ -354,11 +355,11 @@ const ERA_PROFILES: Record<WinlogonEra, WinlogonEraProfile> = {
 		userinitChain: ['explorer.exe'],
 		shellExecutable: 'explorer.exe',
 		shellPath: 'C:\\WINDOWS\\explorer.exe',
-		logonStyle: 'win9x-network',
-		sasBannerTitle: 'Enter Windows Password',
-		sasPromptText: 'Type your user name and password to log on to Windows 98.',
+		logonStyle: 'absent',
+		sasBannerTitle: '',
+		sasPromptText: '',
 		accentColor: '#000080',
-		backgroundCss: '#008080',
+		backgroundCss: 'transparent',
 		supportsCtrlAltDelNotice: false,
 		defaultUser: 'User',
 		defaultDomain: 'WORKGROUP',
@@ -370,11 +371,11 @@ const ERA_PROFILES: Record<WinlogonEra, WinlogonEraProfile> = {
 		userinitChain: ['explorer.exe'],
 		shellExecutable: 'explorer.exe',
 		shellPath: 'C:\\WINDOWS\\explorer.exe',
-		logonStyle: 'win9x-network',
-		sasBannerTitle: 'Enter Windows Password',
-		sasPromptText: 'Type your user name and password to log on to Windows Millennium Edition.',
+		logonStyle: 'absent',
+		sasBannerTitle: '',
+		sasPromptText: '',
 		accentColor: '#0a246a',
-		backgroundCss: '#008080',
+		backgroundCss: 'transparent',
 		supportsCtrlAltDelNotice: false,
 		defaultUser: 'User',
 		defaultDomain: 'WORKGROUP',
@@ -386,12 +387,12 @@ const ERA_PROFILES: Record<WinlogonEra, WinlogonEraProfile> = {
 		userinitChain: ['userinit.exe', 'explorer.exe'],
 		shellExecutable: 'explorer.exe',
 		shellPath: 'C:\\WINNT\\explorer.exe',
-		logonStyle: 'nt-gina',
-		sasBannerTitle: 'Windows NT Logon',
-		sasPromptText: 'Press Ctrl+Alt+Del to log on.',
+		logonStyle: 'absent',
+		sasBannerTitle: '',
+		sasPromptText: '',
 		accentColor: '#000080',
-		backgroundCss: '#004e98',
-		supportsCtrlAltDelNotice: true,
+		backgroundCss: 'transparent',
+		supportsCtrlAltDelNotice: false,
 		defaultUser: 'Administrator',
 		defaultDomain: 'VIBEOS-NT4',
 	},
@@ -402,12 +403,12 @@ const ERA_PROFILES: Record<WinlogonEra, WinlogonEraProfile> = {
 		userinitChain: ['userinit.exe', 'explorer.exe'],
 		shellExecutable: 'explorer.exe',
 		shellPath: 'C:\\WINNT\\explorer.exe',
-		logonStyle: 'nt-gina',
-		sasBannerTitle: 'Log On to Windows',
-		sasPromptText: 'Press Ctrl+Alt+Delete to begin.',
+		logonStyle: 'absent',
+		sasBannerTitle: '',
+		sasPromptText: '',
 		accentColor: '#0a246a',
-		backgroundCss: '#3a6ea5',
-		supportsCtrlAltDelNotice: true,
+		backgroundCss: 'transparent',
+		supportsCtrlAltDelNotice: false,
 		defaultUser: 'Administrator',
 		defaultDomain: 'VIBEOS-2K',
 	},
@@ -418,11 +419,11 @@ const ERA_PROFILES: Record<WinlogonEra, WinlogonEraProfile> = {
 		userinitChain: ['userinit.exe', 'explorer.exe'],
 		shellExecutable: 'explorer.exe',
 		shellPath: 'C:\\WINDOWS\\explorer.exe',
-		logonStyle: 'xp-welcome',
-		sasBannerTitle: 'Welcome',
-		sasPromptText: 'To begin, click your user name.',
+		logonStyle: 'absent',
+		sasBannerTitle: '',
+		sasPromptText: '',
 		accentColor: '#00309c',
-		backgroundCss: 'linear-gradient(180deg, #00309c 0%, #00309c 12%, #5a7edc 12.5%, #5a7edc 87.5%, #00309c 88%, #00309c 100%)',
+		backgroundCss: 'transparent',
 		supportsCtrlAltDelNotice: false,
 		defaultUser: 'User',
 		defaultDomain: 'VIBEOS-XP',
@@ -434,11 +435,11 @@ const ERA_PROFILES: Record<WinlogonEra, WinlogonEraProfile> = {
 		userinitChain: ['userinit.exe', 'explorer.exe'],
 		shellExecutable: 'explorer.exe',
 		shellPath: 'C:\\Windows\\explorer.exe',
-		logonStyle: 'aero-7',
-		sasBannerTitle: 'Windows 7',
-		sasPromptText: 'Click your user account to sign in.',
+		logonStyle: 'absent',
+		sasBannerTitle: '',
+		sasPromptText: '',
 		accentColor: '#1b5e91',
-		backgroundCss: 'radial-gradient(circle at 30% 25%, #3ea6db 0%, #1b5e91 55%, #0c2e52 100%)',
+		backgroundCss: 'transparent',
 		supportsCtrlAltDelNotice: false,
 		defaultUser: 'User',
 		defaultDomain: 'VIBEOS-7',
@@ -450,11 +451,11 @@ const ERA_PROFILES: Record<WinlogonEra, WinlogonEraProfile> = {
 		userinitChain: ['userinit.exe', 'explorer.exe'],
 		shellExecutable: 'explorer.exe',
 		shellPath: 'C:\\Windows\\explorer.exe',
-		logonStyle: 'metro-81',
-		sasBannerTitle: 'Windows 8.1',
-		sasPromptText: 'Sign in to your account.',
+		logonStyle: 'absent',
+		sasBannerTitle: '',
+		sasPromptText: '',
 		accentColor: '#005a9e',
-		backgroundCss: '#005a9e',
+		backgroundCss: 'transparent',
 		supportsCtrlAltDelNotice: false,
 		defaultUser: 'User',
 		defaultDomain: 'VIBEOS-81',
@@ -466,11 +467,11 @@ const ERA_PROFILES: Record<WinlogonEra, WinlogonEraProfile> = {
 		userinitChain: ['userinit.exe', 'explorer.exe'],
 		shellExecutable: 'explorer.exe',
 		shellPath: 'C:\\Windows\\explorer.exe',
-		logonStyle: 'fluent-10',
-		sasBannerTitle: 'Windows 10',
-		sasPromptText: 'Sign in',
+		logonStyle: 'absent',
+		sasBannerTitle: '',
+		sasPromptText: '',
 		accentColor: '#0067b8',
-		backgroundCss: 'linear-gradient(135deg, #004275 0%, #0067b8 50%, #002050 100%)',
+		backgroundCss: 'transparent',
 		supportsCtrlAltDelNotice: false,
 		defaultUser: 'User',
 		defaultDomain: 'VIBEOS-10',
@@ -482,11 +483,11 @@ const ERA_PROFILES: Record<WinlogonEra, WinlogonEraProfile> = {
 		userinitChain: ['userinit.exe', 'explorer.exe'],
 		shellExecutable: 'explorer.exe',
 		shellPath: 'C:\\Windows\\explorer.exe',
-		logonStyle: 'mica-11',
-		sasBannerTitle: 'Windows 11',
-		sasPromptText: 'Sign in',
+		logonStyle: 'absent',
+		sasBannerTitle: '',
+		sasPromptText: '',
 		accentColor: '#0067c0',
-		backgroundCss: 'radial-gradient(circle at 60% 35%, #2b6cb0 0%, #163a6b 48%, #0b1930 100%)',
+		backgroundCss: 'transparent',
 		supportsCtrlAltDelNotice: false,
 		defaultUser: 'User',
 		defaultDomain: 'VIBEOS-11',
@@ -1661,6 +1662,10 @@ export class WinlogonSessionController {
 
 	mountOverlay(container: HTMLElement): void {
 		this.unmountOverlay();
+		const profile = this.getEraProfile();
+		if (profile.logonStyle === 'absent') {
+			return;
+		}
 		const doc = container.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
 		if (!doc || typeof doc.createElement !== 'function') return;
 
@@ -1674,6 +1679,8 @@ export class WinlogonSessionController {
 		const root = doc.createElement('div');
 		root.className = 'vibe-wlx-overlay';
 		root.hidden = true;
+		root.style.display = 'none';
+		root.style.pointerEvents = 'none';
 		container.appendChild(root);
 
 		this.overlayHost = container;
@@ -1708,13 +1715,7 @@ export class WinlogonSessionController {
 		const root = this.overlayRoot;
 		if (!root) return;
 
-		const shouldShow =
-			this.state === 'LOGGED_OFF' ||
-			this.state === 'LOCKED' ||
-			this.state === 'SHUTTING_DOWN' ||
-			this.sasDialogOpen;
-
-		root.hidden = !shouldShow;
+		const profile = this.getEraProfile();
 		const clearChildren = (el: HTMLElement): void => {
 			if (typeof el.replaceChildren === 'function') {
 				el.replaceChildren();
@@ -1722,12 +1723,26 @@ export class WinlogonSessionController {
 				el.innerHTML = '';
 			}
 		};
+		if (profile.logonStyle === 'absent') {
+			root.hidden = true;
+			root.style.display = 'none';
+			root.style.pointerEvents = 'none';
+			clearChildren(root);
+			return;
+		}
+
+		const shouldShow =
+			this.state === 'LOGGED_OFF' ||
+			this.state === 'LOCKED' ||
+			this.state === 'SHUTTING_DOWN' ||
+			this.sasDialogOpen;
+
+		root.hidden = !shouldShow;
 		if (!shouldShow) {
 			clearChildren(root);
 			return;
 		}
 
-		const profile = this.getEraProfile();
 		const doc = root.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
 		if (!doc) return;
 		root.className = `vibe-wlx-overlay vibe-wlx-style-${profile.logonStyle}`;

@@ -285,6 +285,7 @@ export class ModernGuestCursorState {
 	private readonly blankedHandles = new Set<number>();
 	private surfScanAt = 0;
 	private blankedChunks: BlankedChunk[] = [];
+	private suppressRetries = 0;
 
 	setHostDomCursorActive(active: boolean | null): void {
 		this.hostDomCursorOverride = active === null ? null : Boolean(active);
@@ -306,6 +307,7 @@ export class ModernGuestCursorState {
 		this.blankedHandles.clear();
 		this.surfScanAt = 0;
 		this.blankedChunks = [];
+		this.suppressRetries = 0;
 	}
 
 	reset(): void {
@@ -487,10 +489,19 @@ export class ModernGuestCursorState {
 			}
 			this.phase = 'pairs';
 			this.scanAt = 0;
-			if (this.candidates.length > 0 && pos && this.confirmByPosition(u32, pos.x, pos.y) >= 0) {
-				this.pairPa = this.confirmByPosition(u32, pos.x, pos.y);
-				this.phase = 'ready';
-				return true;
+			if (this.candidates.length > 0) {
+				const confirmed = pos ? this.confirmByPosition(u32, pos.x, pos.y) : -1;
+				if (confirmed >= 0) {
+					this.pairPa = confirmed;
+					this.phase = 'ready';
+					return true;
+				}
+				// A single match in KNOWN_PAIR_ADDRESSES avoids a 2 GiB full-RAM pair scan before the first move.
+				if (this.candidates.length === 1 && pos === null) {
+					this.pairPa = this.candidates[0];
+					this.phase = 'ready';
+					return true;
+				}
 			}
 			return false;
 		}
@@ -698,6 +709,10 @@ export class ModernGuestCursorState {
 	private updateSuppression(ram: Uint8Array, u32: Uint32Array, logLo: number, logHi: number): void {
 		const wantBlank = this.hostDomCursorOverride ?? isHostDomCursorActive();
 		if (wantBlank) {
+			if (this.suppressPhase === 'failed' && this.suppressRetries < 4 && (logLo !== 0 || logHi !== 0)) {
+				this.suppressRetries++;
+				this.suppressPhase = 'idle';
+			}
 			if (this.suppressPhase === 'idle') {
 				this.initSuppression(ram, u32, logLo, logHi);
 			}

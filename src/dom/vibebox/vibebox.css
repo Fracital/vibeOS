@@ -1329,7 +1329,7 @@
 	outline: none;
 	line-height: 0;
 	transform-origin: center center;
-	cursor: var(--vo-cursor-default, default);
+	cursor: inherit;
 	user-select: none;
 	-webkit-user-select: none;
 	transition: filter 120ms ease;
@@ -1398,6 +1398,48 @@
 	font: 14px/16px var(--gtk-mono-font, 'Inconsolata', monospace);
 	color: #d8dee9;
 	background: #000000;
+}
+
+/* Zero cursor-reversion spots inside VM viewport and screen container:
+   every descendant inherits the guest cursor, and non-interactive overlays never catch pointer events. */
+.vibebox-viewport *,
+.vibebox-vm-viewport *,
+.vibebox-display *,
+.vibebox-screen *,
+#screen_container > *,
+#screen_container * {
+	cursor: inherit !important;
+}
+
+#screen_container.cursor-hidden,
+#screen_container.cursor-hidden *,
+.vibebox-guest-cursor-active,
+.vibebox-guest-cursor-active *,
+.vibebox-viewport.vibebox-guest-cursor-active,
+.vibebox-viewport.vibebox-guest-cursor-active *,
+.vibebox-vm-viewport.vibebox-guest-cursor-active,
+.vibebox-vm-viewport.vibebox-guest-cursor-active *,
+.vibebox-display.vibebox-guest-cursor-active,
+.vibebox-display.vibebox-guest-cursor-active *,
+.vibebox-screen.vibebox-guest-cursor-active,
+.vibebox-screen.vibebox-guest-cursor-active * {
+	cursor: none !important;
+}
+
+.vibebox-splash,
+.vibebox-splash *,
+.vibebox-os-splash,
+.vibebox-os-splash *,
+.vb-os-boot-splash,
+.vb-os-boot-splash *,
+.vb-preboot-cover,
+.vb-preboot-cover *,
+.vb-bios-stage,
+.vb-bios-stage *,
+.vibebox-restore-overlay,
+.vibebox-restore-overlay *,
+.vibebox-seamless-canvas {
+	pointer-events: none !important;
 }
 
 /* BIOS Boot Splash Overlay (pure black VirtualBox BIOS screen) */
@@ -1634,6 +1676,8 @@
 
 /* Authentic VirtualBox 7.x Top Menubar (24px crisp system face, subtle hairline bottom border) */
 .vibebox-runtime-menubar.vo-gtk-menubar {
+	display: flex;
+	flex-shrink: 0;
 	height: 24px;
 	min-height: 24px;
 	padding: 0 2px;
@@ -1646,13 +1690,18 @@
 }
 
 .vibebox-runtime-menubar .vo-gtk-menubar-item {
+	display: inline-flex;
+	align-items: center;
+	flex-shrink: 0;
 	height: 22px;
 	min-height: 22px;
 	padding: 0 8px;
 	border: 1px solid transparent;
 	border-radius: 0;
 	box-shadow: none;
+	color: inherit;
 	line-height: 20px;
+	white-space: nowrap;
 }
 
 .vibebox-runtime-menubar .vo-gtk-menubar-item:hover {
@@ -1681,6 +1730,12 @@
 	opacity: 1;
 	background: rgba(53, 132, 228, 0.2);
 	border-color: rgba(53, 132, 228, 0.65);
+}
+
+.vibebox-led.vibebox-led-seamless.vibebox-led-seamless-waiting {
+	opacity: 1;
+	background: rgba(230, 162, 60, 0.2);
+	border-color: rgba(230, 162, 60, 0.7);
 }
 
 .vibebox-led-icon {

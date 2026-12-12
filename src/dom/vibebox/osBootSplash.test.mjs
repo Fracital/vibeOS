@@ -237,11 +237,22 @@ test('createWindowsBootSplash creates non-BSOD splashes with pointer-events none
 		for (const kind of allKinds) {
 			const ctrl = createWindowsBootSplash(kind);
 			assert.equal(ctrl.kind, kind);
+			assert.equal(ctrl.isVisible(), false, `${kind} starts absent`);
+			assert.equal(ctrl.element.hidden, true, `${kind} root starts hidden`);
+			assert.equal(ctrl.element.style.display, 'none', `${kind} root display starts none`);
 			assert.equal(ctrl.element.style.pointerEvents, 'none', `${kind} root pointerEvents`);
 			assert.equal(ctrl.element.style.cursor, 'inherit', `${kind} root cursor`);
 			const stage = ctrl.element.children[0];
+			assert.equal(stage.hidden, true, `${kind} stage starts hidden`);
+			assert.equal(stage.style.display, 'none', `${kind} stage display starts none`);
 			assert.equal(stage.style.pointerEvents, 'none', `${kind} stage pointerEvents`);
 			assert.equal(stage.style.cursor, 'inherit', `${kind} stage cursor`);
+			// Normal boot and resume splash calls are clean no-ops and never cover the viewport
+			ctrl.show('Booting...');
+			ctrl.setResumeMode(true);
+			assert.equal(ctrl.isVisible(), false, `${kind} stays absent after show/setResumeMode`);
+			assert.equal(ctrl.element.hidden, true, `${kind} root stays hidden after show/setResumeMode`);
+			assert.equal(ctrl.element.style.display, 'none', `${kind} root display stays none after show/setResumeMode`);
 			// Windows NT splashes must never use a #0000aa bluescreen background
 			if (kind === 'winnt4' || kind === 'winnt35' || kind === 'winnt31') {
 				assert.notEqual(
@@ -450,10 +461,13 @@ test('osBootSplash.setError renders era-accurate Windows BugCheck screens for al
 				assert.equal(svgs.length, 1, `${kind} renders crisp SVG QR code`);
 			}
 
-			// Clearing the error restores the normal splash stage
+			// Clearing the error returns the splash to absent (hidden)
 			ctrl.setError('');
 			assert.equal(errorEl.hidden, true, `${kind} hides error container when cleared`);
-			assert.equal(stage.hidden, false, `${kind} restores normal splash stage when cleared`);
+			assert.equal(stage.hidden, true, `${kind} keeps normal splash stage hidden when cleared`);
+			assert.equal(ctrl.element.hidden, true, `${kind} hides root when error cleared`);
+			assert.equal(ctrl.element.style.display, 'none', `${kind} sets root display none when cleared`);
+			assert.equal(ctrl.isVisible(), false, `${kind} isVisible is false when cleared`);
 
 			ctrl.dispose();
 		}

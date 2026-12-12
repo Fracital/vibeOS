@@ -5,6 +5,7 @@ import '../windowContextMenu.css';
 import '../gtkMenubar.css';
 import type { DesktopAPI, DesktopWindow } from '../types';
 import { assetUrl } from '../types';
+import { isWindowInteractivelyMovingOrResizing } from '../xfwmBehavior';
 import { QMainWindow, QStatusBar } from '../../vqt/widgets';
 import {
 	STATIC_VIBEDOS_PREVIEWS,
@@ -52,6 +53,7 @@ import {
 	type VibeBoxWarningKey,
 } from './dialogs';
 import {
+	SeamlessBootGuard,
 	SeamlessCompositor,
 	alignGuestDisplaySize,
 	computeSeamlessDisplayGeometry,
@@ -1285,6 +1287,8 @@ export function launchVmRuntime(
 			const osBootSplash: WindowsBootSplashController | null = osSplashKind
 				? createWindowsBootSplash(osSplashKind)
 				: null;
+			const seamlessBootGuard = new SeamlessBootGuard({ splashKind: osSplashKind });
+			let seamlessChromeActive = false;
 			let bootProgressStatusText = 'Starting up...';
 			// called with true exactly when the Windows boot splash goes up and false at every
 			// place it comes down, so it also tells the worker to stop converting and publishing
@@ -2145,7 +2149,8 @@ export function launchVmRuntime(
 							instructions: session.getInstructionCounter(),
 							net: session.getNetCounters(),
 							vmName: cleanVmDisplayName(vm.name),
-							engineLabel: 'vibeDOS TS',
+							engineLabel:
+								vibeDosEngineOf(vm) === 'rust' ? 'vibeDOS TS (RS fallback)' : 'vibeDOS TS',
 							stateLabel,
 							paused: stats.paused,
 							uptimeMs: stats.uptimeMs,
@@ -2175,7 +2180,7 @@ export function launchVmRuntime(
 								relayLatencyMs: 0,
 							},
 							vmName: cleanVmDisplayName(vm.name),
-							engineLabel: 'vibeBox Rust',
+							engineLabel: 'vibeDOS RS',
 							stateLabel,
 							paused: stats.paused,
 							uptimeMs: stats.uptimeMs,
@@ -2200,8 +2205,10 @@ export function launchVmRuntime(
 					vmName: cleanVmDisplayName(vm.name),
 					engineLabel:
 						session instanceof VibeRustSession && session.getActiveEngine() === 'rust'
-							? 'vibeBox Rust'
-							: 'vibeDOS TS',
+							? 'vibeDOS RS'
+							: vibeDosEngineOf(vm) === 'rust'
+								? 'vibeDOS TS (RS fallback)'
+								: 'vibeDOS TS',
 					onTogglePause: () => togglePause(),
 					onClose: () => {
 						setPerfOverlayEnabled(false);
@@ -2486,6 +2493,11 @@ export function launchVmRuntime(
 			// resolution, read from its preview while the state is still loading)
 			const adjustWindowSize = (isAuto = false, size?: { width: number; height: number }): void => {
 				if (fullscreenMode || seamlessMode) return;
+				const winEl = windowHandle.element;
+				if (isWindowInteractivelyMovingOrResizing(winEl)) {
+					applyDisplayScale();
+					return;
+				}
 				if (isAuto) {
 					if (windowHandle.isMaximized() || userResizedWindow) {
 						applyDisplayScale();
@@ -2503,7 +2515,6 @@ export function launchVmRuntime(
 				const guestW = Math.round(crt.width * factor);
 				const guestH = Math.round(crt.height * factor);
 
-				const winEl = windowHandle.element;
 				const menuH = menubar.element.hidden ? 0 : menubar.element.offsetHeight || 24;
 				const statusH = statusBar.element.hidden ? 0 : statusBar.element.offsetHeight || 24;
 				const keybarH = keybarEl.hidden ? 0 : keybarEl.offsetHeight || 34;
@@ -2532,8 +2543,10 @@ export function launchVmRuntime(
 				const targetW = Math.max(420, fittedW + chromeW);
 				const targetH = Math.max(320, fittedH + chromeH);
 
-				const left = parseFloat(winEl.style.left) || winEl.offsetLeft;
-				const top = parseFloat(winEl.style.top) || winEl.offsetTop;
+				const parsedLeft = Number.parseFloat(winEl.style.left);
+				const parsedTop = Number.parseFloat(winEl.style.top);
+				const left = Number.isFinite(parsedLeft) ? parsedLeft : winEl.offsetLeft;
+				const top = Number.isFinite(parsedTop) ? parsedTop : winEl.offsetTop;
 				const clampWindowIntoWorkarea = (): void => {
 					const minLeft = work.left + 4;
 					const maxLeft = Math.max(minLeft, work.left + workW - targetW - 8);
@@ -2873,6 +2886,22 @@ export function launchVmRuntime(
 				// Path 1: Isolated runner sessions (vibeDOS WebGPU/WebGL2/OffscreenCanvas) or VibeRustEngine
 				if (typeof session.requestSeamlessFrame === 'function') {
 					const frame = session.requestSeamlessFrame();
+					const native = session.getNativeDisplaySize();
+					const bootUpdate = seamlessBootGuard.updateFrame(frame, {
+						isGraphical: native.isGraphical,
+						bootSplashVisible: Boolean(osBootSplash?.isVisible()),
+					});
+					if (bootUpdate.changed) {
+						setSeamlessChrome(bootUpdate.shouldComposite);
+						if (bootUpdate.statusHint) showStatus(bootUpdate.statusHint);
+						syncLeds();
+					}
+					if (!bootUpdate.shouldComposite) {
+						seamlessCanvas.hidden = true;
+						setGuestWindowsOverlayHidden(false);
+						if (runnerFrame) runnerFrame.style.opacity = '';
+						return;
+					}
 					if (!frame || frame.width <= 0 || frame.height <= 0) {
 						seamlessCanvas.hidden = true;
 						setGuestWindowsOverlayHidden(false);
@@ -3046,14 +3075,11 @@ export function launchVmRuntime(
 				windowHandle.element.classList.remove('vibebox-seamless-pass-through');
 			};
 
-			const applySeamlessMode = (enable: boolean): void => {
-				if (seamlessMode === enable) return;
-				if (enable && fullscreenMode) {
-					applyFullscreenMode(false);
-				}
-
+			const setSeamlessChrome = (active: boolean): void => {
+				if (seamlessChromeActive === active) return;
+				seamlessChromeActive = active;
 				const winEl = windowHandle.element;
-				if (enable) {
+				if (active) {
 					savedSeamlessGeometry = {
 						left: winEl.style.left,
 						top: winEl.style.top,
@@ -3064,7 +3090,6 @@ export function launchVmRuntime(
 					if (savedSeamlessGeometry.wasMaximized) {
 						windowHandle.toggleMaximize();
 					}
-					seamlessMode = true;
 					winEl.classList.add('vibebox-window-seamless');
 					mainWin.element.classList.add('vibebox-seamless-active');
 					viewport.classList.add('vibebox-seamless-active');
@@ -3103,7 +3128,6 @@ export function launchVmRuntime(
 					seamlessLastRectsKey = '';
 					window.addEventListener('pointermove', onSeamlessPointerMove, { passive: true });
 					window.addEventListener('resize', onSeamlessHostResize, { passive: true });
-					scheduleSeamlessComposite();
 
 					// Briefly reveal the mini-toolbar so the user sees its top-edge hover location.
 					if (!miniToolbarPinned && showMiniToolbarEnabled) {
@@ -3114,15 +3138,33 @@ export function launchVmRuntime(
 							if (!miniToolbarPinned) fsToolbarWrap.classList.remove('is-pinned');
 						}, 2600);
 					}
-
-					showStatus(
-						`Seamless mode enabled (press ${hostKeyLabel(vm.hostKey)}+L or click Restore in the mini-toolbar)`
-					);
 				} else {
-					seamlessMode = false;
-					stopSeamlessCompositor();
 					if (!miniToolbarPinned) {
 						fsToolbarWrap.classList.remove('is-pinned');
+					}
+					if (seamlessHostResizeTimer) {
+						window.clearTimeout(seamlessHostResizeTimer);
+						seamlessHostResizeTimer = 0;
+					}
+					if (seamlessToolbarPeekTimer) {
+						window.clearTimeout(seamlessToolbarPeekTimer);
+						seamlessToolbarPeekTimer = 0;
+					}
+					seamlessLastFrame = null;
+					seamlessLastRectsKey = '';
+					seamlessWatchedWindows = null;
+					seamlessCompositor.setGuestWindowRects(null);
+					if (session instanceof VibeDosSession) {
+						session.watchGuestWindows(null);
+					}
+					window.removeEventListener('pointermove', onSeamlessPointerMove);
+					window.removeEventListener('resize', onSeamlessHostResize);
+					session.setSeamlessMode?.(false);
+					seamlessCanvas.hidden = true;
+					setGuestWindowsOverlayHidden(false);
+					canvasScreen.style.opacity = '';
+					for (const c of screenEl.querySelectorAll('canvas')) {
+						if (c !== seamlessCanvas) c.style.opacity = '';
 					}
 					winEl.classList.remove('vibebox-window-seamless');
 					mainWin.element.classList.remove('vibebox-seamless-active');
@@ -3132,25 +3174,59 @@ export function launchVmRuntime(
 					screenEl.style.background = '#000000';
 					const runnerFrame = findActiveRunnerFrame();
 					if (runnerFrame) {
+						runnerFrame.style.opacity = '';
+						runnerFrame.style.background = '#000000';
 						runnerFrame.style.position = '';
 						runnerFrame.style.left = '';
 						runnerFrame.style.top = '';
 						runnerFrame.style.width = '';
 						runnerFrame.style.height = '';
 					}
+					winEl.classList.remove('vibebox-seamless-pass-through');
 
 					if (savedSeamlessGeometry) {
-						winEl.style.left = savedSeamlessGeometry.left;
-						winEl.style.top = savedSeamlessGeometry.top;
-						winEl.style.width = savedSeamlessGeometry.width;
-						winEl.style.height = savedSeamlessGeometry.height;
-						if (savedSeamlessGeometry.wasMaximized && !windowHandle.isMaximized()) {
-							windowHandle.toggleMaximize();
+						if (!isWindowInteractivelyMovingOrResizing(winEl)) {
+							winEl.style.left = savedSeamlessGeometry.left;
+							winEl.style.top = savedSeamlessGeometry.top;
+							winEl.style.width = savedSeamlessGeometry.width;
+							winEl.style.height = savedSeamlessGeometry.height;
+							if (savedSeamlessGeometry.wasMaximized && !windowHandle.isMaximized()) {
+								windowHandle.toggleMaximize();
+							}
 						}
 						savedSeamlessGeometry = null;
 					}
-					showStatus('Exited seamless mode');
 					applyDisplayScale();
+				}
+				applyChromeVisibility();
+				syncLeds();
+			};
+
+			const applySeamlessMode = (enable: boolean): void => {
+				if (seamlessMode === enable) return;
+				if (enable && fullscreenMode) {
+					applyFullscreenMode(false);
+				}
+
+				if (enable) {
+					seamlessMode = true;
+					seamlessBootGuard.requestEnable();
+					const native = session.getNativeDisplaySize();
+					if (native.isGraphical && !osBootSplash?.isVisible() && typeof session.requestSeamlessFrame !== 'function') {
+						setSeamlessChrome(true);
+						showStatus(
+							`Seamless mode enabled (press ${hostKeyLabel(vm.hostKey)}+L or click Restore in the mini-toolbar)`
+						);
+					} else {
+						showStatus(seamlessBootGuard.getStatusHint() ?? 'Seamless mode waiting for desktop...');
+					}
+					scheduleSeamlessComposite();
+				} else {
+					seamlessMode = false;
+					seamlessBootGuard.requestDisable();
+					setSeamlessChrome(false);
+					stopSeamlessCompositor();
+					showStatus('Exited seamless mode');
 				}
 				applyChromeVisibility();
 				syncLeds();
@@ -3660,6 +3736,10 @@ export function launchVmRuntime(
 					`Seamless Mode (${hostKeyLabel(vm.hostKey)}+L) - Integrate guest windows onto the desktop`
 				);
 				seamlessLed.el.classList.toggle('vibebox-led-seamless-on', seamlessMode);
+				seamlessLed.el.classList.toggle(
+					'vibebox-led-seamless-waiting',
+					seamlessMode && !seamlessBootGuard.isCompositingActive()
+				);
 
 				if (hostKeyLed.labelEl) {
 					const label = hostKeyLabel(vm.hostKey);

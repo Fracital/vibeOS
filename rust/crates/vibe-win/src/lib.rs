@@ -20,16 +20,29 @@
 //! - [`drivers`]: `hal.dll`, kernel PnP / `acpi.sys` / `pci.sys`, `partmgr`/`volmgr`/`mountmgr`/`fltmgr`, `ci.dll`, and `ksecdd.sys`.
 //! - [`netstack`]: `dxgkrnl.sys` / `cdd.dll`, `fontdrvhost.exe`, and `ndis.sys` / `tcpip.sys` / `afd.sys` / `dnscache`.
 //! - [`logon`]: `LogonUI.exe`, `userinit.exe`, `ctfmon.exe`, and `VibeBootPipeline` 100% Rust boot orchestrator.
+//! - [`gdi_full`]: Complete `gdi32.dll`, `msimg32.dll`, and `gdiplus.dll` rasterizers and metafiles.
+//! - [`d2d_dwrite`]: `usp10.dll` Uniscribe, `dwrite.dll` DirectWrite, `d2d1.dll` Direct2D, `dxgi.dll`, and `opengl32.dll` WGL.
+//! - [`ui_dlls`]: `imm32.dll`, `dwmapi.dll`, `uxtheme.dll`, `ole32.dll` clipboard/drag-drop, and `shlwapi.dll`.
+//! - [`input_io`]: `keyboard.dll`/`kbdus.dll`, `mouse.dll`/`i8042prt.sys`, `hidparse.sys`, Raw Input, `dinput8.dll`, and `xinput1_4.dll`.
+//! - [`multimedia`]: `d3d9.dll`, `d3d11.dll`, `mfplat.dll` Media Foundation, and `winmm.dll` Wave/MIDI/Timers/Joystick.
+//! - [`net_dlls`]: `ws2_32.dll` Winsock2, `iphlpapi.dll`, `netapi32.dll`, and `secur32.dll` SSPI/NTLMv2/Schannel.
+//! - [`newdev`]: Silent zero-popup `newdev.dll`, `umpnpmgr.dll`, `cfgmgr32.dll`, `devmgr.dll`, and `hotplug.dll`.
 
 pub mod boot;
 pub mod bootloader;
 pub mod console;
 pub mod controls;
 pub mod crypto;
+pub mod d2d_dwrite;
 pub mod drivers;
+pub mod gdi_full;
 pub mod help;
+pub mod input_io;
 pub mod logon;
+pub mod multimedia;
+pub mod net_dlls;
 pub mod netstack;
+pub mod newdev;
 pub mod ntdll;
 pub mod runtime;
 pub mod services;
@@ -37,6 +50,7 @@ pub mod setup;
 pub mod shell;
 pub mod shellinfra;
 pub mod spool;
+pub mod ui_dlls;
 pub mod win32k;
 pub mod wininet;
 pub mod wmi;

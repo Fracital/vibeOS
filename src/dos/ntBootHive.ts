@@ -231,6 +231,124 @@ export const BOOT_HIVE_PARALLEL_DISABLED_SERVICES = [
 	'DoSvc',
 ] as const;
 
+export interface ZeroPopupHardwareKeySpec {
+	hive: 'SYSTEM' | 'SOFTWARE' | 'HKCU';
+	fullPath: string;
+	path: readonly string[];
+	value: string;
+	data: number;
+}
+
+// SYSTEM hive (relative to ControlSet) keys that suppress PlugPlay UI prompts.
+export const ZERO_POPUP_SYSTEM_DWORDS: ReadonlyArray<ZeroPopupHardwareKeySpec> = [
+	{
+		hive: 'SYSTEM',
+		fullPath: 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\PlugPlay\\Parameters\\SuppressUI',
+		path: ['Services', 'PlugPlay', 'Parameters'],
+		value: 'SuppressUI',
+		data: 1,
+	},
+];
+
+// SOFTWARE hive keys that eliminate the Found New Hardware Wizard and driver-search
+// prompts across Windows 2000, XP, 2003, Vista, 7, 8.1, 10, and 11.
+export const ZERO_POPUP_SOFTWARE_DWORDS: ReadonlyArray<ZeroPopupHardwareKeySpec> = [
+	{
+		hive: 'SOFTWARE',
+		fullPath: 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeviceInstall\\Settings\\SuppressNewHWUI',
+		path: ['Policies', 'Microsoft', 'Windows', 'DeviceInstall', 'Settings'],
+		value: 'SuppressNewHWUI',
+		data: 1,
+	},
+	{
+		hive: 'SOFTWARE',
+		fullPath: 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeviceInstall\\Settings\\SuppressNewHWUINotification',
+		path: ['Policies', 'Microsoft', 'Windows', 'DeviceInstall', 'Settings'],
+		value: 'SuppressNewHWUINotification',
+		data: 1,
+	},
+	{
+		hive: 'SOFTWARE',
+		fullPath: 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeviceInstall\\Settings\\DisableSendGenericDriverNotFoundToWER',
+		path: ['Policies', 'Microsoft', 'Windows', 'DeviceInstall', 'Settings'],
+		value: 'DisableSendGenericDriverNotFoundToWER',
+		data: 1,
+	},
+	{
+		hive: 'SOFTWARE',
+		fullPath: 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\DeviceInstaller\\DisableNewHardwareWizard',
+		path: ['Microsoft', 'Windows', 'CurrentVersion', 'DeviceInstaller'],
+		value: 'DisableNewHardwareWizard',
+		data: 1,
+	},
+	{
+		hive: 'SOFTWARE',
+		fullPath: 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\NoNewHardwareWizard',
+		path: ['Microsoft', 'Windows', 'CurrentVersion', 'Policies', 'Explorer'],
+		value: 'NoNewHardwareWizard',
+		data: 1,
+	},
+	{
+		hive: 'SOFTWARE',
+		fullPath: 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DriverSearching\\DontSearchFloppies',
+		path: ['Policies', 'Microsoft', 'Windows', 'DriverSearching'],
+		value: 'DontSearchFloppies',
+		data: 1,
+	},
+	{
+		hive: 'SOFTWARE',
+		fullPath: 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DriverSearching\\DontSearchCDs',
+		path: ['Policies', 'Microsoft', 'Windows', 'DriverSearching'],
+		value: 'DontSearchCDs',
+		data: 1,
+	},
+	{
+		hive: 'SOFTWARE',
+		fullPath: 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DriverSearching\\DontSearchWindowsUpdate',
+		path: ['Policies', 'Microsoft', 'Windows', 'DriverSearching'],
+		value: 'DontSearchWindowsUpdate',
+		data: 1,
+	},
+	{
+		hive: 'SOFTWARE',
+		fullPath: 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DriverSearching\\DontPromptForWindowsUpdate',
+		path: ['Policies', 'Microsoft', 'Windows', 'DriverSearching'],
+		value: 'DontPromptForWindowsUpdate',
+		data: 1,
+	},
+	{
+		hive: 'SOFTWARE',
+		fullPath: 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DriverSearching\\SearchOrderConfig',
+		path: ['Policies', 'Microsoft', 'Windows', 'DriverSearching'],
+		value: 'SearchOrderConfig',
+		data: 0,
+	},
+	{
+		hive: 'SOFTWARE',
+		fullPath: 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\DriverSearching\\SearchOrderConfig',
+		path: ['Microsoft', 'Windows', 'CurrentVersion', 'DriverSearching'],
+		value: 'SearchOrderConfig',
+		data: 0,
+	},
+];
+
+// HKCU (NTUSER.DAT) keys that disable taskbar hardware / tray balloon notifications.
+export const ZERO_POPUP_USER_DWORDS: ReadonlyArray<ZeroPopupHardwareKeySpec> = [
+	{
+		hive: 'HKCU',
+		fullPath: 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\EnableBalloonTips',
+		path: ['Software', 'Microsoft', 'Windows', 'CurrentVersion', 'Explorer', 'Advanced'],
+		value: 'EnableBalloonTips',
+		data: 0,
+	},
+];
+
+export const ZERO_POPUP_HARDWARE_KEYS: ReadonlyArray<ZeroPopupHardwareKeySpec> = [
+	...ZERO_POPUP_SYSTEM_DWORDS,
+	...ZERO_POPUP_SOFTWARE_DWORDS,
+	...ZERO_POPUP_USER_DWORDS,
+];
+
 export interface ParallelStartupBootHiveResult {
 	disabledServices: string[];
 	bootExecuteCleared: boolean;
@@ -305,7 +423,7 @@ export function applyParallelStartupBootHive(
 		tunedKeys.push('Control\\Session Manager\\BootExecute');
 	}
 
-	const dwordTargets: ReadonlyArray<{ path: string[]; value: string; data: number }> = [
+	const dwordTargets: ReadonlyArray<{ path: readonly string[]; value: string; data: number }> = [
 		{ path: ['Control', 'Session Manager', 'Memory Management', 'PrefetchParameters'], value: 'EnablePrefetcher', data: 3 },
 		{ path: ['Control', 'Session Manager', 'Memory Management', 'PrefetchParameters'], value: 'EnableSuperfetch', data: 0 },
 		{ path: ['Control', 'Session Manager', 'Executive'], value: 'AdditionalCriticalWorkerThreads', data: 4 },
@@ -313,6 +431,7 @@ export function applyParallelStartupBootHive(
 		{ path: ['Services', 'Tcpip', 'Parameters'], value: 'DisableDHCPMediaSense', data: 1 },
 		{ path: ['Control'], value: 'ServicesPipeTimeout', data: 60000 },
 		{ path: ['Control', 'PriorityControl'], value: 'Win32PrioritySeparation', data: 0x26 },
+		...ZERO_POPUP_SYSTEM_DWORDS,
 	];
 
 	for (const target of dwordTargets) {
@@ -328,6 +447,31 @@ export function applyParallelStartupBootHive(
 	}
 
 	return { disabledServices, bootExecuteCleared, tunedKeys };
+}
+
+// Patch an in-memory SOFTWARE hive to disable the Found New Hardware Wizard and
+// driver search prompts across Win 2000 through Win 11.
+export function suppressBootHiveSoftwareNewHwPopups(hive: BootHive): string[] {
+	const patched: string[] = [];
+	for (const spec of ZERO_POPUP_SOFTWARE_DWORDS) {
+		const nk = hive.path(hive.rootCell, ...spec.path);
+		if (setBootHiveDword(hive, nk, spec.value, spec.data)) {
+			patched.push(`${spec.path.join('\\')}\\${spec.value}`);
+		}
+	}
+	return patched;
+}
+
+// Patch an in-memory NTUSER.DAT (HKCU) hive to disable taskbar balloon tips.
+export function suppressBootHiveUserBalloonTips(hive: BootHive): string[] {
+	const patched: string[] = [];
+	for (const spec of ZERO_POPUP_USER_DWORDS) {
+		const nk = hive.path(hive.rootCell, ...spec.path);
+		if (setBootHiveDword(hive, nk, spec.value, spec.data)) {
+			patched.push(`${spec.path.join('\\')}\\${spec.value}`);
+		}
+	}
+	return patched;
 }
 
 export function findNlsFileNames(hive: BootHive, controlSet: number): NlsFileNames {

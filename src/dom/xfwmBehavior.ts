@@ -113,31 +113,57 @@ export const xfwmPlaceFrozen = (width: number, height: number, area: Rect, other
 // borders resist instead: the window stops at one until it is pushed more
 // than snap_width past it.
 export const xfwmSnap = (next: Rect, previous: Rect, area: Rect, others: readonly Rect[]): { x: number; y: number } => {
+	const safeX = Number.isFinite(next.x) ? next.x : 0;
+	const safeY = Number.isFinite(next.y) ? next.y : 0;
+	if (!Number.isFinite(next.width) || !Number.isFinite(next.height) || next.width <= 0 || next.height <= 0) {
+		return { x: safeX, y: safeY };
+	}
 	const width = Math.max(5, Math.min(100, xfwmOption('/general/snap_width')));
 	const borders = xfwmOption('/general/snap_to_border');
 	const windows = xfwmOption('/general/snap_to_windows');
-	let { x, y } = next;
+	let x = safeX;
+	let y = safeY;
 	if (!borders && !windows) return { x, y };
 	const xs: number[] = [];
 	const ys: number[] = [];
-	if (borders) {
+	if (
+		borders &&
+		Number.isFinite(area.x) &&
+		Number.isFinite(area.y) &&
+		Number.isFinite(area.width) &&
+		Number.isFinite(area.height) &&
+		area.width > 0 &&
+		area.height > 0
+	) {
 		xs.push(area.x, area.x + area.width - next.width);
 		ys.push(area.y, area.y + area.height - next.height);
 	}
 	if (windows)
 		for (const other of others) {
-			if (next.y < other.y + other.height && next.y + next.height > other.y)
+			if (
+				!Number.isFinite(other.x) ||
+				!Number.isFinite(other.y) ||
+				!Number.isFinite(other.width) ||
+				!Number.isFinite(other.height) ||
+				other.width <= 0 ||
+				other.height <= 0
+			) {
+				continue;
+			}
+			if (y < other.y + other.height && y + next.height > other.y)
 				xs.push(other.x + other.width, other.x - next.width, other.x, other.x + other.width - next.width);
-			if (next.x < other.x + other.width && next.x + next.width > other.x)
+			if (x < other.x + other.width && x + next.width > other.x)
 				ys.push(other.y + other.height, other.y - next.height, other.y, other.y + other.height - next.height);
 		}
 	const pick = (value: number, before: number, edges: number[]): number => {
+		const prev = Number.isFinite(before) ? before : value;
 		let result = value;
 		let distance = width + 1;
 		for (const edge of edges) {
+			if (!Number.isFinite(edge)) continue;
 			if (xfwmOption('/general/snap_resist')) {
 				// crossing EDGE in this move, by less than snap_width
-				const crossed = (before >= edge && value < edge) || (before <= edge && value > edge);
+				const crossed = (prev >= edge && value < edge) || (prev <= edge && value > edge);
 				if (crossed && Math.abs(value - edge) <= width && Math.abs(value - edge) < distance) {
 					distance = Math.abs(value - edge);
 					result = edge;
@@ -152,6 +178,101 @@ export const xfwmSnap = (next: Rect, previous: Rect, area: Rect, others: readonl
 	x = pick(x, previous.x, xs);
 	y = pick(y, previous.y, ys);
 	return { x, y };
+};
+
+export interface DragPointLike {
+	x: number;
+	y: number;
+}
+
+export interface DragPointerEventLike {
+	clientX: number;
+	clientY: number;
+	view?: Window | null;
+	target?: EventTarget | null;
+	pointerType?: string;
+	buttons?: number;
+}
+
+// Resolve a pointer event into host desktop coordinates without double-offsetting
+// parent-window events when a drag started inside an iframe.
+export const resolveDragEventPoint = (
+	event: DragPointerEventLike,
+	targetWindow: Window,
+	hostWindow: Window,
+	handleDocument: Document | null,
+	childPoint: (event: Pick<PointerEvent, 'clientX' | 'clientY'>) => DragPointLike,
+	hostPoint: (event: Pick<PointerEvent, 'clientX' | 'clientY'>) => DragPointLike,
+): DragPointLike | null => {
+	let coords: DragPointLike;
+	if (targetWindow === hostWindow) {
+		coords = childPoint(event);
+	} else if (event.view === targetWindow) {
+		coords = childPoint(event);
+	} else if (event.view === hostWindow) {
+		coords = hostPoint(event);
+	} else {
+		const targetNode = typeof Node !== 'undefined' && event.target instanceof Node ? event.target : null;
+		coords = targetNode && handleDocument && targetNode.ownerDocument === handleDocument
+			? childPoint(event)
+			: hostPoint(event);
+	}
+	if (!Number.isFinite(coords.x) || !Number.isFinite(coords.y)) return null;
+	return coords;
+};
+
+export interface RestoreDragOriginInput {
+	startX: number;
+	startY: number;
+	currentX: number;
+	currentY: number;
+	startLeft: number;
+	startTop: number;
+	beforeWidth: number;
+	afterWidth: number;
+	afterHeight: number;
+	speed: number;
+}
+
+export interface RestoreDragOriginResult {
+	startLeft: number;
+	startTop: number;
+	anchorX: number;
+	anchorY: number;
+}
+
+// Re-anchor a maximized or tiled window directly under the pointer when it
+// restores on drag, clamping grab ratios so the frame never jumps off-cursor.
+export const computeRestoreDragOrigin = (input: RestoreDragOriginInput): RestoreDragOriginResult => {
+	const safeSpeed = Number.isFinite(input.speed) && input.speed > 0 ? input.speed : 1;
+	const safeAfterWidth = Number.isFinite(input.afterWidth) && input.afterWidth > 0 ? input.afterWidth : 320;
+	const safeAfterHeight = Number.isFinite(input.afterHeight) && input.afterHeight > 0 ? input.afterHeight : 200;
+	const rawRatio =
+		Number.isFinite(input.beforeWidth) && input.beforeWidth > 0
+			? (input.startX - input.startLeft) / input.beforeWidth
+			: 0.5;
+	const ratio = Math.max(0, Math.min(1, Number.isFinite(rawRatio) ? rawRatio : 0.5));
+	const rawGrabY = input.startY - input.startTop;
+	const grabY = Math.max(0, Math.min(Math.max(0, safeAfterHeight - 1), Number.isFinite(rawGrabY) ? rawGrabY : 0));
+	const dx = input.currentX - input.startX;
+	const dy = input.currentY - input.startY;
+	const anchorX = input.currentX - ratio * safeAfterWidth;
+	const anchorY = input.currentY - grabY;
+	return {
+		startLeft: anchorX - dx * safeSpeed,
+		startTop: anchorY - dy * safeSpeed,
+		anchorX,
+		anchorY,
+	};
+};
+
+export const isWindowInteractivelyMovingOrResizing = (element: Pick<Element, 'classList'>): boolean =>
+	element.classList.contains('vo-xfwm-moving') || element.classList.contains('vo-xfwm-resizing');
+
+export const isDragButtonReleased = (event: Pick<DragPointerEventLike, 'pointerType' | 'buttons'>, initialButton: number): boolean => {
+	if (event.pointerType !== 'mouse') return false;
+	const mask = initialButton === 2 ? 2 : 1;
+	return ((event.buttons ?? 0) & mask) === 0;
 };
 
 export type TileMode = 'left' | 'right' | 'up' | 'down' | 'up-left' | 'up-right' | 'down-left' | 'down-right';

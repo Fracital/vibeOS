@@ -22,6 +22,8 @@ pub const DEFAULT_MACHINE_DOMAIN_SID: &str = "S-1-5-21-3623811015-3361044348-303
 /// Visual and architectural style of the logon surface for a given Windows era.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogonUiStyle {
+    /// Absent logon UI: headless silent AutoAdminLogon straight into the user shell.
+    Absent,
     /// Windows 3.1: no logon gate, goes straight to Program Manager.
     Win31DirectShell,
     /// Windows 95/98/Me: quick network/Windows logon dialog.
@@ -41,6 +43,8 @@ pub enum LogonUiStyle {
 pub struct LogonPolicy {
     pub era: LogonEra,
     pub style: LogonUiStyle,
+    pub auto_admin_logon: bool,
+    pub skip_lock_screen: bool,
     pub require_ctrl_alt_del: bool,
     pub uses_credential_providers: bool,
     pub has_lock_screen_curtain: bool,
@@ -51,71 +55,38 @@ pub struct LogonPolicy {
 
 impl LogonPolicy {
     pub fn for_era(era: LogonEra) -> Self {
-        match era {
-            LogonEra::Win31 => Self {
-                era,
-                style: LogonUiStyle::Win31DirectShell,
-                require_ctrl_alt_del: false,
-                uses_credential_providers: false,
-                has_lock_screen_curtain: false,
-                supports_fast_user_switching: false,
-                supports_pin_logon: false,
-                surface_material: "None",
-            },
-            LogonEra::Win95 | LogonEra::Win98 | LogonEra::WinMe => Self {
-                era,
-                style: LogonUiStyle::Win9xQuickLogon,
-                require_ctrl_alt_del: false,
-                uses_credential_providers: false,
-                has_lock_screen_curtain: false,
-                supports_fast_user_switching: false,
-                supports_pin_logon: false,
-                surface_material: "Win9xDialog",
-            },
-            LogonEra::WinNt4 | LogonEra::Win2k | LogonEra::ReactOs => Self {
-                era,
-                style: LogonUiStyle::GinaClassicDialog,
-                require_ctrl_alt_del: true,
-                uses_credential_providers: false,
-                has_lock_screen_curtain: false,
-                supports_fast_user_switching: false,
-                supports_pin_logon: false,
-                surface_material: "ClassicGina",
-            },
-            LogonEra::WinXp => Self {
-                era,
-                style: LogonUiStyle::XpWelcomeScreen,
-                require_ctrl_alt_del: false,
-                uses_credential_providers: false,
-                has_lock_screen_curtain: false,
-                supports_fast_user_switching: true,
-                supports_pin_logon: false,
-                surface_material: "LunaWelcome",
-            },
-            LogonEra::WinVista | LogonEra::Win7 => Self {
-                era,
-                style: LogonUiStyle::Vista7GlassLogonUi,
-                require_ctrl_alt_del: false,
-                uses_credential_providers: true,
-                has_lock_screen_curtain: false,
-                supports_fast_user_switching: true,
-                supports_pin_logon: false,
-                surface_material: "AeroGlass",
-            },
-            LogonEra::Win81 | LogonEra::Win10 | LogonEra::Win11 => Self {
-                era,
-                style: LogonUiStyle::ModernLockAndAcrylic,
-                require_ctrl_alt_del: false,
-                uses_credential_providers: true,
-                has_lock_screen_curtain: true,
-                supports_fast_user_switching: true,
-                supports_pin_logon: true,
-                surface_material: if matches!(era, LogonEra::Win11) {
-                    "Mica"
-                } else {
-                    "Acrylic"
-                },
-            },
+        let modern_cred_provider = matches!(
+            era,
+            LogonEra::WinVista
+                | LogonEra::Win7
+                | LogonEra::Win81
+                | LogonEra::Win10
+                | LogonEra::Win11
+        );
+        let modern_lock_capable = matches!(
+            era,
+            LogonEra::Win81 | LogonEra::Win10 | LogonEra::Win11
+        );
+        let fast_user_switch = matches!(
+            era,
+            LogonEra::WinXp
+                | LogonEra::WinVista
+                | LogonEra::Win7
+                | LogonEra::Win81
+                | LogonEra::Win10
+                | LogonEra::Win11
+        );
+        Self {
+            era,
+            style: LogonUiStyle::Absent,
+            auto_admin_logon: true,
+            skip_lock_screen: true,
+            require_ctrl_alt_del: false,
+            uses_credential_providers: modern_cred_provider,
+            has_lock_screen_curtain: modern_lock_capable,
+            supports_fast_user_switching: fast_user_switch,
+            supports_pin_logon: modern_lock_capable,
+            surface_material: "None",
         }
     }
 }
@@ -597,7 +568,8 @@ impl LogonUiHost {
             Some(_) | None => true,
         };
         let should_fast_path =
-            self.policy.style == LogonUiStyle::Win31DirectShell
+            self.era == LogonEra::Win31
+                || self.policy.style == LogonUiStyle::Win31DirectShell
                 || (self.auto_logon.auto_admin_logon && count_ok);
 
         if !should_fast_path {
@@ -940,28 +912,30 @@ mod tests {
 
     #[test]
     fn era_policies_match_expected_styles() {
-        assert_eq!(
-            LogonPolicy::for_era(LogonEra::Win98).style,
-            LogonUiStyle::Win9xQuickLogon
-        );
-        assert_eq!(
-            LogonPolicy::for_era(LogonEra::WinNt4).style,
-            LogonUiStyle::GinaClassicDialog
-        );
-        assert!(LogonPolicy::for_era(LogonEra::Win2k).require_ctrl_alt_del);
-        assert_eq!(
-            LogonPolicy::for_era(LogonEra::WinXp).style,
-            LogonUiStyle::XpWelcomeScreen
-        );
-        assert_eq!(
-            LogonPolicy::for_era(LogonEra::Win7).style,
-            LogonUiStyle::Vista7GlassLogonUi
-        );
+        for era in [
+            LogonEra::Win31,
+            LogonEra::Win95,
+            LogonEra::Win98,
+            LogonEra::WinMe,
+            LogonEra::WinNt4,
+            LogonEra::Win2k,
+            LogonEra::ReactOs,
+            LogonEra::WinXp,
+            LogonEra::WinVista,
+            LogonEra::Win7,
+            LogonEra::Win81,
+            LogonEra::Win10,
+            LogonEra::Win11,
+        ] {
+            let policy = LogonPolicy::for_era(era);
+            assert_eq!(policy.style, LogonUiStyle::Absent);
+            assert!(policy.auto_admin_logon);
+            assert!(policy.skip_lock_screen);
+            assert!(!policy.require_ctrl_alt_del);
+            assert_eq!(policy.surface_material, "None");
+        }
         let win11 = LogonPolicy::for_era(LogonEra::Win11);
-        assert_eq!(win11.style, LogonUiStyle::ModernLockAndAcrylic);
-        assert!(win11.has_lock_screen_curtain);
         assert!(win11.supports_pin_logon);
-        assert_eq!(win11.surface_material, "Mica");
     }
 
     #[test]

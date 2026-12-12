@@ -63,6 +63,7 @@ interface CoreExports {
 	vibe_send_mouse(h: number, x: number, y: number, buttons: number): void;
 	vibe_set_host_dom_cursor_active?(h: number, active: number): void;
 	vibe_mouse_move_abs?(h: number, x: number, y: number, buttons: number): number;
+	vibe_mouse_set_pos?(h: number, x: number, y: number): void;
 	vibe_mouse_move_rel?(h: number, dx: number, dy: number, buttons: number): number;
 	vibe_mouse_button?(h: number, buttons: number): number;
 	vibe_mouse_wheel?(h: number, notches: number): number;
@@ -705,6 +706,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 					if (x.vibe_mouse_move_abs && tr !== 5) {
 						x.vibe_mouse_move_abs(h, msg.x, msg.y, msg.buttons & 7);
 					} else {
+						x.vibe_mouse_set_pos?.(h, msg.x, msg.y);
 						pointer.pointer(msg.x, msg.y, msg.buttons);
 					}
 				}

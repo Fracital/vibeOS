@@ -679,6 +679,7 @@ class VibeDosHostApp {
 	private guestSoftwareCursor = false;
 	private hostDomCursorActive = true;
 	private pointerInsideVideo = false;
+	private pointerInsideContainer = false;
 	private guestCursorBitmap: PixelCursorBitmap | null = null;
 	// the guest's own software cursor shape, learned in the CPU worker (guestCursorSprite.ts)
 	private guestSpriteBitmap: PixelCursorBitmap | null = null;
@@ -777,10 +778,23 @@ class VibeDosHostApp {
 		// touch drags must reach the guest as pointer moves, not scroll or zoom the page
 		this.canvas.style.touchAction = 'none';
 
+		this.installHostCursorStyles();
 		this.updateCanvasCursor();
 		this.applyViewportFit();
 		this.attachDomListeners();
 		this.startHandshake();
+	}
+
+	// Enforce cursor inheritance and zero cursor-reversion spots inside the isolated host document.
+	private installHostCursorStyles(): void {
+		if (!document.head || document.getElementById('vibedos-host-cursor-style')) return;
+		const style = document.createElement('style');
+		style.id = 'vibedos-host-cursor-style';
+		style.textContent = [
+			'#screen_container > *, #screen_container * { cursor: inherit !important; }',
+			'#screen_container.cursor-hidden, #screen_container.cursor-hidden *, .vibebox-guest-cursor-active, .vibebox-guest-cursor-active * { cursor: none !important; }',
+		].join('\n');
+		document.head.appendChild(style);
 	}
 
 	private postToGpuWorker(msg: VibeDosGpuWorkerInMsg, transfer?: Transferable[]): void {
@@ -1421,6 +1435,9 @@ class VibeDosHostApp {
 
 			case 'set-seamless': {
 				this.seamlessMode = Boolean(msg.enabled);
+				// Always invalidate the cached frame key so the next request-seamless-frame
+				// delivers a fresh framebuffer even if the guest has not repainted since boot.
+				this.lastSeamlessReply = '';
 				if (
 					this.seamlessMode &&
 					typeof msg.hostWidth === 'number' &&
@@ -1445,8 +1462,8 @@ class VibeDosHostApp {
 
 			case 'request-seamless-frame': {
 				if (!this.port) return;
-				const w = Math.max(0, this.nativeWidth);
-				const h = Math.max(0, this.nativeHeight);
+				const w = Number.isFinite(this.nativeWidth) ? Math.max(0, Math.floor(this.nativeWidth)) : 0;
+				const h = Number.isFinite(this.nativeHeight) ? Math.max(0, Math.floor(this.nativeHeight)) : 0;
 				const byteLen = w * h * 4;
 				const replyEmpty = (): void => {
 					try {
@@ -2687,6 +2704,7 @@ class VibeDosHostApp {
 			this.canvas.style.height = `${cssH}px`;
 			applyCrispRendering(cssW / Math.max(1, rawW));
 		}
+		this.canvasRectCache = null;
 		this.renderVirtualCursorOverlay();
 	}
 
@@ -2711,6 +2729,7 @@ class VibeDosHostApp {
 		el.style.left = '0';
 		el.style.top = '0';
 		el.style.pointerEvents = 'none';
+		el.style.cursor = 'inherit';
 		el.style.zIndex = '9999';
 		el.style.display = 'none';
 		el.style.willChange = 'transform';
@@ -2722,6 +2741,7 @@ class VibeDosHostApp {
 		img.draggable = false;
 		img.style.display = 'block';
 		img.style.pointerEvents = 'none';
+		img.style.cursor = 'inherit';
 		img.style.imageRendering = 'pixelated';
 		el.appendChild(img);
 		this.container.appendChild(el);
@@ -3026,7 +3046,9 @@ class VibeDosHostApp {
 	private updateCanvasCursor(): void {
 		const locked = this.isPointerLocked();
 		const live = this.running && !this.paused && this.mouseEnabled;
-		const over = locked ? !this.guestRawCapture : this.mouseIntegration && this.pointerInsideVideo;
+		const over = locked
+			? !this.guestRawCapture
+			: this.mouseIntegration && (this.pointerInsideVideo || this.pointerInsideContainer);
 		// a guest that hides its cursor (a game, a full-screen video) shows none
 		const picked = this.guestCursorHidden && this.guestSystemCursor ? null : this.pickCursorBitmap();
 		const showDom = live && this.hostDomCursorActive && over && picked !== null;
@@ -3048,9 +3070,16 @@ class VibeDosHostApp {
 		// browser hides its cursor) and for shapes above 128 CSS px.
 		const css = showDom && picked && !locked ? this.cssCursorFor(picked.bitmap) : null;
 		const cursor = css ?? (locked || showDom || guestDrawsOwn ? 'none' : 'default');
+		const hideHostCursor = cursor === 'none';
+		this.container.classList.toggle('cursor-hidden', hideHostCursor);
+		this.container.classList.toggle(
+			'vibebox-guest-cursor-active',
+			hideHostCursor && (locked || showDom || guestDrawsOwn)
+		);
 		this.canvas.style.cursor = cursor;
 		this.container.style.cursor = cursor;
 		if (document.body) document.body.style.cursor = cursor;
+		if (document.documentElement) document.documentElement.style.cursor = cursor;
 
 		if (showDom && picked && !css) {
 			const { bitmap, kind } = picked;
@@ -3492,6 +3521,7 @@ class VibeDosHostApp {
 		};
 
 		this.onCanvasPointerEnter = (event: PointerEvent) => {
+			this.pointerInsideContainer = true;
 			forwardMouse(event, 'enter');
 		};
 		this.onCanvasPointerLeave = () => {
@@ -3557,6 +3587,24 @@ class VibeDosHostApp {
 			},
 			{ passive: false }
 		);
+		this.container.addEventListener('pointerenter', () => {
+			if (!this.pointerInsideContainer) {
+				this.pointerInsideContainer = true;
+				this.updateCanvasCursor();
+			}
+		});
+		this.container.addEventListener('pointerleave', () => {
+			let changed = false;
+			if (this.pointerInsideContainer) {
+				this.pointerInsideContainer = false;
+				changed = true;
+			}
+			if (this.pointerInsideVideo) {
+				this.pointerInsideVideo = false;
+				changed = true;
+			}
+			if (changed) this.updateCanvasCursor();
+		});
 		this.container.addEventListener('pointerdown', (event: PointerEvent) => {
 			if (event.target === this.canvas) return;
 			this.focused = true;

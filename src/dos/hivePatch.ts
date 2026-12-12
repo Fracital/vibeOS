@@ -260,6 +260,8 @@ export const DRIVER_POPUP_SOFTWARE_DWORDS: ReadonlyArray<{
 	{ key: 'Policies\\Microsoft\\Windows\\DeviceInstall\\Settings', value: 'SuppressNewHWUI', data: 1 },
 	{ key: 'Policies\\Microsoft\\Windows\\DeviceInstall\\Settings', value: 'SuppressNewHWUINotification', data: 1 },
 	{ key: 'Policies\\Microsoft\\Windows\\DeviceInstall\\Settings', value: 'DisableSendGenericDriverNotFoundToWER', data: 1 },
+	{ key: 'Microsoft\\Windows\\CurrentVersion\\DeviceInstaller', value: 'DisableNewHardwareWizard', data: 1 },
+	{ key: 'Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer', value: 'NoNewHardwareWizard', data: 1 },
 	{ key: 'Policies\\Microsoft\\Windows\\DriverSearching', value: 'DontSearchFloppies', data: 1 },
 	{ key: 'Policies\\Microsoft\\Windows\\DriverSearching', value: 'DontSearchCDs', data: 1 },
 	{ key: 'Policies\\Microsoft\\Windows\\DriverSearching', value: 'DontSearchWindowsUpdate', data: 1 },
@@ -312,6 +314,7 @@ export const PARALLEL_STARTUP_SYSTEM_DWORDS: ReadonlyArray<{
 	{ key: 'Services\\Tcpip\\Parameters', value: 'DisableDHCPMediaSense', data: 1 },
 	{ key: 'Control', value: 'ServicesPipeTimeout', data: 60000 },
 	{ key: 'Control\\PriorityControl', value: 'Win32PrioritySeparation', data: 0x26 },
+	{ key: 'Services\\PlugPlay\\Parameters', value: 'SuppressUI', data: 1 },
 ];
 
 // SYSTEM hive REG_SZ keys (relative to CurrentControlSet) for fast service teardown.

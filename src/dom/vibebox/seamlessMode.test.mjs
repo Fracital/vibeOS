@@ -13,6 +13,7 @@ registerHooks({
 
 const {
 	SEAMLESS_SKIP_CONFIRM_KEY,
+	SeamlessBootGuard,
 	SeamlessCompositor,
 	alignGuestDisplaySize,
 	clientPointToGuestPixel,
@@ -413,4 +414,174 @@ test('getSeamlessTaskbarHeightPx returns era-accurate taskbar heights across Win
 	assert.equal(getSeamlessTaskbarHeightPx('win81', 'vibedos-tiny81 Windows 8.1'), 44);
 	assert.equal(getSeamlessTaskbarHeightPx('win10', 'vibedos-tiny10 Windows 10'), 44);
 	assert.equal(getSeamlessTaskbarHeightPx('win11', 'vibedos-tiny11 Windows 11'), 52);
+});
+
+function createTiny10DesktopFrame(width, height, withWindow = false) {
+	// Tiny 10 has a pure black (#000000) desktop wallpaper with a dark taskbar,
+	// a lit Start button at bottom-left, and a lit clock/tray at bottom-right.
+	const fb = createFramebuffer(width, height, 0, 0, 0);
+	const barH = 44;
+	fillRect(fb, width, height, 0, height - barH, width, barH, 16, 16, 16);
+	// Bottom-left Windows 10 Start icon (white)
+	fillRect(fb, width, height, 12, height - barH + 12, 20, 20, 235, 235, 235);
+	// Bottom-right system tray & clock (light gray)
+	fillRect(fb, width, height, width - 96, height - barH + 14, 72, 16, 220, 220, 220);
+	if (withWindow) {
+		// Dark-mode Win10 app window (#1e1e1e) with white title text
+		fillRect(fb, width, height, 120, 80, 320, 220, 30, 30, 30);
+		fillRect(fb, width, height, 132, 90, 90, 12, 240, 240, 240);
+	}
+	return fb;
+}
+
+test('SeamlessBootGuard defers during boot, engages on stable desktop, and auto-suspends on reboot or BSOD', () => {
+	const guard = new SeamlessBootGuard({ splashKind: 'win10', confirmFrames: 2, suspendFrames: 2 });
+
+	// User toggles Seamless Mode while VM is still booting
+	assert.equal(guard.requestEnable(), 'waiting-for-desktop');
+	assert.equal(guard.isCompositingActive(), false);
+	assert.equal(guard.getStatusHint(), 'Seamless mode waiting for desktop...');
+
+	// Pure black BIOS/boot frame: stays waiting-for-desktop
+	const blackBoot = createFramebuffer(800, 600, 0, 0, 0);
+	let upd = guard.updateFrame({ width: 800, height: 600, rgba: blackBoot }, { isGraphical: false });
+	assert.equal(upd.phase, 'waiting-for-desktop');
+	assert.equal(upd.shouldComposite, false);
+
+	// Centered Windows 10 boot logo on black screen: stays waiting-for-desktop
+	const win10Splash = createFramebuffer(1024, 768, 0, 0, 0);
+	fillRect(win10Splash, 1024, 768, 464, 240, 96, 96, 0, 164, 239);
+	upd = guard.updateFrame(
+		{ width: 1024, height: 768, rgba: win10Splash },
+		{ isGraphical: true, bootSplashVisible: false }
+	);
+	assert.equal(upd.frameClass, 'boot-splash');
+	assert.equal(upd.phase, 'waiting-for-desktop');
+	assert.equal(upd.shouldComposite, false);
+
+	// Even if desktop pixels appear while the HTML boot splash overlay is still visible, stay deferred
+	const tiny10Desktop = createTiny10DesktopFrame(800, 600, true);
+	upd = guard.updateFrame(
+		{ width: 800, height: 600, rgba: tiny10Desktop },
+		{ isGraphical: true, bootSplashVisible: true }
+	);
+	assert.equal(upd.phase, 'waiting-for-desktop');
+	assert.equal(upd.shouldComposite, false);
+
+	// Once boot splash hides, require confirmFrames (2) consecutive desktop-or-ui frames
+	upd = guard.updateFrame(
+		{ width: 800, height: 600, rgba: tiny10Desktop },
+		{ isGraphical: true, bootSplashVisible: false }
+	);
+	assert.equal(upd.frameClass, 'desktop-or-ui');
+	assert.equal(upd.phase, 'waiting-for-desktop');
+	assert.equal(upd.shouldComposite, false);
+
+	upd = guard.updateFrame(
+		{ width: 800, height: 600, rgba: tiny10Desktop },
+		{ isGraphical: true, bootSplashVisible: false }
+	);
+	assert.equal(upd.phase, 'active');
+	assert.equal(upd.changed, true);
+	assert.equal(upd.shouldComposite, true);
+	assert.equal(upd.statusHint, null);
+
+	// Guest reboots into text mode: suspends immediately so boot progress is visible
+	upd = guard.updateFrame({ width: 720, height: 400, rgba: createFramebuffer(720, 400, 0, 0, 0) }, { isGraphical: false });
+	assert.equal(upd.phase, 'suspended-reboot');
+	assert.equal(upd.changed, true);
+	assert.equal(upd.shouldComposite, false);
+	assert.equal(upd.statusHint, 'Seamless mode paused during guest boot...');
+
+	// Guest finishes reboot and returns to desktop: re-engages automatically after 2 stable frames
+	guard.updateFrame({ width: 800, height: 600, rgba: tiny10Desktop }, { isGraphical: true });
+	upd = guard.updateFrame({ width: 800, height: 600, rgba: tiny10Desktop }, { isGraphical: true });
+	assert.equal(upd.phase, 'active');
+	assert.equal(upd.shouldComposite, true);
+
+	// Fatal BSOD suspends immediately in 1 frame
+	const bsod = createFramebuffer(800, 600, 0, 120, 215);
+	upd = guard.updateFrame(
+		{ width: 800, height: 600, rgba: bsod },
+		{ isGraphical: true, screenText: 'Your PC ran into a problem\nStop code: CRITICAL_PROCESS_DIED' }
+	);
+	assert.equal(upd.frameClass, 'bsod-or-error');
+	assert.equal(upd.phase, 'suspended-reboot');
+	assert.equal(upd.shouldComposite, false);
+
+	// Disabling returns cleanly to inactive
+	assert.equal(guard.requestDisable(), 'inactive');
+	assert.equal(guard.isRequested(), false);
+});
+
+test('SeamlessCompositor visibility safety valve protects Tiny 10 black wallpaper and blank boot frames', () => {
+	// 1. Blank black boot frame (no visible taskbar UI) must NEVER punch out to an invisible void
+	const bootFb = createFramebuffer(640, 480, 0, 0, 0);
+	const compositor = new SeamlessCompositor({ tolerance: 30, taskbarHeightPx: 44, mode: 'mask' });
+	const bootRes = compositor.compositeFrame(bootFb, 640, 480);
+	assert.equal(bootRes.safetyFallbackApplied, true);
+	assert.equal(bootRes.transparentPixelCount, 0);
+	assert.equal(bootRes.opaquePixelCount, 640 * 480);
+	assert.equal(bootFb[3], 255);
+	assert.equal(compositor.isOpaqueAt(100, 100), true);
+
+	// 2. Tiny 10 black wallpaper with dark-mode app window (#1e1e1e) + live taskbar:
+	// punches out #000000 wallpaper, preserves dark-mode window and bottom taskbar!
+	const tiny10Fb = createTiny10DesktopFrame(800, 600, true);
+	const tiny10Res = compositor.compositeFrame(tiny10Fb, 800, 600);
+	assert.equal(tiny10Res.safetyFallbackApplied, false);
+	assert.equal(tiny10Fb[(10 * 800 + 10) * 4 + 3], 0); // pure black wallpaper punched out
+	assert.equal(compositor.isOpaqueAt(10, 10), false);
+	assert.equal(tiny10Fb[(150 * 800 + 200) * 4 + 3], 255); // #1e1e1e dark-mode window stays opaque!
+	assert.equal(compositor.isOpaqueAt(200, 150), true);
+	assert.equal(tiny10Fb[(580 * 800 + 20) * 4 + 3], 255); // bottom taskbar stays opaque!
+	assert.equal(compositor.isOpaqueAt(20, 580), true);
+
+	// 3. Window-rect mode with 0 detected windows on Tiny 10 desktop preserves live taskbar instead of empty void
+	const tiny10NoWin = createTiny10DesktopFrame(800, 600, false);
+	const emptyRectsRes = compositor.processFrame(tiny10NoWin, 800, 600, []);
+	assert.equal(emptyRectsRes.safetyFallbackApplied, true);
+	assert.equal(emptyRectsRes.opaquePixelCount, 800 * 44);
+	assert.equal(compositor.isOpaqueAt(20, 580), true);
+	assert.equal(compositor.isOpaqueAt(20, 20), false);
+
+	// 4. Window-rect mode with 0 detected windows on blank black frame falls back to raw opaque frame
+	const blankForRects = createFramebuffer(640, 480, 0, 0, 0);
+	const blankRectsRes = compositor.processFrame(blankForRects, 640, 480, []);
+	assert.equal(blankRectsRes.safetyFallbackApplied, true);
+	assert.equal(blankRectsRes.opaquePixelCount, 640 * 480);
+	assert.equal(compositor.isOpaqueAt(100, 100), true);
+});
+
+test('SeamlessCompositor survives 0x0, NaN, and resolution-change transient frames without stalling', () => {
+	const compositor = new SeamlessCompositor({ tolerance: 24, taskbarHeightPx: 36, mode: 'mask' });
+
+	// Start with a valid 640x480 frame
+	const fb1 = createFramebuffer(640, 480, 0, 128, 128);
+	fillRect(fb1, 640, 480, 100, 80, 240, 160, 255, 255, 255);
+	const res1 = compositor.processFrame(fb1, 640, 480);
+	assert.equal(res1.width, 640);
+	assert.equal(res1.height, 480);
+	assert.equal(compositor.isOpaqueAt(150, 120), true);
+
+	// Transient 0x0 and NaN frames during resolution change must not throw or leave stale hit-test state
+	const resZero = compositor.processFrame(new Uint8ClampedArray(0), 0, 0);
+	assert.equal(resZero.width, 0);
+	assert.equal(resZero.height, 0);
+	assert.equal(resZero.opaquePixelCount, 0);
+	assert.equal(compositor.isOpaqueAt(150, 120), false);
+
+	const resNaN = compositor.processFrame(new Uint8ClampedArray(0), Number.NaN, -10);
+	assert.equal(resNaN.width, 0);
+	assert.equal(resNaN.height, 0);
+
+	// Recover cleanly at a new 1024x768 resolution
+	const fb2 = createFramebuffer(1024, 768, 58, 110, 165);
+	fillRect(fb2, 1024, 768, 200, 120, 400, 300, 240, 240, 240);
+	const res2 = compositor.processFrame(fb2, 1024, 768);
+	assert.equal(res2.width, 1024);
+	assert.equal(res2.height, 768);
+	assert.equal(res2.safetyFallbackApplied, false);
+	assert.equal(compositor.isOpaqueAt(300, 200), true);
+	assert.equal(compositor.isOpaqueAt(10, 10), false);
 });

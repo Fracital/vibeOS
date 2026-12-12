@@ -493,7 +493,13 @@ pub unsafe extern "C" fn vibe_display_header(h: *mut Host) -> u32 {
 pub unsafe extern "C" fn vibe_display_present(h: *mut Host) -> u32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
 	let Some(m) = h.machine.as_mut() else { return 0 };
-	h.display.present(m) as u32
+	let count = h.display.present(m) as u32;
+	let hdr = h.display.header();
+	if hdr.width > 0 && hdr.height > 0 {
+		h.width = hdr.width;
+		h.height = hdr.height;
+	}
+	count
 }
 
 /// Converts listed tiles [first, first + count) (at most 64) into the atlas in parallel and
@@ -650,6 +656,18 @@ pub unsafe extern "C" fn vibe_mouse_move_abs(h: *mut Host, x: f64, y: f64, butto
 pub unsafe extern "C" fn vibe_mouse_move_rel(h: *mut Host, dx: f64, dy: f64, buttons: u32) -> u32 {
 	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
 	m.mouse_move_rel(dx, dy, buttons as u8) as u32
+}
+
+/// Updates the Rust mouse router's tracked guest pointer position `(x, y)` without emitting a
+/// hardware packet (used when kernel-RAM sync drives PS/2 nudges so cursor suppression knows the
+/// live pointer coordinates).
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_mouse_set_pos(h: *mut Host, x: f64, y: f64) {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return };
+	m.mouse_engine.router.set_last_pos(x, y);
 }
 
 /// Unified mouse button state change (bits 0..2) without movement.

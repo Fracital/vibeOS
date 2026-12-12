@@ -568,7 +568,11 @@ function buildDefaultWorkers(counters: PerfCounters, sample: PerfSample, paused:
 	const workers: PerfWorkerInfo[] = [
 		{
 			id: 'cpu-core',
-			name: counters.engineLabel?.toLowerCase().includes('rust') ? 'vibe-cpu.wasm' : 'x86-cpu.worker',
+			name:
+				counters.engineLabel?.toLowerCase().includes('rust') ||
+				counters.engineLabel?.toLowerCase().includes(' rs')
+					? 'vibe-cpu.wasm'
+					: 'x86-cpu.worker',
 			kind: 'cpu',
 			threads: cpuCount,
 			activeThreads: paused ? 0 : Math.min(cpuCount, Math.max(1, Math.ceil((sample.cpuPct / 100) * cpuCount))),

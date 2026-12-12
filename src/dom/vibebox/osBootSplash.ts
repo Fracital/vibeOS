@@ -29,6 +29,7 @@ export interface WindowsBootSplashController {
 	readonly kind: WindowsBootSplashKind;
 	readonly element: HTMLDivElement;
 	show(statusText?: string): void;
+	setResumeMode(resuming?: boolean): void;
 	setStatus(statusText: string): void;
 	setError(errorText: string): void;
 	fadeOutAndHide(): void;
@@ -167,10 +168,11 @@ function countBsodBodyText(frame: { width: number; height: number; rgba: Uint8Cl
 
 // Detects a live bottom taskbar on dark-wallpaper desktops (e.g. Tiny 10's solid black desktop)
 // by checking for lit UI pixels in both the bottom-left Start region and the bottom-right clock region.
-function hasBottomTaskbarUi(frame: { width: number; height: number; rgba: Uint8ClampedArray }): boolean {
+export function hasBottomTaskbarUi(frame: { width: number; height: number; rgba: Uint8ClampedArray }): boolean {
 	const w = frame.width | 0;
 	const h = frame.height | 0;
 	const rgba = frame.rgba;
+	if (w < 64 || h < 64 || rgba.length < w * h * 4) return false;
 	const barTop = Math.max(0, h - 48);
 	const leftEnd = Math.min(w, 64);
 	const rightStart = Math.max(leftEnd, w - 120);
@@ -697,11 +699,6 @@ function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): Spl
 		]).then(([layers, sheet, fade]) => ({ layers, sheet, fade }));
 		return assets;
 	};
-	// Preload real Microsoft boot bitmaps immediately on construction so they are ready
-	// before .show() is called, avoiding any color jump or blank delay.
-	if (typeof Image === 'function') {
-		void loadAssets().catch(() => {});
-	}
 
 	// palette index of every screen pixel plus the per-step palettes, so a fade step
 	// repaints the screen the way a VGA DAC write does
@@ -949,9 +946,10 @@ function buildWin2kContent(): SplashBuildResult {
 export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBootSplashController {
 	const element = document.createElement('div');
 	element.className = `vb-os-boot-splash vb-os-boot-splash-${kind}`;
-	// Never intercept click/mouse events or override the guest Windows era cursor.
+	// Boot splash is absent for normal boot/resume; never intercept pointer events or override guest cursor.
 	element.style.pointerEvents = 'none';
 	element.style.cursor = 'inherit';
+	element.style.display = 'none';
 	element.hidden = true;
 
 	let built: SplashBuildResult;
@@ -984,6 +982,8 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 
 	built.node.style.pointerEvents = 'none';
 	built.node.style.cursor = 'inherit';
+	built.node.style.display = 'none';
+	built.node.hidden = true;
 
 	const errorEl = document.createElement('div');
 	errorEl.className = 'vb-os-boot-splash-error';
@@ -1010,35 +1010,40 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 	const hideNow = (): void => {
 		built.stopAnim?.();
 		visible = false;
+		built.node.hidden = true;
+		built.node.style.display = 'none';
+		errorEl.hidden = true;
 		element.hidden = true;
+		element.style.display = 'none';
 	};
 
 	return {
 		kind,
 		element,
 		show(_statusText?: string): void {
-			visible = true;
-			built.node.hidden = false;
-			errorEl.hidden = true;
+			// Synthetic boot splash is absent: keep normal boot uncovered so the VM viewport shows directly.
 			clearErrorNode();
-			element.hidden = false;
-			built.startAnim?.();
+			hideNow();
+		},
+		setResumeMode(_resuming?: boolean): void {
+			// Synthetic resume splash is absent: no-op.
 		},
 		setStatus(_statusText: string): void {
-			// Keep splash 1:1 with real Windows (no CLI status text).
+			// Boot splash is absent.
 		},
 		setError(errorText: string): void {
 			clearErrorNode();
 			if (!errorText) {
-				errorEl.hidden = true;
-				built.node.hidden = false;
+				hideNow();
 				return;
 			}
 			built.stopAnim?.();
 			built.node.hidden = true;
+			built.node.style.display = 'none';
 			errorEl.appendChild(renderWindowsBugcheck(kind, errorText));
 			errorEl.hidden = false;
 			element.hidden = false;
+			element.style.display = '';
 			visible = true;
 		},
 		fadeOutAndHide(): void {

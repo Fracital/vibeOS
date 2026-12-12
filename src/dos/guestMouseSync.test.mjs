@@ -218,7 +218,7 @@ test('4. Snapshot detection finds exact kernel cursor addresses across Windows s
 		{ name: 'winme', kind: 'win16-user', addr: 0x01e1a596 },
 		{ name: 'win2k', kind: 'winnt-win32k', addr: 0x039c39e8 },
 		{ name: 'winnt4', kind: 'winnt4-user', addr: 0x0193b660 },
-		{ name: 'winxp', kind: 'winxp-win32k', addr: 0x0383ca38 },
+		{ name: 'winxp', kind: 'winxp-win32k', addr: 0x041d3a38 },
 	];
 
 	let foundCount = 0;
@@ -252,7 +252,8 @@ test('5. Live snapshot verification: exact pixel cursor sync on win101, win203, 
 		{ name: 'win98', points: [[123, 234], [456, 321], [25, 450], [639, 479]], stepCycles: 250_000, stepFrames: 40 },
 		{ name: 'win2k', points: [[123, 234], [456, 321], [0, 0], [639, 479]] },
 		{ name: 'winnt4', points: [[123, 234], [456, 321], [0, 0], [1023, 767]], stepCycles: 100_000, stepFrames: 60 },
-		{ name: 'winxp', points: [[123, 234], [456, 321], [0, 0], [799, 599]], stepCycles: 100_000, stepFrames: 60 },
+		// The shipped XP snapshot uses blank system cursors on disk so only the host cursor draws.
+		{ name: 'winxp', points: [[123, 234], [456, 321], [0, 0], [799, 599]], stepCycles: 100_000, stepFrames: 60, blankGuestCursor: true },
 	];
 
 	let verified = 0;
@@ -304,11 +305,13 @@ test('5. Live snapshot verification: exact pixel cursor sync on win101, win203, 
 				`${spec.name}: kernel cursor must land on exact (${tx}, ${ty}), got ${JSON.stringify(pos)}`,
 			);
 
-			const afterFrame = vm.renderFrame();
-			assert.ok(
-				diffFrames(beforeFrame, afterFrame) > 0,
-				`${spec.name}: framebuffer must redraw cursor after moving to (${tx}, ${ty})`,
-			);
+			if (!spec.blankGuestCursor) {
+				const afterFrame = vm.renderFrame();
+				assert.ok(
+					diffFrames(beforeFrame, afterFrame) > 0,
+					`${spec.name}: framebuffer must redraw cursor after moving to (${tx}, ${ty})`,
+				);
+			}
 		}
 		verified++;
 	}
@@ -580,4 +583,40 @@ test('12. Guests above 512 MiB are scanned only from apply(), and failed scans b
 	const ram16 = buildWin16UserRam(0x10000, 0x5235, 640, 480, 1, 1);
 	assert.equal(sync2.detect(ram16, 640, 480), null);
 	assert.equal(sync2.detect(ram16, 640, 480, true)?.kind, 'win16-user', 'forceScan still works');
+});
+
+test('13. XP kernel sync survives active ClipCursor() sub-rect without dropping into PS/2 fallback', () => {
+	const ram = new Uint8Array(0x200000);
+	const addr = 0x00110a38;
+	const w = 800;
+	const h = 600;
+	writeI32(ram, addr, 400);
+	writeI32(ram, addr + 4, 300);
+	writeI32(ram, addr + 8, 12345);
+	writeI32(ram, addr + 40, 0);
+	writeI32(ram, addr + 44, 0);
+	writeI32(ram, addr + 48, w);
+	writeI32(ram, addr + 52, h);
+	// Add XP ballistics block so sync linearizes it.
+	const bOff = 0x00100000;
+	writeI32(ram, bOff, 1);
+	writeI32(ram, bOff + 4, 6);
+	writeI32(ram, bOff + 8, 10);
+	writeI32(ram, bOff + 12, 256);
+	writeI32(ram, bOff + 16, 10);
+
+	const sync = new GuestKernelMouseSync({ scanIntervalMs: 0 });
+	const { machine } = fakeMachine(ram, w, h);
+	assert.equal(sync.apply(machine, 200, 150, 0), true);
+	assert.equal(sync.getTarget()?.kind, 'winxp-win32k');
+
+	// Simulate an app calling ClipCursor({ left: 100, top: 80, right: 600, bottom: 500 }).
+	writeI32(ram, addr + 40, 100);
+	writeI32(ram, addr + 44, 80);
+	writeI32(ram, addr + 48, 600);
+	writeI32(ram, addr + 52, 500);
+	assert.equal(sync.apply(machine, 250, 180, 0), true);
+	assert.equal(sync.getTarget()?.addr, addr, 'XP target must remain active under ClipCursor()');
+	assert.equal(readI32(ram, addr), 249);
+	assert.equal(readI32(ram, addr + 4), 180);
 });
