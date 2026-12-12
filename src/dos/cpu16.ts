@@ -3548,6 +3548,8 @@ export class Cpu16 {
 			}
 			case 0x62: { // BOUND
 				const m = this.decodeModRm();
+				// a register operand is #UD (EVEX would need AVX-512, which CPUID does not report)
+				if (m.mod === 3) throw new CpuException(EXC_UD);
 				if (this.op32) {
 					const idx = sign32(this.regs[m.reg]);
 					const lo = sign32(this.readMem32(m.segIdx, m.off));
@@ -3577,8 +3579,6 @@ export class Cpu16 {
 				return;
 			}
 			case 0x68: this.pushOp(this.fetchOp()); return;
-				// a register operand is #UD (EVEX would need AVX-512, which CPUID does not report)
-				if (m.mod === 3) throw new CpuException(EXC_UD);
 			case 0x69: { // IMUL r, rm, imm16/32
 				const m = this.decodeModRm();
 				if (this.op32) {
@@ -4441,35 +4441,6 @@ export class Cpu16 {
 		}
 	}
 
-	private execOpcode0F(): void {
-		const op2 = this.fetch8();
-
-		// 0F 40..4F: CMOVcc r16/32, rm16/32
-		if (op2 >= 0x40 && op2 <= 0x4F) {
-			const m = this.decodeModRm();
-			const src = this.readRmOp(m);
-			if (this.testCond(op2 & 0x0F)) {
-				this.setRegOp(m.reg, src);
-			}
-			return;
-		}
-
-		// 0F 80..8F: Jcc rel16/rel32
-		if (op2 >= 0x80 && op2 <= 0x8F) {
-			const disp = this.op32 ? sign32(this.fetch32()) : sign16(this.fetch16());
-			if (this.testCond(op2 & 0x0F)) {
-				this.eip = this.maskIp(this.eip + disp);
-			}
-			return;
-		}
-
-		// 0F 90..9F: SETcc rm8
-		if (op2 >= 0x90 && op2 <= 0x9F) {
-			const m = this.decodeModRm();
-			this.writeRm8(m, this.testCond(op2 & 0x0F) ? 1 : 0);
-			return;
-		}
-
 	private vexHost: VexHost | null = null;
 	private vexM: ModRmResult | null = null;
 
@@ -4565,6 +4536,35 @@ export class Cpu16 {
 			simdFault: (): never => { throw new CpuException((c.mmu.cr4 & (1 << 10)) !== 0 ? 19 : EXC_UD); },
 		};
 	}
+
+	private execOpcode0F(): void {
+		const op2 = this.fetch8();
+
+		// 0F 40..4F: CMOVcc r16/32, rm16/32
+		if (op2 >= 0x40 && op2 <= 0x4F) {
+			const m = this.decodeModRm();
+			const src = this.readRmOp(m);
+			if (this.testCond(op2 & 0x0F)) {
+				this.setRegOp(m.reg, src);
+			}
+			return;
+		}
+
+		// 0F 80..8F: Jcc rel16/rel32
+		if (op2 >= 0x80 && op2 <= 0x8F) {
+			const disp = this.op32 ? sign32(this.fetch32()) : sign16(this.fetch16());
+			if (this.testCond(op2 & 0x0F)) {
+				this.eip = this.maskIp(this.eip + disp);
+			}
+			return;
+		}
+
+		// 0F 90..9F: SETcc rm8
+		if (op2 >= 0x90 && op2 <= 0x9F) {
+			const m = this.decodeModRm();
+			this.writeRm8(m, this.testCond(op2 & 0x0F) ? 1 : 0);
+			return;
+		}
 
 		// 0F C8..CF: BSWAP r32
 		if (op2 >= 0xC8 && op2 <= 0xCF) {
