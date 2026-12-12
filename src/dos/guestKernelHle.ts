@@ -33,6 +33,7 @@ import { X64Fault } from './x64';
 import { decompressLznt1 } from '../nt/ntdll/rtl';
 import { sha1Blocks, sha256Blocks } from './shaBlocks';
 import { Win32kHle, type Win32kHleOptions } from './win32kHle';
+import { GuestWinsockHle, type GuestWinsockHleOptions } from './guestWinsockHle';
 
 export const CB_GUEST_HLE = 0xC0;
 export const TRAP_BYTES = 3;
@@ -115,6 +116,9 @@ export interface GuestHleTrapSpec {
 	// through an address space of the session (win32kHle.ts), never through the CR3 it was
 	// installed with, whose process may have exited
 	sessionSpace?: boolean;
+	// the target lies in a user-mode DLL shared by many processes (guestWinsockHle.ts), which
+	// revalidates it through a process that maps the DLL, never through the CR3 it was installed with
+	processImage?: boolean;
 }
 
 export interface GuestHleTrapStats {
@@ -883,12 +887,14 @@ export class GuestTrapManager {
 	}
 
 	// Restores the original bytes of every armed trap whose bytes are still ours.
-	disarmAll(): void {
+	disarmAll(only?: (t: GuestHleTrap) => boolean): void {
 		for (const trap of this.traps) {
+			if (only !== undefined && !only(trap)) continue;
 			if (trap.active && this.trapBytesPresent(trap)) this.writeTrapBytes(trap, trap.original);
+			if (trap.active) this.byPhys.delete(trap.phys[0]);
 			trap.active = false;
 		}
-		this.byPhys.clear();
+		if (only === undefined) this.byPhys.clear();
 	}
 
 	rearmAll(): void {
@@ -1486,6 +1492,8 @@ export interface GuestKernelHleOptions {
 	log?: (msg: string) => void;
 	// win32k.sys cursor and GDI traps (win32kHle.ts)
 	win32k?: Win32kHleOptions & { enabled?: boolean };
+	// Winsock without a guest network stack (guestWinsockHle.ts)
+	winsock?: GuestWinsockHleOptions;
 }
 
 // guest instructions between win32k polls: discovery and pending traps, then revalidation
@@ -1603,6 +1611,7 @@ export function installScannedTraps(
 export class GuestKernelHle {
 	readonly traps: GuestTrapManager;
 	readonly win32k: Win32kHle;
+	readonly winsock: GuestWinsockHle;
 	private win32kEnabled: boolean;
 	private sinceWin32kPoll = 0;
 	private enabled: boolean;
@@ -1629,6 +1638,7 @@ export class GuestKernelHle {
 		this.log = options?.log ?? null;
 		this.win32kEnabled = options?.win32k?.enabled ?? true;
 		this.win32k = new Win32kHle(this.traps, { log: this.log ?? undefined, ...options?.win32k });
+		this.winsock = new GuestWinsockHle(this.traps, memory, { log: this.log ?? undefined, ...options?.winsock });
 	}
 
 	selectedTargets(): KernelTarget[] {
@@ -1663,6 +1673,7 @@ export class GuestKernelHle {
 	onRestore(): void {
 		this.traps.forgetAll();
 		this.win32k.reset();
+		this.winsock.reset();
 		this.sinceWin32kPoll = WIN32K_POLL_PENDING;
 		this.kernelBase = -1n;
 		this.pendingExports.clear();
@@ -1681,9 +1692,15 @@ export class GuestKernelHle {
 
 	// `allowed` is false while the machine runs APs in external workers: their DosMemory has
 	// no callback table, so every trap is removed.
-	poll(cpu: Cpu16, executed: number, allowed = true): void {
+	// `userAllowed` keeps the user-mode Winsock traps while AP workers exist that never started
+	// (a uniprocessor kernel such as NT 4.0's leaves the second CPU waiting for its SIPI).
+	poll(cpu: Cpu16, executed: number, allowed = true, userAllowed = allowed): void {
+		// independent of the kernel targets, which stay off by default
+		this.winsock.poll(cpu, executed, userAllowed);
 		if (!allowed) {
-			if (this.traps.installed.some((t) => t.active)) this.traps.disarmAll();
+			const keep = (t: GuestHleTrap): boolean => userAllowed && t.spec.processImage === true;
+			if (this.traps.installed.some((t) => t.active && !keep(t))) this.traps.disarmAll((t) => !keep(t));
+			if (!userAllowed) this.winsock.dropTraps();
 			return;
 		}
 		if (!this.enabled) return;
@@ -1708,7 +1725,7 @@ export class GuestKernelHle {
 		if (this.traps.installed.length > 0) {
 			this.traps.revalidate(
 				(cr3, is64) => (!is64 || space.paging.longMode ? this.spaceFor(cpu, cr3, is64 ? 8 : 4) : null),
-				(t) => t.spec.sessionSpace !== true,
+				(t) => t.spec.sessionSpace !== true && t.spec.processImage !== true,
 			);
 		}
 		if (this.discoveryDone) return;
