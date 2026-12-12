@@ -12,6 +12,7 @@ use iced_x86::{CpuidFeature, EncodingKind, Instruction, Mnemonic, OpKind, Regist
 use crate::system::{CR0_NE, CR0_TS, CR4_OSFXSR};
 use crate::{vector, Cpu, Fault};
 
+mod avx;
 mod crypto;
 pub mod float;
 mod save;
@@ -99,6 +100,15 @@ impl Default for Fpu {
 
 /// MXCSR bits that may be set (DAZ included); others raise #GP on LDMXCSR and FXRSTOR.
 pub const MXCSR_MASK: u32 = 0xFFFF;
+
+/// MXCSR.MM (bit 17): AMD's misaligned SSE mode, which lets legacy SSE instructions take
+/// unaligned 16-byte operands.
+pub(crate) const MXCSR_MM: u32 = 1 << 17;
+
+/// The MXCSR_MASK the CPU reports in FXSAVE: AMD adds the MM bit.
+pub(crate) fn mxcsr_mask(cpu: &Cpu) -> u32 {
+	if cpu.amd { MXCSR_MASK | MXCSR_MM } else { MXCSR_MASK }
+}
 
 impl Fpu {
 	pub fn status(&self) -> u16 {
@@ -282,6 +292,6 @@ pub(crate) fn exec<C: FpCtx>(x: &mut C) -> Result<(), Fault> {
 		Unit::X87 => x87::exec(x),
 		Unit::Fxsr | Unit::Xsave => save::exec(x),
 		Unit::Mmx | Unit::Sse => sse::exec(x),
-		Unit::Avx => Err(unimplemented()),
+		Unit::Avx => avx::exec(x),
 	}
 }

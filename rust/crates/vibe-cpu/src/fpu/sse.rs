@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use iced_x86::{EncodingKind, Instruction, Mnemonic, OpKind, Register};
 
 use super::float::{self, Kind, Out, Raw, Rounded, Unp, DE, F32, F64, IE, PE, RZ, UE, ZE};
-use super::{crypto, fault, gp0, mm_index, simd, unimplemented, xmm_index, FpCtx, CR4_OSXMMEXCPT, MXCSR_MASK};
+use super::{crypto, fault, gp0, mm_index, mxcsr_mask, simd, unimplemented, xmm_index, FpCtx, CR4_OSXMMEXCPT, MXCSR_MM};
 use crate::{vector, Fault};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,6 +42,14 @@ fn unaligned_ok(m: Mnemonic) -> bool {
 	matches!(m, Movups | Movupd | Movdqu | Lddqu | Pcmpestri | Pcmpestri64 | Pcmpestrm | Pcmpestrm64 | Pcmpistri | Pcmpistrm)
 }
 
+/// A legacy SSE 16-byte operand must be aligned, unless the instruction is an unaligned
+/// one or AMD's misaligned SSE mode (MXCSR.MM) is on.
+fn must_align<C: FpCtx>(x: &mut C, ins: &Instruction) -> bool {
+	let cpu = x.cpu();
+	let mm = cpu.amd && cpu.fpu.mxcsr & MXCSR_MM != 0;
+	ins.encoding() == EncodingKind::Legacy && !unaligned_ok(ins.mnemonic()) && !mm
+}
+
 pub fn rd<C: FpCtx>(x: &mut C, i: u32) -> Result<u128, Fault> {
 	let ins = *x.instruction();
 	Ok(match loc(&ins, i) {
@@ -55,7 +63,7 @@ pub fn rd<C: FpCtx>(x: &mut C, i: u32) -> Result<u128, Fault> {
 				return Ok(x.read_operand(i)? as u128);
 			}
 			let a = x.mem_address(16)?;
-			if a & 15 != 0 && ins.encoding() == EncodingKind::Legacy && !unaligned_ok(ins.mnemonic()) {
+			if a & 15 != 0 && must_align(x, &ins) {
 				return Err(gp0(x));
 			}
 			let mut b = [0u8; 16];
@@ -82,7 +90,7 @@ pub fn wr<C: FpCtx>(x: &mut C, i: u32, v: u128) -> Result<(), Fault> {
 				return x.write_operand(i, v as u64);
 			}
 			let a = x.mem_address(16)?;
-			if a & 15 != 0 && ins.encoding() == EncodingKind::Legacy && !unaligned_ok(ins.mnemonic()) {
+			if a & 15 != 0 && must_align(x, &ins) {
 				return Err(gp0(x));
 			}
 			x.write_bytes_at(a, &v.to_le_bytes())?;
@@ -230,6 +238,34 @@ impl Fl {
 			FOp::Mul => float::mul(ua, ub),
 			_ => float::div(ua, ub),
 		};
+		self.fin(o, single)
+	}
+
+	/// FMA3 element: (a * b) + c with the product negated for FNMADD/FNMSUB and the addend
+	/// for FMSUB/FNMSUB. `ops` are the three elements in instruction operand order, which
+	/// decides which NaN is returned.
+	pub fn fma(&mut self, abc: [u64; 3], single: bool, neg_prod: bool, neg_c: bool, ops: [u64; 3]) -> u64 {
+		let (ua, da) = self.unp(abc[0], single);
+		let (ub, db) = self.unp(abc[1], single);
+		let (uc, dc) = self.unp(abc[2], single);
+		if ua.is_nan() || ub.is_nan() || uc.is_nan() {
+			let inf_zero = !ua.is_nan() && !ub.is_nan() && matches!((ua.kind, ub.kind), (Kind::Inf, Kind::Zero) | (Kind::Zero, Kind::Inf));
+			if ua.is_snan() || ub.is_snan() || uc.is_snan() || inf_zero {
+				self.flags |= IE;
+			}
+			for v in ops {
+				let (u, _) = self.unp(v, single);
+				if u.is_nan() {
+					return self.nan(&u.quiet(), single);
+				}
+			}
+		}
+		if da || db || dc {
+			self.flags |= DE;
+		}
+		let a = if neg_prod { ua.neg() } else { ua };
+		let c = if neg_c { uc.neg() } else { uc };
+		let o = float::fma(a, ub, c, self.rc());
 		self.fin(o, single)
 	}
 
@@ -435,7 +471,7 @@ fn exec_inner<C: FpCtx>(x: &mut C, ins: &Instruction) -> Result<(), Fault> {
 		}
 		Ldmxcsr => {
 			let v = x.read_operand(0)? as u32;
-			if v & !MXCSR_MASK != 0 {
+			if v & !mxcsr_mask(x.cpu()) != 0 {
 				return Err(gp0(x));
 			}
 			x.cpu().fpu.mxcsr = v;
@@ -465,121 +501,26 @@ fn exec_inner<C: FpCtx>(x: &mut C, ins: &Instruction) -> Result<(), Fault> {
 			return wr(x, 0, r);
 		}
 	}
-	if let Some((op, single, scalar)) = fkind(m) {
+	let mx = x.cpu().fpu.mxcsr;
+	let mut fl = Fl::new(mx);
+	if is_float_op(m) {
 		let a = rd(x, 0)?;
 		let b = rd(x, 1)?;
-		let mut fl = Fl::new(x.cpu().fpu.mxcsr);
-		let r = lanes(a, b, single, scalar, |p, q| fl.bin(op, p, q, single));
+		// the legacy compares take predicates 0-7 only
+		let imm = if matches!(m, Cmpps | Cmpss | Cmppd | Cmpsd) { imm & 7 } else { imm };
+		let r = float_op(m, a, b, imm, &mut fl).unwrap();
 		commit(x, &fl)?;
 		return wr(x, 0, r);
 	}
-	let mx = x.cpu().fpu.mxcsr;
-	let mut fl = Fl::new(mx);
 	let r: u128 = match m {
-		Sqrtps | Sqrtss | Sqrtpd | Sqrtsd => {
-			let (single, scalar) = (matches!(m, Sqrtps | Sqrtss), matches!(m, Sqrtss | Sqrtsd));
-			let a = rd(x, 0)?;
-			let b = rd(x, 1)?;
-			lanes(a, b, single, scalar, |_, q| fl.sqrt(q, single))
-		}
-		Rcpps | Rcpss | Rsqrtps | Rsqrtss => {
-			let scalar = matches!(m, Rcpss | Rsqrtss);
-			let rsq = matches!(m, Rsqrtps | Rsqrtss);
-			let a = rd(x, 0)?;
-			let b = rd(x, 1)?;
-			lanes(a, b, true, scalar, |_, q| approx(q as u32, rsq) as u64)
-		}
-		Cmpps | Cmpss | Cmppd | Cmpsd => {
-			let (single, scalar) = (matches!(m, Cmpps | Cmpss), matches!(m, Cmpss | Cmpsd));
-			let a = rd(x, 0)?;
-			let b = rd(x, 1)?;
-			let ones = if single { 0xFFFF_FFFF } else { u64::MAX };
-			lanes(a, b, single, scalar, |p, q| if fl.cmp(p, q, single, imm & 7) { ones } else { 0 })
-		}
 		Comiss | Comisd | Ucomiss | Ucomisd => {
-			let single = matches!(m, Comiss | Ucomiss);
 			let a = rd(x, 0)? as u64;
 			let b = rd(x, 1)? as u64;
-			let (ua, _) = fl.unp(a, single);
-			let (ub, _) = fl.unp(b, single);
-			let quiet = matches!(m, Ucomiss | Ucomisd);
-			let v = if ua.is_nan() || ub.is_nan() {
-				if !quiet || ua.is_snan() || ub.is_snan() {
-					fl.flags |= IE;
-				}
-				0x45
-			} else {
-				let (_, da) = fl.unp(a, single);
-				let (_, db) = fl.unp(b, single);
-				if da || db {
-					fl.flags |= DE;
-				}
-				match float::compare(&ua, &ub) {
-					Ordering::Less => 1,
-					Ordering::Equal => 0x40,
-					Ordering::Greater => 0,
-				}
-			};
+			let v = comi(m, a, b, &mut fl);
 			commit(x, &fl)?;
 			let cpu = x.cpu();
 			cpu.rflags = (cpu.rflags & !0x8D5) | v;
 			return Ok(());
-		}
-		Addsubps | Addsubpd | Haddps | Haddpd | Hsubps | Hsubpd => {
-			let single = matches!(m, Addsubps | Haddps | Hsubps);
-			let a = rd(x, 0)?;
-			let b = rd(x, 1)?;
-			let w = if single { 4 } else { 8 };
-			let k = 16 / w;
-			let mut r = 0u128;
-			for i in 0..k {
-				let v = match m {
-					Addsubps | Addsubpd => {
-						let op = if i % 2 == 0 { FOp::Sub } else { FOp::Add };
-						fl.bin(op, simd::get(a, w, i), simd::get(b, w, i), single)
-					}
-					_ => {
-						let src = if i < k / 2 { a } else { b };
-						let j = (i % (k / 2)) * 2;
-						let op = if matches!(m, Haddps | Haddpd) { FOp::Add } else { FOp::Sub };
-						fl.bin(op, simd::get(src, w, j), simd::get(src, w, j + 1), single)
-					}
-				};
-				r = simd::put(r, w, i, v);
-			}
-			r
-		}
-		Dpps | Dppd => {
-			let single = m == Dpps;
-			let a = rd(x, 0)?;
-			let b = rd(x, 1)?;
-			let w = if single { 4 } else { 8 };
-			let k = 16 / w;
-			let mut t = [0u64; 4];
-			for (i, ti) in t.iter_mut().enumerate().take(k) {
-				*ti = if imm & (0x10 << i) != 0 { fl.bin(FOp::Mul, simd::get(a, w, i), simd::get(b, w, i), single) } else { 0 };
-			}
-			let sum = if single {
-				let s1 = fl.bin(FOp::Add, t[0], t[1], true);
-				let s2 = fl.bin(FOp::Add, t[2], t[3], true);
-				fl.bin(FOp::Add, s1, s2, true)
-			} else {
-				fl.bin(FOp::Add, t[0], t[1], false)
-			};
-			let mut r = 0u128;
-			for i in 0..k {
-				if imm & (1 << i) != 0 {
-					r = simd::put(r, w, i, sum);
-				}
-			}
-			r
-		}
-		Roundps | Roundpd | Roundss | Roundsd => {
-			let (single, scalar) = (matches!(m, Roundps | Roundss), matches!(m, Roundss | Roundsd));
-			let a = rd(x, 0)?;
-			let b = rd(x, 1)?;
-			let base = if scalar { a } else { b };
-			lanes(base, b, single, scalar, |_, q| fl.round_int(q, single, imm))
 		}
 		Cvtsi2ss | Cvtsi2sd => {
 			let single = m == Cvtsi2ss;
@@ -598,59 +539,6 @@ fn exec_inner<C: FpCtx>(x: &mut C, ins: &Instruction) -> Result<(), Fault> {
 			let v = fl.to_int(if single { b & 0xFFFF_FFFF } else { b }, single, rc, bits);
 			commit(x, &fl)?;
 			return x.write_operand(0, v);
-		}
-		Cvtss2sd | Cvtsd2ss => {
-			let from_single = m == Cvtss2sd;
-			let a = rd(x, 0)?;
-			let b = rd(x, 1)? as u64;
-			let v = fl.convert(if from_single { b & 0xFFFF_FFFF } else { b }, from_single);
-			simd::put(a, if from_single { 8 } else { 4 }, 0, v)
-		}
-		Cvtps2pd => {
-			let b = rd(x, 1)?;
-			let lo = fl.convert(simd::get(b, 4, 0), true);
-			let hi = fl.convert(simd::get(b, 4, 1), true);
-			lo as u128 | (hi as u128) << 64
-		}
-		Cvtpd2ps => {
-			let b = rd(x, 1)?;
-			let lo = fl.convert(simd::get(b, 8, 0), false);
-			let hi = fl.convert(simd::get(b, 8, 1), false);
-			lo as u128 | (hi as u128) << 32
-		}
-		Cvtdq2ps => {
-			let b = rd(x, 1)?;
-			lanes(0, b, true, false, |_, q| fl.from_int(q as u32 as i32 as i64, true))
-		}
-		Cvtdq2pd | Cvtpi2pd => {
-			let b = rd(x, 1)?;
-			let lo = fl.from_int(simd::get(b, 4, 0) as u32 as i32 as i64, false);
-			let hi = fl.from_int(simd::get(b, 4, 1) as u32 as i32 as i64, false);
-			lo as u128 | (hi as u128) << 64
-		}
-		Cvtpi2ps => {
-			let a = rd(x, 0)?;
-			let b = rd(x, 1)?;
-			let lo = fl.from_int(simd::get(b, 4, 0) as u32 as i32 as i64, true);
-			let hi = fl.from_int(simd::get(b, 4, 1) as u32 as i32 as i64, true);
-			simd::put(simd::put(a, 4, 0, lo), 4, 1, hi)
-		}
-		Cvtps2dq | Cvttps2dq | Cvtps2pi | Cvttps2pi => {
-			let rc = if matches!(m, Cvttps2dq | Cvttps2pi) { RZ } else { fl.rc() };
-			let b = rd(x, 1)?;
-			let k = if matches!(m, Cvtps2dq | Cvttps2dq) { 4 } else { 2 };
-			let mut r = 0u128;
-			for i in 0..k {
-				r = simd::put(r, 4, i, fl.to_int(simd::get(b, 4, i), true, rc, 32));
-			}
-			r
-		}
-		Cvtpd2dq | Cvttpd2dq | Cvtpd2pi | Cvttpd2pi => {
-			let rc = if matches!(m, Cvttpd2dq | Cvttpd2pi) { RZ } else { fl.rc() };
-			let b = rd(x, 1)?;
-			let lo = fl.to_int(simd::get(b, 8, 0), false, rc, 32);
-			let hi = fl.to_int(simd::get(b, 8, 1), false, rc, 32);
-			lo as u128 | (hi as u128) << 32
 		}
 		Blendvps | Blendvpd | Pblendvb => {
 			let a = rd(x, 0)?;
@@ -732,6 +620,18 @@ fn exec_inner<C: FpCtx>(x: &mut C, ins: &Instruction) -> Result<(), Fault> {
 			let seg = super::seg_of(ins.memory_segment());
 			let lin = x.linear_address(seg, off, k as u64)?;
 			let (ab, bb) = (a.to_le_bytes(), b.to_le_bytes());
+			if x.cpu().amd {
+				// AMD stores the whole operand, unselected bytes rewritten unchanged, so the
+				// access faults even with an all-zero mask
+				let mut cur = [0u8; 16];
+				x.read_bytes_at(lin, &mut cur[..k])?;
+				for i in 0..k {
+					if bb[i] & 0x80 != 0 {
+						cur[i] = ab[i];
+					}
+				}
+				return x.write_bytes_at(lin, &cur[..k]);
+			}
 			for i in 0..k {
 				if bb[i] & 0x80 != 0 {
 					x.write_bytes_at(lin.wrapping_add(i as u64), &ab[i..i + 1])?;
@@ -739,15 +639,11 @@ fn exec_inner<C: FpCtx>(x: &mut C, ins: &Instruction) -> Result<(), Fault> {
 			}
 			return Ok(());
 		}
-		Pclmulqdq => {
+		Sha1rnds4 | Sha1nexte | Sha1msg1 | Sha1msg2 | Sha256rnds2 | Sha256msg1 | Sha256msg2 => {
 			let a = rd(x, 0)?;
 			let b = rd(x, 1)?;
-			crypto::clmul(a, b, imm)
-		}
-		Aesenc | Aesenclast | Aesdec | Aesdeclast | Aesimc | Aeskeygenassist => {
-			let a = rd(x, 0)?;
-			let b = rd(x, 1)?;
-			crypto::aes(m, a, b, imm).unwrap()
+			let k = x.cpu().fpu.xmm[0];
+			crypto::sha(m, a, b, imm, k)
 		}
 		Pcmpestri | Pcmpestri64 | Pcmpestrm | Pcmpestrm64 | Pcmpistri | Pcmpistrm => {
 			let a = rd(x, 0)?;
@@ -760,7 +656,167 @@ fn exec_inner<C: FpCtx>(x: &mut C, ins: &Instruction) -> Result<(), Fault> {
 	wr(x, 0, r)
 }
 
-fn string_compare<C: FpCtx>(x: &mut C, m: Mnemonic, a: u128, b: u128, imm: u8) -> Result<(), Fault> {
+/// Mnemonics [`float_op`] computes.
+pub fn is_float_op(m: Mnemonic) -> bool {
+	use Mnemonic::*;
+	fkind(m).is_some()
+		|| matches!(
+			m,
+			Sqrtps | Sqrtss | Sqrtpd | Sqrtsd | Rcpps | Rcpss | Rsqrtps | Rsqrtss | Cmpps | Cmpss | Cmppd | Cmpsd | Addsubps | Addsubpd
+				| Haddps | Haddpd | Hsubps | Hsubpd | Dpps | Dppd | Roundps | Roundpd | Roundss | Roundsd | Cvtss2sd | Cvtsd2ss
+				| Cvtps2pd | Cvtpd2ps | Cvtdq2ps | Cvtdq2pd | Cvtpi2pd | Cvtpi2ps | Cvtps2dq | Cvttps2dq | Cvtps2pi | Cvttps2pi
+				| Cvtpd2dq | Cvttpd2dq | Cvtpd2pi | Cvttpd2pi | Pclmulqdq | Aesenc | Aesenclast | Aesdec | Aesdeclast | Aesimc
+				| Aeskeygenassist
+		)
+}
+
+/// The float arithmetic, compare, conversion and crypto operations of one 128-bit lane, as
+/// functions of the destination (first source) `a`, the source `b` and the immediate, with
+/// MXCSR flags collected in `fl`. Shared by the legacy and VEX encodings; None for other
+/// mnemonics.
+pub fn float_op(m: Mnemonic, a: u128, b: u128, imm: u8, fl: &mut Fl) -> Option<u128> {
+	use Mnemonic::*;
+	if let Some((op, single, scalar)) = fkind(m) {
+		return Some(lanes(a, b, single, scalar, |p, q| fl.bin(op, p, q, single)));
+	}
+	let to_i32 = |q: u64| q as u32 as i32 as i64;
+	Some(match m {
+		Sqrtps | Sqrtss | Sqrtpd | Sqrtsd => {
+			let (single, scalar) = (matches!(m, Sqrtps | Sqrtss), matches!(m, Sqrtss | Sqrtsd));
+			lanes(a, b, single, scalar, |_, q| fl.sqrt(q, single))
+		}
+		Rcpps | Rcpss | Rsqrtps | Rsqrtss => {
+			let scalar = matches!(m, Rcpss | Rsqrtss);
+			let rsq = matches!(m, Rsqrtps | Rsqrtss);
+			lanes(a, b, true, scalar, |_, q| approx(q as u32, rsq) as u64)
+		}
+		Cmpps | Cmpss | Cmppd | Cmpsd => {
+			let (single, scalar) = (matches!(m, Cmpps | Cmpss), matches!(m, Cmpss | Cmpsd));
+			let ones = if single { 0xFFFF_FFFF } else { u64::MAX };
+			lanes(a, b, single, scalar, |p, q| if fl.cmp(p, q, single, imm & 31) { ones } else { 0 })
+		}
+		Addsubps | Addsubpd | Haddps | Haddpd | Hsubps | Hsubpd => {
+			let single = matches!(m, Addsubps | Haddps | Hsubps);
+			let w = if single { 4 } else { 8 };
+			let k = 16 / w;
+			let mut r = 0u128;
+			for i in 0..k {
+				let v = match m {
+					Addsubps | Addsubpd => {
+						let op = if i % 2 == 0 { FOp::Sub } else { FOp::Add };
+						fl.bin(op, simd::get(a, w, i), simd::get(b, w, i), single)
+					}
+					_ => {
+						let src = if i < k / 2 { a } else { b };
+						let j = (i % (k / 2)) * 2;
+						let op = if matches!(m, Haddps | Haddpd) { FOp::Add } else { FOp::Sub };
+						fl.bin(op, simd::get(src, w, j), simd::get(src, w, j + 1), single)
+					}
+				};
+				r = simd::put(r, w, i, v);
+			}
+			r
+		}
+		Dpps | Dppd => {
+			let single = m == Dpps;
+			let w = if single { 4 } else { 8 };
+			let k = 16 / w;
+			let mut t = [0u64; 4];
+			for (i, ti) in t.iter_mut().enumerate().take(k) {
+				*ti = if imm & (0x10 << i) != 0 { fl.bin(FOp::Mul, simd::get(a, w, i), simd::get(b, w, i), single) } else { 0 };
+			}
+			let sum = if single {
+				let s1 = fl.bin(FOp::Add, t[0], t[1], true);
+				let s2 = fl.bin(FOp::Add, t[2], t[3], true);
+				fl.bin(FOp::Add, s1, s2, true)
+			} else {
+				fl.bin(FOp::Add, t[0], t[1], false)
+			};
+			let mut r = 0u128;
+			for i in 0..k {
+				if imm & (1 << i) != 0 {
+					r = simd::put(r, w, i, sum);
+				}
+			}
+			r
+		}
+		Roundps | Roundpd | Roundss | Roundsd => {
+			let (single, scalar) = (matches!(m, Roundps | Roundss), matches!(m, Roundss | Roundsd));
+			let base = if scalar { a } else { b };
+			lanes(base, b, single, scalar, |_, q| fl.round_int(q, single, imm))
+		}
+		Cvtss2sd | Cvtsd2ss => {
+			let from_single = m == Cvtss2sd;
+			let b = b as u64;
+			let v = fl.convert(if from_single { b & 0xFFFF_FFFF } else { b }, from_single);
+			simd::put(a, if from_single { 8 } else { 4 }, 0, v)
+		}
+		Cvtps2pd => {
+			let lo = fl.convert(simd::get(b, 4, 0), true);
+			let hi = fl.convert(simd::get(b, 4, 1), true);
+			lo as u128 | (hi as u128) << 64
+		}
+		Cvtpd2ps => {
+			let lo = fl.convert(simd::get(b, 8, 0), false);
+			let hi = fl.convert(simd::get(b, 8, 1), false);
+			lo as u128 | (hi as u128) << 32
+		}
+		Cvtdq2ps => lanes(0, b, true, false, |_, q| fl.from_int(to_i32(q), true)),
+		Cvtdq2pd | Cvtpi2pd => {
+			let lo = fl.from_int(to_i32(simd::get(b, 4, 0)), false);
+			let hi = fl.from_int(to_i32(simd::get(b, 4, 1)), false);
+			lo as u128 | (hi as u128) << 64
+		}
+		Cvtpi2ps => {
+			let lo = fl.from_int(to_i32(simd::get(b, 4, 0)), true);
+			let hi = fl.from_int(to_i32(simd::get(b, 4, 1)), true);
+			simd::put(simd::put(a, 4, 0, lo), 4, 1, hi)
+		}
+		Cvtps2dq | Cvttps2dq | Cvtps2pi | Cvttps2pi => {
+			let rc = if matches!(m, Cvttps2dq | Cvttps2pi) { RZ } else { fl.rc() };
+			let k = if matches!(m, Cvtps2dq | Cvttps2dq) { 4 } else { 2 };
+			let mut r = 0u128;
+			for i in 0..k {
+				r = simd::put(r, 4, i, fl.to_int(simd::get(b, 4, i), true, rc, 32));
+			}
+			r
+		}
+		Cvtpd2dq | Cvttpd2dq | Cvtpd2pi | Cvttpd2pi => {
+			let rc = if matches!(m, Cvttpd2dq | Cvttpd2pi) { RZ } else { fl.rc() };
+			let lo = fl.to_int(simd::get(b, 8, 0), false, rc, 32);
+			let hi = fl.to_int(simd::get(b, 8, 1), false, rc, 32);
+			lo as u128 | (hi as u128) << 32
+		}
+		Pclmulqdq => crypto::clmul(a, b, imm),
+		Aesenc | Aesenclast | Aesdec | Aesdeclast | Aesimc | Aeskeygenassist => crypto::aes(m, a, b, imm)?,
+		_ => return None,
+	})
+}
+
+/// COMISS, UCOMISS, COMISD and UCOMISD: the ZF, PF and CF result.
+pub fn comi(m: Mnemonic, a: u64, b: u64, fl: &mut Fl) -> u64 {
+	use Mnemonic::*;
+	let single = matches!(m, Comiss | Ucomiss | Vcomiss | Vucomiss);
+	let (ua, da) = fl.unp(a, single);
+	let (ub, db) = fl.unp(b, single);
+	let quiet = matches!(m, Ucomiss | Ucomisd | Vucomiss | Vucomisd);
+	if ua.is_nan() || ub.is_nan() {
+		if !quiet || ua.is_snan() || ub.is_snan() {
+			fl.flags |= IE;
+		}
+		return 0x45;
+	}
+	if da || db {
+		fl.flags |= DE;
+	}
+	match float::compare(&ua, &ub) {
+		Ordering::Less => 1,
+		Ordering::Equal => 0x40,
+		Ordering::Greater => 0,
+	}
+}
+
+pub(crate) fn string_compare<C: FpCtx>(x: &mut C, m: Mnemonic, a: u128, b: u128, imm: u8) -> Result<(), Fault> {
 	use Mnemonic::*;
 	let explicit = matches!(m, Pcmpestri | Pcmpestri64 | Pcmpestrm | Pcmpestrm64);
 	let n = if imm & 1 != 0 { 8 } else { 16 };

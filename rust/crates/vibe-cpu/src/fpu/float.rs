@@ -96,6 +96,7 @@ pub struct Fmt {
 	pub bias: i32,
 }
 
+pub const F16: Fmt = Fmt { prec: 11, emin: -14, emax: 15, bias: 15 };
 pub const F32: Fmt = Fmt { prec: 24, emin: -126, emax: 127, bias: 127 };
 pub const F64: Fmt = Fmt { prec: 53, emin: -1022, emax: 1023, bias: 1023 };
 pub const F80: Fmt = Fmt { prec: 64, emin: -16382, emax: 16383, bias: 16383 };
@@ -207,6 +208,41 @@ pub fn round(r: Raw, f: Fmt, rc: u8) -> Rounded {
 }
 
 // ---- packing ----
+
+/// Unpacks an IEEE half (F16C): (value, denormal).
+pub fn unpack16(b: u16) -> (Unp, bool) {
+	let sign = b >> 15 != 0;
+	let e = ((b >> 10) & 0x1F) as i32;
+	let frac = (b & 0x3FF) as u64;
+	match e {
+		0 if frac == 0 => (Unp::zero(sign), false),
+		0 => {
+			let m = frac << 53;
+			let lz = m.leading_zeros() as i32;
+			(Unp { sign, kind: Kind::Fin, exp: -14 - lz, mant: m << lz }, true)
+		}
+		0x1F if frac == 0 => (Unp::inf(sign), false),
+		0x1F => (Unp { sign, kind: Kind::NaN, exp: 0, mant: frac << 53 }, false),
+		_ => (Unp { sign, kind: Kind::Fin, exp: e - 15, mant: (1 << 63) | (frac << 53) }, false),
+	}
+}
+
+pub fn pack16(r: &Rounded) -> u16 {
+	let s = (r.sign as u16) << 15;
+	match r.kind {
+		Kind::Inf => s | 0x7C00,
+		Kind::NaN => s | 0x7E00,
+		Kind::Zero => s,
+		Kind::Fin => {
+			let (e, sig) = pack_bits(r, F16);
+			s | ((e as u16) << 10) | (sig as u16 & 0x3FF)
+		}
+	}
+}
+
+pub fn nan16(u: &Unp) -> u16 {
+	((u.sign as u16) << 15) | 0x7C00 | (u.mant >> 53) as u16
+}
 
 pub fn unpack32(b: u32) -> (Unp, bool) {
 	let sign = b >> 31 != 0;
@@ -403,6 +439,59 @@ pub fn mul(a: Unp, b: Unp) -> Out {
 			let z = a.mant as u128 * b.mant as u128;
 			Out::Raw(Raw::norm(sign, z, a.exp + b.exp))
 		}
+	}
+}
+
+/// Exact sum of two intermediates. Both carry at most 106 significant bits (a product of
+/// two doubles or a plain operand), so the guard bits below them keep the sticky shift of
+/// the smaller one from changing the rounding.
+fn add_exact(p: Raw, q: Raw) -> Option<Raw> {
+	let (x, y) = if p.exp >= q.exp { (p, q) } else { (q, p) };
+	let xm = shr_sticky(x.mant, 1);
+	let ym = shr_sticky(y.mant, 1 + (x.exp - y.exp).min(200) as u32);
+	let (sign, z) = if x.sign == y.sign {
+		(x.sign, xm + ym)
+	} else if xm >= ym {
+		(x.sign, xm - ym)
+	} else {
+		(y.sign, ym - xm)
+	};
+	if z == 0 {
+		return None;
+	}
+	Some(Raw::norm(sign, z, x.exp))
+}
+
+/// Fused a * b + c on non-NaN operands with a single rounding (FMA3); the caller applies the
+/// negations of the FMSUB and FNMADD forms to the signs first.
+pub fn fma(a: Unp, b: Unp, c: Unp, rc: u8) -> Out {
+	use Kind::*;
+	let ps = a.sign ^ b.sign;
+	if matches!((a.kind, b.kind), (Inf, Zero) | (Zero, Inf)) {
+		return Out::Invalid;
+	}
+	if a.kind == Inf || b.kind == Inf {
+		if c.kind == Inf && c.sign != ps {
+			return Out::Invalid;
+		}
+		return Out::Exact(Unp::inf(ps));
+	}
+	if c.kind == Inf {
+		return Out::Exact(c);
+	}
+	if a.kind == Zero || b.kind == Zero {
+		if c.kind == Zero {
+			return Out::Exact(Unp::zero(if ps == c.sign { ps } else { rc == RD }));
+		}
+		return Out::Raw(Raw::from_unp(&c));
+	}
+	let p = Raw::norm(ps, a.mant as u128 * b.mant as u128, a.exp + b.exp);
+	if c.kind == Zero {
+		return Out::Raw(p);
+	}
+	match add_exact(p, Raw::from_unp(&c)) {
+		Some(r) => Out::Raw(r),
+		None => Out::Exact(Unp::zero(rc == RD)),
 	}
 }
 
