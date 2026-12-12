@@ -1,0 +1,184 @@
+{
+	"states": {
+		"/vibedos-states/winxp.vds.br": {
+			"bytes": 23339927,
+			"sha256": "5a9a2767c1c17b482968cc059e0e91ac6601479ca22fc90554753bfbf26469ce",
+			"drive": 128,
+			"dirs": "winxp.dirs.br",
+			"icons": "winxp.icons.br",
+			"overlay": "winxp.ovl.br",
+			"sectors": 9286
+		},
+		"https://pages.eli.gift/vibedos/states/tiny10.vds.br": {
+			"bytes": 180520202,
+			"sha256": "78ee1b2ab3efe220f164e9b1944782d492cea52ed2e2329f0f9224584b37b1d3",
+			"drive": 128,
+			"dirs": "tiny10.dirs.br",
+			"icons": "tiny10.icons.br",
+			"overlay": "tiny10.ovl.br",
+			"sectors": 35779
+		},
+		"https://pages.eli.gift/vibedos/states/tiny7.vds.br": {
+			"bytes": 175872949,
+			"sha256": "2061ccade5195d7a9686f50b63989187c1a0db3d5dfdfbe06f5dcdcf34d81f0e",
+			"drive": 128,
+			"dirs": "tiny7.dirs.br",
+			"icons": "tiny7.icons.br",
+			"overlay": "tiny7.ovl.br",
+			"sectors": 25182
+		},
+		"https://pages.eli.gift/vibedos/states/win2k-smp.vds.br": {
+			"bytes": 40798704,
+			"sha256": "055c4dfefc782b9086d5e58d0ea42f9dcadfa920e58e321ce2f724b2915be65a",
+			"drive": 128,
+			"dirs": "win2k-smp.dirs.br",
+			"icons": "win2k-smp.icons.br",
+			"overlay": "win2k-smp.ovl.br",
+			"sectors": 29819
+		},
+		"https://pages.eli.gift/vibedos/states/win2k.vds.br": {
+			"bytes": 29514834,
+			"sha256": "5c5fda34fad6573573a6168dcb0d6c6ee67f274fbc42912fe2591b25861cc9c9",
+			"drive": 128,
+			"dirs": "win2k.dirs.br",
+			"icons": "win2k.icons.br",
+			"overlay": "win2k.ovl.br",
+			"sectors": 13281
+		},
+		"/vibedos-states/winnt4.vds.br": {
+			"bytes": 8260139,
+			"sha256": "2c25c34b7cc99ef11415c6035475b67d14c082a8a277d9dd087692db0364bc2f",
+			"drive": 128,
+			"dirs": "winnt4.dirs.br",
+			"icons": "winnt4.icons.br",
+			"overlay": "winnt4.ovl.br",
+			"sectors": 1422
+		},
+		"https://pages.eli.gift/vibedos/states/winnt35.vds.br": {
+			"bytes": 5795934,
+			"sha256": "fa8a9823b83afbe9712941f48750c39b8b148fa9b90a9abfc51db33cb8d7d8bb",
+			"drive": 128,
+			"dirs": "winnt35.dirs.br",
+			"icons": "winnt35.icons.br",
+			"overlay": "winnt35.ovl.br",
+			"sectors": 335
+		},
+		"https://pages.eli.gift/vibedos/states/winnt31.vds.br": {
+			"bytes": 4214357,
+			"sha256": "7a27c7e1836e16cadea06e71c00efaf4762feba6c6c803cf907b32a243730235",
+			"drive": 128,
+			"dirs": "winnt31.dirs.br",
+			"icons": "winnt31.icons.br",
+			"overlay": "winnt31.ovl.br",
+			"sectors": 1378
+		},
+		"/vibedos-states/winme.vds.br": {
+			"bytes": 11959908,
+			"sha256": "aca5df28a40adfada5fe8bd06a9960c4b0913116dd5e04349c19d34be540b9f5",
+			"drive": 128,
+			"dirs": "winme.dirs.br",
+			"icons": "winme.icons.br",
+			"overlay": "winme.ovl.br",
+			"sectors": 18614
+		},
+		"/vibedos-states/win98.vds.br": {
+			"bytes": 10897113,
+			"sha256": "41f98ddde1b53ba13deb9b69bb2ffb0140106424da71a8b142f83d3f0a2251cb",
+			"drive": 128,
+			"dirs": "win98.dirs.br",
+			"icons": "win98.icons.br",
+			"overlay": "win98.ovl.br",
+			"sectors": 5503
+		},
+		"/vibedos-states/win95.vds.br": {
+			"bytes": 6745801,
+			"sha256": "3f0157289e1b6f68f4c2618ee8000a88e8148ee94e7954384d42388ed5457906",
+			"drive": 128,
+			"dirs": "win95.dirs.br",
+			"icons": "win95.icons.br",
+			"overlay": "win95.ovl.br",
+			"sectors": 5067
+		},
+		"/vibedos-states/win31.vds.br": {
+			"bytes": 717681,
+			"sha256": "22d830342c4ddd799b86052d294428471a754f5155cfc1cde0e0e57ddb1333e1",
+			"drive": 128,
+			"dirs": "win31.dirs.br",
+			"icons": "win31.icons.br",
+			"overlay": "win31.ovl.br",
+			"sectors": 1
+		},
+		"/vibedos-states/win30.vds.br": {
+			"bytes": 247831,
+			"sha256": "da17daf8cfe86c160ebb186b666c6a1287d6d23207a665341256fdb58bed7af9",
+			"drive": 128,
+			"dirs": "win30.dirs.br",
+			"icons": "win30.icons.br",
+			"overlay": "win30.ovl.br",
+			"sectors": 6
+		},
+		"/vibedos-states/win203.vds.br": {
+			"bytes": 183045,
+			"sha256": "80e1965d48e7473a64e5dd9e4a9a035564a4c3a374fa1b12d2b0a5e42702017c",
+			"drive": 128,
+			"dirs": "win203.dirs.br",
+			"icons": "win203.icons.br",
+			"overlay": "win203.ovl.br",
+			"sectors": 0
+		},
+		"/vibedos-states/win101.vds.br": {
+			"bytes": 155637,
+			"sha256": "dd1512725db67b25e939377afb16ea08d5160529e893db4fdc35d8e8d98b3427",
+			"drive": 128,
+			"dirs": "win101.dirs.br",
+			"icons": "win101.icons.br",
+			"overlay": "win101.ovl.br",
+			"sectors": 0
+		},
+		"/vibedos-states/freegem.vds.br": {
+			"bytes": 272030,
+			"sha256": "e5ed5b3192fb3ad6c71886eb78a0a64b911633bd4854a8be318cfdbd62264373",
+			"drive": 128,
+			"dirs": "freegem.dirs.br",
+			"icons": "freegem.icons.br",
+			"overlay": "freegem.ovl.br",
+			"sectors": 0
+		},
+		"/vibedos-states/freedos.vds.br": {
+			"bytes": 90865,
+			"sha256": "d5dd34973fd0ce617839d87d837048c1d974b84d9e4d357a2d732b1d80169f55",
+			"drive": 0,
+			"dirs": "freedos.dirs.br",
+			"icons": "freedos.icons.br",
+			"overlay": "freedos.ovl.br",
+			"sectors": 0
+		},
+		"/vibedos-states/msdos622.vds.br": {
+			"bytes": 99984,
+			"sha256": "dd47edef5ad0ef1ab5fd628c25883f5da89a7def204fc1a066f0fe9e7429bb52",
+			"drive": 128,
+			"dirs": "msdos622.dirs.br",
+			"icons": "msdos622.icons.br",
+			"overlay": "msdos622.ovl.br",
+			"sectors": 0
+		},
+		"/vibedos-states/msdos.vds.br": {
+			"bytes": 58869,
+			"sha256": "05b671e0bf54f3b2bc76c069d4e7da85a125637571a7de74571f8521dd07cbac",
+			"drive": 0,
+			"dirs": "msdos.dirs.br",
+			"icons": "msdos.icons.br",
+			"overlay": "msdos.ovl.br",
+			"sectors": 0
+		},
+		"/vibedos-states/drdos.vds.br": {
+			"bytes": 41134,
+			"sha256": "bf47c9b780f04bee565df55cb97773c42d2f8bcd42ef766e3a2bd2db02b91509",
+			"drive": 128,
+			"dirs": "drdos.dirs.br",
+			"icons": "drdos.icons.br",
+			"overlay": "drdos.ovl.br",
+			"sectors": 0
+		}
+	}
+}

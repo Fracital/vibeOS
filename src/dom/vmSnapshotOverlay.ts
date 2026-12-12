@@ -228,11 +228,148 @@ function decodeDriveMaps(bytes: Uint8Array): DriveMaps {
 	return maps;
 }
 
+// ---------------------------------------------------------------------------
+// Sidecars built by tooling/build-vm-state-sidecars.mjs for each shipped state: the boot
+// volume's directories and program icons as the guest left them, and its written sectors,
+// so a stopped VM lists, shows icons and reads files without decoding its state
+// ---------------------------------------------------------------------------
+
+const SIDECAR_BASE = '/vibedos-states/sidecars/';
+
+interface SidecarEntry {
+	bytes: number;
+	drive: number;
+	dirs: string;
+	icons: string;
+	overlay: string;
+}
+
+export interface VmStateSidecar {
+	readonly stateUrl: string;
+	readonly entry: SidecarEntry;
+}
+
+export type SidecarDirTuple = [string, number, number, number];
+
+export interface SidecarDirs {
+	fsType: string;
+	// lower-case path -> entries with their own spelling
+	dirs: Map<string, SidecarDirTuple[]>;
+}
+
+export interface SidecarIcons {
+	icons: Map<string, number>;
+	pngs: string[];
+}
+
+let manifestPromise: Promise<Record<string, SidecarEntry>> | null = null;
+const sidecarChecks = new Map<string, Promise<VmStateSidecar | null>>();
+
+const fetchBrotliJson = async <T>(path: string): Promise<T> => {
+	const res = await fetch(assetUrl(SIDECAR_BASE + path));
+	if (!res.ok) throw new Error(`HTTP ${res.status} reading ${path}`);
+	const raw = new Uint8Array(await res.arrayBuffer());
+	// a host that adds Content-Encoding hands over the JSON already decoded
+	const plain = raw[0] === 0x7b ? raw : await decodeVds(raw);
+	return JSON.parse(new TextDecoder().decode(plain)) as T;
+};
+
+// the state's byte length: from the snapshot cache when the VM ran before, else a HEAD request
+async function stateLength(url: string): Promise<number | null> {
+	const full = assetUrl(url);
+	try {
+		if (typeof caches !== 'undefined') {
+			const hit = await (await caches.open('vibebox-snapshots-v1')).match(full);
+			const len = Number(hit?.headers.get('content-length'));
+			if (hit?.ok && len > 0) return len;
+		}
+	} catch {
+		// ask the server
+	}
+	try {
+		const res = await fetch(full, { method: 'HEAD' });
+		const len = Number(res.headers.get('content-length'));
+		return res.ok && len > 0 ? len : null;
+	} catch {
+		return null;
+	}
+}
+
+// the sidecar of the state a VM's next start restores, when one was built for exactly
+// that state file (same byte length); null for a suspended state, a cold boot or no match
+export function vmStateSidecar(state: VmResumeState, drive: number): Promise<VmStateSidecar | null> {
+	if (state.kind !== 'builtin' || !state.url) return Promise.resolve(null);
+	const url = state.url;
+	let pending = sidecarChecks.get(url);
+	if (!pending) {
+		manifestPromise ??= fetch(assetUrl(SIDECAR_BASE + 'index.json'))
+			.then((r) => (r.ok ? r.json() : { states: {} }))
+			.then((m: { states?: Record<string, SidecarEntry> }) => m.states ?? {})
+			.catch(() => ({}));
+		pending = (async () => {
+			const [manifest, length] = await Promise.all([manifestPromise!, stateLength(url)]);
+			const entry = manifest[url];
+			return entry && length === entry.bytes ? { stateUrl: url, entry } : null;
+		})().catch(() => null);
+		sidecarChecks.set(url, pending);
+	}
+	return pending.then((sc) => (sc && sc.entry.drive === drive ? sc : null));
+}
+
+const dirsCache = new Map<string, Promise<SidecarDirs | null>>();
+const iconsCache = new Map<string, Promise<SidecarIcons | null>>();
+
+export function loadSidecarDirs(sc: VmStateSidecar): Promise<SidecarDirs | null> {
+	let pending = dirsCache.get(sc.entry.dirs);
+	if (!pending) {
+		pending = fetchBrotliJson<{ fsType: string; dirs: Record<string, SidecarDirTuple[]> }>(sc.entry.dirs)
+			.then((doc) => ({
+				fsType: doc.fsType,
+				dirs: new Map(Object.entries(doc.dirs).map(([k, v]) => [k.toLowerCase(), v])),
+			}))
+			.catch(() => null);
+		dirsCache.set(sc.entry.dirs, pending);
+	}
+	return pending;
+}
+
+export function loadSidecarIcons(sc: VmStateSidecar): Promise<SidecarIcons | null> {
+	let pending = iconsCache.get(sc.entry.icons);
+	if (!pending) {
+		pending = fetchBrotliJson<{ icons: Record<string, number>; pngs: string[] }>(sc.entry.icons)
+			.then((doc) => ({ icons: new Map(Object.entries(doc.icons)), pngs: doc.pngs }))
+			.catch(() => null);
+		iconsCache.set(sc.entry.icons, pending);
+	}
+	return pending;
+}
+
+// PNG bytes of a program's icon, null when the program has none, undefined when the
+// sidecar does not list the path
+export async function sidecarIcon(sc: VmStateSidecar, relPath: string): Promise<Uint8Array | null | undefined> {
+	const pack = await loadSidecarIcons(sc);
+	if (!pack) return undefined;
+	const idx = pack.icons.get(relPath.toLowerCase());
+	if (idx === undefined) return undefined;
+	return idx < 0 ? null : b64(pack.pngs[idx]);
+}
+
 async function loadDriveMaps(state: VmResumeState): Promise<DriveMaps> {
 	if (state.kind === 'none') return new Map();
 	if (state.kind === 'suspended') {
 		const meta = await loadMeta(state);
 		return new Map(meta ? drivesOf(meta).map((d) => [d, sectorsForDrive(meta, d)]) : []);
+	}
+	for (const drive of [0x80, 0x00]) {
+		const sc = await vmStateSidecar(state, drive);
+		if (!sc) continue;
+		try {
+			const res = await fetch(assetUrl(SIDECAR_BASE + sc.entry.overlay));
+			if (!res.ok) break;
+			return decodeDriveMaps(await decodeVds(new Uint8Array(await res.arrayBuffer())));
+		} catch {
+			break;
+		}
 	}
 	const res = await openSnapshotResponse(state.url!);
 	const version = res.headers.get('etag') ?? res.headers.get('last-modified') ?? res.headers.get('content-length') ?? '';

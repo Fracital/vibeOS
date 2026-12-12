@@ -1,6 +1,6 @@
 // Auto-detecting disk image mount manager.
 // Inspects MBR/GPT partition tables (or raw superfloppy images), detects
-// FAT16/FAT32, exFAT, ext2/ext3/ext4, and NTFS filesystems, and returns
+// FAT16/FAT32, exFAT, ext2/ext3/ext4, NTFS and ISO 9660 filesystems, and returns
 // mountable DiskPartitionMount adapters ready for GVfsManager.
 import {
 	SliceBlockDevice,
@@ -13,6 +13,7 @@ import {
 import { ExfatFilesystem, probeExfat } from './exfat';
 import { Ext4Filesystem, probeExt4 } from './ext4';
 import { FatFilesystem, probeFat } from './fat32';
+import { Iso9660Filesystem, probeIso9660 } from './iso9660';
 import { NtfsFilesystem, probeNtfs } from './ntfs';
 import { parsePartitionTable, type PartitionEntry } from './partitionTable';
 import { gvfsManager } from '../../gvfs/manager';
@@ -41,6 +42,9 @@ export const detectFilesystem = async (dev: BlockDevice): Promise<DetectedFsType
 	if (ext) return ext;
 	const fat = await probeFat(dev);
 	if (fat) return fat;
+	// after the others: an isohybrid image also carries an MBR, and its partition starts
+	// at the ISO's own sector 0
+	if (await probeIso9660(dev)) return 'iso9660';
 	return null;
 };
 
@@ -50,6 +54,7 @@ export const openFilesystem = async (dev: BlockDevice): Promise<DiskFilesystem |
 	if (kind === 'ntfs') return NtfsFilesystem.open(dev);
 	if (kind === 'exfat') return ExfatFilesystem.open(dev);
 	if (kind === 'ext2' || kind === 'ext3' || kind === 'ext4') return Ext4Filesystem.open(dev);
+	if (kind === 'iso9660') return Iso9660Filesystem.open(dev);
 	return FatFilesystem.open(dev);
 };
 

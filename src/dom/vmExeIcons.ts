@@ -6,7 +6,6 @@
 //   - identical icon images share one decoded PNG and one blob URL
 //   - results persist in IndexedDB keyed by disk, path, size and mtime, so a folder shows
 //     its icons from the cache on the next visit and after a reload
-import { getHostPool } from '../dos/hostPool';
 import { iconImageToPng } from '../dos/hostPoolPeIcon';
 
 export interface ExeIconSource {
@@ -194,7 +193,8 @@ async function pngUrlFor(img: IconImageBytes): Promise<{ url: string; png: Uint8
 			if (img.kind === 'png') {
 				png = img.bytes.slice();
 			} else {
-				const pool = getHostPool();
+				// loaded on first use: node tooling imports this module, and hostPool.ts needs a browser
+				const pool = (await import('../dos/hostPool')).getHostPool();
 				if (pool) {
 					const input = new Uint8Array(img.bytes.length + 1);
 					input[0] = img.kind === 'ne' ? 1 : 0;
@@ -316,6 +316,8 @@ export interface ExeIconRequest {
 	source: ExeIconSource;
 	// false once the row scrolled away: a queued read for it is dropped
 	wanted?: () => boolean;
+	// the icon built ahead of time for this disk (PNG, null for none, undefined to read it)
+	prebuilt?: () => Promise<Uint8Array | null | undefined>;
 }
 
 const MAX_CONCURRENT_READS = Math.max(4, Math.min(8, (globalThis.navigator?.hardwareConcurrency ?? 4) >> 1));
@@ -366,9 +368,24 @@ export function loadExeIcon(r: ExeIconRequest): Promise<string | null> {
 	}
 	const wants: Array<() => boolean> = [r.wanted ?? (() => true)];
 	const pending = (async (): Promise<string | null> => {
-		const stored = await dbGet(key);
-		if (stored) {
-			const url = stored.png ? ((await pngUrlFor({ kind: 'png', bytes: stored.png }))?.url ?? null) : null;
+		// the IndexedDB cache and the prebuilt pack race: the first open of the database can
+		// wait behind the desktop's own IndexedDB work, the pack is one fetch per disk
+		const storedP = dbGet(key);
+		const preP = r.prebuilt ? r.prebuilt().catch(() => undefined) : Promise.resolve(undefined);
+		const first = await Promise.race([
+			storedP.then((v) => ({ db: true, png: v ? v.png : undefined })),
+			preP.then((v) => ({ db: false, png: v })),
+		]);
+		let png = first.png;
+		if (png === undefined) {
+			const [stored, pre] = await Promise.all([storedP, preP]);
+			png = stored ? stored.png : pre;
+			if (!stored && pre !== undefined) dbPut(key, { png: pre });
+		} else if (!first.db) {
+			dbPut(key, { png });
+		}
+		if (png !== undefined) {
+			const url = png ? ((await pngUrlFor({ kind: 'png', bytes: png }))?.url ?? null) : null;
 			memory.set(key, url);
 			return url;
 		}

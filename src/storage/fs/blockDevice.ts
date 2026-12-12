@@ -17,7 +17,7 @@ export interface DiskStat {
 }
 
 export interface DiskStatfs {
-	fsType: 'fat16' | 'fat32' | 'exfat' | 'ext2' | 'ext3' | 'ext4' | 'ntfs';
+	fsType: 'fat16' | 'fat32' | 'exfat' | 'ext2' | 'ext3' | 'ext4' | 'ntfs' | 'iso9660';
 	label: string;
 	totalBytes: number;
 	freeBytes: number;

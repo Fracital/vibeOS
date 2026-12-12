@@ -38,7 +38,16 @@ import {
 import { gvfsManager } from '../gvfs/manager';
 import type { GVfsBackend, GVfsChangeEvent, GVfsStat, GVfsStatFs } from '../gvfs/types';
 import { brotliDecode } from '../dos/brotliDecode';
-import { OverlayBlockDevice, loadVmSectorOverlay, vmResumeState } from './vmSnapshotOverlay';
+import {
+	OverlayBlockDevice,
+	loadSidecarDirs,
+	loadVmSectorOverlay,
+	sidecarIcon,
+	vmResumeState,
+	vmStateSidecar,
+	type SidecarDirs,
+	type VmStateSidecar,
+} from './vmSnapshotOverlay';
 
 export const VM_MOUNT_ROOT = '/mnt/vm';
 export const DEFAULT_VM_DISK_ICON = 'devices/16/drive-harddisk.png';
@@ -111,6 +120,9 @@ export interface MountedVmDisk {
 	stat(relPath?: string, options?: VmDiskListOptions): Promise<VmDiskStat>;
 	readFile(relPath: string): Promise<Uint8Array>;
 	readFileRange(relPath: string, offset: number, length: number): Promise<Uint8Array>;
+	// the program icon prebuilt for the state the VM resumes (PNG bytes, null when the
+	// program has none, undefined when not prebuilt)
+	prebuiltIcon?(relPath: string): Promise<Uint8Array | null | undefined>;
 	eject(): void;
 	writeFile?(relPath: string, data: Uint8Array): Promise<void>;
 	mkdir?(relPath: string): Promise<void>;
@@ -1642,6 +1654,44 @@ export function registerRunningVmDisk(
 	let overlaySectorCount: number | null = options.fs || options.blockDevice || biosDrive < 0 ? 0 : null;
 	let overlayCountPromise: Promise<number> | null = null;
 	let resumeKey = vmResumeState(vm, vibeBoxStore).key;
+	// the prebuilt directory tree of the state a stopped VM resumes, exact for what the
+	// guest sees; settled is set once the lookup finished
+	const sidecarAllowed = !session && volume.primary && biosDrive >= 0 && !options.fs && !options.blockDevice;
+	let sidecarPromise: Promise<VmStateSidecar | null> | null = null;
+	let sidecarDirsPromise: Promise<SidecarDirs | null> | null = null;
+	let sidecarDirsReady: SidecarDirs | null | undefined;
+	const sidecar = (): Promise<VmStateSidecar | null> => {
+		if (!sidecarAllowed) return Promise.resolve(null);
+		sidecarPromise ??= vmStateSidecar(vmResumeState(vm, vibeBoxStore), biosDrive);
+		return sidecarPromise;
+	};
+	const sidecarDirs = (): Promise<SidecarDirs | null> => {
+		sidecarDirsPromise ??= sidecar()
+			.then((sc) => (sc ? loadSidecarDirs(sc) : null))
+			.then((dirs) => {
+				sidecarDirsReady = dirs;
+				return dirs;
+			});
+		return sidecarDirsPromise;
+	};
+	const sidecarStat = (dirs: SidecarDirs, normRel: string): VmDiskStat | null => {
+		if (normRel === '/') return { isFile: false, isDirectory: true, size: 0, mtimeMs: 0 };
+		const slash = normRel.lastIndexOf('/');
+		const parent = slash <= 0 ? '/' : normRel.slice(0, slash);
+		const name = normRel.slice(slash + 1).toLowerCase();
+		const t = dirs.dirs.get(parent.toLowerCase())?.find((e) => e[0].toLowerCase() === name);
+		if (!t) return null;
+		return { isFile: t[2] !== 1, isDirectory: t[2] === 1, size: t[2] === 1 ? 0 : t[1], mtimeMs: t[3] * 1000 };
+	};
+	// the exact answer without touching the disk, when the prebuilt tree covers it
+	const exactFromSidecar = async (fast: boolean | undefined): Promise<SidecarDirs | null> => {
+		if (!sidecarAllowed || dirtyAll || dirtyPaths.size > 0) return null;
+		if (fast && sidecarDirsReady === undefined) {
+			void sidecarDirs();
+			return null;
+		}
+		return sidecarDirs();
+	};
 
 	// Live write overlay for host-initiated edits/creations/deletes on top of the
 	// running VM's live disk state.
@@ -1822,6 +1872,9 @@ export function registerRunningVmDisk(
 			overlaySectorCount = null;
 			overlayCountPromise = null;
 		}
+		sidecarPromise = null;
+		sidecarDirsPromise = null;
+		sidecarDirsReady = undefined;
 	};
 	resumeStateWatchers.set(volume.key, () => {
 		if (session) return;
@@ -1858,7 +1911,13 @@ export function registerRunningVmDisk(
 			return fsInstance !== null && !options.fs;
 		},
 		get mayDifferFromIndex(): boolean {
+			if (sidecarDirsReady && !dirtyAll && dirtyPaths.size === 0) return false;
 			return Boolean(session) || dirtyAll || overlaySectorCount !== 0;
+		},
+
+		async prebuiltIcon(relPath: string): Promise<Uint8Array | null | undefined> {
+			const sc = await sidecar();
+			return sc ? sidecarIcon(sc, normalizeVmRelPath(relPath)) : undefined;
 		},
 
 		invalidateCache(): void {
@@ -1881,7 +1940,26 @@ export function registerRunningVmDisk(
 			const byName = new Map<string, VmDiskDirEntry>();
 			gvfsMounted = true;
 
-			if (!isDeleted(normRel)) {
+			const prebuilt = isDeleted(normRel) ? null : await exactFromSidecar(listOptions.fast);
+			if (prebuilt) {
+				const tuples = prebuilt.dirs.get(normRel.toLowerCase());
+				if (!tuples && (normRel !== '/' ? !overlayDirs.has(normRel) : overlayDirs.size === 0 && overlayFiles.size === 0)) {
+					throw Object.assign(new Error(`ENOENT: no such file or directory, scandir '${normRel}'`), { code: 'ENOENT' });
+				}
+				if (!mount.fsType) mount.fsType = prebuilt.fsType;
+				for (const t of tuples ?? []) {
+					const childRel = normRel === '/' ? `/${t[0]}` : `${normRel}/${t[0]}`;
+					if (isDeleted(childRel)) continue;
+					byName.set(t[0], {
+						name: t[0],
+						relPath: childRel,
+						path: `${mountPath}${childRel}`,
+						directory: t[2] === 1,
+						size: t[2] === 1 ? 0 : t[1],
+						modified: t[3] * 1000,
+					});
+				}
+			} else if (!isDeleted(normRel)) {
 				const bakedIdx = await getBakedIndexIfClean(normRel, true, listOptions.fast);
 				const tuples = bakedIdx ? bakedIdx.listDir(mount, normRel) : null;
 				if (bakedIdx && (tuples !== null || !listOptions.fast)) {
@@ -2009,6 +2087,12 @@ export function registerRunningVmDisk(
 				return { isFile: false, isDirectory: true, size: 0, mtimeMs: ovDir.mtimeMs };
 			}
 			if (isDeleted(normRel)) {
+				throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${normRel}'`), { code: 'ENOENT' });
+			}
+			const prebuilt = await exactFromSidecar(statOptions.fast);
+			if (prebuilt) {
+				const st = sidecarStat(prebuilt, normRel);
+				if (st) return st;
 				throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${normRel}'`), { code: 'ENOENT' });
 			}
 			const bakedIdx = await getBakedIndexIfClean(normRel, false, statOptions.fast);
@@ -2145,6 +2229,8 @@ export function registerRunningVmDisk(
 			if (normRel === '/') return true;
 			if (overlayFiles.has(normRel) || overlayDirs.has(normRel)) return true;
 			if (isDeleted(normRel)) return false;
+			const prebuilt = await exactFromSidecar(false);
+			if (prebuilt) return sidecarStat(prebuilt, normRel) !== null;
 			const bakedIdx = await getBakedIndexIfClean(normRel, false);
 			if (bakedIdx) {
 				return bakedIdx.stat(mount, normRel) !== null;

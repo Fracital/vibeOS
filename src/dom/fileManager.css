@@ -102,6 +102,12 @@
 	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #ececec));
 	overflow-y: auto;
 }
+.vo-files-pane-handle {
+	flex: 0 0 5px;
+	margin-left: -3px;
+	cursor: col-resize;
+	touch-action: none;
+}
 .vo-files-sidebar-section {
 	margin-top: 10px;
 	padding: 4px 7px 2px;

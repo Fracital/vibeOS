@@ -200,6 +200,30 @@
 			"iconId": 200,
 			"size": "16x16",
 			"bitCount": 32
+		},
+		"win10/hard-disk-16.png": {
+			"module": "Windows\\System32\\shell32.dll (census corpus, sha256 ae3265dc3ba9b22f2a0f021653e1517a31428e853ec49c15aed26cef2fc10f71)",
+			"groupIndex": 8,
+			"groupId": 9,
+			"iconId": 138,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win10/floppy-16.png": {
+			"module": "Windows\\System32\\shell32.dll (census corpus, sha256 ae3265dc3ba9b22f2a0f021653e1517a31428e853ec49c15aed26cef2fc10f71)",
+			"groupIndex": 6,
+			"groupId": 7,
+			"iconId": 123,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win10/cd-drive-16.png": {
+			"module": "Windows\\System32\\shell32.dll (census corpus, sha256 ae3265dc3ba9b22f2a0f021653e1517a31428e853ec49c15aed26cef2fc10f71)",
+			"groupIndex": 11,
+			"groupId": 12,
+			"iconId": 165,
+			"size": "16x16",
+			"bitCount": 32
 		}
 	}
 }

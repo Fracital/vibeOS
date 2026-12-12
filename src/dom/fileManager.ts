@@ -142,6 +142,9 @@ const vmDriveIcon = (mount: MountedVmDisk): string => {
 		case 'winnt4':
 		case 'win2k':
 		case 'winxp':
+		case 'win10':
+			// Windows 10: the shell32.dll images; its imageres.dll on the Tiny 10 disk is
+			// CompactOS-compressed, which this NTFS reader does not decode
 			return real(era, kind === 'fda' ? 'floppy-16' : kind === 'cdrom' ? 'cd-drive-16' : 'hard-disk-16');
 		case 'win7':
 		case 'win81':
@@ -348,7 +351,40 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 			const status = node('div', 'vo-files-status');
 			status.setAttribute('role', 'status');
 			panel.append(crumbs, header, list);
-			main.append(sidebar, panel);
+			// the side pane and the list share a GtkPaned in Thunar: labels ellipsize at the end
+			// (thunar-shortcuts-view.c) and dragging the handle widens the pane for long names
+			const paneHandle = node('div', 'vo-files-pane-handle');
+			paneHandle.setAttribute('role', 'separator');
+			paneHandle.setAttribute('aria-orientation', 'vertical');
+			const PANE_KEY = 'vibeos.fileManager.sidePaneWidth';
+			const setPaneWidth = (width: number): void => {
+				sidebar.style.flexBasis = Math.max(110, Math.min(420, Math.round(width))) + 'px';
+			};
+			try {
+				const saved = Number(localStorage.getItem(PANE_KEY));
+				if (saved > 0) setPaneWidth(saved);
+			} catch {
+				// no storage: the default width
+			}
+			paneHandle.addEventListener('pointerdown', (event) => {
+				event.preventDefault();
+				paneHandle.setPointerCapture(event.pointerId);
+				const startX = event.clientX;
+				const startWidth = sidebar.getBoundingClientRect().width;
+				const move = (ev: PointerEvent): void => setPaneWidth(startWidth + ev.clientX - startX);
+				const up = (): void => {
+					paneHandle.removeEventListener('pointermove', move);
+					try {
+						localStorage.setItem(PANE_KEY, String(Math.round(sidebar.getBoundingClientRect().width)));
+					} catch {
+						// the width lasts for this window only
+					}
+				};
+				paneHandle.addEventListener('pointermove', move);
+				paneHandle.addEventListener('pointerup', up, { once: true });
+				paneHandle.addEventListener('pointercancel', up, { once: true });
+			});
+			main.append(sidebar, paneHandle, panel);
 			root.append(menubar, toolbar, main, status);
 			win.content.append(root);
 
@@ -1031,6 +1067,7 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 							mtimeMs: file.modified,
 							source: { size: file.size, readRange: (offset, length) => mount.readFileRange(relPath, offset, length) },
 							wanted: () => row.isConnected,
+							prebuilt: mount.prebuiltIcon ? () => mount.prebuiltIcon!(relPath) : undefined,
 						};
 						const known = peekExeIcon(request);
 						icon.src = known ?? iconUrl(resolved.icon);
