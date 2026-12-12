@@ -128,6 +128,9 @@ impl Vm {
 				live += 1;
 			} else {
 				o.body = Body::Free;
+				o.data = std::ptr::null_mut();
+				o.len = 0;
+				o.kind = crate::heap::BODY_FREE;
 				o.extra = None;
 				o.native = None;
 				self.heap.free.push(i as u32);

@@ -1761,7 +1761,7 @@ impl Vm {
 		}
 	}
 
-	fn virtual_fallback(&mut self, cid: ClassId, idx: u16) -> Option<crate::vm::NativeId> {
+	pub(crate) fn virtual_fallback(&mut self, cid: ClassId, idx: u16) -> Option<crate::vm::NativeId> {
 		let (fb, cn, name, key) = match &self.classes[cid.0 as usize].cp_cache[idx as usize] {
 			CpCache::Invoke(r) => (r.fallback, r.class_name, r.name, r.key),
 			_ => return None,

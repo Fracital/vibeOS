@@ -276,6 +276,10 @@ pub enum Body {
 }
 
 pub struct Obj {
+	// raw view of the body for compiled code: element or field data, count, and BODY_* kind
+	pub data: *mut u8,
+	pub len: u32,
+	pub kind: u8,
 	pub class: ClassId,
 	// creation counter, used for identityHashCode like the TS object id
 	pub id: u32,
@@ -295,6 +299,8 @@ pub struct Heap {
 	// objects allocated by the native call currently running (collector roots until it returns)
 	pub temps: Vec<Ref>,
 	pub track: bool,
+	// objs.as_mut_ptr(), refreshed on every allocation, for compiled code
+	pub objs_ptr: *mut Obj,
 }
 
 impl Default for Heap {
@@ -303,18 +309,47 @@ impl Default for Heap {
 	}
 }
 
+pub const BODY_FIELDS: u8 = 0;
+pub const BODY_BYTE: u8 = 1;
+pub const BODY_CHAR: u8 = 2;
+pub const BODY_SHORT: u8 = 3;
+pub const BODY_INT: u8 = 4;
+pub const BODY_LONG: u8 = 5;
+pub const BODY_FLOAT: u8 = 6;
+pub const BODY_DOUBLE: u8 = 7;
+pub const BODY_REF: u8 = 8;
+pub const BODY_FREE: u8 = 255;
+
+pub fn body_view(b: &Body) -> (*mut u8, u32, u8) {
+	match b {
+		Body::Fields(f) => (f.as_ptr() as *mut u8, f.len() as u32, BODY_FIELDS),
+		Body::Array(a) => match a {
+			ArrayData::Byte(x) => (x.as_ptr() as *mut u8, x.len() as u32, BODY_BYTE),
+			ArrayData::Char(x) => (x.as_ptr() as *mut u8, x.len() as u32, BODY_CHAR),
+			ArrayData::Short(x) => (x.as_ptr() as *mut u8, x.len() as u32, BODY_SHORT),
+			ArrayData::Int(x) => (x.as_ptr() as *mut u8, x.len() as u32, BODY_INT),
+			ArrayData::Long(x) => (x.as_ptr() as *mut u8, x.len() as u32, BODY_LONG),
+			ArrayData::Float(x) => (x.as_ptr() as *mut u8, x.len() as u32, BODY_FLOAT),
+			ArrayData::Double(x) => (x.as_ptr() as *mut u8, x.len() as u32, BODY_DOUBLE),
+			ArrayData::Ref(x) => (x.as_ptr() as *mut u8, x.len() as u32, BODY_REF),
+		},
+		Body::Free => (std::ptr::null_mut(), 0, BODY_FREE),
+	}
+}
+
 impl Heap {
 	pub fn new() -> Heap {
 		let mut objs = Vec::with_capacity(1 << 16);
 		// handle 0 is null
-		objs.push(Obj { class: ClassId(0), id: 0, mark: false, body: Body::Free, extra: None, native: None });
-		Heap { objs, free: Vec::new(), live: 0, allocated_since_gc: 0, next_id: 1, temps: Vec::new(), track: false }
+		objs.push(Obj { data: std::ptr::null_mut(), len: 0, kind: BODY_FREE, class: ClassId(0), id: 0, mark: false, body: Body::Free, extra: None, native: None });
+		Heap { objs, free: Vec::new(), live: 0, allocated_since_gc: 0, next_id: 1, temps: Vec::new(), track: false, objs_ptr: std::ptr::null_mut() }
 	}
 
 	pub fn alloc(&mut self, class: ClassId, body: Body, native: Option<Box<NativeData>>) -> Ref {
 		let id = self.next_id;
 		self.next_id = self.next_id.wrapping_add(1);
-		let o = Obj { class, id, mark: false, body, extra: None, native };
+		let (data, len, kind) = body_view(&body);
+		let o = Obj { data, len, kind, class, id, mark: false, body, extra: None, native };
 		self.live += 1;
 		self.allocated_since_gc += 1;
 		let r = if let Some(i) = self.free.pop() {
@@ -328,6 +363,7 @@ impl Heap {
 		if self.track {
 			self.temps.push(r);
 		}
+		self.objs_ptr = self.objs.as_mut_ptr();
 		r
 	}
 

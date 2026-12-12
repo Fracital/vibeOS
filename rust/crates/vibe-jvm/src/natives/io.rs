@@ -234,6 +234,11 @@ fn norm_vfs_path(vm: &mut Vm, f: Value) -> String {
 	if s.is_empty() { "C:\\".into() } else { s.to_string() }
 }
 
+struct ImageGraphics {
+	image: Ref,
+	color: i32,
+}
+
 struct Raf {
 	path: String,
 	buf: Vec<u8>,
@@ -313,6 +318,92 @@ pub(super) fn register(vm: &mut Vm) {
 		}
 		Ok(Value::Void)
 	});
+
+	// BufferedImage.getGraphics for skin processing (ImageBufferDownload copies the downloaded
+	// image into a 64x64 one with drawImage): a native Graphics2D over the ARGB pixels
+	let g2d = "vibeos/awt/ImageGraphics";
+	vm.define_synthetic_subclass(g2d, "java/awt/Graphics2D", Vec::new());
+	for n in ["getGraphics", "createGraphics"] {
+		reg(vm, bi, n, "*", |vm, a| {
+			let img = a[0].r().unwrap();
+			vm.pinned.push(img);
+			let g = vm.create_object("vibeos/awt/ImageGraphics", Some(NativeData::Any(Box::new(ImageGraphics { image: img, color: 0xff00_0000u32 as i32 }))))?;
+			Ok(g.into())
+		});
+	}
+	reg(vm, g2d, "drawImage", "*", |vm, a| {
+		let Some(gs) = vm.native_any::<ImageGraphics>(a[0].r().unwrap()).map(|g| g.image) else { return Ok(int(false)) };
+		let Some(src) = arg(a, 1).r() else { return Ok(int(true)) };
+		let Some(s) = image(vm, src).map(|i| (i.width, i.height, i.argb.clone())) else { return Ok(int(false)) };
+		let (sw, sh, spx) = s;
+		// (img,x,y,obs) | (img,x,y,w,h,obs) | (img,dx1,dy1,dx2,dy2,sx1,sy1,sx2,sy2,obs), optional bgcolor ignored
+		let ints: Vec<i32> = a[2..].iter().take_while(|v| matches!(v, Value::Int(_))).map(|v| v.i()).collect();
+		let (dx1, dy1, dx2, dy2, sx1, sy1, sx2, sy2) = match ints.len() {
+			2 => (ints[0], ints[1], ints[0] + sw, ints[1] + sh, 0, 0, sw, sh),
+			4 => (ints[0], ints[1], ints[0] + ints[2], ints[1] + ints[3], 0, 0, sw, sh),
+			n if n >= 8 => (ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7]),
+			_ => return Ok(int(false)),
+		};
+		let Some(dst) = vm.native_any_mut::<DecodedImage>(gs) else { return Ok(int(false)) };
+		let (dw, dh) = (dx2 - dx1, dy2 - dy1);
+		if dw == 0 || dh == 0 {
+			return Ok(int(true));
+		}
+		for y in 0..dh.abs() {
+			for x in 0..dw.abs() {
+				let tx = dx1.min(dx2) + x;
+				let ty = dy1.min(dy2) + y;
+				if tx < 0 || ty < 0 || tx >= dst.width || ty >= dst.height {
+					continue;
+				}
+				let fx = sx1 + ((if dw < 0 { dw.abs() - 1 - x } else { x }) as i64 * (sx2 - sx1) as i64 / dw.abs() as i64) as i32;
+				let fy = sy1 + ((if dh < 0 { dh.abs() - 1 - y } else { y }) as i64 * (sy2 - sy1) as i64 / dh.abs() as i64) as i32;
+				if fx < 0 || fy < 0 || fx >= sw || fy >= sh {
+					continue;
+				}
+				let p = spx[(fy * sw + fx) as usize];
+				let a8 = (p as u32) >> 24;
+				let di = (ty * dst.width + tx) as usize;
+				if a8 == 255 {
+					dst.argb[di] = p;
+				} else if a8 > 0 {
+					// src-over
+					let d = dst.argb[di] as u32;
+					let blend = |sh: u32| -> u32 { (((p as u32 >> sh) & 255) * a8 + ((d >> sh) & 255) * (255 - a8)) / 255 };
+					let da = a8 + ((d >> 24) * (255 - a8)) / 255;
+					dst.argb[di] = ((da << 24) | (blend(16) << 16) | (blend(8) << 8) | blend(0)) as i32;
+				}
+			}
+		}
+		Ok(int(true))
+	});
+	reg(vm, g2d, "setColor", "*", |vm, a| {
+		let rgb = match arg(a, 1).r() {
+			Some(c) => vm.invoke_virtual("java/awt/Color", "getRGB", "()I", &[c.into()])?.i(),
+			None => 0,
+		};
+		if let Some(g) = vm.native_any_mut::<ImageGraphics>(a[0].r().unwrap()) {
+			g.color = rgb;
+		}
+		Ok(Value::Void)
+	});
+	for (n, clear) in [("fillRect", false), ("clearRect", true)] {
+		reg(vm, g2d, n, "*", move |vm, a| {
+			let Some((img, color)) = vm.native_any::<ImageGraphics>(a[0].r().unwrap()).map(|g| (g.image, g.color)) else { return Ok(Value::Void) };
+			let (x, y, w, h) = (arg(a, 1).i(), arg(a, 2).i(), arg(a, 3).i(), arg(a, 4).i());
+			if let Some(d) = vm.native_any_mut::<DecodedImage>(img) {
+				for yy in y.max(0)..(y + h).min(d.height) {
+					for xx in x.max(0)..(x + w).min(d.width) {
+						d.argb[(yy * d.width + xx) as usize] = if clear { 0 } else { color };
+					}
+				}
+			}
+			Ok(Value::Void)
+		});
+	}
+	for n in ["dispose", "setBackground", "setComposite", "setRenderingHint", "setRenderingHints", "setPaint", "setStroke", "setFont", "translate", "scale", "rotate", "setTransform", "setClip", "clipRect", "drawRect", "drawLine"] {
+		reg(vm, g2d, n, "*", |_, _| Ok(Value::Void));
+	}
 
 	// virtual file system
 	for d in [

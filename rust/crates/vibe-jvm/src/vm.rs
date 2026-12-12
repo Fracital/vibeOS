@@ -313,6 +313,10 @@ pub struct Vm {
 	pub audio: Option<crate::al::SharedAudio>,
 	pub prof: Option<Box<Prof>>,
 	pub gc_threshold: usize,
+	// compiled-code scratch: helper results, a pending throw, and the slot index of the frame base
+	pub jit_ret: u64,
+	pub jit_throw: Option<Throw>,
+	pub jit_base: u64,
 	pub gc_min_threshold: usize,
 	pub gc_stats: crate::gc::GcStats,
 	pub st: crate::natives::NativeState,
@@ -421,6 +425,9 @@ impl Vm {
 			audio: None,
 			prof: None,
 			gc_threshold: 1 << 20,
+			jit_ret: 0,
+			jit_throw: None,
+			jit_base: 0,
 			gc_min_threshold: 1 << 20,
 			gc_stats: Default::default(),
 			st: crate::natives::NativeState::default(),
@@ -785,10 +792,14 @@ impl Vm {
 
 	// a class with no bytecode implementing the given interfaces; its methods are natives
 	pub fn define_synthetic_class(&mut self, name: &str, interfaces: Vec<ClassId>) -> ClassId {
+		self.define_synthetic_subclass(name, "java/lang/Object", interfaces)
+	}
+
+	pub fn define_synthetic_subclass(&mut self, name: &str, sup: &str, interfaces: Vec<ClassId>) -> ClassId {
 		if let Some(id) = self.find_loaded(name) {
 			return id;
 		}
-		let obj = self.load_class("java/lang/Object");
+		let obj = self.load_class(sup);
 		let mut c = self.make_class(name, Some(obj), interfaces, None, 0x0011);
 		c.init = InitState::Done;
 		let id = c.id;

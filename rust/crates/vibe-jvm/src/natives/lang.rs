@@ -237,6 +237,10 @@ fn register_object_class(vm: &mut Vm) {
 	let c = "java/lang/Class";
 	reg(vm, c, "registerNatives", "()V", |_, _| Ok(Value::Void));
 	reg(vm, c, "forName", "*", |vm, a| {
+		// GraphicsEnvironment.createGE passes an unset property straight in
+		if arg(a, 0).is_null() {
+			return Err(vm.npe("forName"));
+		}
 		let name = vm.extract_string(arg(a, 0)).replace('.', "/");
 		let cls = vm.load_class(&name);
 		if a.len() < 2 || arg(a, 1).i() != 0 {
