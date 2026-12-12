@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=vibeBox
+GenericName=Virtual Machine
+Comment=Run vibeDOS machines on the Rust engine or the TypeScript engine in V8
+Exec=/usr/local/bin/vibebox
+Icon=vibebox
+Terminal=false
+Categories=System;Emulator;
+Keywords=vibeos;vibedos;virtual machine;emulator;windows;dos;
+StartupNotify=true
+StartupWMClass=al.fracit.vibebox.manager

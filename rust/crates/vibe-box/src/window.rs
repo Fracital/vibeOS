@@ -23,6 +23,9 @@ enum Input {
 	Screenshot(String),
 	SaveState(String),
 	CtrlAltDel,
+	/// Hand the running guest to the other engine: the current engine saves its state and the
+	/// new one restores it, so the guest keeps going where it was.
+	SwitchEngine(EngineKind),
 	Quit,
 }
 
@@ -73,7 +76,7 @@ fn send_key(tx: &Sender<Input>, keycode: u32, release: bool) {
 }
 
 /// The guest thread: owns the engine, paces it to 60 frames a second, publishes frames.
-fn guest_thread(o: RunOpts, vds: crate::snapcache::SnapBytes, shared: Arc<Mutex<Shared>>, rx: Receiver<Input>, t0: Instant) {
+fn guest_thread(mut o: RunOpts, vds: crate::snapcache::SnapBytes, shared: Arc<Mutex<Shared>>, rx: Receiver<Input>, t0: Instant) {
 	let mut e: Box<dyn Engine> = match crate::open_engine(o.engine, &o, &vds) {
 		Ok(e) => e,
 		Err(err) => {
@@ -114,6 +117,31 @@ fn guest_thread(o: RunOpts, vds: crate::snapcache::SnapBytes, shared: Arc<Mutex<
 						e.key(k);
 					}
 				}
+				Input::SwitchEngine(kind) if kind != o.engine => {
+					let from = e.name();
+					let t = Instant::now();
+					// a saved state carries the guest across; an engine that cannot save hands
+					// over the snapshot the window started from instead, and says so
+					let (state, resumed) = match e.save() {
+						Some(b) => (b, true),
+						None => (vds.to_vec(), false),
+					};
+					match crate::open_engine(kind, &o, &state) {
+						Ok(next) => {
+							e = next;
+							o.engine = kind;
+							hot = (o.hot && o.engine == EngineKind::Legacy).then(HotWatch::new);
+							println!(
+								"[window] switched {from} -> {} in {:.0} ms ({})",
+								e.name(),
+								t.elapsed().as_secs_f64() * 1e3,
+								if resumed { "live state handed over" } else { "restarted from the start snapshot" }
+							);
+						}
+						Err(err) => shared.lock().unwrap().error = Some(format!("switching to {kind:?}: {err}")),
+					}
+				}
+				Input::SwitchEngine(_) => {}
 				Input::Quit => return,
 			}
 		}
@@ -199,6 +227,7 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 	let html_ui = o.html_ui;
 	let vm_title = o.title.clone();
 	let close_after = o.window_seconds;
+	let start_engine = o.engine;
 	let app = gtk::Application::builder().application_id("al.fracit.vibebox").flags(gio::ApplicationFlags::NON_UNIQUE).build();
 	let txa = tx.clone();
 	app.connect_activate(move |app| {
@@ -216,6 +245,10 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 		let view = gio::Menu::new();
 		view.append(Some("Performance Overlay (F12)"), Some("app.perf"));
 		menu.append_submenu(Some("View"), &view);
+		let engines = gio::Menu::new();
+		engines.append(Some("vibeDOS RS (Rust)"), Some("app.engine-rust"));
+		engines.append(Some("vibeDOS (TypeScript in V8)"), Some("app.engine-legacy"));
+		menu.append_submenu(Some("Engine"), &engines);
 		let input = gio::Menu::new();
 		input.append(Some("Send Ctrl+Alt+Del"), Some("app.cad"));
 		menu.append_submenu(Some("Input"), &input);
@@ -266,6 +299,10 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 			action(app, "save-state", move || drop(t.send(Input::SaveState(format!("vibebox-{}.vds", std::process::id())))));
 			let t = tx.clone();
 			action(app, "cad", move || drop(t.send(Input::CtrlAltDel)));
+			let t = tx.clone();
+			action(app, "engine-rust", move || drop(t.send(Input::SwitchEngine(EngineKind::Rust))));
+			let t = tx.clone();
+			action(app, "engine-legacy", move || drop(t.send(Input::SwitchEngine(EngineKind::Legacy))));
 			let p = perf.clone();
 			action(app, "perf", move || p.set_visible(!p.is_visible()));
 			let w = win.clone();
@@ -425,6 +462,12 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 		if o_perf_overlay() {
 			perf.set_visible(true);
 		}
+		// VIBEBOX_SWITCH_AFTER=SECONDS flips to the other engine once, for headless checks of the
+		// Engine menu path (menus cannot be clicked under Xvfb without a window manager)
+		if let Some(secs) = std::env::var("VIBEBOX_SWITCH_AFTER").ok().and_then(|v| v.parse::<f64>().ok()) {
+			let (t, other) = (tx.clone(), if start_engine == EngineKind::Rust { EngineKind::Legacy } else { EngineKind::Rust });
+			glib::timeout_add_local_once(Duration::from_secs_f64(secs), move || drop(t.send(Input::SwitchEngine(other))));
+		}
 		win.present();
 		picture.grab_focus();
 	});
@@ -448,4 +491,90 @@ fn snapshot_widget(win: &gtk::ApplicationWindow, path: &str) -> Result<(), Strin
 	let id = String::from_utf8_lossy(&out.stdout).lines().last().map(str::to_string).ok_or("window not found (X11 only)")?;
 	let ok = std::process::Command::new("import").args(["-window", &id, path]).status().map(|s| s.success()).unwrap_or(false);
 	if ok { Ok(()) } else { Err("import failed".into()) }
+}
+
+/// `vibebox` with no arguments: the machine list. Each machine opens in its own display window
+/// (a child `vibebox run --window` process, so several can run at once and a crashing guest
+/// cannot take the list down), on the engine picked here; the display window's Engine menu
+/// switches engines live after that.
+pub fn launcher() -> Result<(), String> {
+	let exe = std::env::current_exe().map_err(|e| format!("cannot find the vibebox binary: {e}"))?;
+	let root = crate::repo_root();
+	let app = gtk::Application::builder().application_id("al.fracit.vibebox.manager").build();
+	app.connect_activate(move |app| {
+		if let Some(w) = app.active_window() {
+			w.present();
+			return;
+		}
+		let win = gtk::ApplicationWindow::builder().application(app).title("vibeBox").default_width(460).default_height(560).icon_name("vibebox").build();
+
+		let list = gtk::ListBox::new();
+		list.set_selection_mode(gtk::SelectionMode::Single);
+		list.set_activate_on_single_click(false);
+		for p in crate::PRESETS {
+			let have = root.join(p.state).exists();
+			let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
+			row.set_margin_start(10);
+			row.set_margin_end(10);
+			row.set_margin_top(6);
+			row.set_margin_bottom(6);
+			let name = gtk::Label::new(Some(p.label));
+			name.set_halign(gtk::Align::Start);
+			name.add_css_class("heading");
+			let detail = gtk::Label::new(Some(&if have { format!("{} · saved state ready", p.name) } else { format!("{} · no saved state on this machine", p.name) }));
+			detail.set_halign(gtk::Align::Start);
+			detail.add_css_class("dim-label");
+			row.append(&name);
+			row.append(&detail);
+			list.append(&row);
+		}
+		if let Some(first) = list.row_at_index(0) {
+			list.select_row(Some(&first));
+		}
+		let scroll = gtk::ScrolledWindow::new();
+		scroll.set_child(Some(&list));
+		scroll.set_vexpand(true);
+
+		let engine = gtk::DropDown::from_strings(&["vibeDOS RS (Rust)", "vibeDOS (TypeScript in V8)"]);
+		let start = gtk::Button::with_label("Start");
+		start.add_css_class("suggested-action");
+		let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+		bar.set_margin_start(10);
+		bar.set_margin_end(10);
+		bar.set_margin_top(8);
+		bar.set_margin_bottom(10);
+		let label = gtk::Label::new(Some("Engine"));
+		bar.append(&label);
+		bar.append(&engine);
+		let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+		spacer.set_hexpand(true);
+		bar.append(&spacer);
+		bar.append(&start);
+
+		let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
+		vbox.append(&scroll);
+		vbox.append(&bar);
+		win.set_child(Some(&vbox));
+
+		let launch = {
+			let (exe, list, engine) = (exe.clone(), list.clone(), engine.clone());
+			move || {
+				let Some(row) = list.selected_row() else { return };
+				let Some(p) = crate::PRESETS.get(row.index() as usize) else { return };
+				let eng = if engine.selected() == 1 { "--engine=legacy" } else { "--engine=rust" };
+				match std::process::Command::new(&exe).args(["run", "--window", eng, p.name]).spawn() {
+					Ok(child) => println!("[vibebox] started {} on {eng} (pid {})", p.name, child.id()),
+					Err(err) => eprintln!("vibebox: cannot start {}: {err}", p.name),
+				}
+			}
+		};
+		{
+			let l = launch.clone();
+			start.connect_clicked(move |_| l());
+		}
+		list.connect_row_activated(move |_, _| launch());
+		win.present();
+	});
+	app.run_with_args::<&str>(&[]);
+	Ok(())
 }

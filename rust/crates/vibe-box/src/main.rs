@@ -65,6 +65,8 @@ const PRESETS: &[Preset] = &[
 ];
 
 const USAGE: &str = "usage:
+  vibebox                  open the machine list (each machine runs in its own window,
+                           Engine menu switches Rust and TypeScript-in-V8 live)
   vibebox list
   vibebox run [options] <preset|snapshot.vds[.br]> [steps]
   vibebox aot-compile [options] <preset|snapshot> [steps]   compile every block the steps
@@ -544,6 +546,14 @@ fn run(o: RunOpts) -> Result<(), String> {
 fn main() -> ExitCode {
 	let args: Vec<String> = std::env::args().skip(1).collect();
 	match args.first().map(String::as_str) {
+		// no arguments (the desktop entry, or typing `vibebox`): open the machine list
+		None | Some("gui") => match window::launcher() {
+			Ok(()) => ExitCode::SUCCESS,
+			Err(e) => {
+				eprintln!("vibebox: {e}");
+				ExitCode::FAILURE
+			}
+		},
 		Some("list") => list(),
 		Some("ui") => match ui::main(&args[1..]) {
 			Ok(()) => ExitCode::SUCCESS,
