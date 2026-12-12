@@ -37,3 +37,15 @@
 
 /vibedos-previews/*
   Cache-Control: public, max-age=0, must-revalidate
+
+# per-app launch bundles (tooling/build-app-bundles.mjs): each file is named after
+# the hash of its bytes, so a URL never changes; the index names the current ones
+/app-bundles/*
+  Content-Type: application/octet-stream
+  Cache-Control: public, max-age=31536000, immutable
+
+/app-bundles/index.json
+  ! Cache-Control
+  ! Content-Type
+  Content-Type: application/json
+  Cache-Control: no-cache

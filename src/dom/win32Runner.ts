@@ -29,6 +29,7 @@ import {
 	type PortableAppKind,
 } from '../nt/appPackageManager';
 import { getPeStubRegistry } from '../nt/peStubPack';
+import { fetchWithAppBundle, loadAppBundleIndex, openAppBundle } from '../nt/appBundles';
 import { defaultAotWasmLoader } from '../nt/x86hle/aotWasmLoader';
 import { resetExplorerDllState } from '../nt/x86hle/explorerDlls';
 import {
@@ -538,7 +539,7 @@ async function tryLoadCatalogCompanionDll(
 	if (existing) return existing;
 	const pending = (async (): Promise<Uint8Array | null> => {
 		try {
-			const res = await fetch(`${CATALOG_COMPANIONS_BASE}${encodeURIComponent(key)}.br`, {
+			const res = await fetchWithAppBundle(`${CATALOG_COMPANIONS_BASE}${encodeURIComponent(key)}.br`, {
 				mode: 'cors',
 				signal,
 			});
@@ -3263,6 +3264,7 @@ function fetchWarmAppSnapshotCached(
 	const pending = fetchWarmAppSnapshot(appId, {
 		snapshotUrl,
 		signal,
+		fetchImpl: (url, init) => fetchWithAppBundle(String(url), init),
 	})
 		.then((snap) => {
 			if (snap) {
@@ -3301,6 +3303,13 @@ export function prefetchAppRuntimeBundle(
 	if (existing) return existing;
 
 	const run = (async () => {
+		// a portable app version with a launch bundle (src/nt/appBundles.ts) warms in one
+		// request under the key openPortableVapp opens
+		const versionKey = options?.versionId ?? options?.osId ?? options?.compatProfile;
+		if ((options?.osId || options?.versionId) && versionKey && (await openAppBundle(`vapp-${cleanId}@${versionKey}`))) {
+			appRuntimePrefetchedKeys.add(dedupKey);
+			return;
+		}
 		const inboxKey = WIN32_COMMAND_TO_INBOX_KEY[cleanId];
 		const inboxTemplate = inboxKey ? PROFILE_INBOX_APPS[inboxKey] : undefined;
 		const resolvedExeName = options?.exeName ?? inboxTemplate?.exeName;
@@ -3406,6 +3415,7 @@ if (typeof window !== 'undefined' && typeof fetch === 'function') {
 		ensureAppPreviewCatalogWarmed(),
 		defaultAotWasmLoader.loadIndex(),
 		getPeStubRegistry(),
+		loadAppBundleIndex(),
 	]);
 }
 
@@ -4051,14 +4061,16 @@ export function openEmulatedWin2kApp(
 
 					// Fire preview catalog, warm .vsnap.br snapshot, AOT .wasm.br prefetch/compile,
 					// pe-stubs.json.br, kernel/hive init, and catalog binary/companion fetches all in parallel.
+					// the launch bundle (src/nt/appBundles.ts) carries this launch's binaries,
+					// snapshot and exact AOT modules in one request; the name-matched AOT prefetch
+					// (every release's build of the exe) runs only without one
+					const bundleOpen = openAppBundle(`${spec.id}@${targetProfile}`);
 					const previewCatalogPromise = cachedAppPreviewCatalog
 						? Promise.resolve(cachedAppPreviewCatalog)
 						: ensureAppPreviewCatalogWarmed();
-					void defaultAotWasmLoader.prefetchAotModulesParallel([
-						spec.id,
-						exeBasename,
-						...companionNames,
-					]);
+					void bundleOpen.then((hit) => {
+						if (!hit) void defaultAotWasmLoader.prefetchAotModulesParallel([spec.id, exeBasename, ...companionNames]);
+					});
 					void getPeStubRegistry().catch(() => null);
 					const warmSnapshotPromise =
 						launchArgs.length === 0
@@ -8946,7 +8958,11 @@ export function openRealExplorerDesktop(
 				try {
 					void ensureAppPreviewCatalogWarmed();
 					void getPeStubRegistry().catch(() => null);
-					void defaultAotWasmLoader.prefetchAotModulesParallel(['explorer.exe']);
+					// one request for explorer.exe, the release catalog files and hives the session
+					// reads, and its AOT module (src/nt/appBundles.ts)
+					void openAppBundle(`${profile}-hle-desktop`).then((hit) => {
+						if (!hit) void defaultAotWasmLoader.prefetchAotModulesParallel(['explorer.exe']);
+					});
 
 					const vibeKernel = await getKernel();
 					if (disposed || !renderer) return;
@@ -9620,7 +9636,14 @@ export function openPortableVapp(
 						? Promise.resolve(cachedAppPreviewCatalog)
 						: ensureAppPreviewCatalogWarmed();
 					void getPeStubRegistry().catch(() => null);
-					void defaultAotWasmLoader.prefetchAotModulesParallel([appId]);
+					// one request for the manifest, the archive, the snapshot and the AOT modules
+					// of this version (src/nt/appBundles.ts); the per-file fetches below answer
+					// from it
+					const bundleFetch: typeof fetch = (url, init) => fetchWithAppBundle(String(url), init);
+					const bundleOpen = openAppBundle(`vapp-${appId}@${options?.versionId ?? installOsId ?? 'default'}`);
+					void bundleOpen.then((hit) => {
+						if (!hit) void defaultAotWasmLoader.prefetchAotModulesParallel([appId]);
+					});
 					const warmSnapshotPromise =
 						launchArgs.length === 0
 							? previewCatalogPromise
@@ -9634,7 +9657,7 @@ export function openPortableVapp(
 							: Promise.resolve(null);
 					// Warm the portable manifest in parallel with kernel init, and immediately start
 					// compiling exact-SHA256 AOT .wasm.br modules for the exe and companion DLLs.
-					void fetchPortableAppManifest(appId, { signal: abortController.signal })
+					void fetchPortableAppManifest(appId, { signal: abortController.signal, fetchImpl: bundleFetch })
 						.then((manifest) => {
 							const ver = selectPortableAppVersion(manifest, installOsId, options?.versionId);
 							const peSha256s = ver.files
@@ -9662,6 +9685,7 @@ export function openPortableVapp(
 							versionId: options?.versionId,
 							prefixPath: ntKernel.objectManager.prefix,
 							signal: abortController.signal,
+							fetchImpl: bundleFetch,
 						},
 					);
 					if (disposed) return;
@@ -9896,10 +9920,9 @@ export function openPortableVapp(
 						dllVfsMap.set(dllBase, writtenPath);
 						dllPaths.push({ writtenPath, dllBase });
 					}
-					void defaultAotWasmLoader.prefetchAotModulesParallel([
-						exeBasename,
-						...dllPaths.map((d) => d.dllBase),
-					]);
+					void bundleOpen.then((hit) => {
+						if (!hit) void defaultAotWasmLoader.prefetchAotModulesParallel([exeBasename, ...dllPaths.map((d) => d.dllBase)]);
+					});
 					const readDllResults = await Promise.all(
 						dllPaths.map(async ({ writtenPath }) => {
 							try {

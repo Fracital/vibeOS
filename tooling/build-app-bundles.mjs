@@ -1,0 +1,438 @@
+#!/usr/bin/env node
+// Builds the per-app launch bundles (.vab, src/nt/appBundles.ts) into public/app-bundles/
+// from the launch traces in tooling/data/app-bundle-traces.json, which
+// tooling/probe-app-launch-requests.mjs --trace records in a real browser.
+//
+// For each traced launch key the bundle holds:
+//   - every catalog binary the launch resolved through ensureCatalogBinary (the bytes and
+//     the catalog entry, resolved here by the same prefixManager code in Node), stored
+//     brotli compressed, so the launch skips catalog.json.br and the cross-release
+//     programs/<name>.vpack.br it would otherwise download whole;
+//   - every other URL the launch fetched through the catalog client or fetchWithAppBundle
+//     (snapshots, hives, portable app manifests and archives), as the URL serves it;
+//   - the AOT wasm modules of each of those binaries (by sha256: every part its shard
+//     catalogs/aot/shards/<xx>.json.br lists, else the single module public/catalogs/aot-index.json.br
+//     names), and the shard itself, as served, tagged for the AOT loader's CacheStorage, so
+//     the page and session workers find them there without a request. Shards and modules
+//     come from the edge, or from the local AOT build (--aot-dir, default
+//     ~/.cache/vibeos-aot-full) for binaries the edge does not have yet.
+// Bundles over 24 MiB are left out (Cloudflare Pages takes files up to 25 MiB); their launch
+// uses the per-file paths. With --base, entries that two or more bundles of one Windows
+// release share go to a base-<release> bundle that loads beside them.
+//
+// Downloads are cached under ~/.cache/vibeos-app-bundles/http, so a rebuild without new
+// traces makes no network requests. Without network or traces it writes an empty index,
+// and every launch falls back to the per-file paths.
+//
+// Usage: node tooling/build-app-bundles.mjs [--traces=tooling/data/app-bundle-traces.json]
+//   [--out=public/app-bundles] [--keys=a,b] [--base] [--cache=~/.cache/vibeos-app-bundles]
+//   [--aot-dir=~/.cache/vibeos-aot-full|none]
+
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { brotliCompressSync, brotliDecompressSync, constants as zc } from 'node:zlib';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const args = process.argv.slice(2);
+const argValue = (name, fallback) => {
+	const hit = args.find((a) => a.startsWith(`--${name}=`));
+	return hit ? hit.slice(name.length + 3) : fallback;
+};
+const tracesPath = resolve(root, argValue('traces', 'tooling/data/app-bundle-traces.json'));
+const outDir = resolve(root, argValue('out', 'public/app-bundles'));
+const cacheDir = resolve(argValue('cache', join(homedir(), '.cache/vibeos-app-bundles')).replace(/^~/, homedir()));
+const onlyKeys = argValue('keys', '') ? new Set(argValue('keys', '').split(',')) : null;
+const useBase = args.includes('--base');
+const aotDirArg = argValue('aot-dir', join(homedir(), '.cache/vibeos-aot-full')).replace(/^~/, homedir());
+const aotDir = aotDirArg !== 'none' && existsSync(aotDirArg) ? aotDirArg : null;
+const MAX_BUNDLE_BYTES = 24 * 1024 * 1024;
+const AOT_BASE = 'https://pages.eli.gift/vibedos/catalogs/aot';
+const AOT_CACHE = 'vibeos-aot-wasm-v1';
+const ORIGIN = 'http://vibeos.invalid';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) return next(specifier + '.ts', context);
+		return next(specifier, context);
+	},
+});
+
+// --- disk-cached fetch, also serving same-origin paths from public/ ------------------------
+
+mkdirSync(join(cacheDir, 'http'), { recursive: true });
+const realFetch = globalThis.fetch.bind(globalThis);
+let networkFetches = 0;
+globalThis.fetch = async (input, init) => {
+	const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+	if (url.startsWith('/') || url.startsWith(ORIGIN)) {
+		const path = decodeURIComponent(new URL(url, ORIGIN).pathname);
+		const local = join(root, 'public', path);
+		return existsSync(local) ? new Response(readFileSync(local)) : new Response(null, { status: 404 });
+	}
+	if (!/^https?:/.test(url)) return realFetch(input, init);
+	const key = createHash('sha256').update(url).digest('hex');
+	const bodyPath = join(cacheDir, 'http', key);
+	if (existsSync(bodyPath)) return new Response(readFileSync(bodyPath));
+	// a miss is remembered for an hour: catalogs and AOT shards get uploaded between builds
+	if (existsSync(`${bodyPath}.404`) && Date.now() - statSync(`${bodyPath}.404`).mtimeMs < 3600_000) return new Response(null, { status: 404 });
+	networkFetches++;
+	const res = await realFetch(url);
+	if (res.status === 404) {
+		writeFileSync(`${bodyPath}.404`, '');
+		return new Response(null, { status: 404 });
+	}
+	if (!res.ok) return res;
+	const bytes = new Uint8Array(await res.arrayBuffer());
+	writeFileSync(bodyPath, bytes);
+	return new Response(bytes);
+};
+
+function createMemoryFs() {
+	const files = new Map();
+	const dirs = new Set(['/']);
+	const enoent = (p) => Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
+	const addParents = (p) => {
+		const parts = p.split('/').filter(Boolean);
+		for (let i = 1; i < parts.length; i++) dirs.add('/' + parts.slice(0, i).join('/'));
+	};
+	return {
+		async readFile(p) {
+			if (!files.has(p)) throw enoent(p);
+			return new TextDecoder().decode(files.get(p));
+		},
+		async writeFile(p, d) {
+			addParents(p);
+			files.set(p, new TextEncoder().encode(d));
+		},
+		async readFileBytes(p) {
+			if (!files.has(p)) throw enoent(p);
+			return files.get(p);
+		},
+		async writeFileBytes(p, d) {
+			addParents(p);
+			files.set(p, new Uint8Array(d));
+		},
+		async mkdir(p) {
+			addParents(p + '/x');
+		},
+		async readdir() {
+			return [];
+		},
+		async stat(p) {
+			if (dirs.has(p)) return { size: 0, isDirectory: true, isFile: false, mtimeMs: 0 };
+			if (files.has(p)) return { size: files.get(p).byteLength, isDirectory: false, isFile: true, mtimeMs: 0 };
+			throw enoent(p);
+		},
+		async exists(p) {
+			return files.has(p) || dirs.has(p);
+		},
+		async unlink(p) {
+			files.delete(p);
+		},
+	};
+}
+
+const sha256Hex = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const brotli = (bytes) =>
+	new Uint8Array(
+		brotliCompressSync(bytes, {
+			params: { [zc.BROTLI_PARAM_QUALITY]: 9, [zc.BROTLI_PARAM_LGWIN]: 24, [zc.BROTLI_PARAM_SIZE_HINT]: bytes.byteLength },
+		}),
+	);
+
+// --- inputs ---------------------------------------------------------------------------------
+
+const traces = existsSync(tracesPath) ? JSON.parse(readFileSync(tracesPath, 'utf8')) : { launches: {} };
+const aotIndexPath = join(root, 'public/catalogs/aot-index.json.br');
+const aotIndex = existsSync(aotIndexPath) ? JSON.parse(brotliDecompressSync(readFileSync(aotIndexPath)).toString('utf8')) : { modules: {} };
+const { ensureCatalogBinary } = await import(join(root, 'src/nt/prefixManager.ts'));
+const { resolveCatalogAppForOs } = await import(join(root, 'src/nt/windowsCatalog.ts'));
+
+async function fetchBody(url) {
+	const res = await fetch(url);
+	if (!res.ok) return null;
+	return new Uint8Array(await res.arrayBuffer());
+}
+
+// The catalogs list every file of a release but serve bytes only for packaged ones; the page
+// reads the rest from the release's VM disk image (prefixManager readVmPresetFile), which Node
+// cannot mount. The portable app archives hold many of them (PINBALL.DAT, table.bmp), found by
+// the sha256 the catalog entry gives.
+const portableIndex = JSON.parse(brotliDecompressSync(readFileSync(join(root, 'public/catalogs/apps-index.json.br'))).toString('utf8'));
+const portableArchives = new Map();
+// A file the catalog does not list at all (the page found it on the VM image by name) is
+// matched by file name in a portable app version of the same release.
+async function binFromPortableApps(req) {
+	let resolved = null;
+	try {
+		resolved = await resolveCatalogAppForOs(req.osId, req.name, req.preferArch ? { preferArch: req.preferArch } : {});
+	} catch {
+		// not listed: match by name below
+	}
+	const sha = resolved?.entry?.sha256 || null;
+	const osId = resolved?.sourceOsId ?? req.osId;
+	const base = req.name.replace(/^.*[/\\]/, '').toLowerCase();
+	for (const app of Object.values(portableIndex.apps)) {
+		if (!app.osIds?.includes(osId)) continue;
+		const manifestBody = await fetchBody(app.manifestUrl ?? `${portableIndex.baseUrl}/${app.appId}.manifest.json.br`);
+		if (!manifestBody) continue;
+		const manifest = JSON.parse(brotliDecompressSync(manifestBody).toString('utf8'));
+		let file = null;
+		for (const v of manifest.versions ?? []) {
+			if (sha) {
+				file = (v.files ?? []).find((f) => f.sha256 === sha);
+			} else if (v.osId === osId) {
+				const f = (v.files ?? []).find((x) => x.relPath.replace(/^.*[/\\]/, '').toLowerCase() === base);
+				if (f) {
+					const rel = (f.targetPath ?? `${v.installDir}/${f.relPath}`).replace(/\\/g, '/').replace(/^\/+/, '');
+					file = f;
+					resolved = { sourceOsId: osId, entry: { name: req.name.replace(/^.*[/\\]/, ''), path: rel, arch: 'data', sha256: f.sha256 } };
+				}
+			}
+			if (file) break;
+		}
+		if (!file) continue;
+		let archive = portableArchives.get(app.appId);
+		if (!archive) {
+			const body = await fetchBody(manifest.vappUrl ?? app.vappUrl);
+			if (!body) continue;
+			archive = new Uint8Array(brotliDecompressSync(body));
+			portableArchives.clear();
+			portableArchives.set(app.appId, archive);
+		}
+		const bytes = archive.slice(file.vappOffset, file.vappOffset + file.size);
+		if (sha256Hex(bytes) !== file.sha256) continue;
+		if (bytes[0] === 0x4d && bytes[1] === 0x5a && resolved.entry.arch === 'data') resolved.entry.arch = 'x86';
+		return { bytes, resolved };
+	}
+	return null;
+}
+
+const aotAbs = (url) => (url.startsWith('http') ? url : `${AOT_BASE}/${url}`);
+
+// an AOT file by its edge URL (the AotWasmLoader CacheStorage key), from the edge or the local build
+async function aotBody(url) {
+	const body = await fetchBody(url);
+	if (body) return body;
+	if (!aotDir) return null;
+	const local = join(aotDir, url.slice(AOT_BASE.length + 1));
+	return existsSync(local) ? new Uint8Array(readFileSync(local)) : null;
+}
+
+// the shard and module URLs (with bodies) the loader resolves for one binary
+const shardCache = new Map();
+async function aotFilesFor(sha) {
+	const shardUrl = `${AOT_BASE}/shards/${sha.slice(0, 2)}.json.br`;
+	if (!shardCache.has(shardUrl)) {
+		const body = await aotBody(shardUrl);
+		let parsed = null;
+		try {
+			parsed = body ? JSON.parse(brotliDecompressSync(body).toString('utf8')) : null;
+		} catch {
+			parsed = null;
+		}
+		shardCache.set(shardUrl, { body, parsed });
+	}
+	const shard = shardCache.get(shardUrl);
+	const files = [];
+	const parts = shard.parsed?.modules?.[sha]?.parts;
+	if (parts?.length) {
+		files.push({ url: shardUrl, body: shard.body });
+		for (const part of parts) {
+			const url = aotAbs(part.url);
+			const body = await aotBody(url);
+			if (body) files.push({ url, body });
+		}
+		return files;
+	}
+	const entry = aotIndex.modules?.[sha];
+	if (!entry) return files;
+	const url = aotAbs(entry.url);
+	const body = await aotBody(url);
+	if (body) files.push({ url, body });
+	return files;
+}
+
+// Each entry: { id, meta, stored } where id dedupes across bundles (for --base).
+async function collectEntries(key, launch) {
+	const entries = new Map();
+	const peShas = new Set();
+	for (const req of launch.bins ?? []) {
+		const id = `bin:${req.osId}:${req.name.toLowerCase()}:${req.preferArch ?? ''}`;
+		if (entries.has(id)) continue;
+		let bin = null;
+		try {
+			bin = await ensureCatalogBinary(req.osId, req.name, createMemoryFs(), req.preferArch ? { preferArch: req.preferArch } : {});
+		} catch (err) {
+			bin = { error: String(err?.message ?? err).slice(0, 120) };
+		}
+		if (!bin?.bytes) {
+			const fromArchive = await binFromPortableApps(req);
+			if (!fromArchive) {
+				console.warn(`  ${key}: ${req.osId}/${req.name}: ${bin?.error ?? 'not in the catalog'}`);
+				continue;
+			}
+			bin = fromArchive;
+		}
+		if (bin.bytes.byteLength < 64) continue;
+		if (req.preferArch && /^(x86|x64|arm64)$/.test(bin.resolved.entry.arch) && bin.resolved.entry.arch !== req.preferArch) continue;
+		const sha = bin.resolved.entry.sha256 || sha256Hex(bin.bytes);
+		if (bin.bytes[0] === 0x4d && bin.bytes[1] === 0x5a) peShas.add(sha);
+		entries.set(id, {
+			id,
+			stored: brotli(bin.bytes),
+			meta: {
+				kind: 'bin',
+				osId: req.osId,
+				name: req.name.replace(/^.*[/\\]/, ''),
+				arch: bin.resolved.entry.arch,
+				path: bin.resolved.entry.path,
+				sha256: sha,
+				sourceOsId: bin.resolved.sourceOsId,
+				rawSize: bin.bytes.byteLength,
+				encoding: 'br',
+			},
+		});
+	}
+	// the catalog files a binary lookup reads (release catalog.json, the cross-release program
+	// pack) are what the bin entries replace; a launch that needs them for anything else
+	// fetches them past the bundle, and the --trace-add pass lists them in extraUrls
+	const binLookupUrl = (u) => /\/catalogs\/(programs\/[^/]+\.vpack|[a-z0-9]+\/catalog\.json|index\.json)(\.br)?$/.test(new URL(u, ORIGIN).pathname);
+	const urls = [...(launch.urls ?? []).filter((u) => !(launch.bins?.length && binLookupUrl(u))), ...(launch.extraUrls ?? [])];
+	for (const url of urls) {
+		const abs = new URL(url, ORIGIN).href.replace(ORIGIN, '');
+		const id = `url:${abs}`;
+		if (entries.has(id)) continue;
+		const body = await fetchBody(abs.startsWith('/') ? ORIGIN + abs : abs);
+		if (!body) {
+			console.warn(`  ${key}: no body for ${abs}`);
+			continue;
+		}
+		const isBr = /\.br$/i.test(new URL(abs, ORIGIN).pathname);
+		const packed = isBr ? null : brotli(body);
+		const useBr = packed && packed.byteLength < body.byteLength * 0.95;
+		entries.set(id, { id, stored: useBr ? packed : body, meta: { kind: 'url', url: abs, ...(useBr ? { encoding: 'br' } : {}) } });
+		// a companion DLL (catalogs/companions/<name>.dll.br) gets its AOT module too
+		if (/\.(dll|exe)\.br$/i.test(abs)) {
+			try {
+				const pe = brotliDecompressSync(body);
+				if (pe[0] === 0x4d && pe[1] === 0x5a) peShas.add(sha256Hex(pe));
+			} catch {
+				// not brotli
+			}
+		}
+		// a portable app archive: its PE files get their AOT modules too
+		if (/\.manifest\.json\.br$/.test(abs)) {
+			try {
+				const manifest = JSON.parse(brotliDecompressSync(body).toString('utf8'));
+				const versionHint = key.split('@')[1] ?? '';
+				const versions = manifest.versions ?? [];
+				const ver = versions.find((v) => v.versionId === versionHint) ?? versions.filter((v) => v.osId === versionHint).at(-1) ?? versions.at(-1);
+				for (const f of ver?.files ?? []) if ((f.role === 'exe' || f.role === 'dll') && f.sha256) peShas.add(f.sha256);
+			} catch {
+				// not a manifest after all
+			}
+		}
+	}
+	for (const sha of peShas) {
+		for (const { url, body } of await aotFilesFor(sha)) {
+			const id = `aot:${url}`;
+			if (!entries.has(id)) entries.set(id, { id, stored: body, meta: { kind: 'url', url, cache: AOT_CACHE } });
+		}
+	}
+	return [...entries.values()];
+}
+
+function writeBundle(key, entries) {
+	let offset = 0;
+	const headerEntries = entries.map((e) => {
+		const meta = { ...e.meta, offset, size: e.stored.byteLength };
+		offset += e.stored.byteLength;
+		return meta;
+	});
+	const header = new TextEncoder().encode(JSON.stringify({ schemaVersion: 1, key, entries: headerEntries }));
+	const out = new Uint8Array(8 + header.byteLength + offset);
+	out.set([0x56, 0x41, 0x42, 0x31], 0);
+	new DataView(out.buffer).setUint32(4, header.byteLength, true);
+	out.set(header, 8);
+	let at = 8 + header.byteLength;
+	for (const e of entries) {
+		out.set(e.stored, at);
+		at += e.stored.byteLength;
+	}
+	const sha = sha256Hex(out);
+	const name = `${key.toLowerCase().replace(/[^a-z0-9._-]+/g, '.')}.${sha.slice(0, 12)}.vab`;
+	writeFileSync(join(outDir, name), out);
+	return { url: `/app-bundles/${name}`, bytes: out.byteLength, sha256: sha, entries: entries.length };
+}
+
+// --- build ----------------------------------------------------------------------------------
+
+const t0 = performance.now();
+rmSync(outDir, { recursive: true, force: true });
+mkdirSync(outDir, { recursive: true });
+const collected = new Map();
+for (const [key, launch] of Object.entries(traces.launches ?? {})) {
+	if (onlyKeys && !onlyKeys.has(key)) continue;
+	try {
+		collected.set(key, await collectEntries(key, launch));
+	} catch (err) {
+		console.warn(`${key}: skipped, ${String(err?.message ?? err).slice(0, 160)}`);
+	}
+}
+
+// --base: an entry that two or more bundles of one release carry moves to base-<release>
+const releaseOf = (key) => key.split('@')[1]?.replace(/^.*?-(?=win)/, '') ?? key.replace(/-hle-desktop$/, '');
+const bases = new Map();
+if (useBase) {
+	const counts = new Map();
+	for (const [key, entries] of collected) {
+		for (const e of entries) {
+			const k = `${releaseOf(key)}|${e.id}`;
+			counts.set(k, (counts.get(k) ?? 0) + 1);
+		}
+	}
+	for (const [key, entries] of collected) {
+		const rel = releaseOf(key);
+		const keep = [];
+		for (const e of entries) {
+			if ((counts.get(`${rel}|${e.id}`) ?? 0) >= 2) {
+				const base = bases.get(rel) ?? new Map();
+				base.set(e.id, e);
+				bases.set(rel, base);
+			} else keep.push(e);
+		}
+		collected.set(key, keep);
+	}
+}
+
+const index = { schemaVersion: 1, generatedAt: new Date().toISOString(), bundles: {} };
+let totalBytes = 0;
+for (const [rel, base] of bases) {
+	const info = writeBundle(`base-${rel}`, [...base.values()]);
+	index.bundles[`base-${rel}`] = info;
+	totalBytes += info.bytes;
+}
+for (const [key, entries] of collected) {
+	if (entries.length === 0) continue;
+	const size = entries.reduce((s, e) => s + e.stored.byteLength, 0);
+	if (size > MAX_BUNDLE_BYTES) {
+		console.warn(`${key}: ${(size / 1048576).toFixed(1)} MiB is over the 24 MiB bundle limit, left out`);
+		continue;
+	}
+	const info = writeBundle(key, entries);
+	if (useBase && bases.has(releaseOf(key))) info.base = `base-${releaseOf(key)}`;
+	index.bundles[key] = info;
+	totalBytes += info.bytes;
+	console.log(`${key.padEnd(28)} ${String(info.entries).padStart(3)} entries ${(info.bytes / 1024).toFixed(0).padStart(7)} KiB`);
+}
+writeFileSync(join(outDir, 'index.json'), JSON.stringify(index));
+const files = readdirSync(outDir).length;
+console.log(
+	`app bundles: ${Object.keys(index.bundles).length} bundles, ${files} files, ${(totalBytes / 1048576).toFixed(1)} MiB in ${outDir}, ` +
+		`${networkFetches} network fetches, ${((performance.now() - t0) / 1000).toFixed(1)} s`,
+);

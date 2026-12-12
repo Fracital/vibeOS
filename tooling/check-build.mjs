@@ -436,6 +436,36 @@ const checkHeaders = async () => {
 	if(!lite && !nativeRule)report('Full _headers lost its /native/* rule');
 };
 
+// the per-app launch bundles (tooling/build-app-bundles.mjs, src/nt/appBundles.ts): every
+// file the index names is there with its size and SHA-256 and fits a Pages file. A build
+// without network or traces has an empty index or none, and launches use the per-file paths.
+const checkAppBundles = async (base, label) => {
+	const indexPath = join(base, 'app-bundles', 'index.json');
+	if(!existsSync(indexPath))return null;
+	const index = await readJson(indexPath);
+	if(index == null || typeof index.bundles !== 'object'){
+		report(`${label} app-bundles/index.json has no bundles table`);
+		return null;
+	}
+	let bytes = 0;
+	for(const [key, entry] of Object.entries(index.bundles)){
+		const file = pathAt(base, entry.url.replace(/^\//, ''));
+		let data;
+		try {
+			data = await readFile(file);
+		} catch {
+			report(`${label} app bundle ${key} is missing: ${entry.url}`);
+			continue;
+		}
+		if(data.byteLength !== entry.bytes || createHash('sha256').update(data).digest('hex') !== entry.sha256)report(`${label} app bundle ${key} does not match its index entry: ${entry.url}`);
+		if(data.byteLength > maxFileBytes)report(`${label} app bundle ${key} is over 25 MiB: ${entry.url}`);
+		if(data.subarray(0, 4).toString('latin1') !== 'VAB1')report(`${label} app bundle ${key} is not a VAB1 file: ${entry.url}`);
+		if(entry.base && !index.bundles[entry.base])report(`${label} app bundle ${key} names a missing base bundle ${entry.base}`);
+		bytes += data.byteLength;
+	}
+	return {count: Object.keys(index.bundles).length, bytes};
+};
+
 const checkDistLimits = async () => {
 	let files = 0;
 	let largest = {path: '', bytes: 0};
@@ -495,6 +525,7 @@ const assets = await expectedAssetPaths();
 for(const key of keyAssets)if(!assets.includes(key))report(`Key original asset missing: ${key}`);
 const publicMatched = await checkAssetParity(assets, publicRoot, 'public');
 const native = await checkNative();
+const appBundles = await checkAppBundles(publicRoot, 'public');
 
 let distMatched = 0;
 let limits = null;
@@ -506,12 +537,15 @@ if(!sourceOnly){
 	await checkHeaders();
 	if(!lite)kernelFs = await checkKernelFs();
 	limits = await checkDistLimits();
+	if(appBundles != null && await checkAppBundles(distRoot, 'dist') == null)report('dist has no app-bundles/index.json although public has one');
 }
 
 console.log(`Asset parity: public ${publicMatched}/${assets.length} SHA256 matches${sourceOnly ? '' : `, dist ${distMatched}/${assets.length} SHA256 matches`}`);
 if(lite)console.log(`Native runtimes: none (lite variant${sourceOnly ? '' : `, ${relative(root, distRoot)}/ has no /${nativeRoot}/`})`);
 else if(!native.length)console.log('Native runtimes: not staged (no .parity native builds); the native apps report "Native runtime not built"');
 for(const e of native)console.log(`Native runtime: /${nativeRoot}/${e.id} (${e.app}), ${e.files} files, ${(e.bytes / 1024 / 1024).toFixed(2)} MiB, manifest SHA-256 verified in public${sourceOnly ? '' : ' and dist'}`);
+if(appBundles != null)console.log(`App launch bundles: ${appBundles.count} in /app-bundles/, ${(appBundles.bytes / 1024 / 1024).toFixed(1)} MiB, SHA-256 verified in public${sourceOnly ? '' : ' and dist'}`);
+else console.log('App launch bundles: not built (tooling/build-app-bundles.mjs); launches use the per-file paths');
 if(kernelFs != null)console.log(`C kernel module (?kernel=c): /_astro/${kernelFs}`);
 if(limits != null)console.log(`Cloudflare Pages: ${limits.files} files (limit < ${maxFiles}), largest /${limits.largest.path} (${(limits.largest.bytes / 1024 / 1024).toFixed(2)} MiB; limit 25 MiB)`);
 if(failures.length){

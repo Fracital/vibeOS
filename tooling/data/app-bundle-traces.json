@@ -1,0 +1,165 @@
+{
+	"schemaVersion": 1,
+	"launches": {
+		"win2k-calc@winxp": {
+			"appId": "win2k-calc",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "calc.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/calc.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/calc.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win2k-notepad@winxp": {
+			"appId": "win2k-notepad",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "notepad.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/notepad.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/notepad.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"win2k-winmine@winxp": {
+			"appId": "win2k-winmine",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "winmine.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/winmine.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/winmine.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"winxp-hle-desktop": {
+			"appId": "winxp-hle-desktop",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "explorer.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/programs/explorer.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/fs-tree.json",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/packs/registry-hives.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/desk-cpl.vpack.br"
+			],
+			"extraUrls": [
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/desk-cpl.vpack.br"
+			]
+		},
+		"winxp-mspaint@winxp": {
+			"appId": "winxp-mspaint",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "mspaint.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/mspaint.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/companions/mfc42u.dll.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/mspaint.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"winxp-pinball@winxp": {
+			"appId": "winxp-pinball",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "PINBALL.EXE",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "winxp",
+					"name": "WAVEMIX.INF",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "winxp",
+					"name": "PINBALL.DAT",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "winxp",
+					"name": "TABLE.BMP",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "WAVEMIX.INF",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "PINBALL.DAT",
+					"preferArch": "x86"
+				},
+				{
+					"osId": "win2k",
+					"name": "TABLE.BMP",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/apps/snapshots/pinball.vsnap.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/pinball.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/wavemix.inf.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/pinball.dat.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/table.bmp.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/wavemix.inf.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/pinball.dat.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/programs/table.bmp.vpack",
+				"https://pages.eli.gift/vibedos/catalogs/index.json",
+				"https://pages.eli.gift/vibedos/catalogs/win2k/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win7/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/win10/catalog.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/winnt4/catalog.json.br"
+			],
+			"extraUrls": []
+		},
+		"winxp-wordpad@winxp": {
+			"appId": "winxp-wordpad",
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "wordpad.exe",
+					"preferArch": "x86"
+				}
+			],
+			"urls": [
+				"https://pages.eli.gift/vibedos/catalogs/companions/mfc42u.dll.br",
+				"https://pages.eli.gift/vibedos/catalogs/programs/wordpad.vpack.br",
+				"https://pages.eli.gift/vibedos/catalogs/winxp/catalog.json.br"
+			],
+			"extraUrls": []
+		}
+	},
+	"generatedAt": "2026-12-12T02:52:29.952Z"
+}

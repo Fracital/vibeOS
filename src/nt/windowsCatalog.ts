@@ -3,6 +3,7 @@
 // binary registry hives, and content-addressed blobs.
 
 import { brotliDecode } from '../dos/brotliDecode';
+import { waitBundledUrl } from './appBundles';
 
 export const WINDOWS_CATALOG_BASE_URL = 'https://pages.eli.gift/vibedos/catalogs';
 
@@ -515,6 +516,9 @@ export async function fetchCatalogAssetBytes(
 	}
 
 	const tryUrl = async (targetUrl: string): Promise<Uint8Array | null> => {
+		// an app launch bundle (appBundles.ts) may already hold this body as served
+		const bundled = await waitBundledUrl(targetUrl);
+		if (bundled) return decompressCatalogPayload(bundled, targetUrl, null, options);
 		const res = await fetchFn(targetUrl, options.signal ? { signal: options.signal } : undefined);
 		if (res.status === 404) return null;
 		if (!res.ok) {

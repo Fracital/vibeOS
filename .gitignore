@@ -3,6 +3,7 @@ dist/
 dist-lite/
 .astro/
 public/vibeos.js
+public/app-bundles/
 public/vibeos.js.map
 public/dusk/
 public/native/

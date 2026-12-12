@@ -5,7 +5,7 @@
 	"type": "module",
 	"scripts": {
 		"predev": "node tooling/stage-dusk.mjs && node tooling/stage-native.mjs",
-		"prebuild": "node tooling/stage-dusk.mjs && node tooling/stage-native.mjs && node tooling/stage-vscode.mjs",
+		"prebuild": "node tooling/stage-dusk.mjs && node tooling/stage-native.mjs && node tooling/stage-vscode.mjs && node tooling/build-app-bundles.mjs",
 		"dev": "astro dev --host",
 		"build:desktop": "tsc --project tsconfig.dom.json --noEmit",
 		"build:legacy": "tsc --project tsconfig.desktop.json",

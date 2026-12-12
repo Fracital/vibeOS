@@ -10,6 +10,7 @@ import {
 	type MountedVmDisk,
 	type VmDiskWriteEvent,
 } from '../dom/vmDiskMount';
+import { waitBundledCatalogBinary } from './appBundles';
 import { isRegfHive, mountRegfHiveLazy, resolveStandardHiveMountPoint } from './regfParser';
 import { NtRegistry } from './registry';
 import type { NtFsLike, NtFsStat, WindowsVersionKey } from './types';
@@ -1691,6 +1692,27 @@ export class WindowsPrefixManager {
 	): Promise<MaterializedCatalogBinary | null> {
 		const id = sanitizeOsId(osId);
 		const mergedOpts: ResolveCatalogAppOptions = { ...this.catalogOptions, ...options };
+		// an app launch bundle (appBundles.ts) carries the binary and its catalog entry, so the
+		// launch skips the release catalog.json and the whole cross-release program pack
+		const bundled = await waitBundledCatalogBinary(id, appName, mergedOpts.preferArch);
+		if (bundled) {
+			const b = bundled.entry;
+			const relPath = normalizeCatalogRelPath(b.path || `Windows/System32/${b.name}`);
+			const vfsPath = `${getPrefixPath(id)}/drive_c/${relPath}`;
+			const entry: CatalogPeEntry = { name: b.name, path: relPath, arch: b.arch as CatalogPeEntry['arch'], sha256: b.sha256, size: b.rawSize };
+			const resolved: ResolvedCatalogApp = { requestedOsId: id, sourceOsId: b.sourceOsId, appName, entry, blobUrl: '', isFallback: b.sourceOsId !== id };
+			const winPath = `C:\\${relPath.replace(/\//g, '\\')}`;
+			// a copy already in the prefix wins, as below: it may carry the user's patches
+			if (await fs.exists(vfsPath)) {
+				const bytes = await fs.readFileBytes(vfsPath);
+				if (bytes.byteLength >= 64 && bytes[0] === 0x4d && bytes[1] === 0x5a) {
+					return { bytes, vfsPath, winPath, resolved, fromCache: true };
+				}
+			}
+			await ensureDir(fs, parentDirOf(vfsPath));
+			await fs.writeFileBytes(vfsPath, bundled.bytes);
+			return { bytes: bundled.bytes, vfsPath, winPath, resolved, fromCache: false };
+		}
 		// Speculatively warm the individual program .vpack.br (e.g. programs/explorer.vpack.br)
 		// in parallel with catalog resolution so metadata + binary arrive in 1 HTTP/2 round-trip.
 		const stem = appName
