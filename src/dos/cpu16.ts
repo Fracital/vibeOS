@@ -35,7 +35,7 @@ import { execSse2Opcode0F, type Sse2Host } from './sse2Decode';
 import { X87MmxUnit, type X87MemAccess } from './x87Mmx';
 import { YmmBank } from './avxFmaCrypto';
 import { X64Engine, X64Fault, type X64PhysMemory } from './x64';
-import { vexExecute, legacyExecute, type VexHost } from './vexExec';
+import { vexExecute, legacyExecute, legacyClaims, type VexHost } from './vexExec';
 import {
 	CpuFaultError,
 	createXsaveState,
@@ -5501,6 +5501,13 @@ export class Cpu16 {
 					this.repPrefix === 0xF2 ? 0xF2 :
 					this.repPrefix === 0xF3 ? 0xF3 :
 					this.has66Prefix ? 0x66 : 0;
+				// SSE, SSE2, SSE3 and MMX forms run on the shared executor, which keeps exact MXCSR
+				// flags, #XM, 16-byte alignment and the MMX registers; EMMS and anything it does not
+				// claim stay on the paths below
+				if (legacyClaims(1, op2, this.legacySimdPrefix())) {
+					legacyExecute(this.vexHost ??= this.makeVexHost(), 1, op2, this.legacySimdPrefix(), 0);
+					return;
+				}
 				if (simdPrefix === 0 && this.execMmx0F(op2)) {
 					return;
 				}

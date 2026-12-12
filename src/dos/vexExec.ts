@@ -104,12 +104,20 @@ let nb = 16;
 // bits 255:128, and a 16-byte memory operand must be 16-byte aligned (alignReq)
 let legacy = false;
 let alignReq = false;
+// legacy MMX forms of the 0F integer ops: register operands name MM registers (8 bytes) and a
+// memory operand is 8 bytes
+let mmxLane = false;
 
 function ud(): never {
 	return H.fault(VEC_UD);
 }
 
 function ld(r: number, off: number): void {
+	if (mmxLane) {
+		mmLoad(r, off);
+		clear(off + 8, 24);
+		return;
+	}
 	const lo = H.vlo;
 	const b = r * 16;
 	for (let i = 0; i < 16; i++) U8[off + i] = lo[b + i];
@@ -120,6 +128,10 @@ function ld(r: number, off: number): void {
 
 // writes the 128-bit or 256-bit result; a 128-bit write zeroes bits 255:128
 function st(r: number, off: number, wide: boolean): void {
+	if (mmxLane) {
+		mmStoreFrom(r, off);
+		return;
+	}
 	const lo = H.vlo;
 	const b = r * 16;
 	for (let i = 0; i < 16; i++) lo[b + i] = U8[off + i];
@@ -140,6 +152,10 @@ function copy(dst: number, src: number, len: number): void {
 // second source: register rm (all 32 bytes) or len bytes of memory
 function loadB(len: number): void {
 	if (isMem) {
+		if (mmxLane) {
+			H.memRead(0, U8, SB, len > 8 ? 8 : len);
+			return;
+		}
 		if (alignReq && len === 16 && (H.memLinear() & 15) !== 0) H.fault(VEC_GP);
 		H.memRead(0, U8, SB, len);
 	} else ld(rm, SB);
@@ -770,7 +786,8 @@ function comis(signaling: boolean): void {
 }
 
 function cmpF(): void {
-	const p = imm & 31;
+	// legacy CMPPS/CMPSS take a 3-bit predicate; VEX forms have 32
+	const p = legacy ? imm & 7 : imm & 31;
 	const sig = predSignals(p);
 	ld(vv, SA);
 	if (pp >= 2) {
@@ -966,9 +983,11 @@ function intOp0F(op: number): boolean {
 			ab();
 			const high = op === 0x68 || op === 0x69 || op === 0x6A || op === 0x6D;
 			const size = op === 0x6C || op === 0x6D ? 8 : 1 << ((op - (high ? 0x68 : 0x60)) & 3);
+			// a lane is 16 bytes, or the whole 8-byte MMX register
+			const half = nb === 8 ? 4 : 8;
 			for (let l = 0; l < nb; l += 16) {
-				const base = l + (high ? 8 : 0);
-				for (let i = 0, o = 0; i < 8; i += size, o += 2 * size) {
+				const base = l + (high ? half : 0);
+				for (let i = 0, o = 0; i < half; i += size, o += 2 * size) {
 					for (let k = 0; k < size; k++) {
 						U8[SD + l + o + k] = U8[SA + base + i + k];
 						U8[SD + l + o + size + k] = U8[SB + base + i + k];
@@ -979,17 +998,18 @@ function intOp0F(op: number): boolean {
 		}
 		case 0x63: case 0x67: case 0x6B: {
 			ab();
+			const n = nb === 8 ? 4 : 8;
 			for (let l = 0; l < nb; l += 16) {
 				if (op === 0x6B) {
-					for (let i = 0; i < 4; i++) {
+					for (let i = 0; i < n / 2; i++) {
 						I16[(SD + l) / 2 + i] = s16(I32[(SA + l) / 4 + i]);
-						I16[(SD + l) / 2 + 4 + i] = s16(I32[(SB + l) / 4 + i]);
+						I16[(SD + l) / 2 + n / 2 + i] = s16(I32[(SB + l) / 4 + i]);
 					}
 				} else {
 					const sat = op === 0x63 ? s8 : u8s;
-					for (let i = 0; i < 8; i++) {
+					for (let i = 0; i < n; i++) {
 						U8[SD + l + i] = sat(I16[(SA + l) / 2 + i]);
-						U8[SD + l + 8 + i] = sat(I16[(SB + l) / 2 + i]);
+						U8[SD + l + n + i] = sat(I16[(SB + l) / 2 + i]);
 					}
 				}
 			}
@@ -1007,6 +1027,7 @@ function intOp0F(op: number): boolean {
 			const sub = reg & 7;
 			const size = op === 0x71 ? 2 : op === 0x72 ? 4 : 8;
 			if (op === 0x73 && (sub === 3 || sub === 7)) {
+				if (mmxLane) ud();
 				const n = imm > 16 ? 16 : imm;
 				clear(SD, 32);
 				for (let l = 0; l < nb; l += 16) {
@@ -1050,7 +1071,7 @@ function intOp0F(op: number): boolean {
 				H.memRead(0, U8, ST, 2);
 				v = U16[ST / 2];
 			} else v = H.gpr32(rm) & 0xFFFF;
-			U16[SD / 2 + (imm & 7)] = v;
+			U16[SD / 2 + (imm & (nb === 8 ? 3 : 7))] = v;
 			st(reg, SD, false);
 			return true;
 		}
@@ -1059,7 +1080,7 @@ function intOp0F(op: number): boolean {
 			noV();
 			regOnly();
 			ld(rm, SB);
-			setGprResult(reg, U16[SB / 2 + (imm & 7)]);
+			setGprResult(reg, U16[SB / 2 + (imm & (nb === 8 ? 3 : 7))]);
 			return true;
 		case 0xD1: case 0xD2: case 0xD3: case 0xE1: case 0xE2: case 0xF1: case 0xF2: case 0xF3: {
 			ld(vv, SA);
@@ -1937,16 +1958,7 @@ function gather(op: number, idx: number, scale: number): void {
 
 // 1: SSE, 16-byte memory operands aligned; 2: MMX register form; 3: SSE, memory unaligned
 function legacyKind(map: number, op: number): number {
-	if (map === 1) {
-		switch (op) {
-			case 0x12: return pp >= 2 ? 1 : 0;
-			case 0x16: return pp === 2 ? 1 : 0;
-			case 0x7C: case 0x7D: case 0xD0: return pp === 1 || pp === 3 ? 1 : 0;
-			case 0xF0: return pp === 3 ? 3 : 0;
-			case 0x2A: case 0x2C: case 0x2D: return pp <= 1 ? 1 : 0;
-			default: return 0;
-		}
-	}
+	if (map === 1) return legacyKind0F(op);
 	if (map === 2) {
 		if (pp === 0) {
 			if (op <= 0x0B || (op >= 0x1C && op <= 0x1E)) return 2;
@@ -1963,6 +1975,106 @@ function legacyKind(map: number, op: number): number {
 	if ((op >= 0x08 && op <= 0x0F) || (op >= 0x14 && op <= 0x17) || (op >= 0x20 && op <= 0x22)) return 1;
 	if ((op >= 0x40 && op <= 0x42) || op === 0x44 || op === 0xDF) return 1;
 	return op >= 0x60 && op <= 0x63 ? 3 : 0;
+}
+
+// 0F map: 1 SSE whose 16-byte memory operand must be aligned, 3 SSE without that rule, 2 MMX
+function legacyKind0F(op: number): number {
+	switch (op) {
+		case 0x10: case 0x11: return 3;
+		case 0x12: case 0x16: return pp <= 1 ? 3 : (op === 0x12 || pp === 2) ? 1 : 0;
+		case 0x13: case 0x17: return pp <= 1 ? 3 : 0;
+		case 0x14: case 0x15: case 0x28: case 0x29: case 0x2B: case 0x2E: case 0x2F: case 0x50:
+		case 0x54: case 0x55: case 0x56: case 0x57: case 0xC6:
+			return pp <= 1 ? 1 : 0;
+		case 0x2A: case 0x2C: case 0x2D:
+		case 0x51: case 0x58: case 0x59: case 0x5A: case 0x5C: case 0x5D: case 0x5E: case 0x5F: case 0xC2:
+			return 1;
+		case 0x52: case 0x53: return pp === 0 || pp === 2 ? 1 : 0;
+		case 0x5B: return pp <= 2 ? 1 : 0;
+		case 0x7C: case 0x7D: case 0xD0: return pp === 1 || pp === 3 ? 1 : 0;
+		case 0xE6: return pp !== 0 ? 1 : 0;
+		case 0xF0: return pp === 3 ? 3 : 0;
+		case 0xD6: return pp !== 0 ? 3 : 0;
+		case 0x6E: return pp === 0 ? 2 : pp === 1 ? 3 : 0;
+		case 0x7E: return pp === 0 ? 2 : pp <= 2 ? 3 : 0;
+		case 0x6F: case 0x7F: return pp === 0 ? 2 : pp === 1 ? 1 : pp === 2 ? 3 : 0;
+		case 0x70: return pp === 0 ? 2 : 1;
+		case 0x6C: case 0x6D: return pp === 1 ? 1 : 0;
+		default:
+			break;
+	}
+	// packed integer ops: 66 is the XMM form, no prefix the MMX form
+	const int =
+		(op >= 0x60 && op <= 0x6B) || (op >= 0x71 && op <= 0x76) || op === 0xC4 || op === 0xC5 ||
+		(op >= 0xD1 && op <= 0xD5) || (op >= 0xD7 && op <= 0xE5) || (op >= 0xE7 && op <= 0xEF) ||
+		(op >= 0xF1 && op <= 0xFE);
+	if (!int) return 0;
+	return pp === 0 ? 2 : pp === 1 ? 1 : 0;
+}
+
+// MMX register moves of the 0F map (MOVD, MOVQ, MOVNTQ, MASKMOVQ); false for the lane ops
+function mmxMove(op: number): boolean {
+	const q = W === 1 && H.mode64;
+	switch (op) {
+		case 0x6E:
+			clear(SD, 32);
+			if (isMem) H.memRead(0, U8, SD, q ? 8 : 4);
+			else if (q) U64[SD / 8] = H.gpr64(rm);
+			else U32[SD / 4] = H.gpr32(rm);
+			mmStoreFrom(reg, SD);
+			return true;
+		case 0x7E:
+			mmLoad(reg, SC);
+			if (isMem) H.memWrite(0, U8, SC, q ? 8 : 4);
+			else if (q) H.setGpr64(rm, U64[SC / 8]);
+			else H.setGpr32(rm, U32[SC / 4]);
+			return true;
+		case 0x6F:
+			if (isMem) H.memRead(0, U8, SD, 8);
+			else mmLoad(rm, SD);
+			mmStoreFrom(reg, SD);
+			return true;
+		case 0x7F:
+		case 0xE7:
+			if (op === 0xE7) memOnly();
+			mmLoad(reg, SC);
+			if (isMem) H.memWrite(0, U8, SC, 8);
+			else mmStoreFrom(rm, SC);
+			return true;
+		case 0xF7:
+			regOnly();
+			mmLoad(reg, SC);
+			mmLoad(rm, SB);
+			H.useRdi();
+			// the host checks the whole 8-byte destination even for bytes the mask leaves alone
+			H.memRead(0, U8, ST, 1);
+			H.memRead(7, U8, ST, 1);
+			for (let i = 0; i < 8; i++) if ((U8[SB + i] & 0x80) !== 0) H.memWrite(i, U8, SC + i, 1);
+			return true;
+		default:
+			return false;
+	}
+}
+
+// MOVQ2DQ (F3 0F D6) xmm <- mm and MOVDQ2Q (F2 0F D6) mm <- xmm, register forms only
+function movqMmXmm(): void {
+	regOnly();
+	if (pp === 2) {
+		clear(SD, 32);
+		mmLoad(rm, SD);
+		clear(SD + 8, 24);
+		H.mmxEnter!();
+		st(reg, SD, false);
+		return;
+	}
+	ld(rm, SB);
+	mmStoreFrom(reg, SB);
+}
+
+// whether legacyExecute runs this opcode for the mandatory prefix pfx (0 none, 1 66, 2 F3, 3 F2)
+export function legacyClaims(map: number, op: number, pfx: number): boolean {
+	pp = pfx;
+	return legacyKind(map, op) !== 0;
 }
 
 // Legacy (66/F2/F3/no prefix) forms of the SSE3, SSSE3, SSE4.1, SSE4.2, AES-NI, PCLMULQDQ and
@@ -1984,18 +2096,38 @@ export function legacyExecute(h: VexHost, map: number, op: number, pfx: number, 
 	rm = (modrm & 7) | (bx << 3);
 	isMem = (modrm >>> 6) !== 3;
 	if (isMem) h.decodeMem(modrm, (rex >>> 1) & 1, bx);
-	imm = map === 3 ? h.fetch8() : 0;
+	imm = hasImm(map, op) ? h.fetch8() : 0;
 	vv = reg;
+	// the shift-immediate groups and a register MOVSS/MOVSD store write ModRM.rm, which is then
+	// also the first source
+	if (map === 1 && ((op >= 0x71 && op <= 0x73) || (op === 0x11 && pp >= 2 && !isMem))) vv = rm;
 	alignReq = kind === 1;
 	const mmx = kind === 2;
 	if (h.legacyUsable && !h.legacyUsable(mmx)) ud();
 	if (h.cr0Ts()) h.fault(VEC_NM);
+	if (mmx && map === 1) {
+		mmReg();
+		if (mmxMove(op)) {
+			H.mmxEnter!();
+			return;
+		}
+		nb = 8;
+		mmxLane = true;
+		try {
+			if (!intOp0F(op)) ud();
+		} finally {
+			mmxLane = false;
+		}
+		H.mmxEnter!();
+		return;
+	}
 	if (mmx) {
 		mmxOp(map, op);
 		return;
 	}
 	if (map === 1) {
-		if (op === 0x2A || op === 0x2C || op === 0x2D) cvtPi(op);
+		if ((op === 0x2A || op === 0x2C || op === 0x2D) && pp <= 1) cvtPi(op);
+		else if (op === 0xD6 && pp >= 2) movqMmXmm();
 		else exec0F(op);
 		return;
 	}
@@ -2022,6 +2154,14 @@ function mmStore(r: number): void {
 	H.mmxEnter!();
 	const d = (r & 7) * 8;
 	for (let i = 0; i < 8; i++) mm[d + i] = U8[SD + i];
+}
+
+// 8 bytes at off to mm(r), switching the x87 unit to MMX state
+function mmStoreFrom(r: number, off: number): void {
+	const mm = mmReg();
+	H.mmxEnter!();
+	const d = (r & 7) * 8;
+	for (let i = 0; i < 8; i++) mm[d + i] = U8[off + i];
 }
 
 function mmLoad(r: number, off: number): void {

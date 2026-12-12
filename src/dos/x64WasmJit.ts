@@ -2065,7 +2065,9 @@ export class X64WasmJit {
 		let block = this.lookupOrCompile(eng.rip, isUser);
 		if (!block) return 0;
 
-		const sseAllowed = (eng.cr0 & 0x0Cn) === 0n; // CR0.EM=0 && CR0.TS=0
+		// CR0.EM=0, CR0.TS=0 and CR4.OSFXSR=1; otherwise blocks that touch XMM run in the
+		// interpreter, which raises the #UD or #NM
+		const sseAllowed = (eng.cr0 & 0x0Cn) === 0n && (eng.cr4 & 0x200n) !== 0n;
 		const useTailCall = this.funcTable !== null;
 		let xmmSynced = false;
 		const ensureXmmSynced = (): boolean => {

@@ -6,6 +6,8 @@ import {
 	CR0_PE,
 	CR0_PG,
 	CR4_PAE,
+	CR4_OSFXSR,
+	CR4_OSXMMEXCPT,
 	EFER_LME,
 	EFER_LMA,
 	EFER_NXE,
@@ -54,7 +56,8 @@ function setupIdentity4LevelPaging(phys, cpu) {
 	}
 	cpu.cr3 = pml4;
 	cpu.cr0 = CR0_PE | CR0_PG;
-	cpu.cr4 = CR4_PAE;
+	// SSE is #UD unless CR4.OSFXSR is set, as on the host
+	cpu.cr4 = CR4_PAE | CR4_OSFXSR | CR4_OSXMMEXCPT;
 	cpu.msr.efer = EFER_LME | EFER_LMA | EFER_NXE;
 	cpu.syncMmu();
 }

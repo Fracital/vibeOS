@@ -3068,7 +3068,9 @@ export class DosWasmJit {
 			s[14] = fs.present ? (fs.base >>> 0) : 0;
 		}
 
-		const sseAllowed = is32 && (cpu.cr0 & 0x0C) === 0;
+		// CR0.EM=0, CR0.TS=0 and CR4.OSFXSR=1; otherwise blocks that touch XMM run in the
+		// interpreter, which raises the #UD or #NM
+		const sseAllowed = is32 && (cpu.cr0 & 0x0C) === 0 && (cpu.cr4 & 0x200) !== 0;
 		let xmmSynced = false;
 		const ensureXmmSynced = (): boolean => {
 			if (!sseAllowed) return false;

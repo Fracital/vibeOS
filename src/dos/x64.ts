@@ -3,7 +3,7 @@
 // RDMSR/WRMSR, and PAE/4-level paging cleanly.
 
 import { X64WasmJit } from './x64WasmJit.ts';
-import { vexExecute, legacyExecute, type VexHost } from './vexExec.ts';
+import { vexExecute, legacyExecute, legacyClaims, type VexHost } from './vexExec.ts';
 import { X87MmxUnit, type X87MemAccess } from './x87Mmx.ts';
 
 export const MASK64 = 0xFFFFFFFFFFFFFFFFn;
@@ -2554,6 +2554,9 @@ export class X64Engine {
 			fault: (v: number): never => { throw new X64Fault(v, v === VEC_GP ? 0 : undefined); },
 			simdFault: (): never => { throw new X64Fault((e.cr4 & CR4_OSXMMEXCPT) !== 0n ? 19 : VEC_UD); },
 			legacyUsable: (mmx: boolean) => (e.cr0 & 4n) === 0n && (mmx || (e.cr4 & CR4_OSFXSR) !== 0n),
+			mm: e.x87.mmBytes,
+			// setMm64 makes the x87 to MMX switch (TOP 0, every tag valid); the value is unchanged
+			mmxEnter: () => { e.x87.setMm64(0, e.x87.getMm64(0)); },
 		};
 	}
 
@@ -3956,6 +3959,13 @@ export class X64Engine {
 	}
 
 	private execSse(op: number, p: DecodedPrefixes): void {
+		// SSE, SSE2 and MMX forms run on the shared executor, which keeps exact MXCSR flags, #XM,
+		// 16-byte alignment and the MMX registers; the code below stays for anything it does not claim
+		const pfx = p.rep === 0xF3 ? 2 : p.rep === 0xF2 ? 3 : p.p66 ? 1 : 0;
+		if (legacyClaims(1, op, pfx)) {
+			this.execLegacySse(1, op, p);
+			return;
+		}
 		const m = this.decodeModRm(p);
 
 		// MOVUPS / MOVSS / MOVSD (0F 10 load, 0F 11 store)
@@ -4796,8 +4806,8 @@ export class X64Engine {
 
 	private execThreeByte38(p: DecodedPrefixes): void {
 		const op3 = this.fetchU8();
-		// SHA (0F 38 C8..CD) and AES-NI (66 0F 38 DB..DF)
-		if ((op3 >= 0xC8 && op3 <= 0xCD) || (op3 >= 0xDB && op3 <= 0xDF)) {
+		// SSSE3, SSE4.1, SSE4.2 vector forms, SHA and AES-NI (and the MMX forms of SSSE3)
+		if (legacyClaims(2, op3, p.rep === 0xF3 ? 2 : p.rep === 0xF2 ? 3 : p.p66 ? 1 : 0)) {
 			this.execLegacySse(2, op3, p);
 			return;
 		}
@@ -4999,8 +5009,9 @@ export class X64Engine {
 
 	private execThreeByte3A(p: DecodedPrefixes): void {
 		const op3 = this.fetchU8();
-		// MPSADBW, PCLMULQDQ, PCMPxSTRx, SHA1RNDS4, AESKEYGENASSIST
-		if (op3 === 0x42 || op3 === 0x44 || (op3 >= 0x60 && op3 <= 0x63) || op3 === 0xCC || op3 === 0xDF) {
+		// ROUND*, BLEND*, PALIGNR (MMX too), PEXTR*/PINSR*, INSERTPS, DPPS, MPSADBW, PCLMULQDQ,
+		// PCMPxSTRx, SHA1RNDS4, AESKEYGENASSIST
+		if (legacyClaims(3, op3, p.rep === 0xF3 ? 2 : p.rep === 0xF2 ? 3 : p.p66 ? 1 : 0)) {
 			this.execLegacySse(3, op3, p);
 			return;
 		}

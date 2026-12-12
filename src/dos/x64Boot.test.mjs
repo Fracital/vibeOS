@@ -187,7 +187,7 @@ function setupLongModeBoot(vm, entry64 = 0x8000) {
 	//   MOV DS, AX; MOV ES, AX; MOV SS, AX
 	//   MOV ESP, 0x00020000           (BC 00 00 02 00)
 	//   MOV EAX, CR4                  (0F 20 E0)
-	//   OR  EAX, 0x00000020 (PAE)     (83 C8 20)
+	//   OR  EAX, 0x00000620 (PAE | OSFXSR | OSXMMEXCPT: SSE is #UD without OSFXSR) (0D 20 06 00 00)
 	//   MOV CR4, EAX                  (0F 22 E0)
 	//   MOV EAX, PML4                 (B8 <PML4:32>)
 	//   MOV CR3, EAX                  (0F 22 D8)
@@ -209,7 +209,7 @@ function setupLongModeBoot(vm, entry64 = 0x8000) {
 		0x8E, 0xD0,
 		0xBC, ...u32le(0x00020000),
 		0x0F, 0x20, 0xE0,
-		0x83, 0xC8, 0x20,
+		0x0D, ...u32le(0x620),
 		0x0F, 0x22, 0xE0,
 		0xB8, ...u32le(PML4),
 		0x0F, 0x22, 0xD8,

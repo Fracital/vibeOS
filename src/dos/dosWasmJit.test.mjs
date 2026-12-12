@@ -39,6 +39,8 @@ function setupFlatPmode(mem, cpu, enablePaging) {
 	} else {
 		cpu.cr0 = 0x00000011; // ET | PE
 	}
+	// OSFXSR and OSXMMEXCPT, as an OS sets them before running SSE (SSE is #UD otherwise)
+	cpu.cr4 = (cpu.cr4 | 0x600) >>> 0;
 
 	const flatCode = {
 		selector: 0x08, base: 0, limit: 0xFFFFFFFF,
