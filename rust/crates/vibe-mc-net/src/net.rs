@@ -665,8 +665,12 @@ pub struct VlanHosting {
 /// Hosts the server on a Wisp virtual LAN: joins `room` ("" is the public lobby), listens on TCP
 /// `port` of the assigned vIP, announces the server as a service whose TXT carries game, version,
 /// protocol, MOTD and player counts, keeps the counts current, and sends Minecraft's own LAN
-/// announcement to 224.0.2.60:4445 every 1.5 s so vanilla LAN discovery finds it too.
-pub async fn serve_vlan(shared: Arc<Shared>, url: String, room: String, name: String, key: [u8; 16], port: u16) -> io::Result<()> {
+/// announcement to 224.0.2.60:4445 every 1.5 s so vanilla LAN discovery finds it too. With
+/// `bedrock` (a UDP port and the Bedrock server's input) the same vIP also listens on that UDP
+/// port, announces a second service for Bedrock, and hands every datagram to the Bedrock server,
+/// broadcasts included, so a Bedrock client's LAN ping to 255.255.255.255:19132 finds it.
+pub async fn serve_vlan(shared: Arc<Shared>, url: String, room: String, name: String, key: [u8; 16], port: u16, bedrock: Option<(u16, crate::bedrock::BedrockTx)>) -> io::Result<()> {
+	use crate::bedrock::{BedrockIn, PeerId, Reply};
 	use crate::vlan::{self, PROTO_TCP, PROTO_UDP, Vlan, VlanEvent};
 	let mut v = Vlan::join(&url, &room, &name, key).await?;
 	eprintln!(
@@ -674,6 +678,19 @@ pub async fn serve_vlan(shared: Arc<Shared>, url: String, room: String, name: St
 		v.assign.vip, v.assign.prefix, v.assign.prefix_len, v.assign.member_id
 	);
 	v.listen(PROTO_TCP, port);
+	if let Some((bport, _)) = &bedrock {
+		v.listen(PROTO_UDP, *bport);
+		eprintln!("vibe-mc: Bedrock on the virtual LAN at {}:{bport} (UDP)", v.assign.vip);
+	}
+	let bedrock_txt = |s: &Shared| {
+		vlan::encode_txt(&[
+			("game", "minecraft".into()),
+			("edition", "bedrock".into()),
+			("motd", s.config.motd.clone()),
+			("players", s.online.load(Ordering::Relaxed).to_string()),
+			("max", s.config.max_players.to_string()),
+		])
+	};
 	let txt = |s: &Shared| {
 		vlan::encode_txt(&[
 			("game", "minecraft".into()),
@@ -688,6 +705,9 @@ pub async fn serve_vlan(shared: Arc<Shared>, url: String, room: String, name: St
 	};
 	let announced = shared.online.load(Ordering::Relaxed);
 	v.announce(1, PROTO_TCP, port, &shared.config.motd, &txt(&shared));
+	if let Some((bport, _)) = &bedrock {
+		v.announce(2, PROTO_UDP, *bport, &shared.config.motd, &bedrock_txt(&shared));
+	}
 	let lan = v.connect(PROTO_UDP, vlan::MC_LAN_GROUP, vlan::MC_LAN_PORT).await?;
 	let ad = format!("[MOTD]{}[/MOTD][AD]{port}[/AD]", shared.config.motd);
 	let mut beacon = tokio::time::interval(Duration::from_millis(1500));
@@ -701,6 +721,9 @@ pub async fn serve_vlan(shared: Arc<Shared>, url: String, room: String, name: St
 				if now != last {
 					last = now;
 					v.announce(1, PROTO_TCP, port, &shared.config.motd, &txt(&shared));
+					if let Some((bport, _)) = &bedrock {
+						v.announce(2, PROTO_UDP, *bport, &shared.config.motd, &bedrock_txt(&shared));
+					}
 				}
 			}
 			ev = v.events.recv() => match ev {
@@ -715,6 +738,18 @@ pub async fn serve_vlan(shared: Arc<Shared>, url: String, room: String, name: St
 								eprintln!("vibe-mc: vLAN {addr}: {e}");
 							}
 						}
+					});
+				}
+				Some(VlanEvent::Accept(mut a)) if a.proto == PROTO_UDP && bedrock.as_ref().is_some_and(|(bp, _)| *bp == a.dst.1) => {
+					let tx = bedrock.as_ref().unwrap().1.clone();
+					let from = SocketAddr::from((a.src.0, a.src.1));
+					let peer = PeerId::Vlan(a.stream.id);
+					let reply = Reply::Vlan(a.stream.sender());
+					tokio::spawn(async move {
+						while let Some(data) = a.stream.recv().await {
+							let _ = tx.try_send(BedrockIn::Datagram { peer, from, data, reply: reply.clone() });
+						}
+						let _ = tx.send(BedrockIn::Closed(peer)).await;
 					});
 				}
 				Some(VlanEvent::Accept(a)) => a.stream.close(),

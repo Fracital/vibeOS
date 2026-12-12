@@ -118,6 +118,12 @@ impl VlanStream {
 		let _ = self.cmd.send(Cmd::Close(self.id, 0x02));
 	}
 
+	/// A handle that sends on this stream from elsewhere while `recv` stays here, for UDP
+	/// streams whose answers come from another task.
+	pub fn sender(&self) -> VlanSender {
+		VlanSender { id: self.id, cmd: self.cmd.clone() }
+	}
+
 	/// Bridges the stream to a duplex pipe, for code that wants AsyncRead and AsyncWrite.
 	pub fn into_io(self) -> DuplexStream {
 		let (mine, theirs) = tokio::io::duplex(1 << 18);
@@ -147,6 +153,19 @@ impl VlanStream {
 			let _ = cmd2.send(Cmd::Close(id, 0x02));
 		});
 		mine
+	}
+}
+
+/// The sending half of a `VlanStream`.
+#[derive(Clone)]
+pub struct VlanSender {
+	id: u32,
+	cmd: mpsc::UnboundedSender<Cmd>,
+}
+
+impl VlanSender {
+	pub fn send(&self, data: Vec<u8>) {
+		let _ = self.cmd.send(Cmd::Data(self.id, data));
 	}
 }
 
