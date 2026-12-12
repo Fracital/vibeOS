@@ -2713,7 +2713,11 @@ export class X64Engine {
 		const sign = sizeSignBit(sz);
 		const bits = BigInt(sz * 8);
 		const cnt = rawCnt & (sz === 8 ? 0x3F : 0x1F);
-		if (cnt === 0) return;
+		if (cnt === 0) {
+			// a 32-bit register destination is still written, which clears bits 63:32
+			if (sz === 4 && !m.isMem) this.setReg(m.rm, 4, this.getReg(m.rm, 4, p.hasRex), p.hasRex);
+			return;
+		}
 
 		let val = this.readRm(m, sz, p) & mask;
 		const c = BigInt(cnt);
@@ -3438,6 +3442,11 @@ export class X64Engine {
 				const m = this.decodeModRm(p);
 				const sub = m.reg & 7;
 				if (!m.isMem) {
+					if (sub === 7 && p.rep === 0xF3) {
+						// RDPID r64: TSC_AUX, flags untouched
+						this.regs[m.rm] = this.msr.tscAux & 0xFFFFFFFFn;
+						return;
+					}
 					if (sub === 6 || sub === 7) {
 						// RDRAND / RDSEED r16/32/64
 						const sz = this.opSize(p);

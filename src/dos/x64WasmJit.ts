@@ -87,6 +87,7 @@ const WASM = {
 	I64_ADD: 0x7C,
 	I64_SUB: 0x7D,
 	I64_MUL: 0x7E,
+	I64_DIV_S: 0x7F,
 	I64_DIV_U: 0x80,
 	I64_REM_U: 0x82,
 	I64_AND: 0x83,
@@ -915,6 +916,60 @@ class X64WasmEmitter {
 		this.i64Const(BigInt(~clearMask));
 		this.op(WASM.I64_AND);
 		this.localGet(LOC.TMP_I32);
+		this.op(WASM.I64_EXTEND_I32_U);
+		this.op(WASM.I64_OR);
+		this.localSet(LOC.RFLAGS);
+	}
+
+	// sign-extends the sz-byte value on top of the stack to i64
+	emitSext(sz: 1 | 2 | 4 | 8): void {
+		if (sz === 8) return;
+		const sh = BigInt(64 - sz * 8);
+		this.i64Const(sh);
+		this.op(WASM.I64_SHL);
+		this.i64Const(sh);
+		this.op(WASM.I64_SHR_S);
+	}
+
+	// two and three operand IMUL: CF = OF = the signed product of TMP_A and TMP_B (both
+	// sign-extended) does not fit in sz bytes; TMP_RES holds the wrapped 64-bit product.
+	// SF, ZF, AF and PF stay as they were, as in the interpreter.
+	emitImulFlags(sz: 1 | 2 | 4 | 8): void {
+		if (sz === 8) {
+			// 64-bit: the product overflowed iff dividing it by TMP_A does not give TMP_B back
+			this.localGet(LOC.TMP_A);
+			this.i64Const(-1n);
+			this.op(WASM.I64_EQ);
+			this.code.push(WASM.IF, WASM.TYPE_I32);
+			this.localGet(LOC.TMP_B);
+			this.i64Const(-0x8000000000000000n);
+			this.op(WASM.I64_EQ);
+			this.op(WASM.ELSE);
+			this.localGet(LOC.TMP_A);
+			this.op(WASM.I64_EQZ);
+			this.code.push(WASM.IF, WASM.TYPE_I32);
+			this.i32Const(0);
+			this.op(WASM.ELSE);
+			this.localGet(LOC.TMP_RES);
+			this.localGet(LOC.TMP_A);
+			this.op(WASM.I64_DIV_S);
+			this.localGet(LOC.TMP_B);
+			this.op(WASM.I64_NE);
+			this.op(WASM.END);
+			this.op(WASM.END);
+		} else {
+			this.localGet(LOC.TMP_RES);
+			this.emitSext(sz);
+			this.localGet(LOC.TMP_RES);
+			this.op(WASM.I64_NE);
+		}
+		this.localSet(LOC.TMP_I32);
+		this.localGet(LOC.RFLAGS);
+		this.i64Const(BigInt(~(F_CF | F_OF)));
+		this.op(WASM.I64_AND);
+		this.localGet(LOC.TMP_I32);
+		this.i32Const(F_CF | F_OF);
+		this.op(WASM.I32_MUL);
 		this.op(WASM.I64_EXTEND_I32_U);
 		this.op(WASM.I64_OR);
 		this.localSet(LOC.RFLAGS);
@@ -3441,10 +3496,16 @@ export class X64WasmJit {
 				const imm = BigInt(op === 0x6B ? readS8() : (sz === 2 ? ((readU16() << 16) >> 16) : readS32()));
 				const nextRip = (startRip + BigInt(cursor)) & MASK64;
 				emitLoadRm(m, sz, p, nextRip, instrRip);
+				body.emitSext(sz);
+				body.localSet(LOC.TMP_A);
 				body.i64Const(imm);
+				body.localSet(LOC.TMP_B);
+				body.localGet(LOC.TMP_A);
+				body.localGet(LOC.TMP_B);
 				body.op(WASM.I64_MUL);
 				body.localSet(LOC.TMP_RES);
 				body.emitWriteRegFromLocal(m.reg, sz, p.hasRex, LOC.TMP_RES);
+				body.emitImulFlags(sz);
 				instrCount++;
 				continue;
 			}
@@ -4657,11 +4718,18 @@ export class X64WasmJit {
 					const m = decodeModRm(p);
 					if (!m) { cursor = instrStart; body.truncate(codeMark); break; }
 					const nextRip = (startRip + BigInt(cursor)) & MASK64;
-					body.emitReadReg(m.reg, sz, p.hasRex);
 					emitLoadRm(m, sz, p, nextRip, instrRip);
+					body.emitSext(sz);
+					body.localSet(LOC.TMP_B);
+					body.emitReadReg(m.reg, sz, p.hasRex);
+					body.emitSext(sz);
+					body.localSet(LOC.TMP_A);
+					body.localGet(LOC.TMP_A);
+					body.localGet(LOC.TMP_B);
 					body.op(WASM.I64_MUL);
 					body.localSet(LOC.TMP_RES);
 					body.emitWriteRegFromLocal(m.reg, sz, p.hasRex, LOC.TMP_RES);
+					body.emitImulFlags(sz);
 					instrCount++;
 					continue;
 				}

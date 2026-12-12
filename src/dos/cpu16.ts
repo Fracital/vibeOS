@@ -1889,8 +1889,10 @@ export class Cpu16 {
 		return this.op32 ? this.pop32() : this.pop16();
 	}
 
+	// a near branch target takes the operand size: a 0x66 prefixed jump, call or ret in 32-bit
+	// code truncates EIP to 16 bits
 	private maskIp(v: number): number {
-		if (this.pmode && !this.v86 && (this.op32 || this.segCache[SREG_CS].is32)) {
+		if (this.pmode && !this.v86 && this.op32) {
 			return v >>> 0;
 		}
 		return v & 0xFFFF;
@@ -2902,6 +2904,7 @@ export class Cpu16 {
 
 		const startEip = this.eip;
 		const startEsp = this.regs[REG_ESP];
+		const startEflags = this.eflags;
 		const default32 = (this.mmu.cr0 & CR0_PE) !== 0 && (this.eflags & FLAG_VM) === 0 && this.segCache[SREG_CS].is32;
 		this.segOverride = -1;
 		this.repPrefix = 0;
@@ -2935,7 +2938,10 @@ export class Cpu16 {
 			this.execOpcode(op);
 		} catch (err) {
 			if (err instanceof CpuException) {
+				// a fault leaves the flags as they were: ALU ops compute them before the write
+				// that faults (a CS override store, an unmapped page)
 				this.regs[REG_ESP] = startEsp;
+				this.eflags = startEflags;
 				this.raiseException(err, startEip);
 			} else {
 				throw err;
@@ -3560,16 +3566,17 @@ export class Cpu16 {
 				const m = this.decodeModRm();
 				// a register operand is #UD (EVEX would need AVX-512, which CPUID does not report)
 				if (m.mod === 3) throw new CpuException(EXC_UD);
+				// an index out of bounds is #BR, a fault: EIP stays on the BOUND
 				if (this.op32) {
 					const idx = sign32(this.regs[m.reg]);
 					const lo = sign32(this.readMem32(m.segIdx, m.off));
 					const hi = sign32(this.readMem32(m.segIdx, (m.off + 4) >>> 0));
-					if (idx < lo || idx > hi) this.softwareInterrupt(5);
+					if (idx < lo || idx > hi) throw new CpuException(5);
 				} else {
 					const idx = sign16(this.getReg16(m.reg));
 					const lo = sign16(this.readMem16(m.segIdx, m.off));
 					const hi = sign16(this.readMem16(m.segIdx, (m.off + 2) & 0xFFFF));
-					if (idx < lo || idx > hi) this.softwareInterrupt(5);
+					if (idx < lo || idx > hi) throw new CpuException(5);
 				}
 				return;
 			}
@@ -5269,6 +5276,16 @@ export class Cpu16 {
 			case 0xBC: {
 				const m = this.decodeModRm();
 				const v = this.readRmOp(m);
+				if (this.repPrefix === 0xF3) {
+					// TZCNT (BMI1): the operand width for a zero source, CF = source zero, ZF = result zero
+					let idx = 0;
+					if (v === 0) idx = this.op32 ? 32 : 16;
+					else while (((v >>> idx) & 1) === 0) idx++;
+					this.setRegOp(m.reg, idx);
+					this.setFlag(FLAG_CF, v === 0);
+					this.setFlag(FLAG_ZF, idx === 0);
+					return;
+				}
 				if (v === 0) {
 					this.setFlag(FLAG_ZF, true);
 				} else {
@@ -5633,8 +5650,10 @@ export class Cpu16 {
 					cf = (dst >>> (c - 1)) & 1;
 					res = ((dst >>> c) | (src << (16 - c))) & 0xFFFF;
 				} else {
-					cf = (src >>> (c - 17)) & 1;
-					res = (src >>> (c - 16)) & 0xFFFF;
+					// counts 17..31 are undefined for 16 bits; the reference CPU shifts the
+					// zero-extended destination with the 32-bit formula, leaving src << (32 - c)
+					cf = 0;
+					res = (src << (32 - c)) & 0xFFFF;
 				}
 				this.setFlag(FLAG_OF, c === 1 && (((res >>> 15) ^ (dst >>> 15)) & 1) !== 0);
 			}
