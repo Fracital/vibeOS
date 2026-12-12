@@ -4,11 +4,13 @@
 
 import { brotliDecode } from './brotliDecode';
 import { HostPoolCore, type HostPoolHandler, type HostPoolWorkerInit } from './hostPool';
+import { peIconPoolJob } from './hostPoolPeIcon';
 
 // in HOST_POOL_KINDS order
 export const HOST_POOL_HANDLERS: readonly HostPoolHandler[] = [
 	(input) => input,
 	(input) => brotliDecode(input),
+	peIconPoolJob,
 ];
 
 export function runHostPoolWorker(

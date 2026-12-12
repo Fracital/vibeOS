@@ -13,7 +13,7 @@
 export const HOST_POOL_PAGE = 4096;
 
 // job kinds by id; hostPoolWorker.ts registers a handler for each, in this order
-export const HOST_POOL_KINDS = ['echo', 'brotli-decode'] as const;
+export const HOST_POOL_KINDS = ['echo', 'brotli-decode', 'pe-icon-png'] as const;
 
 const H_WORK_GEN = 0;
 const H_IDLE = 1;

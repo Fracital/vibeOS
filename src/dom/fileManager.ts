@@ -35,19 +35,16 @@ import {
 	isVmMountPath,
 	isWin32ExecutableName,
 	listMountedVmDisks,
-	lookupVmPeStubAsync,
 	registerAllWindowsVmDisks,
 	onMountedVmDisksChanged,
 	openVmDiskFile,
 	parseVmMountPath,
 	type MountedVmDisk,
+	type VmDiskDirEntry,
 } from './vmDiskMount';
-import { extractPePrimaryIconDataUrl } from '../nt/x86hle/peIconExtractor';
-import {
-	getCachedVmExeIcon,
-	resolveInitialVmExeIcon,
-	setCachedVmExeIcon,
-} from './win32Runner';
+import { inferWindowsEraForVmMount, resolveInitialVmExeIcon } from './win32Runner';
+import { loadExeIcon, peekExeIcon, type ExeIconRequest } from './vmExeIcons';
+import { vbOsIconFile, vibeBoxStore } from './vibebox/model';
 import './fileManager.css';
 
 type FileAction = {
@@ -118,71 +115,51 @@ const iconFor = (file: FileEntry): string =>
 				: binaryIcon;
 const showError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-const MAX_VM_PE_ICON_READ_BYTES = 4 * 1024 * 1024;
-// PE icon reads for the rows in view run in parallel; the cap only keeps a folder like
-// System32 from reading hundreds of executables at once while scrolling
-const MAX_CONCURRENT_PE_ICON_READS = Math.max(4, Math.min(8, (globalThis.navigator?.hardwareConcurrency ?? 4) >> 1));
-const vmPeIconInFlight = new Map<string, Promise<string | null>>();
-const vmPeIconQueue: Array<() => void> = [];
-let vmPeIconActiveReads = 0;
+// every row is this tall (.vo-files-row in fileManager.css); the list renders only the rows
+// in view plus ROW_MARGIN on each side, so System32 (2,600 entries on Tiny 7) builds about
+// 60 rows instead of all of them
+const ROW_HEIGHT = 30;
+const ROW_MARGIN = 12;
+const LIST_PAD_TOP = 2;
+const PE_ICON_RE = /\.(exe|scr|cpl)$/i;
 
-const scheduleVmPeIconRead = <T>(task: () => Promise<T>): Promise<T> =>
-	new Promise<T>((resolve, reject) => {
-		const runNext = (): void => {
-			vmPeIconActiveReads++;
-			task()
-				.then(resolve, reject)
-				.finally(() => {
-					vmPeIconActiveReads--;
-					const next = vmPeIconQueue.shift();
-					if (next) next();
-				});
-		};
-		if (vmPeIconActiveReads < MAX_CONCURRENT_PE_ICON_READS) runNext();
-		else vmPeIconQueue.push(runNext);
-	});
-
-const loadVmExePeIconAsync = (
-	mount: MountedVmDisk,
-	relPath: string,
-	size: number,
-): Promise<string | null> => {
-	const cached = getCachedVmExeIcon(mount.vmId, relPath);
-	if (cached !== undefined) return Promise.resolve(cached);
-	const key = `${mount.vmId.toLowerCase()}:${relPath.toLowerCase()}`;
-	const existing = vmPeIconInFlight.get(key);
-	if (existing) return existing;
-	const pending = (async (): Promise<string | null> => {
-		try {
-			const stub = await lookupVmPeStubAsync(mount, relPath);
-			if (stub?.iconDataUrl) {
-				setCachedVmExeIcon(mount.vmId, relPath, stub.iconDataUrl);
-				return stub.iconDataUrl;
-			}
-		} catch {
-			// Fall through to binary extraction.
-		}
-		if (size <= 0 || size > MAX_VM_PE_ICON_READ_BYTES) {
-			setCachedVmExeIcon(mount.vmId, relPath, null);
-			return null;
-		}
-		try {
-			const extracted = await scheduleVmPeIconRead(async () => {
-				const bytes = await mount.readFile(relPath);
-				return extractPePrimaryIconDataUrl(bytes, { size: 32 });
-			});
-			setCachedVmExeIcon(mount.vmId, relPath, extracted);
-			return extracted;
-		} catch {
-			setCachedVmExeIcon(mount.vmId, relPath, null);
-			return null;
-		}
-	})().finally(() => {
-		vmPeIconInFlight.delete(key);
-	});
-	vmPeIconInFlight.set(key, pending);
-	return pending;
+// the drive icon a volume's own Windows shows: shell32 or imageres images copied from the VM
+// disks into public/icons/windows-real (drive-sources.json); the desktop theme's for others
+const vmDriveIcon = (mount: MountedVmDisk): string => {
+	const kind = mount.volume.slotKind;
+	const era = inferWindowsEraForVmMount(mount);
+	const family = mount.osFamily;
+	const windows = family !== 'linux' && family !== 'archlinux' && family !== 'debian' && family !== 'freebsd' && family !== 'kolibri' && family !== 'other' && family !== 'dos';
+	const theme = kind === 'fda' ? 'devices/16/media-floppy.png' : kind === 'cdrom' ? 'devices/16/drive-optical.png' : 'devices/16/drive-harddisk.png';
+	if (!windows) return iconUrl(theme);
+	const real = (set: string, name: string): string => assetUrl(`/icons/windows-real/${set}/${name}.png`);
+	switch (era) {
+		case 'win31':
+			return kind === 'hda' ? real('win31', 'hard-disk') : iconUrl(theme);
+		case 'win95':
+		case 'win98':
+		case 'winme':
+		case 'winnt4':
+		case 'win2k':
+		case 'winxp':
+			return real(era, kind === 'fda' ? 'floppy-16' : kind === 'cdrom' ? 'cd-drive-16' : 'hard-disk-16');
+		case 'win7':
+		case 'win81':
+		case 'win11':
+			return real(
+				era,
+				kind === 'fda' ? 'floppy-16' : kind === 'cdrom' ? 'cd-drive-16' : mount.volume.primary ? 'system-drive-16' : 'hard-disk-16'
+			);
+		default:
+			return iconUrl(theme);
+	}
 };
+
+const listingSignature = (items: ReadonlyArray<Pick<VmDiskDirEntry, 'name' | 'size' | 'modified' | 'directory'>>): string =>
+	items
+		.map((e) => `${e.name}\u0000${e.directory ? 'd' : e.size}\u0000${Math.floor(e.modified / 1000)}`)
+		.sort()
+		.join('\u0001');
 
 export const openFileManager = (api: DesktopAPI, startDirectory = workspace, previewFile?: string): DesktopWindow => {
 	let disposed = false;
@@ -211,7 +188,11 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 		render(win) {
 			let unsubscribeFiles = () => {};
 			let batchMutations = 0;
-			let peIconObserver: IntersectionObserver | null = null;
+			// the rows of the current listing in display order, and the ones in the DOM by index
+			let shownRows: FileEntry[] = [];
+			const renderedRows = new Map<number, HTMLButtonElement>();
+			let drawnLocation = '';
+			let windowFrame = 0;
 			win.content.classList.add('vo-files-window');
 			const root = node('div', 'vo-files');
 			root.tabIndex = -1;
@@ -272,43 +253,85 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 			}
 			const devicesWrap = node('div', 'vo-files-devices');
 			sidebar.append(devicesWrap);
+			// one entry per vibeBox VM, named after it, with its disks and partitions under it;
+			// built from the VM settings alone, so drawing it reads no disk
 			const renderDevicesSidebar = (disks: MountedVmDisk[]): void => {
 				devicesWrap.replaceChildren();
 				if (disks.length === 0) return;
-				devicesWrap.append(node('div', 'vo-files-sidebar-section', 'Devices'));
+				devicesWrap.append(node('div', 'vo-files-sidebar-section', 'Virtual Machines'));
+				const order = new Map(vibeBoxStore.getVms().map((vm, index) => [vm.id, index]));
+				const byVm = new Map<string, MountedVmDisk[]>();
 				for (const disk of disks) {
-					const devBtn = button(
-						disk.displayLabel,
-						() => void navigate(disk.mountPath),
-						'vo-files-place vo-files-device',
+					const list = byVm.get(disk.ownerVmId) ?? [];
+					list.push(disk);
+					byVm.set(disk.ownerVmId, list);
+				}
+				const slotOrder = { fda: 0, hda: 1, cdrom: 2 } as const;
+				const vmIds = [...byVm.keys()].sort((x, y) => (order.get(x) ?? 1e9) - (order.get(y) ?? 1e9));
+				for (const vmId of vmIds) {
+					const volumes = byVm.get(vmId)!.sort(
+						(x, y) =>
+							slotOrder[x.volume.slotKind] - slotOrder[y.volume.slotKind] ||
+							(x.volume.primary ? -1 : y.volume.primary ? 1 : 0) ||
+							(x.volume.partitionIndex ?? -1) - (y.volume.partitionIndex ?? -1)
 					);
-					devBtn.title = `${disk.displayLabel} (${disk.mountPath})`;
-					const img = node('img');
-					img.src = iconUrl(disk.icon);
-					img.alt = '';
-					img.style.imageRendering = 'pixelated';
-					devBtn.prepend(img);
-					devBtn.dataset.path = disk.mountPath;
-					if (location === disk.mountPath || location.startsWith(`${disk.mountPath}/`)) {
-						devBtn.classList.add('vo-selected');
+					const primary = volumes.find((v) => v.volume.primary) ?? volumes[0];
+					const vm = vibeBoxStore.getVm(vmId);
+					const header = button('', () => void navigate(primary.mountPath), 'vo-files-place vo-files-vm');
+				header.append(node('span', 'vo-files-place-label', primary.name));
+					header.title = `${vm?.name ?? primary.name} (${VM_MOUNT_ROOT}/${vmId})`;
+					const vmImg = node('img');
+					vmImg.src = assetUrl(`/vibebox-icons/${vbOsIconFile(primary.osFamily, vmId)}`);
+					vmImg.alt = '';
+					header.prepend(vmImg);
+					header.dataset.vm = vmId;
+					devicesWrap.append(header);
+					for (const disk of volumes) {
+						const devBtn = button('', () => void navigate(disk.mountPath), 'vo-files-place vo-files-device vo-files-volume');
+						devBtn.append(node('span', 'vo-files-place-label', disk.volume.label));
+						devBtn.title = `${disk.name}: ${disk.volume.label} (${disk.mountPath}), read-only`;
+						const img = node('img');
+						img.src = vmDriveIcon(disk);
+						img.alt = '';
+						img.style.imageRendering = 'pixelated';
+						devBtn.prepend(img);
+						devBtn.dataset.path = disk.mountPath;
+						if (location === disk.mountPath || location.startsWith(`${disk.mountPath}/`)) {
+							devBtn.classList.add('vo-selected');
+						}
+						if (disk.isOpen) {
+							const eject = node('span', 'vo-files-eject', '⏏');
+							eject.title = 'Eject ' + disk.volume.label;
+							eject.setAttribute('role', 'button');
+							eject.addEventListener('click', (event) => {
+								event.stopPropagation();
+								const inside = location === disk.mountPath || location.startsWith(`${disk.mountPath}/`);
+								disk.eject();
+								if (inside) void navigate(VM_MOUNT_ROOT);
+								report('Ejected ' + disk.name + ' ' + disk.volume.label);
+							});
+							devBtn.append(eject);
+						}
+						devicesWrap.append(devBtn);
 					}
-					devicesWrap.append(devBtn);
 				}
 			};
+			registerAllWindowsVmDisks();
 			renderDevicesSidebar(listMountedVmDisks());
+			let shownMount: MountedVmDisk | undefined;
 			const unsubscribeVmDisks = onMountedVmDisksChanged((disks) => {
 				if (disposed) return;
 				renderDevicesSidebar(disks);
 				if (location === VM_MOUNT_ROOT) {
 					void refresh();
-				} else {
-					const parsed = parseVmMountPath(location);
-					if (parsed && !parsed.mount) {
-						void navigate(home);
-					} else if (parsed?.mount) {
-						void refresh();
-					}
+					return;
 				}
+				const parsed = parseVmMountPath(location);
+				if (!parsed) return;
+				if (!parsed.mount) void navigate(VM_MOUNT_ROOT);
+				// a disk opening or another volume joining changes nothing here; a new mount
+				// object for this path (the VM started or stopped) does
+				else if (parsed.mount !== shownMount) void refresh();
 			});
 			const panel = node('div', 'vo-files-panel');
 			const header = node('div', 'vo-files-list-header');
@@ -317,6 +340,8 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 			const headerModified = button('Modified', () => sortBy('modified'));
 			header.append(headerName, headerSize, headerModified);
 			const list = node('div', 'vo-files-list');
+			const spacer = node('div', 'vo-files-spacer');
+			list.append(spacer);
 			list.setAttribute('role', 'listbox');
 			list.setAttribute('aria-label', 'Files and folders');
 			list.setAttribute('aria-multiselectable', 'true');
@@ -338,7 +363,7 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 				}
 			};
 			const dropInto = async (event: DragEvent, directory: string): Promise<void> => {
-				if (!isGuestDrag(event) || isInsideTrash(directory)) return;
+				if (!isGuestDrag(event) || isInsideTrash(directory) || isVmMountPath(directory)) return;
 				event.preventDefault();
 				event.stopPropagation();
 				const effect = guestDragEffect(event);
@@ -358,7 +383,8 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 			const installDropTarget = (element: HTMLElement, getDirectory: () => string | null): void => {
 				element.addEventListener('dragover', (event) => {
 					const directory = getDirectory();
-					if (!directory || isInsideTrash(directory) || !isGuestDrag(event)) return;
+					// VM disks are read-only (vmDiskMount.ts): no drop cursor over them
+					if (!directory || isInsideTrash(directory) || isVmMountPath(directory) || !isGuestDrag(event)) return;
 					event.preventDefault();
 					event.stopPropagation();
 					if (event.dataTransfer) event.dataTransfer.dropEffect = guestDragEffect(event);
@@ -511,22 +537,34 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 							void navigate(VM_MOUNT_ROOT);
 							return;
 						}
-						const vmEntries = await vmLoc.mount.listDir(vmLoc.relPath);
+						const mount = vmLoc.mount;
+						shownMount = mount;
+						const apply = (vmEntries: VmDiskDirEntry[]): void => {
+							entries = vmEntries.map((item) => ({
+								name: item.name,
+								path: item.path,
+								directory: item.directory,
+								size: item.size,
+								modified: item.modified,
+							}));
+							selectedPaths = new Set(
+								entries.filter((entry) => selectedPaths.has(entry.path)).map((entry) => entry.path)
+							);
+							if (!selected || !selectedPaths.has(selected)) selected = [...selectedPaths][0] ?? null;
+							if (selectionAnchor && !entries.some((entry) => entry.path === selectionAnchor))
+								selectionAnchor = selected;
+							draw();
+						};
+						// the pre-baked index of the base image paints at once; the exact listing,
+						// with what the guest wrote, replaces it when it differs
+						const quick = await mount.listDir(vmLoc.relPath, { fast: true });
 						if (disposed || current !== generation) return;
-						entries = vmEntries.map((item) => ({
-							name: item.name,
-							path: item.path,
-							directory: item.directory,
-							size: item.size,
-							modified: item.modified,
-						}));
-						selectedPaths = new Set(
-							entries.filter((entry) => selectedPaths.has(entry.path)).map((entry) => entry.path)
-						);
-						if (!selected || !selectedPaths.has(selected)) selected = [...selectedPaths][0] ?? null;
-						if (selectionAnchor && !entries.some((entry) => entry.path === selectionAnchor))
-							selectionAnchor = selected;
-						draw();
+						apply(quick);
+						if (mount.mayDifferFromIndex) {
+							const exact = await mount.listDir(vmLoc.relPath);
+							if (disposed || current !== generation) return;
+							if (listingSignature(exact) !== listingSignature(quick)) apply(exact);
+						}
 						return;
 					}
 					const items = await fs.readdir(location, { withFileTypes: true });
@@ -593,9 +631,13 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 					if (resolved === VM_MOUNT_ROOT) {
 						// Virtual directory listing all running VM disk mounts.
 					} else if (isVmMountPath(resolved)) {
-						const parsed = parseVmMountPath(resolved);
+						let parsed = parseVmMountPath(resolved);
+						if (parsed && !parsed.mount) {
+							registerAllWindowsVmDisks();
+							parsed = parseVmMountPath(resolved);
+						}
 						if (!parsed?.mount) throw Error('VM disk not mounted: ' + resolved);
-						const info = await parsed.mount.stat(parsed.relPath);
+						const info = await parsed.mount.stat(parsed.relPath, { fast: true });
 						if (!info.isDirectory) throw Error('Not a directory: ' + resolved);
 					} else {
 						const info = await fs.stat(resolved);
@@ -927,7 +969,7 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 					actions.push({ label: 'Delete Permanently', run: deleteEntry });
 					actions.push({ label: 'Properties...', run: selectionProperties });
 				} else {
-					if (!inTrash) {
+					if (!inTrash && !inVmDisk) {
 						actions.push({
 							label: 'Create Launcher...',
 							run: () =>
@@ -951,12 +993,148 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 						actions.push({ label: 'Create Folder...', run: () => newEntry(true) });
 						actions.push({ label: 'Create Empty File...', run: () => newEntry(false) });
 						actions.push({ label: 'Paste', run: paste, disabled: !guestClipboardGet() });
-					} else actions.push({ label: 'Empty Trash...', run: emptyTrashEntry });
+					} else if (inTrash) actions.push({ label: 'Empty Trash...', run: emptyTrashEntry });
 					actions.push({ label: '', run: () => {}, separator: true });
 					actions.push({ label: 'Refresh', run: refresh });
 					actions.push({ label: 'Properties...', run: () => properties(location) });
 				}
 				return actions;
+			};
+			const rowSignature = (file: FileEntry): string =>
+				`${file.path}\u0000${file.directory ? 'd' : file.size}\u0000${Math.floor(file.modified / 1000)}\u0000${file.originalPath ?? ''}\u0000${isInsideTrash(location) ? 't' : ''}`;
+			const rowIcon = (file: FileEntry, row: HTMLElement): HTMLImageElement => {
+				// a fixed 22x22 slot (the .vo-files-row-name img size) holds the type icon from
+				// the first paint; program icons replace it when their read finishes
+				const icon = node('img');
+				icon.width = 22;
+				icon.height = 22;
+				icon.decoding = 'async';
+				icon.draggable = false;
+				icon.alt = '';
+				const desktopIcon = file.desktopEntry?.icon?.trim();
+				const vmFile = !file.directory ? parseVmMountPath(file.path) : null;
+				if (desktopIcon) {
+					if (/^(?:https?:|data:|blob:)/i.test(desktopIcon)) icon.src = desktopIcon;
+					else if (desktopIcon.startsWith('/')) icon.src = assetUrl(desktopIcon);
+					else setIconImage(icon, desktopIcon);
+				} else if (vmFile?.mount && (isWin32ExecutableName(file.name) || PE_ICON_RE.test(file.name))) {
+					const mount = vmFile.mount;
+					const relPath = vmFile.relPath;
+					const resolved = resolveInitialVmExeIcon(mount, relPath);
+					if (resolved.isRealPeIcon || !PE_ICON_RE.test(file.name)) {
+						icon.src = iconUrl(resolved.icon);
+					} else {
+						const request: ExeIconRequest = {
+							diskId: mount.diskId,
+							relPath,
+							size: file.size,
+							mtimeMs: file.modified,
+							source: { size: file.size, readRange: (offset, length) => mount.readFileRange(relPath, offset, length) },
+							wanted: () => row.isConnected,
+						};
+						const known = peekExeIcon(request);
+						icon.src = known ?? iconUrl(resolved.icon);
+						if (known === undefined) {
+							void loadExeIcon(request).then((url) => {
+								if (url && !disposed && icon.isConnected) icon.src = url;
+							});
+						}
+					}
+				} else {
+					icon.src = iconUrl(iconFor(file));
+				}
+				return icon;
+			};
+			const createRow = (file: FileEntry, index: number): HTMLButtonElement => {
+				const row = node('button', 'vo-files-row');
+				row.type = 'button';
+				row.setAttribute('role', 'option');
+				row.dataset.path = file.path;
+				row.dataset.index = String(index);
+				row.dataset.sig = rowSignature(file);
+				if (index % 2 === 1) row.classList.add('vo-alt');
+				row.style.transform = `translateY(${index * ROW_HEIGHT}px)`;
+				if (file.directory) row.dataset.directory = 'true';
+				row.draggable = !isInsideTrash(location);
+				row.setAttribute('aria-selected', String(selectedPaths.has(file.path)));
+				if (selectedPaths.has(file.path)) row.classList.add('vo-selected');
+				const first = node('span', 'vo-files-row-name');
+				first.append(rowIcon(file, row), node('span', '', file.originalPath ? basename(file.originalPath) : file.name));
+				row.append(
+					first,
+					node('span', '', file.directory ? 'Folder' : displaySize(file.size)),
+					node('span', '', Number.isFinite(file.modified) && file.modified > 0 ? new Date(file.modified).toLocaleString() : '')
+				);
+				row.addEventListener('click', (event) => {
+					selectEntry(file.path, event.ctrlKey || event.metaKey, event.shiftKey);
+				});
+				row.addEventListener('dblclick', () => void run(() => openEntry(file)));
+				row.addEventListener('dragstart', (event) => {
+					if (isInsideTrash(location)) {
+						event.preventDefault();
+						return;
+					}
+					if (!selectedPaths.has(file.path)) setSelection([file.path], file.path);
+					beginGuestDrag(
+						event,
+						selection().map((entry) => entry.path)
+					);
+				});
+				row.addEventListener('dragend', () => {
+					endGuestDrag();
+					root.querySelectorAll('.vo-files-drop-target').forEach((target) =>
+						target.classList.remove('vo-files-drop-target')
+					);
+				});
+				if (file.directory) installDropTarget(row, () => file.path);
+				row.addEventListener('contextmenu', (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+					if (!selectedPaths.has(file.path)) setSelection([file.path], file.path);
+					menuAt(menuActions(file.path), event.clientX, event.clientY);
+				});
+				return row;
+			};
+			// keeps the DOM to the rows in view plus ROW_MARGIN above and below
+			const renderWindow = (): void => {
+				windowFrame = 0;
+				const top = Math.max(0, list.scrollTop - LIST_PAD_TOP);
+				const height = list.clientHeight || 600;
+				const first = Math.max(0, Math.floor(top / ROW_HEIGHT) - ROW_MARGIN);
+				const last = Math.min(shownRows.length - 1, Math.ceil((top + height) / ROW_HEIGHT) + ROW_MARGIN);
+				for (const [index, row] of renderedRows) {
+					// a redraw keeps the rows whose entry did not change, and their loaded icons
+					const entry = shownRows[index];
+					if (index < first || index > last || !entry || rowSignature(entry) !== row.dataset.sig) {
+						row.remove();
+						renderedRows.delete(index);
+					}
+				}
+				const fragment = document.createDocumentFragment();
+				for (let index = first; index <= last; index++) {
+					if (renderedRows.has(index)) continue;
+					const row = createRow(shownRows[index], index);
+					renderedRows.set(index, row);
+					fragment.append(row);
+				}
+				spacer.append(fragment);
+			};
+			const scheduleWindow = (): void => {
+				if (!windowFrame) windowFrame = requestAnimationFrame(renderWindow);
+			};
+			list.addEventListener('scroll', scheduleWindow, { passive: true });
+			const resizeWatch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleWindow);
+			resizeWatch?.observe(list);
+			// the row of a path, rendered on demand when it is scrolled out of the window
+			const rowFor = (path: string): HTMLButtonElement | null => {
+				const index = shownRows.findIndex((entry) => entry.path === path);
+				if (index < 0) return null;
+				const rowTop = LIST_PAD_TOP + index * ROW_HEIGHT;
+				if (rowTop < list.scrollTop) list.scrollTop = rowTop;
+				else if (rowTop + ROW_HEIGHT > list.scrollTop + list.clientHeight)
+					list.scrollTop = rowTop + ROW_HEIGHT - list.clientHeight;
+				renderWindow();
+				return renderedRows.get(index) ?? null;
 			};
 			const draw = (): void => {
 				win.setTitle((location === trashFiles ? 'Trash' : basename(location)) + ' - File Manager');
@@ -982,124 +1160,22 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 							: p === location;
 						place.classList.toggle('vo-selected', active);
 					});
-				peIconObserver?.disconnect();
-				peIconObserver = null;
-				const pendingPeIcons = new Map<Element, () => void>();
-				const observeVmExeIcon = (rowEl: Element, trigger: () => void): void => {
-					if (typeof IntersectionObserver === 'undefined') {
-						trigger();
-						return;
-					}
-					if (!peIconObserver) {
-						peIconObserver = new IntersectionObserver(
-							(records) => {
-								for (const rec of records) {
-									if (!rec.isIntersecting) continue;
-									const fn = pendingPeIcons.get(rec.target);
-									if (!fn) continue;
-									pendingPeIcons.delete(rec.target);
-									peIconObserver?.unobserve(rec.target);
-									fn();
-								}
-							},
-							{ root: list, rootMargin: '120px 0px' },
-						);
-					}
-					pendingPeIcons.set(rowEl, trigger);
-					peIconObserver.observe(rowEl);
-				};
-				list.replaceChildren();
 				const visible = visibleEntries();
 				const displayedPaths = new Set(visible.map((entry) => entry.path));
 				selectedPaths = new Set([...selectedPaths].filter((path) => displayedPaths.has(path)));
 				if (!selected || !selectedPaths.has(selected)) selected = [...selectedPaths][0] ?? null;
 				if (selectionAnchor && !displayedPaths.has(selectionAnchor)) selectionAnchor = selected;
-				for (const file of visible) {
-					const row = node('button', 'vo-files-row');
-					row.type = 'button';
-					row.setAttribute('role', 'option');
-					row.dataset.path = file.path;
-						if (file.directory) row.dataset.directory = 'true';
-					row.draggable = !isInsideTrash(location);
-					row.setAttribute('aria-selected', String(selectedPaths.has(file.path)));
-					if (selectedPaths.has(file.path)) row.classList.add('vo-selected');
-					const first = node('span', 'vo-files-row-name');
-					// a fixed 22x22 slot (the .vo-files-row-name img size) holds the type icon from
-					// the first paint; rows below the fold fetch theirs only once scrolled near
-					const icon = node('img');
-					icon.width = 22;
-					icon.height = 22;
-					icon.decoding = 'async';
-					icon.loading = 'lazy';
-					icon.draggable = false;
-					const desktopIcon = file.desktopEntry?.icon?.trim();
-					const vmFile = !file.directory ? parseVmMountPath(file.path) : null;
-					if (desktopIcon) {
-						if (/^(?:https?:|data:|blob:)/i.test(desktopIcon)) icon.src = desktopIcon;
-						else if (desktopIcon.startsWith('/')) icon.src = assetUrl(desktopIcon);
-						else setIconImage(icon, desktopIcon);
-					} else if (vmFile?.mount && isWin32ExecutableName(file.name)) {
-						const mount = vmFile.mount;
-						const relPath = vmFile.relPath;
-						const resolved = resolveInitialVmExeIcon(mount, relPath);
-						icon.src = iconUrl(resolved.icon);
-						if (
-							!resolved.isRealPeIcon &&
-							getCachedVmExeIcon(mount.vmId, relPath) === undefined &&
-							/\.exe$/i.test(file.name)
-						) {
-							observeVmExeIcon(row, () => {
-								void loadVmExePeIconAsync(mount, relPath, file.size).then((peIcon) => {
-									if (peIcon && !disposed && icon.isConnected) {
-										icon.src = peIcon;
-									}
-								});
-							});
-						}
-					} else {
-						icon.src = iconUrl(iconFor(file));
-					}
-					icon.alt = '';
-					first.append(icon, node('span', '', file.originalPath ? basename(file.originalPath) : file.name));
-					row.append(
-						first,
-						node('span', '', file.directory ? 'Folder' : displaySize(file.size)),
-						node('span', '', Number.isFinite(file.modified) ? new Date(file.modified).toLocaleString() : '')
-					);
-					row.addEventListener('click', (event) => {
-						selectEntry(file.path, event.ctrlKey || event.metaKey, event.shiftKey);
-					});
-					row.addEventListener('dblclick', () => void run(() => openEntry(file)));
-					row.addEventListener('dragstart', (event) => {
-						if (isInsideTrash(location)) {
-							event.preventDefault();
-							return;
-						}
-						if (!selectedPaths.has(file.path)) setSelection([file.path], file.path);
-						beginGuestDrag(
-							event,
-							selection().map((entry) => entry.path)
-						);
-					});
-					row.addEventListener('dragend', () => {
-						endGuestDrag();
-						root.querySelectorAll('.vo-files-drop-target').forEach((target) =>
-							target.classList.remove('vo-files-drop-target')
-						);
-					});
-					if (file.directory) installDropTarget(row, () => file.path);
-					row.addEventListener('contextmenu', (event) => {
-						event.preventDefault();
-						event.stopPropagation();
-						if (!selectedPaths.has(file.path)) setSelection([file.path], file.path);
-						menuAt(menuActions(file.path), event.clientX, event.clientY);
-					});
-					list.append(row);
+				shownRows = visible;
+				spacer.style.height = visible.length * ROW_HEIGHT + 'px';
+				if (drawnLocation !== location) {
+					drawnLocation = location;
+					list.scrollTop = 0;
 				}
+				renderWindow();
 				updateSelectionDisplay();
 			};
 			list.addEventListener('click', (event) => {
-				if (event.target === list) setSelection([], null);
+				if (event.target === list || event.target === spacer) setSelection([], null);
 			});
 			list.addEventListener('contextmenu', (event) => {
 				if (event.target instanceof Element && event.target.closest('.vo-files-row')) return;
@@ -1275,9 +1351,7 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 						const destination = visible[next];
 						if (destination) {
 							if (!event.ctrlKey && !event.metaKey) selectEntry(destination, false, event.shiftKey);
-							list.querySelectorAll<HTMLButtonElement>('.vo-files-row').forEach((row) => {
-								if (row.dataset.path === destination) row.focus({ preventScroll: false });
-							});
+							rowFor(destination)?.focus({ preventScroll: true });
 						}
 					}
 					if (path && event.key === ' ' && (event.ctrlKey || event.metaKey)) {
@@ -1379,8 +1453,8 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 			return () => {
 				disposed = true;
 				generation++;
-				peIconObserver?.disconnect();
-				peIconObserver = null;
+				if (windowFrame) cancelAnimationFrame(windowFrame);
+				resizeWatch?.disconnect();
 				dismiss();
 				menuCleanup();
 				unsubscribeFiles();

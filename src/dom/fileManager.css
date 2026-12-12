@@ -127,6 +127,13 @@
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
+	/* the side pane scrolls once the VM list is longer than it; entries keep their height */
+	flex-shrink: 0;
+}
+.vo-files-place-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 .vo-files-menu-item.vo-bold {
 	font-weight: 700;
@@ -135,6 +142,26 @@
 	width: 16px;
 	height: 16px;
 	object-fit: contain;
+}
+.vo-files-vm {
+	margin-top: 2px;
+	font-weight: 600;
+}
+.vo-files-volume {
+	gap: 6px;
+	padding-left: 15px;
+}
+.vo-files-eject {
+	margin-left: auto;
+	padding: 0 3px;
+	border-radius: 2px;
+	font-size: 11px;
+	line-height: 14px;
+	opacity: 0.7;
+}
+.vo-files-eject:hover {
+	opacity: 1;
+	background: color-mix(in srgb, var(--vgtk-color-theme_fg_color, var(--gtk-fg, #000)) 12%, transparent);
 }
 .vo-files-place:hover,
 .vo-files-place.vo-selected {
@@ -199,10 +226,22 @@
 	background: color-mix(in srgb, var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) 22%, transparent);
 }
 .vo-files-list {
+	position: relative;
 	flex: 1;
 	min-height: 0;
 	overflow: auto;
 	padding: 2px 0 15px;
+}
+/* the full height of the listing; only the rows in view are in it, placed by translateY */
+.vo-files-spacer {
+	position: relative;
+	width: 100%;
+	contain: strict;
+}
+.vo-files-spacer > .vo-files-row {
+	position: absolute;
+	top: 0;
+	left: 0;
 }
 .vo-files-row {
 	height: 30px;
@@ -213,7 +252,7 @@
 	font: inherit;
 	text-align: left;
 }
-.vo-files-row:nth-child(even) {
+.vo-files-row.vo-alt {
 	background: color-mix(in srgb, var(--vgtk-color-theme_fg_color, var(--gtk-fg, #000)) 4%, transparent);
 }
 .vo-files-row:hover {
