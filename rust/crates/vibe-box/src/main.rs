@@ -67,6 +67,11 @@ const PRESETS: &[Preset] = &[
 const USAGE: &str = "usage:
   vibebox list
   vibebox run [options] <preset|snapshot.vds[.br]> [steps]
+  vibebox aot-compile [options] <preset|snapshot> [steps]   compile every block the steps
+                           touch into the AOT cache (default steps: --run 20000000)
+
+the rust engine runs guest code compiled by vibe-jit (background compile threads, AOT cache
+in $VIBEBOX_CACHE/aot or ~/.cache/vibebox/aot); the interpreter runs what vibe-jit does not compile
 
 engines:
   --engine=rust            vibe-dev on vibe-cpu (default)
@@ -89,6 +94,7 @@ options:
   --hot                    hot reload: rebuild src/dos into V8 on change, keeping the machine (legacy)
   --rewind                 checkpoint every 5 s (changed 4 KiB pages only); rewinds on a crash
   --perf                   print FPS, MIPS, frame time and RSS once a second
+  --interp                 interpreter only, no vibe-jit (--no-jit), for differential runs
 
 steps (run in order):
   --run N  --ms N  --frames N  --type TEXT  --png PATH  --save PATH";
@@ -120,6 +126,8 @@ pub struct RunOpts {
 	pub hot: bool,
 	pub rewind: bool,
 	pub perf: bool,
+	pub jit: bool,
+	pub aot_compile: bool,
 	pub steps: Vec<(String, String)>,
 }
 
@@ -229,6 +237,8 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 		hot: false,
 		rewind: false,
 		perf: false,
+		jit: true,
+		aot_compile: false,
 		steps: Vec::new(),
 	};
 	let mut target = None;
@@ -275,6 +285,7 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 			"--hot" => o.hot = true,
 			"--rewind" => o.rewind = true,
 			"--perf" => o.perf = true,
+			"--interp" | "--no-jit" => o.jit = false,
 			f if STEP_FLAGS.contains(&f) => {
 				let v = val()?;
 				o.steps.push((f.to_string(), v));
@@ -385,12 +396,21 @@ pub fn open_engine(kind: EngineKind, o: &RunOpts, vds: &[u8]) -> Result<Box<dyn 
 				let src = vext::VextSource::parse(&read_vext(v)?)?;
 				cfg.disks.push((0x80, Disk::new(Box::new(src), 0x80, false)));
 			}
-			let m = match RAM_IMAGE.get().cloned().flatten() {
+			let mut m = match RAM_IMAGE.get().cloned().flatten() {
 				Some(ram) => Machine::restore_with_ram(vds, vibe_dev::ram::RamBacking::MapPrivate(ram), cfg),
 				None => Machine::restore(vds, cfg).map_err(|e| format!("{e:?}")),
 			}
 			.map_err(|e| format!("restore: {e}"))?;
 			println!("[rust] restore {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
+			if o.jit {
+				let mut jc = vibe_jit::machine::Config::default();
+				if o.aot_compile {
+					// compile on first touch, on this thread, so every block reaches the cache
+					jc.hot = 1;
+					jc.workers = 0;
+				}
+				m.executor = Some(Box::new(vibe_jit::machine::JitExecutor::with_config(jc)));
+			}
 			Ok(Box::new(RustEngine::new(m)))
 		}
 		EngineKind::Legacy => {
@@ -489,6 +509,9 @@ fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Re
 		}
 	}
 	println!("[{tag}] {}", e.cpu_state());
+	if o.jit && o.engine == EngineKind::Rust {
+		println!("[jit] {}", vibe_jit::machine::summary());
+	}
 	if o.perf || !o.trace_dll.is_empty() {
 		println!("[{tag}] {}", e.extra_stats().replace('\n', &format!("\n[{tag}] ")));
 	}
@@ -539,14 +562,21 @@ fn main() -> ExitCode {
 				ExitCode::FAILURE
 			}
 		},
-		Some("run") => {
-			let o = match parse_run(&args[1..]) {
+		Some(cmd @ ("run" | "aot-compile")) => {
+			let mut o = match parse_run(&args[1..]) {
 				Ok(o) => o,
 				Err(e) => {
 					eprintln!("{e}");
 					return ExitCode::from(2);
 				}
 			};
+			if cmd == "aot-compile" {
+				o.aot_compile = true;
+				o.jit = true;
+				if o.steps.is_empty() {
+					o.steps.push(("--run".into(), "20000000".into()));
+				}
+			}
 			if o.engine == EngineKind::Node {
 				return run_node(&o);
 			}

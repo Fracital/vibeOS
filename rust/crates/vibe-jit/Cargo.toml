@@ -11,6 +11,8 @@ default = []
 # conversions between JitState and vibe_cpu::Cpu (vibe-cpu is a separate stream; off so a
 # vibe-cpu mid-edit never breaks this crate)
 vibe-cpu = ["dep:vibe-cpu"]
+# JitExecutor, the block runner for vibe-dev machines (vibebox run --jit)
+machine = ["vibe-cpu", "dep:vibe-dev"]
 
 [dependencies]
 cranelift-codegen = "0.138"
@@ -20,6 +22,8 @@ cranelift-module = "0.138"
 cranelift-native = "0.138"
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info"] }
 vibe-cpu = { path = "../vibe-cpu", optional = true }
+vibe-dev = { path = "../vibe-dev", optional = true }
+memmap2 = "0.9"
 
 [dev-dependencies]
 serde_json = "1"

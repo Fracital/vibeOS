@@ -195,17 +195,23 @@ fn state(c: &Case, rng: &mut Rng, mem: &mut Mem) -> JitState {
 			for s in [ES, CS, SS, DS] {
 				st.seg_base[s] = SEG16_BASE;
 				st.seg_limit[s] = 0xFFFF;
+				st.seg_sel[s] = if s == CS { 0x07 } else { 0x0F };
 			}
 			st.ss_big = 0;
 			for s in [FS, GS] {
 				st.seg_base[s] = FS32_BASE;
 				st.seg_limit[s] = 0xFFFF;
+				st.seg_sel[s] = 0x17;
 			}
 		}
 		32 => {
+			for s in [ES, CS, SS, DS] {
+				st.seg_sel[s] = if s == CS { 0x23 } else { 0x2B };
+			}
 			for s in [FS, GS] {
 				st.seg_base[s] = FS32_BASE;
 				st.seg_limit[s] = 0xFFFF;
+				st.seg_sel[s] = 0x17;
 			}
 		}
 		_ => {}
@@ -260,7 +266,7 @@ fn one(block_jit: &mut Jit, step_jit: &mut Jit, insns: &[Vec<u8>], cases: &[Case
 	st_a.budget = budget;
 	let stop = loop {
 		match block_jit.run(&mut st_a) {
-			Exit::Budget => break Stop::Budget,
+			Exit::Budget | Exit::Cold => break Stop::Budget,
 			Exit::Fault(v) => break Stop::Fault(v),
 			Exit::Unsupported => break Stop::Unsupported,
 		}
@@ -291,7 +297,7 @@ fn one(block_jit: &mut Jit, step_jit: &mut Jit, insns: &[Vec<u8>], cases: &[Case
 	} else {
 		st_b.budget = 1;
 		match step_jit.run(&mut st_b) {
-			Exit::Budget => Stop::Budget,
+			Exit::Budget | Exit::Cold => Stop::Budget,
 			Exit::Fault(v) => Stop::Fault(v),
 			Exit::Unsupported => Stop::Unsupported,
 		}
@@ -326,7 +332,7 @@ fn one(block_jit: &mut Jit, step_jit: &mut Jit, insns: &[Vec<u8>], cases: &[Case
 		cpu.rip = init.rip;
 		cpu.rflags = init.rflags;
 		for s in 0..6 {
-			cpu.seg[s] = Segment { selector: cpu.seg[s].selector, base: init.seg_base[s], limit: init.seg_limit[s], big: init.mode != 16 || s == FS || s == GS };
+			cpu.seg[s] = Segment { selector: init.seg_sel[s], base: init.seg_base[s], limit: init.seg_limit[s], big: init.mode != 16 || s == FS || s == GS };
 		}
 		if c.mode == 16 {
 			cpu.seg[SS].big = false;

@@ -110,21 +110,25 @@ fn setup(c: &Value) -> (JitState, Box<Mem>) {
 			for s in [ES, CS, SS, DS] {
 				st.seg_base[s] = SEG16_BASE;
 				st.seg_limit[s] = 0xFFFF;
+				st.seg_sel[s] = if s == CS { 0x07 } else { 0x0F };
 			}
 			st.ss_big = 0;
 			for s in [FS, GS] {
 				st.seg_base[s] = FS32_BASE;
 				st.seg_limit[s] = 0xFFFF;
+				st.seg_sel[s] = 0x17;
 			}
 		}
 		32 => {
 			for s in [ES, CS, SS, DS] {
 				st.seg_base[s] = 0;
 				st.seg_limit[s] = 0xFFFF_FFFF;
+				st.seg_sel[s] = if s == CS { 0x23 } else { 0x2B };
 			}
 			for s in [FS, GS] {
 				st.seg_base[s] = FS32_BASE;
 				st.seg_limit[s] = 0xFFFF;
+				st.seg_sel[s] = 0x17;
 			}
 		}
 		_ => {}
@@ -199,7 +203,7 @@ fn run_step(jit: &mut Jit, c: &Value) -> Outcome {
 		let fault = match jit.run(&mut st) {
 			Exit::Unsupported => return Outcome::Unsupported,
 			Exit::Fault(v) => Some(v),
-			Exit::Budget => None,
+			Exit::Budget | Exit::Cold => None,
 		};
 		let mut want = BTreeMap::new();
 		ref_mem(r, &mut want);
@@ -221,7 +225,7 @@ fn run_block(jit: &mut Jit, c: &Value) -> Outcome {
 	let fault = match jit.run(&mut st) {
 		Exit::Unsupported => return Outcome::Unsupported,
 		Exit::Fault(v) => Some(v),
-		Exit::Budget => None,
+		Exit::Budget | Exit::Cold => None,
 	};
 	// a block may overshoot the budget by the rest of its instructions: only cases where the
 	// run stopped exactly on the reference's last step compare

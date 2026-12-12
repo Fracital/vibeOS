@@ -2482,6 +2482,7 @@ dependencies = [
  "png 0.17.16",
  "v8",
  "vibe-dev",
+ "vibe-jit",
 ]
 
 [[package]]
@@ -2539,8 +2540,10 @@ dependencies = [
  "cranelift-module",
  "cranelift-native",
  "iced-x86",
+ "memmap2",
  "serde_json",
  "vibe-cpu",
+ "vibe-dev",
 ]
 
 [[package]]

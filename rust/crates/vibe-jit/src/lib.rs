@@ -25,7 +25,10 @@
 //!   compiler does not handle end the block before them; a block that would start with one
 //!   reports [`Exit::Unsupported`] so the caller can run its interpreter for one step.
 
+pub mod aot;
 mod compile;
+#[cfg(feature = "machine")]
+pub mod machine;
 
 pub use compile::supports;
 
@@ -75,6 +78,16 @@ pub type BusRead = unsafe extern "C" fn(ctx: *mut c_void, addr: u64, buf: *mut u
 /// Guest memory write: all `len` bytes or none (a page fault returns nonzero and must leave
 /// memory untouched, so faults stay precise).
 pub type BusWrite = unsafe extern "C" fn(ctx: *mut c_void, addr: u64, buf: *const u8, len: u32) -> u32;
+/// Full-machine code translation: the physical address of linear `lin` for an instruction
+/// fetch, or u64::MAX when the page is not executable (the caller's interpreter then raises
+/// the fault).
+pub type CodeXlate = unsafe extern "C" fn(ctx: *mut c_void, lin: u64) -> u64;
+/// Full-machine physical read, used to fetch code once `code_xlate` has translated it.
+pub type PhysRead = unsafe extern "C" fn(ctx: *mut c_void, phys: u64, buf: *mut u8, len: u32);
+/// Full-machine fetch-window probe: translate linear `lin` for a fetch and ignore the result,
+/// the way an interpreter fetching 15 bytes touches the next page (TLB fill, accessed bits,
+/// CR2 on a miss).
+pub type Probe = unsafe extern "C" fn(ctx: *mut c_void, lin: u64);
 
 /// The arithmetic flags of the last flag-writing instruction, not yet folded into RFLAGS.
 /// Operands and result are zero-extended from `width` bits.
@@ -105,6 +118,9 @@ pub struct JitState {
 	pub seg_base: [u64; 6],
 	/// Byte-granular segment limits (ignored in 64-bit mode).
 	pub seg_limit: [u32; 6],
+	/// Segment selectors (read by MOV r/m,Sreg and PUSH Sreg; segment loads are not compiled).
+	pub seg_sel: [u16; 6],
+	pub _pad3: u32,
 	/// Code size: 16, 32 or 64.
 	pub mode: u32,
 	/// SS D/B bit: 32-bit stack pointer outside 64-bit mode.
@@ -126,6 +142,13 @@ pub struct JitState {
 	/// Inline cache of the indirect exit (RET, JMP/CALL r/m) that last missed; the dispatcher
 	/// fills it with the target it resolves next.
 	pub ic_slot: u64,
+	pub _pad2: u64,
+	/// Full-machine mode ([`Options::machine`]): code addresses are physical, see the types.
+	pub code_xlate: Option<CodeXlate>,
+	pub phys_read: Option<PhysRead>,
+	pub probe: Option<Probe>,
+	/// Physical page of the block being compiled (set by the dispatcher in machine mode).
+	pub code_page: u64,
 }
 
 impl JitState {
@@ -137,6 +160,8 @@ impl JitState {
 			lazy: LazyFlags::default(),
 			seg_base: [0; 6],
 			seg_limit: [u32::MAX; 6],
+			seg_sel: [0; 6],
+			_pad3: 0,
 			mode,
 			ss_big: 1,
 			fault: 0,
@@ -149,6 +174,11 @@ impl JitState {
 			bus_write: None,
 			scratch: [0; 4],
 			ic_slot: 0,
+			_pad2: 0,
+			code_xlate: None,
+			phys_read: None,
+			probe: None,
+			code_page: 0,
 		}
 	}
 
@@ -276,11 +306,26 @@ pub struct Options {
 	pub link: bool,
 	/// Compile a Jcc/JMP back to the block start as an in-function loop.
 	pub loops: bool,
+	/// Full-machine mode for vibe-dev: code is fetched and cached by physical page through
+	/// `code_xlate`, blocks never leave their page and link only inside it, indirect exits
+	/// skip the inline cache (a page table change would make it stale), POPF is left to the
+	/// interpreter (IF and IOPL depend on CPL), and instructions within 15 bytes of a page
+	/// end probe the next page like a 15-byte fetch. Memory callbacks that must not let an
+	/// access happen inside compiled code (it overwrites compiled bytes, or reaches a device
+	/// that can raise an interrupt) report a fault, so the interpreter performs it.
+	pub machine: bool,
+	/// Compile a block only on its Nth entry; before that [`Jit::run`] returns
+	/// [`Exit::Cold`] (0 compiles on first entry).
+	pub hot: u32,
+	/// Worker threads that compile in the background (0: compile on the calling thread). A
+	/// block is reported [`Exit::Cold`] until its worker finishes; the caller interprets it
+	/// meanwhile, so compile time never stalls the guest.
+	pub background: usize,
 }
 
 impl Default for Options {
 	fn default() -> Options {
-		Options { memory: MemoryModel::Flat, max_insns: 64, amd: true, link: true, loops: true }
+		Options { memory: MemoryModel::Flat, max_insns: 64, amd: true, link: true, loops: true, machine: false, hot: 0, background: 0 }
 	}
 }
 
@@ -292,6 +337,8 @@ pub enum Exit {
 	Fault(u8),
 	/// The instruction at `rip` is not compiled; run it on an interpreter and call again.
 	Unsupported,
+	/// The block at `rip` has not run often enough to be compiled ([`Options::hot`]).
+	Cold,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -299,13 +346,52 @@ pub(crate) struct Key {
 	rip: u64,
 	mode: u32,
 	cs_base: u64,
+	/// physical code page in machine mode, else 0
+	page: u64,
+	/// compile-time inputs: CS limit and the SS size bit
+	cs_limit: u32,
+	ss_big: u32,
 }
 
 impl Key {
 	fn of(st: &JitState) -> Key {
-		Key { rip: st.rip, mode: st.mode, cs_base: st.seg_base[CS] }
+		Key { rip: st.rip, mode: st.mode, cs_base: st.seg_base[CS], page: st.code_page, cs_limit: st.seg_limit[CS], ss_big: st.ss_big }
 	}
 }
+
+/// Multiply-rotate hasher for the block tables: the dispatcher looks a key up on every
+/// block entry, and the default SipHash costs more than the rest of the lookup.
+#[derive(Default, Clone, Copy)]
+pub struct FastHasher(u64);
+
+impl std::hash::Hasher for FastHasher {
+	fn finish(&self) -> u64 {
+		self.0
+	}
+	fn write(&mut self, bytes: &[u8]) {
+		for &b in bytes {
+			self.write_u64(b as u64);
+		}
+	}
+	fn write_u64(&mut self, v: u64) {
+		self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7C_C1_B7_27_22_0A_95);
+	}
+	fn write_u32(&mut self, v: u32) {
+		self.write_u64(v as u64);
+	}
+	fn write_u16(&mut self, v: u16) {
+		self.write_u64(v as u64);
+	}
+	fn write_u8(&mut self, v: u8) {
+		self.write_u64(v as u64);
+	}
+	fn write_usize(&mut self, v: usize) {
+		self.write_u64(v as u64);
+	}
+}
+
+pub type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHasher>>;
+pub type FastSet<K> = HashSet<K, std::hash::BuildHasherDefault<FastHasher>>;
 
 pub(crate) type BlockFn = *const u8;
 type Trampoline = unsafe extern "sysv64" fn(*mut JitState, BlockFn) -> u32;
@@ -318,6 +404,161 @@ pub struct Stats {
 	pub dispatches: u64,
 	pub unsupported: u64,
 	pub compile_ns: u64,
+	/// machine mode: blocks dropped because their code bytes were overwritten
+	pub invalidated: u64,
+	/// compile time split: decode, IR building, Cranelift code generation, finalize
+	pub plan_ns: u64,
+	pub translate_ns: u64,
+	pub codegen_ns: u64,
+	pub finalize_ns: u64,
+	/// machine mode: blocks mapped from the AOT cache instead of compiled
+	pub aot_hits: u64,
+}
+
+struct PageBlock {
+	key: Key,
+	off: u16,
+	/// instruction bytes (the write watch); `bytes` may extend past them for a fault block
+	code_len: u16,
+	bytes: Vec<u8>,
+}
+
+/// Where a machine-mode block came from: its physical page and the bytes it was compiled
+/// from (`code_len` of instructions, more for a fault block, see page_info).
+pub(crate) struct PageInfo {
+	page: u64,
+	off: u16,
+	code_len: u16,
+	bytes: Vec<u8>,
+}
+
+fn page_info(st: &JitState, plan: &compile::Plan) -> PageInfo {
+	let mut lin = st.seg_base[CS].wrapping_add(plan.start);
+	if st.mode != 64 {
+		lin &= 0xFFFF_FFFF;
+	}
+	let off = (lin & 0xFFF) as u16;
+	let last = plan.insns.last().unwrap();
+	let code_len = ((last.ip + last.ins.len() as u64 - plan.start) as usize).min(0x1000 - off as usize);
+	// a fault block (invalid opcode, fetch fault) compares a whole decode window, so it also
+	// goes when the bytes after it change
+	let n = if last.fault.is_some() { code_len.max(15).min(0x1000 - off as usize) } else { code_len };
+	let mut bytes = vec![0u8; n];
+	if let Some(r) = st.phys_read {
+		unsafe { r(st.bus_ctx, st.code_page + off as u64, bytes.as_mut_ptr(), n as u32) };
+	}
+	PageInfo { page: st.code_page, off, code_len: code_len as u16, bytes }
+}
+
+/// A block for a compile worker.
+struct Job {
+	key: Key,
+	epoch: u64,
+	plan: compile::Plan,
+	inp: compile::TrInput,
+	page: Option<PageInfo>,
+}
+
+/// Machine code for one block with no process addresses in it: the link slots and helper
+/// addresses are relocations patched at install time, so the same bytes can come from a
+/// worker thread or from the AOT cache on disk.
+#[derive(Clone)]
+pub(crate) struct CompiledBlock {
+	pub code: Vec<u8>,
+	pub align: u64,
+	/// (offset in code, namespace, index): an 8-byte absolute address to write
+	pub relocs: Vec<(u32, u32, u32)>,
+	/// static target of each exit slot, None for an indirect exit
+	pub slots: Vec<Option<u64>>,
+	/// guest instructions in the block
+	pub len: u64,
+}
+
+/// Translates and generates code for a planned block.
+fn codegen(
+	isa: &dyn cranelift_codegen::isa::TargetIsa,
+	ctx: &mut cranelift_codegen::Context,
+	fctx: &mut FunctionBuilderContext,
+	plan: &compile::Plan,
+	inp: &compile::TrInput,
+	opts: &Options,
+	times: &mut (u64, u64),
+) -> Result<CompiledBlock, String> {
+	let mut sig = Signature::new(CallConv::Tail);
+	sig.params.push(AbiParam::new(types::I64));
+	sig.returns.push(AbiParam::new(types::I32));
+	ctx.clear();
+	ctx.func.signature = sig;
+	let mut slots = Vec::new();
+	let t0 = std::time::Instant::now();
+	compile::translate(&mut ctx.func, fctx, isa.frontend_config(), plan, inp, opts, &mut slots);
+	let t1 = std::time::Instant::now();
+	times.0 += (t1 - t0).as_nanos() as u64;
+	let names: Vec<(u32, u32)> = ctx.func.params.user_named_funcs().values().map(|n| (n.namespace, n.index)).collect();
+	let r = match ctx.compile(isa, &mut Default::default()) {
+		Ok(c) => {
+			let mut relocs = Vec::new();
+			for r in c.buffer.relocs() {
+				let ok = matches!(r.kind, cranelift_codegen::binemit::Reloc::Abs8) && r.addend == 0;
+				let target = match &r.target {
+					cranelift_codegen::RelocTarget::ExternalName(cranelift_codegen::ir::ExternalName::User(u)) if ok => names.get(u.as_u32() as usize).copied(),
+					_ => None,
+				};
+				let Some((ns, idx)) = target else { return Err(format!("unexpected relocation {r:?}")) };
+				relocs.push((r.offset, ns, idx));
+			}
+			let align = (c.buffer.min_alignment as u64).max(isa.function_alignment().minimum as u64).max(isa.symbol_alignment());
+			Ok(CompiledBlock { code: c.code_buffer().to_vec(), align, relocs, slots, len: plan.insns.len() as u64 })
+		}
+		Err(e) => Err(format!("{:?}\n{}", e.inner, ctx.func.display())),
+	};
+	times.1 += t1.elapsed().as_nanos() as u64;
+	r
+}
+
+struct Done {
+	key: Key,
+	epoch: u64,
+	block: Option<CompiledBlock>,
+	page: Option<PageInfo>,
+	translate_ns: u64,
+	codegen_ns: u64,
+}
+
+struct Pool {
+	jobs: std::sync::mpsc::Sender<Job>,
+	done: std::sync::mpsc::Receiver<Done>,
+}
+
+impl Pool {
+	fn new(isa: OwnedTargetIsa, opts: Options, threads: usize) -> Pool {
+		let (jtx, jrx) = std::sync::mpsc::channel::<Job>();
+		let (dtx, drx) = std::sync::mpsc::channel::<Done>();
+		let jrx = std::sync::Arc::new(std::sync::Mutex::new(jrx));
+		for i in 0..threads {
+			let (jrx, dtx, isa) = (jrx.clone(), dtx.clone(), isa.clone());
+			std::thread::Builder::new()
+				.name(format!("vibe-jit-{i}"))
+				.spawn(move || {
+					let mut ctx = cranelift_codegen::Context::new();
+					let mut fctx = FunctionBuilderContext::new();
+					loop {
+						let job = match jrx.lock().unwrap().recv() {
+							Ok(j) => j,
+							Err(_) => return,
+						};
+						let mut t = (0, 0);
+						let block = codegen(&*isa, &mut ctx, &mut fctx, &job.plan, &job.inp, &opts, &mut t).ok();
+						let done = Done { key: job.key, epoch: job.epoch, block, page: job.page, translate_ns: t.0, codegen_ns: t.1 };
+						if dtx.send(done).is_err() {
+							return;
+						}
+					}
+				})
+				.expect("vibe-jit worker thread");
+		}
+		Pool { jobs: jtx, done: drx }
+	}
 }
 
 /// A block exit's link slot: the successor's code pointer once it exists, else 0. An
@@ -326,11 +567,19 @@ pub struct Stats {
 pub(crate) struct Slot {
 	pub f: AtomicUsize,
 	pub rip: AtomicU64,
+	/// instructions in the successor: an exit chains only while the budget covers them
+	pub len: AtomicU64,
 }
 
 impl Slot {
 	pub fn new() -> Slot {
-		Slot { f: AtomicUsize::new(0), rip: AtomicU64::new(u64::MAX) }
+		Slot { f: AtomicUsize::new(0), rip: AtomicU64::new(u64::MAX), len: AtomicU64::new(u64::MAX) }
+	}
+
+	fn fill(&self, f: BlockFn, len: u64) {
+		self.f.store(0, Ordering::Release);
+		self.len.store(len, Ordering::Release);
+		self.f.store(f as usize, Ordering::Release);
 	}
 }
 
@@ -341,10 +590,33 @@ pub struct Jit {
 	fctx: FunctionBuilderContext,
 	opts: Options,
 	trampoline: Option<Trampoline>,
-	cache: HashMap<Key, BlockFn>,
-	unsupported: HashSet<Key>,
+	cache: FastMap<Key, (BlockFn, u64)>,
+	unsupported: FastSet<Key>,
 	slots: Vec<Box<Slot>>,
-	waiting: HashMap<Key, Vec<*const Slot>>,
+	waiting: FastMap<Key, Vec<*const Slot>>,
+	/// machine mode: the blocks compiled from each physical page, with the code bytes they
+	/// were compiled from, so a write to the page drops only blocks whose bytes changed
+	by_page: FastMap<u64, Vec<PageBlock>>,
+	/// the link slots that point at each block, emptied again when it is dropped
+	incoming: FastMap<Key, Vec<*const Slot>>,
+	new_blocks: Vec<(u64, u16, u16)>,
+	/// entries seen per block address before it is compiled
+	heat: FastMap<Key, u32>,
+	cold: bool,
+	/// background compilation ([`Options::background`]): blocks on a worker and the flush
+	/// generation their results must match
+	pool: Option<Pool>,
+	queued: FastSet<Key>,
+	/// inner instruction addresses of queued blocks, and the inner addresses of each
+	interior: FastMap<Key, Key>,
+	inner_of: FastMap<Key, Vec<Key>>,
+	was_queued: bool,
+	/// bumped whenever what run() would do at some address can change (a block installed,
+	/// unsupported entries dropped, a flush), for callers that cache misses
+	generation: u64,
+	aot: Option<std::sync::Arc<aot::Db>>,
+	aot_new: Vec<aot::Record>,
+	epoch: u64,
 	next_id: u64,
 	pub stats: Stats,
 }
@@ -353,6 +625,8 @@ impl Jit {
 	pub fn new(opts: Options) -> Jit {
 		let mut flags = settings::builder();
 		flags.set("opt_level", "speed").unwrap();
+		// the verifier costs about a third of compile time; tests turn it back on
+		flags.set("enable_verifier", if cfg!(debug_assertions) { "true" } else { "false" }).unwrap();
 		flags.set("use_colocated_libcalls", "false").unwrap();
 		flags.set("is_pic", "false").unwrap();
 		flags.set("preserve_frame_pointers", "true").unwrap();
@@ -364,14 +638,31 @@ impl Jit {
 			fctx: FunctionBuilderContext::new(),
 			opts,
 			trampoline: None,
-			cache: HashMap::new(),
-			unsupported: HashSet::new(),
+			cache: FastMap::default(),
+			unsupported: FastSet::default(),
 			slots: Vec::new(),
-			waiting: HashMap::new(),
+			waiting: FastMap::default(),
+			by_page: FastMap::default(),
+			incoming: FastMap::default(),
+			new_blocks: Vec::new(),
+			heat: FastMap::default(),
+			cold: false,
+			pool: None,
+			queued: FastSet::default(),
+			interior: FastMap::default(),
+			inner_of: FastMap::default(),
+			was_queued: false,
+			generation: 0,
+			aot: None,
+			aot_new: Vec::new(),
+			epoch: 0,
 			next_id: 0,
 			stats: Stats::default(),
 		};
 		j.flush();
+		if opts.background > 0 {
+			j.pool = Some(Pool::new(j.isa.clone(), opts, opts.background));
+		}
 		j
 	}
 
@@ -385,6 +676,15 @@ impl Jit {
 		self.unsupported.clear();
 		self.waiting.clear();
 		self.slots.clear();
+		self.by_page.clear();
+		self.incoming.clear();
+		self.new_blocks.clear();
+		self.heat.clear();
+		self.queued.clear();
+		self.interior.clear();
+		self.inner_of.clear();
+		self.epoch += 1;
+		self.generation += 1;
 		if let Some(m) = self.module.take() {
 			// no code from this module runs after this point: run() never holds a pointer
 			// across a flush
@@ -409,6 +709,8 @@ impl Jit {
 		sig.params.push(AbiParam::new(types::I64));
 		sig.returns.push(AbiParam::new(types::I32));
 		let id = module.declare_function("vibe_jit_trampoline", Linkage::Local, &sig).unwrap();
+		// the context may still hold the last block (codegen leaves it for error messages)
+		self.ctx.clear();
 		self.ctx.func.signature = sig;
 		let mut tail = Signature::new(CallConv::Tail);
 		tail.params.push(AbiParam::new(types::I64));
@@ -436,12 +738,34 @@ impl Jit {
 	}
 
 	/// Compiles the block at the state's RIP (or finds it in the cache).
-	fn block(&mut self, st: &JitState) -> Option<BlockFn> {
+	fn block(&mut self, st: &JitState) -> Option<(BlockFn, u64)> {
+		self.cold = false;
+		self.was_queued = false;
+		if self.pool.is_some() {
+			self.install_finished(st);
+		}
 		let key = Key::of(st);
-		if let Some(&f) = self.cache.get(&key) {
-			return Some(f);
+		if let Some(&e) = self.cache.get(&key) {
+			return Some(e);
 		}
 		if self.unsupported.contains(&key) {
+			return None;
+		}
+		if let Some(e) = self.from_aot(st, key) {
+			return Some(e);
+		}
+		if self.opts.hot > 1 {
+			let h = self.heat.entry(key).or_insert(0);
+			*h += 1;
+			if *h < self.opts.hot {
+				self.cold = true;
+				return None;
+			}
+			self.heat.remove(&key);
+		}
+		if self.queued.contains(&key) || self.interior.contains_key(&key) {
+			self.cold = true;
+			self.was_queued = true;
 			return None;
 		}
 		let t0 = std::time::Instant::now();
@@ -451,51 +775,242 @@ impl Jit {
 			self.stats.unsupported += 1;
 			return None;
 		};
+		self.stats.plan_ns += t0.elapsed().as_nanos() as u64;
+		let page = if self.opts.machine { Some(page_info(st, &plan)) } else { None };
+		let inp = compile::TrInput::of(st);
+		if let Some(pool) = &self.pool {
+			// compiled on a worker; the interpreter runs this code until install_finished()
+			self.queued.insert(key);
+			// the interpreter steps through the block while it compiles: its inner addresses
+			// must not heat up into separate blocks of their own meanwhile
+			let inner: Vec<Key> = plan.insns.iter().skip(1).map(|i| Key { rip: i.ip, ..key }).collect();
+			for k in &inner {
+				self.interior.insert(*k, key);
+			}
+			self.inner_of.insert(key, inner);
+			if pool.jobs.send(Job { key, epoch: self.epoch, plan, inp, page }).is_ok() {
+				self.cold = true;
+				self.was_queued = true;
+			}
+			return None;
+		}
+		let mut t = (0, 0);
+		let block = match codegen(&*self.isa, &mut self.ctx, &mut self.fctx, &plan, &inp, &self.opts, &mut t) {
+			Ok(b) => b,
+			Err(e) => panic!("vibe-jit: Cranelift rejected block at {:#x}: {e}", st.rip),
+		};
+		self.stats.translate_ns += t.0;
+		self.stats.codegen_ns += t.1;
+		self.stats.compile_ns += t0.elapsed().as_nanos() as u64;
+		Some(self.install(key, &block, page, true))
+	}
+
+	/// Maps a compiled block, enters it in the cache and links it. `fresh`: compiled in this
+	/// process (offered to the AOT cache).
+	fn install(&mut self, key: Key, block: &CompiledBlock, page: Option<PageInfo>, fresh: bool) -> (BlockFn, u64) {
+		let t = std::time::Instant::now();
+		let slots: Vec<Box<Slot>> = block.slots.iter().map(|_| Box::new(Slot::new())).collect();
+		let mut code = block.code.clone();
+		for &(off, ns, idx) in &block.relocs {
+			let v: u64 = match (ns, idx) {
+				(compile::RELOC_SLOT, i) => &*slots[i as usize] as *const Slot as u64,
+				(compile::RELOC_HELPER, compile::HELPER_MATERIALIZE) => helper_materialize as *const () as u64,
+				(compile::RELOC_HELPER, compile::HELPER_DIV64) => helper_div64 as *const () as u64,
+				_ => panic!("vibe-jit: unknown relocation {ns}:{idx}"),
+			};
+			code[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());
+		}
 		let id = self.next_id;
 		self.next_id += 1;
 		let sig = self.tail_sig();
 		let module = self.module.as_mut().unwrap();
 		let fid = module.declare_function(&format!("b{id}"), Linkage::Local, &sig).unwrap();
-		self.ctx.func.signature = sig;
-		let mut new_slots: Vec<(Option<u64>, Box<Slot>)> = Vec::new();
-		let fe = self.isa.frontend_config();
-		compile::translate(&mut self.ctx.func, &mut self.fctx, fe, &plan, st, &self.opts, &mut new_slots);
-		if let Err(e) = module.define_function(fid, &mut self.ctx) {
-			panic!("vibe-jit: Cranelift rejected block at {:#x}: {e:?}\n{}", st.rip, self.ctx.func.display());
-		}
-		module.clear_context(&mut self.ctx);
+		module.define_function_bytes(fid, block.align, &code, &[]).unwrap();
 		module.finalize_definitions().unwrap();
 		let f = module.get_finalized_function(fid);
+		self.stats.finalize_ns += t.elapsed().as_nanos() as u64;
+		let len = block.len;
+		self.generation += 1;
 		self.stats.blocks += 1;
-		self.stats.guest_insns += plan.insns.len() as u64;
-		self.stats.compile_ns += t0.elapsed().as_nanos() as u64;
-		self.cache.insert(key, f);
+		self.stats.guest_insns += len;
+		self.cache.insert(key, (f, len));
+		if let Some(p) = page {
+			if fresh && self.aot.is_some() {
+				self.aot_new.push(aot::Record::new(&key, p.off, p.code_len, &p.bytes, block));
+			}
+			self.by_page.entry(p.page).or_default().push(PageBlock { key, off: p.off, code_len: p.code_len, bytes: p.bytes });
+			self.new_blocks.push((p.page, p.off, p.code_len));
+		}
 		if let Some(list) = self.waiting.remove(&key) {
 			for s in list {
-				unsafe { (*s).f.store(f as usize, Ordering::Release) };
+				unsafe { (*s).fill(f, len) };
+				self.incoming.entry(key).or_default().push(s);
 				self.stats.linked_slots += 1;
 			}
 		}
-		for (target, slot) in new_slots {
-			let Some(target) = target else {
+		for (target, slot) in block.slots.iter().zip(slots) {
+			let Some(target) = *target else {
 				self.slots.push(slot);
 				continue;
 			};
 			let tkey = Key { rip: target, ..key };
 			let p: *const Slot = &*slot;
-			if let Some(&tf) = self.cache.get(&tkey) {
-				slot.f.store(tf as usize, Ordering::Release);
+			if let Some(&(tf, tl)) = self.cache.get(&tkey) {
+				slot.fill(tf, tl);
+				self.incoming.entry(tkey).or_default().push(p);
 				self.stats.linked_slots += 1;
 			} else {
 				self.waiting.entry(tkey).or_default().push(p);
 			}
 			self.slots.push(slot);
 		}
-		Some(f)
+		(f, len)
+	}
+
+	/// Installs the blocks the workers finished. A block whose code bytes changed since it
+	/// was planned (or that was planned before a flush) is dropped and planned again later.
+	fn install_finished(&mut self, st: &JitState) {
+		let Some(pool) = &self.pool else { return };
+		let done: Vec<Done> = pool.done.try_iter().collect();
+		for d in done {
+			if d.epoch != self.epoch {
+				continue;
+			}
+			self.queued.remove(&d.key);
+			for k in self.inner_of.remove(&d.key).unwrap_or_default() {
+				self.interior.remove(&k);
+			}
+			self.generation += 1;
+			let Some(block) = d.block else {
+				self.unsupported.insert(d.key);
+				continue;
+			};
+			if let (Some(p), Some(r)) = (&d.page, st.phys_read) {
+				let mut now = vec![0u8; p.bytes.len()];
+				unsafe { r(st.bus_ctx, p.page + p.off as u64, now.as_mut_ptr(), now.len() as u32) };
+				if now != p.bytes {
+					continue;
+				}
+			}
+			self.stats.codegen_ns += d.codegen_ns;
+			self.stats.translate_ns += d.translate_ns;
+			self.stats.compile_ns += d.codegen_ns + d.translate_ns;
+			self.install(d.key, &block, d.page, true);
+		}
+	}
+
+	/// Waits for every queued block (aot-compile wants all of them).
+	pub fn drain(&mut self, st: &JitState) {
+		while !self.queued.is_empty() {
+			std::thread::sleep(std::time::Duration::from_millis(1));
+			self.install_finished(st);
+		}
+	}
+
+	/// Machine mode: a block from the AOT cache for this address whose recorded bytes match
+	/// the guest's current code bytes.
+	fn from_aot(&mut self, st: &JitState, key: Key) -> Option<(BlockFn, u64)> {
+		let db = self.aot.clone()?;
+		let r = st.phys_read?;
+		let mut now = Vec::new();
+		let c = db.find(&key, |off, bytes| {
+			if off as usize + bytes.len() > 0x1000 {
+				return false;
+			}
+			now.resize(bytes.len(), 0);
+			unsafe { r(st.bus_ctx, st.code_page + off as u64, now.as_mut_ptr(), now.len() as u32) };
+			now == bytes
+		})?;
+		self.stats.aot_hits += 1;
+		let page = PageInfo { page: st.code_page, off: c.off, code_len: c.code_len, bytes: c.bytes.clone() };
+		Some(self.install(key, &c.block, Some(page), false))
+	}
+
+	/// Attaches an AOT cache (machine mode). Blocks compiled from now on are recorded for
+	/// [`Jit::take_aot_records`].
+	pub fn set_aot(&mut self, db: std::sync::Arc<aot::Db>) {
+		self.aot = Some(db);
+	}
+
+	/// The AOT cache version for this host and these options.
+	pub fn aot_version(&self) -> u64 {
+		let flags: Vec<String> = self.isa.isa_flags().iter().map(|v| v.to_string()).collect();
+		aot::version(&flags.join(","), self.opts.amd)
+	}
+
+	/// Changes whenever a miss at some address could turn into a hit (see `generation`).
+	pub fn generation(&self) -> u64 {
+		self.generation
+	}
+
+	/// The last run() ended Cold or Unsupported for a reason that holds until
+	/// [`Jit::generation`] changes: the address is unsupported or its block is compiling
+	/// (false for a block that is only not hot yet).
+	pub fn miss_is_stable(&self) -> bool {
+		!self.cold || self.was_queued
+	}
+
+	/// Blocks compiled and not yet taken by [`Jit::take_aot_records`].
+	pub fn aot_pending(&self) -> usize {
+		self.aot_new.len()
+	}
+
+	/// Blocks compiled in this process since the last call, for writing back to the cache.
+	pub fn take_aot_records(&mut self) -> Vec<aot::Record> {
+		std::mem::take(&mut self.aot_new)
+	}
+
+	/// Blocks compiled since the last call (machine mode) as (physical page, offset, length),
+	/// for the caller's write watch.
+	pub fn take_new_blocks(&mut self) -> Vec<(u64, u16, u16)> {
+		std::mem::take(&mut self.new_blocks)
+	}
+
+	/// Machine mode: page `page` (physical) was written and now holds `now`. Drops the blocks
+	/// whose code bytes changed, unlinks every exit that led into them, and forgets which of
+	/// the page's addresses were unsupported. Returns None when every block still matches,
+	/// else the byte ranges of the blocks that remain (empty: nothing left to watch).
+	pub fn page_written(&mut self, page: u64, now: &[u8]) -> Option<Vec<(u16, u16)>> {
+		let Some(list) = self.by_page.get(&page) else { return Some(Vec::new()) };
+		let same = |b: &PageBlock| now.get(b.off as usize..b.off as usize + b.bytes.len()) == Some(&b.bytes[..]);
+		if list.iter().all(same) {
+			return None;
+		}
+		self.unsupported.retain(|k| k.page != page);
+		self.generation += 1;
+		let list = self.by_page.remove(&page).unwrap();
+		let mut keep = Vec::new();
+		for b in list {
+			if same(&b) {
+				keep.push(b);
+				continue;
+			}
+			self.cache.remove(&b.key);
+			self.stats.invalidated += 1;
+			for s in self.incoming.remove(&b.key).unwrap_or_default() {
+				unsafe {
+					(*s).f.store(0, Ordering::Release);
+					(*s).len.store(u64::MAX, Ordering::Release);
+				}
+				self.waiting.entry(b.key).or_default().push(s);
+			}
+		}
+		let ranges = keep.iter().map(|b| (b.off, b.code_len)).collect();
+		if !keep.is_empty() {
+			self.by_page.insert(page, keep);
+		}
+		Some(ranges)
+	}
+
+	/// Blocks currently compiled (machine mode bounds code memory with a full flush).
+	pub fn live_blocks(&self) -> usize {
+		self.cache.len()
 	}
 
 	/// Runs compiled code from `st.rip` until the budget is spent, a fault, or an instruction
-	/// the compiler does not handle. The instructions retired are the budget consumed.
+	/// the compiler does not handle. The instructions retired are the budget consumed; it
+	/// never goes below zero, because a block only starts when the budget covers all of it
+	/// (Exit::Budget can leave up to one block's length unspent).
 	pub fn run(&mut self, st: &mut JitState) -> Exit {
 		let tramp = self.trampoline.unwrap();
 		// a slot left from before a flush may be gone
@@ -505,16 +1020,33 @@ impl Jit {
 				st.ic_slot = 0;
 				return Exit::Budget;
 			}
-			let Some(f) = self.block(st) else {
+			if let Some(x) = st.code_xlate {
+				let mut lin = st.seg_base[CS].wrapping_add(st.rip);
+				if st.mode != 64 {
+					lin &= 0xFFFF_FFFF;
+				}
+				let phys = unsafe { x(st.bus_ctx, lin) };
+				if phys == u64::MAX {
+					st.ic_slot = 0;
+					return Exit::Fault(14);
+				}
+				st.code_page = phys & !0xFFF;
+			}
+			let Some((f, len)) = self.block(st) else {
 				st.ic_slot = 0;
-				return Exit::Unsupported;
+				return if self.cold { Exit::Cold } else { Exit::Unsupported };
 			};
+			// a block runs whole or not at all, so it must fit in what is left of the budget
+			if len as i64 > st.budget {
+				st.ic_slot = 0;
+				return Exit::Budget;
+			}
 			if st.ic_slot != 0 {
 				let s = st.ic_slot as *const Slot;
 				unsafe {
 					(*s).f.store(0, Ordering::Release);
 					(*s).rip.store(st.rip, Ordering::Release);
-					(*s).f.store(f as usize, Ordering::Release);
+					(*s).fill(f, len);
 				}
 				st.ic_slot = 0;
 			}
