@@ -285,8 +285,9 @@ export function openNtCommandPrompt(ctx: NtUtilityContext, argsString = ''): Des
 				appendVtText(output, text.replace(/\r\n/g, '\n'));
 				root.scrollTop = root.scrollHeight;
 			};
+			const defaultWindowTitle = modernTerminal ? 'Command Prompt' : 'C:\\WINDOWS\\system32\\cmd.exe';
 			const updatePrompt = (): void => {
-				prompt.textContent = processor ? `${processor.getCwd()}>` : '';
+				prompt.textContent = processor ? processor.formatPrompt() : '';
 				line.hidden = busy;
 			};
 
@@ -299,11 +300,31 @@ export function openNtCommandPrompt(ctx: NtUtilityContext, argsString = ''): Des
 				},
 			});
 
-			const run = async (commandLine: string): Promise<boolean> => {
-				if (!processor) return false;
+			const run = async (commandLine: string): Promise<{ exited: boolean; clearedEmpty: boolean }> => {
+				if (!processor) return { exited: false, clearedEmpty: false };
 				const result = await processor.execute(commandLine);
-				if (disposed) return true;
-				if (result.cleared) output.textContent = '';
+				if (disposed) return { exited: true, clearedEmpty: false };
+				if (result.cleared) {
+					output.textContent = '';
+					root.scrollTop = 0;
+				}
+				if (result.color) {
+					root.style.backgroundColor = result.color.bg;
+					root.style.color = result.color.fg;
+				}
+				if (result.title !== undefined) {
+					win.setTitle(result.title || defaultWindowTitle);
+				}
+				if (result.dimensions) {
+					root.dataset.cols = String(result.dimensions.cols);
+					root.dataset.lines = String(result.dimensions.lines);
+					const width = Math.max(320, Math.min(1400, Math.round(result.dimensions.cols * 8.4 + 24)));
+					const height = Math.max(200, Math.min(900, Math.round(result.dimensions.lines * 17 + 44)));
+					win.setSize(width, height);
+				}
+				if (result.codePage !== undefined) {
+					root.dataset.codePage = String(result.codePage);
+				}
 				let stderr = result.stderr;
 				// real cmd starts GUI programs it finds on PATH; the session launcher stands in for PATH here
 				if (result.exitCode === 9009 && isSimpleCommandLine(commandLine)) {
@@ -312,27 +333,27 @@ export function openNtCommandPrompt(ctx: NtUtilityContext, argsString = ''): Des
 				}
 				write(result.stdout);
 				write(stderr);
-				return result.exited;
+				return { exited: result.exited, clearedEmpty: result.cleared && !result.stdout && !stderr };
 			};
 
 			const submit = async (): Promise<void> => {
 				if (busy || !processor) return;
 				const text = input.value;
 				input.value = '';
-				write(`${processor.getCwd()}>${text}\n`);
+				write(`${processor.formatPrompt()}${text}\n`);
 				if (text.trim()) {
 					history.push(text);
 					historyIndex = history.length;
 				}
 				busy = true;
 				updatePrompt();
-				const exited = await run(text);
+				const { exited, clearedEmpty } = await run(text);
 				if (disposed) return;
 				if (exited) {
 					win.close();
 					return;
 				}
-				write('\n');
+				if (!clearedEmpty) write('\n');
 				busy = false;
 				updatePrompt();
 				input.focus();
@@ -380,13 +401,13 @@ export function openNtCommandPrompt(ctx: NtUtilityContext, argsString = ''): Des
 				});
 				if (!switches.initial) write(`${info.banner}\n\n`);
 				if (switches.initial) {
-					const exited = await run(switches.initial);
+					const { exited, clearedEmpty } = await run(switches.initial);
 					if (disposed) return;
 					if (exited || switches.closeAfter) {
 						win.close();
 						return;
 					}
-					write('\n');
+					if (!clearedEmpty) write('\n');
 				}
 				busy = false;
 				updatePrompt();

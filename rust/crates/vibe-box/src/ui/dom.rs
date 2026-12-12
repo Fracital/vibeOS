@@ -55,10 +55,15 @@ pub const BEFORE_END: c_int = 2;
 
 /// Opens `path` as the document (its directory is the base for style.css and res/).
 pub fn open(path: &str, w: u32, h: u32) -> Result<(), String> {
+	open_with_dpr(path, w, h, 1.0)
+}
+
+/// Opens `path` as the document at the given device pixel ratio.
+pub fn open_with_dpr(path: &str, w: u32, h: u32, dpr: f32) -> Result<(), String> {
 	unsafe {
 		vibe_html_set_hide_scrollbars(0);
 		vibe_html_set_clock(0.0);
-		if vibe_html_open(c(path).as_ptr(), w as c_int, h as c_int, 1.0) == 0 {
+		if vibe_html_open(c(path).as_ptr(), w as c_int, h as c_int, dpr) == 0 {
 			return Err(format!("vibe-html cannot open {path}"));
 		}
 	}

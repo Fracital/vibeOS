@@ -178,6 +178,96 @@ test('cmd.exe built-ins: dir, cd, md, rd, copy, ren, del, ver, help, cls, whoami
 	assert.equal(exitRes.exitCode, 7);
 });
 
+test('cmd.exe console builtins: COLOR, CLS, TITLE, MODE, CHCP, PROMPT, PAUSE, CHOICE, TIMEOUT', async () => {
+	const cmd = new CmdProcessor({ cwd: 'C:\\Users\\user' });
+
+	// Default color is 07 (#C0C0C0 on #000000)
+	assert.deepEqual(cmd.getConsoleColor(), {
+		attr: 0x07,
+		hex: '07',
+		bg: '#000000',
+		fg: '#C0C0C0',
+	});
+
+	// COLOR 0A -> #00FF00 on #000000
+	const c0a = await cmd.execute('color 0A');
+	assert.equal(c0a.exitCode, 0);
+	assert.deepEqual(c0a.color, { attr: 0x0a, hex: '0A', bg: '#000000', fg: '#00FF00' });
+	assert.equal(cmd.getConsoleColor().fg, '#00FF00');
+	assert.equal(cmd.getConsoleColor().bg, '#000000');
+
+	// COLOR 1F -> #FFFFFF on #000080
+	const c1f = await cmd.execute('color 1f');
+	assert.equal(c1f.exitCode, 0);
+	assert.deepEqual(c1f.color, { attr: 0x1f, hex: '1F', bg: '#000080', fg: '#FFFFFF' });
+
+	// COLOR 00 (same bg == fg) sets ERRORLEVEL=1 and does NOT change colors
+	const c00 = await cmd.execute('color 00');
+	assert.equal(c00.exitCode, 1);
+	assert.equal(c00.color, undefined);
+	assert.equal(cmd.getConsoleColor().hex, '1F');
+	assert.equal(cmd.getErrorLevel(), 1);
+
+	// Bare COLOR resets to default 07
+	const cReset = await cmd.execute('color');
+	assert.equal(cReset.exitCode, 0);
+	assert.deepEqual(cReset.color, { attr: 0x07, hex: '07', bg: '#000000', fg: '#C0C0C0' });
+
+	// CLS sets cleared=true and exitCode=0
+	const clsRes = await cmd.execute('cls');
+	assert.equal(clsRes.exitCode, 0);
+	assert.equal(clsRes.cleared, true);
+
+	// TITLE updates console title
+	const titleRes = await cmd.execute('title vibeOS Build Shell');
+	assert.equal(titleRes.exitCode, 0);
+	assert.equal(titleRes.title, 'vibeOS Build Shell');
+	assert.equal(cmd.getTitle(), 'vibeOS Build Shell');
+
+	// MODE CON COLS=100 LINES=30 updates dimensions
+	const modeRes = await cmd.execute('mode con cols=100 lines=30');
+	assert.equal(modeRes.exitCode, 0);
+	assert.deepEqual(modeRes.dimensions, { cols: 100, lines: 30 });
+	assert.deepEqual(cmd.getDimensions(), { cols: 100, lines: 30 });
+	const modeQuery = await cmd.execute('mode con');
+	assert.match(modeQuery.stdout, /Lines:\s+30/);
+	assert.match(modeQuery.stdout, /Columns:\s+100/);
+
+	// CHCP queries and updates codepage
+	assert.match((await cmd.execute('chcp')).stdout, /Active code page: 437/);
+	const chcpRes = await cmd.execute('chcp 65001');
+	assert.equal(chcpRes.exitCode, 0);
+	assert.equal(chcpRes.codePage, 65001);
+	assert.equal(cmd.getCodePage(), 65001);
+	assert.match(chcpRes.stdout, /Active code page: 65001/);
+	const chcpBad = await cmd.execute('chcp 999999');
+	assert.equal(chcpBad.exitCode, 1);
+	assert.equal(cmd.getCodePage(), 65001);
+
+	// PROMPT changes formatted prompt and resets on bare PROMPT
+	assert.equal(cmd.formatPrompt(), 'C:\\Users\\user>');
+	await cmd.execute('prompt [$N]$S$P$G');
+	assert.equal(cmd.formatPrompt(), '[C] C:\\Users\\user>');
+	await cmd.execute('prompt');
+	assert.equal(cmd.formatPrompt(), 'C:\\Users\\user>');
+
+	// PAUSE, CHOICE, TIMEOUT
+	const pauseRes = await cmd.execute('pause');
+	assert.equal(pauseRes.exitCode, 0);
+	assert.match(pauseRes.stdout, /Press any key to continue/);
+
+	const choiceRes = await cmd.execute('choice /c ABC /d B /t 5 /m "Pick one"');
+	assert.equal(choiceRes.exitCode, 2);
+	assert.match(choiceRes.stdout, /Pick one \[A,B,C\]\?B/);
+
+	const timeoutRes = await cmd.execute('timeout /t 3 /nobreak');
+	assert.equal(timeoutRes.exitCode, 0);
+	assert.match(timeoutRes.stdout, /Waiting for 3 seconds, press CTRL\+C to quit/);
+
+	const timeoutBad = await cmd.execute('timeout /t 100000');
+	assert.equal(timeoutBad.exitCode, 1);
+});
+
 test('cmd.exe tasklist, taskkill, sc (live ServiceControlManager), and reg (live NtRegistry)', async () => {
 	const scm = new ServiceControlManager({ era: 'win10' });
 	scm.bootAutoStartServices();

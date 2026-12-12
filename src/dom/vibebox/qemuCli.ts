@@ -479,4 +479,66 @@ export function registerEmulatorCommands(manager: ProcessManager, fs: FSBackend)
 	};
 
 	registerOne('vibedos');
+
+	const vibeboxBinPath = '/bin/vibebox';
+	const vibeboxUsrBinPath = '/usr/bin/vibebox';
+	manager.registerStreamingHostBinary(vibeboxBinPath, ({ args, stdout, stderr }) => {
+		const exit = (async (): Promise<number> => {
+			if (args.includes('-h') || args.includes('--help')) {
+				const usage = [
+					'Usage: vibebox [options] [vm-name]',
+					'Open vibeBox Manager inside the vibeOS desktop.',
+					'',
+					'Options:',
+					'  --list              List saved vibeBox VMs',
+					'  --vm <name>         Select and start a saved vibeBox VM',
+					'  -h, --help          Show this help message',
+				].join('\n');
+				await stdout(encoder.encode(usage + '\n')).catch(() => undefined);
+				return 0;
+			}
+			if (args.includes('--list') || args[0] === 'list') {
+				const list = vibeBoxStore.getVms();
+				const lines = list.map((vm) => `${cleanVmDisplayName(vm.name)} (${vm.memoryMb}M, key=${vm.presetKey ?? vm.id})`);
+				await stdout(encoder.encode((lines.length ? lines.join('\n') : '(no VMs found)') + '\n')).catch(
+					() => undefined
+				);
+				return 0;
+			}
+			if (!desktopApi) {
+				await stderr(encoder.encode('vibebox: desktop display is not available\n')).catch(() => undefined);
+				return 1;
+			}
+			let profile: string | undefined;
+			for (let i = 0; i < args.length; i++) {
+				const arg = args[i];
+				if (!arg) continue;
+				if (arg === '--vm' && args[i + 1]) {
+					profile = args[i + 1];
+					break;
+				}
+				if (arg.startsWith('--vm=')) {
+					profile = arg.slice(5) || undefined;
+					break;
+				}
+				if (arg === 'gui' || arg === 'run' || arg.startsWith('-')) continue;
+				profile = arg;
+				break;
+			}
+			desktopApi.openEmulator(profile);
+			return 0;
+		})();
+		return { exit, kill: () => {} };
+	});
+	manager.registerHostBinary(vibeboxBinPath, async ({ args, cwd, env, stdin }) => {
+		const proc = await manager.spawn(vibeboxBinPath, args, { cwd, env, stdin });
+		const [stdout, stderr, status] = await Promise.all([
+			drainStream(proc.stdout),
+			drainStream(proc.stderr),
+			proc.exit,
+		]);
+		return { stdout, stderr, status };
+	});
+	manager.registerAlias('vibebox', vibeboxBinPath);
+	manager.registerAlias(vibeboxUsrBinPath, vibeboxBinPath);
 }

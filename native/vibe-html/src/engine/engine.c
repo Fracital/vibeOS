@@ -2870,10 +2870,11 @@ static int engine_set_size_ex(Engine *g, const int width, const int height, cons
     g->vw = (float) width / dpr;
     g->vh = (float) height / dpr;
     g->paint.device_scale = dpr;
+    g->lctx.dpr = dpr;
     /* vw/vh/vmin/vmax compute to px: restyle everything when a sheet used them */
     css_values_set_viewport(g->vw, g->vh);
     const int media_changed = engine_media_update(g);
-    if ((media_changed || css_values_viewport_units_used()) && g->dom) { g->lctx.memo_epoch++; dom_mark_all_dirty(g->dom); }
+    if ((force || media_changed || css_values_viewport_units_used()) && g->dom) { g->lctx.memo_epoch++; dom_mark_all_dirty(g->dom); }
     g->paint.viewport_w = g->vw;
     g->paint.viewport_h = g->vh;
     if (g->widgets) widgets_set_viewport(g->widgets, g->vw, g->vh);

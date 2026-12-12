@@ -203,7 +203,7 @@ const popup = (rows: Row[], options: PopupOptions): void => {
 			ignoreRelease = false;
 		});
 		element.addEventListener('contextmenu', (event) => event.preventDefault());
-		document.body.append(element);
+		(document.fullscreenElement ?? document.body).append(element);
 		return level;
 	};
 	const openSubmenu = (depth: number, item: Item, selectFirst: boolean): void => {

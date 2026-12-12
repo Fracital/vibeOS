@@ -893,6 +893,7 @@ static void draw_glyphs(SwBackend *b, const DlGlyphQuad *quads, int n, CssColor 
     Prim p;
     prim_init(&p, MODE_GLYPH, col);
     p.gamma = (const uint8_t (*)[256]) b->gamma;
+    const int snap_x = xform_axis_aligned(b) && fabsf(b->xform.a * b->scale) > 1e-6f;
     const int snap_y = xform_axis_aligned(b) && fabsf(b->xform.d * b->scale) > 1e-6f;
     for (int i = 0; i < n; i++) {
         const DlGlyphQuad *q = &quads[i];
@@ -900,10 +901,11 @@ static void draw_glyphs(SwBackend *b, const DlGlyphQuad *quads, int n, CssColor 
         p.tex = vh_tex_data(q->tex);
         if (!p.tex) continue;
         DlRect r = dl_rect(q->x + dx, q->y + dy, q->w, q->h);
-        if (snap_y) {
+        if (snap_x || snap_y) {
             float tx, ty;
             to_target(b, r.x, r.y, &tx, &ty);
-            r.y += (floorf(ty + 0.5f) - ty) / (b->xform.d * b->scale);
+            if (snap_x) r.x += (floorf(tx + 0.5f) - tx) / (b->xform.a * b->scale);
+            if (snap_y) r.y += (floorf(ty + 0.5f) - ty) / (b->xform.d * b->scale);
         }
         emit_textured_quad(b, &p, r, q->uv);
     }

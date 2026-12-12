@@ -86,7 +86,7 @@ static int copy_out(const char *s, char *buf, const size_t n)
 /* Attributes whose value affects boxes without going through the cascade. */
 static int attr_affects_boxes(const char *name)
 {
-    static const char *names[] = {"src", "type", "width", "height", "value", "placeholder", "size", "colspan", "rowspan", "maxlength", "min", "max", "step", NULL};
+    static const char *names[] = {"src", "srcset", "sizes", "type", "width", "height", "value", "placeholder", "size", "colspan", "rowspan", "maxlength", "min", "max", "step", NULL};
     for (int i = 0; names[i]; i++) {
         if (!strcmp(names[i], name)) return 1;
     }

@@ -27,7 +27,7 @@ thread_local! {
 
 /// Exports of legacy/engine.ts that vibebox calls.
 const EXPORTS: &[&str] = &[
-	"attachDisk", "attachExtentHda", "restore", "bootCold", "save", "run", "halted", "key", "mouseAbs", "mouseRel", "frame", "frameSize", "videoDirty", "cpuState", "textScreen", "setTrace", "hleStats",
+	"attachDisk", "attachExtentHda", "restore", "bootCold", "save", "run", "halted", "key", "mouseAbs", "mouseRel", "frame", "frameSize", "requestDisplayResize", "videoDirty", "cpuState", "textScreen", "setTrace", "hleStats",
 ];
 
 // browser globals the engine touches (bundle grep: performance, TextEncoder, TextDecoder,
@@ -539,6 +539,13 @@ impl Engine for Legacy {
 		let wh = self.call_nums("frameSize", &[]).unwrap_or_default();
 		let (w, h) = (wh.first().copied().unwrap_or(0.0) as u32, wh.get(1).copied().unwrap_or(0.0) as u32);
 		out.truncate((w * h) as usize);
+		(w, h)
+	}
+
+	fn request_display_resize(&mut self, width: u32, height: u32) -> (u32, u32) {
+		let wh = self.call_nums("requestDisplayResize", &[Arg::Num(width as f64), Arg::Num(height as f64)]).unwrap_or_default();
+		let w = wh.first().copied().unwrap_or(width as f64) as u32;
+		let h = wh.get(1).copied().unwrap_or(height as f64) as u32;
 		(w, h)
 	}
 

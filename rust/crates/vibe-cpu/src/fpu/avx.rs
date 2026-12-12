@@ -436,6 +436,35 @@ pub fn exec<C: FpCtx>(x: &mut C) -> Result<(), Fault> {
 			Ok(())
 		}
 		Vmaskmovps | Vmaskmovpd | Vpmaskmovd | Vpmaskmovq => maskmov(x, m, lanes),
+		Vmaskmovdqu => {
+			let a = rd(x, 1)?[0];
+			let b = rd(x, 2)?[0];
+			let abits = match ins.op_kind(0) {
+				OpKind::MemorySegDI => 16,
+				OpKind::MemorySegEDI => 32,
+				_ => 64,
+			};
+			let off = x.register_get(Register::RDI) & if abits == 64 { u64::MAX } else { (1u64 << abits) - 1 };
+			let seg = seg_of(ins.memory_segment());
+			let lin = x.linear_address(seg, off, 16)?;
+			let (ab, bb) = (a.to_le_bytes(), b.to_le_bytes());
+			if x.cpu().amd {
+				let mut cur = [0u8; 16];
+				x.read_bytes_at(lin, &mut cur)?;
+				for i in 0..16 {
+					if bb[i] & 0x80 != 0 {
+						cur[i] = ab[i];
+					}
+				}
+				return x.write_bytes_at(lin, &cur);
+			}
+			for i in 0..16 {
+				if bb[i] & 0x80 != 0 {
+					x.write_bytes_at(lin.wrapping_add(i as u64), &ab[i..i + 1])?;
+				}
+			}
+			Ok(())
+		}
 		Vpgatherdd | Vpgatherdq | Vpgatherqd | Vpgatherqq | Vgatherdps | Vgatherdpd | Vgatherqps | Vgatherqpd => gather(x, m),
 		Vpsllvd | Vpsllvq | Vpsrlvd | Vpsrlvq | Vpsravd => {
 			let a = rd(x, 1)?;

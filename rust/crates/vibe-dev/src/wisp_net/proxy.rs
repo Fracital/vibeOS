@@ -203,9 +203,13 @@ impl WispNetworkStack {
 				has_type = true;
 			}
 			let mut v = val.clone();
-			// https redirects become http so 16-bit browsers follow them through the proxy
-			if key == "location" && v.len() >= 8 && v.as_bytes()[..8].eq_ignore_ascii_case(b"https://") {
-				v = format!("http://{}", &v[8..]);
+			// https and protocol-relative redirects become http so 16-bit browsers follow them through the proxy
+			if key == "location" {
+				if v.len() >= 8 && v.as_bytes()[..8].eq_ignore_ascii_case(b"https://") {
+					v = format!("http://{}", &v[8..]);
+				} else if v.starts_with("//") {
+					v = format!("http:{v}");
+				}
 			}
 			if key == "set-cookie" {
 				for cookie in split_set_cookie(&v) {

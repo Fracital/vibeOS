@@ -48,6 +48,10 @@ pub fn dom_key(k: gdk::Key) -> String {
 		if !c.is_control() {
 			return c.to_string();
 		}
+		// Control+A..Z can arrive as ASCII 0x01..=0x1A on some keymaps/IMs; map back to 'a'..='z'.
+		if (1..=26).contains(&(c as u32)) {
+			return char::from(b'a' + (c as u8 - 1)).to_string();
+		}
 	}
 	let name = k.name().map(|s| s.to_string()).unwrap_or_default();
 	match name.as_str() {
@@ -81,8 +85,46 @@ pub fn mods_of(m: gdk::ModifierType) -> Mods {
 	Mods { shift: m.contains(gdk::ModifierType::SHIFT_MASK), ctrl: m.contains(gdk::ModifierType::CONTROL_MASK), alt: m.contains(gdk::ModifierType::ALT_MASK), meta: m.contains(gdk::ModifierType::SUPER_MASK) }
 }
 
+/// Adjusts GDK's pre-event modifier mask for a modifier key's own press/release so DOM
+/// `KeyboardEvent` reports `ctrlKey=true` on ControlLeft keydown and `ctrlKey=false` on keyup.
+pub fn mods_for_key(m: gdk::ModifierType, evdev: u32, down: bool) -> Mods {
+	let mut mods = mods_of(m);
+	match evdev {
+		29 | 97 => mods.ctrl = down,
+		42 | 54 => mods.shift = down,
+		56 | 100 => mods.alt = down,
+		125 | 126 => mods.meta = down,
+		_ => {}
+	}
+	mods
+}
+
 pub fn texture(f: &super::Frame) -> gdk::MemoryTexture {
 	gdk::MemoryTexture::new(f.w as i32, f.h as i32, gdk::MemoryFormat::R8g8b8a8Premultiplied, &glib::Bytes::from(&f.rgba[..]), (f.w * 4) as usize)
+}
+
+/// Detects the active display's scale factor (supporting fractional scaling via GTK 4.14's
+/// `Monitor::scale()`), with an optional `VIBEBOX_DPR` environment override.
+pub fn display_dpr() -> f32 {
+	if let Some(val) = std::env::var("VIBEBOX_DPR").ok().and_then(|s| s.parse::<f32>().ok()) {
+		if val.is_finite() && (0.5..=4.0).contains(&val) {
+			return val;
+		}
+	}
+	if let Some(display) = gdk::Display::default() {
+		let monitors = display.monitors();
+		if let Some(mon) = monitors.item(0).and_then(|o| o.downcast::<gdk::Monitor>().ok()) {
+			let s = mon.scale() as f32;
+			if s.is_finite() && (0.5..=4.0).contains(&s) {
+				return s;
+			}
+			let sf = mon.scale_factor() as f32;
+			if (1.0..=4.0).contains(&sf) {
+				return sf;
+			}
+		}
+	}
+	1.0
 }
 
 /// Wires pointer, wheel and keyboard input of `widget` to `app` (page coordinates = widget
@@ -127,19 +169,22 @@ pub fn forward_input(widget: &impl IsA<gtk::Widget>, key_target: &impl IsA<gtk::
 	}
 	widget.add_controller(scroll);
 	let keys = gtk::EventControllerKey::new();
+	keys.set_propagation_phase(gtk::PropagationPhase::Capture);
 	{
 		let a = app.clone();
 		let held = Arc::new(Mutex::new(std::collections::HashSet::<u32>::new()));
 		let h2 = held.clone();
 		keys.connect_key_pressed(move |_, key, code, state| {
 			let repeat = !h2.lock().unwrap().insert(code);
-			a.send(Input::Key { down: true, key: dom_key(key), code: dom_code(code.saturating_sub(8)).to_string(), mods: mods_of(state), repeat });
+			let evdev = code.saturating_sub(8);
+			a.send(Input::Key { down: true, key: dom_key(key), code: dom_code(evdev).to_string(), mods: mods_for_key(state, evdev, true), repeat });
 			glib::Propagation::Stop
 		});
 		let a = app.clone();
 		keys.connect_key_released(move |_, key, code, state| {
 			held.lock().unwrap().remove(&code);
-			a.send(Input::Key { down: false, key: dom_key(key), code: dom_code(code.saturating_sub(8)).to_string(), mods: mods_of(state), repeat: false });
+			let evdev = code.saturating_sub(8);
+			a.send(Input::Key { down: false, key: dom_key(key), code: dom_code(evdev).to_string(), mods: mods_for_key(state, evdev, false), repeat: false });
 		});
 	}
 	key_target.as_ref().add_controller(keys);
@@ -165,6 +210,9 @@ pub fn write_clipboard_to_gtk(text: &str) {
 
 pub fn run(mut spec: AppSpec) -> Result<(), String> {
 	gtk::init().map_err(|e| format!("GTK: {e}"))?;
+	if spec.dpr <= 0.0 {
+		spec.dpr = display_dpr();
+	}
 	let (etx, erx) = mpsc::channel::<AppEvent>();
 	let etx = Mutex::new(etx);
 	let wake: Arc<Mutex<Option<glib::SendWeakRef<gtk::Picture>>>> = Arc::new(Mutex::new(None));
@@ -187,7 +235,7 @@ pub fn run(mut spec: AppSpec) -> Result<(), String> {
 		crate::theme::apply_gtk_theme(&gtk::prelude::WidgetExt::display(&win), &desktop_theme);
 		let pic = gtk::Picture::new();
 		pic.add_css_class("vb-content");
-		pic.set_content_fit(gtk::ContentFit::Contain);
+		pic.set_content_fit(gtk::ContentFit::Fill);
 		pic.set_can_shrink(true);
 		pic.set_hexpand(true);
 		pic.set_vexpand(true);

@@ -324,6 +324,11 @@ export function frameSize(): number[] {
 	return [frameWidth, frameHeight];
 }
 
+export function requestDisplayResize(width: number, height: number): number[] {
+	const sz = machine().requestDisplayResize(width, height);
+	return [sz.width, sz.height];
+}
+
 export function videoDirty(): boolean {
 	return machine().isVideoDirty();
 }

@@ -267,21 +267,24 @@ fn dom_button(b: u32) -> u8 {
 
 fn wire_keys(widget: &impl IsA<gtk::Widget>, app: &AppHandle) {
 	let keys = gtk::EventControllerKey::new();
+	keys.set_propagation_phase(gtk::PropagationPhase::Capture);
 	let app2 = app.clone();
 	keys.connect_key_pressed(move |_, key, code, state| {
-		app2.send(Input::Key { down: true, key: native_window::dom_key(key), code: native_window::dom_code(code.saturating_sub(8)).to_string(), mods: mods(state), repeat: false });
+		let evdev = code.saturating_sub(8);
+		app2.send(Input::Key { down: true, key: native_window::dom_key(key), code: native_window::dom_code(evdev).to_string(), mods: native_window::mods_for_key(state, evdev, true), repeat: false });
 		glib::Propagation::Stop
 	});
 	let app3 = app.clone();
 	keys.connect_key_released(move |_, key, code, state| {
-		app3.send(Input::Key { down: false, key: native_window::dom_key(key), code: native_window::dom_code(code.saturating_sub(8)).to_string(), mods: mods(state), repeat: false });
+		let evdev = code.saturating_sub(8);
+		app3.send(Input::Key { down: false, key: native_window::dom_key(key), code: native_window::dom_code(evdev).to_string(), mods: native_window::mods_for_key(state, evdev, false), repeat: false });
 	});
 	widget.add_controller(keys);
 }
 
 fn new_picture() -> gtk::Picture {
 	let p = gtk::Picture::new();
-	p.set_content_fit(gtk::ContentFit::Contain);
+	p.set_content_fit(gtk::ContentFit::Fill);
 	p.set_can_shrink(true);
 	p.set_hexpand(true);
 	p.set_vexpand(true);

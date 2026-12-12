@@ -90,11 +90,11 @@ html[data-gtk-palette] #vibeos-root .vo-applications.vo-open {
 	.vibe-browser-menu
 ) {
 	padding: 4px 0;
-	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #262b34));
 	border-radius: 2px;
-	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #383c4a)));
+	background: var(--vgtk-color-menu_bg, var(--gtk-menu-bg, #2f343f));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
-	box-shadow: 0 1px 3px rgb(0 0 0 / 22%);
+	box-shadow: 0 2px 8px rgb(0 0 0 / 35%);
 	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	font-size: var(--gtk-font-size, 12px);
 	font-weight: var(--gtk-font-weight, 400);

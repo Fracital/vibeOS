@@ -4,6 +4,7 @@
 //! cannot move between threads. Frames come back through a shared buffer, input goes out
 //! through a channel, and both engines see the same keyboard and mouse path.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,7 @@ use crate::{EngineKind, RunOpts};
 enum Input {
 	Key(u8),
 	Mouse(i32, i32, u8),
+	Wheel(i32),
 	Pause(bool),
 	Screenshot(String),
 	SaveState(String),
@@ -70,12 +72,134 @@ fn evdev_to_set1(code: u32) -> Option<(bool, u8)> {
 	}
 }
 
-fn send_key(tx: &Sender<Input>, keycode: u32, release: bool) {
-	let Some((ext, sc)) = evdev_to_set1(keycode.saturating_sub(8)) else { return };
+const EVDEV_LCTRL: u32 = 29;
+const EVDEV_RCTRL: u32 = 97;
+const EVDEV_LSHIFT: u32 = 42;
+const EVDEV_RSHIFT: u32 = 54;
+const EVDEV_LALT: u32 = 56;
+const EVDEV_RALT: u32 = 100;
+
+fn is_modifier_evdev(evdev: u32) -> bool {
+	matches!(evdev, EVDEV_LCTRL | EVDEV_RCTRL | EVDEV_LSHIFT | EVDEV_RSHIFT | EVDEV_LALT | EVDEV_RALT)
+}
+
+fn push_evdev_scancode(out: &mut Vec<u8>, evdev: u32, release: bool) {
+	let Some((ext, sc)) = evdev_to_set1(evdev) else { return };
 	if ext {
-		let _ = tx.send(Input::Key(0xE0));
+		out.push(0xE0);
 	}
-	let _ = tx.send(Input::Key(if release { sc | 0x80 } else { sc }));
+	out.push(if release { sc | 0x80 } else { sc });
+}
+
+/// Tracks held evdev keys and modifier state for the GTK4 VM window so modifier combos
+/// (Ctrl+A/C/V/X/Z/S/F, Alt+F4, Shift+Arrows) always emit synchronized PS/2 Set-1 make/break
+/// sequences and never leave modifiers stuck after focus loss.
+#[derive(Default)]
+pub(crate) struct WindowKeyboardState {
+	held_modifiers: HashSet<u32>,
+	synthetic_modifiers: HashSet<u32>,
+	held_keys: HashSet<u32>,
+}
+
+impl WindowKeyboardState {
+	fn sync_modifier_group(&mut self, out: &mut Vec<u8>, active: bool, left: u32, right: u32) {
+		let left_held = self.held_modifiers.contains(&left);
+		let right_held = self.held_modifiers.contains(&right);
+		if active {
+			if !left_held && !right_held {
+				self.held_modifiers.insert(left);
+				self.synthetic_modifiers.insert(left);
+				push_evdev_scancode(out, left, false);
+			}
+		} else {
+			if left_held {
+				self.held_modifiers.remove(&left);
+				self.synthetic_modifiers.remove(&left);
+				push_evdev_scancode(out, left, true);
+			}
+			if right_held {
+				self.held_modifiers.remove(&right);
+				self.synthetic_modifiers.remove(&right);
+				push_evdev_scancode(out, right, true);
+			}
+		}
+	}
+
+	pub(crate) fn press(&mut self, gdk_keycode: u32, mods: gdk::ModifierType) -> Vec<u8> {
+		let evdev = gdk_keycode.saturating_sub(8);
+		if evdev_to_set1(evdev).is_none() {
+			return Vec::new();
+		}
+		let mut out = Vec::new();
+		if is_modifier_evdev(evdev) {
+			if self.held_modifiers.contains(&evdev) && !self.synthetic_modifiers.contains(&evdev) {
+				return out;
+			}
+			self.synthetic_modifiers.remove(&evdev);
+			if self.held_modifiers.insert(evdev) {
+				push_evdev_scancode(&mut out, evdev, false);
+			}
+			return out;
+		}
+		self.sync_modifier_group(&mut out, mods.contains(gdk::ModifierType::SHIFT_MASK), EVDEV_LSHIFT, EVDEV_RSHIFT);
+		self.sync_modifier_group(&mut out, mods.contains(gdk::ModifierType::CONTROL_MASK), EVDEV_LCTRL, EVDEV_RCTRL);
+		self.sync_modifier_group(&mut out, mods.contains(gdk::ModifierType::ALT_MASK), EVDEV_LALT, EVDEV_RALT);
+		self.held_keys.insert(evdev);
+		push_evdev_scancode(&mut out, evdev, false);
+		out
+	}
+
+	pub(crate) fn release(&mut self, gdk_keycode: u32, mods: gdk::ModifierType) -> Vec<u8> {
+		let evdev = gdk_keycode.saturating_sub(8);
+		if evdev_to_set1(evdev).is_none() {
+			return Vec::new();
+		}
+		let mut out = Vec::new();
+		if is_modifier_evdev(evdev) {
+			self.synthetic_modifiers.remove(&evdev);
+			if self.held_modifiers.remove(&evdev) {
+				push_evdev_scancode(&mut out, evdev, true);
+			}
+			return out;
+		}
+		self.held_keys.remove(&evdev);
+		push_evdev_scancode(&mut out, evdev, true);
+		let synth: Vec<u32> = self.synthetic_modifiers.iter().copied().collect();
+		for m in synth {
+			let still_down = match m {
+				EVDEV_LSHIFT | EVDEV_RSHIFT => mods.contains(gdk::ModifierType::SHIFT_MASK),
+				EVDEV_LCTRL | EVDEV_RCTRL => mods.contains(gdk::ModifierType::CONTROL_MASK),
+				EVDEV_LALT | EVDEV_RALT => mods.contains(gdk::ModifierType::ALT_MASK),
+				_ => false,
+			};
+			if !still_down {
+				self.synthetic_modifiers.remove(&m);
+				self.held_modifiers.remove(&m);
+				push_evdev_scancode(&mut out, m, true);
+			}
+		}
+		out
+	}
+
+	pub(crate) fn release_all(&mut self) -> Vec<u8> {
+		let mut out = Vec::new();
+		let keys: Vec<u32> = self.held_keys.drain().collect();
+		for k in keys {
+			push_evdev_scancode(&mut out, k, true);
+		}
+		let mods: Vec<u32> = self.held_modifiers.drain().collect();
+		self.synthetic_modifiers.clear();
+		for m in mods {
+			push_evdev_scancode(&mut out, m, true);
+		}
+		out
+	}
+}
+
+fn send_scancodes(tx: &Sender<Input>, bytes: &[u8]) {
+	for &b in bytes {
+		let _ = tx.send(Input::Key(b));
+	}
 }
 
 /// The guest thread: owns the engine, paces it to 60 frames a second, publishes frames.
@@ -114,6 +238,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 			match msg {
 				Input::Key(k) => e.key(k),
 				Input::Mouse(x, y, b) => e.mouse_abs(x, y, b),
+				Input::Wheel(notches) => e.mouse_wheel(notches),
 				Input::Pause(p) => paused = p,
 				Input::Screenshot(path) => {
 					let (w, h) = e.render(&mut px);
@@ -385,7 +510,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			action(app, "perf-compact", move || sm(OverlayMode::Compact));
 			let sm = set_overlay_mode.clone();
 			action(app, "perf-full", move || sm(OverlayMode::Full));
-			let (w_adj, sh_adj, bar_adj, st_adj, hdr_adj) = (win.clone(), shared.clone(), bar.clone(), status.clone(), header.clone());
+			let (w_adj, sh_adj, bar_adj, st_adj, hdr_adj, pic_adj) = (win.clone(), shared.clone(), bar.clone(), status.clone(), header.clone(), picture.clone());
 			action(app, "adjust-window-size", move || {
 				if w_adj.is_fullscreen() {
 					return;
@@ -398,7 +523,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 					(s.w, s.h)
 				};
 				if gw > 0 && gh > 0 {
-					let chrome_h = measure_window_chrome_height(&hdr_adj, &bar_adj, &st_adj, html_ui);
+					let chrome_h = measure_window_chrome_height(&w_adj, &pic_adj, &hdr_adj, &bar_adj, &st_adj, html_ui);
 					let (mon_w, mon_h) = monitor_size_for_window(Some(&w_adj));
 					let (tw, th) = compute_clamped_window_size(gw, gh, 0, chrome_h, mon_w, mon_h);
 					w_adj.set_default_size(tw, th);
@@ -408,25 +533,34 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			action(app, "quit", move || w.close());
 		}
 
-		// keyboard: every key goes to the guest except F12, which cycles the overlay
+		// keyboard: every key goes to the guest except plain F12, which cycles the overlay
+		let key_state = Arc::new(Mutex::new(WindowKeyboardState::default()));
 		let keys = gtk::EventControllerKey::new();
 		keys.set_propagation_phase(gtk::PropagationPhase::Capture);
 		{
-			let (t, om, sm) = (tx.clone(), overlay_mode.clone(), set_overlay_mode.clone());
-			keys.connect_key_pressed(move |_, key, code, _| {
-				if key == gdk::Key::F12 {
+			let (t, om, sm, ks) = (tx.clone(), overlay_mode.clone(), set_overlay_mode.clone(), key_state.clone());
+			keys.connect_key_pressed(move |_, key, code, state| {
+				let any_mod = state.intersects(
+					gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SHIFT_MASK,
+				);
+				if key == gdk::Key::F12 && !any_mod {
 					let next = OverlayMode::from_u8(om.load(Ordering::Relaxed)).next();
 					sm(next);
 					return glib::Propagation::Stop;
 				}
-				send_key(&t, code, false);
+				let bytes = ks.lock().unwrap().press(code, state);
+				send_scancodes(&t, &bytes);
 				glib::Propagation::Stop
 			});
-			let t = tx.clone();
-			keys.connect_key_released(move |_, key, code, _| {
-				if key != gdk::Key::F12 {
-					send_key(&t, code, true);
+			let (t, ks) = (tx.clone(), key_state.clone());
+			keys.connect_key_released(move |_, key, code, state| {
+				if key == gdk::Key::F12 && !state.intersects(
+					gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SHIFT_MASK,
+				) {
+					return;
 				}
+				let bytes = ks.lock().unwrap().release(code, state);
+				send_scancodes(&t, &bytes);
 			});
 		}
 		win.add_controller(keys);
@@ -437,12 +571,15 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		let page_geom: Arc<Mutex<Option<(f64, f64, f64, f64, f64, f64)>>> = Arc::new(Mutex::new(None));
 		let to_guest = {
 			let (pic, sh, pg) = (picture.clone(), shared.clone(), page_geom.clone());
-			move |x: f64, y: f64| -> (i32, i32) {
+			move |x: f64, y: f64| -> (i32, i32, bool) {
 				let (fw, fh) = {
 					let s = sh.lock().unwrap();
 					(s.w.max(1) as f64, s.h.max(1) as f64)
 				};
 				let (ww, wh) = (pic.width() as f64, pic.height() as f64);
+				if ww <= 0.0 || wh <= 0.0 {
+					return (0, 0, false);
+				}
 				let (mut x, mut y, mut bw, mut bh) = (x, y, ww, wh);
 				if let Some((pw, ph, cx, cy, cw, ch)) = *pg.lock().unwrap() {
 					// widget -> page (Contain fit), then page -> canvas box
@@ -453,28 +590,58 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				}
 				let scale = (bw / fw).min(bh / fh).max(1e-6);
 				let (ox, oy) = ((bw - fw * scale) / 2.0, (bh - fh * scale) / 2.0);
-				((((x - ox) / scale).clamp(0.0, fw - 1.0)) as i32, (((y - oy) / scale).clamp(0.0, fh - 1.0)) as i32)
+				let gx_f = (x - ox) / scale;
+				let gy_f = (y - oy) / scale;
+				let inside = gx_f >= 0.0 && gx_f < fw && gy_f >= 0.0 && gy_f < fh;
+				((gx_f.clamp(0.0, fw - 1.0)) as i32, (gy_f.clamp(0.0, fh - 1.0)) as i32, inside)
+			}
+		};
+		let cursor_hidden = Arc::new(std::sync::atomic::AtomicBool::new(false));
+		let set_guest_cursor_hidden = {
+			let (pic, ch) = (picture.clone(), cursor_hidden.clone());
+			move |hide: bool| {
+				if ch.swap(hide, Ordering::Relaxed) != hide {
+					if hide {
+						pic.set_cursor_from_name(Some("none"));
+					} else {
+						pic.set_cursor(None);
+					}
+				}
 			}
 		};
 		let motion = gtk::EventControllerMotion::new();
 		{
-			let (t, ms, tg) = (tx.clone(), mouse_state.clone(), to_guest.clone());
-			motion.connect_motion(move |_, x, y| {
-				let (gx, gy) = tg(x, y);
+			let (t, ms, tg, hide_cur) = (tx.clone(), mouse_state.clone(), to_guest.clone(), set_guest_cursor_hidden.clone());
+			motion.connect_enter(move |_, x, y| {
+				let (gx, gy, inside) = tg(x, y);
+				hide_cur(inside);
 				let mut m = ms.lock().unwrap();
 				*m = (gx, gy, m.2);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
+			});
+			let (t, ms, tg, hide_cur) = (tx.clone(), mouse_state.clone(), to_guest.clone(), set_guest_cursor_hidden.clone());
+			motion.connect_motion(move |_, x, y| {
+				let (gx, gy, inside) = tg(x, y);
+				hide_cur(inside);
+				let mut m = ms.lock().unwrap();
+				*m = (gx, gy, m.2);
+				let _ = t.send(Input::Mouse(gx, gy, m.2));
+			});
+			let hide_cur = set_guest_cursor_hidden.clone();
+			motion.connect_leave(move |_| {
+				hide_cur(false);
 			});
 		}
 		picture.add_controller(motion);
 		let click = gtk::GestureClick::new();
 		click.set_button(0);
 		{
-			let (t, ms, tg, pic) = (tx.clone(), mouse_state.clone(), to_guest.clone(), picture.clone());
+			let (t, ms, tg, pic, hide_cur) = (tx.clone(), mouse_state.clone(), to_guest.clone(), picture.clone(), set_guest_cursor_hidden.clone());
 			click.connect_pressed(move |g, _, x, y| {
 				pic.grab_focus();
 				let bit = match g.current_button() { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
-				let (gx, gy) = tg(x, y);
+				let (gx, gy, inside) = tg(x, y);
+				hide_cur(inside);
 				let mut m = ms.lock().unwrap();
 				*m = (gx, gy, m.2 | bit);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
@@ -482,13 +649,43 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			let (t, ms, tg) = (tx.clone(), mouse_state.clone(), to_guest.clone());
 			click.connect_released(move |g, _, x, y| {
 				let bit = match g.current_button() { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
-				let (gx, gy) = tg(x, y);
+				let (gx, gy, _) = tg(x, y);
 				let mut m = ms.lock().unwrap();
 				*m = (gx, gy, m.2 & !bit);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
 			});
 		}
 		picture.add_controller(click);
+		let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+		{
+			let t = tx.clone();
+			scroll.connect_scroll(move |c, _dx, dy| {
+				let raw = if c.unit() == gdk::ScrollUnit::Wheel { -dy } else { -dy / 40.0 };
+				let notches = if raw > 0.0 { raw.round().max(1.0) as i32 } else if raw < 0.0 { raw.round().min(-1.0) as i32 } else { 0 };
+				if notches != 0 {
+					let _ = t.send(Input::Wheel(notches));
+				}
+				glib::Propagation::Stop
+			});
+		}
+		picture.add_controller(scroll);
+		// Release held keys, modifiers, and mouse buttons when the window loses focus (e.g. Alt+Tab)
+		// so nothing stays stuck in the guest.
+		{
+			let (t, ks, ms, hide_cur) = (tx.clone(), key_state.clone(), mouse_state.clone(), set_guest_cursor_hidden.clone());
+			win.connect_is_active_notify(move |w| {
+				if !w.is_active() {
+					let bytes = ks.lock().unwrap().release_all();
+					send_scancodes(&t, &bytes);
+					let mut m = ms.lock().unwrap();
+					if m.2 != 0 {
+						m.2 = 0;
+						let _ = t.send(Input::Mouse(m.0, m.1, 0));
+					}
+					hide_cur(false);
+				}
+			});
+		}
 
 		// present the newest guest frame on every display frame
 		let last_gen = std::cell::Cell::new(0u64);
@@ -553,7 +750,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				drop(s);
 				if let Some((gw, gh)) = resized_guest {
 					if !w2.is_maximized() && !w2.is_fullscreen() {
-						let chrome_h = measure_window_chrome_height(&hdr2, &bar2, &st, html_ui);
+						let chrome_h = measure_window_chrome_height(&w2, pic, &hdr2, &bar2, &st, html_ui);
 						let (mon_w, mon_h) = monitor_size_for_window(Some(&w2));
 						let (tw, th) = compute_clamped_window_size(gw, gh, 0, chrome_h, mon_w, mon_h);
 						w2.set_default_size(tw, th);
@@ -762,6 +959,8 @@ fn monitor_size_for_window(win: Option<&gtk::ApplicationWindow>) -> (i32, i32) {
 }
 
 fn measure_window_chrome_height(
+	win: &gtk::ApplicationWindow,
+	pic: &gtk::Picture,
 	header: &gtk::HeaderBar,
 	bar: &gtk::PopoverMenuBar,
 	status: &gtk::Label,
@@ -770,7 +969,15 @@ fn measure_window_chrome_height(
 	let hh = header.height();
 	let bh = if bar.is_visible() { bar.height() } else { 0 };
 	let sh = if status.is_visible() { status.height() + 6 } else { 0 };
-	let measured = hh + bh + sh;
+	let sum_parts = hh + bh + sh;
+	// Prefer the actual rendered delta between window height and picture viewport height so
+	// headerbar borders, menubar padding, and statusbar margins are never under-counted.
+	let rendered_delta = if win.height() > 0 && pic.height() > 0 && win.height() > pic.height() {
+		win.height() - pic.height()
+	} else {
+		0
+	};
+	let measured = sum_parts.max(rendered_delta);
 	if measured > 0 {
 		measured
 	} else if html_ui {
@@ -813,5 +1020,59 @@ mod tests {
 		let ratio = vp_w / vp_h;
 		let expected = 1280.0 / 1024.0;
 		assert!((ratio - expected).abs() < 0.02, "aspect ratio drifted: {ratio} vs {expected}");
+	}
+
+	#[test]
+	fn ctrl_shortcuts_produce_exact_ps2_make_break_sequences() {
+		let mut ks = WindowKeyboardState::default();
+		// Press LCtrl (evdev 29 -> gdk keycode 37)
+		assert_eq!(ks.press(29 + 8, gdk::ModifierType::empty()), vec![0x1D]);
+		// Repeated LCtrl press while held must not spam 0x1D
+		assert!(ks.press(29 + 8, gdk::ModifierType::CONTROL_MASK).is_empty());
+
+		// Ctrl+A, Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+Z, Ctrl+S, Ctrl+F
+		let combos: &[(u32, u8)] = &[
+			(30, 0x1E), // A
+			(46, 0x2E), // C
+			(47, 0x2F), // V
+			(45, 0x2D), // X
+			(44, 0x2C), // Z
+			(31, 0x1F), // S
+			(33, 0x21), // F
+		];
+		for &(evdev, sc) in combos {
+			assert_eq!(ks.press(evdev + 8, gdk::ModifierType::CONTROL_MASK), vec![sc]);
+			assert_eq!(ks.release(evdev + 8, gdk::ModifierType::CONTROL_MASK), vec![sc | 0x80]);
+		}
+		// Release LCtrl
+		assert_eq!(ks.release(29 + 8, gdk::ModifierType::CONTROL_MASK), vec![0x9D]);
+	}
+
+	#[test]
+	fn ctrl_a_synthesizes_lctrl_when_held_before_focus() {
+		let mut ks = WindowKeyboardState::default();
+		// CONTROL_MASK is already set even though LCtrl press happened before window focus
+		assert_eq!(ks.press(30 + 8, gdk::ModifierType::CONTROL_MASK), vec![0x1D, 0x1E]);
+		// Releasing A while Ctrl is no longer held also releases synthetic LCtrl
+		assert_eq!(ks.release(30 + 8, gdk::ModifierType::empty()), vec![0x9E, 0x9D]);
+	}
+
+	#[test]
+	fn alt_f4_and_shift_arrows_emit_exact_scancodes_and_release_on_blur() {
+		let mut ks = WindowKeyboardState::default();
+		// Alt+F4: LAlt (evdev 56 -> 0x38) + F4 (evdev 62 -> 0x3E)
+		assert_eq!(ks.press(56 + 8, gdk::ModifierType::empty()), vec![0x38]);
+		assert_eq!(ks.press(62 + 8, gdk::ModifierType::ALT_MASK), vec![0x3E]);
+		assert_eq!(ks.release(62 + 8, gdk::ModifierType::ALT_MASK), vec![0xBE]);
+		assert_eq!(ks.release(56 + 8, gdk::ModifierType::ALT_MASK), vec![0xB8]);
+
+		// Shift+ArrowLeft (evdev 42 -> 0x2A, evdev 105 -> E0 4B)
+		assert_eq!(ks.press(42 + 8, gdk::ModifierType::empty()), vec![0x2A]);
+		assert_eq!(ks.press(105 + 8, gdk::ModifierType::SHIFT_MASK), vec![0xE0, 0x4B]);
+		assert_eq!(ks.release(105 + 8, gdk::ModifierType::SHIFT_MASK), vec![0xE0, 0xCB]);
+
+		// Focus loss releases still-held LShift cleanly
+		assert_eq!(ks.release_all(), vec![0xAA]);
+		assert!(ks.release_all().is_empty());
 	}
 }

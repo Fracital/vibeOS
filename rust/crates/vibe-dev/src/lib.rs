@@ -11,10 +11,12 @@ pub mod clock;
 pub mod device;
 pub mod disk;
 pub mod display;
+pub mod display_resize;
 pub mod dma;
 pub mod dos_extenders;
 pub mod dos_kernel;
 pub mod e1000;
+pub mod guest_mouse_sync;
 pub mod guest_windows;
 pub mod hle64;
 pub mod hpet;
@@ -38,3 +40,4 @@ pub mod win32k_hle;
 pub mod wisp_net;
 
 pub use machine::Machine;
+pub use mouse::modern_mouse_sync;

@@ -24,6 +24,7 @@ import { PRIORITY_BLOCKING } from './vmAssetScheduler';
 import { ensureVibeHotLoaded } from '../../dos/vibeHot';
 import { computePaintedVideoRect, mapClientToGuestCoords } from '../../dos/mouseSync';
 import { domCodeToPs2Scancodes, type GuestWindowInfo, type VibeDosSplashReleaseReason } from './vibeDosProtocol';
+import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 import type { WindowsBootSplashKind } from './osBootSplash';
 import type { RustRenderStats, RustWorkerEvent, RustWorkerRequest } from './vibeRustProtocol';
 
@@ -231,8 +232,10 @@ export class VibeRustSession implements VmSession {
 	private generation = 0;
 	private running = false;
 	private paused = false;
+	private focused = true;
 	private destroyed = false;
 	private keyboardEnabled = true;
+	private readonly keyTracker = new VmKeyboardTracker();
 	private mouseEnabled = true;
 	private audioMuted = true;
 	private guestMicDemanded = false;
@@ -602,19 +605,39 @@ export class VibeRustSession implements VmSession {
 		this.syncHostDomCursor(document.pointerLockElement !== canvas);
 		this.send({ type: 'invalidate' });
 
-		const onKey = (down: boolean) => (ev: KeyboardEvent): void => {
-			if (!this.keyboardEnabled || !this.worker || !this.running || this.paused) return;
-			if (ev.code === this.config.hostKey) return;
-			const codes = domCodeToPs2Scancodes(ev.code, !down);
-			if (!codes) return;
-			ev.preventDefault();
-			ev.stopPropagation();
-			this.sendBytes(codes);
+		if (container.tabIndex < 0) container.tabIndex = 0;
+
+		const isKeyTargetActive = (ev: KeyboardEvent): boolean => {
+			if (!this.keyboardEnabled || !this.worker || !this.running || this.paused) return false;
+			const activeEl = document.activeElement;
+			const inVm = this.focused || Boolean(activeEl && container.contains(activeEl));
+			if (!inVm) return false;
+			if (isEditableOrMenuTarget(ev.target) || isEditableOrMenuTarget(activeEl)) return false;
+			return true;
 		};
-		const keydown = onKey(true);
-		const keyup = onKey(false);
-		container.addEventListener('keydown', keydown);
-		container.addEventListener('keyup', keyup);
+		const hostKey = this.config.hostKey || 'ControlRight';
+		const keydown = (ev: KeyboardEvent): void => {
+			if (!isKeyTargetActive(ev)) return;
+			const res = this.keyTracker.handleKeyDown(ev, { hostKey });
+			if (res.handled) {
+				ev.preventDefault();
+				ev.stopPropagation();
+			}
+			if (res.codes.length > 0) this.sendBytes(res.codes);
+		};
+		const keyup = (ev: KeyboardEvent): void => {
+			const active = isKeyTargetActive(ev);
+			const res = this.keyTracker.handleKeyUp(ev, active, { hostKey });
+			if (res.handled) {
+				ev.preventDefault();
+				ev.stopPropagation();
+			}
+			if (res.codes.length > 0 && this.worker && this.running && !this.paused) {
+				this.sendBytes(res.codes);
+			}
+		};
+		window.addEventListener('keydown', keydown, true);
+		window.addEventListener('keyup', keyup, true);
 
 		// Outside Pointer Lock the host pointer's position goes to the worker in guest pixels, which
 		// puts it into the guest's own cursor position (vibeRustGuestPointer.ts), so the guest
@@ -657,6 +680,7 @@ export class VibeRustSession implements VmSession {
 			// Explicitly fold in ev.button on down/up so synthetic/touch/scrollbar clicks never lose button state.
 			let nextButtons = typeof ev.buttons === 'number' ? ev.buttons & 7 : this.buttons;
 			if (ev.type === 'pointerdown') {
+				container.focus({ preventScroll: true });
 				nextButtons |= pointerButtonBit(ev.button);
 			} else if (ev.type === 'pointerup') {
 				nextButtons &= ~pointerButtonBit(ev.button);
@@ -685,6 +709,10 @@ export class VibeRustSession implements VmSession {
 			this.buttons = 0;
 			if (live()) this.send({ type: 'mouseButton', buttons: 0 });
 		};
+		const releaseOnBlur = (): void => {
+			releaseButtons();
+			this.releaseAllHeldKeys();
+		};
 		const onWheel = (ev: WheelEvent): void => {
 			if (!live()) return;
 			ev.preventDefault();
@@ -706,11 +734,11 @@ export class VibeRustSession implements VmSession {
 		};
 		document.addEventListener('mousemove', sendLockedMove);
 		document.addEventListener('pointerlockchange', onPointerLockChange);
-		window.addEventListener('blur', releaseButtons);
+		window.addEventListener('blur', releaseOnBlur);
 		const cv = canvas;
 		this.cleanup.push(() => {
-			container.removeEventListener('keydown', keydown);
-			container.removeEventListener('keyup', keyup);
+			window.removeEventListener('keydown', keydown, true);
+			window.removeEventListener('keyup', keyup, true);
 			cv.removeEventListener('pointermove', onMove);
 			cv.removeEventListener('pointerdown', onButtons);
 			cv.removeEventListener('pointerup', onButtons);
@@ -719,7 +747,7 @@ export class VibeRustSession implements VmSession {
 			cv.removeEventListener('contextmenu', onContext);
 			document.removeEventListener('mousemove', sendLockedMove);
 			document.removeEventListener('pointerlockchange', onPointerLockChange);
-			window.removeEventListener('blur', releaseButtons);
+			window.removeEventListener('blur', releaseOnBlur);
 		});
 	}
 
@@ -782,6 +810,13 @@ export class VibeRustSession implements VmSession {
 		this.stopWorker();
 		vibeBoxStore.setState(this.vmId, 'aborted');
 		this.callbacks.onError?.(msg);
+	}
+
+	private releaseAllHeldKeys(): void {
+		const codes = this.keyTracker.releaseAll();
+		if (codes.length > 0 && this.worker && this.running && !this.paused) {
+			this.sendBytes(codes);
+		}
 	}
 
 	private sendBytes(codes: number[]): void {
@@ -885,6 +920,7 @@ export class VibeRustSession implements VmSession {
 	setKeyboardEnabled(enabled: boolean): void {
 		if (this.fb) return this.fb.setKeyboardEnabled(enabled);
 		this.keyboardEnabled = enabled;
+		if (!enabled) this.releaseAllHeldKeys();
 	}
 
 	setMouseEnabled(enabled: boolean): void {
@@ -955,7 +991,12 @@ export class VibeRustSession implements VmSession {
 	}
 
 	setFocused(focused: boolean): void {
-		this.fb?.setFocused(focused);
+		if (this.fb) {
+			this.fb.setFocused(focused);
+			return;
+		}
+		this.focused = focused;
+		if (!focused) this.releaseAllHeldKeys();
 	}
 
 	setVisible(visible: boolean): void {

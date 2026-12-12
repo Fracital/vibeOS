@@ -140,18 +140,84 @@ fn is_fp(ins: &Instruction) -> bool {
 	})
 }
 
+/// Features advertised by cpuid.rs (plus baseline x86/x64/x87).
+fn advertised_feature(f: CpuidFeature) -> bool {
+	use CpuidFeature::*;
+	matches!(
+		f,
+		INTEL8086
+			| INTEL8086_ONLY
+			| INTEL186
+			| INTEL286
+			| INTEL286_ONLY
+			| INTEL386
+			| INTEL386_ONLY
+			| INTEL486
+			| MULTIBYTENOP
+			| CPUID
+			| CMOV
+			| CX8
+			| CMPXCHG16B
+			| TSC
+			| RDTSCP
+			| MSR
+			| SEP
+			| SYSCALL
+			| PAUSE
+			| CLFSH
+			| CLFLUSHOPT
+			| CLWB
+			| FXSR
+			| XSAVE
+			| XSAVEOPT
+			| XSAVEC
+			| XSAVES
+			| FPU
+			| FPU287
+			| FPU287XL_ONLY
+			| FPU387
+			| FPU387SL_ONLY
+			| MMX
+			| SSE
+			| SSE2
+			| SSE3
+			| SSSE3
+			| SSE4_1
+			| SSE4_2
+			| POPCNT
+			| LZCNT
+			| MOVBE
+			| BMI1
+			| BMI2
+			| ADX
+			| AES
+			| PCLMULQDQ
+			| SHA
+			| AVX
+			| AVX2
+			| FMA
+			| F16C
+			| RDRAND
+			| RDSEED
+			| RDPID
+			| FSGSBASE
+			| INVPCID
+			| SMAP
+			| PREFETCHW
+			| X64
+			| MONITOR
+	)
+}
+
 /// Extensions cpuid.rs does not report (AVX-512 and its VEX opmask instructions, VAES and
-/// VPCLMULQDQ on YMM, SVM, MONITORX, CLZERO, SSE4A, CET shadow stacks): the modelled CPU
-/// raises a plain #UD for them, which is not an interpreter gap.
+/// VPCLMULQDQ on YMM, GFNI, FMA4, XOP, 3DNow, RTM/HLE, PKU, VMX, SGX, WAITPKG, SVM,
+/// MONITORX, CLZERO, SSE4A, CET shadow stacks, AMX, etc.): the modelled CPU raises a plain
+/// #UD for them, which is not an interpreter gap.
 fn not_advertised(ins: &Instruction) -> bool {
-	ins.encoding() == iced_x86::EncodingKind::EVEX
-		|| ins.cpuid_features().iter().any(|f| {
-			let n = format!("{f:?}");
-			matches!(f, CpuidFeature::VAES | CpuidFeature::VPCLMULQDQ | CpuidFeature::MONITORX | CpuidFeature::CLZERO | CpuidFeature::SSE4A | CpuidFeature::CET_SS)
-				|| n.starts_with("AVX512")
-				|| n.contains("SVM")
-				|| n.contains("SKINIT")
-		})
+	matches!(
+		ins.encoding(),
+		iced_x86::EncodingKind::EVEX | iced_x86::EncodingKind::XOP | iced_x86::EncodingKind::D3NOW
+	) || ins.cpuid_features().iter().any(|&f| !advertised_feature(f))
 }
 
 impl<'a, B: Bus> Ctx<'a, B> {
@@ -410,7 +476,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			Iret | Iretd | Iretq => self.iret(),
 			In | Out | Insb | Insw | Insd | Outsb | Outsw | Outsd => self.port_io(m),
 			Cli | Sti | Hlt | Pushf | Pushfd | Pushfq | Popf | Popfd | Popfq => self.flag_ops(m),
-			Lgdt | Lidt | Sgdt | Sidt | Lldt | Sldt | Ltr | Str | Lmsw | Smsw | Clts | Invlpg | Wbinvd | Invd | Clflush | Clflushopt
+			Lgdt | Lidt | Sgdt | Sidt | Lldt | Sldt | Ltr | Str | Lmsw | Smsw | Clts | Invlpg | Wbinvd | Wbnoinvd | Invd | Clflush | Clflushopt
 			| Lar | Lsl | Verr | Verw | Arpl => self.desc_ops(m),
 			Cpuid | Rdtsc | Rdtscp | Rdmsr | Wrmsr | Rdpmc | Sysenter | Sysexit | Sysexitq | Syscall | Sysret | Sysretq | Swapgs | Xgetbv | Xsetbv
 			| Bound | Enter | Ud0 | Ud1 | Ud2 | Rdrand | Rdseed | Rdpid | Monitor | Mwait | Stac | Clac | Invpcid | Rdfsbase | Rdgsbase
@@ -423,10 +489,10 @@ impl<'a, B: Bus> Ctx<'a, B> {
 	/// The last arm of exec's dispatch: FPU, MMX and SSE instructions go to the FPU module,
 	/// anything else is unimplemented.
 	pub(super) fn fp_or_unimplemented(&mut self) -> Result<(), Fault> {
-		if is_fp(&self.ins) {
-			self.fp_exec()
-		} else if not_advertised(&self.ins) {
+		if not_advertised(&self.ins) {
 			Err(fault(vector::UD))
+		} else if is_fp(&self.ins) {
+			self.fp_exec()
 		} else {
 			Err(unimplemented())
 		}

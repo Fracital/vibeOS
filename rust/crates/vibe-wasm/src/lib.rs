@@ -953,13 +953,7 @@ pub unsafe extern "C" fn vibe_input_state3(h: *mut Host) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_request_display_resize(h: *mut Host, width: u32, height: u32) -> u32 {
 	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
-	let aligned_w = ((width + 4) / 8 * 8).clamp(640, 2560);
-	let aligned_h = ((height + 1) / 2 * 2).clamp(480, 1600);
-	let hw = &mut m.board.hw;
-	let (w, hh) = hw.svga.set_preferred_display_size(aligned_w, aligned_h);
-	hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
-	let bpp = if hw.svga.is_enabled() && hw.svga.bpp >= 16 { hw.svga.bpp } else { 32 };
-	hw.vmm_dev.set_display_change_request(&mut hw.irq, w, hh, bpp, 0);
+	let (w, hh) = m.request_display_resize(width, height);
 	(w << 16) | hh
 }
 

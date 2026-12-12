@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { registerHooks } from 'node:module';
+import { gzipSync } from 'node:zlib';
 
 registerHooks({
 	resolve(specifier, context, next) {
@@ -279,4 +280,111 @@ test('pre-CSS browsers: IE 2 gets <style> blocks removed, IE 4 keeps them', () =
 	assert.ok(ie2.includes('Example'));
 	const ie4 = latin1(rp.transformResponse(resp, { requestUrl: 'http://example.com/', retro: true }).body);
 	assert.ok(ie4.includes('system-ui'));
+});
+
+test('google.com images for IE: apex canonicalization, protocol-relative URLs, lazy data-src, webp transcode, gzip, and 302', async () => {
+	// 1. Bare google.com/ homepage injects <base href="http://www.google.com/"> so /images/logo.gif resolves to www.google.com
+	const apexHome = await rp.fetchForGuest(
+		{ method: 'GET', url: 'http://google.com/', headers: { 'user-agent': IE4 } },
+		async () => {
+			throw new Error('unexpected fetch');
+		}
+	);
+	const apexHtml = latin1(apexHome.body);
+	assert.ok(apexHtml.includes('<base href="http://www.google.com/">'));
+	assert.ok(apexHtml.includes('<img src="/images/logo.gif"'));
+
+	// 2. Direct bare google.com/images/logo.gif canonicalizes to www.google.com and strips webp/avif + accept-encoding
+	const seenReqs = [];
+	const gifBytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0]);
+	const logoResp = await rp.fetchForGuest(
+		{
+			method: 'GET',
+			url: 'http://google.com/images/logo.gif',
+			headers: {
+				'user-agent': IE4,
+				accept: 'image/avif, image/webp, image/apng, image/svg+xml, image/*, */*;q=0.8',
+				'accept-encoding': 'gzip, deflate, br',
+			},
+		},
+		async (req) => {
+			seenReqs.push(req);
+			return {
+				status: 200,
+				statusText: 'OK',
+				headers: { 'content-type': 'image/gif', 'content-encoding': 'gzip' },
+				body: new Uint8Array(gzipSync(gifBytes)),
+			};
+		}
+	);
+	assert.equal(seenReqs[0].url, 'https://www.google.com/images/logo.gif');
+	assert.equal(seenReqs[0].headers['accept-encoding'], undefined);
+	assert.equal(seenReqs[0].headers['accept'].includes('image/webp'), false);
+	assert.equal(seenReqs[0].headers['accept'].includes('image/avif'), false);
+	assert.equal(seenReqs[0].headers['accept'].includes('image/svg+xml'), false);
+	assert.equal(logoResp.headers['content-encoding'], undefined);
+	assert.deepEqual(Array.from(logoResp.body), Array.from(gifBytes));
+
+	// 3. HTML with protocol-relative //www.google.com and //encrypted-tbn0.gstatic.com + lazy data-src + srcset-only
+	const googleHtml =
+		'<html><body>' +
+		'<img src="//www.google.com/images/branding/googlelogo/1x/googlelogo_color_272x92dp.png" loading="lazy">' +
+		'<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="https://encrypted-tbn0.gstatic.com/images?q=tbn:abc">' +
+		'<img srcset="//encrypted-tbn0.gstatic.com/thumb.webp 1x, //encrypted-tbn0.gstatic.com/thumb.jpg 2x">' +
+		'<style>.bg{background:url(//www.google.com/images/bg.png)}</style>' +
+		'</body></html>';
+	const htmlOut = rp.transformResponse(
+		{
+			status: 200,
+			statusText: 'OK',
+			headers: { 'content-type': 'text/html; charset=utf-8' },
+			body: enc(googleHtml),
+		},
+		{ requestUrl: 'http://www.google.com/imghp', retro: true }
+	);
+	const outText = latin1(htmlOut.body);
+	assert.ok(outText.includes('src="http://www.google.com/images/branding/googlelogo/1x/googlelogo_color_272x92dp.png"'));
+	assert.ok(outText.includes('src="http://encrypted-tbn0.gstatic.com/images?q=tbn:abc"'));
+	assert.ok(outText.includes('src="http://encrypted-tbn0.gstatic.com/thumb.jpg"'));
+	assert.ok(outText.includes('url(http://www.google.com/images/bg.png)'));
+	assert.equal(outText.includes('loading='), false);
+
+	// 4. Server returning image/webp from encrypted-tbn0.gstatic.com is transcoded to image/png for IE
+	const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	let transcodedMime = null;
+	const webpResp = await rp.fetchForGuest(
+		{
+			method: 'GET',
+			url: 'http://encrypted-tbn0.gstatic.com/images?q=tbn:xyz',
+			headers: { 'user-agent': 'Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 6.1; Trident/4.0)' },
+		},
+		async () => ({
+			status: 200,
+			statusText: 'OK',
+			headers: { 'content-type': 'image/webp' },
+			body: new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+		}),
+		{
+			imageTranscoder: async (_body, ct) => {
+				transcodedMime = ct;
+				return { body: fakePng, contentType: 'image/png' };
+			},
+		}
+	);
+	assert.equal(transcodedMime, 'image/webp');
+	assert.equal(webpResp.headers['content-type'], 'image/png');
+	assert.deepEqual(Array.from(webpResp.body), Array.from(fakePng));
+
+	// 5. 302 redirect with protocol-relative or https Location rewrites cleanly to http://
+	const redir = await rp.fetchForGuest(
+		{ method: 'GET', url: 'http://www.google.com/imgres', headers: { 'user-agent': IE4 } },
+		async () => ({
+			status: 302,
+			statusText: 'Found',
+			headers: { location: '//encrypted-tbn0.gstatic.com/images?q=tbn:redir' },
+			body: new Uint8Array(0),
+		})
+	);
+	assert.equal(redir.status, 302);
+	assert.equal(redir.headers.location, 'http://encrypted-tbn0.gstatic.com/images?q=tbn:redir');
 });

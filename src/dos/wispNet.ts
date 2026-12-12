@@ -494,6 +494,7 @@ function defaultProxyHttpFetcher(req: ProxyHttpRequest): Promise<ProxyHttpRespon
 			statusText: resp.statusText || 'OK',
 			headers: respHeaders,
 			body,
+			...(resp.url ? { url: resp.url } : {}),
 		};
 	};
 
@@ -2334,9 +2335,10 @@ export class WispNetworkStack {
 			if (HOP_BY_HOP_HEADERS.has(key)) continue;
 			if (key === 'content-type') hasContentType = true;
 			let val = rawVal;
-			// Rewrite https:// redirects to http:// so 16-bit browsers follow them through 10.0.2.2:8080.
-			if (key === 'location' && /^https:\/\//i.test(val)) {
-				val = 'http://' + val.slice(8);
+			// Rewrite https:// and protocol-relative // redirects to http:// so 16-bit browsers follow them through 10.0.2.2:8080.
+			if (key === 'location') {
+				if (/^https:\/\//i.test(val)) val = 'http://' + val.slice(8);
+				else if (val.startsWith('//')) val = 'http:' + val;
 			}
 			if (key === 'set-cookie') {
 				// fetch joins repeated Set-Cookie headers with ", "; split them back apart

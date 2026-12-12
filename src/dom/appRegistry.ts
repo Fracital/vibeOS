@@ -222,15 +222,24 @@ export const iconSrcset = (icon: string): string => {
 export const setIconImage = (image: HTMLImageElement, icon: string): void => {
 	const candidates = iconCandidates(icon);
 	let index = 0;
+	const apply = (candidate: string, keepExistingSrcset: boolean): void => {
+		const url = iconUrl(candidate);
+		if (!keepExistingSrcset || !image.srcset) {
+			const sources = iconSrcset(candidate);
+			if (sources) image.srcset = sources;
+			else image.removeAttribute('srcset');
+		}
+		image.src = url;
+	};
 	image.onerror = () => {
 		index++;
 		if (index >= candidates.length) {
 			image.onerror = null;
 			return;
 		}
-		image.src = iconUrl(candidates[index]);
+		apply(candidates[index], false);
 	};
-	image.src = iconUrl(candidates[0]);
+	apply(candidates[0], true);
 };
 
 // All text/* and text-based application/* types inherit text/plain via

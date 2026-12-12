@@ -376,7 +376,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				self.cpu.sys.flush_page(a);
 				Ok(())
 			}
-			Wbinvd | Invd => self.need_cpl0(),
+			Wbinvd | Wbnoinvd | Invd => self.need_cpl0(),
 			Clflush | Clflushopt => Ok(()),
 			Lar | Lsl | Verr | Verw => {
 				if !self.protected() || self.v86() {

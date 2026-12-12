@@ -399,6 +399,13 @@ export async function stompFetch(url: string, init: StompFetchInit = {}): Promis
 				continue;
 			}
 		}
+		if (!res.url) {
+			try {
+				Object.defineProperty(res, 'url', { value: currentUrl, configurable: true });
+			} catch {
+				// Ignore non-configurable url property on native Response implementations.
+			}
+		}
 		return res;
 	}
 	throw new Error(`stompFetch: too many redirects for ${url}`);

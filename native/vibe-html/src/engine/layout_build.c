@@ -21,6 +21,7 @@ void layout_ctx_init(LayoutCtx *ctx)
     memset(ctx, 0, sizeof(*ctx));
     ctx->scrollbar_default_w = 12.0f;
     ctx->scrollbar_min_thumb = 0.0f;
+    ctx->dpr = 1.0f;
     ctx->relaxed_boundaries = 1;
     ctx->ua_canvas_w = 300.0f;  ctx->ua_canvas_h = 150.0f;
     ctx->ua_input_text_w = 153.0f; ctx->ua_input_text_h = 21.0f;
@@ -343,6 +344,128 @@ static char *inline_svg_url(Box *b)
     return url;
 }
 
+static float parse_sizes_px(const char *sizes, size_t len)
+{
+    if (!sizes || !len) return 0.0f;
+    const char *p = sizes, *end = sizes + len;
+    while (p < end) {
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',')) p++;
+        if (p >= end) break;
+        /* skip optional media condition in parentheses */
+        if (*p == '(') {
+            int depth = 1;
+            p++;
+            while (p < end && depth > 0) {
+                if (*p == '(') depth++;
+                else if (*p == ')') depth--;
+                p++;
+            }
+            while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+        }
+        char buf[64];
+        size_t n = 0;
+        while (p < end && *p != ',' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && n + 1 < sizeof(buf))
+            buf[n++] = *p++;
+        buf[n] = 0;
+        char *ep = NULL;
+        float v = strtof(buf, &ep);
+        if (ep && ep > buf && v > 0.0f) {
+            if (!*ep || !strcmp(ep, "px")) return v;
+            if (!strcmp(ep, "rem") || !strcmp(ep, "em")) return v * 16.0f;
+        }
+        while (p < end && *p != ',') p++;
+    }
+    return 0.0f;
+}
+
+/* Picks the best candidate URL from an <img> srcset attribute for the box's CSS size and dpr.
+ * Supports both width descriptors (44w) and pixel density descriptors (2x). Writes the chosen
+ * URL (malloc'd) and its effective density (to keep intrinsic CSS size stable), or returns NULL. */
+static char *select_img_srcset(const Box *b, const LayoutCtx *ctx, const char *srcset, size_t len, float *out_density)
+{
+    if (!srcset || !len) return NULL;
+    float dpr = ctx && ctx->dpr > 0.0f ? ctx->dpr : 1.0f;
+    size_t slen = 0;
+    const char *sizes = elem_attr(b->node, "sizes", &slen);
+    float css_w = parse_sizes_px(sizes, slen);
+    if (css_w <= 0.0f && b->style) {
+        if (b->style->width.kind == CSS_LEN_VALUE && b->style->width.pct == 0.0f && b->style->width.px > 0.0f)
+            css_w = b->style->width.px;
+        else if (b->style->height.kind == CSS_LEN_VALUE && b->style->height.pct == 0.0f && b->style->height.px > 0.0f)
+            css_w = b->style->height.px;
+    }
+    if (css_w <= 0.0f) {
+        if (b->attr_w > 0.0f) css_w = b->attr_w;
+        else if (b->attr_h > 0.0f) css_w = b->attr_h;
+    }
+
+    const char *best_url = NULL;
+    size_t best_ulen = 0;
+    float best_val = 0.0f;
+    int best_is_w = 0;
+
+    const char *best_ge_url = NULL;
+    size_t best_ge_ulen = 0;
+    float best_ge_val = 1e30f;
+    int best_ge_is_w = 0;
+
+    const char *p = srcset, *end = srcset + len;
+    while (p < end) {
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',')) p++;
+        if (p >= end) break;
+        const char *u0 = p;
+        int is_data = (size_t) (end - p) > 5 && !strncasecmp(p, "data:", 5);
+        while (p < end && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && (is_data || *p != ',')) p++;
+        const char *u1 = p;
+        while (u1 > u0 && u1[-1] == ',') u1--;
+        size_t ulen = (size_t) (u1 - u0);
+
+        float val = 1.0f;
+        int is_w = 0;
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+        if (p < end && *p != ',') {
+            char dbuf[64];
+            size_t dn = 0;
+            while (p < end && *p != ',' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && dn + 1 < sizeof(dbuf))
+                dbuf[dn++] = *p++;
+            dbuf[dn] = 0;
+            char *ep = NULL;
+            float dv = strtof(dbuf, &ep);
+            if (ep && ep > dbuf && dv > 0.0f) {
+                if (*ep == 'w' || *ep == 'W') { val = dv; is_w = 1; }
+                else if (*ep == 'x' || *ep == 'X') { val = dv; is_w = 0; }
+            }
+        }
+        while (p < end && *p != ',') p++;
+        if (p < end && *p == ',') p++;
+        if (!ulen) continue;
+
+        float target = is_w ? (css_w > 0.0f ? css_w * dpr : 48.0f * dpr) : dpr;
+        if (val >= target - 0.01f && val < best_ge_val) {
+            best_ge_url = u0; best_ge_ulen = ulen; best_ge_val = val; best_ge_is_w = is_w;
+        }
+        if (val > best_val) {
+            best_url = u0; best_ulen = ulen; best_val = val; best_is_w = is_w;
+        }
+    }
+
+    const char *pick_url = best_ge_url ? best_ge_url : best_url;
+    size_t pick_len = best_ge_url ? best_ge_ulen : best_ulen;
+    float pick_val = best_ge_url ? best_ge_val : best_val;
+    int pick_is_w = best_ge_url ? best_ge_is_w : best_is_w;
+    if (!pick_url || !pick_len) return NULL;
+
+    char *out = malloc(pick_len + 1);
+    if (!out) return NULL;
+    memcpy(out, pick_url, pick_len);
+    out[pick_len] = 0;
+    if (out_density) {
+        if (pick_is_w) *out_density = (css_w > 0.0f && pick_val > 0.0f) ? (pick_val / css_w) : 1.0f;
+        else *out_density = pick_val > 0.0f ? pick_val : 1.0f;
+    }
+    return out;
+}
+
 /* Returns 1 when intrinsic_w/h came from widget_size (already zoomed). */
 static int replaced_intrinsics_unzoomed(LayoutTree *t, Box *b)
 {
@@ -354,6 +477,8 @@ static int replaced_intrinsics_unzoomed(LayoutTree *t, Box *b)
         size_t len = 0;
         const char *src = tag == LXB_TAG_IMG ? elem_attr(b->node, "src", &len) : NULL;
         float w = 0, h = 0;
+        float density = 1.0f;
+        int used_srcset = 0;
         char key[512];
         if (b->style && b->style->content.kind == CSS_CONTENT_URL && b->style->content.str) {
             /* content: url(...) replaces the image: resolved against its stylesheet, root-relative */
@@ -362,13 +487,40 @@ static int replaced_intrinsics_unzoomed(LayoutTree *t, Box *b)
         }
         if (tag == LXB_TAG_SVG) {
             b->src = inline_svg_url(b);
-        } else if (src && len) {
-            char *s = malloc(len + 1);
-            if (s) { memcpy(s, src, len); s[len] = 0; }
-            b->src = s;
+        } else {
+            if (tag == LXB_TAG_IMG && src != key) {
+                size_t sslen = 0;
+                const char *srcset = elem_attr(b->node, "srcset", &sslen);
+                if (srcset && sslen) {
+                    char *chosen = select_img_srcset(b, ctx, srcset, sslen, &density);
+                    if (chosen) {
+                        b->src = chosen;
+                        used_srcset = 1;
+                    }
+                }
+            }
+            if (!b->src && src && len) {
+                char *s = malloc(len + 1);
+                if (s) { memcpy(s, src, len); s[len] = 0; }
+                b->src = s;
+            }
         }
         if (b->src && ctx->image_size) {
-            if (!ctx->image_size(ctx->user, b->src, ctx->base_url, &w, &h)) w = h = 0;
+            if (!ctx->image_size(ctx->user, b->src, ctx->base_url, &w, &h)) {
+                w = h = 0;
+                if (used_srcset && src && len) {
+                    free(b->src);
+                    char *s = malloc(len + 1);
+                    if (s) { memcpy(s, src, len); s[len] = 0; }
+                    b->src = s;
+                    density = 1.0f;
+                    if (b->src && !ctx->image_size(ctx->user, b->src, ctx->base_url, &w, &h)) w = h = 0;
+                }
+            }
+        }
+        if (density > 0.0f && density != 1.0f && w > 0.0f && h > 0.0f) {
+            w /= density;
+            h /= density;
         }
         size_t on_len = 0;
         if (w <= 0 && h <= 0 && tag == LXB_TAG_IMG && ctx->image_error &&

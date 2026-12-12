@@ -23,6 +23,15 @@ export interface RetroFetchResponse {
 
 export type RetroFetcher = (req: RetroFetchRequest) => Promise<RetroFetchResponse>;
 
+export type RetroImageTranscoder = (
+	body: Uint8Array,
+	contentType: string
+) => Promise<{ body: Uint8Array; contentType: string } | null>;
+
+export interface RetroFetchOptions {
+	imageTranscoder?: RetroImageTranscoder;
+}
+
 // Google, DuckDuckGo lite and many CDNs gate on the User-Agent; this one gets full markup.
 export const MODERN_USER_AGENT =
 	'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -52,17 +61,66 @@ export function isPreCssUserAgent(ua: string | undefined): boolean {
 	return /^Mozilla\/[1-3]\./.test(ua) && !/compatible|Gecko|AppleWebKit|Opera/.test(ua);
 }
 
+// Detects any version of Internet Explorer (IE 2 through IE 11). None of them decode WebP or AVIF.
+export function isIeUserAgent(ua: string | undefined): boolean {
+	if (!ua) return false;
+	return /MSIE \d+\.|Trident\//i.test(ua);
+}
+
+// IE 8 and earlier (plus all retro browsers) cannot render SVG images.
+export function supportsSvgUserAgent(ua: string | undefined): boolean {
+	if (isRetroUserAgent(ua)) return false;
+	if (!ua) return false;
+	const m = /MSIE (\d+)\./.exec(ua);
+	if (m) return Number(m[1]) >= 9;
+	return true;
+}
+
 export function upgradeToHttps(url: string): string {
 	return /^http:\/\//i.test(url) ? 'https://' + url.slice(7) : url;
 }
 
 export function rewriteHttpsUrl(url: string): string {
-	return /^https:\/\//i.test(url) ? 'http://' + url.slice(8) : url;
+	if (/^https:\/\//i.test(url)) return 'http://' + url.slice(8);
+	if (url.startsWith('//')) return 'http:' + url;
+	return url;
 }
 
-// Rewrites absolute https URLs in HTML, CSS or script text, including the JSON-escaped form.
+// Rewrites absolute https URLs and protocol-relative // URLs in HTML, CSS or script text,
+// including the JSON-escaped form.
 export function rewriteHttpsLinks(text: string): string {
-	return text.replace(/https:\/\//gi, 'http://').replace(/https:\\\/\\\//gi, 'http:\\/\\/');
+	return text
+		.replace(/https:\/\//gi, 'http://')
+		.replace(/https:\\\/\\\//gi, 'http:\\/\\/')
+		.replace(
+			/\b(src|href|action|background|poster|data-src|data-iurl|data-original|data-lazy-src)\s*=\s*(["'])\/\//gi,
+			'$1=$2http://'
+		)
+		.replace(
+			/\b(src|href|action|background|poster|data-src|data-iurl|data-original|data-lazy-src)\s*=\s*\/\//gi,
+			'$1=http://'
+		)
+		.replace(/url\(\s*(["']?)\/\//gi, 'url($1http://');
+}
+
+// Google returns 404 for /images/logo.gif and other static assets on the bare apex domain
+// (google.com) while serving them on www.google.com.
+export function canonicalizeGoogleAssetUrl(url: string): string {
+	try {
+		const u = new URL(url);
+		const host = u.hostname.toLowerCase();
+		if (
+			isGoogleHost(host) &&
+			!host.startsWith('www.') &&
+			(u.pathname.startsWith('/images/') || u.pathname.startsWith('/logos/') || u.pathname === '/favicon.ico')
+		) {
+			u.hostname = 'www.' + host;
+			return u.href;
+		}
+		return url;
+	} catch {
+		return url;
+	}
 }
 
 function hostOf(url: string): string {
@@ -211,12 +269,17 @@ export function isGoogleHomePath(url: string): boolean {
 // The modern Google homepage is about 250 KB of script driven markup; old browsers get the
 // classic logo (the day's doodle can be a 240 KB animated GIF) and a plain search
 // form posting to /search.
-export function renderGoogleHomeHtml(): string {
+export function renderGoogleHomeHtml(host?: string): string {
 	const logo = GOOGLE_LOGO_PATH;
 	const alt = 'Google';
+	const normalizedHost = host?.toLowerCase();
+	const baseTag =
+		normalizedHost && isGoogleHost(normalizedHost) && !normalizedHost.startsWith('www.')
+			? `<base href="http://www.${escapeHtml(normalizedHost)}/">`
+			: '';
 	return [
 		'<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN">',
-		'<html><head><title>Google</title></head>',
+		`<html><head>${baseTag}<title>Google</title></head>`,
 		'<body bgcolor="#ffffff" text="#000000" link="#0000cc" vlink="#551a8b">',
 		'<center><br><br>',
 		`<img src="${escapeHtml(logo)}" width="276" height="110" alt="${escapeHtml(alt)}"><br><br>`,
@@ -315,8 +378,51 @@ function encodeLatin1(text: string): Uint8Array {
 	return out;
 }
 
-// Removes markup old browsers render as garbage or that pops script error dialogs, and makes
-// noscript fallbacks visible since scripts no longer run.
+function readAttrValue(attrs: string, name: string): string | null {
+	const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
+	const m = re.exec(attrs);
+	if (!m) return null;
+	return m[1] ?? m[2] ?? m[3] ?? '';
+}
+
+function isPlaceholderImageSrc(src: string | null): boolean {
+	if (!src) return true;
+	const trimmed = src.trim().toLowerCase();
+	if (!trimmed || trimmed === 'about:blank' || trimmed === '#') return true;
+	if (trimmed.startsWith('data:image/')) return true;
+	return false;
+}
+
+function pickSrcsetFallback(srcset: string): string | null {
+	const candidates: string[] = [];
+	for (const part of srcset.split(',')) {
+		const url = part.trim().split(/\s+/)[0];
+		if (url) candidates.push(url);
+	}
+	if (candidates.length === 0) return null;
+	const legacy = candidates.find((u) => !/\.(?:webp|avif|svg)(?:[?#]|$)/i.test(u));
+	return legacy ?? candidates[0];
+}
+
+function upgradeImgTagAttrs(attrs: string): string {
+	const src = readAttrValue(attrs, 'src');
+	if (!isPlaceholderImageSrc(src)) return attrs;
+	const lazyUrl =
+		readAttrValue(attrs, 'data-src') ??
+		readAttrValue(attrs, 'data-iurl') ??
+		readAttrValue(attrs, 'data-original') ??
+		readAttrValue(attrs, 'data-lazy-src') ??
+		(readAttrValue(attrs, 'srcset') ? pickSrcsetFallback(readAttrValue(attrs, 'srcset')!) : null);
+	if (!lazyUrl || isPlaceholderImageSrc(lazyUrl)) return attrs;
+	const rewritten = escapeHtml(rewriteHttpsUrl(lazyUrl.trim()));
+	if (/(?:^|\s)src\s*=/i.test(attrs)) {
+		return attrs.replace(/(^|\s)src\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, `$1src="${rewritten}"`);
+	}
+	return ` src="${rewritten}"${attrs}`;
+}
+
+// Removes markup old browsers render as garbage or that pops script error dialogs, makes
+// noscript fallbacks visible since scripts no longer run, and promotes lazy image attributes.
 export function downgradeHtml(html: string, preCss = false): string {
 	let s = html;
 	if (preCss) s = s.replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '');
@@ -332,10 +438,16 @@ export function downgradeHtml(html: string, preCss = false): string {
 	s = s.replace(/<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy[^>]*>/gi, '');
 	s = s.replace(/<(\w[\w-]*)(\s[^<>]*?)?>/g, (tag: string, name: string, attrs: string | undefined) => {
 		if (!attrs) return tag;
-		const cleaned = attrs
+		let cleaned = attrs
 			.replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-			.replace(/\s+(?:integrity|nonce|crossorigin)(\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
+			.replace(
+				/\s+(?:integrity|nonce|crossorigin|loading|decoding|fetchpriority|referrerpolicy)(\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/gi,
+				''
+			)
 			.replace(/\s+href\s*=\s*(["'])\s*javascript:[^"']*\1/gi, ' href="#"');
+		if (name.toLowerCase() === 'img') {
+			cleaned = upgradeImgTagAttrs(cleaned);
+		}
 		return cleaned === attrs ? tag : `<${name}${cleaned}>`;
 	});
 	return s;
@@ -375,8 +487,10 @@ export function transformResponse(resp: RetroFetchResponse, opts: RetroTransform
 	const headers: Record<string, string> = {};
 	for (const [k, v] of Object.entries(resp.headers)) {
 		const key = k.toLowerCase();
-		if (key === 'location' || key === 'content-location' || key === 'refresh') {
-			headers[key] = rewriteHttpsLinks(v);
+		if (key === 'location' || key === 'content-location') {
+			headers[key] = rewriteHttpsUrl(v);
+		} else if (key === 'refresh') {
+			headers[key] = rewriteHttpsLinks(v).replace(/(url\s*=\s*["']?)\/\//gi, '$1http://');
 		} else if (key === 'set-cookie') {
 			// http pages cannot read cookies marked Secure, and IE 4 honours that flag
 			headers[key] = v.replace(/;\s*secure\b/gi, '').replace(/;\s*samesite=none/gi, '');
@@ -430,15 +544,126 @@ export function transformResponse(resp: RetroFetchResponse, opts: RetroTransform
 	return { ...resp, headers, body };
 }
 
-function filterUpstreamHeaders(headers: Record<string, string>, ua: string | null): Record<string, string> {
+const RETRO_DEFAULT_ACCEPT = 'image/gif, image/jpeg, image/png, text/html, */*;q=0.8';
+
+// Strips modern image formats (WebP, AVIF, and SVG for IE <= 8 / retro) from Accept so CDNs
+// serve GIF/JPEG/PNG instead.
+export function sanitizeRetroAcceptHeader(accept: string | undefined, allowSvg = false): string {
+	if (!accept) return RETRO_DEFAULT_ACCEPT;
+	const kept: string[] = [];
+	let hasLegacyImage = false;
+	for (const rawPart of accept.split(',')) {
+		const part = rawPart.trim();
+		if (!part) continue;
+		const mime = part.split(';')[0].trim().toLowerCase();
+		if (mime === 'image/webp' || mime === 'image/avif') continue;
+		if (!allowSvg && mime === 'image/svg+xml') continue;
+		if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/gif' || mime === 'image/bmp') {
+			hasLegacyImage = true;
+		}
+		kept.push(part);
+	}
+	if (kept.length === 0) return RETRO_DEFAULT_ACCEPT;
+	if (!hasLegacyImage && kept.every((p) => p.split(';')[0].trim() === '*/*')) {
+		return RETRO_DEFAULT_ACCEPT;
+	}
+	return kept.join(', ');
+}
+
+export function needsImageTranscode(contentType: string | undefined, allowSvg = false): boolean {
+	if (!contentType) return false;
+	const mime = contentType.split(';')[0].trim().toLowerCase();
+	if (mime === 'image/webp' || mime === 'image/avif') return true;
+	if (!allowSvg && mime === 'image/svg+xml') return true;
+	return false;
+}
+
+async function defaultImageTranscoder(
+	body: Uint8Array,
+	contentType: string
+): Promise<{ body: Uint8Array; contentType: string } | null> {
+	const g = globalThis as unknown as {
+		createImageBitmap?: (blob: Blob) => Promise<{ width: number; height: number; close?: () => void }>;
+		OffscreenCanvas?: new (
+			w: number,
+			h: number
+		) => {
+			getContext(id: '2d'): { drawImage(img: unknown, x: number, y: number): void } | null;
+			convertToBlob(opts: { type: string }): Promise<Blob>;
+		};
+	};
+	if (typeof g.createImageBitmap !== 'function' || typeof g.OffscreenCanvas !== 'function') return null;
+	try {
+		const mime = contentType.split(';')[0].trim().toLowerCase() || 'image/webp';
+		const blob = new Blob([body.slice()], { type: mime });
+		const bmp = await g.createImageBitmap(blob);
+		try {
+			const w = Math.max(1, bmp.width);
+			const h = Math.max(1, bmp.height);
+			const canvas = new g.OffscreenCanvas(w, h);
+			const ctx = canvas.getContext('2d');
+			if (!ctx) return null;
+			ctx.drawImage(bmp, 0, 0);
+			const pngBlob = await canvas.convertToBlob({ type: 'image/png' });
+			return { body: new Uint8Array(await pngBlob.arrayBuffer()), contentType: 'image/png' };
+		} finally {
+			bmp.close?.();
+		}
+	} catch {
+		return null;
+	}
+}
+
+async function decompressBodyIfNeeded(
+	body: Uint8Array,
+	contentEncoding: string | undefined
+): Promise<{ body: Uint8Array; decompressed: boolean }> {
+	if (!contentEncoding || body.length < 2) return { body, decompressed: false };
+	const enc = contentEncoding.trim().toLowerCase();
+	let format: 'gzip' | 'deflate' | null = null;
+	if (enc.includes('gzip') && body[0] === 0x1f && body[1] === 0x8b) {
+		format = 'gzip';
+	} else if (enc.includes('deflate') && (body[0] & 0x0f) === 8) {
+		format = 'deflate';
+	}
+	if (!format || typeof DecompressionStream !== 'function') return { body, decompressed: false };
+	try {
+		const ds = new DecompressionStream(format);
+		const stream = new Blob([body.slice()]).stream().pipeThrough(ds);
+		const out = new Uint8Array(await new Response(stream).arrayBuffer());
+		return { body: out, decompressed: true };
+	} catch {
+		return { body, decompressed: false };
+	}
+}
+
+function filterUpstreamHeaders(
+	headers: Record<string, string>,
+	ua: string | null,
+	sanitizeAccept: boolean,
+	allowSvg: boolean
+): Record<string, string> {
 	const out: Record<string, string> = {};
+	let existingAccept: string | undefined;
 	for (const [k, v] of Object.entries(headers)) {
 		const key = k.toLowerCase();
-		if (key === 'proxy-connection' || key === 'keep-alive' || key === 'upgrade-insecure-requests') continue;
+		if (
+			key === 'proxy-connection' ||
+			key === 'keep-alive' ||
+			key === 'upgrade-insecure-requests' ||
+			key === 'accept-encoding'
+		) {
+			continue;
+		}
 		if (ua && key === 'user-agent') continue;
+		if (sanitizeAccept && key === 'accept') {
+			existingAccept = v;
+			continue;
+		}
 		out[k] = v;
 	}
 	if (ua) out['user-agent'] = ua;
+	if (sanitizeAccept) out['accept'] = sanitizeRetroAcceptHeader(existingAccept, allowSvg);
 	return out;
 }
 
@@ -479,9 +704,16 @@ async function fetchSearchFallback(
 
 // Fetches a guest request on the host. Plain http:// is upgraded to https:// first (most sites
 // redirect or refuse http now) and falls back to http:// when the TLS fetch fails.
-export async function fetchForGuest(req: RetroFetchRequest, fetcher: RetroFetcher): Promise<RetroFetchResponse> {
+export async function fetchForGuest(
+	req: RetroFetchRequest,
+	fetcher: RetroFetcher,
+	opts?: RetroFetchOptions
+): Promise<RetroFetchResponse> {
 	const clientUa = req.headers['user-agent'] ?? req.headers['User-Agent'];
 	const retro = isRetroUserAgent(clientUa);
+	const ie = isIeUserAgent(clientUa);
+	const sanitizeAccept = retro || ie;
+	const allowSvg = supportsSvgUserAgent(clientUa);
 
 	const query = retro && req.method === 'GET' ? googleSearchQuery(req.url) : null;
 	if (query !== null) {
@@ -492,26 +724,54 @@ export async function fetchForGuest(req: RetroFetchRequest, fetcher: RetroFetche
 
 	if (retro && req.method === 'GET' && isGoogleHomePath(req.url)) {
 		// nothing from the live homepage survives the downgrade, so skip the 250 KB fetch
-		return htmlResponse(200, 'OK', renderGoogleHomeHtml(), retro);
+		return htmlResponse(200, 'OK', renderGoogleHomeHtml(hostOf(req.url)), retro);
 	}
 
-	const host = hostOf(req.url);
+	const canonicalUrl = canonicalizeGoogleAssetUrl(req.url);
+	const host = hostOf(canonicalUrl);
 	const upstreamUa = retro && isGoogleHost(host) ? MODERN_USER_AGENT : null;
-	const headers = filterUpstreamHeaders(req.headers, upstreamUa);
+	const headers = filterUpstreamHeaders(req.headers, upstreamUa, sanitizeAccept, allowSvg);
 	const base = { method: req.method, headers, body: req.body };
 	let resp: RetroFetchResponse;
-	let fetchedUrl = req.url;
-	if (/^http:\/\//i.test(req.url)) {
+	let fetchedUrl = canonicalUrl;
+	if (/^http:\/\//i.test(canonicalUrl)) {
 		try {
-			fetchedUrl = upgradeToHttps(req.url);
+			fetchedUrl = upgradeToHttps(canonicalUrl);
 			resp = await fetcher({ ...base, url: fetchedUrl });
 		} catch {
-			fetchedUrl = req.url;
-			resp = await fetcher({ ...base, url: req.url });
+			fetchedUrl = canonicalUrl;
+			resp = await fetcher({ ...base, url: canonicalUrl });
 		}
 	} else {
-		resp = await fetcher({ ...base, url: req.url });
+		resp = await fetcher({ ...base, url: canonicalUrl });
 	}
+
+	const contentEncoding = resp.headers['content-encoding'] ?? resp.headers['Content-Encoding'];
+	if (contentEncoding) {
+		const dec = await decompressBodyIfNeeded(resp.body, contentEncoding);
+		if (dec.decompressed) {
+			const nextHeaders: Record<string, string> = {};
+			for (const [k, v] of Object.entries(resp.headers)) {
+				if (k.toLowerCase() !== 'content-encoding') nextHeaders[k] = v;
+			}
+			resp = { ...resp, headers: nextHeaders, body: dec.body };
+		}
+	}
+
+	const respContentType = resp.headers['content-type'] ?? resp.headers['Content-Type'];
+	if (sanitizeAccept && resp.body.length > 0 && needsImageTranscode(respContentType, allowSvg)) {
+		const transcoder = opts?.imageTranscoder ?? defaultImageTranscoder;
+		const converted = await transcoder(resp.body, respContentType!);
+		if (converted) {
+			const nextHeaders: Record<string, string> = {};
+			for (const [k, v] of Object.entries(resp.headers)) {
+				if (k.toLowerCase() !== 'content-type') nextHeaders[k] = v;
+			}
+			nextHeaders['content-type'] = converted.contentType;
+			resp = { ...resp, headers: nextHeaders, body: converted.body };
+		}
+	}
+
 	const finalUrl = resp.url ?? fetchedUrl;
 	return transformResponse(resp, {
 		requestUrl: req.url,

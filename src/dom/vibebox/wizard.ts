@@ -1,5 +1,6 @@
 // vibeBox New Virtual Machine wizard modal dialog built on vqt with real VirtualBox icons.
 import type { DesktopAPI, DesktopWindow } from '../types';
+import { VBOX_WINDOW_ICON } from './dialogs';
 import { vbOsIconFile } from './model';
 import {
 	QComboBox,
@@ -232,7 +233,7 @@ export function openNewVmWizard(
 
 	const win = api.openWindow({
 		title: 'Create Virtual Machine',
-		icon: 'apps/24/bash.png',
+		icon: VBOX_WINDOW_ICON,
 		width: 520,
 		height: 430,
 		minWidth: 420,

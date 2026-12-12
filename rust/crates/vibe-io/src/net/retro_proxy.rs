@@ -553,19 +553,111 @@ pub fn upgrade_to_https(url: &str) -> String {
     }
 }
 
-/// Downgrades a leading `https://` scheme to `http://`.
+/// Downgrades a leading `https://` or protocol-relative `//` scheme to `http://`.
 pub fn rewrite_https_url(url: &str) -> String {
     if starts_with_ignore_ascii_case(url, "https://") {
         format!("http://{}", &url[8..])
+    } else if url.starts_with("//") {
+        format!("http:{url}")
     } else {
         url.to_string()
     }
 }
 
-/// Rewrites all `https://` and JSON-escaped `https:\/\/` occurrences to `http://` / `http:\/\/`.
+/// Rewrites `https://`, JSON-escaped `https:\/\/`, and protocol-relative `//` URLs in HTML
+/// attributes and CSS `url(...)` to `http://`.
 pub fn rewrite_https_links(text: &str) -> String {
     let pass1 = replace_ignore_ascii_case(text, "https://", "http://");
-    replace_ignore_ascii_case(&pass1, "https:\\/\\/", "http:\\/\\/")
+    let pass2 = replace_ignore_ascii_case(&pass1, "https:\\/\\/", "http:\\/\\/");
+    rewrite_protocol_relative_urls(&pass2)
+}
+
+fn rewrite_protocol_relative_urls(text: &str) -> String {
+    const ATTR_PREFIXES: &[&str] = &[
+        "src=\"//",
+        "src='//",
+        "href=\"//",
+        "href='//",
+        "action=\"//",
+        "action='//",
+        "background=\"//",
+        "background='//",
+        "poster=\"//",
+        "poster='//",
+        "data-src=\"//",
+        "data-src='//",
+        "data-iurl=\"//",
+        "data-iurl='//",
+        "data-original=\"//",
+        "data-original='//",
+        "data-lazy-src=\"//",
+        "data-lazy-src='//",
+        "url(//",
+        "url(\"//",
+        "url('//",
+    ];
+    let mut out = text.to_string();
+    for pat in ATTR_PREFIXES {
+        let repl = format!("{}http://", &pat[..pat.len() - 2]);
+        out = replace_ignore_ascii_case(&out, pat, &repl);
+    }
+    out
+}
+
+/// Canonicalizes bare `google.<tld>` static image/asset paths (`/images/`, `/logos/`,
+/// `/favicon.ico`) to `www.google.<tld>` because Google returns 404 on the apex domain.
+pub fn canonicalize_google_asset_url(url: &str) -> String {
+    let Some(host) = url_host(url) else {
+        return url.to_string();
+    };
+    if !is_google_host(&host) || host.starts_with("www.") {
+        return url.to_string();
+    }
+    let Some((scheme, after_scheme)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let Some((authority, rest)) = after_scheme.split_once('/') else {
+        return url.to_string();
+    };
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    if path.starts_with("images/") || path.starts_with("logos/") || path == "favicon.ico" {
+        format!("{scheme}://www.{authority}/{rest}")
+    } else {
+        url.to_string()
+    }
+}
+
+/// Default Accept header for retro / IE browsers (no WebP, AVIF, or SVG).
+pub const RETRO_DEFAULT_ACCEPT: &str = "image/gif, image/jpeg, image/png, text/html, */*;q=0.8";
+
+/// Strips modern image types (`image/webp`, `image/avif`, and `image/svg+xml` when `!allow_svg`)
+/// from an `Accept` header so CDNs serve GIF/JPEG/PNG instead.
+pub fn sanitize_retro_accept_header(accept: Option<&str>, allow_svg: bool) -> String {
+    let Some(raw) = accept else {
+        return RETRO_DEFAULT_ACCEPT.to_string();
+    };
+    let mut kept = Vec::new();
+    let mut has_legacy_image = false;
+    for part in raw.split(',') {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        let mime = p.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        if mime == "image/webp" || mime == "image/avif" || (!allow_svg && mime == "image/svg+xml") {
+            continue;
+        }
+        if matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/bmp") {
+            has_legacy_image = true;
+        }
+        kept.push(p);
+    }
+    if kept.is_empty()
+        || (!has_legacy_image && kept.iter().all(|p| p.split(';').next().unwrap_or("").trim() == "*/*"))
+    {
+        return RETRO_DEFAULT_ACCEPT.to_string();
+    }
+    kept.join(", ")
 }
 
 fn replace_ignore_ascii_case(text: &str, needle: &str, replacement: &str) -> String {
@@ -1090,16 +1182,44 @@ fn clean_html_tags(html: &str) -> String {
 
         out.push('<');
         out.push_str(tag_name);
-        out.push_str(&filter_tag_attributes(attrs_raw));
+        out.push_str(&filter_tag_attributes(attrs_raw, tag_name.eq_ignore_ascii_case("img")));
         out.push('>');
         pos = gt + 1;
     }
     out
 }
 
-fn filter_tag_attributes(attrs: &str) -> String {
+fn is_placeholder_img_src(val: &str) -> bool {
+    let trimmed = val.trim().to_ascii_lowercase();
+    trimmed.is_empty()
+        || trimmed == "about:blank"
+        || trimmed == "#"
+        || trimmed.starts_with("data:image/")
+}
+
+fn pick_srcset_fallback(srcset: &str) -> Option<String> {
+    let mut first: Option<String> = None;
+    for part in srcset.split(',') {
+        let Some(url) = part.trim().split_whitespace().next() else {
+            continue;
+        };
+        if url.is_empty() {
+            continue;
+        }
+        if first.is_none() {
+            first = Some(url.to_string());
+        }
+        let clean = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+        if !(clean.ends_with(".webp") || clean.ends_with(".avif") || clean.ends_with(".svg")) {
+            return Some(url.to_string());
+        }
+    }
+    first
+}
+
+fn filter_tag_attributes(attrs: &str, is_img: bool) -> String {
     let bytes = attrs.as_bytes();
-    let mut out = String::with_capacity(attrs.len());
+    let mut parsed: Vec<(String, String, Option<String>)> = Vec::new();
     let mut i = 0;
 
     while i < bytes.len() {
@@ -1110,7 +1230,7 @@ fn filter_tag_attributes(attrs: &str) -> String {
             break;
         }
         if bytes[i] == b'/' {
-            out.push_str(" /");
+            parsed.push(("/".to_string(), "/".to_string(), None));
             i += 1;
             continue;
         }
@@ -1155,14 +1275,14 @@ fn filter_tag_attributes(attrs: &str) -> String {
             }
         }
 
-        // Drop event handlers (`on*`) and modern security attributes.
+        // Drop event handlers (`on*`) and modern security/loading attributes.
         let is_event = name_lower.len() > 2
             && name_lower.starts_with("on")
             && name_lower.as_bytes()[2..].iter().all(|b| b.is_ascii_alphabetic());
         if is_event
             || matches!(
                 name_lower.as_str(),
-                "integrity" | "nonce" | "crossorigin"
+                "integrity" | "nonce" | "crossorigin" | "loading" | "decoding" | "fetchpriority" | "referrerpolicy"
             )
         {
             continue;
@@ -1173,16 +1293,71 @@ fn filter_tag_attributes(attrs: &str) -> String {
         {
             let unquoted = val.trim_matches(['"', '\'']).trim_start();
             if starts_with_ignore_ascii_case(unquoted, "javascript:") {
-                out.push_str(r##" href="#""##);
+                parsed.push((name.to_string(), name_lower, Some(r##""#""##.to_string())));
                 continue;
             }
         }
 
+        parsed.push((name.to_string(), name_lower, val_slice.map(str::to_string)));
+    }
+
+    if is_img {
+        let src_idx = parsed.iter().position(|(_, lower, _)| lower == "src");
+        let needs_src = match src_idx {
+            None => true,
+            Some(idx) => parsed[idx]
+                .2
+                .as_deref()
+                .map(|v| is_placeholder_img_src(v.trim_matches(['"', '\''])))
+                .unwrap_or(true),
+        };
+        if needs_src {
+            let mut promoted: Option<String> = None;
+            for key in ["data-src", "data-iurl", "data-original", "data-lazy-src"] {
+                if let Some(val) = parsed
+                    .iter()
+                    .find(|(_, lower, _)| lower == key)
+                    .and_then(|(_, _, v)| v.as_deref())
+                {
+                    let unquoted = val.trim_matches(['"', '\'']).trim();
+                    if !is_placeholder_img_src(unquoted) {
+                        promoted = Some(rewrite_https_url(unquoted));
+                        break;
+                    }
+                }
+            }
+            if promoted.is_none()
+                && let Some(ss) = parsed
+                    .iter()
+                    .find(|(_, lower, _)| lower == "srcset")
+                    .and_then(|(_, _, v)| v.as_deref())
+                && let Some(cand) = pick_srcset_fallback(ss.trim_matches(['"', '\'']))
+                && !is_placeholder_img_src(&cand)
+            {
+                promoted = Some(rewrite_https_url(&cand));
+            }
+            if let Some(new_src) = promoted {
+                let quoted = format!("\"{}\"", escape_html(&new_src));
+                if let Some(idx) = src_idx {
+                    parsed[idx].2 = Some(quoted);
+                } else {
+                    parsed.insert(0, ("src".to_string(), "src".to_string(), Some(quoted)));
+                }
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(attrs.len());
+    for (name, _, val_opt) in parsed {
+        if name == "/" {
+            out.push_str(" /");
+            continue;
+        }
         out.push(' ');
-        out.push_str(name);
-        if let Some(val) = val_slice {
+        out.push_str(&name);
+        if let Some(val) = val_opt {
             out.push('=');
-            out.push_str(val);
+            out.push_str(&val);
         }
     }
     out
@@ -1311,21 +1486,27 @@ pub fn inject_base_href(html: &str, base_url: &str) -> String {
     format!("{base_tag}{html}")
 }
 
-/// Filters proxy hop-by-hop headers before forwarding a guest request upstream.
+/// Filters proxy hop-by-hop headers before forwarding a guest request upstream and sanitizes
+/// `Accept` for retro/IE browsers so CDNs serve GIF/JPEG/PNG instead of WebP/AVIF.
 pub fn filter_upstream_headers(
     headers: &[(String, String)],
     override_ua: Option<&str>,
 ) -> Vec<(String, String)> {
-    let mut out = Vec::with_capacity(headers.len() + 1);
+    let mut out = Vec::with_capacity(headers.len() + 2);
+    let mut existing_accept: Option<&str> = None;
     for (k, v) in headers {
         let lower = k.to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "proxy-connection" | "keep-alive" | "upgrade-insecure-requests"
+            "proxy-connection" | "keep-alive" | "upgrade-insecure-requests" | "accept-encoding"
         ) {
             continue;
         }
         if override_ua.is_some() && lower == "user-agent" {
+            continue;
+        }
+        if lower == "accept" {
+            existing_accept = Some(v.as_str());
             continue;
         }
         out.push((k.clone(), v.clone()));
@@ -1333,6 +1514,10 @@ pub fn filter_upstream_headers(
     if let Some(ua) = override_ua {
         out.push(("user-agent".to_string(), ua.to_string()));
     }
+    out.push((
+        "accept".to_string(),
+        sanitize_retro_accept_header(existing_accept, false),
+    ));
     out
 }
 
@@ -1375,7 +1560,10 @@ pub fn transform_response(resp: &HttpResponse, opts: &TransformOptions) -> HttpR
     for (k, v) in &resp.headers {
         let key = k.to_ascii_lowercase();
         match key.as_str() {
-            "location" | "content-location" | "refresh" => {
+            "location" | "content-location" => {
+                headers.push((key, rewrite_https_url(v)));
+            }
+            "refresh" => {
                 headers.push((key, rewrite_https_links(v)));
             }
             "set-cookie" => {
@@ -1586,5 +1774,74 @@ mod tests {
         );
         assert!(is_google_home_path("http://www.google.com/"));
         assert!(!is_google_home_path("http://www.google.com/?q=test"));
+    }
+
+    #[test]
+    fn google_images_apex_protocol_relative_lazy_and_accept_sanitization() {
+        assert_eq!(
+            canonicalize_google_asset_url("http://google.com/images/logo.gif"),
+            "http://www.google.com/images/logo.gif"
+        );
+        assert_eq!(
+            canonicalize_google_asset_url("https://www.google.com/images/logo.gif"),
+            "https://www.google.com/images/logo.gif"
+        );
+
+        let filtered = filter_upstream_headers(
+            &[
+                (
+                    "Accept".to_string(),
+                    "image/avif, image/webp, image/svg+xml, image/png, */*;q=0.8".to_string(),
+                ),
+                ("Accept-Encoding".to_string(), "gzip, br".to_string()),
+            ],
+            Some(MODERN_USER_AGENT),
+        );
+        assert!(filtered.iter().all(|(k, _)| !k.eq_ignore_ascii_case("accept-encoding")));
+        let accept = filtered
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("accept"))
+            .map(|(_, v)| v.as_str())
+            .unwrap();
+        assert!(!accept.contains("image/webp"));
+        assert!(!accept.contains("image/avif"));
+        assert!(!accept.contains("image/svg+xml"));
+        assert!(accept.contains("image/png"));
+
+        let resp = HttpResponse {
+            status: 200,
+            status_text: "OK".to_string(),
+            headers: vec![
+                ("Content-Type".to_string(), "text/html; charset=utf-8".to_string()),
+                ("Location".to_string(), "//www.google.com/images/logo.gif".to_string()),
+            ],
+            body: concat!(
+                "<html><body>",
+                r#"<img src="//www.google.com/images/logo.gif" loading="lazy">"#,
+                r#"<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="https://encrypted-tbn0.gstatic.com/images?q=tbn:123">"#,
+                r#"<img srcset="//encrypted-tbn0.gstatic.com/a.webp 1x, //encrypted-tbn0.gstatic.com/a.jpg 2x">"#,
+                "<style>body{background:url(//www.google.com/images/bg.png)}</style>",
+                "</body></html>"
+            )
+            .as_bytes()
+            .to_vec(),
+            final_url: None,
+        };
+        let out = transform_response(
+            &resp,
+            &TransformOptions {
+                request_url: "http://www.google.com/imghp".to_string(),
+                final_url: None,
+                retro: true,
+                pre_css: false,
+            },
+        );
+        assert_eq!(out.header("location"), Some("http://www.google.com/images/logo.gif"));
+        let html = decode_latin1(&out.body);
+        assert!(html.contains(r#"src="http://www.google.com/images/logo.gif""#));
+        assert!(html.contains(r#"src="http://encrypted-tbn0.gstatic.com/images?q=tbn:123""#));
+        assert!(html.contains(r#"src="http://encrypted-tbn0.gstatic.com/a.jpg""#));
+        assert!(html.contains("url(http://www.google.com/images/bg.png)"));
+        assert!(!html.contains("loading="));
     }
 }

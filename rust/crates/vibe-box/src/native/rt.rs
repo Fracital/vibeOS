@@ -2266,8 +2266,12 @@ mod scrollbar_tests {
 
 	use crate::native::{AppEvent, AppSpec, Input, Mods, spawn};
 
+	// vibe-html's C backend shares process-global active-doc/focus state, so serialize live-doc tests.
+	static DOC_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 	#[test]
 	fn vibe_html_scrollbar_drag_track_wheel_and_mouse_leave() {
+		let _guard = DOC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 		let html = r#"<!doctype html><html><head><style>
 			html, body { margin: 0; padding: 0; width: 200px; height: 200px; overflow: hidden; }
 			#box { width: 200px; height: 200px; overflow-y: auto; }
@@ -2344,6 +2348,68 @@ mod scrollbar_tests {
 		app.send(Input::Eval("vibeNative.emit('after-page', String(document.getElementById('box').scrollTop));".into()));
 		let after_page: f64 = wait_for("after-page").parse().unwrap();
 		assert!(after_page > after_leave + 100.0, "track click did not page down: before={after_leave} after={after_page}");
+
+		app.quit();
+	}
+
+	#[test]
+	fn vibe_html_input_ctrl_a_c_x_v_z_shortcuts() {
+		let _guard = DOC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+		let html = r#"<!doctype html><html><head><style>
+			html, body { margin: 0; padding: 0; width: 300px; height: 100px; }
+			#inp { width: 280px; height: 32px; }
+		</style></head><body><input id="inp" type="text" value="hello world"></body></html>"#;
+
+		let events: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+		let ev_sink = events.clone();
+		let mut spec = AppSpec::new("shortcut-test", std::env::temp_dir(), html.to_string());
+		spec.width = 300;
+		spec.height = 100;
+		spec.on_event = Some(Arc::new(move |e| {
+			if let AppEvent::Emit { name, json } = e {
+				ev_sink.lock().unwrap().push((name, json));
+			}
+		}));
+		let app = spawn(spec).expect("spawn native app");
+
+		let wait_for = |key: &str| -> String {
+			let deadline = Instant::now() + Duration::from_secs(5);
+			loop {
+				if let Some(val) = events.lock().unwrap().iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()) {
+					return val;
+				}
+				assert!(Instant::now() < deadline, "timed out waiting for emit {key}");
+				std::thread::sleep(Duration::from_millis(10));
+			}
+		};
+
+		app.send(Input::Eval("(() => { const i = document.getElementById('inp'); i.focus(); i.setSelectionRange(0, 0); vibeNative.emit('ready', i.value); })();".into()));
+		assert_eq!(wait_for("ready"), "hello world");
+
+		let ctrl = Mods { ctrl: true, ..Mods::default() };
+		// Ctrl+A selects all text in the focused input
+		app.send(Input::Key { down: true, key: "a".into(), code: "KeyA".into(), mods: ctrl, repeat: false });
+		app.send(Input::Key { down: false, key: "a".into(), code: "KeyA".into(), mods: ctrl, repeat: false });
+		app.send(Input::Eval("(() => { const i = document.getElementById('inp'); vibeNative.emit('after-a', i.selectionStart + ':' + i.selectionEnd); })();".into()));
+		assert_eq!(wait_for("after-a"), "0:11");
+
+		// Ctrl+C copies selection, Ctrl+X cuts selection, Ctrl+V pastes it back, Ctrl+Z undoes
+		app.send(Input::Key { down: true, key: "c".into(), code: "KeyC".into(), mods: ctrl, repeat: false });
+		app.send(Input::Key { down: false, key: "c".into(), code: "KeyC".into(), mods: ctrl, repeat: false });
+		app.send(Input::Key { down: true, key: "x".into(), code: "KeyX".into(), mods: ctrl, repeat: false });
+		app.send(Input::Key { down: false, key: "x".into(), code: "KeyX".into(), mods: ctrl, repeat: false });
+		app.send(Input::Eval("vibeNative.emit('after-x', document.getElementById('inp').value);".into()));
+		assert_eq!(wait_for("after-x"), "");
+
+		app.send(Input::Key { down: true, key: "v".into(), code: "KeyV".into(), mods: ctrl, repeat: false });
+		app.send(Input::Key { down: false, key: "v".into(), code: "KeyV".into(), mods: ctrl, repeat: false });
+		app.send(Input::Eval("vibeNative.emit('after-v', document.getElementById('inp').value);".into()));
+		assert_eq!(wait_for("after-v"), "hello world");
+
+		app.send(Input::Key { down: true, key: "z".into(), code: "KeyZ".into(), mods: ctrl, repeat: false });
+		app.send(Input::Key { down: false, key: "z".into(), code: "KeyZ".into(), mods: ctrl, repeat: false });
+		app.send(Input::Eval("vibeNative.emit('after-z', document.getElementById('inp').value);".into()));
+		assert_eq!(wait_for("after-z"), "");
 
 		app.quit();
 	}

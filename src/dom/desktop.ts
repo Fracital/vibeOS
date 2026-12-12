@@ -3070,8 +3070,24 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// Super pressed and released with no other key between: Super+D, Super+Tab
 	// and the other Super chords must not also open the menu
 	let superAlone = false;
+	// When a vibeBox VM window is active and owns keyboard input, let guest chords
+	// (Alt+F4, Ctrl+A/C/V/X/Z/S/F, Shift+Arrows, etc.) pass straight to the VM instead of
+	// being intercepted by xfwm4/xfce desktop bindings.
+	const isVmKeyboardActive = (event: KeyboardEvent): boolean => {
+		if(event.metaKey || (event.ctrlKey && event.altKey))return false;
+		const target = event.target;
+		const blockedSelector = 'input, textarea, select, [contenteditable="true"], [role="menu"], .vibebox-dialog, .vibebox-menu-popup, .vo-xfce-shortcut-capture';
+		if(target instanceof Element && target.closest(blockedSelector))return false;
+		const active = document.activeElement;
+		if(active instanceof Element && active.closest(blockedSelector))return false;
+		if(target instanceof Element && target.closest('.vibebox-screen'))return true;
+		if(active instanceof Element && active.closest('.vibebox-screen'))return true;
+		const activeWin = windowsLayer.querySelector<HTMLElement>('.vo-window.vo-active');
+		if(activeWin && activeWin.querySelector('.vibebox-screen'))return true;
+		return false;
+	};
 	const desktopKeyDown = (event: KeyboardEvent): void => {
-		if(document.pointerLockElement){superAlone = false;return;}
+		if(document.pointerLockElement || isVmKeyboardActive(event)){superAlone = false;return;}
 		const owner = keyboardGrabOwner();
 		if(owner && owner !== 'cycle'){superAlone = false;return;}
 		cycle.press(event);

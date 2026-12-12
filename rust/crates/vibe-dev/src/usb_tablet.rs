@@ -451,6 +451,21 @@ impl UsbTablet {
 		self.dev_address
 	}
 
+	pub fn is_report_pending(&self) -> bool {
+		self.report_pending
+	}
+
+	pub fn abs_coords(&self) -> (i32, i32) {
+		(self.abs_x, self.abs_y)
+	}
+
+	/// Triggers a USB port connect-status-change on port 1 so the guest UHCI driver
+	/// re-enumerates the HID absolute tablet cleanly.
+	pub fn reconnect_tablet(&mut self) {
+		self.reset_device();
+		self.port_sc1 = PORT_ATTACHED;
+	}
+
 	pub fn report_bytes(&self) -> [u8; 6] {
 		[self.buttons & 7, self.abs_x as u8, (self.abs_x >> 8) as u8, self.abs_y as u8, (self.abs_y >> 8) as u8, self.wheel as u8]
 	}
@@ -470,7 +485,14 @@ impl UsbTablet {
 		if changed {
 			self.report_pending = true;
 			if self.is_running() && self.fr_base_add != 0 {
-				self.process_frame(ctx);
+				// Windows usbuhci.sys schedules the 10 ms interrupt IN endpoint every 8 frames;
+				// walk up to 8 frames so the report lands in the active TD immediately.
+				for _ in 0..8 {
+					self.process_frame(ctx);
+					if !self.report_pending {
+						break;
+					}
+				}
 			}
 		}
 	}
@@ -1057,5 +1079,158 @@ impl Device for UsbTablet {
 
 	fn take_remap(&mut self) -> bool {
 		std::mem::take(&mut self.remapped)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::device::PhysMem;
+
+	fn write_u32(ram: &mut [u8], addr: usize, val: u32) {
+		ram[addr..addr + 4].copy_from_slice(&val.to_le_bytes());
+	}
+
+	fn read_u32(ram: &[u8], addr: usize) -> u32 {
+		u32::from_le_bytes(ram[addr..addr + 4].try_into().unwrap())
+	}
+
+	fn setup_uhci_tablet_in_ram(ram: &mut [u8], tab: &mut UsbTablet, irq: &mut IrqSink, td_slot: usize) -> (usize, usize) {
+		let frbase = 0x1000usize;
+		let qh = 0x2000usize;
+		let td = 0x2100usize;
+		let buf = 0x2200usize;
+		// Terminate all 1024 frame list entries except td_slot.
+		for i in 0..1024 {
+			write_u32(ram, frbase + i * 4, 1);
+		}
+		write_u32(ram, frbase + td_slot * 4, (qh as u32) | 2);
+		// QH: horiz = terminate, elem = td
+		write_u32(ram, qh, 1);
+		write_u32(ram, qh + 4, td as u32);
+		// TD: interrupt IN on dev 1, ep 1, max_len = 8 (encoded 7), ACTIVE | IOC | SPD
+		write_u32(ram, td, 1);
+		write_u32(ram, td + 4, TD_ACTIVE | TD_IOC | TD_SPD | 0x7FF);
+		let token = PID_IN | (1 << 8) | (1 << 15) | (7 << 21);
+		write_u32(ram, td + 8, token);
+		write_u32(ram, td + 12, buf as u32);
+
+		// Configure UHCI registers + tablet at dev_address = 1, configuration = 1.
+		tab.out32(irq, IO_BASE + REG_FRBASEADD, frbase as u32);
+		tab.out16(irq, IO_BASE + REG_USBINTR, INTR_IOC | INTR_SP | INTR_TIMEOUT);
+		tab.out16(irq, IO_BASE + REG_PORTSC1, PORT_PE | PORT_CSC);
+		tab.out16(irq, IO_BASE + REG_USBCMD, CMD_RS);
+		tab.dev_address = 1;
+		tab.configuration = 1;
+		tab.resync_pending = false;
+		(td, buf)
+	}
+
+	#[test]
+	fn tablet_scaling_matches_windows_mouhid_win32k_exact() {
+		for size in [640u32, 800, 1024, 1280, 1366, 1920] {
+			for x in 0..size {
+				let hid = scale_to_tablet_coord(x as f64, size as f64) as u32;
+				assert!(hid <= TABLET_MAX_COORD as u32);
+				// Windows mouhid.sys normalizes 0..32767 -> 0..65535, win32k computes (n * size) >> 16.
+				let mou = (hid * 65535) / 32767;
+				let px = (mou * size) >> 16;
+				assert_eq!(px, x, "off-by-one at size={size} x={x} hid={hid} mou={mou} px={px}");
+			}
+		}
+	}
+
+	#[test]
+	fn tablet_hid_report_descriptor_matches_absolute_mouse() {
+		assert_eq!(TABLET_HID_REPORT_DESC.len(), 74);
+		assert_eq!(&TABLET_HID_REPORT_DESC[0..6], &[0x05, 0x01, 0x09, 0x02, 0xA1, 0x01]);
+		// Logical max 32767 (0x7FFF) for X/Y and Input (Data, Var, Abs) = 0x81, 0x02
+		assert_eq!(&TABLET_HID_REPORT_DESC[40..43], &[0x26, 0xFF, 0x7F]);
+		assert_eq!(&TABLET_HID_REPORT_DESC[52..54], &[0x81, 0x02]);
+		// Wheel: Usage 0x38, Logical Min -127, Max 127, Input (Data, Var, Rel) = 0x81, 0x06
+		assert_eq!(&TABLET_HID_REPORT_DESC[56..62], &[0x09, 0x38, 0x15, 0x81, 0x25, 0x7F]);
+		assert_eq!(&TABLET_HID_REPORT_DESC[70..72], &[0x81, 0x06]);
+		// Interface descriptor must use subclass 0, protocol 0 (non-boot) so Windows parses HID report desc.
+		assert_eq!(TABLET_CONFIG_DESC[14..17], [0x03, 0x00, 0x00]);
+	}
+
+	#[test]
+	fn tablet_control_pipe_enumeration_and_hid_requests() {
+		let mut tab = UsbTablet::default();
+		let mut ram = vec![0u8; 0x10000];
+		// GET_DESCRIPTOR(HID_REPORT = 0x22)
+		ram[0x400..0x408].copy_from_slice(&[0x81, 0x06, 0x00, 0x22, 0x00, 0x00, 74, 0x00]);
+		assert!(tab.setup(&ram, 0x400, false));
+		assert_eq!(tab.ctrl.data.as_slice(), &TABLET_HID_REPORT_DESC);
+
+		// SET_IDLE (rate = 5)
+		ram[0x400..0x408].copy_from_slice(&[0x21, 0x0A, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00]);
+		assert!(tab.setup(&ram, 0x400, false));
+		assert_eq!(tab.idle_rate, 5);
+
+		// SET_CONFIGURATION(1)
+		ram[0x400..0x408].copy_from_slice(&[0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);
+		assert!(tab.setup(&ram, 0x400, false));
+		assert_eq!(tab.configuration, 1);
+		assert!(tab.is_report_pending());
+
+		// GET_REPORT
+		ram[0x400..0x408].copy_from_slice(&[0xA1, 0x01, 0x00, 0x01, 0x00, 0x00, 6, 0x00]);
+		assert!(tab.setup(&ram, 0x400, false));
+		assert_eq!(tab.ctrl.data.len(), 6);
+	}
+
+	#[test]
+	fn tablet_interrupt_in_delivers_within_8_frame_schedule_and_encodes_wheel() {
+		let mut tab = UsbTablet::default();
+		let mut ram = vec![0u8; 0x10000];
+		let mut irq = IrqSink::default();
+		// Put the interrupt IN TD 6 frames ahead (matching Windows usbuhci.sys 8-frame schedule).
+		let (td, buf) = setup_uhci_tablet_in_ram(&mut ram, &mut tab, &mut irq, 6);
+		assert!(tab.is_active());
+
+		// When no report is pending, executing the TD at slot 6 NAKs and leaves TD_ACTIVE set.
+		tab.fr_num = 6;
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			tab.process_frame(&mut ctx);
+		}
+		let ctrl_nak = read_u32(&ram, td + 4);
+		assert_ne!(ctrl_nak & TD_ACTIVE, 0);
+		assert_ne!(ctrl_nak & TD_NAK, 0);
+
+		// Reset fr_num to 0 (6 frames before slot 6) and send an absolute move + wheel.
+		tab.fr_num = 0;
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			tab.set_absolute_position(&mut ctx, 512.0, 384.0, 1024.0, 768.0, 0x01, -2.0);
+		}
+		assert!(!tab.is_report_pending());
+		let ctrl_done = read_u32(&ram, td + 4);
+		assert_eq!(ctrl_done & TD_ACTIVE, 0);
+		assert_eq!(ctrl_done & TD_NAK, 0);
+		assert_eq!(ctrl_done & 0x7FF, 5); // 6 bytes transferred -> ActLen = 5
+		assert_ne!(tab.usb_sts & STS_USBINT, 0);
+
+		let expected_x = scale_to_tablet_coord(512.0, 1024.0) as u16;
+		let expected_y = scale_to_tablet_coord(384.0, 768.0) as u16;
+		assert_eq!(ram[buf], 0x01);
+		assert_eq!(u16::from_le_bytes([ram[buf + 1], ram[buf + 2]]), expected_x);
+		assert_eq!(u16::from_le_bytes([ram[buf + 3], ram[buf + 4]]), expected_y);
+		assert_eq!(ram[buf + 5] as i8, -2);
+		assert_eq!(tab.wheel, 0);
+	}
+
+	#[test]
+	fn tablet_reconnect_triggers_port_csc_and_resets_address() {
+		let mut tab = UsbTablet::default();
+		tab.dev_address = 2;
+		tab.configuration = 1;
+		tab.port_sc1 = PORT_CCS | PORT_PE | PORT_LINE_DPLUS | PORT_ALWAYS_ONE;
+		tab.reconnect_tablet();
+		assert_eq!(tab.dev_address, 0);
+		assert_eq!(tab.configuration, 0);
+		assert_ne!(tab.port_sc1 & PORT_CSC, 0);
+		assert_eq!(tab.port_sc1 & PORT_PE, 0);
 	}
 }

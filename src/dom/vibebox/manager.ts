@@ -709,7 +709,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 	const win = api.openWindow({
 		appId: 'emulator',
 		title: 'vibeBox Manager',
-		icon: 'apps/24/bash.png',
+		icon: VBOX_WINDOW_ICON,
 		width: 760,
 		height: 500,
 		minWidth: 540,
@@ -1227,7 +1227,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					});
 					menu.appendChild(btn);
 				}
-				document.body.appendChild(menu);
+				(document.fullscreenElement ?? document.body).appendChild(menu);
 				const rect = menu.getBoundingClientRect();
 				const left = Math.max(4, Math.min(anchorX, window.innerWidth - rect.width - 4));
 				const top = Math.max(4, Math.min(anchorY, window.innerHeight - rect.height - 4));

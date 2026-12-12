@@ -68,8 +68,14 @@ pub trait Engine {
 	fn mouse_rel(&mut self, dx: i32, dy: i32, buttons: u8);
 	/// Absolute pointer position in guest screen pixels, for tablets and integration drivers.
 	fn mouse_abs(&mut self, x: i32, y: i32, buttons: u8);
+	/// Vertical mouse wheel scroll notches (positive scrolls down toward the user).
+	fn mouse_wheel(&mut self, _notches: i32) {}
 	/// The visible screen as R, G, B, A bytes per pixel (one u32 each, little endian).
 	fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32);
+	/// Requests a live guest display resize; returns the aligned (width, height).
+	fn request_display_resize(&mut self, width: u32, height: u32) -> (u32, u32) {
+		(width, height)
+	}
 	fn cpu_state(&mut self) -> CpuState;
 	fn text_screen(&mut self) -> String;
 	/// A VDS1 snapshot of the whole machine, when the engine can save one.
@@ -120,22 +126,22 @@ impl Engine for RustEngine {
 		self.m.mouse(dx, dy, buttons);
 	}
 
-	// win32k's raw input when its trap is armed (win32k_hle.rs), else relative PS/2 motion
+	// Unified absolute mouse path (VBoxVmmDev > UsbTablet > Win32kHle > PS/2/Serial/InPort).
 	fn mouse_abs(&mut self, x: i32, y: i32, buttons: u8) {
-		if self.m.mouse_abs(x, y, buttons, 0) {
-			self.last_mouse = Some((x, y));
-			return;
-		}
-		let (dx, dy) = match self.last_mouse {
-			Some((lx, ly)) => (x - lx, y - ly),
-			None => (0, 0),
-		};
 		self.last_mouse = Some((x, y));
-		self.m.mouse(dx, dy, buttons);
+		self.m.mouse_move_abs(x as f64, y as f64, buttons);
+	}
+
+	fn mouse_wheel(&mut self, notches: i32) {
+		self.m.mouse_wheel(notches);
 	}
 
 	fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
 		self.m.render(out)
+	}
+
+	fn request_display_resize(&mut self, width: u32, height: u32) -> (u32, u32) {
+		self.m.request_display_resize(width, height)
 	}
 
 	fn cpu_state(&mut self) -> CpuState {

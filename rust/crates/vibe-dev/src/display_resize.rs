@@ -1,0 +1,1273 @@
+//! Live guest display resize across Windows editions (95/98/Me, NT 4.0, 2000, XP, 7, 8.1, 10, 11).
+//!
+//! When the host calls `Machine::request_display_resize(w, h)`:
+//! 1. SVGA updates its preferred display size, synthetic EDID, and C000:0200 dynamic VBE modes
+//!    (0x0160 / 0x0161).
+//! 2. VBoxVmmDev raises `EVENT_DISPLAY_CHANGE_REQUEST | EVENT_DISPLAY_CHANGE_REQUEST2` and its
+//!    PCI IRQ if Guest Additions are listening.
+//! 3. If Guest Additions are not active, `DisplayResizer` locates `USER32.dll` in the running
+//!    Windows guest (via TEB->PEB->Ldr on NT x86/x64, or the shared 0xBF000000 arena on Win9x),
+//!    temporarily traps a Ring 3 message-pump entry point (`PeekMessageW`/`GetMessageW`/etc.)
+//!    with `FE 38 C1`, invokes `USER32!ChangeDisplaySettingsW` (or `ChangeDisplaySettingsA` on
+//!    Win9x) on the thread's own user stack with a return trampoline `FE 38 C2` in `.text` slack,
+//!    and restores all registers and patched bytes when the call returns.
+
+use vibe_cpu::{Bus, Cpu, Mode};
+
+const RCX: usize = 1;
+const RDX: usize = 2;
+const RSP: usize = 4;
+
+use crate::guest_windows::{self, Paging};
+use crate::machine::Hw;
+
+/// Callback IDs for `FE 38 id` traps owned by `DisplayResizer`.
+pub const CB_DISPLAY_RESIZE: u8 = 0xC1;
+pub const CB_DISPLAY_RESIZE_RET: u8 = 0xC2;
+
+const TRAP_ENTRY: [u8; 3] = [0xFE, 0x38, CB_DISPLAY_RESIZE];
+const TRAP_RET: [u8; 3] = [0xFE, 0x38, CB_DISPLAY_RESIZE_RET];
+
+const DM_BITSPERPEL: u32 = 0x0004_0000;
+const DM_PELSWIDTH: u32 = 0x0008_0000;
+const DM_PELSHEIGHT: u32 = 0x0010_0000;
+
+const DISP_CHANGE_SUCCESSFUL: i32 = 0;
+const DISP_CHANGE_BADMODE: i32 = -2;
+
+/// Standard VBE modes supported by Windows display drivers (fallback order when an exact
+/// arbitrary window size is rejected with DISP_CHANGE_BADMODE).
+const FALLBACK_MODES: &[(u32, u32)] = &[
+	(2560, 1440),
+	(1920, 1080),
+	(1680, 1050),
+	(1600, 900),
+	(1440, 900),
+	(1366, 768),
+	(1280, 1024),
+	(1280, 800),
+	(1280, 720),
+	(1024, 768),
+	(800, 600),
+	(640, 480),
+];
+
+/// Poll interval while a resize request is waiting for a Ring 3 GUI thread.
+const POLL_INTERVAL_DISCOVER: u64 = 20_000;
+const POLL_INTERVAL_ARMED: u64 = 50_000;
+/// Minimum instructions between gentle wake nudges when CPU is halted.
+const WAKE_NUDGE_INTERVAL: u64 = 500_000;
+/// Maximum number of ChangeDisplaySettings attempts before giving up on one request.
+const MAX_ATTEMPTS: u32 = 8;
+
+const HOOK_NAMES_NT: &[&str] = &[
+	"PeekMessageW",
+	"GetMessageW",
+	"PeekMessageA",
+	"GetMessageA",
+	"WaitMessage",
+	"MsgWaitForMultipleObjectsEx",
+];
+
+const HOOK_NAMES_9X: &[&str] = &[
+	"PeekMessageA",
+	"GetMessageA",
+	"WaitMessage",
+	"MsgWaitForMultipleObjects",
+	"DispatchMessageA",
+];
+
+#[derive(Clone, Debug)]
+struct ResizeRequest {
+	width: u32,
+	height: u32,
+	bpp: u32,
+	include_bpp: bool,
+	attempts: u32,
+	polls: u32,
+	tried_fallback: bool,
+}
+
+#[derive(Clone, Debug)]
+struct EntryHook {
+	va: u64,
+	phys: [u64; 3],
+	orig: [u8; 3],
+	armed: bool,
+}
+
+#[derive(Clone, Debug)]
+struct User32Target {
+	is_64bit: bool,
+	is_win9x: bool,
+	change_display_va: u64,
+	ret_va: u64,
+	ret_phys: [u64; 3],
+	ret_orig: [u8; 3],
+	ret_armed: bool,
+	hooks: Vec<EntryHook>,
+}
+
+#[derive(Clone, Debug)]
+struct SavedCall {
+	gpr: [u64; 16],
+	rip: u64,
+	rflags: u64,
+	width: u32,
+	height: u32,
+	bpp: u32,
+	include_bpp: bool,
+}
+
+#[derive(Default)]
+pub struct DisplayResizer {
+	pending: Option<ResizeRequest>,
+	target: Option<User32Target>,
+	in_flight: Option<SavedCall>,
+	since_poll: u64,
+	since_wake: u64,
+	pub last_result: Option<i32>,
+	pub log: Vec<String>,
+}
+
+impl DisplayResizer {
+	pub fn is_active(&self) -> bool {
+		self.pending.is_some() || self.in_flight.is_some()
+	}
+
+	/// Queues a guest display resize to `width` x `height` at `bpp`.
+	pub fn request(&mut self, hw: &mut Hw, width: u32, height: u32, bpp: u32) {
+		// If a previous request left hooks armed (not in-flight), disarm them cleanly first.
+		if self.in_flight.is_none() {
+			self.disarm_all_hooks(hw);
+		}
+		self.pending = Some(ResizeRequest {
+			width,
+			height,
+			bpp,
+			include_bpp: false,
+			attempts: 0,
+			polls: 0,
+			tried_fallback: false,
+		});
+		self.since_poll = POLL_INTERVAL_DISCOVER;
+		self.since_wake = WAKE_NUDGE_INTERVAL;
+		self.last_result = None;
+	}
+
+	/// Clears all pending state and restores any patched bytes (called on reset/restore).
+	pub fn reset(&mut self, hw: &mut Hw) {
+		self.disarm_all_hooks(hw);
+		self.disarm_ret(hw);
+		self.pending = None;
+		self.target = None;
+		self.in_flight = None;
+		self.since_poll = 0;
+	}
+
+	/// Called periodically from `Machine::run_instructions` only while `is_active()` is true.
+	pub fn poll(&mut self, cpu: &Cpu, hw: &mut Hw, executed: u64) {
+		if self.in_flight.is_some() {
+			return;
+		}
+		if self.pending.is_none() {
+			return;
+		}
+		self.since_poll = self.since_poll.saturating_add(executed);
+		self.since_wake = self.since_wake.saturating_add(executed);
+		let interval = if self.target.is_none() { POLL_INTERVAL_DISCOVER } else { POLL_INTERVAL_ARMED };
+		// On a halted/idle guest, `executed` can be tiny per slice, so also poll when halted.
+		if self.since_poll < interval && !cpu.sys.halted {
+			return;
+		}
+		self.since_poll = 0;
+		let (req_w, req_h, polls) = {
+			let req = self.pending.as_mut().unwrap();
+			req.polls += 1;
+			(req.width, req.height, req.polls)
+		};
+
+		// Already at the requested resolution? Done!
+		if hw.svga.is_enabled() && hw.svga.xres == req_w && hw.svga.yres == req_h {
+			self.disarm_all_hooks(hw);
+			self.pending = None;
+			return;
+		}
+
+		// Need protected mode with paging to inspect user-mode USER32.dll.
+		if !cpu.sys.protected() || !cpu.sys.paging() {
+			return;
+		}
+
+		// Try to discover USER32.dll if we haven't yet.
+		if self.target.is_none() {
+			let found = if cpu.sys.cpl == 3 {
+				discover_user32(cpu, &hw.ram)
+			} else {
+				None
+			}
+			.or_else(|| {
+				// Scan physical RAM for a non-relocated USER32.dll PE header (using either current
+				// CR3 or the desktop's page tables from guest_windows::find_root, which works even
+				// while the CPU is halted at CPL 0 in the System idle process).
+				if polls == 1 || polls % 25 == 0 {
+					let (sw, sh) = if hw.svga.is_enabled() {
+						(hw.svga.xres as i32, hw.svga.yres as i32)
+					} else {
+						(640, 480)
+					};
+					discover_user32_phys(cpu, &hw.ram, sw, sh)
+				} else {
+					None
+				}
+			});
+			if let Some(t) = found {
+				self.note(format!(
+					"discovered USER32.dll ({}, change_display={:#x}, ret={:#x}, {} hooks)",
+					if t.is_64bit { "x64" } else if t.is_win9x { "win9x" } else { "x86-nt" },
+					t.change_display_va,
+					t.ret_va,
+					t.hooks.len()
+				));
+				self.target = Some(t);
+			} else if polls <= 3 || polls % 40 == 0 {
+				self.note(format!(
+					"poll #{polls}: cpl={} mode={:?} rip={:#x} halted={} svga={}x{}",
+					cpu.sys.cpl, cpu.mode, cpu.rip, cpu.sys.halted, hw.svga.xres, hw.svga.yres
+				));
+			}
+		}
+
+		if self.target.is_some() {
+			let newly_armed = self.arm_hooks_if_mapped(cpu, hw);
+			if newly_armed > 0 {
+				self.note(format!("armed {newly_armed} USER32 hooks (poll #{polls}, cpl={})", cpu.sys.cpl));
+			}
+		}
+
+		// Gently wake a genuinely halted desktop with a harmless Left Shift tap+release.
+		// Never inject input into an actively running guest (some guests BSOD on stray i8042 IRQs).
+		if cpu.sys.halted && polls % 15 == 1 && hw.chip.kbd_queue_len().0 == 0 {
+			self.since_wake = 0;
+			hw.chip.push_scancode(0x2A);
+			hw.chip.push_scancode(0xAA);
+			hw.service();
+		}
+	}
+
+	/// Handles `CB_DISPLAY_RESIZE` (0xC1) and `CB_DISPLAY_RESIZE_RET` (0xC2).
+	pub fn callback(&mut self, cpu: &mut Cpu, hw: &mut Hw, id: u8) -> bool {
+		match id {
+			CB_DISPLAY_RESIZE => self.on_entry_trap(cpu, hw),
+			CB_DISPLAY_RESIZE_RET => self.on_ret_trap(cpu, hw),
+			_ => false,
+		}
+	}
+
+	fn on_entry_trap(&mut self, cpu: &mut Cpu, hw: &mut Hw) -> bool {
+		let trap_va = cpu.rip.wrapping_sub(3);
+		// Always disarm entry hooks immediately so no other thread hits them.
+		self.disarm_all_hooks(hw);
+
+		// Restore rip to the trapped function's first instruction by default (decline path).
+		cpu.rip = trap_va;
+
+		if cpu.sys.cpl != 3 || self.in_flight.is_some() {
+			return true;
+		}
+		let Some(req) = self.pending.clone() else {
+			return true;
+		};
+		let Some((target_is_64, target_is_win9x, change_va, ret_va)) =
+			self.target.as_ref().map(|t| (t.is_64bit, t.is_win9x, t.change_display_va, t.ret_va))
+		else {
+			return true;
+		};
+
+		// Verify target bitness matches current CPU mode.
+		let is_64 = cpu.mode == Mode::Bits64;
+		if is_64 != target_is_64 {
+			self.note(format!("decline at {trap_va:#x}: bitness mismatch (cpu 64={is_64})"));
+			return true;
+		}
+
+		// Skip system compositor/session processes (dwm.exe, csrss.exe, winlogon.exe):
+		// calling ChangeDisplaySettings from dwm.exe deadlocks because ChangeDisplaySettings
+		// synchronously waits on DWM to handle the mode switch.
+		let proc_name = read_process_name(cpu, &hw.ram).unwrap_or_default();
+		let proc_lower = proc_name.to_ascii_lowercase();
+		if proc_lower.ends_with("dwm.exe")
+			|| proc_lower.ends_with("csrss.exe")
+			|| proc_lower.ends_with("winlogon.exe")
+			|| proc_lower.ends_with("smss.exe")
+			|| proc_lower.ends_with("logonui.exe")
+		{
+			self.note(format!("skipping system process '{proc_name}' at {trap_va:#x}"));
+			return true;
+		}
+
+		// Note: we do NOT require `change_display_va` to be paged in right now; Windows will
+		// demand-page it cleanly as soon as we transfer Ring 3 RIP to it.
+		// We DO need `ret_va` mapped so we can write the 3-byte return trampoline.
+		let Some(ret_phys) = translate_3(cpu, &hw.ram, ret_va) else {
+			self.note(format!("decline at {trap_va:#x}: ret_va {ret_va:#x} not mapped"));
+			return true;
+		};
+
+		// Prepare stack frame below current user RSP/ESP (staying compact so we stay inside the
+		// already-committed stack page and never touch a guard page).
+		let orig_rsp = if is_64 { cpu.gpr[RSP] } else { cpu.gpr[RSP] & 0xFFFF_FFFF };
+		if orig_rsp < 0x10000 {
+			self.note(format!("decline at {trap_va:#x}: low rsp {orig_rsp:#x}"));
+			return true;
+		}
+
+		let (call_rsp, devmode_va, frame_size) = if is_64 {
+			// Reserve 0x180 bytes, align 16, then subtract 8 for return address (RSP % 16 == 8 at entry).
+			let base = (orig_rsp.wrapping_sub(0x180)) & !0xFu64;
+			let call_rsp = base.wrapping_sub(8);
+			// [call_rsp + 0] = ret_va (8), [call_rsp + 8..40] = shadow space (32), [call_rsp + 48] = DEVMODEW (220)
+			let devmode_va = call_rsp + 48;
+			(call_rsp, devmode_va, 0x130usize)
+		} else {
+			let call_rsp = (orig_rsp.wrapping_sub(0x140)) & !0xFu64;
+			// [call_rsp + 0] = ret_va (4), [call_rsp + 4] = devmode_va (4), [call_rsp + 8] = flags (4)
+			// [call_rsp + 16] = DEVMODEW (220) or DEVMODEA (156)
+			let devmode_va = call_rsp + 16;
+			(call_rsp, devmode_va, 0x100usize)
+		};
+
+		// Verify the entire scratch stack region is already mapped and writable in RAM
+		// (so we never trigger a page fault from host injection).
+		if !is_range_writable(cpu, &hw.ram, call_rsp, frame_size) {
+			self.note(format!("decline at {trap_va:#x}: stack {call_rsp:#x}..+{frame_size:#x} not mapped"));
+			return true;
+		}
+
+		// Build DEVMODEW (NT) or DEVMODEA (Win9x)
+		let fields = DM_PELSWIDTH | DM_PELSHEIGHT | if req.include_bpp { DM_BITSPERPEL } else { 0 };
+		if target_is_win9x {
+			let mut dm = [0u8; 156];
+			dm[36..38].copy_from_slice(&(156u16).to_le_bytes()); // dmSize
+			dm[40..44].copy_from_slice(&fields.to_le_bytes()); // dmFields
+			dm[104..108].copy_from_slice(&req.bpp.to_le_bytes()); // dmBitsPerPel
+			dm[108..112].copy_from_slice(&req.width.to_le_bytes()); // dmPelsWidth
+			dm[112..116].copy_from_slice(&req.height.to_le_bytes()); // dmPelsHeight
+			if !write_guest_virt(cpu, hw, devmode_va, &dm) {
+				return true;
+			}
+		} else {
+			let mut dm = [0u8; 220];
+			dm[68..70].copy_from_slice(&(220u16).to_le_bytes()); // dmSize
+			dm[72..76].copy_from_slice(&fields.to_le_bytes()); // dmFields
+			dm[168..172].copy_from_slice(&req.bpp.to_le_bytes()); // dmBitsPerPel
+			dm[172..176].copy_from_slice(&req.width.to_le_bytes()); // dmPelsWidth
+			dm[176..180].copy_from_slice(&req.height.to_le_bytes()); // dmPelsHeight
+			if !write_guest_virt(cpu, hw, devmode_va, &dm) {
+				return true;
+			}
+		}
+
+		// Arm return trampoline at ret_va in USER32 .text slack.
+		if let Some(target) = self.target.as_mut() {
+			target.ret_phys = ret_phys;
+			for k in 0..3 {
+				target.ret_orig[k] = hw.ram[ret_phys[k] as usize];
+			}
+			write_phys_3(hw, &ret_phys, &TRAP_RET);
+			target.ret_armed = true;
+		}
+
+		// Write call frame on user stack.
+		if is_64 {
+			let mut frame = [0u8; 40];
+			frame[0..8].copy_from_slice(&ret_va.to_le_bytes());
+			if !write_guest_virt(cpu, hw, call_rsp, &frame) {
+				self.disarm_ret(hw);
+				return true;
+			}
+		} else {
+			let mut frame = [0u8; 12];
+			frame[0..4].copy_from_slice(&(ret_va as u32).to_le_bytes());
+			frame[4..8].copy_from_slice(&(devmode_va as u32).to_le_bytes());
+			frame[8..12].copy_from_slice(&0u32.to_le_bytes()); // dwFlags = 0
+			if !write_guest_virt(cpu, hw, call_rsp, &frame) {
+				self.disarm_ret(hw);
+				return true;
+			}
+		}
+
+		self.in_flight = Some(SavedCall {
+			gpr: cpu.gpr,
+			rip: trap_va,
+			rflags: cpu.rflags,
+			width: req.width,
+			height: req.height,
+			bpp: req.bpp,
+			include_bpp: req.include_bpp,
+		});
+
+		// Redirect CPU to ChangeDisplaySettingsW / ChangeDisplaySettingsA.
+		if is_64 {
+			cpu.gpr[RCX] = devmode_va;
+			cpu.gpr[RDX] = 0;
+			cpu.gpr[RSP] = call_rsp;
+		} else {
+			cpu.gpr[RSP] = call_rsp;
+		}
+		cpu.rip = change_va;
+		self.note(format!(
+			"invoking ChangeDisplaySettings({}x{}x{}, bpp_flag={}) in '{}' at {:#x} from trap {:#x}",
+			req.width, req.height, req.bpp, req.include_bpp, proc_name, change_va, trap_va
+		));
+		true
+	}
+
+	fn on_ret_trap(&mut self, cpu: &mut Cpu, hw: &mut Hw) -> bool {
+		let rc = (cpu.gpr[0] & 0xFFFF_FFFF) as i32;
+		self.disarm_ret(hw);
+
+		let Some(saved) = self.in_flight.take() else {
+			return false;
+		};
+
+		// Restore original thread state cleanly so the original message-pump call proceeds.
+		cpu.gpr = saved.gpr;
+		cpu.rip = saved.rip;
+		cpu.rflags = saved.rflags;
+
+		self.last_result = Some(rc);
+		self.note(format!(
+			"ChangeDisplaySettings({}x{}x{}, bpp_flag={}) returned {} (svga now {}x{}x{})",
+			saved.width, saved.height, saved.bpp, saved.include_bpp, rc, hw.svga.xres, hw.svga.yres, hw.svga.bpp
+		));
+
+		if rc == DISP_CHANGE_SUCCESSFUL {
+			// Only clear pending if no newer resize was queued while this call was in flight.
+			if self.pending.as_ref().is_some_and(|p| p.width == saved.width && p.height == saved.height) {
+				self.pending = None;
+			}
+		} else {
+			let mut note_msg = None;
+			if let Some(req) = self.pending.as_mut() {
+				if req.width == saved.width && req.height == saved.height {
+					req.attempts += 1;
+					if !req.include_bpp && req.attempts == 1 {
+						// Retry once with DM_BITSPERPEL set in case the driver requires explicit bpp.
+						req.include_bpp = true;
+					} else if rc == DISP_CHANGE_BADMODE && !req.tried_fallback {
+						// Arbitrary size not in the guest driver's mode list: snap to the closest
+						// standard VBE mode.
+						req.tried_fallback = true;
+						req.include_bpp = false;
+						if let Some((fw, fh)) = nearest_standard_mode(req.width, req.height, hw.svga.xres, hw.svga.yres) {
+							note_msg = Some(format!(
+								"exact {}x{} rejected (BADMODE), falling back to standard mode {}x{}",
+								req.width, req.height, fw, fh
+							));
+							req.width = fw;
+							req.height = fh;
+						} else {
+							note_msg = Some(format!("giving up on {}x{} (BADMODE, no fallback)", req.width, req.height));
+							self.pending = None;
+						}
+					} else if req.attempts >= MAX_ATTEMPTS || (rc == DISP_CHANGE_BADMODE && req.tried_fallback) {
+						note_msg = Some(format!("giving up after {} attempts (last rc={rc})", req.attempts));
+						self.pending = None;
+					}
+				}
+			}
+			if let Some(msg) = note_msg {
+				self.note(msg);
+			}
+		}
+		true
+	}
+
+	fn arm_hooks_if_mapped(&mut self, cpu: &Cpu, hw: &mut Hw) -> usize {
+		let Some(target) = self.target.as_mut() else {
+			return 0;
+		};
+		let mut newly_armed = 0;
+		for h in &mut target.hooks {
+			if h.armed {
+				// Check if page is still intact.
+				if bytes_are(&hw.ram, &h.phys, &TRAP_ENTRY) {
+					continue;
+				}
+				h.armed = false;
+			}
+			// Prefer current CR3 translation, falling back to the physical addresses captured
+			// during discovery (which come from the desktop's page tables when discovered at CPL 0).
+			let phys = translate_3(cpu, &hw.ram, h.va).unwrap_or(h.phys);
+			if !bytes_are(&hw.ram, &phys, &h.orig) {
+				continue;
+			}
+			h.phys = phys;
+			write_phys_3(hw, &phys, &TRAP_ENTRY);
+			h.armed = true;
+			newly_armed += 1;
+		}
+		newly_armed
+	}
+
+	fn disarm_all_hooks(&mut self, hw: &mut Hw) {
+		let Some(target) = self.target.as_mut() else {
+			return;
+		};
+		for h in &mut target.hooks {
+			if h.armed {
+				if bytes_are(&hw.ram, &h.phys, &TRAP_ENTRY) {
+					write_phys_3(hw, &h.phys, &h.orig);
+				}
+				h.armed = false;
+			}
+		}
+	}
+
+	fn disarm_ret(&mut self, hw: &mut Hw) {
+		let Some(target) = self.target.as_mut() else {
+			return;
+		};
+		if target.ret_armed {
+			if bytes_are(&hw.ram, &target.ret_phys, &TRAP_RET) {
+				write_phys_3(hw, &target.ret_phys, &target.ret_orig);
+			}
+			target.ret_armed = false;
+		}
+	}
+
+	fn note(&mut self, msg: String) {
+		if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
+			eprintln!("[display-resize] {msg}");
+		}
+		if self.log.len() < 64 {
+			self.log.push(msg);
+		}
+	}
+}
+
+fn nearest_standard_mode(w: u32, h: u32, cur_w: u32, cur_h: u32) -> Option<(u32, u32)> {
+	FALLBACK_MODES
+		.iter()
+		.copied()
+		.filter(|&(mw, mh)| !(mw == w && mh == h) && !(mw == cur_w && mh == cur_h))
+		.min_by_key(|&(mw, mh)| {
+			let dw = mw.abs_diff(w) as u64;
+			let dh = mh.abs_diff(h) as u64;
+			// Prefer modes that fit within (w, h), then minimize L1 distance.
+			let fits_penalty = if mw <= w && mh <= h { 0 } else { 400 };
+			fits_penalty + dw + dh
+		})
+}
+
+fn write_phys_3(hw: &mut Hw, phys: &[u64; 3], bytes: &[u8; 3]) {
+	for k in 0..3 {
+		hw.write(phys[k], &bytes[k..k + 1]);
+	}
+}
+
+fn bytes_are(ram: &[u8], phys: &[u64; 3], bytes: &[u8; 3]) -> bool {
+	(0..3).all(|k| (phys[k] as usize) < ram.len() && ram[phys[k] as usize] == bytes[k])
+}
+
+/// Pure read-only linear-to-physical translation for 32-bit, PAE, and 64-bit 4-level paging.
+fn translate_ro(cpu: &Cpu, ram: &[u8], lin: u64) -> Option<u64> {
+	if !cpu.sys.paging() {
+		return if (lin as usize) < ram.len() { Some(lin) } else { None };
+	}
+	let cr4_pae = (cpu.sys.cr4 & 0x20) != 0;
+	let efer_lma = (cpu.sys.efer & 0x400) != 0;
+
+	let r32 = |pa: u64| -> Option<u32> {
+		let i = pa as usize;
+		if i + 4 <= ram.len() {
+			Some(u32::from_le_bytes(ram[i..i + 4].try_into().ok()?))
+		} else {
+			None
+		}
+	};
+	let r64 = |pa: u64| -> Option<u64> {
+		let i = pa as usize;
+		if i + 8 <= ram.len() {
+			Some(u64::from_le_bytes(ram[i..i + 8].try_into().ok()?))
+		} else {
+			None
+		}
+	};
+
+	if efer_lma {
+		// 64-bit 4-level paging
+		let pml4_base = cpu.sys.cr3 & 0x000F_FFFF_FFFF_F000;
+		let pml4e = r64(pml4_base + (((lin >> 39) & 0x1FF) * 8))?;
+		if pml4e & 1 == 0 {
+			return None;
+		}
+		let pdpte = r64((pml4e & 0x000F_FFFF_FFFF_F000) + (((lin >> 30) & 0x1FF) * 8))?;
+		if pdpte & 1 == 0 {
+			return None;
+		}
+		if pdpte & 0x80 != 0 {
+			let pa = (pdpte & 0x000F_FFFF_C000_0000) | (lin & 0x3FFF_FFFF);
+			return if (pa as usize) < ram.len() { Some(pa) } else { None };
+		}
+		let pde = r64((pdpte & 0x000F_FFFF_FFFF_F000) + (((lin >> 21) & 0x1FF) * 8))?;
+		if pde & 1 == 0 {
+			return None;
+		}
+		if pde & 0x80 != 0 {
+			let pa = (pde & 0x000F_FFFF_FFE0_0000) | (lin & 0x1F_FFFF);
+			return if (pa as usize) < ram.len() { Some(pa) } else { None };
+		}
+		let pte = r64((pde & 0x000F_FFFF_FFFF_F000) + (((lin >> 12) & 0x1FF) * 8))?;
+		if pte & 1 == 0 {
+			return None;
+		}
+		let pa = (pte & 0x000F_FFFF_FFFF_F000) | (lin & 0xFFF);
+		return if (pa as usize) < ram.len() { Some(pa) } else { None };
+	}
+
+	let lin32 = lin & 0xFFFF_FFFF;
+	if cr4_pae {
+		let pdpt_base = cpu.sys.cr3 & 0xFFFF_FFE0;
+		let pdpte = r64(pdpt_base + (((lin32 >> 30) & 3) * 8))?;
+		if pdpte & 1 == 0 {
+			return None;
+		}
+		let pde = r64((pdpte & 0x000F_FFFF_FFFF_F000) + (((lin32 >> 21) & 0x1FF) * 8))?;
+		if pde & 1 == 0 {
+			return None;
+		}
+		if pde & 0x80 != 0 {
+			let pa = (pde & 0x000F_FFFF_FFE0_0000) | (lin32 & 0x1F_FFFF);
+			return if (pa as usize) < ram.len() { Some(pa) } else { None };
+		}
+		let pte = r64((pde & 0x000F_FFFF_FFFF_F000) + (((lin32 >> 12) & 0x1FF) * 8))?;
+		if pte & 1 == 0 {
+			return None;
+		}
+		let pa = (pte & 0x000F_FFFF_FFFF_F000) | (lin32 & 0xFFF);
+		return if (pa as usize) < ram.len() { Some(pa) } else { None };
+	}
+
+	// Classic 32-bit paging
+	let pd_base = cpu.sys.cr3 & 0xFFFF_F000;
+	let pde = r32(pd_base + (((lin32 >> 22) & 0x3FF) * 4))?;
+	if pde & 1 == 0 {
+		return None;
+	}
+	if pde & 0x80 != 0 && (cpu.sys.cr4 & 0x10) != 0 {
+		let pa = ((pde & 0xFFC0_0000) as u64) | (lin32 & 0x3F_FFFF);
+		return if (pa as usize) < ram.len() { Some(pa) } else { None };
+	}
+	let pte = r32(((pde & 0xFFFF_F000) as u64) + (((lin32 >> 12) & 0x3FF) * 4))?;
+	if pte & 1 == 0 {
+		return None;
+	}
+	let pa = ((pte & 0xFFFF_F000) as u64) | (lin32 & 0xFFF);
+	if (pa as usize) < ram.len() { Some(pa) } else { None }
+}
+
+fn translate_3(cpu: &Cpu, ram: &[u8], va: u64) -> Option<[u64; 3]> {
+	Some([
+		translate_ro(cpu, ram, va)?,
+		translate_ro(cpu, ram, va.wrapping_add(1))?,
+		translate_ro(cpu, ram, va.wrapping_add(2))?,
+	])
+}
+
+fn read_guest_virt(cpu: &Cpu, ram: &[u8], va: u64, out: &mut [u8]) -> bool {
+	let mut off = 0;
+	while off < out.len() {
+		let cur = va.wrapping_add(off as u64);
+		let Some(pa) = translate_ro(cpu, ram, cur) else {
+			return false;
+		};
+		let page_rem = 0x1000 - (cur as usize & 0xFFF);
+		let n = page_rem.min(out.len() - off);
+		let pa_u = pa as usize;
+		if pa_u + n > ram.len() {
+			return false;
+		}
+		out[off..off + n].copy_from_slice(&ram[pa_u..pa_u + n]);
+		off += n;
+	}
+	true
+}
+
+fn is_range_writable(cpu: &Cpu, ram: &[u8], va: u64, len: usize) -> bool {
+	let mut off = 0;
+	while off < len {
+		let cur = va.wrapping_add(off as u64);
+		if translate_ro(cpu, ram, cur).is_none() {
+			return false;
+		}
+		let page_rem = 0x1000 - (cur as usize & 0xFFF);
+		off += page_rem.min(len - off);
+	}
+	true
+}
+
+fn write_guest_virt(cpu: &Cpu, hw: &mut Hw, va: u64, data: &[u8]) -> bool {
+	let mut off = 0;
+	while off < data.len() {
+		let cur = va.wrapping_add(off as u64);
+		let Some(pa) = translate_ro(cpu, &hw.ram, cur) else {
+			return false;
+		};
+		let page_rem = 0x1000 - (cur as usize & 0xFFF);
+		let n = page_rem.min(data.len() - off);
+		hw.write(pa, &data[off..off + n]);
+		off += n;
+	}
+	true
+}
+
+fn read_u16_v(cpu: &Cpu, ram: &[u8], va: u64) -> Option<u16> {
+	let mut b = [0u8; 2];
+	read_guest_virt(cpu, ram, va, &mut b).then(|| u16::from_le_bytes(b))
+}
+
+fn read_u32_v(cpu: &Cpu, ram: &[u8], va: u64) -> Option<u32> {
+	let mut b = [0u8; 4];
+	read_guest_virt(cpu, ram, va, &mut b).then(|| u32::from_le_bytes(b))
+}
+
+fn read_u64_v(cpu: &Cpu, ram: &[u8], va: u64) -> Option<u64> {
+	let mut b = [0u8; 8];
+	read_guest_virt(cpu, ram, va, &mut b).then(|| u64::from_le_bytes(b))
+}
+
+fn read_cstr_v(cpu: &Cpu, ram: &[u8], va: u64, max_len: usize) -> Option<String> {
+	let mut buf = Vec::with_capacity(32);
+	for i in 0..max_len {
+		let mut b = [0u8; 1];
+		if !read_guest_virt(cpu, ram, va.wrapping_add(i as u64), &mut b) {
+			return None;
+		}
+		if b[0] == 0 {
+			break;
+		}
+		buf.push(b[0]);
+	}
+	String::from_utf8(buf).ok()
+}
+
+/// Reads the current Ring 3 process image path from `PEB->ProcessParameters->ImagePathName`
+/// (NT x86 and x64), returning the basename (e.g. "explorer.exe" or "dwm.exe").
+fn read_process_name(cpu: &Cpu, ram: &[u8]) -> Option<String> {
+	let (len_bytes, buf_va) = if cpu.mode == Mode::Bits64 {
+		let teb = cpu.seg[5].base;
+		let peb = read_u64_v(cpu, ram, teb.wrapping_add(0x60))?;
+		let params = read_u64_v(cpu, ram, peb.wrapping_add(0x20))?;
+		let len = read_u16_v(cpu, ram, params.wrapping_add(0x60))? as usize;
+		let buf = read_u64_v(cpu, ram, params.wrapping_add(0x68))?;
+		(len, buf)
+	} else {
+		let teb = cpu.seg[4].base & 0xFFFF_FFFF;
+		let peb = read_u32_v(cpu, ram, teb.wrapping_add(0x30))? as u64;
+		let params = read_u32_v(cpu, ram, peb.wrapping_add(0x10))? as u64;
+		let len = read_u16_v(cpu, ram, params.wrapping_add(0x38))? as usize;
+		let buf = read_u32_v(cpu, ram, params.wrapping_add(0x3C))? as u64;
+		(len, buf)
+	};
+	if len_bytes == 0 || len_bytes > 520 || buf_va < 0x10000 {
+		return None;
+	}
+	let mut raw = vec![0u8; len_bytes];
+	if !read_guest_virt(cpu, ram, buf_va, &mut raw) {
+		return None;
+	}
+	let u16s: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+	let full = String::from_utf16_lossy(&u16s);
+	Some(full.rsplit(['\\', '/']).next().unwrap_or(&full).to_string())
+}
+
+/// Discovers `USER32.dll` in the current Ring 3 process and extracts ChangeDisplaySettings,
+/// message-pump hook addresses, and a 3-byte `.text` slack return trampoline.
+fn discover_user32(cpu: &Cpu, ram: &[u8]) -> Option<User32Target> {
+	let is_64 = cpu.mode == Mode::Bits64;
+	if is_64 {
+		let teb = cpu.seg[5].base; // GS base
+		let peb = read_u64_v(cpu, ram, teb.wrapping_add(0x60))?;
+		let ldr = read_u64_v(cpu, ram, peb.wrapping_add(0x18))?;
+		let head = ldr.wrapping_add(0x10);
+		let mut cur = read_u64_v(cpu, ram, head)?;
+		for _ in 0..256 {
+			if cur == 0 || cur == head {
+				break;
+			}
+			if let Some(base) = read_u64_v(cpu, ram, cur.wrapping_add(0x30)) {
+				if base > 0x10000 {
+					if let Some(t) = inspect_user32_pe(cpu, ram, base, true, false) {
+						return Some(t);
+					}
+				}
+			}
+			cur = read_u64_v(cpu, ram, cur)?;
+		}
+		return None;
+	}
+
+	// 32-bit NT: TEB at FS base -> PEB at +0x30 -> Ldr at +0x0C -> InLoadOrderModuleList at +0x0C
+	let teb = cpu.seg[4].base & 0xFFFF_FFFF; // FS base
+	if teb >= 0x10000 {
+		if let Some(peb) = read_u32_v(cpu, ram, teb.wrapping_add(0x30)) {
+			if peb >= 0x10000 && peb < 0x8000_0000 {
+				if let Some(ldr) = read_u32_v(cpu, ram, (peb as u64).wrapping_add(0x0C)) {
+					if ldr >= 0x10000 {
+						let head = (ldr as u64).wrapping_add(0x0C);
+						if let Some(mut cur) = read_u32_v(cpu, ram, head) {
+							for _ in 0..256 {
+								if cur == 0 || cur as u64 == head {
+									break;
+								}
+								if let Some(base) = read_u32_v(cpu, ram, (cur as u64).wrapping_add(0x18)) {
+									if base >= 0x10000 {
+										if let Some(t) = inspect_user32_pe(cpu, ram, base as u64, false, false) {
+											return Some(t);
+										}
+									}
+								}
+								cur = match read_u32_v(cpu, ram, cur as u64) {
+									Some(next) => next,
+									None => break,
+								};
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Fallback for Win95/98/Me: USER32.dll lives in the shared 0xBF000000..0xC0000000 arena.
+	let mut addr = 0xBF00_0000u64;
+	while addr < 0xC000_0000 {
+		if let Some(t) = inspect_user32_pe(cpu, ram, addr, false, true) {
+			return Some(t);
+		}
+		addr += 0x10000;
+	}
+	None
+}
+
+fn inspect_user32_pe(cpu: &Cpu, ram: &[u8], base: u64, is_64: bool, is_win9x: bool) -> Option<User32Target> {
+	if read_u16_v(cpu, ram, base)? != 0x5A4D {
+		return None;
+	}
+	let lfanew = read_u32_v(cpu, ram, base + 0x3C)? as u64;
+	if lfanew == 0 || lfanew > 0x1000 {
+		return None;
+	}
+	let pe = base + lfanew;
+	if read_u32_v(cpu, ram, pe)? != 0x0000_4550 {
+		return None;
+	}
+	let num_sections = read_u16_v(cpu, ram, pe + 6)?;
+	let opt_size = read_u16_v(cpu, ram, pe + 20)? as u64;
+	let opt = pe + 24;
+	let magic = read_u16_v(cpu, ram, opt)?;
+	let export_dir_rva = match magic {
+		0x010B if !is_64 => read_u32_v(cpu, ram, opt + 96)? as u64,
+		0x020B if is_64 => read_u32_v(cpu, ram, opt + 112)? as u64,
+		_ => return None,
+	};
+	if export_dir_rva == 0 {
+		return None;
+	}
+	let exp = base + export_dir_rva;
+	let name_rva = read_u32_v(cpu, ram, exp + 12)? as u64;
+	let dll_name = read_cstr_v(cpu, ram, base + name_rva, 64)?;
+	if !dll_name.eq_ignore_ascii_case("USER32.dll") {
+		return None;
+	}
+
+	let num_names = read_u32_v(cpu, ram, exp + 24)?.min(4096) as u64;
+	let funcs_rva = read_u32_v(cpu, ram, exp + 28)? as u64;
+	let names_rva = read_u32_v(cpu, ram, exp + 32)? as u64;
+	let ords_rva = read_u32_v(cpu, ram, exp + 36)? as u64;
+
+	let change_name = if is_win9x { "ChangeDisplaySettingsA" } else { "ChangeDisplaySettingsW" };
+	let hook_names = if is_win9x { HOOK_NAMES_9X } else { HOOK_NAMES_NT };
+
+	let mut change_va = None;
+	let mut hooks = Vec::new();
+
+	for i in 0..num_names {
+		let nrva = read_u32_v(cpu, ram, base + names_rva + i * 4)? as u64;
+		let Some(fname) = read_cstr_v(cpu, ram, base + nrva, 64) else {
+			continue;
+		};
+		let is_change = fname == change_name;
+		let hook_match = hook_names.iter().copied().find(|&h| h == fname);
+		if !is_change && hook_match.is_none() {
+			continue;
+		}
+		let ord = read_u16_v(cpu, ram, base + ords_rva + i * 2)? as u64;
+		let fn_rva = read_u32_v(cpu, ram, base + funcs_rva + ord * 4)? as u64;
+		let fn_va = base + fn_rva;
+		if is_change {
+			change_va = Some(fn_va);
+		}
+		if hook_match.is_some() {
+			let mut orig = [0u8; 3];
+			if let Some(phys) = translate_3(cpu, ram, fn_va) {
+				if read_guest_virt(cpu, ram, fn_va, &mut orig) {
+					hooks.push(EntryHook {
+						va: fn_va,
+						phys,
+						orig,
+						armed: false,
+					});
+				}
+			}
+		}
+	}
+
+	let change_display_va = change_va?;
+	if hooks.is_empty() {
+		return None;
+	}
+
+	// Find 3 bytes of executable slack/padding in `.text`:
+	// 1. Hotpatch / alignment padding (3x 0x90 or 3x 0xCC) right before ChangeDisplaySettings
+	//    or any hooked export (guaranteed on the same paged-in .text page).
+	// 2. Trailing slack at the end of the first executable section (.text).
+	let mut ret_va = find_padding_near(cpu, ram, change_display_va);
+	if ret_va.is_none() {
+		for h in &hooks {
+			if let Some(va) = find_padding_near(cpu, ram, h.va) {
+				ret_va = Some(va);
+				break;
+			}
+		}
+	}
+	if ret_va.is_none() {
+		let sec_start = opt + opt_size;
+		for s in 0..num_sections.min(32) as u64 {
+			let sh = sec_start + s * 40;
+			let chars = read_u32_v(cpu, ram, sh + 36)?;
+			if chars & 0x2000_0000 == 0 {
+				continue; // not IMAGE_SCN_MEM_EXECUTE
+			}
+			let vsize = read_u32_v(cpu, ram, sh + 8)? as u64;
+			let vaddr = read_u32_v(cpu, ram, sh + 12)? as u64;
+			let page_end = (vaddr + vsize + 0xFFF) & !0xFFF;
+			let slack_rva = (vaddr + vsize + 3) & !3;
+			if slack_rva + 3 <= page_end {
+				let cand = base + slack_rva;
+				if translate_3(cpu, ram, cand).is_some() {
+					ret_va = Some(cand);
+					break;
+				}
+			}
+		}
+	}
+	let ret_va = ret_va?;
+	let ret_phys = translate_3(cpu, ram, ret_va)?;
+	let mut ret_orig = [0u8; 3];
+	read_guest_virt(cpu, ram, ret_va, &mut ret_orig);
+
+	Some(User32Target {
+		is_64bit: is_64,
+		is_win9x,
+		change_display_va,
+		ret_va,
+		ret_phys,
+		ret_orig,
+		ret_armed: false,
+		hooks,
+	})
+}
+
+/// Checks for 3 consecutive 0x90 (NOP) or 0xCC (INT3) alignment/hotpatch padding bytes
+/// immediately preceding `fn_va`, falling back to any 4-byte `0xCC`/`0x90` inter-function pad
+/// on the same 4 KiB code page (for older NT 4.0 / Win95 DLLs without `/hotpatch`).
+fn find_padding_near(cpu: &Cpu, ram: &[u8], fn_va: u64) -> Option<u64> {
+	let page_start = fn_va & !0xFFF;
+	let start = fn_va.saturating_sub(16).max(page_start);
+	let len = (fn_va - start) as usize;
+	if len >= 3 {
+		let mut buf = [0u8; 16];
+		if read_guest_virt(cpu, ram, start, &mut buf[..len]) {
+			for i in (0..=len - 3).rev() {
+				let b = buf[i];
+				if (b == 0x90 || b == 0xCC) && buf[i + 1] == b && buf[i + 2] == b {
+					let cand = start + i as u64;
+					if translate_3(cpu, ram, cand).is_some() {
+						return Some(cand);
+					}
+				}
+			}
+		}
+	}
+	// Fallback: scan the entire 4 KiB code page for 4+ consecutive 0xCC or 0x90 bytes.
+	let mut page = [0u8; 0x1000];
+	if read_guest_virt(cpu, ram, page_start, &mut page) {
+		for i in 0..=0x1000 - 4 {
+			let b = page[i];
+			if (b == 0xCC || b == 0x90) && page[i + 1] == b && page[i + 2] == b && page[i + 3] == b {
+				let cand = page_start + i as u64;
+				if translate_3(cpu, ram, cand).is_some() {
+					return Some(cand);
+				}
+			}
+		}
+	}
+	None
+}
+
+/// Scans physical RAM (4 KiB aligned) for a loaded `USER32.dll` PE header and resolves it via
+/// its `OptionalHeader.ImageBase` in either the current address space or the desktop's page
+/// tables (`guest_windows::find_root`), so it works even while the CPU is halted at CPL 0.
+fn discover_user32_phys(cpu: &Cpu, ram: &[u8], screen_w: i32, screen_h: i32) -> Option<User32Target> {
+	let is_64 = (cpu.sys.efer & 0x400) != 0;
+	let desktop_paging: Option<Paging> = if !is_64 {
+		guest_windows::detect(ram, screen_w, screen_h, false).map(|r| r.paging)
+	} else {
+		None
+	};
+	let mut pa = 0x10_0000usize;
+	while pa + 0x200 <= ram.len() {
+		if ram[pa] == b'M' && ram[pa + 1] == b'Z' {
+			let lfanew = u32::from_le_bytes(ram[pa + 0x3C..pa + 0x40].try_into().unwrap()) as usize;
+			if lfanew >= 0x40 && lfanew + 0x80 <= 0x1000 && pa + lfanew + 0x80 <= ram.len() {
+				let pe = pa + lfanew;
+				if &ram[pe..pe + 4] == b"PE\0\0" {
+					let opt = pe + 24;
+					let magic = u16::from_le_bytes([ram[opt], ram[opt + 1]]);
+					let image_base = match magic {
+						0x010B if !is_64 => u32::from_le_bytes(ram[opt + 28..opt + 32].try_into().unwrap()) as u64,
+						0x020B if is_64 => u64::from_le_bytes(ram[opt + 24..opt + 32].try_into().unwrap()),
+						_ => 0,
+					};
+					if image_base >= 0x1000_0000 {
+						let is_win9x = !is_64 && image_base >= 0xBF00_0000 && image_base < 0xC000_0000;
+						if let Some(t) = inspect_user32_pe(cpu, ram, image_base, is_64, is_win9x) {
+							return Some(t);
+						}
+						if let Some(pg) = desktop_paging {
+							if let Some(t) = inspect_user32_pe_with_paging(ram, pg, image_base, is_win9x) {
+								return Some(t);
+							}
+						}
+						if !is_64 {
+							if let Some(pg) = guest_windows::derive_paging(ram, image_base as u32, pa) {
+								if let Some(t) = inspect_user32_pe_with_paging(ram, pg, image_base, is_win9x) {
+									return Some(t);
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		pa += 0x1000;
+	}
+	None
+}
+
+/// Same as `inspect_user32_pe` for 32-bit guests, translating through an explicit `Paging`
+/// (e.g. `explorer.exe`'s desktop page directory when the CPU is halted in the System process).
+fn inspect_user32_pe_with_paging(ram: &[u8], paging: Paging, base: u64, is_win9x: bool) -> Option<User32Target> {
+	let tr = |va: u64| -> Option<u64> { guest_windows::translate(ram, paging, va as u32).map(|p| p as u64) };
+	let tr3 = |va: u64| -> Option<[u64; 3]> { Some([tr(va)?, tr(va + 1)?, tr(va + 2)?]) };
+	let read_v = |va: u64, out: &mut [u8]| -> bool {
+		let mut off = 0;
+		while off < out.len() {
+			let cur = va + off as u64;
+			let Some(pa) = tr(cur) else { return false };
+			let page_rem = 0x1000 - (cur as usize & 0xFFF);
+			let n = page_rem.min(out.len() - off);
+			let pa_u = pa as usize;
+			if pa_u + n > ram.len() {
+				return false;
+			}
+			out[off..off + n].copy_from_slice(&ram[pa_u..pa_u + n]);
+			off += n;
+		}
+		true
+	};
+	let r16 = |va: u64| -> Option<u16> {
+		let mut b = [0u8; 2];
+		read_v(va, &mut b).then(|| u16::from_le_bytes(b))
+	};
+	let r32 = |va: u64| -> Option<u32> {
+		let mut b = [0u8; 4];
+		read_v(va, &mut b).then(|| u32::from_le_bytes(b))
+	};
+	let rcstr = |va: u64, max_len: usize| -> Option<String> {
+		let mut buf = Vec::with_capacity(32);
+		for i in 0..max_len {
+			let mut b = [0u8; 1];
+			if !read_v(va + i as u64, &mut b) {
+				return None;
+			}
+			if b[0] == 0 {
+				break;
+			}
+			buf.push(b[0]);
+		}
+		String::from_utf8(buf).ok()
+	};
+
+	if r16(base)? != 0x5A4D {
+		return None;
+	}
+	let lfanew = r32(base + 0x3C)? as u64;
+	if lfanew == 0 || lfanew > 0x1000 {
+		return None;
+	}
+	let pe = base + lfanew;
+	if r32(pe)? != 0x0000_4550 {
+		return None;
+	}
+	let num_sections = r16(pe + 6)?;
+	let opt_size = r16(pe + 20)? as u64;
+	let opt = pe + 24;
+	if r16(opt)? != 0x010B {
+		return None;
+	}
+	let export_dir_rva = r32(opt + 96)? as u64;
+	if export_dir_rva == 0 {
+		return None;
+	}
+	let exp = base + export_dir_rva;
+	let name_rva = r32(exp + 12)? as u64;
+	let dll_name = rcstr(base + name_rva, 64)?;
+	if !dll_name.eq_ignore_ascii_case("USER32.dll") {
+		return None;
+	}
+
+	let num_names = r32(exp + 24)?.min(4096) as u64;
+	let funcs_rva = r32(exp + 28)? as u64;
+	let names_rva = r32(exp + 32)? as u64;
+	let ords_rva = r32(exp + 36)? as u64;
+
+	let change_name = if is_win9x { "ChangeDisplaySettingsA" } else { "ChangeDisplaySettingsW" };
+	let hook_names = if is_win9x { HOOK_NAMES_9X } else { HOOK_NAMES_NT };
+
+	let mut change_va = None;
+	let mut hooks = Vec::new();
+	for i in 0..num_names {
+		let nrva = r32(base + names_rva + i * 4)? as u64;
+		let Some(fname) = rcstr(base + nrva, 64) else { continue };
+		let is_change = fname == change_name;
+		let hook_match = hook_names.iter().copied().find(|&h| h == fname);
+		if !is_change && hook_match.is_none() {
+			continue;
+		}
+		let ord = r16(base + ords_rva + i * 2)? as u64;
+		let fn_rva = r32(base + funcs_rva + ord * 4)? as u64;
+		let fn_va = base + fn_rva;
+		if is_change {
+			change_va = Some(fn_va);
+		}
+		if hook_match.is_some() {
+			let mut orig = [0u8; 3];
+			if let Some(phys) = tr3(fn_va) {
+				if read_v(fn_va, &mut orig) {
+					hooks.push(EntryHook { va: fn_va, phys, orig, armed: false });
+				}
+			}
+		}
+	}
+
+	let change_display_va = change_va?;
+	if hooks.is_empty() {
+		return None;
+	}
+
+	let find_pad = |fn_va: u64| -> Option<u64> {
+		let page_start = fn_va & !0xFFF;
+		let start = fn_va.saturating_sub(16).max(page_start);
+		let len = (fn_va - start) as usize;
+		if len >= 3 {
+			let mut buf = [0u8; 16];
+			if read_v(start, &mut buf[..len]) {
+				for i in (0..=len - 3).rev() {
+					let b = buf[i];
+					if (b == 0x90 || b == 0xCC) && buf[i + 1] == b && buf[i + 2] == b {
+						let cand = start + i as u64;
+						if tr3(cand).is_some() {
+							return Some(cand);
+						}
+					}
+				}
+			}
+		}
+		let mut page = [0u8; 0x1000];
+		if read_v(page_start, &mut page) {
+			for i in 0..=0x1000 - 4 {
+				let b = page[i];
+				if (b == 0xCC || b == 0x90) && page[i + 1] == b && page[i + 2] == b && page[i + 3] == b {
+					let cand = page_start + i as u64;
+					if tr3(cand).is_some() {
+						return Some(cand);
+					}
+				}
+			}
+		}
+		None
+	};
+
+	let mut ret_va = find_pad(change_display_va);
+	if ret_va.is_none() {
+		for h in &hooks {
+			if let Some(va) = find_pad(h.va) {
+				ret_va = Some(va);
+				break;
+			}
+		}
+	}
+	if ret_va.is_none() {
+		let sec_start = opt + opt_size;
+		for s in 0..num_sections.min(32) as u64 {
+			let sh = sec_start + s * 40;
+			let chars = r32(sh + 36)?;
+			if chars & 0x2000_0000 == 0 {
+				continue;
+			}
+			let vsize = r32(sh + 8)? as u64;
+			let vaddr = r32(sh + 12)? as u64;
+			let page_end = (vaddr + vsize + 0xFFF) & !0xFFF;
+			let slack_rva = (vaddr + vsize + 3) & !3;
+			if slack_rva + 3 <= page_end {
+				let cand = base + slack_rva;
+				if tr3(cand).is_some() {
+					ret_va = Some(cand);
+					break;
+				}
+			}
+		}
+	}
+	let ret_va = ret_va?;
+	let ret_phys = tr3(ret_va)?;
+	let mut ret_orig = [0u8; 3];
+	read_v(ret_va, &mut ret_orig);
+
+	Some(User32Target {
+		is_64bit: false,
+		is_win9x,
+		change_display_va,
+		ret_va,
+		ret_phys,
+		ret_orig,
+		ret_armed: false,
+		hooks,
+	})
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn nearest_standard_mode_prefers_fitting_mode() {
+		assert_eq!(nearest_standard_mode(1120, 680, 1024, 768), Some((800, 600)));
+		assert_eq!(nearest_standard_mode(1300, 760, 800, 600), Some((1280, 720)));
+		assert_eq!(nearest_standard_mode(1500, 950, 800, 600), Some((1440, 900)));
+		assert_ne!(nearest_standard_mode(1280, 720, 1280, 720), Some((1280, 720)));
+	}
+}

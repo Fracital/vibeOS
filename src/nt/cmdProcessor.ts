@@ -121,6 +121,43 @@ const IPCONFIG_USAGE = [
 	'',
 ].join('\r\n');
 
+export const CMD_PALETTE_16: readonly string[] = [
+	'#000000', // 0: Black
+	'#000080', // 1: Blue
+	'#008000', // 2: Green
+	'#008080', // 3: Aqua
+	'#800000', // 4: Red
+	'#800080', // 5: Purple
+	'#808000', // 6: Yellow
+	'#C0C0C0', // 7: White (Light Gray)
+	'#808080', // 8: Gray
+	'#0000FF', // 9: Light Blue
+	'#00FF00', // A: Light Green
+	'#00FFFF', // B: Light Aqua
+	'#FF0000', // C: Light Red
+	'#FF00FF', // D: Light Purple
+	'#FFFF00', // E: Light Yellow
+	'#FFFFFF', // F: Bright White
+];
+
+const SUPPORTED_CODE_PAGES = new Set<number>([
+	437, 737, 775, 850, 852, 855, 857, 858, 860, 861, 862, 863, 865, 866, 869,
+	874, 932, 936, 949, 950, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258,
+	20127, 28591, 65000, 65001,
+]);
+
+export interface CmdConsoleColor {
+	attr: number;
+	hex: string;
+	bg: string;
+	fg: string;
+}
+
+export interface CmdConsoleDimensions {
+	cols: number;
+	lines: number;
+}
+
 export interface CmdExecutionResult {
 	stdout: string;
 	stderr: string;
@@ -129,6 +166,10 @@ export interface CmdExecutionResult {
 	cleared: boolean;
 	exited: boolean;
 	durationMs: number;
+	color?: CmdConsoleColor;
+	title?: string;
+	dimensions?: CmdConsoleDimensions;
+	codePage?: number;
 }
 
 interface ParsedRedirection {
@@ -897,6 +938,9 @@ const BUILTIN_HELP: Record<string, string> = {
 	CHDIR: 'Displays the name of or changes the current directory.',
 	CLS: 'Clears the screen.',
 	COPY: 'Copies one or more files to another location.',
+	CHCP: 'Displays or sets the active code page number.',
+	CHOICE: 'Prompts the user to select one item from a list of single-character choices.',
+	COLOR: 'Sets the default console foreground and background colors.',
 	DATE: 'Displays the date.',
 	DEL: 'Deletes one or more files.',
 	DIR: 'Displays a list of files and subdirectories in a directory.',
@@ -912,8 +956,11 @@ const BUILTIN_HELP: Record<string, string> = {
 	IPCONFIG: 'Displays Windows IP configuration.',
 	MD: 'Creates a directory.',
 	MKDIR: 'Creates a directory.',
+	MODE: 'Configures a system device (such as CON cols/lines).',
 	MORE: 'Displays output one screen at a time.',
 	PATH: 'Displays or sets a search path for executable files.',
+	PAUSE: 'Suspends processing of a batch file and displays a message.',
+	PROMPT: 'Changes the Windows command prompt.',
 	RD: 'Removes a directory.',
 	REG: 'Console Registry Tool for Windows (query, add, delete).',
 	REM: 'Records comments in batch files.',
@@ -927,6 +974,8 @@ const BUILTIN_HELP: Record<string, string> = {
 	TASKKILL: 'Terminates processes by process id or image name.',
 	TASKLIST: 'Displays all currently running tasks including services.',
 	TIME: 'Displays the system time.',
+	TIMEOUT: 'Pauses the command processor for the specified number of seconds.',
+	TITLE: 'Sets the window title for a CMD.EXE session.',
 	TYPE: 'Displays the contents of a text file.',
 	VER: 'Displays the Windows version.',
 	WHOAMI: 'Displays user, group and privileges information.',
@@ -945,6 +994,11 @@ export class CmdProcessor {
 	private cwd: string;
 	private errorLevel = 0;
 	private echoEnabled = true;
+	private consoleColorAttr = 0x07;
+	private consoleTitle = 'Command Prompt';
+	private consoleCols = 80;
+	private consoleLines = 25;
+	private codePage = 437;
 
 	constructor(options: CmdProcessorOptions = {}) {
 		this.fs = options.fs ?? new MemoryCmdFs();
@@ -986,6 +1040,7 @@ export class CmdProcessor {
 			PATH: 'C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem',
 			PATHEXT: '.COM;.EXE;.BAT;.CMD',
 			PROCESSOR_ARCHITECTURE: 'AMD64',
+			PROMPT: '$P$G',
 			SYSTEMDRIVE: 'C:',
 			SYSTEMROOT: 'C:\\Windows',
 			TEMP: 'C:\\Users\\user\\AppData\\Local\\Temp',
@@ -1011,6 +1066,99 @@ export class CmdProcessor {
 
 	getErrorLevel(): number {
 		return this.errorLevel;
+	}
+
+	getConsoleColor(): CmdConsoleColor {
+		const bgIdx = (this.consoleColorAttr >> 4) & 0x0f;
+		const fgIdx = this.consoleColorAttr & 0x0f;
+		const hex = `${bgIdx.toString(16).toUpperCase()}${fgIdx.toString(16).toUpperCase()}`;
+		return {
+			attr: this.consoleColorAttr,
+			hex,
+			bg: CMD_PALETTE_16[bgIdx],
+			fg: CMD_PALETTE_16[fgIdx],
+		};
+	}
+
+	getTitle(): string {
+		return this.consoleTitle;
+	}
+
+	getDimensions(): CmdConsoleDimensions {
+		return { cols: this.consoleCols, lines: this.consoleLines };
+	}
+
+	getCodePage(): number {
+		return this.codePage;
+	}
+
+	formatPrompt(): string {
+		const spec = this.getEnv('PROMPT') ?? '$P$G';
+		let out = '';
+		for (let i = 0; i < spec.length; i++) {
+			if (spec[i] !== '$' || i + 1 >= spec.length) {
+				out += spec[i];
+				continue;
+			}
+			const code = spec[++i];
+			switch (code.toUpperCase()) {
+				case 'A':
+					out += '&';
+					break;
+				case 'B':
+					out += '|';
+					break;
+				case 'C':
+					out += '(';
+					break;
+				case 'D':
+					out += this.formatDate();
+					break;
+				case 'E':
+					out += '\x1b';
+					break;
+				case 'F':
+					out += ')';
+					break;
+				case 'G':
+					out += '>';
+					break;
+				case 'H':
+					out = out.slice(0, -1);
+					break;
+				case 'L':
+					out += '<';
+					break;
+				case 'N':
+					out += (this.cwd[0] ?? 'C').toUpperCase();
+					break;
+				case 'P':
+					out += this.cwd;
+					break;
+				case 'Q':
+					out += '=';
+					break;
+				case 'S':
+					out += ' ';
+					break;
+				case 'T':
+					out += this.formatTime();
+					break;
+				case 'V':
+					out += `${this.host.osName} [Version ${this.host.osVersion}]`;
+					break;
+				case '_':
+					out += '\n';
+					break;
+				case '$':
+					out += '$';
+					break;
+				default:
+					out += `$${code}`;
+					break;
+			}
+		}
+		return out;
 	}
 
 	getEnv(name: string): string | undefined {
@@ -1084,18 +1232,32 @@ export class CmdProcessor {
 		let stderr = '';
 		let cleared = false;
 		let exited = false;
+		const prevColorAttr = this.consoleColorAttr;
+		const prevTitle = this.consoleTitle;
+		const prevCols = this.consoleCols;
+		const prevLines = this.consoleLines;
+		const prevCodePage = this.codePage;
+
+		const buildResult = (resOut: string, resErr: string, resCode: number, resCleared: boolean, resExited: boolean): CmdExecutionResult => {
+			const res: CmdExecutionResult = {
+				stdout: resOut,
+				stderr: resErr,
+				exitCode: resCode,
+				cwd: this.cwd,
+				cleared: resCleared,
+				exited: resExited,
+				durationMs: performance.now() - t0,
+			};
+			if (this.consoleColorAttr !== prevColorAttr) res.color = this.getConsoleColor();
+			if (this.consoleTitle !== prevTitle) res.title = this.consoleTitle;
+			if (this.consoleCols !== prevCols || this.consoleLines !== prevLines) res.dimensions = this.getDimensions();
+			if (this.codePage !== prevCodePage) res.codePage = this.codePage;
+			return res;
+		};
 
 		const trimmedLine = line.trim();
 		if (!trimmedLine || trimmedLine.startsWith('::')) {
-			return {
-				stdout,
-				stderr,
-				exitCode: this.errorLevel,
-				cwd: this.cwd,
-				cleared,
-				exited,
-				durationMs: performance.now() - t0,
-			};
+			return buildResult(stdout, stderr, this.errorLevel, cleared, exited);
 		}
 
 		// Strip leading '@' suppression character
@@ -1105,15 +1267,7 @@ export class CmdProcessor {
 		if (/^if\b/i.test(cleanLine)) {
 			const expandedIf = this.expandVariables(cleanLine, batchArgs);
 			const ifRes = await this.executeIfStatement(expandedIf, batchArgs);
-			return {
-				stdout: ifRes.stdout,
-				stderr: ifRes.stderr,
-				exitCode: ifRes.exitCode,
-				cwd: this.cwd,
-				cleared: ifRes.cleared,
-				exited: ifRes.exited,
-				durationMs: performance.now() - t0,
-			};
+			return buildResult(ifRes.stdout, ifRes.stderr, ifRes.exitCode, ifRes.cleared, ifRes.exited);
 		}
 
 		const chain = parseCmdChain(cleanLine);
@@ -1150,15 +1304,7 @@ export class CmdProcessor {
 			}
 		}
 
-		return {
-			stdout,
-			stderr,
-			exitCode: this.errorLevel,
-			cwd: this.cwd,
-			cleared,
-			exited,
-			durationMs: performance.now() - t0,
-		};
+		return buildResult(stdout, stderr, this.errorLevel, cleared, exited);
 	}
 
 	async executeScript(
@@ -1565,6 +1711,28 @@ export class CmdProcessor {
 			case 'cls':
 				this.errorLevel = 0;
 				return { stdout: '', stderr: '', cleared: true, exited: false };
+			case 'color':
+				return this.cmdColor(args);
+			case 'title':
+				return this.cmdTitle(cmd.raw);
+			case 'mode':
+				return this.cmdMode(args);
+			case 'chcp':
+				return this.cmdChcp(args);
+			case 'prompt':
+				return this.cmdPrompt(cmd.raw);
+			case 'pause':
+				this.errorLevel = 0;
+				return {
+					stdout: 'Press any key to continue . . . \r\n',
+					stderr: '',
+					cleared: false,
+					exited: false,
+				};
+			case 'choice':
+				return this.cmdChoice(args, stdin);
+			case 'timeout':
+				return this.cmdTimeout(args);
 			case 'echo':
 				return this.cmdEcho(cmd.raw);
 			case 'set':
@@ -1689,6 +1857,289 @@ export class CmdProcessor {
 			cleared: false,
 			exited: false,
 		};
+	}
+
+	private cmdColor(args: string[]): { stdout: string; stderr: string; cleared: boolean; exited: boolean } {
+		const helpText = [
+			'Sets the default console foreground and background colors.',
+			'',
+			'COLOR [attr]',
+			'',
+			'  attr        Specifies color attribute of console output',
+			'',
+			'Color attributes are specified by TWO hex digits -- the first',
+			'corresponds to the background; the second the foreground.',
+			'    0 = Black       8 = Gray',
+			'    1 = Blue        9 = Light Blue',
+			'    2 = Green       A = Light Green',
+			'    3 = Aqua        B = Light Aqua',
+			'    4 = Red         C = Light Red',
+			'    5 = Purple      D = Light Purple',
+			'    6 = Yellow      E = Light Yellow',
+			'    7 = White       F = Bright White',
+			'',
+		].join('\r\n');
+
+		if (args.length === 0) {
+			this.consoleColorAttr = 0x07;
+			this.errorLevel = 0;
+			return { stdout: '', stderr: '', cleared: false, exited: false };
+		}
+		const arg = args[0].trim();
+		if (arg === '/?') {
+			this.errorLevel = 0;
+			return { stdout: helpText, stderr: '', cleared: false, exited: false };
+		}
+		if (!/^[0-9a-fA-F]{1,2}$/.test(arg)) {
+			this.errorLevel = 1;
+			return { stdout: helpText, stderr: '', cleared: false, exited: false };
+		}
+		const normalized = arg.length === 1 ? `0${arg}` : arg;
+		const bg = parseInt(normalized[0], 16);
+		const fg = parseInt(normalized[1], 16);
+		if (bg === fg) {
+			this.errorLevel = 1;
+			return { stdout: '', stderr: '', cleared: false, exited: false };
+		}
+		this.consoleColorAttr = (bg << 4) | fg;
+		this.errorLevel = 0;
+		return { stdout: '', stderr: '', cleared: false, exited: false };
+	}
+
+	private cmdTitle(raw: string): { stdout: string; stderr: string; cleared: boolean; exited: boolean } {
+		const after = raw.replace(/^title/i, '');
+		const text = after.startsWith(' ') ? after.slice(1) : after.trim();
+		this.consoleTitle = text;
+		this.errorLevel = 0;
+		return { stdout: '', stderr: '', cleared: false, exited: false };
+	}
+
+	private cmdMode(args: string[]): { stdout: string; stderr: string; cleared: boolean; exited: boolean } {
+		const statusText = (): string =>
+			[
+				'',
+				'Status for device CON:',
+				'----------------------',
+				`    Lines:          ${this.consoleLines}`,
+				`    Columns:        ${this.consoleCols}`,
+				'    Keyboard rate:  31',
+				'    Keyboard delay: 1',
+				`    Code page:      ${this.codePage}`,
+				'',
+			].join('\r\n');
+
+		if (args.length === 0) {
+			this.errorLevel = 0;
+			return { stdout: statusText(), stderr: '', cleared: false, exited: false };
+		}
+		let idx = 0;
+		const first = args[0].toUpperCase().replace(/:$/, '');
+		if (first === 'CON') {
+			idx = 1;
+			if (args.length === 1 || args[1].toUpperCase() === '/STATUS') {
+				this.errorLevel = 0;
+				return { stdout: statusText(), stderr: '', cleared: false, exited: false };
+			}
+		}
+
+		// Handle "MODE cols,lines" shorthand
+		if (idx === 0 && /^\d+,\d+$/.test(args[0])) {
+			const [cStr, lStr] = args[0].split(',');
+			const cols = parseInt(cStr, 10);
+			const lines = parseInt(lStr, 10);
+			if (cols < 15 || cols > 300 || lines < 5 || lines > 9999) {
+				this.errorLevel = 1;
+				return { stdout: '', stderr: 'Invalid parameter - console size out of range.\r\n', cleared: false, exited: false };
+			}
+			this.consoleCols = cols;
+			this.consoleLines = lines;
+			this.errorLevel = 0;
+			return { stdout: '', stderr: '', cleared: false, exited: false };
+		}
+
+		let nextCols = this.consoleCols;
+		let nextLines = this.consoleLines;
+		let updated = false;
+		for (let i = idx; i < args.length; i++) {
+			const token = args[i];
+			const eq = token.indexOf('=');
+			if (eq === -1) {
+				this.errorLevel = 1;
+				return { stdout: '', stderr: `Invalid parameter - ${token}\r\n`, cleared: false, exited: false };
+			}
+			const key = token.slice(0, eq).toUpperCase();
+			const valStr = token.slice(eq + 1);
+			if (!/^\d+$/.test(valStr)) {
+				this.errorLevel = 1;
+				return { stdout: '', stderr: `Invalid parameter - ${token}\r\n`, cleared: false, exited: false };
+			}
+			const val = parseInt(valStr, 10);
+			if (key === 'COLS') {
+				if (val < 15 || val > 300) {
+					this.errorLevel = 1;
+					return { stdout: '', stderr: `Invalid parameter - ${token}\r\n`, cleared: false, exited: false };
+				}
+				nextCols = val;
+				updated = true;
+			} else if (key === 'LINES') {
+				if (val < 5 || val > 9999) {
+					this.errorLevel = 1;
+					return { stdout: '', stderr: `Invalid parameter - ${token}\r\n`, cleared: false, exited: false };
+				}
+				nextLines = val;
+				updated = true;
+			} else {
+				this.errorLevel = 1;
+				return { stdout: '', stderr: `Invalid parameter - ${token}\r\n`, cleared: false, exited: false };
+			}
+		}
+
+		if (!updated) {
+			this.errorLevel = 0;
+			return { stdout: statusText(), stderr: '', cleared: false, exited: false };
+		}
+		this.consoleCols = nextCols;
+		this.consoleLines = nextLines;
+		this.errorLevel = 0;
+		return { stdout: '', stderr: '', cleared: false, exited: false };
+	}
+
+	private cmdChcp(args: string[]): { stdout: string; stderr: string; cleared: boolean; exited: boolean } {
+		if (args.length === 0) {
+			this.errorLevel = 0;
+			return { stdout: `Active code page: ${this.codePage}\r\n`, stderr: '', cleared: false, exited: false };
+		}
+		const arg = args[0].trim();
+		if (!/^\d+$/.test(arg)) {
+			this.errorLevel = 1;
+			return { stdout: '', stderr: 'Invalid code page\r\n', cleared: false, exited: false };
+		}
+		const cp = parseInt(arg, 10);
+		if (!SUPPORTED_CODE_PAGES.has(cp)) {
+			this.errorLevel = 1;
+			return { stdout: '', stderr: 'Invalid code page\r\n', cleared: false, exited: false };
+		}
+		this.codePage = cp;
+		this.errorLevel = 0;
+		return { stdout: `Active code page: ${this.codePage}\r\n`, stderr: '', cleared: false, exited: false };
+	}
+
+	private cmdPrompt(raw: string): { stdout: string; stderr: string; cleared: boolean; exited: boolean } {
+		const after = raw.replace(/^prompt/i, '');
+		const text = after.startsWith(' ') ? after.slice(1) : after.trim();
+		this.setEnv('PROMPT', text.length === 0 ? '$P$G' : text);
+		this.errorLevel = 0;
+		return { stdout: '', stderr: '', cleared: false, exited: false };
+	}
+
+	private cmdChoice(args: string[], stdin: string): { stdout: string; stderr: string; cleared: boolean; exited: boolean } {
+		let choices = 'YN';
+		let hideChoices = false;
+		let caseSensitive = false;
+		let defaultChoice = '';
+		let message = '';
+
+		for (let i = 0; i < args.length; i++) {
+			const upper = args[i].toUpperCase();
+			if (upper === '/C' && i + 1 < args.length) {
+				choices = args[++i];
+			} else if (upper.startsWith('/C:')) {
+				choices = args[i].slice(3);
+			} else if (upper === '/N') {
+				hideChoices = true;
+			} else if (upper === '/CS') {
+				caseSensitive = true;
+			} else if (upper === '/D' && i + 1 < args.length) {
+				defaultChoice = args[++i];
+			} else if (upper.startsWith('/D:')) {
+				defaultChoice = args[i].slice(3);
+			} else if (upper === '/T' && i + 1 < args.length) {
+				const secs = args[++i];
+				if (!/^\d+$/.test(secs)) {
+					this.errorLevel = 255;
+					return { stdout: '', stderr: 'ERROR: Invalid timeout value.\r\n', cleared: false, exited: false };
+				}
+			} else if (upper === '/M' && i + 1 < args.length) {
+				message = args[++i];
+			} else if (upper.startsWith('/M:')) {
+				message = args[i].slice(3);
+			}
+		}
+
+		if (choices.length === 0) {
+			this.errorLevel = 255;
+			return { stdout: '', stderr: 'ERROR: Choice list cannot be empty.\r\n', cleared: false, exited: false };
+		}
+
+		const pickFrom = (candidate: string): number => {
+			if (!candidate) return -1;
+			const ch = candidate[0];
+			for (let i = 0; i < choices.length; i++) {
+				if (caseSensitive ? choices[i] === ch : choices[i].toUpperCase() === ch.toUpperCase()) {
+					return i + 1;
+				}
+			}
+			return -1;
+		};
+
+		let selectedIdx = pickFrom(stdin.trim());
+		if (selectedIdx === -1 && defaultChoice) {
+			selectedIdx = pickFrom(defaultChoice);
+		}
+		if (selectedIdx === -1) {
+			selectedIdx = 1;
+		}
+		const chosenChar = choices[selectedIdx - 1];
+		this.errorLevel = selectedIdx;
+
+		const promptSuffix = hideChoices ? '' : `[${choices.split('').join(',')}]?`;
+		const prefix = message ? (promptSuffix ? `${message} ` : message) : '';
+		return {
+			stdout: `${prefix}${promptSuffix}${chosenChar}\r\n`,
+			stderr: '',
+			cleared: false,
+			exited: false,
+		};
+	}
+
+	private cmdTimeout(args: string[]): { stdout: string; stderr: string; cleared: boolean; exited: boolean } {
+		let timeoutVal: number | null = null;
+		let noBreak = false;
+
+		for (let i = 0; i < args.length; i++) {
+			const upper = args[i].toUpperCase();
+			if (upper === '/NOBREAK') {
+				noBreak = true;
+			} else if (upper === '/T' && i + 1 < args.length) {
+				const v = args[++i];
+				if (!/^-?\d+$/.test(v)) {
+					this.errorLevel = 1;
+					return { stdout: '', stderr: 'ERROR: Invalid value for timeout (/T) specified.\r\n', cleared: false, exited: false };
+				}
+				timeoutVal = parseInt(v, 10);
+			} else if (/^-?\d+$/.test(args[i]) && timeoutVal === null) {
+				timeoutVal = parseInt(args[i], 10);
+			} else {
+				this.errorLevel = 1;
+				return { stdout: '', stderr: `ERROR: Invalid syntax. '${args[i]}' is not expected.\r\n`, cleared: false, exited: false };
+			}
+		}
+
+		if (timeoutVal === null || timeoutVal < -1 || timeoutVal > 99999) {
+			this.errorLevel = 1;
+			return {
+				stdout: '',
+				stderr: 'ERROR: Invalid value for timeout (/T) specified. Valid range is -1 to 99999.\r\n',
+				cleared: false,
+				exited: false,
+			};
+		}
+
+		this.errorLevel = 0;
+		const msg = noBreak
+			? `Waiting for ${timeoutVal} seconds, press CTRL+C to quit ...\r\n`
+			: `Waiting for ${timeoutVal} seconds, press a key to continue ...\r\n`;
+		return { stdout: msg, stderr: '', cleared: false, exited: false };
 	}
 
 	private cmdHelp(args: string[]): { stdout: string; stderr: string; cleared: boolean; exited: boolean } {

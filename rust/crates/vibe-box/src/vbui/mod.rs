@@ -190,7 +190,8 @@ pub fn run(profile: Option<String>) -> Result<(), String> {
 			if started.replace(true) {
 				return;
 			}
-			let Some(spec) = spec.borrow_mut().take() else { return };
+			let Some(mut spec) = spec.borrow_mut().take() else { return };
+			spec.dpr = native::window::display_dpr();
 			// hold the application while the UI opens its first window
 			let hold = gapp.hold();
 			match native::spawn(spec) {

@@ -445,8 +445,8 @@ class Node extends EventTarget {
 	after(...ns) { const p = this.parentNode; if (!p) return; const nx = this.nextSibling; for (const n of ns) p.insertBefore(toNode(n), nx); }
 	replaceWith(...ns) { const p = this.parentNode; if (!p) return; this.before(...ns); p.removeChild(this); }
 	remove() { const p = this.parentNode; if (p) p.removeChild(this); }
-	querySelector(sel) { const r = vn.queryAll(this.nodeType === 9 ? 0 : this._id, fixSel(sel), true); return r.length ? wrap(r[0]) : null; }
-	querySelectorAll(sel) { return list(vn.queryAll(this.nodeType === 9 ? 0 : this._id, fixSel(sel), false)); }
+	querySelector(sel) { const r = queryAllIds(this, sel, true); return r.length ? wrap(r[0]) : null; }
+	querySelectorAll(sel) { return list(queryAllIds(this, sel, false)); }
 	getElementsByClassName(c) { return this.querySelectorAll(String(c).trim().split(/\s+/).map((x) => '.' + cssEscape(x)).join('')); }
 	getElementsByTagName(t) { return this.querySelectorAll(t === '*' ? '*' : String(t).toLowerCase()); }
 	getElementsByTagNameNS(_, t) { return this.getElementsByTagName(t); }
@@ -456,8 +456,91 @@ Node.DOCUMENT_POSITION_DISCONNECTED = 1; Node.DOCUMENT_POSITION_PRECEDING = 2; N
 Object.assign(Node.prototype, { ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11 });
 G.Node = Node;
 
-// lexbor's selector engine knows most CSS selectors; :scope means the root element itself
-const fixSel = (sel) => String(sel).replace(/:scope\s*>/g, '> ').replace(/^\s*>/, ':scope >');
+// lexbor's selector engine knows most CSS selectors, but does not implement :scope
+const splitTopLevel = (s, sep) => {
+	const out = [];
+	let depthP = 0, depthB = 0, quote = '', start = 0;
+	for (let i = 0; i < s.length; i++) {
+		const ch = s[i];
+		if (quote) { if (ch === '\\') i++; else if (ch === quote) quote = ''; continue; }
+		if (ch === '"' || ch === "'") { quote = ch; continue; }
+		if (ch === '(') depthP++;
+		else if (ch === ')') depthP = Math.max(0, depthP - 1);
+		else if (ch === '[') depthB++;
+		else if (ch === ']') depthB = Math.max(0, depthB - 1);
+		else if (!depthP && !depthB && ch === sep) { out.push(s.slice(start, i)); start = i + 1; }
+	}
+	out.push(s.slice(start));
+	return out;
+};
+const splitFirstCompound = (s) => {
+	let depthP = 0, depthB = 0, quote = '';
+	for (let i = 0; i < s.length; i++) {
+		const ch = s[i];
+		if (quote) { if (ch === '\\') i++; else if (ch === quote) quote = ''; continue; }
+		if (ch === '"' || ch === "'") { quote = ch; continue; }
+		if (ch === '(') depthP++;
+		else if (ch === ')') depthP = Math.max(0, depthP - 1);
+		else if (ch === '[') depthB++;
+		else if (ch === ']') depthB = Math.max(0, depthB - 1);
+		else if (!depthP && !depthB && (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '>' || ch === '+' || ch === '~')) {
+			return [s.slice(0, i), s.slice(i).trim()];
+		}
+	}
+	return [s, ''];
+};
+const queryScopePart = (rootId, isDoc, part, one) => {
+	part = part.trim();
+	if (!part) return [];
+	if (part[0] === '>') part = ':scope ' + part;
+	if (!part.includes(':scope')) return vn.queryAll(isDoc ? 0 : rootId, part, one);
+	if (!part.startsWith(':scope')) return vn.queryAll(isDoc ? 0 : rootId, part.replace(/:scope\b/g, '*'), one);
+	const rest = part.slice(6).trim();
+	if (!rest) return [];
+	if (rest[0] === '>') {
+		const after = rest.slice(1).trim();
+		if (!after) return [];
+		const [head, tail] = splitFirstCompound(after);
+		const kids = vn.children(rootId);
+		const out = [];
+		for (const cid of kids) {
+			if (vn.type(cid) !== 1) continue;
+			if (head && !vn.matches(cid, head)) continue;
+			if (!tail) {
+				out.push(cid);
+				if (one) return out;
+			} else if (tail[0] === '>') {
+				const sub = queryScopePart(cid, false, ':scope ' + tail, one);
+				for (const id of sub) { out.push(id); if (one) return out; }
+			} else {
+				const sub = vn.queryAll(cid, tail, one);
+				for (const id of sub) { out.push(id); if (one) return out; }
+			}
+		}
+		return out;
+	}
+	return vn.queryAll(isDoc ? 0 : rootId, rest, one);
+};
+const queryAllIds = (node, sel, one) => {
+	const s = String(sel).trim();
+	const isDoc = node.nodeType === 9;
+	if (!s.includes(':scope') && s[0] !== '>') return vn.queryAll(isDoc ? 0 : node._id, s, one);
+	const parts = splitTopLevel(s, ',');
+	if (parts.length === 1) return queryScopePart(node._id, isDoc, parts[0], one);
+	const seen = new Set();
+	const out = [];
+	for (const p of parts) {
+		for (const id of queryScopePart(node._id, isDoc, p, false)) {
+			if (!seen.has(id)) {
+				seen.add(id);
+				out.push(id);
+				if (one) return out;
+			}
+		}
+	}
+	return out;
+};
+const fixSel = (sel) => String(sel);
 const cssEscape = (s) => String(s).replace(/[^a-zA-Z0-9_ -￿-]/g, (c) => '\\' + c).replace(/^(\d)/, '\\3$1 ');
 
 class CharacterData extends Node {
@@ -1189,8 +1272,33 @@ const loadImage = (url) => {
 	}
 	return p;
 };
+const blobDataUrl = (u) => {
+	const b = blobUrls.get(u);
+	if (!b || !(b._b instanceof Uint8Array)) return null;
+	if (!b._dataUrl) b._dataUrl = 'data:' + (b.type || 'application/octet-stream') + ';base64,' + G.btoa(vn.latin1Decode(b._b));
+	return b._dataUrl;
+};
 class HTMLImageElement extends HTMLElement {
-	get src() { const s = vn.getAttr(this._id, 'src'); return s ? new URL(s, G.location.href).href : ''; }
+	setAttribute(n, v) {
+		if (String(n).toLowerCase() === 'src') {
+			const s = String(v);
+			if (s.startsWith('blob:')) {
+				const data = blobDataUrl(s);
+				if (data) {
+					this._blobSrc = s;
+					super.setAttribute(n, data);
+					return;
+				}
+			}
+			this._blobSrc = null;
+		}
+		super.setAttribute(n, v);
+	}
+	get src() {
+		if (this._blobSrc) return this._blobSrc;
+		const s = vn.getAttr(this._id, 'src');
+		return s ? new URL(s, G.location.href).href : '';
+	}
 	set src(v) { this.setAttribute('src', v); }
 	get currentSrc() { return this.src; }
 	get complete() { return !this._loading; }
@@ -2074,8 +2182,83 @@ G.__vnEvent = (type, targetId, x, y, button, key, mods, value, checked, bubbles,
 		case 'keydown':
 		case 'keyup':
 		case 'keypress': {
-			const init = Object.assign({ bubbles: true, cancelable: true, key: keyName, code, repeat }, modsOf(mods));
-			return fire(t, new KeyboardEvent(type, init));
+			const m = modsOf(mods);
+			const init = Object.assign({ bubbles: true, cancelable: true, key: keyName, code, repeat }, m);
+			const ok = fire(t, new KeyboardEvent(type, init));
+			if (type === 'keydown' && ok && (m.ctrlKey || m.metaKey) && !m.altKey && (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement)) {
+				const k = (keyName || '').toLowerCase();
+				const editable = !t.readOnly && !t.disabled;
+				if (k === 'a' || code === 'KeyA') {
+					t.select();
+					return false;
+				}
+				if (k === 'c' || code === 'KeyC') {
+					const s = t.selectionStart, e = t.selectionEnd;
+					if (e > s) vn.clipboardSet(t.value.slice(s, e));
+					return false;
+				}
+				if ((k === 'x' || code === 'KeyX') && editable) {
+					const s = t.selectionStart, e = t.selectionEnd;
+					if (e > s) {
+						t._undo = t._undo || [];
+						t._undo.push({ v: t.value, s, e });
+						t._redo = [];
+						vn.clipboardSet(t.value.slice(s, e));
+						t.value = t.value.slice(0, s) + t.value.slice(e);
+						t.setSelectionRange(s, s);
+						fire(t, new InputEvent('input', { bubbles: true, cancelable: false }));
+					}
+					return false;
+				}
+				if ((k === 'v' || code === 'KeyV') && editable) {
+					const clip = vn.clipboardGet();
+					if (typeof clip === 'string' && clip.length > 0) {
+						const s = t.selectionStart, e = t.selectionEnd;
+						t._undo = t._undo || [];
+						t._undo.push({ v: t.value, s, e });
+						t._redo = [];
+						t.value = t.value.slice(0, s) + clip + t.value.slice(e);
+						const pos = s + clip.length;
+						t.setSelectionRange(pos, pos);
+						fire(t, new InputEvent('input', { bubbles: true, cancelable: false }));
+					}
+					return false;
+				}
+				if ((k === 'z' || code === 'KeyZ') && editable) {
+					if (m.shiftKey) {
+						const next = t._redo && t._redo.pop();
+						if (next) {
+							t._undo = t._undo || [];
+							t._undo.push({ v: t.value, s: t.selectionStart, e: t.selectionEnd });
+							t.value = next.v;
+							t.setSelectionRange(next.s, next.e);
+							fire(t, new InputEvent('input', { bubbles: true, cancelable: false }));
+						}
+					} else {
+						const prev = t._undo && t._undo.pop();
+						if (prev) {
+							t._redo = t._redo || [];
+							t._redo.push({ v: t.value, s: t.selectionStart, e: t.selectionEnd });
+							t.value = prev.v;
+							t.setSelectionRange(prev.s, prev.e);
+							fire(t, new InputEvent('input', { bubbles: true, cancelable: false }));
+						}
+					}
+					return false;
+				}
+				if ((k === 'y' || code === 'KeyY') && editable) {
+					const next = t._redo && t._redo.pop();
+					if (next) {
+						t._undo = t._undo || [];
+						t._undo.push({ v: t.value, s: t.selectionStart, e: t.selectionEnd });
+						t.value = next.v;
+						t.setSelectionRange(next.s, next.e);
+						fire(t, new InputEvent('input', { bubbles: true, cancelable: false }));
+					}
+					return false;
+				}
+			}
+			return ok;
 		}
 		case 'focus':
 		case 'blur': {

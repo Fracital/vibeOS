@@ -8,7 +8,7 @@
 // running guest from one to the other without a restart.
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from '../../../../../src/dom/vibebox/session';
 import { vibeBoxStore, type VmConfig, type VmStorageSlot } from '../../../../../src/dom/vibebox/model';
-import { domCodeToPs2Scancodes } from '../../../../../src/dom/vibebox/vibeDosProtocol';
+import { VmKeyboardTracker, isEditableOrMenuTarget } from '../../../../../src/dom/vibebox/keyboardShortcuts';
 import { host, native, on } from './vn';
 
 type NativeEngine = 'rust' | 'ts';
@@ -55,6 +55,8 @@ export class NativeVmSession implements VmSession {
 	private cleanup: Array<() => void> = [];
 	private running = false;
 	private paused = false;
+	private focused = true;
+	private readonly keyTracker = new VmKeyboardTracker();
 	private startedAt: number | null = null;
 	private width = 720;
 	private height = 400;
@@ -134,14 +136,40 @@ export class NativeVmSession implements VmSession {
 		const text = container.querySelector<HTMLElement>('.vibebox-text-screen');
 		if (text) text.hidden = true;
 
-		const onKey = (down: boolean) => (ev: KeyboardEvent): void => {
-			if (!this.keyboardEnabled || !this.running || this.paused) return;
-			if (ev.code === this.config.hostKey) return;
-			const codes = domCodeToPs2Scancodes(ev.code, !down);
-			if (!codes) return;
-			ev.preventDefault();
-			ev.stopPropagation();
-			host('vm.keys', { vmId: this.vmId, codes });
+		if (container.tabIndex < 0) container.tabIndex = 0;
+		const hostKey = this.config.hostKey || 'ControlRight';
+		const isKeyTargetActive = (ev: KeyboardEvent): boolean => {
+			if (!this.keyboardEnabled || !this.running || this.paused) return false;
+			const activeEl = document.activeElement;
+			const inVm = this.focused || Boolean(activeEl && container.contains(activeEl));
+			if (!inVm) return false;
+			if (isEditableOrMenuTarget(ev.target) || isEditableOrMenuTarget(activeEl)) return false;
+			return true;
+		};
+		const keydown = (ev: KeyboardEvent): void => {
+			if (!isKeyTargetActive(ev)) return;
+			const res = this.keyTracker.handleKeyDown(ev, { hostKey });
+			if (res.handled) {
+				ev.preventDefault();
+				ev.stopPropagation();
+			}
+			if (res.codes.length > 0) host('vm.keys', { vmId: this.vmId, codes: res.codes });
+		};
+		const keyup = (ev: KeyboardEvent): void => {
+			const res = this.keyTracker.handleKeyUp(ev, isKeyTargetActive(ev), { hostKey });
+			if (res.handled) {
+				ev.preventDefault();
+				ev.stopPropagation();
+			}
+			if (res.codes.length > 0 && this.running && !this.paused) {
+				host('vm.keys', { vmId: this.vmId, codes: res.codes });
+			}
+		};
+		const onBlur = (): void => {
+			const codes = this.keyTracker.releaseAll();
+			if (codes.length > 0 && this.running && !this.paused) {
+				host('vm.keys', { vmId: this.vmId, codes });
+			}
 		};
 		const guestXY = (ev: MouseEvent): { x: number; y: number } | null => {
 			if (!this.canvas) return null;
@@ -178,18 +206,18 @@ export class NativeVmSession implements VmSession {
 			ev.preventDefault();
 		};
 		const onContext = (ev: Event): void => ev.preventDefault();
-		const keydown = onKey(true);
-		const keyup = onKey(false);
-		container.addEventListener('keydown', keydown);
-		container.addEventListener('keyup', keyup);
+		window.addEventListener('keydown', keydown, true);
+		window.addEventListener('keyup', keyup, true);
+		window.addEventListener('blur', onBlur);
 		canvas.addEventListener('mousemove', onMove);
 		canvas.addEventListener('mousedown', onDown);
 		window.addEventListener('mouseup', onUp);
 		canvas.addEventListener('wheel', onWheel as EventListener);
 		canvas.addEventListener('contextmenu', onContext);
 		this.cleanup.push(() => {
-			container.removeEventListener('keydown', keydown);
-			container.removeEventListener('keyup', keyup);
+			window.removeEventListener('keydown', keydown, true);
+			window.removeEventListener('keyup', keyup, true);
+			window.removeEventListener('blur', onBlur);
 			canvas?.removeEventListener('mousemove', onMove);
 			canvas?.removeEventListener('mousedown', onDown);
 			window.removeEventListener('mouseup', onUp);
@@ -313,6 +341,12 @@ export class NativeVmSession implements VmSession {
 
 	setKeyboardEnabled(enabled: boolean): void {
 		this.keyboardEnabled = enabled;
+		if (!enabled) {
+			const codes = this.keyTracker.releaseAll();
+			if (codes.length > 0 && this.running && !this.paused) {
+				host('vm.keys', { vmId: this.vmId, codes });
+			}
+		}
 	}
 
 	setMouseEnabled(enabled: boolean): void {
@@ -342,7 +376,15 @@ export class NativeVmSession implements VmSession {
 		this.cableConnected = connected;
 	}
 
-	setFocused(_focused: boolean): void {}
+	setFocused(focused: boolean): void {
+		this.focused = focused;
+		if (!focused) {
+			const codes = this.keyTracker.releaseAll();
+			if (codes.length > 0 && this.running && !this.paused) {
+				host('vm.keys', { vmId: this.vmId, codes });
+			}
+		}
+	}
 
 	setVisible(_visible: boolean): void {}
 

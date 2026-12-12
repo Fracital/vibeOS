@@ -273,6 +273,7 @@ export const createGtkMenubar = (menus: GtkMenubarMenu[], options: { label: stri
 		});
 		for (const type of ['pointerup', 'click', 'auxclick', 'contextmenu', 'wheel'] as const) {
 			shield.addEventListener(type, (event) => {
+				if (type === 'pointerup' && open) open.press = null;
 				event.preventDefault();
 				event.stopPropagation();
 			});
@@ -291,8 +292,9 @@ export const createGtkMenubar = (menus: GtkMenubarMenu[], options: { label: stri
 		const { head, menu } = heads[index];
 		const { popup, items } = build(menu.rows(), mnemonics);
 		const shield = previous?.shield ?? makeShield();
-		if (!previous) document.body.append(shield);
-		document.body.append(popup);
+		const mountHost = document.fullscreenElement ?? document.body;
+		if (!previous || shield.parentElement !== mountHost) mountHost.append(shield);
+		mountHost.append(popup);
 		const focus = previous ? previous.focus : document.activeElement;
 		open = { index, popup, items, selected: null, shield, press: press ?? previous?.press ?? null, mnemonics, focus };
 		head.classList.add('vo-selected');
@@ -302,8 +304,15 @@ export const createGtkMenubar = (menus: GtkMenubarMenu[], options: { label: stri
 		// under its menubar item; flipped or moved back onto the screen when it would leave it
 		const anchor = head.getBoundingClientRect();
 		const { width, height } = popup.getBoundingClientRect();
-		const left = Math.max(0, Math.min(anchor.left, innerWidth - width));
-		const top = anchor.bottom + height > innerHeight && anchor.top - height >= 0 ? anchor.top - height : Math.max(0, Math.min(anchor.bottom, innerHeight - height));
+		const left = Math.max(0, Math.min(anchor.left, Math.max(0, innerWidth - width)));
+		const fitsBelow = anchor.bottom + height <= innerHeight;
+		const fitsAbove = anchor.top - height >= 0;
+		const moreRoomAbove = anchor.top > innerHeight - anchor.bottom;
+		const top = fitsBelow
+			? Math.max(0, anchor.bottom)
+			: fitsAbove || moreRoomAbove
+				? Math.max(0, anchor.top - height)
+				: Math.max(0, Math.min(anchor.bottom, innerHeight - height));
 		popup.style.left = `${Math.round(left)}px`;
 		popup.style.top = `${Math.round(top)}px`;
 		popup.focus({ preventScroll: true });

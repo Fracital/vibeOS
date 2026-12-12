@@ -8,6 +8,7 @@
 //   [...]    Sparse 4 KiB SVGA VRAM pages: numVramPages (u32 LE), [pageIdx (u32 LE), 4096B] * N
 //   [...]    Sparse 4 KiB VGA plane pages: numVgaPlanePages (u32 LE), [chunkIdx (u32 LE), 4096B] * N
 
+import { fastCopyNonZeroPages } from './bootTurboVds';
 import type { E1000State } from './e1000';
 import type { DirtySectorEntry } from './ide';
 import type { VibeDosMachine } from './vibeDos';
@@ -173,13 +174,20 @@ function restoreSparsePages(
 		if (pageIdx <= prevIdx) ascending = false;
 		prevIdx = pageIdx;
 	}
-	if (!ascending) dst.fill(0);
+	if (!ascending) zeroDirtyPages(dst, 0, dst.byteLength);
 	let next = 0;
 	for (let i = 0; i < count; i++) {
 		const dstOff = view.getUint32(pos, true) * SNAPSHOT_PAGE_SIZE;
 		pos += 4;
 		if (ascending && dstOff > next) zeroDirtyPages(dst, next, dstOff);
-		dst.set(buf.subarray(pos, pos + SNAPSHOT_PAGE_SIZE), dstOff);
+		const copied = fastCopyNonZeroPages(
+			dst.subarray(dstOff, dstOff + SNAPSHOT_PAGE_SIZE),
+			buf.subarray(pos, pos + SNAPSHOT_PAGE_SIZE),
+			SNAPSHOT_PAGE_SIZE,
+		);
+		if (copied.copiedPages === 0) {
+			zeroDirtyPages(dst, dstOff, dstOff + SNAPSHOT_PAGE_SIZE);
+		}
 		next = dstOff + SNAPSHOT_PAGE_SIZE;
 		pos += SNAPSHOT_PAGE_SIZE;
 	}

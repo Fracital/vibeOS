@@ -113,6 +113,7 @@ fn run(args: &[String]) -> Result<(), String> {
 	let mut css: Vec<String> = Vec::new();
 	let mut root = crate::repo_root().join("public");
 	let (mut w, mut h) = (1280u32, 800u32);
+	let mut dpr: Option<f32> = None;
 	let mut steps: Vec<Step> = Vec::new();
 	let mut window = false;
 	let mut body = String::new();
@@ -134,6 +135,13 @@ fn run(args: &[String]) -> Result<(), String> {
 				let (a, b) = v.split_once('x').ok_or("--size WxH")?;
 				w = a.parse().map_err(|_| "--size WxH")?;
 				h = b.parse().map_err(|_| "--size WxH")?;
+			}
+			"--dpr" => {
+				let v: f32 = val()?.parse().map_err(|_| "--dpr N")?;
+				if !v.is_finite() || !(0.5..=4.0).contains(&v) {
+					return Err("--dpr must be between 0.5 and 4.0".into());
+				}
+				dpr = Some(v);
 			}
 			"--ms" => steps.push(Step::Ms(val()?.parse().map_err(|_| "--ms N")?)),
 			"--frames" => steps.push(Step::Frames(val()?.parse().map_err(|_| "--frames N")?)),
@@ -228,7 +236,7 @@ fn run(args: &[String]) -> Result<(), String> {
 		s
 	};
 	if window {
-		return super::window_run(AppSpec { scripts, width: w, height: h, hmr, ..AppSpec::new("native", root, html) });
+		return super::window_run(AppSpec { scripts, width: w, height: h, dpr: dpr.unwrap_or(0.0), hmr, ..AppSpec::new("native", root, html) });
 	}
 	let (ftx, frx) = mpsc::channel::<String>();
 	let ftx = Mutex::new(ftx);
@@ -246,6 +254,7 @@ fn run(args: &[String]) -> Result<(), String> {
 	spec.scripts = scripts;
 	spec.width = w;
 	spec.height = h;
+	spec.dpr = dpr.unwrap_or(1.0);
 	spec.hmr = hmr;
 	spec.on_event = Some(sink);
 	let app = spawn(spec)?;

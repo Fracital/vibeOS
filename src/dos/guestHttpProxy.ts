@@ -87,7 +87,10 @@ export function buildGuestHttpResponse(resp: RetroFetchResponse, version: '1.0' 
 		if (DROPPED_HEADERS.has(key)) continue;
 		if (key === 'content-type') hasType = true;
 		let val = rawVal;
-		if (key === 'location' && /^https:\/\//i.test(val)) val = 'http://' + val.slice(8);
+		if (key === 'location') {
+			if (/^https:\/\//i.test(val)) val = 'http://' + val.slice(8);
+			else if (val.startsWith('//')) val = 'http:' + val;
+		}
 		if (key === 'set-cookie') {
 			// fetch joins repeated Set-Cookie headers with ", "; old browsers want one per line
 			for (const cookie of val.split(/,\s*(?=[^;,=\s]+=)/)) lines.push(`Set-Cookie: ${cookie}`);

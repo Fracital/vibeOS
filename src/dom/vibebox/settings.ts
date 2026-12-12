@@ -1,5 +1,6 @@
 // vibeBox VM Settings dialog (1:1 10-category VirtualBox settings built on vqt with real VirtualBox icons).
 import type { DesktopAPI, DesktopWindow } from '../types';
+import { VBOX_WINDOW_ICON } from './dialogs';
 import {
 	QCheckBox,
 	QComboBox,
@@ -1745,7 +1746,7 @@ export function openVmSettings(
 
 	const win = api.openWindow({
 		title: `${cleanVmDisplayName(draft.name)} - Settings`,
-		icon: 'apps/24/bash.png',
+		icon: VBOX_WINDOW_ICON,
 		width: 660,
 		height: 480,
 		minWidth: 500,

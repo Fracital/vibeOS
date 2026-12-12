@@ -126,7 +126,7 @@ options:
   --interp                 interpreter only, no vibe-jit (--no-jit), for differential runs
 
 steps (run in order):
-  --run N  --ms N  --frames N  --type TEXT  --mouse DX,DY,B  --png PATH  --save PATH";
+  --run N  --ms N  --frames N  --type TEXT  --mouse DX,DY,B  --resize WxH  --png PATH  --save PATH";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EngineKind {
@@ -256,7 +256,7 @@ fn list() -> ExitCode {
 	ExitCode::SUCCESS
 }
 
-const STEP_FLAGS: &[&str] = &["--run", "--ms", "--frames", "--type", "--mouse", "--abs", "--settle", "--png", "--save"];
+const STEP_FLAGS: &[&str] = &["--run", "--ms", "--frames", "--type", "--mouse", "--abs", "--settle", "--resize", "--png", "--save"];
 
 pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	let mut o = RunOpts {
@@ -556,6 +556,13 @@ fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Re
 				tools.frames(e, n, &mut px)?;
 			}
 			"--type" => type_text(e, &val.replace("\\r", "\r")),
+			"--resize" => {
+				let (ws, hs) = val.split_once('x').or_else(|| val.split_once('X')).ok_or_else(|| format!("--resize needs WxH, got {val}"))?;
+				let w: u32 = ws.parse().map_err(|_| format!("--resize bad width {ws}"))?;
+				let h: u32 = hs.parse().map_err(|_| format!("--resize bad height {hs}"))?;
+				let (aw, ah) = e.request_display_resize(w, h);
+				println!("[{tag}] requested display resize {w}x{h} (aligned {aw}x{ah})");
+			}
 			"--mouse" => {
 				// DX,DY,BUTTONS: one relative PS/2 move (right and down positive) with button bits
 				let v: Vec<i32> = val.split(',').map(|p| p.trim().parse::<i32>().map_err(|_| format!("--mouse {val}: want DX,DY,BUTTONS"))).collect::<Result<_, _>>()?;

@@ -99,6 +99,7 @@ typedef struct LayoutCtx {
 
     float scrollbar_default_w;       /* 12 (global ::-webkit-scrollbar)        */
     float scrollbar_min_thumb;       /* 0: Chrome custom scrollbars have none  */
+    float dpr;                       /* devicePixelRatio for img srcset        */
     int relaxed_boundaries;          /* 1: abs+definite size is a boundary even with overflow:visible (the `grow` case) */
     /* Chrome UA intrinsic sizes for replaced elements (border-box px with the
      * UA border/padding; layout subtracts the computed border/padding). */

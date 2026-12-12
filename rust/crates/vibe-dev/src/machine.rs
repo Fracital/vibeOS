@@ -46,6 +46,7 @@ use crate::usb_tablet::UsbTablet;
 use crate::vbox_vmmdev::VBoxVmmDev;
 use crate::vga::Vga;
 use crate::hle64::{GuestPhysMem64, Hle64Bridge, Hle64Telemetry};
+use crate::display_resize::{CB_DISPLAY_RESIZE, CB_DISPLAY_RESIZE_RET, DisplayResizer};
 use crate::win32k_hle::{Win32kHle, CB_GUEST_HLE};
 
 pub use vibe_cpu::{CS, DS, ES, FS, GS, SS};
@@ -880,6 +881,8 @@ pub struct Board {
 	pub win32k: Win32kHle,
 	/// 64-bit live in-VM HLE trap bridge (see hle64.rs)
 	pub hle64: Hle64Bridge,
+	/// Live guest display resizer (`FE 38 C1`/`C2`, see display_resize.rs)
+	pub display_resize: DisplayResizer,
 }
 
 impl Bus for Board {
@@ -986,6 +989,9 @@ impl Bus for Board {
 		false
 	}
 	fn callback(&mut self, cpu: &mut Cpu, id: u8) -> bool {
+		if id == CB_DISPLAY_RESIZE || id == CB_DISPLAY_RESIZE_RET {
+			return self.display_resize.callback(cpu, &mut self.hw, id);
+		}
 		if id == CB_GUEST_HLE && self.win32k.enabled {
 			return self.win32k.callback(cpu, &mut self.hw);
 		}
@@ -1539,7 +1545,7 @@ impl Machine {
 		let now = Instant::now();
 		Ok(Machine {
 			cpu,
-			board: Board { hw, bios, win32k: Win32kHle::default(), hle64: Hle64Bridge::new() },
+			board: Board { hw, bios, win32k: Win32kHle::default(), hle64: Hle64Bridge::new(), display_resize: DisplayResizer::default() },
 			unimplemented: Vec::new(),
 			pit_time: now,
 			pit_frac: 0.0,
@@ -1718,6 +1724,9 @@ impl Machine {
 		if self.board.win32k.enabled {
 			self.board.win32k.poll(&self.cpu, &mut self.board.hw, done);
 			self.flush_win32k_ring();
+		}
+		if self.board.display_resize.is_active() {
+			self.board.display_resize.poll(&self.cpu, &mut self.board.hw, done);
 		}
 		done
 	}
@@ -2010,6 +2019,27 @@ impl Machine {
 		self.board.hw.service();
 		self.cpu.sys.halted = false;
 		true
+	}
+
+	/// Requests a live guest display resize to `width` x `height`. Updates SVGA EDID and
+	/// dynamic VBE modes (0x0160/0x0161), fires VBoxVmmDev display-change events if Guest
+	/// Additions are listening, and otherwise arms the in-guest `DisplayResizer` so Windows
+	/// guests without Guest Additions switch resolution live.
+	pub fn request_display_resize(&mut self, width: u32, height: u32) -> (u32, u32) {
+		if width == 0 || height == 0 {
+			return self.board.hw.svga.preferred_display_size();
+		}
+		let aligned_w = ((width + 4) / 8 * 8).clamp(640, 2560);
+		let aligned_h = ((height + 1) / 2 * 2).clamp(480, 1600);
+		let hw = &mut self.board.hw;
+		let (w, h) = hw.svga.set_preferred_display_size(aligned_w, aligned_h);
+		hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
+		let bpp = if hw.svga.is_enabled() && hw.svga.bpp >= 16 { hw.svga.bpp } else { 32 };
+		hw.vmm_dev.set_display_change_request(&mut hw.irq, w, h, bpp, 0);
+		if (hw.vmm_dev.guest_filter_mask & crate::vbox_vmmdev::EVENT_DISPLAY_CHANGE_REQUEST) == 0 {
+			self.board.display_resize.request(hw, w, h, bpp);
+		}
+		(w, h)
 	}
 
 	fn screen_dimensions(&self) -> (u32, u32) {

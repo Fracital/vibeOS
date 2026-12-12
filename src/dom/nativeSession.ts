@@ -858,17 +858,85 @@ const vibeNativeHost = (): VibeNativeHostGlobals | null => {
 	return typeof g.__vibeNativeLaunchXfceApp === 'function' ? g : null;
 };
 
+// Only genuine host XFCE utilities may be spawned externally through the
+// vibeNative host bridge. Built-in desktop apps such as vibeBox always run
+// inside the vibeOS desktop window manager and must never escape to a host
+// process.
+const HOST_XFCE_APPS = new Set([
+	'thunar',
+	'mousepad',
+	'xfce4-terminal',
+	'xfce4-taskmanager',
+	'xfce4-settings-manager',
+	'xfce4-appfinder',
+	'xfce4-appearance-settings',
+	'xfce4-mime-settings',
+	'xfce4-mime-helper',
+	'xfce4-settings-editor',
+	'xfwm4-settings',
+	'xfwm4-tweaks-settings',
+	'xfwm4-workspace-settings',
+	'xfce4-notifyd-config',
+	'xfce4-about',
+	'xfce4-screenshooter',
+	'xfce4-session-settings',
+	'xfce4-keyboard-settings',
+	'xfce4-mouse-settings',
+	'xfce4-display-settings',
+	'xfce4-power-manager-settings',
+	'xfce4-session-logout',
+	'notify-send',
+	'xfrun4',
+]);
+
+const commandBasename = (argv0: string): string => argv0.slice(argv0.lastIndexOf('/') + 1);
+
+const isVibeBoxCommand = (argv0: string): boolean => {
+	const name = commandBasename(argv0).toLowerCase();
+	return name === 'vibebox' || name === 'vibeos-emulator' || name === 'virtualbox';
+};
+
+const isAllowedHostXfceApp = (host: VibeNativeHostGlobals, argv0: string): boolean => {
+	const name = commandBasename(argv0);
+	if (!name || isVibeBoxCommand(name)) return false;
+	return HOST_XFCE_APPS.has(name) && Boolean(host.__vibeNativeHasHostApp?.(argv0));
+};
+
+const extractVibeBoxProfileArg = (args: string[]): string | undefined => {
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i];
+		if (!arg) continue;
+		if (arg === '--vm' && args[i + 1]) return args[i + 1];
+		if (arg.startsWith('--vm=')) return arg.slice(5) || undefined;
+		if (arg === 'gui' || arg === 'run' || arg.startsWith('-')) continue;
+		return arg;
+	}
+	return undefined;
+};
+
 const createHostNativeSession = (host: VibeNativeHostGlobals): VibeosSessionApi => {
 	let nextPid = 10000;
 	const procs = new Map<number, SessionProcess>();
 	const exitListeners = new Set<(exit: SessionExit) => void>();
 	const recordProc = (pid: number, argv: string[], runtime: 'js' | 'wasm', isHost: boolean, ppid = 1): void => {
 		const cmd = argv[0] ?? 'app';
-		const name = cmd.slice(cmd.lastIndexOf('/') + 1);
+		const name = commandBasename(cmd);
 		procs.set(pid, { pid, ppid, pgid: pid, sid: 1, name, program: name, argv: [...argv], display: true, runtime, host: isHost });
 	};
+	const launchIntegratedVibeBox = (argv: string[]): { pid: number } | null => {
+		if (!isVibeBoxCommand(argv[0] ?? '') || !nativeDesktop) return null;
+		nativeDesktop.openEmulator(extractVibeBoxProfileArg(argv.slice(1)));
+		const pid = nextPid++;
+		recordProc(pid, argv, 'js', false);
+		return { pid };
+	};
 	const spawnHost = (argv: string[], env?: Record<string, string>): { pid: number } => {
+		const integrated = launchIntegratedVibeBox(argv);
+		if (integrated) return integrated;
 		const cmd = argv[0] ?? '';
+		if (!isAllowedHostXfceApp(host, cmd)) {
+			throw new Error(`Command is not a host XFCE app: ${cmd}`);
+		}
 		const res = host.__vibeNativeLaunchXfceApp!(cmd, argv.slice(1), env);
 		if (!res || !res.ok) {
 			throw new Error(res?.error || `Failed to launch native host app: ${cmd}`);
@@ -889,7 +957,7 @@ const createHostNativeSession = (host: VibeNativeHostGlobals): VibeosSessionApi 
 		fs: async () => null,
 		procAvailable: () => false,
 		readProc: () => null,
-		programKind: (argv0) => (host.__vibeNativeHasHostApp?.(argv0) ? 'native' : null),
+		programKind: (argv0) => (isAllowedHostXfceApp(host, argv0) ? 'native' : null),
 		processes: () => [...procs.values()],
 		registerPageProcess: async (spec) => {
 			const pid = nextPid++;
@@ -907,9 +975,12 @@ const createHostNativeSession = (host: VibeNativeHostGlobals): VibeosSessionApi 
 		},
 		xfconfQuery: async () => ({ code: 0, stdout: '', stderr: '' }),
 		services: { nativePorts: [{ id: 'session' }] },
-		replacesNative: (argv0) => Boolean(host.__vibeNativeHasHostApp?.(argv0)),
+		replacesNative: (argv0) => isAllowedHostXfceApp(host, argv0),
 		launchNative: async (argv, env) => {
-			const res = host.__vibeNativeLaunchXfceApp!(argv[0] ?? '', argv.slice(1), env);
+			if (launchIntegratedVibeBox(argv)) return true;
+			const cmd = argv[0] ?? '';
+			if (!isAllowedHostXfceApp(host, cmd)) return false;
+			const res = host.__vibeNativeLaunchXfceApp!(cmd, argv.slice(1), env);
 			if (!res || !res.ok) return false;
 			const pid = typeof res.pid === 'number' && res.pid > 0 ? res.pid : nextPid++;
 			recordProc(pid, argv, 'js', true);

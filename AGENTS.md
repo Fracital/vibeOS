@@ -137,8 +137,9 @@ legacy engine). Options:
 
 ### CLI-first dev, testing, and live kernel HMR
 
-Drive all future development, testing, and live kernel iteration through `/home/dev/.local/bin/vibebox`
-(symlinked as `vibeos`):
+Drive all future development, testing, visual verification, and live kernel iteration **exclusively**
+through `/home/dev/.local/bin/vibebox` (symlinked as `vibeos`). Do not spin up or drive a website
+or browser dev server for development or testing:
 
 ```
 vibebox test [all|rust|win|kernel|jit|dev|hot|ts|ui]  # run Rust, TS, and UI test suites from the CLI

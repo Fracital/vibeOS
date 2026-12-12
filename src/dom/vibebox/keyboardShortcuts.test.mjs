@@ -1,0 +1,220 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts.ts';
+
+function makeKeyEvent(overrides) {
+	let prevented = false;
+	let stopped = false;
+	const ev = {
+		code: 'KeyA',
+		key: 'a',
+		ctrlKey: false,
+		shiftKey: false,
+		altKey: false,
+		metaKey: false,
+		repeat: false,
+		preventDefault() {
+			prevented = true;
+		},
+		stopPropagation() {
+			stopped = true;
+		},
+		...overrides,
+	};
+	return {
+		ev,
+		get prevented() {
+			return prevented;
+		},
+		get stopped() {
+			return stopped;
+		},
+	};
+}
+
+function dispatchKeyDown(tracker, ev, options) {
+	const res = tracker.handleKeyDown(ev, options);
+	if (res.handled) {
+		ev.preventDefault();
+		ev.stopPropagation();
+	}
+	return res;
+}
+
+function dispatchKeyUp(tracker, ev, active = true, options) {
+	const res = tracker.handleKeyUp(ev, active, options);
+	if (res.handled) {
+		ev.preventDefault();
+		ev.stopPropagation();
+	}
+	return res;
+}
+
+test('Ctrl+A, Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+Z, Ctrl+S, Ctrl+F, Ctrl+W, Ctrl+O, Ctrl+N, Ctrl+P emit LCtrl (0x1D) + exact make/break and preventDefault', () => {
+	const tracker = new VmKeyboardTracker();
+
+	const ctrlDown = makeKeyEvent({ code: 'ControlLeft', key: 'Control', ctrlKey: true });
+	const rCtrl = dispatchKeyDown(tracker, ctrlDown.ev);
+	assert.equal(rCtrl.handled, true);
+	assert.deepEqual(rCtrl.codes, [0x1d]);
+	assert.equal(ctrlDown.prevented, true);
+	assert.equal(ctrlDown.stopped, true);
+
+	// Repeated LCtrl keydown while held must not spam 0x1D
+	const ctrlRepeat = makeKeyEvent({ code: 'ControlLeft', key: 'Control', ctrlKey: true, repeat: true });
+	const rRepeat = dispatchKeyDown(tracker, ctrlRepeat.ev);
+	assert.equal(rRepeat.handled, true);
+	assert.deepEqual(rRepeat.codes, []);
+	assert.equal(ctrlRepeat.prevented, true);
+
+	const combos = [
+		['KeyA', 'a', 0x1e],
+		['KeyC', 'c', 0x2e],
+		['KeyV', 'v', 0x2f],
+		['KeyX', 'x', 0x2d],
+		['KeyZ', 'z', 0x2c],
+		['KeyY', 'y', 0x15],
+		['KeyS', 's', 0x1f],
+		['KeyF', 'f', 0x21],
+		['KeyW', 'w', 0x11],
+		['KeyO', 'o', 0x18],
+		['KeyN', 'n', 0x31],
+		['KeyP', 'p', 0x19],
+	];
+
+	for (const [code, key, scancode] of combos) {
+		const down = makeKeyEvent({ code, key, ctrlKey: true });
+		const rDown = dispatchKeyDown(tracker, down.ev);
+		assert.equal(rDown.handled, true, `${code} keydown should be handled`);
+		assert.deepEqual(rDown.codes, [scancode], `${code} make scancode`);
+		assert.equal(down.prevented, true, `${code} keydown must call preventDefault`);
+		assert.equal(down.stopped, true, `${code} keydown must call stopPropagation`);
+
+		const up = makeKeyEvent({ code, key, ctrlKey: true });
+		const rUp = dispatchKeyUp(tracker, up.ev, true);
+		assert.equal(rUp.handled, true, `${code} keyup should be handled`);
+		assert.deepEqual(rUp.codes, [scancode | 0x80], `${code} break scancode`);
+		assert.equal(up.prevented, true, `${code} keyup must call preventDefault`);
+	}
+
+	const ctrlUp = makeKeyEvent({ code: 'ControlLeft', key: 'Control', ctrlKey: false });
+	const rCtrlUp = dispatchKeyUp(tracker, ctrlUp.ev, true);
+	assert.equal(rCtrlUp.handled, true);
+	assert.deepEqual(rCtrlUp.codes, [0x9d]);
+	assert.equal(tracker.hasHeldKeys(), false);
+});
+
+test('Ctrl+A synthesizes LCtrl (0x1D) if ControlLeft keydown occurred before focus', () => {
+	const tracker = new VmKeyboardTracker();
+	const down = makeKeyEvent({ code: 'KeyA', key: 'a', ctrlKey: true });
+	const rDown = dispatchKeyDown(tracker, down.ev);
+	assert.equal(rDown.handled, true);
+	assert.deepEqual(rDown.codes, [0x1d, 0x1e]);
+	assert.equal(down.prevented, true);
+
+	// Release A after Ctrl is also released -> breaks both A and synthetic LCtrl
+	const up = makeKeyEvent({ code: 'KeyA', key: 'a', ctrlKey: false });
+	const rUp = dispatchKeyUp(tracker, up.ev, true);
+	assert.equal(rUp.handled, true);
+	assert.deepEqual(rUp.codes, [0x9e, 0x9d]);
+	assert.equal(tracker.hasHeldKeys(), false);
+});
+
+test('Alt+F4 and Shift+Arrows emit exact PS/2 Set-1 make/break sequences and release on blur', () => {
+	const tracker = new VmKeyboardTracker();
+
+	// Alt+F4
+	const altDown = makeKeyEvent({ code: 'AltLeft', key: 'Alt', altKey: true });
+	assert.deepEqual(dispatchKeyDown(tracker, altDown.ev).codes, [0x38]);
+	assert.equal(altDown.prevented, true);
+
+	const f4Down = makeKeyEvent({ code: 'F4', key: 'F4', altKey: true });
+	assert.deepEqual(dispatchKeyDown(tracker, f4Down.ev).codes, [0x3e]);
+	assert.equal(f4Down.prevented, true);
+
+	const f4Up = makeKeyEvent({ code: 'F4', key: 'F4', altKey: true });
+	assert.deepEqual(dispatchKeyUp(tracker, f4Up.ev, true).codes, [0xbe]);
+
+	const altUp = makeKeyEvent({ code: 'AltLeft', key: 'Alt', altKey: false });
+	assert.deepEqual(dispatchKeyUp(tracker, altUp.ev, true).codes, [0xb8]);
+
+	// Shift+ArrowLeft, Shift+ArrowRight, Shift+ArrowUp, Shift+ArrowDown
+	const shiftDown = makeKeyEvent({ code: 'ShiftLeft', key: 'Shift', shiftKey: true });
+	assert.deepEqual(dispatchKeyDown(tracker, shiftDown.ev).codes, [0x2a]);
+
+	const arrows = [
+		['ArrowLeft', 0x4b],
+		['ArrowRight', 0x4d],
+		['ArrowUp', 0x48],
+		['ArrowDown', 0x50],
+	];
+	for (const [code, sc] of arrows) {
+		const d = makeKeyEvent({ code, key: code, shiftKey: true });
+		assert.deepEqual(dispatchKeyDown(tracker, d.ev).codes, [0xe0, sc]);
+		assert.equal(d.prevented, true);
+		const u = makeKeyEvent({ code, key: code, shiftKey: true });
+		assert.deepEqual(dispatchKeyUp(tracker, u.ev, true).codes, [0xe0, sc | 0x80]);
+	}
+
+	// Blur / focus loss releases still-held ShiftLeft
+	assert.deepEqual(tracker.releaseAll(), [0xaa]);
+	assert.deepEqual(tracker.releaseAll(), []);
+});
+
+test('Host key and Ctrl+Alt passthrough do not leave guest modifiers stuck', () => {
+	const tracker = new VmKeyboardTracker();
+	// Configured Host Key (ControlRight) is ignored so runtime.ts handles Host+<key>
+	const hostDown = makeKeyEvent({ code: 'ControlRight', key: 'Control', ctrlKey: true });
+	const rHost = dispatchKeyDown(tracker, hostDown.ev, { hostKey: 'ControlRight' });
+	assert.equal(rHost.handled, false);
+	assert.deepEqual(rHost.codes, []);
+	assert.equal(hostDown.prevented, false);
+
+	// Pressing ControlLeft then AltLeft (Ctrl+Alt chord) releases held ControlLeft
+	assert.deepEqual(
+		dispatchKeyDown(tracker, makeKeyEvent({ code: 'ControlLeft', key: 'Control', ctrlKey: true }).ev).codes,
+		[0x1d]
+	);
+	const ctrlAlt = makeKeyEvent({ code: 'AltLeft', key: 'Alt', ctrlKey: true, altKey: true });
+	const rCtrlAlt = dispatchKeyDown(tracker, ctrlAlt.ev);
+	assert.equal(rCtrlAlt.handled, false);
+	assert.deepEqual(rCtrlAlt.codes, [0x9d]);
+	assert.equal(tracker.hasHeldKeys(), false);
+});
+
+test('isEditableOrMenuTarget ignores .vo-window[role="dialog"] so VM windows receive keys', () => {
+	class FakeHTMLElement {
+		constructor(tagName, classes = [], role = null, parent = null) {
+			this.tagName = tagName;
+			this.isContentEditable = false;
+			this.classList = { contains: (c) => classes.includes(c) };
+			this.role = role;
+			this.parent = parent;
+		}
+		closest(selector) {
+			const parts = selector.split(',').map((s) => s.trim());
+			let cur = this;
+			while (cur) {
+				for (const p of parts) {
+					if (p === '[role="dialog"]' && cur.role === 'dialog') return cur;
+					if (p === '[role="menu"]' && cur.role === 'menu') return cur;
+					if (p.startsWith('.') && cur.classList.contains(p.slice(1))) return cur;
+				}
+				cur = cur.parent;
+			}
+			return null;
+		}
+	}
+	globalThis.HTMLElement = FakeHTMLElement;
+	const voWindow = new FakeHTMLElement('SECTION', ['vo-window', 'vo-active'], 'dialog');
+	const vmScreen = new FakeHTMLElement('DIV', ['vibebox-screen'], null, voWindow);
+	assert.equal(isEditableOrMenuTarget(vmScreen), false);
+
+	const modalDialog = new FakeHTMLElement('DIV', ['vibebox-dialog'], 'dialog', voWindow);
+	const btnInDialog = new FakeHTMLElement('BUTTON', [], null, modalDialog);
+	assert.equal(isEditableOrMenuTarget(btnInDialog), true);
+
+	const inputEl = new FakeHTMLElement('INPUT', [], null, voWindow);
+	assert.equal(isEditableOrMenuTarget(inputEl), true);
+});

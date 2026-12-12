@@ -81,9 +81,15 @@ fn scene_size(dir: &Path, scene: &str) -> (u32, u32) {
 
 /// Builds `scene` with the Rust UI (or replays the captured markup) and renders it.
 pub fn render_scene(dir: &Path, scene: &str, replay: bool) -> Result<Rendered, String> {
+	render_scene_dpr(dir, scene, replay, 1.0)
+}
+
+pub fn render_scene_dpr(dir: &Path, scene: &str, replay: bool, dpr: f32) -> Result<Rendered, String> {
 	let shell = write_shell(dir)?;
 	let (w, h) = scene_size(dir, scene);
-	dom::open(&shell.display().to_string(), w, h)?;
+	let pw = ((w as f32 * dpr).round() as u32).max(1);
+	let ph = ((h as f32 * dpr).round() as u32).max(1);
+	dom::open_with_dpr(&shell.display().to_string(), w, h, dpr)?;
 	let t = Instant::now();
 	let host = dom::query("#vo-windows").unwrap_or_else(dom::body);
 	if replay {
@@ -106,7 +112,7 @@ pub fn render_scene(dir: &Path, scene: &str, replay: bool) -> Result<Rendered, S
 		}
 	}
 	// the windows layer starts below the panel (--vo-workarea-top); shift the window back to 0,0
-	let _ = dom::render(w, h);
+	let _ = dom::render(pw, ph);
 	if let Some(win) = dom::query("#vo-windows > section.vo-window") {
 		if let Some(r) = win.rect() {
 			if r.x != 0.0 || r.y != 0.0 {
@@ -116,14 +122,14 @@ pub fn render_scene(dir: &Path, scene: &str, replay: bool) -> Result<Rendered, S
 	}
 	let build_ms = t.elapsed().as_secs_f64() * 1e3;
 	// two frames: images decode and fonts load during the first
-	let _ = dom::render(w, h);
+	let _ = dom::render(pw, ph);
 	let t = Instant::now();
-	let (rgba, _) = dom::render(w, h);
+	let (rgba, _) = dom::render(pw, ph);
 	let render_ms = t.elapsed().as_secs_f64() * 1e3;
 	dom::close();
-	let mut out = Rendered { w, h, rgba, build_ms, render_ms };
+	let mut out = Rendered { w: pw, h: ph, rgba, build_ms, render_ms };
 	if scene == "statusbar" {
-		crop_bottom(&mut out, 22);
+		crop_bottom(&mut out, ((22.0 * dpr).round() as u32).min(ph));
 	}
 	Ok(out)
 }
@@ -150,12 +156,20 @@ pub fn main(args: &[String]) -> Result<(), String> {
 	let (mut diff, mut replay) = (false, false);
 	let mut png: Option<String> = None;
 	let mut out_dir: Option<PathBuf> = None;
+	let mut dpr: f32 = 1.0;
 	let mut dir = ref_dir();
 	let mut i = 0;
 	while i < args.len() {
 		match args[i].as_str() {
 			"--diff" => diff = true,
 			"--replay" => replay = true,
+			"--dpr" => {
+				i += 1;
+				dpr = args.get(i).ok_or("--dpr needs a value")?.parse().map_err(|_| "--dpr N")?;
+				if !dpr.is_finite() || !(0.5..=4.0).contains(&dpr) {
+					return Err("--dpr must be between 0.5 and 4.0".into());
+				}
+			}
 			"--png" => {
 				i += 1;
 				png = args.get(i).cloned();
@@ -180,7 +194,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
 	let out_dir = out_dir.unwrap_or_else(|| dir.join("native"));
 	std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
 	for scene in &scenes_arg {
-		let r = render_scene(&dir, scene, replay)?;
+		let r = render_scene_dpr(&dir, scene, replay, dpr)?;
 		let path = match (&png, scenes_arg.len()) {
 			(Some(p), 1) => p.clone(),
 			_ => out_dir.join(format!("{scene}{}.png", if replay { "-replay" } else { "" })).display().to_string(),

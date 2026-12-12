@@ -24,6 +24,9 @@ use crate::usb_tablet::UsbTablet;
 use crate::vbox_vmmdev::{EVENT_MOUSE_POSITION_CHANGED, VBoxVmmDev};
 use crate::win32k_hle::Win32kHle;
 
+#[path = "modern_mouse_sync.rs"]
+pub mod modern_mouse_sync;
+
 /// Active pointer transport chosen by the unified router.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -808,6 +811,14 @@ impl ModernCursorSuppressor {
 
 	pub fn is_located(&self) -> bool {
 		self.pair_pa.is_some()
+	}
+
+	pub fn pair_pa(&self) -> Option<usize> {
+		self.pair_pa
+	}
+
+	pub fn ptr_bytes(&self) -> usize {
+		self.ptr_bytes
 	}
 
 	pub fn is_suppressed(&self) -> bool {

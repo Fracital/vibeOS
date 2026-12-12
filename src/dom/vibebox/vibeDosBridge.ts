@@ -37,7 +37,6 @@ import {
 } from '../hostProcessRegistry';
 import {
 	VIBEDOS_HOST_PROTOCOL,
-	VIBEDOS_MODIFIER_CODES,
 	buildRemoteChunkUrl,
 	domCodeToPs2Scancodes,
 	type GuestWindowEra,
@@ -58,20 +57,10 @@ import {
 	computeSeamlessDisplayGeometry,
 	type SeamlessDisplayGeometry,
 } from './seamlessMode';
+import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 
 function isEditableOrMenuElement(target: EventTarget | null): boolean {
-	if (!(target instanceof HTMLElement)) return false;
-	const tag = target.tagName;
-	if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-	if (target.isContentEditable) return true;
-	if (
-		target.closest(
-			'[role="dialog"], [role="menu"], .vibebox-dialog, .vibebox-menu, .vibebox-popup, .vibebox-keybar, .context-menu, .app-menu, .menu-popup'
-		)
-	) {
-		return true;
-	}
-	return false;
+	return isEditableOrMenuTarget(target);
 }
 
 export type { VibeDosBootProgress, VibeDosGpuInfo, VibeDosShaderMode };
@@ -1018,8 +1007,7 @@ export class VibeDosSession implements VmSession {
 
 	private loadAbort: AbortController | null = null;
 	private parentKeyCleanup: (() => void) | null = null;
-	private parentHeldModifiers = new Set<string>();
-	private parentSyntheticModifiers = new Set<string>();
+	private readonly parentKeyTracker = new VmKeyboardTracker();
 	private hostPid: number | null = null;
 	private cpuUserMicros = 0;
 	private cpuSystemMicros = 0;
@@ -1916,17 +1904,7 @@ export class VibeDosSession implements VmSession {
 	}
 
 	private releaseParentModifiers(): void {
-		if (this.parentHeldModifiers.size === 0) {
-			this.parentSyntheticModifiers.clear();
-			return;
-		}
-		const codes: number[] = [];
-		for (const code of Array.from(this.parentHeldModifiers)) {
-			const brk = domCodeToPs2Scancodes(code, true);
-			if (brk) codes.push(...brk);
-		}
-		this.parentHeldModifiers.clear();
-		this.parentSyntheticModifiers.clear();
+		const codes = this.parentKeyTracker.releaseAll();
 		if (codes.length > 0 && this.port && !this.destroyed) {
 			this.postToRunner({ type: 'scancodes', codes });
 		}
@@ -1941,37 +1919,6 @@ export class VibeDosSession implements VmSession {
 	private installParentKeyboardBridge(): void {
 		this.uninstallParentKeyboardBridge();
 
-		const syncModifierGroup = (
-			codes: number[],
-			active: boolean,
-			leftCode: string,
-			rightCode: string
-		): void => {
-			const leftHeld = this.parentHeldModifiers.has(leftCode);
-			const rightHeld = this.parentHeldModifiers.has(rightCode);
-			if (active) {
-				if (!leftHeld && !rightHeld) {
-					this.parentHeldModifiers.add(leftCode);
-					this.parentSyntheticModifiers.add(leftCode);
-					const make = domCodeToPs2Scancodes(leftCode, false);
-					if (make) codes.push(...make);
-				}
-			} else {
-				if (leftHeld) {
-					this.parentHeldModifiers.delete(leftCode);
-					this.parentSyntheticModifiers.delete(leftCode);
-					const brk = domCodeToPs2Scancodes(leftCode, true);
-					if (brk) codes.push(...brk);
-				}
-				if (rightHeld) {
-					this.parentHeldModifiers.delete(rightCode);
-					this.parentSyntheticModifiers.delete(rightCode);
-					const brk = domCodeToPs2Scancodes(rightCode, true);
-					if (brk) codes.push(...brk);
-				}
-			}
-		};
-
 		const shouldForwardParentKey = (event: KeyboardEvent): boolean => {
 			if (this.destroyed || !this.port) return false;
 			if (!this.focused || !this.keyboardEnabled || !this.running || this.paused) return false;
@@ -1980,58 +1927,32 @@ export class VibeDosSession implements VmSession {
 			if (isEditableOrMenuElement(event.target) || isEditableOrMenuElement(document.activeElement)) {
 				return false;
 			}
-			if (event.metaKey || (event.ctrlKey && event.altKey)) return false;
 			return true;
 		};
 
+		const hostKey = this.config.hostKey || 'ControlRight';
 		const onKeyDown = (event: KeyboardEvent): void => {
 			if (!shouldForwardParentKey(event)) return;
-			const scancodes = domCodeToPs2Scancodes(event.code, false);
-			if (!scancodes) return;
-			event.preventDefault();
-
-			if (VIBEDOS_MODIFIER_CODES.has(event.code)) {
-				if (event.repeat) return;
-				this.parentSyntheticModifiers.delete(event.code);
-				this.parentHeldModifiers.add(event.code);
-				this.postToRunner({ type: 'scancodes', codes: scancodes });
-				return;
+			const res = this.parentKeyTracker.handleKeyDown(event, { hostKey });
+			if (res.handled) {
+				event.preventDefault();
+				event.stopPropagation();
 			}
-
-			const codes: number[] = [];
-			syncModifierGroup(codes, event.shiftKey, 'ShiftLeft', 'ShiftRight');
-			syncModifierGroup(codes, event.ctrlKey, 'ControlLeft', 'ControlRight');
-			syncModifierGroup(codes, event.altKey, 'AltLeft', 'AltRight');
-			codes.push(...scancodes);
-			this.postToRunner({ type: 'scancodes', codes });
+			if (res.codes.length > 0) {
+				this.postToRunner({ type: 'scancodes', codes: res.codes });
+			}
 		};
 
 		const onKeyUp = (event: KeyboardEvent): void => {
-			if (!shouldForwardParentKey(event)) return;
-			const scancodes = domCodeToPs2Scancodes(event.code, true);
-			if (!scancodes) return;
-			event.preventDefault();
-
-			if (VIBEDOS_MODIFIER_CODES.has(event.code)) {
-				this.parentHeldModifiers.delete(event.code);
-				this.parentSyntheticModifiers.delete(event.code);
-				this.postToRunner({ type: 'scancodes', codes: scancodes });
-				return;
+			const active = shouldForwardParentKey(event);
+			const res = this.parentKeyTracker.handleKeyUp(event, active, { hostKey });
+			if (res.handled) {
+				event.preventDefault();
+				event.stopPropagation();
 			}
-
-			const codes: number[] = [...scancodes];
-			for (const modCode of Array.from(this.parentSyntheticModifiers)) {
-				const stillDown =
-					((modCode === 'ShiftLeft' || modCode === 'ShiftRight') && event.shiftKey) ||
-					((modCode === 'ControlLeft' || modCode === 'ControlRight') && event.ctrlKey) ||
-					((modCode === 'AltLeft' || modCode === 'AltRight') && event.altKey);
-				if (stillDown) continue;
-				this.parentSyntheticModifiers.delete(modCode);
-				this.parentHeldModifiers.delete(modCode);
-				const brk = domCodeToPs2Scancodes(modCode, true);
-				if (brk) codes.push(...brk);
+			if (res.codes.length > 0 && this.port && !this.destroyed && !this.paused) {
+				this.postToRunner({ type: 'scancodes', codes: res.codes });
 			}
-			this.postToRunner({ type: 'scancodes', codes });
 		};
 
 		const onWindowBlur = (): void => {
@@ -2874,6 +2795,7 @@ export class VibeDosSession implements VmSession {
 					statusText: resp.statusText || 'OK',
 					headers: respHeaders,
 					body,
+					...(resp.url ? { url: resp.url } : {}),
 				},
 				transfer
 			);

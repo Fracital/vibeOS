@@ -35,7 +35,6 @@ import {
 } from '../../dos/vibeDosWorkerEntry';
 import {
 	VIBEDOS_HOST_PROTOCOL,
-	VIBEDOS_MODIFIER_CODES,
 	domCodeToPs2Scancodes,
 	type HostToRunnerMsg,
 	type RunnerToHostMsg,
@@ -46,6 +45,7 @@ import {
 	type VibeDosHandshakeMsg,
 	type VibeDosShaderMode,
 } from './vibeDosProtocol';
+import { VmKeyboardTracker } from './keyboardShortcuts';
 import type {
 	VibeDosGpuWorkerInMsg,
 	VibeDosGpuWorkerOutMsg,
@@ -752,9 +752,7 @@ class VibeDosHostApp {
 	private lastBootProgressSentKey = '';
 	private lastBootProgressSentMs = 0;
 
-	private heldModifiers = new Set<string>();
-	private syntheticModifiers = new Set<string>();
-	private heldKeys = new Set<string>();
+	private readonly keyTracker = new VmKeyboardTracker();
 	private mouseSynced = false;
 	private guestMouseX = 360;
 	private guestMouseY = 200;
@@ -2858,26 +2856,11 @@ class VibeDosHostApp {
 	}
 
 	private clearHeldInputState(): void {
-		this.heldKeys.clear();
-		this.heldModifiers.clear();
-		this.syntheticModifiers.clear();
+		this.keyTracker.clear();
 	}
 
 	private releaseAllHeldKeys(): void {
-		if (this.heldKeys.size === 0 && this.heldModifiers.size === 0) {
-			this.syntheticModifiers.clear();
-			return;
-		}
-		const seq: number[] = [];
-		for (const code of Array.from(this.heldKeys)) {
-			const brk = domCodeToPs2Scancodes(code, true);
-			if (brk) seq.push(...brk);
-		}
-		for (const code of Array.from(this.heldModifiers)) {
-			const brk = domCodeToPs2Scancodes(code, true);
-			if (brk) seq.push(...brk);
-		}
-		this.clearHeldInputState();
+		const seq = this.keyTracker.releaseAll();
 		if (seq.length > 0 && this.worker) {
 			this.pushScancodeSequence(seq, true);
 		}
@@ -3304,51 +3287,6 @@ class VibeDosHostApp {
 			return this.focused || document.hasFocus();
 		};
 
-		const syncModifierGroup = (
-			active: boolean,
-			leftCode: string,
-			rightCode: string
-		): void => {
-			const leftHeld = this.heldModifiers.has(leftCode);
-			const rightHeld = this.heldModifiers.has(rightCode);
-			if (active) {
-				if (!leftHeld && !rightHeld) {
-					this.heldModifiers.add(leftCode);
-					this.syntheticModifiers.add(leftCode);
-					const make = domCodeToPs2Scancodes(leftCode, false);
-					if (make) this.pushScancodeSequence(make, false);
-				}
-			} else {
-				if (leftHeld) {
-					this.heldModifiers.delete(leftCode);
-					this.syntheticModifiers.delete(leftCode);
-					const brk = domCodeToPs2Scancodes(leftCode, true);
-					if (brk) this.pushScancodeSequence(brk, false);
-				}
-				if (rightHeld) {
-					this.heldModifiers.delete(rightCode);
-					this.syntheticModifiers.delete(rightCode);
-					const brk = domCodeToPs2Scancodes(rightCode, true);
-					if (brk) this.pushScancodeSequence(brk, false);
-				}
-			}
-		};
-
-		const releaseSyntheticModifiers = (event?: KeyboardEvent): void => {
-			for (const code of Array.from(this.syntheticModifiers)) {
-				const stillDown =
-					event &&
-					(((code === 'ShiftLeft' || code === 'ShiftRight') && event.shiftKey) ||
-						((code === 'ControlLeft' || code === 'ControlRight') && event.ctrlKey) ||
-						((code === 'AltLeft' || code === 'AltRight') && event.altKey));
-				if (stillDown) continue;
-				const brk = domCodeToPs2Scancodes(code, true);
-				this.syntheticModifiers.delete(code);
-				this.heldModifiers.delete(code);
-				if (brk) this.pushScancodeSequence(brk, false);
-			}
-		};
-
 		window.addEventListener('keydown', (event: KeyboardEvent) => {
 			if (this.isPointerLocked()) {
 				if (
@@ -3356,69 +3294,33 @@ class VibeDosHostApp {
 					(event.ctrlKey && event.altKey && event.key.toLowerCase() === 'g')
 				) {
 					event.preventDefault();
+					event.stopPropagation();
 					this.unlockMouse();
 					this.releaseAllHeldKeys();
 					return;
 				}
 			}
 			if (!isInputActive()) return;
-			// Let QEMU / desktop Ctrl+Alt+* and OS Meta shortcuts pass through without leaving
-			// previously pressed guest modifiers (like ControlLeft pressed right before AltLeft) stuck.
-			if (event.metaKey || (event.ctrlKey && event.altKey)) {
-				this.releaseAllHeldKeys();
-				return;
+			const res = this.keyTracker.handleKeyDown(event);
+			if (res.handled) {
+				event.preventDefault();
+				event.stopPropagation();
 			}
-			const scancodes = domCodeToPs2Scancodes(event.code, false);
-			if (!scancodes) return;
-			event.preventDefault();
-
-			if (VIBEDOS_MODIFIER_CODES.has(event.code)) {
-				if (event.repeat) return;
-				this.syntheticModifiers.delete(event.code);
-				this.heldModifiers.add(event.code);
-				this.pushScancodeSequence(scancodes, true);
-				return;
+			if (res.codes.length > 0) {
+				this.pushScancodeSequence(res.codes, true);
 			}
-
-			syncModifierGroup(event.shiftKey, 'ShiftLeft', 'ShiftRight');
-			syncModifierGroup(event.ctrlKey, 'ControlLeft', 'ControlRight');
-			syncModifierGroup(event.altKey, 'AltLeft', 'AltRight');
-			this.heldKeys.add(event.code);
-			this.pushScancodeSequence(scancodes, true);
-		});
+		}, true);
 
 		window.addEventListener('keyup', (event: KeyboardEvent) => {
-			const wasHeldModifier = this.heldModifiers.has(event.code);
-			const wasHeldKey = this.heldKeys.has(event.code);
-			const scancodes = domCodeToPs2Scancodes(event.code, true);
-
-			// Always deliver break scancodes for keys whose make was sent to the guest, even if
-			// Meta/Ctrl+Alt was pressed mid-chord or focus/keyboardEnabled changed mid-keypress.
-			if (!isInputActive() || event.metaKey || (event.ctrlKey && event.altKey)) {
-				if ((wasHeldModifier || wasHeldKey) && scancodes) {
-					this.heldModifiers.delete(event.code);
-					this.syntheticModifiers.delete(event.code);
-					this.heldKeys.delete(event.code);
-					if (this.worker && !this.paused) {
-						this.pushScancodeSequence(scancodes, true);
-					}
-				}
-				return;
+			const res = this.keyTracker.handleKeyUp(event, isInputActive());
+			if (res.handled) {
+				event.preventDefault();
+				event.stopPropagation();
 			}
-			if (!scancodes) return;
-			event.preventDefault();
-
-			if (VIBEDOS_MODIFIER_CODES.has(event.code)) {
-				this.heldModifiers.delete(event.code);
-				this.syntheticModifiers.delete(event.code);
-				this.pushScancodeSequence(scancodes, true);
-				return;
+			if (res.codes.length > 0 && this.worker && !this.paused) {
+				this.pushScancodeSequence(res.codes, true);
 			}
-
-			this.heldKeys.delete(event.code);
-			this.pushScancodeSequence(scancodes, true);
-			releaseSyntheticModifiers(event);
-		});
+		}, true);
 
 		window.addEventListener('focus', () => {
 			this.focused = true;
