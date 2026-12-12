@@ -25,6 +25,7 @@ registerHooks({
 
 const { VibeDosMachine, MemoryIdeBlockDevice, inspectVibeDosSnapshot } = await import('../src/dos/vibeDos.ts');
 const { WispNetworkStack } = await import('../src/dos/wispNet.ts');
+const { applyStartupPlan } = await import('./startup-rewrite.mjs');
 const { IDE_SECTOR_SIZE } = await import('../src/dos/ide.ts');
 
 const __filename = fileURLToPath(import.meta.url);
@@ -888,6 +889,12 @@ function generateOsSnapshot(osKey, opts) {
 	if (!opts.resume) {
 		const patched = vm.applyColdBootDiskPatches();
 		if (patched?.applied) console.log(`  [${osKey}] ${patched.path}: ${patched.reason}`);
+		// registry and service edits land in the disk overlay before the kernel reads its hives,
+		// and the overlay is saved with the snapshot
+		if (opts.startupPlan) {
+			const plan = JSON.parse(readFileSync(resolve(REPO_ROOT, opts.startupPlan), 'utf8'));
+			applyStartupPlan(disk, plan, { log: (line) => console.log(`  [${osKey}] plan ${line}`) });
+		}
 	}
 	if (opts.resume) {
 		const resumeBuf = readFileSync(opts.resume);
@@ -902,7 +909,7 @@ function generateOsSnapshot(osKey, opts) {
 	}
 	const localNet = makeNet();
 
-	const pendingKeys = preset.keyEvents.map((ev) => ({ ...ev, fired: false }));
+	const pendingKeys = (opts.noKeys ? [] : preset.keyEvents).map((ev) => ({ ...ev, fired: false }));
 	const frameChunk = 50_000;
 	let totalInsns = 0;
 	let lastHash = -1;
@@ -1126,6 +1133,8 @@ function parseArgs(argv) {
 		memoryMb: null,
 		cpus: null,
 		skipVerify: false,
+		startupPlan: null,
+		noKeys: false,
 		help: false,
 	};
 	for (let i = 2; i < argv.length; i++) {
@@ -1151,6 +1160,10 @@ function parseArgs(argv) {
 			opts.cpus = Number(argv[++i]) || null;
 		} else if (arg === '--skip-verify') {
 			opts.skipVerify = true;
+		} else if (arg === '--startup-plan') {
+			opts.startupPlan = argv[++i] || null;
+		} else if (arg === '--no-keys') {
+			opts.noKeys = true;
 		} else if (arg === '--help' || arg === '-h') {
 			opts.help = true;
 		} else {
@@ -1171,7 +1184,9 @@ if (opts.help) {
 		`  --max-insns <N>      (override instruction limit, e.g. 50m)\n` +
 		`  --memory-mb <N>      (override guest RAM; 4096 clamps to 3584)\n` +
 		`  --cpus <N>           (override CPU count)\n` +
-		`  --skip-verify        (skip round-trip restore check)`,
+		`  --skip-verify        (skip round-trip restore check)\n` +
+		`  --startup-plan <f>   (apply tooling/data/startup-rewrite-<os>.json to the disk overlay at cold boot)\n` +
+		`  --no-keys            (skip the preset's key presses, for a plan that turns on auto-logon)`,
 	);
 	process.exit(0);
 }

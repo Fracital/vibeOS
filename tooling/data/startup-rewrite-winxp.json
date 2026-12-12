@@ -6,6 +6,30 @@
 			"service": "wuauserv",
 			"start": 4,
 			"why": "Windows Update has no network path to Microsoft from the guest; every scan ends in a timeout"
+		},
+		{
+			"op": "reg-set",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+			"value": "AutoAdminLogon",
+			"type": "sz",
+			"data": "1",
+			"why": "the image uses the classic logon dialog (LogonType=0) for Administrator with a blank password; auto-logon goes straight to the desktop instead of waiting for Enter"
+		},
+		{
+			"op": "reg-set",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+			"value": "DefaultPassword",
+			"type": "sz",
+			"data": "",
+			"why": "AutoAdminLogon needs DefaultPassword present; the Administrator password is blank"
+		},
+		{
+			"op": "service-start",
+			"service": "W32Time",
+			"start": 4,
+			"why": "Windows Time polls time.windows.com, which the guest cannot reach; the clock comes from the emulated RTC"
 		}
 	]
 }

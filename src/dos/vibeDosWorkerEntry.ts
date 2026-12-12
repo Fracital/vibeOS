@@ -29,6 +29,7 @@ import {
 	type ApWorkerInitMessage,
 } from './vibeDosApWorker';
 import { IDE_SECTOR_SIZE } from './ide';
+import { ntDirectBootFromDisk } from './ntDirectBootDisk';
 import { DEFAULT_WISP_URL, WispNetworkStack, type ProxyHttpRequest, type ProxyHttpResponse, type WispNetStats } from './wispNet';
 import {
 	CTRL_KEY_HEAD,
@@ -462,6 +463,8 @@ export type VibeDosWorkerHostMessage =
 		wispUrl?: string;
 		nicIrq?: number;
 		cpuidMaxBasicLeaf?: number;
+		// load the NT kernel straight into RAM on a cold boot of an NTLDR disk (ntDirectBootDisk.ts)
+		ntDirectBoot?: boolean;
 		// the boot splash the page shows over this VM, null when none (see 'splash-hold')
 		splashHold?: WindowsBootSplashKind | null;
 	}
@@ -1361,6 +1364,11 @@ export class VibeDosDedicatedWorker {
 				}
 			} else {
 				machine.cpu.jit.aotCompileReachable(machine.cpu, { maxBlocks: 256, maxTimeMs: 24 });
+			}
+			if (msg.ntDirectBoot && msg.bootDrive === 0x80 && !(msg.stateBytes && msg.stateBytes.byteLength >= 4)) {
+				// a disk the direct loader cannot take keeps the BIOS boot bootDiskImage set up
+				const direct = ntDirectBootFromDisk(machine);
+				if (!direct.ok) console.warn(`vibeDOS: direct NT boot not used: ${direct.reason}`);
 			}
 
 			// Spawn SMP AP workers after snapshot restore so AP threads never race with RAM restore

@@ -1,7 +1,9 @@
 // Intel 82540EM Gigabit Ethernet controller, PCI 8086:100E with subsystem 8086:001E (PRO/1000 MT
-// Desktop Adapter). Windows Vista through 11 bind it with their inbox driver and Windows XP with
-// the copy in driver.cab; none of Windows 7 and later carries a driver for the RTL8029 in
-// ne2000.ts, so NT guests get this adapter while DOS and Windows 9x keep the NE2000.
+// Desktop Adapter). Windows Vista through 11 bind it with their inbox driver (nete1g32.inf on
+// Tiny 10, nete1g3e.inf on Tiny 8.1 and 11; Tiny 7 was stripped of it). None of Windows 7 and later
+// carries a driver for the RTL8029 in ne2000.ts, so disks that boot BOOTMGR get this adapter while
+// NTLDR systems, DOS and Windows 9x keep the NE2000 (the SandboXP image has neither driver, not
+// even in driver.cab or sp3.cab).
 //
 // The register file sits in a 128 KiB memory BAR and behind the IOADDR/IODATA window of a 64-byte
 // I/O BAR. Implemented: the 64-word Microwire EEPROM (bit-banged through EECD and read through
