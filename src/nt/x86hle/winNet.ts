@@ -1473,6 +1473,21 @@ export class Win32NetEngine {
 		}
 	}
 
+	// the WinInet layer in coverageWininet.ts (cookie jar, URL cache, FTP sessions) hears about
+	// each WinInet request: 'send' right before it goes out, 'done' once its response is in, and
+	// 'close' when InternetCloseHandle drops any WinInet handle
+	static winInetObserver: ((engine: Win32NetEngine, phase: 'send' | 'done' | 'close', handle: number) => void) | null = null;
+
+	// a WinInet handle for coverageWininet.ts (HttpSendRequestEx bodies, InternetSetFilePointer)
+	winInetHandle(handle: number): NetHandle | undefined {
+		return this.handles.get(handle);
+	}
+
+	winInetRequestUrl(handle: number): string {
+		const h = this.handles.get(handle);
+		return h?.kind === 'request' ? this.buildRequestUrl(h) : '';
+	}
+
 	private async dispatchWinInet(
 		fn: string,
 		cpu: X86Cpu,
@@ -1551,6 +1566,7 @@ export class Win32NetEngine {
 					const raw = this.readString(mem, headersPtr, isWide, headersLen);
 					this.addHeadersToRequest(req, raw, WINHTTP_ADDREQ_FLAG_ADD);
 				}
+				Win32NetEngine.winInetObserver?.(this, 'send', req.handle);
 				const ok = await this.executeRequest(req);
 				if (!ok) {
 					this.handles.delete(req.handle);
@@ -1558,6 +1574,7 @@ export class Win32NetEngine {
 					returnStdcall(cpu, 0, 6);
 					return true;
 				}
+				Win32NetEngine.winInetObserver?.(this, 'done', req.handle);
 				mem.setLastError(0);
 				returnStdcall(cpu, req.handle, 6);
 				return true;
@@ -1646,7 +1663,9 @@ export class Win32NetEngine {
 				if (optionalPtr !== 0 && optionalLen > 0) {
 					req.requestBodyParts.push(mem.readBytes(optionalPtr, optionalLen));
 				}
+				Win32NetEngine.winInetObserver?.(this, 'send', req.handle);
 				const ok = await this.executeRequest(req);
+				if (ok) Win32NetEngine.winInetObserver?.(this, 'done', req.handle);
 				mem.setLastError(ok ? 0 : ERROR_WINHTTP_CANNOT_CONNECT);
 				returnStdcall(cpu, ok ? 1 : 0, 5);
 				return true;
@@ -1719,6 +1738,7 @@ export class Win32NetEngine {
 
 			case 'InternetCloseHandle': {
 				const hInternet = readArg(cpu, 0);
+				if (this.handles.has(hInternet)) Win32NetEngine.winInetObserver?.(this, 'close', hInternet);
 				const deleted = this.handles.delete(hInternet);
 				mem.setLastError(deleted ? 0 : ERROR_INVALID_HANDLE);
 				returnStdcall(cpu, deleted ? 1 : 0, 1);
