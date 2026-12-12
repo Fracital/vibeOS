@@ -86,10 +86,11 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		}
 		match d.typ() {
 			4 | 0xC => self.call_gate(&d, sel, call),
-			_ => {
-				// task gates and TSS targets (hardware task switching) are not implemented
-				Err(unimplemented())
-			}
+			// IA-32e mode has no task switching, and a busy TSS, an LDT or an interrupt gate
+			// is never a far branch target
+			_ if self.cpu.sys.long_mode() || !matches!(d.typ(), 1 | 5 | 9) => Err(self.gp(code)),
+			// task gates and available TSS targets (hardware task switching) are not implemented
+			_ => Err(unimplemented()),
 		}
 	}
 

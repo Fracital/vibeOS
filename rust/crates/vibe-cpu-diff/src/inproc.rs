@@ -44,8 +44,58 @@ impl Bus for Mem {
 	}
 }
 
+/// Where the descriptor tables live: the top 64 KiB of the 32-bit space, which
+/// layout::page_forbidden keeps free of case pages.
+const GDT_BASE: u64 = 0xFFFF_0000;
+const LDT_BASE: u64 = 0xFFFF_0800;
+
+/// A descriptor: access byte (P, DPL, S, type) and flags nibble (G, D/B, L, AVL).
+fn desc(base: u32, limit: u32, access: u8, flags: u8) -> u64 {
+	(limit as u64 & 0xFFFF)
+		| (base as u64 & 0xFF_FFFF) << 16
+		| (access as u64) << 40
+		| ((limit as u64 >> 16) & 0xF) << 48
+		| (flags as u64 & 0xF) << 52
+		| ((base as u64) >> 24) << 56
+}
+
+/// The tables the reference child runs under: the x86-64 Linux GDT (16 entries) and the
+/// three LDT entries it installs with modify_ldt (accessed bits preset, as Linux does),
+/// so selector loads fault or succeed as on the host.
+fn descriptor_page() -> Vec<u8> {
+	let gdt: [u64; 16] = [
+		0,
+		desc(0, 0xFFFFF, 0x9B, 0xC),
+		desc(0, 0xFFFFF, 0x9B, 0xA),
+		desc(0, 0xFFFFF, 0x93, 0xC),
+		desc(0, 0xFFFFF, 0xFB, 0xC),
+		desc(0, 0xFFFFF, 0xF3, 0xC),
+		desc(0, 0xFFFFF, 0xFB, 0xA),
+		0,
+		desc(0, 0x206F, 0x8B, 0),
+		0,
+		desc(LDT_BASE as u32, 23, 0x82, 0),
+		0,
+		0,
+		0,
+		0,
+		desc(0, 0, 0xF5, 0x4),
+	];
+	let ldt: [u64; 3] = [desc(SEG16_BASE as u32, 0xFFFF, 0xFB, 0x1), desc(SEG16_BASE as u32, 0xFFFF, 0xF3, 0x1), desc(FS32_BASE as u32, 0xFFFF, 0xF3, 0x5)];
+	let mut p = vec![0u8; 0x1000];
+	for (i, d) in gdt.iter().enumerate() {
+		p[i * 8..i * 8 + 8].copy_from_slice(&d.to_le_bytes());
+	}
+	let lo = (LDT_BASE - GDT_BASE) as usize;
+	for (i, d) in ldt.iter().enumerate() {
+		p[lo + i * 8..lo + i * 8 + 8].copy_from_slice(&d.to_le_bytes());
+	}
+	p
+}
+
 fn setup(c: &Case) -> (Cpu, Mem) {
-	let pages = c.pages.iter().map(|p| (p.addr, p.bytes())).collect();
+	let mut pages: HashMap<u64, Vec<u8>> = c.pages.iter().map(|p| (p.addr, p.bytes())).collect();
+	pages.entry(GDT_BASE).or_insert_with(descriptor_page);
 	let mode = match c.mode {
 		16 => Mode::Bits16,
 		32 => Mode::Bits32,
@@ -86,6 +136,8 @@ fn setup(c: &Case) -> (Cpu, Mem) {
 	// Linux runs user code with CR4.FSGSBASE (WRFSBASE works at CPL 3) and EFER.SCE (SYSRET
 	// at CPL 3 is #GP, not #UD)
 	cpu.sys.cr4 |= vibe_cpu::system::CR4_FSGSBASE;
+	cpu.sys.gdtr = vibe_cpu::system::SysSeg { selector: 0, base: GDT_BASE, limit: 0x7F, attr: 0 };
+	cpu.sys.ldtr = vibe_cpu::system::SysSeg { selector: 0x50, base: LDT_BASE, limit: 23, attr: 0x82 };
 	if c.mode == 64 {
 		cpu.sys.efer |= vibe_cpu::system::EFER_SCE;
 	}
