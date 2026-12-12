@@ -229,3 +229,34 @@ test('vibe-hot WASM SB16 and OPL3 render paths match JS fallback closely and pre
 
 	setVibeHotEnabled(true);
 });
+
+test('SB16 high-speed 8-bit DMA (0x90/0x91) plays audio and raises block IRQs, and DSP reset clears streaming', () => {
+	const { mem, audio, irqs } = rig();
+	const rate = 22050;
+	const bytes = 1000;
+	sine8(mem, 0x20000, bytes, rate, 441, 0.8);
+	programDma8(mem, 0x20000, bytes, true);
+	dsp(mem, 0xd1, 0x41, rate >>> 8, rate & 0xff);
+	dsp(mem, 0x48, (500 - 1) & 0xff, (500 - 1) >>> 8); // block size 500
+	dsp(mem, 0x90); // high-speed auto-init 8-bit DMA
+	const out90 = audio.mixAudioSamples(SR / 10, SR);
+	assert.ok(irqs() >= 4, `0x90 auto-init IRQs: ${irqs()}`);
+	assert.ok(out90.some((s) => Math.abs(s) > 0.2), '0x90 produces audible output');
+
+	// Reset DSP mid-stream: streaming flag must clear so next stream resumes cleanly
+	mem.out8(0x226, 1);
+	mem.out8(0x226, 0);
+	assert.equal(audio.sb16.exportState().streaming, false);
+	assert.equal(mem.in8(0x22a), 0xaa);
+
+	// High-speed single-cycle 8-bit DMA (0x91)
+	const beforeIrqs = irqs();
+	programDma8(mem, 0x20000, 500, false);
+	dsp(mem, 0xd1, 0x41, rate >>> 8, rate & 0xff);
+	dsp(mem, 0x48, (500 - 1) & 0xff, (500 - 1) >>> 8);
+	dsp(mem, 0x91);
+	const out91 = audio.mixAudioSamples(2048, SR);
+	assert.equal(audio.sb16.dmaActive, false, '0x91 single-cycle stops after one block');
+	assert.ok(irqs() > beforeIrqs, '0x91 raises completion IRQ');
+	assert.ok(out91.some((s) => Math.abs(s) > 0.2), '0x91 produces audible output');
+});

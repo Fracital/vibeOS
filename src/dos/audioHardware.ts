@@ -932,6 +932,7 @@ export class SoundBlaster16 {
 		this.currentLeft = 0;
 		this.currentRight = 0;
 		this.directDacLevel = 0;
+		this.streaming = false;
 		this.irqStatus = 0;
 	}
 
@@ -1166,9 +1167,20 @@ export class SoundBlaster16 {
 				break;
 			}
 			case 0x1C: // Auto-init 8-bit DMA
+			case 0x90: // High-speed auto-init 8-bit DMA
 				this.dma16Active = false;
 				this.dmaActive = true;
 				this.dmaAutoInit = true;
+				this.dmaExitAutoInit = false;
+				this.dmaPaused8 = false;
+				this.dmaStereo = false;
+				this.dmaSigned = false;
+				this.dmaRemaining = this.dmaBlockSize;
+				break;
+			case 0x91: // High-speed single-cycle 8-bit DMA
+				this.dma16Active = false;
+				this.dmaActive = true;
+				this.dmaAutoInit = false;
 				this.dmaExitAutoInit = false;
 				this.dmaPaused8 = false;
 				this.dmaStereo = false;
@@ -1272,6 +1284,22 @@ export class SoundBlaster16 {
 	): void {
 		if (numFrames <= 0) return;
 		const targetMem = mem ?? this.attachedMemory;
+		const pausedNow = this.dma16Active ? this.dmaPaused16 : this.dmaPaused8;
+		const canDmaNow = this.dmaActive && !pausedNow && dma != null && targetMem != null;
+		const gateSettled = this.speakerOn ? this.gate >= 1 : this.gate <= 0;
+		if (
+			!canDmaNow &&
+			this.silenceRemaining === 0 &&
+			this.directDacLevel === 0 &&
+			gateSettled &&
+			Math.abs(this.outLeft) < 1e-7 &&
+			Math.abs(this.outRight) < 1e-7
+		) {
+			this.streaming = false;
+			this.outLeft = 0;
+			this.outRight = 0;
+			return;
+		}
 		const [masterL, masterR] = this.getMasterVolume();
 		const [voiceL, voiceR] = this.getVoiceVolume();
 		const gainL = masterL * voiceL;
@@ -1489,6 +1517,8 @@ export class SoundBlaster16 {
 		} else {
 			this.outLeft *= holdDecay;
 			this.outRight *= holdDecay;
+			if (Math.abs(this.outLeft) < 1e-7) this.outLeft = 0;
+			if (Math.abs(this.outRight) < 1e-7) this.outRight = 0;
 		}
 		if (this.speakerOn) this.gate = Math.min(1, this.gate + gateStep);
 		else this.gate = Math.max(0, this.gate - gateStep);

@@ -537,7 +537,10 @@ class VibeDosGpuRenderer {
 				this.active = Boolean(msg.active);
 				if (this.active) {
 					if (this.backend && this.bridge) {
-						this.presentLatestIfChanged();
+						const presented = this.presentLatestIfChanged();
+						if (!presented && this.hasRenderedFrame) {
+							this.drawCurrentTexture();
+						}
 						this.scheduleLoop();
 					}
 				} else {
@@ -1049,25 +1052,32 @@ class VibeDosGpuRenderer {
 		}
 	}
 
-	private presentLatestIfChanged(): void {
+	private presentLatestIfChanged(): boolean {
 		const bridge = this.bridge;
 		const videoBytes = this.videoBytes;
 		const canvas = this.canvas;
-		if (!bridge || !videoBytes || !canvas || !this.backend) return;
+		if (!bridge || !videoBytes || !canvas || !this.backend) return false;
 
 		const seq = Atomics.load(bridge.ctrl, CTRL_FRAME_SEQ);
-		if (seq === this.lastSeq) return;
+		if (seq === this.lastSeq) return false;
 
-		const meta = bridge.readFrameMeta();
+		let meta = bridge.readFrameMeta();
+		let seqAfter = Atomics.load(bridge.ctrl, CTRL_FRAME_SEQ);
+		if (seqAfter !== meta.seq) {
+			meta = bridge.readFrameMeta();
+			seqAfter = Atomics.load(bridge.ctrl, CTRL_FRAME_SEQ);
+		}
+		const tornMeta = seqAfter !== meta.seq;
 		const width = meta.width;
 		const height = meta.height;
-		if (width <= 0 || height <= 0) return;
+		if (width <= 0 || height <= 0) return false;
 
 		const totalBytes = width * height * 4;
-		if (totalBytes > videoBytes.byteLength) return;
+		if (totalBytes > videoBytes.byteLength) return false;
 
 		const resized = width !== this.width || height !== this.height;
-		const fullUploadRequired = resized || this.lastSeq === 0 || meta.seq - this.lastSeq > 1;
+		const fullUploadRequired =
+			resized || this.lastSeq === 0 || tornMeta || meta.seq !== this.lastSeq + 1;
 
 		let y0 = 0;
 		let y1 = height;
@@ -1079,7 +1089,7 @@ class VibeDosGpuRenderer {
 		this.lastSeq = meta.seq;
 
 		const dirtyH = y1 - y0;
-		if (dirtyH <= 0 && !resized) return;
+		if (dirtyH <= 0 && !resized) return false;
 
 		if (resized) {
 			this.width = width;
@@ -1094,6 +1104,7 @@ class VibeDosGpuRenderer {
 
 		this.drawCurrentTexture();
 		this.hasRenderedFrame = true;
+		return true;
 	}
 
 	private resizeTarget(canvas: OffscreenCanvas, width: number, height: number): void {
@@ -1523,6 +1534,10 @@ class VibeDosGpuRenderer {
 		this.bridge = null;
 		this.videoBytes = null;
 		this.videoU32 = null;
+		this.uploadBuf = new Uint8Array(0);
+		this.width = 0;
+		this.height = 0;
+		this.lastSeq = 0;
 		this.dirtyTracker?.invalidate();
 		this.canvas = null;
 		this.backend = null;

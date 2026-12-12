@@ -752,6 +752,7 @@ class VibeDosHostApp {
 
 	private heldModifiers = new Set<string>();
 	private syntheticModifiers = new Set<string>();
+	private heldKeys = new Set<string>();
 	private mouseSynced = false;
 	private guestMouseX = 360;
 	private guestMouseY = 200;
@@ -1046,7 +1047,7 @@ class VibeDosHostApp {
 		if (!this.gpuWorker || !this.gpuActive) return;
 		this.postToGpuWorker({
 			type: 'set-active',
-			active: this.running && !this.paused && this.visible,
+			active: this.running && !this.paused && this.visible && !document.hidden,
 		});
 	}
 
@@ -1232,6 +1233,9 @@ class VibeDosHostApp {
 
 			case 'pause': {
 				if (!this.worker || this.paused) return;
+				this.releaseAllHeldKeys();
+				this.releaseHeldMouseButtons();
+				this.stopGuestCursorAnim();
 				this.paused = true;
 				this.running = false;
 				this.updateCanvasCursor();
@@ -1244,14 +1248,19 @@ class VibeDosHostApp {
 				if (!this.worker) return;
 				this.paused = false;
 				this.running = true;
+				if (this.guestCursorShapeMsg) this.applyGuestCursorShape();
 				this.updateCanvasCursor();
 				this.syncGpuActiveState();
 				this.postToWorker({ type: 'resume' });
+				this.resumeFallbackDisplayIfVisible();
 				return;
 			}
 
 			case 'reset': {
 				if (!this.worker) return;
+				this.clearHeldInputState();
+				this.stopGuestCursorAnim();
+				this.clearFallbackCursorTimer();
 				this.lastFrameSeq = 0;
 				this.pendingWorkerFrame = null;
 				this.instructionCount = 0;
@@ -1262,6 +1271,9 @@ class VibeDosHostApp {
 				}
 				this.paused = false;
 				this.running = true;
+				this.clearHeldInputState();
+				this.stopGuestCursorAnim();
+				this.clearFallbackCursorTimer();
 				this.guestMouseActive = false;
 				this.guestRawCapture = false;
 				this.guestHasHardwareCursor = false;
@@ -1335,9 +1347,13 @@ class VibeDosHostApp {
 			}
 
 			case 'set-input': {
-				if (typeof msg.keyboard === 'boolean') this.keyboardEnabled = msg.keyboard;
+				if (typeof msg.keyboard === 'boolean') {
+					this.keyboardEnabled = msg.keyboard;
+					if (!this.keyboardEnabled) this.releaseAllHeldKeys();
+				}
 				if (typeof msg.mouse === 'boolean') {
 					this.mouseEnabled = msg.mouse;
+					if (!this.mouseEnabled) this.releaseHeldMouseButtons();
 					this.syncHostCursorState();
 				}
 				if (
@@ -1367,19 +1383,19 @@ class VibeDosHostApp {
 					}
 					this.syncHostCursorState();
 				}
-				if (typeof msg.focused === 'boolean') this.focused = msg.focused;
+				if (typeof msg.focused === 'boolean') {
+					this.focused = msg.focused;
+					if (!this.focused) this.releaseAllHeldKeys();
+				}
 				if (typeof msg.visible === 'boolean') {
 					this.visible = msg.visible;
+					if (!this.visible) {
+						this.releaseAllHeldKeys();
+						this.releaseHeldMouseButtons();
+					}
 					this.syncGpuActiveState();
 					// the 2D fallback skips frames while hidden: draw the latest one on return
-					if (this.visible && !this.gpuActive && this.running && !this.paused) {
-						if (this.sharedBridge?.isShared) {
-							this.lastFrameSeq = 0;
-							this.scheduleSharedBlit();
-						} else if (this.pendingWorkerFrame) {
-							this.blitPendingWorkerFrame();
-						}
-					}
+					this.resumeFallbackDisplayIfVisible();
 				}
 				return;
 			}
@@ -1598,7 +1614,7 @@ class VibeDosHostApp {
 			case 'capture': {
 				if (this.gpuWorker && this.canvasTransferred) {
 					this.pendingCaptures.set(msg.requestId, { kind: msg.kind });
-					this.postToGpuWorker({ type: 'capture', reqId: msg.requestId });
+					this.postToGpuWorker({ type: 'capture', reqId: msg.requestId, kind: msg.kind });
 					return;
 				}
 				let dataUrl: string | null = null;
@@ -1640,6 +1656,9 @@ class VibeDosHostApp {
 					});
 					return;
 				}
+				this.clearHeldInputState();
+				this.stopGuestCursorAnim();
+				this.clearFallbackCursorTimer();
 				this.guestMouseActive = false;
 				this.guestRawCapture = false;
 				this.guestHasHardwareCursor = false;
@@ -1661,6 +1680,9 @@ class VibeDosHostApp {
 	}
 
 	private terminateWorker(): void {
+		this.clearHeldInputState();
+		this.stopGuestCursorAnim();
+		this.clearFallbackCursorTimer();
 		if (this.diskSyncCtrl) {
 			Atomics.store(this.diskSyncCtrl, DISK_SYNC_CTRL_BYTES, 0);
 			Atomics.store(this.diskSyncCtrl, DISK_SYNC_CTRL_STATE, -1);
@@ -2386,11 +2408,22 @@ class VibeDosHostApp {
 		}
 	}
 
+	private resumeFallbackDisplayIfVisible(): void {
+		if (!this.visible || document.hidden || this.gpuActive || !this.running || this.paused) return;
+		if (this.sharedBridge?.isShared) {
+			this.lastFrameSeq = 0;
+			this.scheduleSharedBlit();
+		} else if (this.pendingWorkerFrame) {
+			this.blitPendingWorkerFrame();
+		}
+	}
+
 	// main-thread 2D fallback over a shared framebuffer: sleep until the worker bumps the
 	// frame sequence (publishFrame calls Atomics.notify), then blit once on the next frame
 	private waitForSharedFrame(seenSeq: number): void {
 		const bridge = this.sharedBridge;
 		if (!bridge?.isShared || this.gpuActive || !this.worker) return;
+		if (!this.running || this.paused || !this.visible || document.hidden) return;
 		const token = this.frameWaitToken;
 		if (Atomics.load(bridge.ctrl, CTRL_FRAME_SEQ) !== seenSeq) {
 			this.scheduleSharedBlit();
@@ -2430,7 +2463,7 @@ class VibeDosHostApp {
 			this.frameRafPending = false;
 			if (token !== this.frameWaitToken || !this.sharedBridge?.isShared) return;
 			const meta = this.sharedBridge.readFrameMeta();
-			if (this.running && !this.paused && this.visible && meta.seq !== this.lastFrameSeq) {
+			if (this.running && !this.paused && this.visible && !document.hidden && meta.seq !== this.lastFrameSeq) {
 				if (meta.width > 0 && meta.height > 0) {
 					const consecutive = this.lastFrameSeq !== 0 && meta.seq === this.lastFrameSeq + 1;
 					if (consecutive) {
@@ -2752,6 +2785,52 @@ class VibeDosHostApp {
 		if (!this.guestCursorAnim) return;
 		window.clearTimeout(this.guestCursorAnim.timer);
 		this.guestCursorAnim = null;
+	}
+
+	private clearFallbackCursorTimer(): void {
+		if (this.fallbackCursorTimer) {
+			window.clearTimeout(this.fallbackCursorTimer);
+			this.fallbackCursorTimer = 0;
+		}
+	}
+
+	private clearHeldInputState(): void {
+		this.heldKeys.clear();
+		this.heldModifiers.clear();
+		this.syntheticModifiers.clear();
+	}
+
+	private releaseAllHeldKeys(): void {
+		if (this.heldKeys.size === 0 && this.heldModifiers.size === 0) {
+			this.syntheticModifiers.clear();
+			return;
+		}
+		const seq: number[] = [];
+		for (const code of Array.from(this.heldKeys)) {
+			const brk = domCodeToPs2Scancodes(code, true);
+			if (brk) seq.push(...brk);
+		}
+		for (const code of Array.from(this.heldModifiers)) {
+			const brk = domCodeToPs2Scancodes(code, true);
+			if (brk) seq.push(...brk);
+		}
+		this.clearHeldInputState();
+		if (seq.length > 0 && this.worker) {
+			this.pushScancodeSequence(seq, true);
+		}
+	}
+
+	private releaseHeldMouseButtons(): void {
+		if (this.lastMouseButtons === 0) return;
+		if (!this.worker) {
+			this.lastMouseButtons = 0;
+			return;
+		}
+		if (!this.mouseIntegration && this.guestRawCapture) {
+			this.pushMouseDelta(0, 0, 0);
+			return;
+		}
+		this.syncGuestCursorTo(this.guestMouseX, this.guestMouseY, 0, true);
 	}
 
 	// the shape to draw comes from the guest only (never invented pixel art): its hardware
@@ -3194,17 +3273,6 @@ class VibeDosHostApp {
 			}
 		};
 
-		const releaseAllModifiers = (): void => {
-			const seq: number[] = [];
-			for (const code of Array.from(this.heldModifiers)) {
-				const brk = domCodeToPs2Scancodes(code, true);
-				if (brk) seq.push(...brk);
-			}
-			this.heldModifiers.clear();
-			this.syntheticModifiers.clear();
-			if (seq.length > 0) this.pushScancodeSequence(seq, true);
-		};
-
 		window.addEventListener('keydown', (event: KeyboardEvent) => {
 			if (this.isPointerLocked()) {
 				if (
@@ -3213,13 +3281,17 @@ class VibeDosHostApp {
 				) {
 					event.preventDefault();
 					this.unlockMouse();
-					releaseAllModifiers();
+					this.releaseAllHeldKeys();
 					return;
 				}
 			}
 			if (!isInputActive()) return;
-			// Let QEMU / desktop Ctrl+Alt+* and OS Meta shortcuts pass through.
-			if (event.metaKey || (event.ctrlKey && event.altKey)) return;
+			// Let QEMU / desktop Ctrl+Alt+* and OS Meta shortcuts pass through without leaving
+			// previously pressed guest modifiers (like ControlLeft pressed right before AltLeft) stuck.
+			if (event.metaKey || (event.ctrlKey && event.altKey)) {
+				this.releaseAllHeldKeys();
+				return;
+			}
 			const scancodes = domCodeToPs2Scancodes(event.code, false);
 			if (!scancodes) return;
 			event.preventDefault();
@@ -3235,13 +3307,28 @@ class VibeDosHostApp {
 			syncModifierGroup(event.shiftKey, 'ShiftLeft', 'ShiftRight');
 			syncModifierGroup(event.ctrlKey, 'ControlLeft', 'ControlRight');
 			syncModifierGroup(event.altKey, 'AltLeft', 'AltRight');
+			this.heldKeys.add(event.code);
 			this.pushScancodeSequence(scancodes, true);
 		});
 
 		window.addEventListener('keyup', (event: KeyboardEvent) => {
-			if (!isInputActive()) return;
-			if (event.metaKey || (event.ctrlKey && event.altKey)) return;
+			const wasHeldModifier = this.heldModifiers.has(event.code);
+			const wasHeldKey = this.heldKeys.has(event.code);
 			const scancodes = domCodeToPs2Scancodes(event.code, true);
+
+			// Always deliver break scancodes for keys whose make was sent to the guest, even if
+			// Meta/Ctrl+Alt was pressed mid-chord or focus/keyboardEnabled changed mid-keypress.
+			if (!isInputActive() || event.metaKey || (event.ctrlKey && event.altKey)) {
+				if ((wasHeldModifier || wasHeldKey) && scancodes) {
+					this.heldModifiers.delete(event.code);
+					this.syntheticModifiers.delete(event.code);
+					this.heldKeys.delete(event.code);
+					if (this.worker && !this.paused) {
+						this.pushScancodeSequence(scancodes, true);
+					}
+				}
+				return;
+			}
 			if (!scancodes) return;
 			event.preventDefault();
 
@@ -3252,6 +3339,7 @@ class VibeDosHostApp {
 				return;
 			}
 
+			this.heldKeys.delete(event.code);
 			this.pushScancodeSequence(scancodes, true);
 			releaseSyntheticModifiers(event);
 		});
@@ -3263,7 +3351,21 @@ class VibeDosHostApp {
 		});
 
 		window.addEventListener('blur', () => {
-			releaseAllModifiers();
+			this.focused = false;
+			this.releaseAllHeldKeys();
+			this.releaseHeldMouseButtons();
+		});
+
+		document.addEventListener('visibilitychange', () => {
+			if (document.hidden) {
+				this.focused = false;
+				this.releaseAllHeldKeys();
+				this.releaseHeldMouseButtons();
+			}
+			this.syncGpuActiveState();
+			if (!document.hidden) {
+				this.resumeFallbackDisplayIfVisible();
+			}
 		});
 
 		const pointerButtonBit = (button: number): number =>
@@ -3463,9 +3565,20 @@ class VibeDosHostApp {
 			this.containerResizeObserver?.disconnect();
 			this.containerResizeObserver = null;
 			this.clearHelloRetry();
+			this.clearFallbackCursorTimer();
+			this.stopGuestCursorAnim();
 			this.stopLoop();
 			this.terminateWorker();
 			this.shutdownGpuWorker();
+			if (this.port) {
+				this.port.onmessage = null;
+				try {
+					this.port.close();
+				} catch {
+					// Ignore close errors during teardown.
+				}
+				this.port = null;
+			}
 		});
 	}
 }
