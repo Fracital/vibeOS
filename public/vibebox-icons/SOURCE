@@ -1,0 +1,42 @@
+Where the icons in this directory come from (see LICENSE for the terms).
+
+Copied 2026-12-12 from the VirtualBox source tree, version 7.2 (Version.kmk 7.2.97,
+src/VBox/Frontends/VirtualBox/images/), unchanged: the menu, toolbar, status bar and
+details pane icons of the VirtualBox Manager and VM window:
+
+adjust_win_size_16px.png audio_input_16px.png audio_input_off_16px.png audio_input_on_16px.png
+audio_output_16px.png audio_output_off_16px.png audio_output_on_16px.png
+auto_resize_on_16px.png auto_resize_on_on_16px.png cd_unmount_16px.png cd_write_16px.png
+chipset_16px.png cloud_profile_manager_16px.png connect_16px.png connect_on_16px.png
+display_hardware_16px.png display_software_16px.png display_software_disabled_16px.png
+drag_drop_16px.png exit_16px.png export_16px.png export_32px.png extension_pack_manager_16px.png
+fd_unmount_16px.png file_manager_16px.png fullscreen_16px.png fullscreen_on_16px.png
+global_settings_16px.png global_settings_32px.png guesttools_16px.png
+guesttools_update_16px.png hd_settings_16px.png help_16px.png host_iface_manager_16px.png
+hostkey_captured_16px.png hostkey_captured_checked_16px.png hostkey_captured_pressed_16px.png
+hostkey_captured_pressed_checked_16px.png hostkey_checked_16px.png hostkey_disabled_16px.png
+hostkey_pressed_checked_16px.png import_16px.png import_32px.png interface_16px.png
+keyboard_16px.png keyboard_settings_16px.png machine_16px.png media_manager_16px.png
+menubar_16px.png menubar_on_16px.png menubar_settings_16px.png mouse_can_seamless_on_16px.png
+mouse_can_seamless_uncaptured_16px.png mouse_disabled_16px.png mouse_seamless_16px.png
+movie_reel_16px.png nw_settings_16px.png refresh_16px.png reset_warnings_16px.png
+resources_monitor_16px.png scale_16px.png scale_on_16px.png screenshot_take_16px.png
+seamless_16px.png seamless_on_16px.png search_16px.png select_file_16px.png
+serial_port_16px.png session_info_16px.png sf_read_16px.png sf_settings_16px.png
+sf_write_16px.png shared_clipboard_16px.png site_16px.png site_bugtracker_16px.png
+site_forum_16px.png site_oracle_16px.png snapshot_delete_16px.png snapshot_restore_16px.png
+snapshot_show_details_16px.png snapshot_show_details_32px.png snapshot_take_16px.png
+soft_keyboard_16px.png sort_16px.png sound_16px.png statusbar_16px.png statusbar_on_16px.png
+statusbar_settings_16px.png usb_read_16px.png usb_settings_16px.png usb_unavailable_16px.png
+usb_write_16px.png video_capture_disabled_16px.png video_capture_on_16px.png
+virtual_screen_16px.png vm_add_16px.png vm_clone_16px.png vm_create_shortcut_16px.png
+vm_delete_16px.png vm_discard_16px.png vm_execution_engine_native_api_16px.png
+vm_group_create_16px.png vm_group_name_16px.png vm_group_remove_16px.png vm_move_16px.png
+vm_new_16px.png vm_open_filemanager_16px.png vm_pause_on_16px.png vm_save_state_16px.png
+vm_settings_16px.png vm_show_logs_16px.png vm_show_logs_24px.png vm_shutdown_16px.png
+vm_start_16px.png vm_start_headless_16px.png vm_start_separate_16px.png vrdp_16px.png
+vrdp_on_16px.png vtx_amdv_16px.png vtx_amdv_disabled_16px.png web_camera_16px.png
+web_camera_unavailable_16px.png
+
+The icons that were here before 2026-12-12 come from the same directory of an earlier
+VirtualBox OSE release.

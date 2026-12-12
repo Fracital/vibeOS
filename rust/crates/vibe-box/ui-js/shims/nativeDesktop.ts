@@ -404,7 +404,11 @@ export function createNativeDesktop(): DesktopAPI {
 // position: fixed (gtkMenubar.ts .vo-gtk-menu, runtime.ts .vo-window-popup, manager.ts
 // .vibebox-ctx-menu, vqt/widgets.ts menus), which in the page float over every window. Natively
 // each one gets a popup view at its rect; vbui/windows.rs places it relative to the window under it.
-const isPopup = (el: Element): boolean => el.id !== 'vibeos-root' && !/^(SCRIPT|STYLE|LINK|META)$/.test(el.tagName);
+// A menu's grab (gtkMenubar.ts .vo-gtk-menubar-grab) is a transparent layer over the whole page
+// that takes the press outside the menu: it needs no view, since presses in every host window
+// reach it at their page position anyway.
+const isPopup = (el: Element): boolean =>
+	el.id !== 'vibeos-root' && !/^(SCRIPT|STYLE|LINK|META)$/.test(el.tagName) && !el.classList.contains('vo-gtk-menubar-grab') && el.getBoundingClientRect().width < SLOT_W;
 let popupSerial = 0;
 const popups = new Map<Element, string>();
 

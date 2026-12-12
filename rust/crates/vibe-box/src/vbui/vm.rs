@@ -1,0 +1,353 @@
+//! The machines of native vibeBox: one guest thread per running VM, driven by the VM session of
+//! the vibeBox UI (ui-js/shims/nativeSession.ts) through host calls. Each thread owns its engine
+//! (the Rust engine, or the TypeScript engine in a V8 isolate of its own: an isolate cannot move
+//! between threads), paces it to 60 frames a second, writes every frame into the VM's vibeNative
+//! Surface (the runtime window's .vibebox-canvas shows it with no copy through JS) and posts
+//! 'vm' messages with the screen size and the MIPS and FPS the perf overlay shows.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use super::json::{self, Json};
+use crate::devtools::Tools;
+use crate::engine::Engine;
+use crate::native::{AppHandle, Surface};
+use crate::EngineKind;
+
+enum Cmd {
+	Keys(Vec<u8>),
+	Mouse(i32, i32, u8),
+	Wheel(i32, u8),
+	Type(String),
+	Pause(bool),
+	Reset,
+	Acpi,
+	SwitchEngine(EngineKind),
+	Save(Sender<Result<PathBuf, String>>),
+	Screenshot(Sender<Option<(u32, u32, Vec<u32>)>>),
+	Restore(Vec<u8>, Sender<Result<(), String>>),
+	Stop,
+}
+
+struct Running {
+	tx: Sender<Cmd>,
+	thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// The running machines, by vibeBox VM id.
+pub struct Machines {
+	app: Arc<OnceLock<AppHandle>>,
+	vms: Mutex<HashMap<String, Running>>,
+}
+
+impl Machines {
+	pub fn new(app: Arc<OnceLock<AppHandle>>) -> Machines {
+		Machines { app, vms: Mutex::new(HashMap::new()) }
+	}
+
+	fn send(&self, id: &str, c: Cmd) -> bool {
+		self.vms.lock().unwrap().get(id).map(|r| r.tx.send(c).is_ok()).unwrap_or(false)
+	}
+
+	/// `vm.*` host calls: JSON in, JSON out.
+	pub fn host(&self, name: &str, arg: &str) -> String {
+		let a = json::parse(arg).unwrap_or(Json::Null);
+		let id = a.get("vmId").and_then(Json::as_str).unwrap_or("").to_string();
+		let ok = |b: bool| if b { "{\"ok\":true}".to_string() } else { format!("{{\"ok\":false,\"error\":{}}}", json::quote(&format!("no running machine {id}"))) };
+		match name {
+			"vm.start" => match self.start(&id, &a) {
+				Ok(()) => "{\"ok\":true}".into(),
+				Err(e) => format!("{{\"ok\":false,\"error\":{}}}", json::quote(&e)),
+			},
+			"vm.keys" => {
+				let codes = a.get("codes").map(|c| c.arr().iter().filter_map(Json::as_f64).map(|v| v as u8).collect()).unwrap_or_default();
+				ok(self.send(&id, Cmd::Keys(codes)))
+			}
+			"vm.mouse" => {
+				let n = |k: &str| a.get(k).and_then(Json::as_f64).unwrap_or(0.0);
+				ok(self.send(&id, Cmd::Mouse(n("x") as i32, n("y") as i32, n("buttons") as u8)))
+			}
+			"vm.wheel" => {
+				let n = |k: &str| a.get(k).and_then(Json::as_f64).unwrap_or(0.0);
+				ok(self.send(&id, Cmd::Wheel(n("delta") as i32, n("buttons") as u8)))
+			}
+			"vm.type" => ok(self.send(&id, Cmd::Type(a.get("text").and_then(Json::as_str).unwrap_or("").to_string()))),
+			"vm.pause" => ok(self.send(&id, Cmd::Pause(a.get("paused").and_then(Json::as_bool).unwrap_or(true)))),
+			"vm.reset" => ok(self.send(&id, Cmd::Reset)),
+			"vm.acpi" => ok(self.send(&id, Cmd::Acpi)),
+			"vm.engine" => {
+				let kind = if a.get("engine").and_then(Json::as_str) == Some("ts") { EngineKind::Legacy } else { EngineKind::Rust };
+				ok(self.send(&id, Cmd::SwitchEngine(kind)))
+			}
+			"vm.save" => {
+				let (tx, rx) = mpsc::channel();
+				if !self.send(&id, Cmd::Save(tx)) {
+					return ok(false);
+				}
+				match rx.recv_timeout(Duration::from_secs(30)) {
+					Ok(Ok(p)) => format!("{{\"path\":{}}}", json::quote(&p.display().to_string())),
+					Ok(Err(e)) => format!("{{\"error\":{}}}", json::quote(&e)),
+					Err(_) => "{\"error\":\"the machine did not answer within 30 s\"}".into(),
+				}
+			}
+			"vm.restore" => {
+				let Some(bytes) = a.get("vds").and_then(Json::as_str).and_then(|s| super::b64::decode(s)) else {
+					return "{\"ok\":false,\"error\":\"no state\"}".into();
+				};
+				let (tx, rx) = mpsc::channel();
+				if !self.send(&id, Cmd::Restore(bytes, tx)) {
+					return ok(false);
+				}
+				match rx.recv_timeout(Duration::from_secs(30)) {
+					Ok(Ok(())) => "{\"ok\":true}".into(),
+					Ok(Err(e)) => format!("{{\"ok\":false,\"error\":{}}}", json::quote(&e)),
+					Err(_) => "{\"ok\":false,\"error\":\"the machine did not answer within 30 s\"}".into(),
+				}
+			}
+			"vm.screenshot" => {
+				let (tx, rx) = mpsc::channel();
+				if !self.send(&id, Cmd::Screenshot(tx)) {
+					return "{}".into();
+				}
+				match rx.recv_timeout(Duration::from_secs(5)) {
+					Ok(Some((w, h, px))) => match super::png_bytes(w, h, &px) {
+						Ok(png) => format!("{{\"png\":\"{}\"}}", super::b64::encode(&png)),
+						Err(_) => "{}".into(),
+					},
+					_ => "{}".into(),
+				}
+			}
+			"vm.stop" => {
+				let r = self.vms.lock().unwrap().remove(&id);
+				if let Some(mut r) = r {
+					let _ = r.tx.send(Cmd::Stop);
+					if let Some(t) = r.thread.take() {
+						let _ = t.join();
+					}
+				}
+				"{\"ok\":true}".into()
+			}
+			// mute, guest resize: no audio device and no display resize request in vibe-dev yet
+			"vm.mute" | "vm.resize" => "{\"ok\":true}".into(),
+			_ => format!("{{\"ok\":false,\"error\":{}}}", json::quote(&format!("unknown host call {name}"))),
+		}
+	}
+
+	fn start(&self, id: &str, a: &Json) -> Result<(), String> {
+		if id.is_empty() {
+			return Err("vm.start needs a vmId".into());
+		}
+		if self.vms.lock().unwrap().contains_key(id) {
+			return Err(format!("{id} is already running"));
+		}
+		let root = crate::repo_root();
+		let public = root.join("public");
+		// the page fetches '/vibedos-states/x.vds.br' from its site root, which is public/
+		let state = a.get("state").and_then(Json::as_str).ok_or("this machine has no saved state, and native vibeBox cannot cold boot yet")?;
+		let snapshot = public.join(state.trim_start_matches('/'));
+		let engine = if a.get("engine").and_then(Json::as_str) == Some("ts") { "--engine=legacy" } else { "--engine=rust" };
+		let mut args: Vec<String> = vec![engine.into()];
+		if let Some(n) = a.get("cpuCount").and_then(Json::as_f64) {
+			args.push("--cpus".into());
+			args.push((n.max(1.0) as u32).to_string());
+		}
+		let slot_url = |k: &str| a.get(k).and_then(|s| s.get("url")).and_then(Json::as_str).map(str::to_string);
+		match slot_url("hda") {
+			Some(u) if u.contains(".vext") => {
+				args.push("--vext".into());
+				args.push(u);
+			}
+			Some(u) if u.starts_with('/') && public.join(u.trim_start_matches('/')).exists() => {
+				args.push("--disk".into());
+				args.push(format!("0x80={}", public.join(u.trim_start_matches('/')).display()));
+				args.push("--vext".into());
+				args.push("none".into());
+			}
+			_ => {
+				args.push("--vext".into());
+				args.push("none".into());
+			}
+		}
+		if let Some(u) = slot_url("fda") {
+			let p = public.join(u.trim_start_matches('/'));
+			if u.starts_with('/') && p.exists() {
+				args.push("--disk".into());
+				args.push(format!("0={}", p.display()));
+			}
+		}
+		args.push(snapshot.display().to_string());
+		let mut o = crate::parse_run(&args)?;
+		o.title = a.get("name").and_then(Json::as_str).unwrap_or(&o.title).to_string();
+		let surface_name = a.get("surface").and_then(Json::as_str).unwrap_or(id).to_string();
+		let app = self.app.get().cloned().ok_or("the UI is not running")?;
+		let surface = Surface::new(1, 1);
+		app.bind_surface(&surface_name, surface.clone());
+		let (tx, rx) = mpsc::channel();
+		let vm_id = id.to_string();
+		let thread = std::thread::Builder::new()
+			.name(format!("vm-{id}"))
+			.stack_size(64 << 20)
+			.spawn(move || guest_thread(vm_id, o, surface, app, rx))
+			.map_err(|e| e.to_string())?;
+		self.vms.lock().unwrap().insert(id.to_string(), Running { tx, thread: Some(thread) });
+		Ok(())
+	}
+}
+
+impl Drop for Machines {
+	fn drop(&mut self) {
+		for (_, mut r) in self.vms.lock().unwrap().drain() {
+			let _ = r.tx.send(Cmd::Stop);
+			if let Some(t) = r.thread.take() {
+				let _ = t.join();
+			}
+		}
+	}
+}
+
+fn post(app: &AppHandle, vm: &str, kind: &str, fields: &str) {
+	let sep = if fields.is_empty() { "" } else { "," };
+	app.post("vm", &format!("{{\"vmId\":{},\"type\":\"{kind}\"{sep}{fields}}}", json::quote(vm)));
+}
+
+fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHandle, rx: Receiver<Cmd>) {
+	let fail = |e: String| {
+		eprintln!("vibebox: {vm}: {e}");
+		post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&e)));
+		post(&app, &vm, "stopped", "");
+	};
+	post(&app, &vm, "progress", "\"label\":\"Restoring saved state...\",\"fraction\":0.5");
+	let (vds, ram) = match crate::snapcache::load_with_ram(&o.snapshot) {
+		Ok((b, _, ram)) => (b, ram),
+		Err(e) => return fail(e),
+	};
+	let mut e: Box<dyn Engine> = match crate::open_engine_with_ram(o.engine, &o, &vds, ram.clone()) {
+		Ok(e) => e,
+		Err(err) => return fail(err),
+	};
+	let engine_tag = |k: EngineKind| if k == EngineKind::Legacy { "ts" } else { "rust" };
+	post(&app, &vm, "engine", &format!("\"engine\":\"{}\"", engine_tag(o.engine)));
+	post(&app, &vm, "ready", "");
+	let mut tools = Tools::new(&o);
+	let frame = Duration::from_secs_f64(1.0 / 60.0);
+	let mut paused = false;
+	let mut px: Vec<u32> = Vec::new();
+	let (mut last_w, mut last_h) = (0u32, 0u32);
+	let mut last_status = Instant::now();
+	let (mut insns, mut frames, mut total_insns, mut total_frames) = (0u64, 0u64, 0u64, 0u64);
+	loop {
+		let start = Instant::now();
+		for c in rx.try_iter() {
+			match c {
+				Cmd::Keys(k) => k.into_iter().for_each(|b| e.key(b)),
+				Cmd::Mouse(x, y, b) => e.mouse_abs(x, y, b),
+				// one wheel notch: PS/2 has no wheel without the IntelliMouse handshake, so the
+				// engines take it as a relative move with the button state unchanged
+				Cmd::Wheel(_, b) => e.mouse_rel(0, 0, b),
+				Cmd::Type(t) => crate::type_text(e.as_mut(), &t),
+				Cmd::Pause(p) => paused = p,
+				Cmd::Reset => match e.load(&vds) {
+					Ok(()) => {}
+					Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
+				},
+				// the ACPI power button is not wired in vibe-dev; Ctrl+Alt+Del is the closest a
+				// guest gets to a shutdown request through the keyboard
+				Cmd::Acpi => [0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D].into_iter().for_each(|b| e.key(b)),
+				Cmd::SwitchEngine(kind) if kind != o.engine => {
+					let t = Instant::now();
+					let from = e.name();
+					let (state, resumed) = match e.save() {
+						Some(b) => (b, true),
+						None => (vds.to_vec(), false),
+					};
+					let ram_for = if resumed { None } else { ram.clone() };
+					match crate::open_engine_with_ram(kind, &o, &state, ram_for) {
+						Ok(next) => {
+							e = next;
+							o.engine = kind;
+							println!(
+								"[vibebox] {vm}: {from} -> {} in {:.0} ms ({})",
+								e.name(),
+								t.elapsed().as_secs_f64() * 1e3,
+								if resumed { "live state handed over" } else { "restarted from the saved state" }
+							);
+							post(&app, &vm, "engine", &format!("\"engine\":\"{}\"", engine_tag(kind)));
+						}
+						Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("switching engines: {err}")))),
+					}
+				}
+				Cmd::SwitchEngine(_) => {}
+				Cmd::Save(reply) => {
+					let r = match e.save() {
+						Some(b) => {
+							let dir = super::data_dir().join("saves");
+							let path = dir.join(format!("{}.vds", vm.replace(['/', '\\'], "_")));
+							std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, &b)).map(|_| path).map_err(|err| err.to_string())
+						}
+						None => Err(format!("the {} engine cannot save a running machine yet", e.name())),
+					};
+					let _ = reply.send(r);
+				}
+				Cmd::Screenshot(reply) => {
+					let mut shot = Vec::new();
+					let (w, h) = e.render(&mut shot);
+					let _ = reply.send((w > 0).then_some((w, h, shot)));
+				}
+				Cmd::Restore(bytes, reply) => {
+					let _ = reply.send(e.load(&bytes));
+				}
+				Cmd::Stop => return,
+			}
+		}
+		if !paused {
+			match tools.run_until(e.as_mut(), start + frame - Duration::from_millis(2)) {
+				Ok(st) => insns += st.instructions,
+				Err(err) => return fail(err),
+			}
+		}
+		let (w, h) = e.render(&mut px);
+		frames += 1;
+		if w > 0 && h > 0 {
+			if (w, h) != (last_w, last_h) {
+				(last_w, last_h) = (w, h);
+				surface.resize(w, h);
+				post(&app, &vm, "size", &format!("\"width\":{w},\"height\":{h},\"graphical\":{}", w != 720 || h != 400));
+			}
+			// the engines draw R, G, B and an unused byte; the surface is straight-alpha RGBA
+			surface.write(|dst, sw, sh| {
+				let n = (sw * sh) as usize;
+				for (d, s) in dst.chunks_exact_mut(4).zip(px.iter()).take(n) {
+					let b = s.to_le_bytes();
+					d[0] = b[0];
+					d[1] = b[1];
+					d[2] = b[2];
+					d[3] = 255;
+				}
+			});
+		}
+		if last_status.elapsed() >= Duration::from_millis(500) {
+			let secs = last_status.elapsed().as_secs_f64();
+			total_insns += insns;
+			total_frames += frames;
+			post(
+				&app,
+				&vm,
+				"stats",
+				&format!(
+					"\"mips\":{:.2},\"fps\":{:.1},\"instructions\":{total_insns},\"frames\":{total_frames}",
+					insns as f64 / secs / 1e6,
+					frames as f64 / secs
+				),
+			);
+			(insns, frames) = (0, 0);
+			last_status = Instant::now();
+		}
+		let spent = start.elapsed();
+		if spent < frame {
+			std::thread::sleep(frame - spent);
+		}
+	}
+}

@@ -1,0 +1,425 @@
+//! The host windows of native vibeBox (GTK main thread). Each vibeNative view the UI opens is a
+//! vibeBox window (an undecorated GTK window showing its section.vo-window, xfwm frame included)
+//! or a popup (a menu the UI appended to document.body, shown in a GtkPopover on the window under
+//! it, so it can extend past the window like a real menu). Frames arrive premultiplied from the
+//! app thread; pointer, wheel and keys go back as page coordinates.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use gtk4 as gtk;
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+
+use crate::native::window as native_window;
+use crate::native::{AppEvent, AppHandle, Input, Mods};
+
+enum Shell {
+	Window(gtk::ApplicationWindow),
+	Popup(gtk::Popover),
+}
+
+struct ViewWin {
+	shell: Shell,
+	picture: gtk::Picture,
+	x: f32,
+	y: f32,
+	w: f32,
+	h: f32,
+	/// the press that started a title bar drag or an edge resize: device, button, surface x, y, time
+	press: Option<(gdk::Device, u32, f64, f64, u32)>,
+	frame_seq: u64,
+}
+
+struct Ui {
+	app: AppHandle,
+	gtk_app: gtk::Application,
+	views: HashMap<String, ViewWin>,
+	/// win.open arrived before the view: title, centered, resizable
+	pending: HashMap<String, (String, bool)>,
+	focused: Option<String>,
+}
+
+thread_local! {
+	static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+}
+
+/// The window state, or None while it is borrowed: GTK emits some signals synchronously from
+/// calls made with the state borrowed (set_default_size notifies default-width at once), and
+/// those handlers then skip their bookkeeping instead of panicking.
+fn with_ui<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+	UI.with(|u| u.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+}
+
+pub fn install(app: AppHandle, gtk_app: gtk::Application) {
+	let css = gtk::CssProvider::new();
+	// the popup's own frame comes from the page CSS; GTK's popover chrome would draw a second one
+	css.load_from_string(
+		"popover.vb-popup, popover.vb-popup > contents { padding: 0; margin: 0; background: none; border: none; box-shadow: none; border-radius: 0; } window.vb-window { background: none; }",
+	);
+	if let Some(d) = gdk::Display::default() {
+		gtk::style_context_add_provider_for_display(&d, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+		// innerWidth / innerHeight stay the page viewport: the UI keeps its menus inside them, and a
+		// window in a slot past the monitor's width would see its menus pulled into the first slot.
+		// A popup past its window's edge is the popover's to place on the screen.
+	}
+	UI.with(|u| *u.borrow_mut() = Some(Ui { app, gtk_app, views: HashMap::new(), pending: HashMap::new(), focused: None }));
+}
+
+/// An app event, on the GTK thread.
+pub fn event(ev: AppEvent) {
+	match ev {
+		AppEvent::ViewOpen { id, x, y, w, h } => open_view(&id, x, y, w, h),
+		AppEvent::ViewMove { id, x, y, w, h } => move_view(&id, x, y, w, h),
+		AppEvent::ViewClose { id } => close_view(&id),
+		AppEvent::Frame { view } => present(&view),
+		AppEvent::Cursor(name) => {
+			with_ui(|ui| {
+				for v in ui.views.values() {
+					v.picture.set_cursor_from_name(Some(&name));
+				}
+			});
+		}
+		AppEvent::Fullscreen(on) => {
+			with_ui(|ui| {
+				let id = ui.focused.clone();
+				if let Some(ViewWin { shell: Shell::Window(w), .. }) = id.and_then(|i| ui.views.get(&i)) {
+					if on { w.fullscreen() } else { w.unfullscreen() }
+				}
+				ui.app.send(Input::FullscreenChanged(on));
+			});
+		}
+		// GTK 4 has no pointer lock; the VM keeps absolute pointer input
+		AppEvent::PointerLock(_) => {
+			with_ui(|ui| ui.app.send(Input::PointerLockChanged(false)));
+		}
+		AppEvent::Title(_) | AppEvent::Emit { .. } => {}
+		AppEvent::Exited(err) => {
+			if let Some(e) = err {
+				eprintln!("vibebox: the UI stopped: {e}");
+			}
+			with_ui(|ui| ui.gtk_app.quit());
+		}
+	}
+}
+
+/// `win.*` host calls, on the GTK thread.
+pub fn host(name: &str, a: &super::json::Json) {
+	let id = a.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+	let flag = a.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+	match name {
+		"win.open" => {
+			let title = a.get("title").and_then(|v| v.as_str()).unwrap_or("vibeBox").to_string();
+			let center = a.get("center").and_then(|v| v.as_bool()).unwrap_or(false);
+			with_ui(|ui| match ui.views.get(&id) {
+				Some(ViewWin { shell: Shell::Window(w), .. }) => w.set_title(Some(&title)),
+				_ => {
+					ui.pending.insert(id.clone(), (title, center));
+				}
+			});
+		}
+		"win.title" => {
+			let t = a.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+			window_of(&id, |w| w.set_title(Some(&t)));
+		}
+		"win.focus" => window_of(&id, |w| w.present()),
+		"win.minimize" => window_of(&id, |w| w.minimize()),
+		"win.maximize" => window_of(&id, |w| if flag { w.maximize() } else { w.unmaximize() }),
+		"win.fullscreen" => window_of(&id, |w| if flag { w.fullscreen() } else { w.unfullscreen() }),
+		"win.modal" => window_of(&id, |w| w.set_modal(flag)),
+		"win.transient" => {
+			let parent = a.get("parent").and_then(|v| v.as_str()).map(str::to_string);
+			with_ui(|ui| {
+				let p = parent.and_then(|p| match ui.views.get(&p) {
+					Some(ViewWin { shell: Shell::Window(w), .. }) => Some(w.clone()),
+					_ => None,
+				});
+				if let Some(ViewWin { shell: Shell::Window(w), .. }) = ui.views.get(&id) {
+					w.set_transient_for(p.as_ref());
+				}
+			});
+		}
+		"win.beginMove" | "win.beginResize" => {
+			let edge = match a.get("edge").and_then(|v| v.as_str()).unwrap_or("") {
+				"left" => gdk::SurfaceEdge::West,
+				"right" => gdk::SurfaceEdge::East,
+				"top" => gdk::SurfaceEdge::North,
+				"bottom" => gdk::SurfaceEdge::South,
+				"top-left" => gdk::SurfaceEdge::NorthWest,
+				"top-right" => gdk::SurfaceEdge::NorthEast,
+				"bottom-left" => gdk::SurfaceEdge::SouthWest,
+				_ => gdk::SurfaceEdge::SouthEast,
+			};
+			let resize = name == "win.beginResize";
+			with_ui(|ui| {
+				let Some(v) = ui.views.get_mut(&id) else { return };
+				let Shell::Window(w) = &v.shell else { return };
+				let Some((dev, button, x, y, time)) = v.press.take() else { return };
+				let Some(top) = w.surface().and_then(|s| s.downcast::<gdk::Toplevel>().ok()) else { return };
+				// the page saw the press and asked for the drag; the host window manager takes the
+				// pointer from here, so the page gets the release it will not see
+				ui.app.send(Input::MouseButton { button: 0, down: false, mods: Mods::default() });
+				if resize {
+					top.begin_resize(edge, Some(&dev), button as i32, x, y, time);
+				} else {
+					top.begin_move(&dev, button as i32, x, y, time);
+				}
+			});
+		}
+		_ => {}
+	}
+}
+
+fn window_of(id: &str, f: impl FnOnce(&gtk::ApplicationWindow)) {
+	with_ui(|ui| {
+		if let Some(ViewWin { shell: Shell::Window(w), .. }) = ui.views.get(id) {
+			f(w);
+		}
+	});
+}
+
+fn post_win(app: &AppHandle, id: &str, kind: &str, extra: &str) {
+	app.post("win", &format!("{{\"id\":{},\"type\":\"{kind}\"{extra}}}", super::json::quote(id)));
+}
+
+fn mods(state: gdk::ModifierType) -> Mods {
+	native_window::mods_of(state)
+}
+
+/// Pointer, wheel and press bookkeeping for a view's picture; positions go out in page CSS px.
+fn wire_input(id: &str, picture: &gtk::Picture, app: &AppHandle) {
+	let origin = {
+		let id = id.to_string();
+		move || with_ui(|ui| ui.views.get(&id).map(|v| (v.x as f64, v.y as f64))).flatten().unwrap_or((0.0, 0.0))
+	};
+	let motion = gtk::EventControllerMotion::new();
+	{
+		let (a, o) = (app.clone(), origin.clone());
+		motion.connect_motion(move |_, x, y| {
+			let (ox, oy) = o();
+			a.send(Input::MouseMove { x: (ox + x) as f32, y: (oy + y) as f32 });
+		});
+		let a = app.clone();
+		motion.connect_leave(move |_| a.send(Input::MouseLeave));
+	}
+	picture.add_controller(motion);
+
+	let click = gtk::GestureClick::new();
+	click.set_button(0);
+	{
+		let (a, o, id) = (app.clone(), origin.clone(), id.to_string());
+		click.connect_pressed(move |g, _, x, y| {
+			let button = g.current_button();
+			if let (Some(dev), Some(ev)) = (g.current_event_device(), g.current_event()) {
+				let time = ev.time();
+				with_ui(|ui| {
+					if let Some(v) = ui.views.get_mut(&id) {
+						v.press = Some((dev, button, x, y, time));
+					}
+				});
+			}
+			let (ox, oy) = o();
+			let m = mods(g.current_event_state());
+			a.send(Input::MouseMove { x: (ox + x) as f32, y: (oy + y) as f32 });
+			a.send(Input::MouseButton { button: dom_button(button), down: true, mods: m });
+		});
+		let (a, o) = (app.clone(), origin.clone());
+		click.connect_released(move |g, _, x, y| {
+			let (ox, oy) = o();
+			let m = mods(g.current_event_state());
+			a.send(Input::MouseMove { x: (ox + x) as f32, y: (oy + y) as f32 });
+			a.send(Input::MouseButton { button: dom_button(g.current_button()), down: false, mods: m });
+		});
+	}
+	picture.add_controller(click);
+
+	let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+	{
+		let app = app.clone();
+		scroll.connect_scroll(move |c, dx, dy| {
+			// a wheel notch is 1.0 here and about 40 CSS px in Chromium on Linux
+			let px = if c.unit() == gdk::ScrollUnit::Wheel { 40.0 } else { 1.0 };
+			app.send(Input::Wheel { dx: (dx * px) as f32, dy: (dy * px) as f32 });
+			glib::Propagation::Stop
+		});
+	}
+	picture.add_controller(scroll);
+}
+
+/// GTK buttons (1 left, 2 middle, 3 right) to the runtime's GLFW numbering (0, 2, 1).
+fn dom_button(b: u32) -> u8 {
+	match b {
+		3 => 1,
+		2 => 2,
+		_ => 0,
+	}
+}
+
+fn wire_keys(widget: &impl IsA<gtk::Widget>, app: &AppHandle) {
+	let keys = gtk::EventControllerKey::new();
+	let app2 = app.clone();
+	keys.connect_key_pressed(move |_, key, code, state| {
+		app2.send(Input::Key { down: true, key: native_window::dom_key(key), code: native_window::dom_code(code.saturating_sub(8)).to_string(), mods: mods(state), repeat: false });
+		glib::Propagation::Stop
+	});
+	let app3 = app.clone();
+	keys.connect_key_released(move |_, key, code, state| {
+		app3.send(Input::Key { down: false, key: native_window::dom_key(key), code: native_window::dom_code(code.saturating_sub(8)).to_string(), mods: mods(state), repeat: false });
+	});
+	widget.add_controller(keys);
+}
+
+fn new_picture() -> gtk::Picture {
+	let p = gtk::Picture::new();
+	p.set_content_fit(gtk::ContentFit::Fill);
+	p.set_can_shrink(true);
+	p.set_hexpand(true);
+	p.set_vexpand(true);
+	p.set_focusable(true);
+	p
+}
+
+fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
+	with_ui(|ui| {
+		if ui.views.contains_key(id) {
+			return;
+		}
+		let picture = new_picture();
+		let shell = if id.starts_with("popup-") {
+			// the window whose slot holds the popup's corner, else the focused one
+			let parent = ui
+				.views
+				.iter()
+				.filter(|(_, v)| matches!(v.shell, Shell::Window(_)))
+				.find(|(_, v)| x >= v.x && y >= v.y && x < v.x + v.w.max(1.0) + 4096.0 && y < v.y + v.h.max(1.0) + 2400.0 && x - v.x < 4096.0 && y - v.y < 2400.0)
+				.map(|(k, v)| (k.clone(), v.picture.clone(), v.x, v.y))
+				.or_else(|| ui.focused.as_ref().and_then(|f| ui.views.get(f).map(|v| (f.clone(), v.picture.clone(), v.x, v.y))));
+			let Some((_, anchor, px, py)) = parent else { return };
+			let pop = gtk::Popover::new();
+			pop.add_css_class("vb-popup");
+			pop.set_has_arrow(false);
+			pop.set_autohide(false);
+			pop.set_position(gtk::PositionType::Bottom);
+			pop.set_parent(&anchor);
+			picture.set_size_request(w.ceil() as i32, h.ceil() as i32);
+			pop.set_child(Some(&picture));
+			// Bottom centers the popover under the rectangle; a rectangle as wide as the popup puts
+			// its left edge at the popup's x and its top at the popup's y
+			pop.set_pointing_to(Some(&gdk::Rectangle::new((x - px) as i32, (y - py) as i32 - 1, w.ceil() as i32, 1)));
+			pop.popup();
+			wire_keys(&pop, &ui.app);
+			Shell::Popup(pop)
+		} else {
+			let win = gtk::ApplicationWindow::builder().application(&ui.gtk_app).decorated(false).default_width(w as i32).default_height(h as i32).build();
+			win.add_css_class("vb-window");
+			let (title, _center) = ui.pending.remove(id).unwrap_or_else(|| ("vibeBox".into(), false));
+			win.set_title(Some(&title));
+			win.set_child(Some(&picture));
+			wire_keys(&win, &ui.app);
+			{
+				let (app, id) = (ui.app.clone(), id.to_string());
+				win.connect_close_request(move |_| {
+					post_win(&app, &id, "close", "");
+					glib::Propagation::Stop
+				});
+			}
+			{
+				let (app, id) = (ui.app.clone(), id.to_string());
+				win.connect_is_active_notify(move |w| {
+					let active = w.is_active();
+					with_ui(|ui| {
+						if active {
+							ui.focused = Some(id.clone());
+						}
+					});
+					post_win(&app, &id, "focus", &format!(",\"value\":{active}"));
+				});
+			}
+			{
+				let (app, id) = (ui.app.clone(), id.to_string());
+				win.connect_maximized_notify(move |w| post_win(&app, &id, "maximized", &format!(",\"value\":{}", w.is_maximized())));
+			}
+			{
+				let (app, id) = (ui.app.clone(), id.to_string());
+				win.connect_fullscreened_notify(move |w| post_win(&app, &id, "fullscreen", &format!(",\"value\":{}", w.is_fullscreen())));
+			}
+			// the window manager resized the window (an edge drag, maximize, tiling): the section
+			// follows, and with it the view
+			for prop in ["default-width", "default-height"] {
+				let (app, id) = (ui.app.clone(), id.to_string());
+				win.connect_notify_local(Some(prop), move |w, _| {
+					let (nw, nh) = (w.default_width(), w.default_height());
+					let same = with_ui(|ui| ui.views.get(&id).map(|v| v.w as i32 == nw && v.h as i32 == nh)).flatten().unwrap_or(true);
+					if !same && nw > 0 && nh > 0 {
+						post_win(&app, &id, "resize", &format!(",\"width\":{nw},\"height\":{nh}"));
+					}
+				});
+			}
+			win.present();
+			Shell::Window(win)
+		};
+		wire_input(id, &picture, &ui.app);
+		ui.views.insert(id.to_string(), ViewWin { shell, picture, x, y, w, h, press: None, frame_seq: 0 });
+	});
+	present(id);
+}
+
+fn move_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
+	with_ui(|ui| {
+		// a popup's parent picture and its page origin, looked up before the popup is borrowed
+		let parent_origin = match ui.views.get(id).map(|v| &v.shell) {
+			Some(Shell::Popup(pop)) => pop.parent().and_then(|parent| ui.views.values().find(|o| o.picture.upcast_ref::<gtk::Widget>() == &parent).map(|o| (o.x, o.y))),
+			_ => None,
+		};
+		let Some(v) = ui.views.get_mut(id) else { return };
+		let resized = v.w != w || v.h != h;
+		(v.x, v.y, v.w, v.h) = (x, y, w, h);
+		match &v.shell {
+			Shell::Window(win) => {
+				if resized && (win.default_width() != w as i32 || win.default_height() != h as i32) {
+					win.set_default_size(w as i32, h as i32);
+				}
+			}
+			Shell::Popup(pop) => {
+				v.picture.set_size_request(w.ceil() as i32, h.ceil() as i32);
+				if let Some((px, py)) = parent_origin {
+					pop.set_pointing_to(Some(&gdk::Rectangle::new((x - px) as i32, (y - py) as i32 - 1, w.ceil() as i32, 1)));
+				}
+			}
+		}
+	});
+}
+
+fn close_view(id: &str) {
+	let last = with_ui(|ui| {
+		if let Some(v) = ui.views.remove(id) {
+			match v.shell {
+				Shell::Window(w) => w.destroy(),
+				Shell::Popup(p) => {
+					p.popdown();
+					p.unparent();
+				}
+			}
+		}
+		if ui.focused.as_deref() == Some(id) {
+			ui.focused = None;
+		}
+		!ui.views.values().any(|v| matches!(v.shell, Shell::Window(_)))
+	});
+	// the manager and every VM window closed: vibeBox quits, as the page's app does with its last window
+	if last == Some(true) {
+		with_ui(|ui| ui.gtk_app.quit());
+	}
+}
+
+fn present(id: &str) {
+	with_ui(|ui| {
+		let Some(f) = ui.app.view_frame(id) else { return };
+		let Some(v) = ui.views.get_mut(id) else { return };
+		if f.seq == v.frame_seq || f.w == 0 || f.h == 0 {
+			return;
+		}
+		v.frame_seq = f.seq;
+		v.picture.set_paintable(Some(&native_window::texture(&f)));
+	});
+}

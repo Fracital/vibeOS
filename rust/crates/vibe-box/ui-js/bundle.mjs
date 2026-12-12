@@ -8,7 +8,8 @@
 //   node bundle.mjs <out-dir>
 //
 // Writes <out-dir>/vibebox-ui.mjs (one ES module), <out-dir>/vibebox-ui.css (every stylesheet
-// the desktop imports, in the order the page applies them, so the cascade matches the browser),
+// the desktop imports, in the order the page applies them, so the cascade matches the browser;
+// vibebox puts it inline in the document),
 // and <out-dir>/inputs.txt (absolute source paths; vibebox rebuilds when one is newer).
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -40,6 +41,9 @@ const t0 = performance.now();
 // pass 1: the UI script
 const inputs = new Set();
 const pureReal = new Set();
+// ?raw stylesheets (vqt.css): the page puts them into a <style> at the end of <head> when the
+// module loads, after the page's own sheets
+const rawSheets = [];
 const ui = await rolldown({
 	input: join(here, 'entry.ts'),
 	platform: 'browser',
@@ -87,6 +91,7 @@ const ui = await rolldown({
 				if (id.startsWith('\0raw:')) {
 					const file = id.slice(5, -3);
 					inputs.add(file);
+					if (!rawSheets.includes(file)) rawSheets.push(file);
 					return `export default ${JSON.stringify(readFileSync(file, 'utf8'))};`;
 				}
 				return null;
@@ -149,14 +154,18 @@ await graph.close();
 
 // root-relative url()s already name files under public/, which is the document root natively too;
 // a relative url() names a file beside its stylesheet, which the page build would have copied
-// relative @imports are inlined, as the page build does, since the bundled sheet lives elsewhere
+// relative @imports are inlined, as the page build does, since the bundled sheet lives elsewhere.
+// vibe-html resolves every url() under the document root (public/), as the site serves it, so a
+// url() relative to a stylesheet in src/ would point nowhere: there is none today, and the bundle
+// refuses one rather than drawing without it.
 const sheetText = (file) => {
 	inputs.add(file);
-	return readFileSync(file, 'utf8')
-		.replace(/@import\s+(['"])(\.{1,2}\/[^'"]+)\1\s*;/g, (_m, _q, rel) => sheetText(resolve(dirname(file), rel)))
-		.replace(/url\(\s*(['"]?)(\.{1,2}\/[^'")]+)\1\s*\)/g, (_m, q, rel) => `url(${q}file://${resolve(dirname(file), rel)}${q})`);
+	const text = readFileSync(file, 'utf8').replace(/@import\s+(['"])(\.{1,2}\/[^'"]+)\1\s*;/g, (_m, _q, rel) => sheetText(resolve(dirname(file), rel)));
+	const rel = /url\(\s*['"]?\.{1,2}\//.exec(text);
+	if (rel) throw new Error(`${relative(repo, file)}: a relative url() (${rel[0]}...) has no file under public/ natively`);
+	return text;
 };
-const css = sheets.map((file) => `/* ${relative(repo, file)} */\n${sheetText(file)}`).join('\n');
+const css = [...sheets, ...rawSheets].map((file) => `/* ${relative(repo, file)} */\n${sheetText(file)}`).join('\n');
 
 // write then rename, so a vibebox reading mid-rebuild never sees half a file
 const put = (name, text) => {

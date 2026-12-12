@@ -24,6 +24,7 @@ mod legacy;
 mod native;
 mod snapcache;
 mod ui;
+mod vbui;
 mod vext;
 mod window;
 
@@ -66,8 +67,8 @@ const PRESETS: &[Preset] = &[
 ];
 
 const USAGE: &str = "usage:
-  vibebox                  open the machine list (each machine runs in its own window,
-                           Engine menu switches Rust and TypeScript-in-V8 live)
+  vibebox [gui [PRESET]]   open vibeBox: the browser vibeBox's manager, VM windows, settings and
+                           wizard on the vibeNative runtime (PRESET: select and start it)
   vibebox list
   vibebox run [options] <preset|snapshot.vds[.br]> [steps]
   vibebox aot-compile [options] <preset|snapshot> [steps]   compile every block the steps
@@ -219,7 +220,7 @@ fn list() -> ExitCode {
 	ExitCode::SUCCESS
 }
 
-const STEP_FLAGS: &[&str] = &["--run", "--ms", "--frames", "--type", "--mouse", "--png", "--save"];
+const STEP_FLAGS: &[&str] = &["--run", "--ms", "--frames", "--type", "--mouse", "--abs", "--settle", "--png", "--save"];
 
 fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	let mut o = RunOpts {
@@ -383,6 +384,13 @@ fn read_vext(spec: &str) -> Result<Vec<u8>, String> {
 
 /// Builds and restores an engine of `kind` from the parsed options. Prints the restore timing.
 pub fn open_engine(kind: EngineKind, o: &RunOpts, vds: &[u8]) -> Result<Box<dyn Engine>, String> {
+	open_engine_with_ram(kind, o, vds, RAM_IMAGE.get().cloned().flatten())
+}
+
+/// `open_engine` with the flat RAM image of this snapshot (snapcache::load_with_ram), for a
+/// process that runs several machines (vibebox with no arguments), where the one RAM_IMAGE of
+/// read_snapshot belongs to the first.
+pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Option<PathBuf>) -> Result<Box<dyn Engine>, String> {
 	let t0 = Instant::now();
 	match kind {
 		EngineKind::Rust => {
@@ -399,7 +407,7 @@ pub fn open_engine(kind: EngineKind, o: &RunOpts, vds: &[u8]) -> Result<Box<dyn 
 				let src = vext::VextSource::parse(&read_vext(v)?)?;
 				cfg.disks.push((0x80, Disk::new(Box::new(src), 0x80, false)));
 			}
-			let mut m = match RAM_IMAGE.get().cloned().flatten() {
+			let mut m = match ram {
 				Some(ram) => Machine::restore_with_ram(vds, vibe_dev::ram::RamBacking::MapPrivate(ram), cfg),
 				None => Machine::restore(vds, cfg).map_err(|e| format!("{e:?}")),
 			}
@@ -499,6 +507,30 @@ fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Re
 				let [dx, dy, b] = v[..] else { return Err(format!("--mouse {val}: want DX,DY,BUTTONS")) };
 				e.mouse_rel(dx, dy, b as u8);
 			}
+			"--abs" => {
+				// X,Y,BUTTONS: the pointer at a guest screen position (absolute devices, win32k)
+				let v: Vec<i32> = val.split(',').map(|p| p.trim().parse::<i32>().map_err(|_| format!("--abs {val}: want X,Y,BUTTONS"))).collect::<Result<_, _>>()?;
+				let [x, y, b] = v[..] else { return Err(format!("--abs {val}: want X,Y,BUTTONS")) };
+				e.mouse_abs(x, y, b as u8);
+			}
+			"--settle" => {
+				// runs until the guest idles (ten 100k slices in a row end halted, at most N
+				// instructions) and prints the instructions of the busy slices
+				let cap = parse_u64(val)?;
+				let t = Instant::now();
+				let (mut busy, mut used, mut idle) = (0u64, 0u64, 0);
+				while used < cap && idle < 10 {
+					let st = e.run(100_000);
+					used += st.instructions.max(1);
+					if st.halted {
+						idle += 1;
+					} else {
+						idle = 0;
+						busy += st.instructions;
+					}
+				}
+				println!("[{tag}] settled: {busy} busy instructions in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+			}
 			"--png" => {
 				let t = Instant::now();
 				let (w, h) = e.render(&mut px);
@@ -521,8 +553,9 @@ fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Re
 	if o.jit && o.engine == EngineKind::Rust {
 		println!("[jit] {}", vibe_jit::machine::summary());
 	}
-	if o.perf || !o.trace_dll.is_empty() {
-		println!("[{tag}] {}", e.extra_stats().replace('\n', &format!("\n[{tag}] ")));
+	let extra = e.extra_stats();
+	if o.perf || !o.trace_dll.is_empty() || (!extra.is_empty() && std::env::var_os("VIBEBOX_WIN32K_HLE").is_some()) {
+		println!("[{tag}] {}", extra.replace('\n', &format!("\n[{tag}] ")));
 	}
 	let text = e.text_screen();
 	if !text.trim().is_empty() {
@@ -553,8 +586,9 @@ fn run(o: RunOpts) -> Result<(), String> {
 fn main() -> ExitCode {
 	let args: Vec<String> = std::env::args().skip(1).collect();
 	match args.first().map(String::as_str) {
-		// no arguments (the desktop entry, or typing `vibebox`): open the machine list
-		None | Some("gui") => match window::launcher() {
+		// no arguments (the desktop entry, or typing `vibebox`): vibeBox's own interface, the
+		// browser vibeBox in the vibeNative runtime; `gui PRESET` selects and starts a machine
+		None | Some("gui") => match vbui::run(args.get(1).cloned()) {
 			Ok(()) => ExitCode::SUCCESS,
 			Err(e) => {
 				eprintln!("vibebox: {e}");
