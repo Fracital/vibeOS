@@ -9,5 +9,7 @@ pub mod auth;
 pub mod chunk;
 pub mod net;
 pub mod proto;
+pub mod remap;
 pub mod session;
+pub mod version;
 pub mod vlan;

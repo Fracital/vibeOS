@@ -1,7 +1,8 @@
-//! Chunk Data (0x20) in the 1.12.2 format, made from vibe-mc-core snapshots: palette sections
-//! of 4 to 8 bits or the 13-bit global palette, block and sky light, biomes. Each snapshot is
-//! encoded at most once; the frame lives in the snapshot's cache slot, so every player sent the
-//! same version of a chunk shares one buffer and one zlib result.
+//! Chunk Data made from vibe-mc-core snapshots, in the layout of each supported client version:
+//! the 1.9 to 1.12 palette sections of 4 to 8 bits or the 13-bit global palette, and the 1.8
+//! array of two bytes per block. Block and sky light, biomes. Each snapshot is encoded at most
+//! once per format; the frames live in the snapshot's cache slot, so every player of one version
+//! sent the same version of a chunk shares one buffer and one zlib result.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -9,6 +10,8 @@ use std::sync::{Arc, OnceLock};
 use vibe_mc_core::ChunkSnapshot;
 
 use crate::proto::{Packet, put_varint};
+use crate::remap;
+use crate::version::{CHUNK_FORMATS, ChunkFormat};
 
 /// An encoded packet shared by every connection that sends it. The zlib form is made once,
 /// by whichever connection writer needs it first.
@@ -23,24 +26,70 @@ impl Frame {
 	}
 }
 
-/// Chunk Data with every section and the biomes. Light is full sky light and no block light:
-/// there is no light engine yet, so every block renders lit.
+/// What a snapshot's cache slot holds: one frame per chunk format, made on first use.
+#[derive(Default)]
+struct Frames([OnceLock<Arc<Frame>>; CHUNK_FORMATS]);
+
+/// Chunk Data with every section and the biomes in the 1.12.2 layout.
 pub fn encode(c: &ChunkSnapshot) -> Vec<u8> {
+	encode_as(c, ChunkFormat::V1_12)
+}
+
+/// Chunk Data for `fmt`. Light is full sky light and no block light: there is no light engine
+/// yet, so every block renders lit.
+pub fn encode_as(c: &ChunkSnapshot, fmt: ChunkFormat) -> Vec<u8> {
+	let level = fmt.block_level();
+	if fmt == ChunkFormat::V1_8 {
+		return encode_1_8(c);
+	}
 	let mut mask = 0;
 	let mut data = Vec::with_capacity(16 * 1024);
 	for (sy, s) in c.sections.iter().enumerate() {
 		let Some(s) = s else { continue };
 		mask |= 1 << sy;
-		encode_section(&mut data, &s.blocks);
+		if level >= 12 {
+			encode_section(&mut data, &s.blocks);
+		} else {
+			let mut b = Box::new(s.blocks);
+			for v in b.iter_mut() {
+				*v = remap::block(*v, level);
+			}
+			encode_section(&mut data, &b);
+		}
 	}
 	data.extend_from_slice(&c.biomes);
-	Packet::new(0x20).i32(c.x).i32(c.z).bool(true).varint(mask).prefixed(&data).varint(0).build()
+	let p = Packet::new(0x20).i32(c.x).i32(c.z).bool(true).varint(mask).prefixed(&data);
+	// 1.9.4 added the block entity list after the data
+	if fmt == ChunkFormat::V1_9 { p.build() } else { p.varint(0).build() }
 }
 
-/// The shared frame of a snapshot, encoding it on first use.
+/// The 1.8 layout: every section's blocks as little-endian shorts, then every section's block
+/// light, then every section's sky light, then the biomes.
+fn encode_1_8(c: &ChunkSnapshot) -> Vec<u8> {
+	let present: Vec<_> = c.sections.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|s| (i, s))).collect();
+	let mask: u16 = present.iter().fold(0, |m, (i, _)| m | (1 << i));
+	let mut data = Vec::with_capacity(present.len() * (8192 + 4096) + 256);
+	for (_, s) in &present {
+		for &b in s.blocks.iter() {
+			data.extend_from_slice(&remap::block(b, 8).to_le_bytes());
+		}
+	}
+	data.extend(std::iter::repeat_n(0u8, 2048 * present.len()));
+	data.extend(std::iter::repeat_n(0xFFu8, 2048 * present.len()));
+	data.extend_from_slice(&c.biomes);
+	Packet::new(0x21).i32(c.x).i32(c.z).bool(true).u16(mask).prefixed(&data).build()
+}
+
+/// The shared 1.12.2 frame of a snapshot, encoding it on first use.
 pub fn frame(c: &ChunkSnapshot) -> Arc<Frame> {
-	let any = c.cache.get_or_init(|| Frame::new(encode(c)) as Arc<dyn std::any::Any + Send + Sync>);
-	any.clone().downcast::<Frame>().expect("the snapshot cache slot holds a protocol frame")
+	frame_as(c, ChunkFormat::V1_12)
+}
+
+/// The shared frame of a snapshot in `fmt`, encoding it on first use.
+pub fn frame_as(c: &ChunkSnapshot, fmt: ChunkFormat) -> Arc<Frame> {
+	let any = c.cache.get_or_init(|| Arc::new(Frames::default()) as Arc<dyn std::any::Any + Send + Sync>);
+	let frames = any.downcast_ref::<Frames>().expect("the snapshot cache slot holds protocol frames");
+	frames.0[fmt as usize].get_or_init(|| Frame::new(encode_as(c, fmt))).clone()
 }
 
 fn encode_section(out: &mut Vec<u8>, blocks: &[u16; 4096]) {
@@ -144,5 +193,50 @@ mod tests {
 		assert_eq!((r.i32().unwrap(), r.i32().unwrap()), (3, -2));
 		assert!(r.bool().unwrap());
 		assert_eq!(r.varint().unwrap(), 1);
+	}
+
+	#[test]
+	fn the_1_8_layout_holds_shorts_then_light_then_biomes() {
+		let mut w = vibe_mc_core::World::new(vibe_mc_core::Generator::Flat, 0, 0);
+		let snap = w.load_chunk(0, 0);
+		let p = encode_as(&snap, ChunkFormat::V1_8);
+		let mut r = Reader::new(&p);
+		assert_eq!(r.varint().unwrap(), 0x21);
+		assert_eq!((r.i32().unwrap(), r.i32().unwrap()), (0, 0));
+		assert!(r.bool().unwrap());
+		assert_eq!(r.u16().unwrap(), 1);
+		let data = r.prefixed(1 << 20).unwrap();
+		assert_eq!(r.remaining(), 0);
+		assert_eq!(data.len(), 8192 + 2048 + 2048 + 256);
+		let at = |x: usize, y: usize, z: usize| {
+			let i = (y << 8 | z << 4 | x) * 2;
+			u16::from_le_bytes([data[i], data[i + 1]])
+		};
+		assert_eq!(at(0, 0, 0), snap.get(0, 0, 0));
+		assert_eq!(at(5, 3, 7), snap.get(5, 3, 7));
+		assert_eq!(at(5, 4, 7), 0);
+	}
+
+	#[test]
+	fn older_formats_get_older_blocks_and_their_own_cached_frame() {
+		let mut w = vibe_mc_core::World::new(vibe_mc_core::Generator::Flat, 0, 0);
+		w.load_chunk(0, 0);
+		assert!(w.set_block(vibe_mc_core::BlockPos::new(1, 4, 1), state(251, 3)));
+		let snap = w.load_chunk(0, 0);
+		for fmt in [ChunkFormat::V1_9, ChunkFormat::V1_9_4, ChunkFormat::V1_10, ChunkFormat::V1_11, ChunkFormat::V1_12] {
+			let p = frame_as(&snap, fmt);
+			let mut r = Reader::new(&p.payload);
+			assert_eq!(r.varint().unwrap(), 0x20);
+			r.i32().unwrap();
+			r.i32().unwrap();
+			r.bool().unwrap();
+			assert_eq!(r.varint().unwrap(), 1);
+			let data = r.prefixed(1 << 20).unwrap().to_vec();
+			assert_eq!(r.remaining(), if fmt == ChunkFormat::V1_9 { 0 } else { 1 });
+			let blocks = decode_section(&mut Reader::new(&data));
+			let want = if fmt == ChunkFormat::V1_12 { state(251, 3) } else { state(159, 3) };
+			assert_eq!(blocks[(4 << 8) | (1 << 4) | 1], want, "{fmt:?}");
+			assert!(Arc::ptr_eq(&p, &frame_as(&snap, fmt)));
+		}
 	}
 }

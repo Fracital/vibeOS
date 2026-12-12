@@ -1,5 +1,7 @@
-//! Headless protocol 340 client for testing servers: server list ping, offline login, chunk
-//! reception, walking, and block breaking and placing.
+//! Headless Java Edition client for testing servers: server list ping, offline login, chunk
+//! reception and decoding, walking, and block breaking and placing, as any of protocols 47
+//! (1.8.x), 107 to 110 (1.9.x), 210 (1.10.x), 315 and 316 (1.11.x), 338 and 340 (1.12.x) with
+//! `--protocol N` (340 by default).
 //!
 //! ```text
 //! cargo run --release -p vibe-mc-net --example bot -- ping tcp://127.0.0.1:25565
@@ -276,7 +278,103 @@ async fn ping(target: &str, protocol: i32) -> io::Result<()> {
 	Ok(())
 }
 
+/// Packet ids and layouts of one client version, written out here rather than taken from the
+/// server's tables so a mistake in those shows up as a failed join.
+struct Ver {
+	protocol: i32,
+	// clientbound
+	keep_alive: i32,
+	chat: i32,
+	position: i32,
+	spawn_player: i32,
+	chunk: i32,
+	block_change: i32,
+	player_list: i32,
+	disconnect: i32,
+	teleport: i32,
+	// serverbound
+	s_keep_alive: i32,
+	s_chat: i32,
+	s_settings: i32,
+	s_position: i32,
+	s_position_look: i32,
+	s_dig: i32,
+	s_place: i32,
+}
+
+impl Ver {
+	fn of(protocol: i32) -> Option<Ver> {
+		let v = match protocol {
+			47 => Ver { protocol, keep_alive: 0x00, chat: 0x02, position: 0x08, spawn_player: 0x0C, chunk: 0x21, block_change: 0x23, player_list: 0x38, disconnect: 0x40, teleport: 0x18, s_keep_alive: 0x00, s_chat: 0x01, s_settings: 0x15, s_position: 0x04, s_position_look: 0x06, s_dig: 0x07, s_place: 0x08 },
+			107..=109 | 110 | 210 | 315 | 316 => Ver {
+				protocol,
+				keep_alive: 0x1F,
+				chat: 0x0F,
+				position: 0x2E,
+				spawn_player: 0x05,
+				chunk: 0x20,
+				block_change: 0x0B,
+				player_list: 0x2D,
+				disconnect: 0x1A,
+				teleport: if protocol < 110 { 0x4A } else { 0x49 },
+				s_keep_alive: 0x0B,
+				s_chat: 0x02,
+				s_settings: 0x04,
+				s_position: 0x0C,
+				s_position_look: 0x0D,
+				s_dig: 0x13,
+				s_place: 0x1C,
+			},
+			338 | 340 => Ver { protocol, keep_alive: 0x1F, chat: 0x0F, position: 0x2F, spawn_player: 0x05, chunk: 0x20, block_change: 0x0B, player_list: 0x2E, disconnect: 0x1A, teleport: 0x4C, s_keep_alive: 0x0B, s_chat: 0x02, s_settings: 0x04, s_position: 0x0D, s_position_look: 0x0E, s_dig: 0x14, s_place: 0x1F },
+			_ => return None,
+		};
+		Some(v)
+	}
+
+	fn old(&self) -> bool {
+		self.protocol == 47
+	}
+}
+
+/// The block state at (x, y, z) inside a Chunk Data packet's data, in the version's layout.
+fn chunk_block(v: &Ver, mask: u32, data: &[u8], x: usize, y: usize, z: usize) -> Option<u16> {
+	let sy = y >> 4;
+	if mask & (1 << sy) == 0 {
+		return Some(0);
+	}
+	let idx = ((y & 15) << 8) | (z << 4) | x;
+	if v.old() {
+		let nth = (mask & ((1 << sy) - 1)).count_ones() as usize;
+		let at = nth * 8192 + idx * 2;
+		return Some(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?]));
+	}
+	let mut r = Reader::new(data);
+	for s in 0..=sy {
+		if mask & (1 << s) == 0 {
+			continue;
+		}
+		let bits = r.u8().ok()? as usize;
+		let plen = r.varint().ok()?;
+		let palette: Vec<i32> = (0..plen).map(|_| r.varint().unwrap_or(0)).collect();
+		let longs = r.varint().ok()? as usize;
+		let packed: Vec<u64> = (0..longs).map(|_| r.i64().unwrap_or(0) as u64).collect();
+		r.take(4096).ok()?;
+		if s == sy {
+			let bit = idx * bits;
+			let (li, off) = (bit / 64, bit % 64);
+			let mut val = packed.get(li)? >> off;
+			if off + bits > 64 {
+				val |= packed.get(li + 1)? << (64 - off);
+			}
+			let val = (val & ((1 << bits) - 1)) as i32;
+			return Some(if bits <= 8 { *palette.get(val as usize)? as u16 } else { val as u16 });
+		}
+	}
+	None
+}
+
 async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, stay: u64, trace: bool) -> io::Result<()> {
+	let v = Ver::of(protocol).ok_or_else(|| io::Error::other(format!("the bot has no packet table for protocol {protocol}")))?;
 	let t0 = Instant::now();
 	let mut c = connect(target, 2, protocol).await?;
 	c.send(Packet::new(0x00).string(name).build()).await?;
@@ -288,14 +386,16 @@ async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, s
 			0x01 => return Err(io::Error::other("server is in online mode (Encryption Request); this bot logs in offline only")),
 			0x02 => {
 				let uuid = r.string(36).map_err(io::Error::other)?;
-				println!("login success as {} ({uuid}) after {:.1} ms", r.string(16).unwrap_or_default(), t0.elapsed().as_secs_f64() * 1e3);
+				println!("login success as {} ({uuid}) with protocol {protocol} after {:.1} ms", r.string(16).unwrap_or_default(), t0.elapsed().as_secs_f64() * 1e3);
 				break;
 			}
 			0x03 => c.threshold = Some(r.varint().map_err(io::Error::other)? as usize),
 			id => println!("login: unexpected packet 0x{id:02X}"),
 		}
 	}
-	c.send(Packet::new(0x04).string("en_us").i8(8).varint(0).bool(true).u8(0x7F).varint(1).build()).await?;
+	let settings = Packet::new(v.s_settings).string("en_us").i8(8);
+	let settings = if v.old() { settings.i8(0).bool(true).u8(0x7F) } else { settings.varint(0).bool(true).u8(0x7F).varint(1) };
+	c.send(settings.build()).await?;
 	let mut counts: BTreeMap<u8, u32> = BTreeMap::new();
 	let (mut x, mut y, mut z) = (0.0f64, 0.0f64, 0.0f64);
 	let mut have_pos = false;
@@ -315,59 +415,62 @@ async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, s
 			let mut r = Reader::new(&p);
 			let id = r.varint().map_err(io::Error::other)?;
 			*counts.entry(id as u8).or_default() += 1;
-			match id {
-				0x1A => return Err(io::Error::other(format!("kicked: {}", r.string(1 << 16).unwrap_or_default()))),
-				0x1F => {
-					let k = r.i64().map_err(io::Error::other)?;
-					c.send(Packet::new(0x0B).i64(k).build()).await?;
+			if id == v.disconnect {
+				return Err(io::Error::other(format!("kicked: {}", r.string(1 << 16).unwrap_or_default())));
+			} else if id == v.keep_alive {
+				let k = if v.protocol >= 340 { Packet::new(v.s_keep_alive).i64(r.i64().map_err(io::Error::other)?) } else { Packet::new(v.s_keep_alive).varint(r.varint().map_err(io::Error::other)?) };
+				c.send(k.build()).await?;
+			} else if id == v.chunk {
+				if first_chunk_ms.is_none() {
+					first_chunk_ms = Some(t0.elapsed().as_secs_f64() * 1e3);
 				}
-				0x20 => {
-					if first_chunk_ms.is_none() {
-						first_chunk_ms = Some(t0.elapsed().as_secs_f64() * 1e3);
-					}
-					last_chunk_ms = t0.elapsed().as_secs_f64() * 1e3;
+				last_chunk_ms = t0.elapsed().as_secs_f64() * 1e3;
+				let (cx, cz) = (r.i32().unwrap(), r.i32().unwrap());
+				let _full = r.bool().unwrap();
+				let mask = if v.old() { r.u16().unwrap() as u32 } else { r.varint().unwrap() as u32 };
+				let data = r.prefixed(1 << 21).map_err(io::Error::other)?;
+				if (cx, cz) == (0, 0) {
+					let column: Vec<String> = (0..6).map(|yy| chunk_block(&v, mask, data, 0, yy, 0).map(|s| format!("{}:{}", s >> 4, s & 15)).unwrap_or("?".into())).collect();
+					println!("chunk (0, 0): section mask 0x{mask:04X}, {} data bytes, blocks at x 0 z 0 from y 0 up: {}", data.len(), column.join(" "));
 				}
-				0x4C if trace => {
-					let eid = r.varint().unwrap();
-					println!("trace recv-teleport {eid} {:.2} {}", r.f64().unwrap(), now_us());
-				}
-				0x2F => {
-					x = r.f64().unwrap();
-					y = r.f64().unwrap();
-					z = r.f64().unwrap();
-					let (yaw, pitch) = (r.f32().unwrap(), r.f32().unwrap());
-					let _flags = r.u8().unwrap();
+			} else if id == v.teleport && trace {
+				let eid = r.varint().unwrap();
+				println!("trace recv-teleport {eid} {} {}", if v.old() { r.i32().unwrap() as f64 / 32.0 } else { r.f64().unwrap() }, now_us());
+			} else if id == v.position {
+				x = r.f64().unwrap();
+				y = r.f64().unwrap();
+				z = r.f64().unwrap();
+				let (yaw, pitch) = (r.f32().unwrap(), r.f32().unwrap());
+				let _flags = r.u8().unwrap();
+				if v.old() {
+					println!("position ({x:.2}, {y:.2}, {z:.2})");
+				} else {
 					let tid = r.varint().unwrap();
 					c.send(Packet::new(0x00).varint(tid).build()).await?;
-					c.send(Packet::new(0x0E).f64(x).f64(y).f64(z).f32(yaw).f32(pitch).bool(true).build()).await?;
 					println!("position ({x:.2}, {y:.2}, {z:.2}) teleport {tid}");
-					have_pos = true;
 				}
-				0x0B => {
-					let pos = r.pos().unwrap();
-					println!("block change at ({}, {}, {}) to state {}", pos.x, pos.y, pos.z, r.varint().unwrap());
-					if trace {
-						println!("trace recv-block {}", now_us());
-					}
+				c.send(Packet::new(v.s_position_look).f64(x).f64(y).f64(z).f32(yaw).f32(pitch).bool(true).build()).await?;
+				have_pos = true;
+			} else if id == v.block_change {
+				let pos = r.pos().unwrap();
+				let st = r.varint().unwrap();
+				println!("block change at ({}, {}, {}) to state {st} ({}:{})", pos.x, pos.y, pos.z, st >> 4, st & 15);
+				if trace {
+					println!("trace recv-block {}", now_us());
 				}
-				0x0F => {
-					println!("chat: {}", r.string(1 << 16).unwrap_or_default());
-					if trace {
-						println!("trace recv-chat {}", now_us());
-					}
+			} else if id == v.chat {
+				println!("chat: {}", r.string(1 << 16).unwrap_or_default());
+				if trace {
+					println!("trace recv-chat {}", now_us());
 				}
-				0x05 => println!("player entity {} spawned", r.varint().unwrap()),
-				0x2E => {
-					// Player List Item add: the name a client shows over the player's head
-					if r.varint().unwrap() == 0 {
-						for _ in 0..r.varint().unwrap() {
-							let _uuid = r.uuid().unwrap();
-							println!("player list adds {}", r.string(16).unwrap_or_default());
-							break;
-						}
-					}
+			} else if id == v.spawn_player {
+				println!("player entity {} spawned", r.varint().unwrap());
+			} else if id == v.player_list {
+				// Player List Item add: the name a client shows over the player's head
+				if r.varint().unwrap() == 0 && r.varint().unwrap() > 0 {
+					let _uuid = r.uuid().unwrap();
+					println!("player list adds {}", r.string(16).unwrap_or_default());
 				}
-				_ => {}
 			}
 		}
 		if !have_pos || last_step.elapsed() < Duration::from_millis(50) {
@@ -377,7 +480,7 @@ async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, s
 		if walked < walk {
 			x += 0.2;
 			walked += 1;
-			c.send(Packet::new(0x0D).f64(x).f64(y).f64(z).bool(true).build()).await?;
+			c.send(Packet::new(v.s_position).f64(x).f64(y).f64(z).bool(true).build()).await?;
 			if trace {
 				println!("trace send-move {x:.2} {}", now_us());
 			}
@@ -393,15 +496,28 @@ async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, s
 			if trace {
 				println!("trace send-break {}", now_us());
 			}
-			c.send(Packet::new(0x14).varint(0).pos(below).i8(1).build()).await?;
+			let dig = Packet::new(v.s_dig);
+			let dig = if v.old() { dig.i8(0) } else { dig.varint(0) };
+			c.send(dig.pos(below).i8(1).build()).await?;
+			let place = |at: BlockPos| {
+				let p = Packet::new(v.s_place).pos(at);
+				if v.old() {
+					// face up, an empty held item, cursor in sixteenths
+					p.i8(1).i16(-1).u8(8).u8(16).u8(8)
+				} else if v.protocol < 315 {
+					p.varint(1).varint(0).u8(8).u8(16).u8(8)
+				} else {
+					p.varint(1).varint(0).f32(0.5).f32(1.0).f32(0.5)
+				}
+			};
 			let under = BlockPos::new(below.x, below.y - 1, below.z);
-			c.send(Packet::new(0x1F).pos(under).varint(1).varint(0).f32(0.5).f32(1.0).f32(0.5).build()).await?;
+			c.send(place(under).build()).await?;
 			let tower = BlockPos::new(below.x + 1, below.y, below.z);
-			c.send(Packet::new(0x1F).pos(tower).varint(1).varint(0).f32(0.5).f32(1.0).f32(0.5).build()).await?;
+			c.send(place(tower).build()).await?;
 			if trace {
 				println!("trace send-chat {}", now_us());
 			}
-			c.send(Packet::new(0x02).string("built a block").build()).await?;
+			c.send(Packet::new(v.s_chat).string(&format!("built a block with protocol {protocol}")).build()).await?;
 			println!("broke ({}, {}, {}), placed it back and placed one on ({}, {}, {})", below.x, below.y, below.z, tower.x, tower.y, tower.z);
 			continue;
 		}
@@ -413,7 +529,7 @@ async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, s
 	println!("first chunk after {} ms, last chunk after {last_chunk_ms:.1} ms", first_chunk_ms.map(|m| format!("{m:.1}")).unwrap_or("-".into()));
 	let summary: Vec<String> = counts.iter().map(|(k, v)| format!("0x{k:02X}x{v}")).collect();
 	println!("packets: {}", summary.join(" "));
-	println!("chunks received: {}", counts.get(&0x20).copied().unwrap_or(0));
+	println!("chunks received: {}", counts.get(&(v.chunk as u8)).copied().unwrap_or(0));
 	Ok(())
 }
 

@@ -25,8 +25,9 @@ use vibe_mc_core::{ChunkSnapshot, Input};
 
 use crate::auth::{self, AuthMode, Cfb8, ServerKey};
 use crate::chunk;
-use crate::proto::{self, PROTOCOL_VERSION, Packet, Reader, VERSION_NAME, peek_varint, put_varint};
-use crate::session::Event;
+use crate::proto::{self, PROTOCOL_VERSION, Packet, Reader, peek_varint, put_varint};
+use crate::session::{Event, NetSink, PendingTeleport};
+use crate::version::{self, ChunkFormat, Sb, Version};
 
 /// Longest packet accepted from a client, the vanilla limit of 2^21 bytes.
 const MAX_PACKET: usize = 1 << 21;
@@ -68,6 +69,8 @@ pub enum Out {
 	Raw(Vec<u8>),
 	Compression(usize),
 	Encryption([u8; 16]),
+	/// the chunk layout of the client's version, set at login
+	Format(ChunkFormat),
 	Close,
 }
 
@@ -79,7 +82,7 @@ fn chat_text(s: &str) -> serde_json::Value {
 
 pub async fn serve(shared: Arc<Shared>) -> io::Result<()> {
 	let listener = TcpListener::bind(shared.config.bind).await?;
-	eprintln!("vibe-mc: listening on {} (Minecraft {VERSION_NAME}, protocol {PROTOCOL_VERSION}, TCP and WebSocket)", shared.config.bind);
+	eprintln!("vibe-mc: listening on {} (Minecraft Java {}, protocols {}, TCP and WebSocket)", shared.config.bind, version::RANGE_NAME, version::protocol_list());
 	loop {
 		let (stream, addr) = listener.accept().await?;
 		let _ = stream.set_nodelay(true);
@@ -284,6 +287,7 @@ fn frame_into(out: &mut Vec<u8>, payload: &[u8], cached: Option<&std::sync::Once
 async fn writer<W: AsyncWrite + Unpin>(mut w: W, mut rx: UnboundedReceiver<Out>) {
 	let mut threshold = None;
 	let mut cipher: Option<Cfb8> = None;
+	let mut format = ChunkFormat::V1_12;
 	let mut buf = Vec::with_capacity(1 << 16);
 	'outer: while let Some(first) = rx.recv().await {
 		let mut next = Some(first);
@@ -293,12 +297,13 @@ async fn writer<W: AsyncWrite + Unpin>(mut w: W, mut rx: UnboundedReceiver<Out>)
 			match msg {
 				Out::Packet(p) => frame_into(&mut buf, &p, None, threshold),
 				Out::Chunk(c) => {
-					let f = chunk::frame(&c);
+					let f = chunk::frame_as(&c, format);
 					frame_into(&mut buf, &f.payload, Some(&f.compressed), threshold);
 				}
 				Out::Raw(b) => buf.extend_from_slice(&b),
 				Out::Compression(t) => threshold = Some(t),
 				Out::Encryption(k) => cipher = Some(Cfb8::new(&k)),
+				Out::Format(f) => format = f,
 				Out::Close => {
 					if let Some(c) = &mut cipher {
 						c.encrypt(&mut buf[mark..]);
@@ -343,7 +348,7 @@ fn legacy_ping<R: AsyncRead + Unpin>(shared: &Shared, reader: &mut PacketReader<
 	let s = format!(
 		"\u{a7}1\0{}\0{}\0{}\0{}\0{}",
 		127,
-		VERSION_NAME,
+		version::RANGE_NAME,
 		shared.config.motd,
 		shared.online.load(Ordering::Relaxed),
 		shared.config.max_players
@@ -374,13 +379,19 @@ async fn handle<R: AsyncRead + Unpin>(shared: &Arc<Shared>, reader: &mut PacketR
 	let _host = r.string(255).map_err(bad)?;
 	let _port = r.u16().map_err(bad)?;
 	match r.varint().map_err(bad)? {
-		1 => status(shared, reader, tx).await,
+		1 => status(shared, reader, tx, protocol).await,
 		2 => login(shared, reader, tx, protocol, addr).await,
 		n => Err(io::Error::other(format!("handshake asks for state {n}"))),
 	}
 }
 
-async fn status<R: AsyncRead + Unpin>(shared: &Shared, reader: &mut PacketReader<R>, tx: &OutTx) -> io::Result<()> {
+async fn status<R: AsyncRead + Unpin>(shared: &Shared, reader: &mut PacketReader<R>, tx: &OutTx, protocol: i32) -> io::Result<()> {
+	// a supported client sees its own version, so the server list shows it as compatible; any
+	// other is told the range and shown as incompatible
+	let (vname, vproto) = match version::lookup(protocol) {
+		Some(v) => (v.name, v.protocol),
+		None => (version::RANGE_NAME, PROTOCOL_VERSION),
+	};
 	for _ in 0..2 {
 		let p = reader.next().await?;
 		let mut r = Reader::new(&p);
@@ -395,7 +406,7 @@ async fn status<R: AsyncRead + Unpin>(shared: &Shared, reader: &mut PacketReader
 					.map(|(name, uuid)| serde_json::json!({ "name": name, "id": proto::uuid_string(*uuid) }))
 					.collect();
 				let json = serde_json::json!({
-					"version": { "name": VERSION_NAME, "protocol": PROTOCOL_VERSION },
+					"version": { "name": vname, "protocol": vproto },
 					"players": { "max": shared.config.max_players, "online": shared.online.load(Ordering::Relaxed), "sample": sample },
 					"description": { "text": shared.config.motd },
 				});
@@ -410,6 +421,11 @@ async fn status<R: AsyncRead + Unpin>(shared: &Shared, reader: &mut PacketReader
 		}
 	}
 	Ok(())
+}
+
+fn unsupported_message(protocol: i32) -> String {
+	let names: Vec<&str> = version::SUPPORTED.iter().map(|v| v.name).collect();
+	format!("This server accepts Minecraft {} ({}); your client speaks protocol {protocol}.", version::RANGE_NAME, names.join(", "))
 }
 
 fn login_disconnect(tx: &OutTx, msg: &str) -> io::Error {
@@ -428,9 +444,9 @@ async fn login<R: AsyncRead + Unpin>(shared: &Arc<Shared>, reader: &mut PacketRe
 		return Err(io::Error::other("expected Login Start"));
 	}
 	let name = r.string(16).map_err(|e| io::Error::other(e.0))?;
-	if protocol != PROTOCOL_VERSION {
-		return Err(login_disconnect(tx, &format!("This server runs Minecraft {VERSION_NAME} (protocol {PROTOCOL_VERSION}); your client speaks protocol {protocol}.")));
-	}
+	let Some(ver) = version::lookup(protocol) else {
+		return Err(login_disconnect(tx, &unsupported_message(protocol)));
+	};
 	if !valid_name(&name) {
 		return Err(login_disconnect(tx, "Invalid player name"));
 	}
@@ -486,10 +502,18 @@ async fn login<R: AsyncRead + Unpin>(shared: &Arc<Shared>, reader: &mut PacketRe
 		reader.threshold = Some(t);
 	}
 	let _ = tx.send(Out::Packet(Packet::new(0x02).string(&proto::uuid_string(uuid)).string(&name).build()));
+	let _ = tx.send(Out::Format(ver.chunk));
 	let conn = shared.next_conn.fetch_add(1, Ordering::Relaxed);
-	eprintln!("vibe-mc: {name} ({}) joined from {addr}{}", proto::uuid_string(uuid), if must_auth { ", authenticated" } else { ", offline" });
-	shared.send(Event::Join { conn, name, uuid, properties, out: tx.clone() });
-	let res = play(shared, reader, tx, conn).await;
+	eprintln!(
+		"vibe-mc: {name} ({}) joined from {addr} with Minecraft {} (protocol {protocol}){}",
+		proto::uuid_string(uuid),
+		ver.name,
+		if must_auth { ", authenticated" } else { ", offline" }
+	);
+	let teleport = Arc::new(Mutex::new(None));
+	let sink = NetSink::new(tx.clone(), ver, teleport.clone());
+	shared.send(Event::Join { conn, name, uuid, properties, sink });
+	let res = play(shared, reader, tx, conn, ver, &teleport).await;
 	shared.send(Event::Leave { conn });
 	res
 }
@@ -499,54 +523,87 @@ enum Parsed {
 	KeepAlive(i64),
 }
 
-fn parse_play(p: &[u8]) -> proto::Result<Option<Parsed>> {
+/// Reads one play packet of version `v` into the 1.12.2 model. A 1.8 client has no Teleport
+/// Confirm; its echo of a teleport's position confirms it instead, so the core sees the same
+/// sequence from every version.
+fn parse_play(v: &Version, p: &[u8], teleport: &Mutex<Option<PendingTeleport>>) -> proto::Result<Vec<Parsed>> {
 	let mut r = Reader::new(p);
 	let id = r.varint()?;
-	Ok(Some(Parsed::Input(match id {
-		0x00 => Input::TeleportConfirm(r.varint()?),
-		0x02 => Input::Chat(r.string(256)?),
-		0x03 => match r.varint()? {
-			0 => Input::Respawn,
-			_ => return Ok(None),
+	let Some(kind) = usize::try_from(id).ok().and_then(|i| v.sb.get(i).copied().flatten()) else { return Ok(Vec::new()) };
+	let old = v.is_1_8();
+	let one = |i: Input| Ok(vec![Parsed::Input(i)]);
+	match kind {
+		Sb::TeleportConfirm => one(Input::TeleportConfirm(r.varint()?)),
+		Sb::Chat => one(Input::Chat(r.string(v.chat_max())?)),
+		Sb::ClientStatus => match r.varint()? {
+			0 => one(Input::Respawn),
+			_ => Ok(Vec::new()),
 		},
-		0x04 => {
+		Sb::Settings => {
 			let _locale = r.string(16)?;
-			Input::ViewDistance(r.i8()? as i32)
+			one(Input::ViewDistance(r.i8()? as i32))
 		}
-		0x07 => {
+		Sb::Click => {
 			let window = r.u8()?;
 			let slot = r.i16()?;
 			let button = r.i8()?;
 			let action = r.i16()?;
-			let mode = r.varint()?;
-			Input::Click { window, slot, button, action, mode }
+			let mode = if old { r.i8()? as i32 } else { r.varint()? };
+			one(Input::Click { window, slot, button, action, mode })
 		}
-		0x08 => Input::CloseWindow,
-		0x0B => return Ok(Some(Parsed::KeepAlive(r.i64()?))),
-		0x0C => Input::Ground(r.bool()?),
-		0x0D => Input::Move { x: r.f64()?, y: r.f64()?, z: r.f64()?, on_ground: r.bool()? },
-		0x0E => Input::MoveLook { x: r.f64()?, y: r.f64()?, z: r.f64()?, yaw: r.f32()?, pitch: r.f32()?, on_ground: r.bool()? },
-		0x0F => Input::Look { yaw: r.f32()?, pitch: r.f32()?, on_ground: r.bool()? },
-		0x14 => {
-			let status = r.varint()?;
+		Sb::CloseWindow => one(Input::CloseWindow),
+		Sb::KeepAlive => Ok(vec![Parsed::KeepAlive(if v.long_keep_alive() { r.i64()? } else { r.varint()? as i64 })]),
+		Sb::Ground => one(Input::Ground(r.bool()?)),
+		Sb::Position => one(Input::Move { x: r.f64()?, y: r.f64()?, z: r.f64()?, on_ground: r.bool()? }),
+		Sb::PositionLook => {
+			let (x, y, z) = (r.f64()?, r.f64()?, r.f64()?);
+			let mv = Parsed::Input(Input::MoveLook { x, y, z, yaw: r.f32()?, pitch: r.f32()?, on_ground: r.bool()? });
+			if old {
+				let mut t = teleport.lock().unwrap();
+				if let Some(pt) = *t
+					&& (pt.x - x).abs() < 1e-3
+					&& (pt.y - y).abs() < 1e-3
+					&& (pt.z - z).abs() < 1e-3
+				{
+					*t = None;
+					return Ok(vec![Parsed::Input(Input::TeleportConfirm(pt.id)), mv]);
+				}
+			}
+			Ok(vec![mv])
+		}
+		Sb::Look => one(Input::Look { yaw: r.f32()?, pitch: r.f32()?, on_ground: r.bool()? }),
+		Sb::Dig => {
+			let status = if old { r.i8()? as i32 } else { r.varint()? };
 			let pos = r.pos()?;
 			let _face = r.i8()?;
-			Input::Dig { status, pos }
+			one(Input::Dig { status, pos })
 		}
-		0x15 => {
+		Sb::EntityAction => {
 			let _eid = r.varint()?;
 			match r.varint()? {
-				0 => Input::Sneak(true),
-				1 => Input::Sneak(false),
-				_ => return Ok(None),
+				0 => one(Input::Sneak(true)),
+				1 => one(Input::Sneak(false)),
+				_ => Ok(Vec::new()),
 			}
 		}
-		0x1A => Input::HeldItem(r.i16()?),
-		0x1B => Input::Creative { slot: r.i16()?, item: r.slot()? },
-		0x1D => Input::Swing { offhand: r.varint()? == 1 },
-		0x1F => Input::Place { pos: r.pos()?, face: r.varint()?, offhand: r.varint()? == 1 },
-		_ => return Ok(None),
-	})))
+		Sb::HeldItem => one(Input::HeldItem(r.i16()?)),
+		Sb::Creative => one(Input::Creative { slot: r.i16()?, item: r.slot()? }),
+		Sb::Swing => one(Input::Swing { offhand: !old && r.varint()? == 1 }),
+		Sb::Place => {
+			let pos = r.pos()?;
+			if old {
+				// face 255 at (-1, -1, -1) is 1.8's use-item, not a placement
+				let face = r.u8()?;
+				if face == 255 {
+					return Ok(Vec::new());
+				}
+				one(Input::Place { pos, face: face as i32, offhand: false })
+			} else {
+				let face = r.varint()?;
+				one(Input::Place { pos, face, offhand: r.varint()? == 1 })
+			}
+		}
+	}
 }
 
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(15);
@@ -554,7 +611,7 @@ const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Reads play packets for the game thread. Keep alive is answered here: it is a property of the
 /// connection, and the game never sees it.
-async fn play<R: AsyncRead + Unpin>(shared: &Shared, reader: &mut PacketReader<R>, tx: &OutTx, conn: u64) -> io::Result<()> {
+async fn play<R: AsyncRead + Unpin>(shared: &Shared, reader: &mut PacketReader<R>, tx: &OutTx, conn: u64, v: &'static Version, teleport: &Mutex<Option<PendingTeleport>>) -> io::Result<()> {
 	let mut timer = tokio::time::interval(KEEPALIVE_EVERY);
 	timer.tick().await;
 	let mut outstanding: Option<(i64, std::time::Instant)> = None;
@@ -564,27 +621,36 @@ async fn play<R: AsyncRead + Unpin>(shared: &Shared, reader: &mut PacketReader<R
 			_ = timer.tick() => {
 				match outstanding {
 					Some((_, at)) if at.elapsed() > KEEPALIVE_TIMEOUT => {
-						let _ = tx.send(Out::Packet(Packet::new(0x1A).chat(&chat_text("Timed out")).build()));
+						let _ = tx.send(Out::Packet(Packet::new(v.cb.disconnect).chat(&chat_text("Timed out")).build()));
 						return Err(io::Error::other("keep alive timed out"));
 					}
 					Some(_) => {}
 					None => {
-						let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+						let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+						// before 1.12.2 the id is a VarInt, so it has to fit in an i32
+						let id = if v.long_keep_alive() { ms } else { ms & 0x7FFF_FFFF };
+						let p = Packet::new(v.cb.keep_alive);
+						let p = if v.long_keep_alive() { p.i64(id) } else { p.varint(id as i32) };
 						outstanding = Some((id, std::time::Instant::now()));
-						let _ = tx.send(Out::Packet(Packet::new(0x1F).i64(id).build()));
+						let _ = tx.send(Out::Packet(p.build()));
 					}
 				}
 				continue;
 			}
 		};
-		match parse_play(&p) {
-			Ok(Some(Parsed::Input(input))) => shared.send(Event::Input { conn, input }),
-			Ok(Some(Parsed::KeepAlive(k))) => {
-				if matches!(outstanding, Some((id, _)) if id == k) {
-					outstanding = None;
+		match parse_play(v, &p, teleport) {
+			Ok(parsed) => {
+				for x in parsed {
+					match x {
+						Parsed::Input(input) => shared.send(Event::Input { conn, input }),
+						Parsed::KeepAlive(k) => {
+							if matches!(outstanding, Some((id, _)) if id == k) {
+								outstanding = None;
+							}
+						}
+					}
 				}
 			}
-			Ok(None) => {}
 			Err(e) => return Err(io::Error::other(format!("bad play packet 0x{:02X}: {e}", p.first().copied().unwrap_or(0)))),
 		}
 	}
@@ -612,8 +678,9 @@ pub async fn serve_vlan(shared: Arc<Shared>, url: String, room: String, name: St
 		vlan::encode_txt(&[
 			("game", "minecraft".into()),
 			("edition", "java".into()),
-			("version", VERSION_NAME.into()),
+			("version", version::RANGE_NAME.into()),
 			("protocol", PROTOCOL_VERSION.to_string()),
+			("protocols", version::protocol_list()),
 			("motd", s.config.motd.clone()),
 			("players", s.online.load(Ordering::Relaxed).to_string()),
 			("max", s.config.max_players.to_string()),
