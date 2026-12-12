@@ -97,6 +97,9 @@ interface CoverageEntry {
 	handler: CoverageHandler;
 	// a forward only re-dispatches the untouched frame, so it is safe on x64 too
 	forward?: boolean;
+	// the handler reads arguments with arg()/arg64() and returns with ret()/ret64()
+	// or sets the registers itself, so it also runs for x64 callers
+	x64?: boolean;
 }
 
 // keyed by function name first: the dispatcher probes this map on every HLE
@@ -120,6 +123,17 @@ export function defCdecl(
 	handler: CoverageHandler
 ): void {
 	register(dll, fn, { argc: 0, cdecl: true, handler });
+}
+
+// stdcall export whose handler is also valid for x64 callers (x64 unwind data,
+// pure argument and memory work); argc only matters on x86
+export function defBoth(
+	dll: string | readonly string[],
+	fn: string | readonly string[],
+	argc: number,
+	handler: CoverageHandler
+): void {
+	register(dll, fn, { argc, cdecl: false, handler, x64: true });
 }
 
 // export with the same arguments as another one (a wrapper or an ordinal alias)
@@ -186,7 +200,7 @@ export async function runCoverage(
 ): Promise<void> {
 	// the handlers build x86 stack frames for the exports they call (callHle); an
 	// x64 caller keeps the behaviour it had before this table existed
-	if (!entry.forward && host.isX64Cpu(cpu)) {
+	if (!entry.forward && !entry.x64 && host.isX64Cpu(cpu)) {
 		host.unresolvedImport(cpu, dll, fn, entry.cdecl);
 		return;
 	}

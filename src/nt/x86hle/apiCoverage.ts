@@ -18,6 +18,8 @@ import './coverageShell32';
 import './coverageGdiMeta';
 import './coverageAtl';
 import './coverageForwards';
+import './coverageWin9xThunks';
+import './coverageX64Unwind';
 
 export { listCoverage, lookupCoverage, runCoverage, setCoverageEnabled } from './apiCoverageCore';
 export type { CoverageHost } from './apiCoverageCore';
