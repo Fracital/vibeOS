@@ -65,9 +65,14 @@ fn real_main() -> i32 {
 			"--frames" => frames = args.remove(0).parse().unwrap_or(0),
 			"--gl" => gl_kind = args.remove(0),
 			"--fps-window" => {
+				// frames A:B, or tA:tB in ms after the first frame (the run stops at tB)
 				let w = args.remove(0);
 				let (a, b) = w.split_once(':').unwrap_or(("0", "0"));
-				fps_window = Some((a.parse().unwrap_or(0), b.parse().unwrap_or(0)));
+				let p = |x: &str| match x.strip_prefix('t') {
+					Some(ms) => (1u64 << 63) | ms.parse::<u64>().unwrap_or(0),
+					None => x.parse().unwrap_or(0),
+				};
+				fps_window = Some((p(a), p(b)));
 			}
 			"--audio-wav" => audio_wav = Some(args.remove(0)),
 			"--audio-pulse" => audio_wav = Some(String::from("pulse:")),
@@ -79,8 +84,14 @@ fn real_main() -> i32 {
 			}
 			"--input" => {
 				for item in args.remove(0).split(';').filter(|s| !s.is_empty()) {
+					// "t<ms>:" fires that many ms after the first frame, so clicks do not depend on fps
 					if let Some((f, act)) = item.split_once(':') {
-						input.push((f.trim().parse().unwrap_or(0), act.to_string()));
+						let f = f.trim();
+						let key = match f.strip_prefix('t') {
+							Some(ms) => (1u64 << 63) | ms.parse::<u64>().unwrap_or(0),
+							None => f.parse().unwrap_or(0),
+						};
+						input.push((key, act.to_string()));
 					}
 				}
 			}
@@ -154,18 +165,39 @@ fn real_main() -> i32 {
 		b.borrow_mut().trace_frame = std::env::var("VIBE_JVM_GL_TRACE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
 		if !dump.is_empty() || !input.is_empty() || fps_window.is_some() {
 			let mut win_start = 0u64;
+			let mut win_frame = 0u64;
+			let mut fps_window = fps_window;
+			let mut input = input;
 			b.borrow_mut().on_frame = Some(Box::new(move |br| {
 				if let Some((fa, fb)) = fps_window {
-					if br.frame_count == fa {
+					let t = br.first_frame_at.map(|t| (vibe_jvm::clock::nanos() - t) / 1_000_000).unwrap_or(0);
+					let timed = fa >> 63 == 1;
+					let hit = |k: u64| if timed { t >= (k & !(1u64 << 63)) } else { br.frame_count == k };
+					if win_start == 0 && hit(fa) {
 						win_start = vibe_jvm::clock::nanos();
+						win_frame = br.frame_count;
 					}
-					if br.frame_count == fb && win_start > 0 {
+					if win_start > 0 && hit(fb) {
 						let s = (vibe_jvm::clock::nanos() - win_start) as f64 / 1e9;
-						eprintln!("[vibe-jvm] fps frames {fa}..{fb}: {:.2} ({:.1} s)", (fb - fa) as f64 / s, s);
+						let n = br.frame_count - win_frame;
+						eprintln!("[vibe-jvm] fps window: {n} frames in {s:.1} s = {:.2} fps", n as f64 / s);
+						win_start = 0;
+						fps_window = None;
+						br.close_requested = true;
+						br.frame_limit = br.frame_count + 1;
 					}
 				}
-				for (n, act) in &input {
-					if br.frame_count != *n {
+				let since_first = br.first_frame_at.map(|t| (vibe_jvm::clock::nanos() - t) / 1_000_000).unwrap_or(0);
+				for (n, act) in input.iter_mut() {
+					if *n == u64::MAX {
+						continue;
+					}
+					if *n >> 63 == 1 {
+						if since_first < (*n & !(1u64 << 63)) {
+							continue;
+						}
+						*n = u64::MAX;
+					} else if br.frame_count != *n {
 						continue;
 					}
 					let parts: Vec<&str> = act.split(':').collect();
