@@ -70,6 +70,9 @@ function canShareMemory(): boolean {
 // pool Workers for tile conversion: the page thread and the machine Worker keep a core each; 8 is
 // where a 1080p frame stopped getting faster in rust/crates/vibe-dev/tests/wasm_threads
 function poolThreads(): number {
+	// a measurement override (tooling/probe-vibebox-render.mjs --threads)
+	const forced = Number((globalThis as { __vibeRustPoolThreads?: number }).__vibeRustPoolThreads);
+	if (forced >= 1) return Math.min(16, Math.floor(forced));
 	const cores = navigator.hardwareConcurrency || 4;
 	return Math.max(1, Math.min(8, cores - 2));
 }
@@ -108,6 +111,8 @@ export interface RustHostStats {
 	guestWindows: number;
 	streamedPacks: number;
 	streamedBytes: number;
+	// the guest takes PS/2 mouse motion
+	mouseReporting: boolean;
 }
 
 type DiskPart = { type: 'diskVext'; drive: number; map: ArrayBuffer } | { type: 'diskWhole'; drive: number; bytes: ArrayBuffer };
@@ -168,7 +173,7 @@ export class VibeRustSession implements VmSession {
 	private text = '';
 	private lastPreview: string | null = null;
 	private lastScreenshot: string | null = null;
-	private host: RustHostStats = { render: null, hostFps: 0, paintMs: 0, tilesPerFrame: 0, guestWindows: 0, streamedPacks: 0, streamedBytes: 0 };
+	private host: RustHostStats = { render: null, hostFps: 0, paintMs: 0, tilesPerFrame: 0, guestWindows: 0, streamedPacks: 0, streamedBytes: 0, mouseReporting: false };
 	private paintWindow = { frames: 0, ms: 0, tiles: 0, since: performance.now() };
 	private paintedFrames = 0;
 	// one canvas per guest top-level window over the screen canvas, from the list the worker reads
@@ -303,6 +308,7 @@ export class VibeRustSession implements VmSession {
 				this.totalInstructions = ev.totalInstructions;
 				this.text = ev.text;
 				this.host.render = ev.render;
+				this.host.mouseReporting = ev.mouseReporting;
 				this.publishStats();
 				break;
 			case 'windows':
@@ -678,6 +684,13 @@ export class VibeRustSession implements VmSession {
 	// frames with at least one changed tile painted since start (the perf overlay's guest fps)
 	getPaintedFrames(): number {
 		return this.paintedFrames;
+	}
+
+	// measurement: ms per full-screen conversion on the tile path and on the old full-frame path
+	benchConversion(n = 30): Promise<Extract<RustWorkerEvent, { type: 'bench' }>> {
+		const done = this.waitFor('bench') as Promise<Extract<RustWorkerEvent, { type: 'bench' }>>;
+		this.send({ type: 'bench', n });
+		return done;
 	}
 
 	getRenderStats(): RustHostStats {

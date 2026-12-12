@@ -5,8 +5,8 @@
 // the desktop shell and hot reloads stay out of the numbers.
 //
 //   node tooling/probe-vibebox-render.mjs --base http://127.0.0.1:4471
-//     [--os msdos,win31,winxp] [--engine rust,ts,rust-single] [--rounds 3] [--warm 8] [--seconds 10]
-//     [--size 1024x768] [--json out.json] [--shots DIR] [--cdp-port 9714]
+//     [--os msdos,win31,winxp] [--engine rust,ts,rust-single,rust-1t] [--rounds 3] [--warm 8] [--seconds 10]
+//     [--size 1024x768] [--json out.json] [--shots DIR] [--cdp-port 9714] [--repaint]
 //
 // Rounds rotate the order of (os, engine) pairs so neither engine always runs first or on a
 // warmer cache; each pair runs in a fresh page of one browser. Every sample records the load
@@ -17,6 +17,7 @@
 //   convertMs  Rust: mean ms in the machine Worker for present + convert + copy per frame
 //   mips       guest instructions per second
 //   engine     which engine ran it (a Rust run can fall back to TS) and the tile threads
+//   bench      Rust: ms per full screen on the tile path (8 or 1 threads) and the old full-frame path
 //   lit        share of non-black pixels in a screenshot after the warmup (0 is a black screen)
 // Run under /home/dev/.cache/vibeos-coord/slot browser.
 import fs from 'node:fs';
@@ -39,8 +40,13 @@ const [width, height] = option('--size', '1024x768').split('x').map(Number);
 const jsonOut = option('--json', null);
 const shots = option('--shots', null);
 const cdpPort = Number(option('--cdp-port', '9714'));
-// rust-single: the Rust engine with the per-window canvases off (the single screen canvas)
+// rust-single: the Rust engine with the per-window canvases off (the single screen canvas);
+// rust-1t: one tile thread instead of the pool
 const windowsOff = (engine) => engine === 'rust-single';
+const oneThread = (engine) => engine === 'rust-1t';
+// --repaint: the page asks for a full repaint every 100 ms while sampling, so every engine variant
+// converts and paints whole screens (an idle desktop changes no tile and measures nothing)
+const repaint = args.includes('--repaint');
 const readyTimeoutMs = Number(option('--ready-timeout', '180')) * 1000;
 
 const presetKey = (o) => (o.startsWith('vibedos-') ? o : `vibedos-${o}`);
@@ -62,6 +68,7 @@ const startScript = (preset, engine) => `(async()=>{
 	const tick=()=>{b.raf++;requestAnimationFrame(tick);};
 	requestAnimationFrame(tick);
 	let session;
+	if(${oneThread(engine)})globalThis.__vibeRustPoolThreads=1;
 	if(${JSON.stringify(engine)}.startsWith('rust')){
 		const m=await import('/src/dom/vibebox/vibeRustEngine.ts');
 		session=new m.VibeRustSession(cfg);
@@ -156,8 +163,11 @@ const runOne = async (endpoint, preset, engine, round) => {
 	}
 	await pause(warmMs);
 	const a = await page.eval(sampleScript);
+	if (repaint) await page.eval(`window.__repaint=setInterval(()=>{const s=window.__probeSession;if(s&&s.getActiveEngine&&s.getActiveEngine()==='rust')s.send({type:'invalidate'});},100)`);
 	await wiggle(page, sampleMs);
 	const b = await page.eval(sampleScript);
+	if (repaint) await page.eval('clearInterval(window.__repaint)');
+	if (b.engine === 'rust') result.bench = await page.eval('window.__probeSession.benchConversion(30)').catch((e) => String(e));
 	result.load.push(loadavg());
 	const secs = (b.t - a.t) / 1000;
 	result.engineUsed = b.engine;
@@ -194,7 +204,8 @@ try {
 	for (let r = 0; r < rounds; r++) {
 		const order = pairs.map((_, i) => pairs[(i + r) % pairs.length]);
 		for (const [preset, engine] of order) {
-			const res = await runOne(browser.endpoint, preset, engine, r);
+			// one failed run (a dev server reload, a page crash) is recorded and the rounds go on
+			const res = await runOne(browser.endpoint, preset, engine, r).catch((err) => ({ os: preset, engine, round: r, error: String(err) }));
 			results.push(res);
 			console.log(JSON.stringify(res));
 		}

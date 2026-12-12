@@ -22,7 +22,9 @@ export type RustWorkerRequest =
 	// the page drew the last frame message; the worker may send the next
 	| { type: 'ack' }
 	// the canvas lost its pixels: the next frame lists every tile
-	| { type: 'invalidate' };
+	| { type: 'invalidate' }
+	// measurement: n full-screen conversions on the tile path, and n on the old full-frame path
+	| { type: 'bench'; n: number };
 
 export interface RustRenderStats {
 	// pool threads converting tiles (1 on the single-threaded build)
@@ -47,11 +49,15 @@ export type RustWorkerEvent =
 	// count tiles: rects holds x, y, w, h per tile (Uint16), pixels their R, G, B, A rows packed
 	// one after another, w * h * 4 bytes each
 	| { type: 'frame'; width: number; height: number; count: number; rects: ArrayBuffer; pixels: ArrayBuffer }
-	| { type: 'stats'; totalInstructions: number; halted: boolean; text: string; render: RustRenderStats }
+	// mouseReporting: the guest enabled PS/2 mouse reporting (motion is dropped until it does)
+	| { type: 'stats'; totalInstructions: number; halted: boolean; mouseReporting: boolean; text: string; render: RustRenderStats }
 	// the guest's window list, front to back, whenever it changes (era null: no list found)
 	| { type: 'windows'; era: GuestWindowEra | null; windows: GuestWindowInfo[] }
 	// packs a streamed disk fetched since the last report, for the progress line
 	| { type: 'diskFetch'; drive: number; packs: number; bytes: number; ms: number }
+	// ms per full screen: tiles = present (all tiles listed) + convert_batch + copy out of the atlas,
+	// frame = vibe_get_framebuffer (one full RGBA frame, the path before the tile display) + copy
+	| { type: 'bench'; width: number; height: number; tiles: number; tileMs: number; frameMs: number; threads: number }
 	| { type: 'error'; message: string; panic: string };
 
 // machine worker to each pool worker, as in rust/crates/vibe-dev/src/pool.rs: first this setup

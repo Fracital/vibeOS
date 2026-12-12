@@ -38,10 +38,14 @@ interface CoreExports {
 	vibe_display_present(h: number): number;
 	vibe_display_convert_batch(h: number, first: number, count: number): number;
 	vibe_display_invalidate(h: number): void;
+	vibe_get_framebuffer(h: number): number;
+	vibe_get_screen_width(h: number): number;
+	vibe_get_screen_height(h: number): number;
 	vibe_guest_windows(h: number, scan: number): number;
 	vibe_guest_windows_json(h: number): number;
 	vibe_send_key(h: number, scancode: number, pressed: number): void;
 	vibe_send_mouse(h: number, x: number, y: number, buttons: number): void;
+	vibe_mouse_reporting(h: number): number;
 	vibe_text_screen(h: number): number;
 	vibe_text_len(h: number): number;
 	vibe_last_error(h: number): number;
@@ -309,6 +313,39 @@ function present(): void {
 	post({ type: 'frame', width, height, count: n, rects: rects.buffer, pixels: pixels.buffer }, [rects.buffer, pixels.buffer]);
 }
 
+// full-screen conversion cost of the tile path against the full-frame path the page used before
+function bench(n: number): void {
+	const ex = x!;
+	let tiles = 0;
+	const t0 = performance.now();
+	for (let i = 0; i < n; i++) {
+		ex.vibe_display_invalidate(h);
+		const count = ex.vibe_display_present(h);
+		tiles = count;
+		const dv = new DataView(mem());
+		const atlas = dv.getUint32(header + OFF_ATLAS, true);
+		const out = new Uint8Array(BATCH * SLOT_BYTES);
+		for (let first = 0; first < count; first += BATCH) {
+			const done = ex.vibe_display_convert_batch(h, first, BATCH);
+			out.set(new Uint8Array(mem(), atlas, done * SLOT_BYTES));
+		}
+		dv.setUint32(header + OFF_CONSUMED, dv.getUint32(header + OFF_SEQ, true), true);
+	}
+	const t1 = performance.now();
+	let width = 0;
+	let height = 0;
+	for (let i = 0; i < n; i++) {
+		const ptr = ex.vibe_get_framebuffer(h) >>> 0;
+		width = ex.vibe_get_screen_width(h);
+		height = ex.vibe_get_screen_height(h);
+		new Uint8ClampedArray(mem(), ptr, width * height * 4).slice();
+	}
+	const t2 = performance.now();
+	// the next real frame repaints everything, so the page never misses tiles the bench consumed
+	ex.vibe_display_invalidate(h);
+	post({ type: 'bench', width, height, tiles, tileMs: (t1 - t0) / n, frameMs: (t2 - t1) / n, threads });
+}
+
 function pollWindows(now: number): void {
 	if (now - lastWindowsPoll < WINDOWS_POLL_MS) return;
 	lastWindowsPoll = now;
@@ -346,7 +383,7 @@ function stats(now: number): void {
 	win.convertMs = 0;
 	win.runMs = 0;
 	const text = str(ex.vibe_text_screen(h), ex.vibe_text_len(h));
-	post({ type: 'stats', totalInstructions: insns, halted: ex.vibe_is_halted(h) !== 0, text, render });
+	post({ type: 'stats', totalInstructions: insns, halted: ex.vibe_is_halted(h) !== 0, mouseReporting: ex.vibe_mouse_reporting(h) !== 0, text, render });
 }
 
 // a MessageChannel post runs the next slice right after pending messages, without the 4 ms clamp
@@ -427,6 +464,9 @@ self.onmessage = async (ev: MessageEvent<RustWorkerRequest>): Promise<void> => {
 				break;
 			case 'ack':
 				inflight = false;
+				break;
+			case 'bench':
+				if (x && h) bench(msg.n);
 				break;
 			case 'invalidate':
 				if (x && h) x.vibe_display_invalidate(h);

@@ -584,6 +584,16 @@ pub unsafe extern "C" fn vibe_send_mouse(h: *mut Host, x: i32, y: i32, buttons: 
 	m.mouse(x, y, buttons as u8);
 }
 
+/// 1 when the guest has PS/2 mouse reporting on, so vibe_send_mouse motion reaches it; 0 when the
+/// guest never enabled the aux port (motion is dropped, as on real hardware).
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_mouse_reporting(h: *mut Host) -> u32 {
+	unsafe { host(h) }.and_then(|h| h.machine.as_ref()).map(|m| m.board.hw.chip.aux_reporting() as u32).unwrap_or(0)
+}
+
 /// The text screen as ASCII lines when the guest is in a text mode (empty otherwise); returns a
 /// pointer to vibe_text_len bytes, valid until the next call.
 ///
