@@ -1,0 +1,11 @@
+{
+	"os": "winxp",
+	"edits": [
+		{
+			"op": "service-start",
+			"service": "wuauserv",
+			"start": 4,
+			"why": "Windows Update has no network path to Microsoft from the guest; every scan ends in a timeout"
+		}
+	]
+}

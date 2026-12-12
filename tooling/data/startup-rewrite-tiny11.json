@@ -1,0 +1,67 @@
+{
+	"os": "tiny11",
+	"edits": [
+		{
+			"op": "reg-dword",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows\\CurrentVersion\\DriverSearching",
+			"value": "SearchOrderConfig",
+			"data": 0,
+			"why": "stops the driver search through Windows Update for devices without an inbox driver (RTL8029 on 8.1, 10 and 11, the VMMDev on 8.1 and 10); 0 is the never-search setting of Device Installation Settings"
+		},
+		{
+			"op": "service-start",
+			"service": "UsoSvc",
+			"start": 4,
+			"why": "Update Orchestrator starts a scan on every logon; the guest has no route to Windows Update, so it only burns guest CPU and disk"
+		},
+		{
+			"op": "service-start",
+			"service": "WaaSMedicSvc",
+			"start": 4,
+			"why": "Windows Update Medic re-enables update components that are switched off here"
+		},
+		{
+			"op": "service-start",
+			"service": "BITS",
+			"start": 4,
+			"why": "Background Intelligent Transfer only serves Windows Update and Store downloads, which cannot reach Microsoft from the guest"
+		},
+		{
+			"op": "service-start",
+			"service": "DPS",
+			"start": 4,
+			"why": "Diagnostic Policy runs troubleshooter scans after logon and can raise problem notifications"
+		},
+		{
+			"op": "service-start",
+			"service": "WdiServiceHost",
+			"start": 4,
+			"why": "Diagnostic Service Host, started by DPS"
+		},
+		{
+			"op": "service-start",
+			"service": "WerSvc",
+			"start": 4,
+			"why": "Error Reporting queues and shows crash dialogs; nothing can be sent from the guest"
+		},
+		{
+			"op": "service-start",
+			"service": "CDPSvc",
+			"start": 4,
+			"why": "Connected Devices Platform looks for phones and other PCs to pair with at logon"
+		},
+		{
+			"op": "service-start",
+			"service": "lfsvc",
+			"start": 4,
+			"why": "Geolocation has no sensors to read"
+		},
+		{
+			"op": "service-start",
+			"service": "defragsvc",
+			"start": 4,
+			"why": "Optimize Drives would rewrite the disk overlay"
+		}
+	]
+}

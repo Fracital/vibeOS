@@ -1,0 +1,19 @@
+{
+	"os": "tiny10",
+	"edits": [
+		{
+			"op": "reg-dword",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows\\CurrentVersion\\DriverSearching",
+			"value": "SearchOrderConfig",
+			"data": 0,
+			"why": "stops the driver search through Windows Update for devices without an inbox driver (RTL8029 on 8.1, 10 and 11, the VMMDev on 8.1 and 10); 0 is the never-search setting of Device Installation Settings"
+		},
+		{
+			"op": "service-start",
+			"service": "wuauserv",
+			"start": 4,
+			"why": "Windows Update has no network path to Microsoft from the guest; every scan ends in a timeout"
+		}
+	]
+}
