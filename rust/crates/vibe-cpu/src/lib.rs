@@ -98,6 +98,17 @@ pub trait Bus {
 
 	fn io_write(&mut self, _port: u16, _size: u8, _value: u32) {}
 
+	/// RDMSR of a device MSR (x2APIC 0x800-0x83F, Hyper-V 0x40000000-0x400000FF,
+	/// IA32_TSC_DEADLINE); None keeps the CPU's own stored value.
+	fn msr_read(&mut self, _idx: u32) -> Option<u64> {
+		None
+	}
+
+	/// WRMSR of a device MSR; false stores the value in the CPU for RDMSR to return.
+	fn msr_write(&mut self, _idx: u32, _value: u64) -> bool {
+		false
+	}
+
 	/// The HLE trap `FE 38 id`: RIP already points past it. False raises #UD.
 	fn callback(&mut self, _cpu: &mut Cpu, _id: u8) -> bool {
 		false

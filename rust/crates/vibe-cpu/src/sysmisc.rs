@@ -6,6 +6,16 @@ use iced_x86::{Mnemonic, OpKind, Register};
 use super::super::*;
 use crate::system::*;
 
+const MSR_SPEC_CTRL: u32 = 0x48;
+const MSR_PRED_CMD: u32 = 0x49;
+const MSR_BIOS_SIGN_ID: u32 = 0x8B;
+const MSR_MTRRCAP: u32 = 0xFE;
+const MSR_ARCH_CAPABILITIES: u32 = 0x10A;
+const MSR_MISC_ENABLE: u32 = 0x1A0;
+const MSR_MTRR_DEF_TYPE: u32 = 0x2FF;
+const MSR_TSC_DEADLINE: u32 = 0x6E0;
+const MSR_TSC_AUX: u32 = 0xC000_0103;
+
 impl<'a, B: Bus> Ctx<'a, B> {
 	/// The TSS I/O permission bitmap check for CPL > IOPL and V86 mode.
 	fn check_io(&mut self, port: u16, size: u8) -> Result<(), Fault> {
@@ -233,12 +243,20 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			Register::CR0 => self.write_cr0(v),
 			Register::CR2 => self.cpu.sys.cr2 = v,
 			Register::CR3 => {
+				// with CR4.PCIDE, bit 63 asks to keep the TLB and is not stored; the TLB has no
+				// PCID tags, so non-global entries are dropped either way
+				let v = if self.cpu.sys.cr4 & CR4_PCIDE != 0 { v & !(1 << 63) } else { v };
 				self.cpu.sys.cr3 = v;
-				self.cpu.sys.flush_tlb();
+				self.cpu.sys.flush_tlb_nonglobal();
 			}
 			Register::CR4 => {
+				let old = self.cpu.sys.cr4;
 				self.cpu.sys.cr4 = v;
-				self.cpu.sys.flush_tlb();
+				// paging-mode bits change how every entry was walked; clearing PGE drops the
+				// global pages too
+				if (old ^ v) & (CR4_PSE | CR4_PAE | CR4_PGE | CR4_PCIDE | CR4_SMEP | CR4_SMAP) != 0 {
+					self.cpu.sys.flush_tlb();
+				}
 			}
 			Register::CR8 => self.cpu.sys.cr8 = v & 0xF,
 			_ => return Err(fault(vector::UD)),
@@ -414,15 +432,35 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		}
 	}
 
+	/// MSRs the machine models (x2APIC registers 0x800-0x83F, the Hyper-V range
+	/// 0x40000000-0x400000FF, IA32_TSC_DEADLINE) go to the bus first.
+	fn device_msr(idx: u32) -> bool {
+		matches!(idx, 0x800..=0x83F | 0x4000_0000..=0x4000_00FF | MSR_TSC_DEADLINE)
+	}
+
 	fn rdmsr(&mut self, idx: u32) -> u64 {
+		if Self::device_msr(idx) {
+			if let Some(v) = self.bus.msr_read(idx) {
+				return v;
+			}
+		}
 		let s = &self.cpu.sys;
+		// read-only capability MSRs and the reset values of the stored ones, as the vibeDOS
+		// MSR bank reports them
+		let stored = |d: u64| *s.msrs.get(&idx).unwrap_or(&d);
 		match idx {
 			0x10 => s.tsc.wrapping_add(s.icount),
 			0x1B => s.apic_base,
+			MSR_PRED_CMD => 0,
+			MSR_BIOS_SIGN_ID => stored(0xEA_0000_0000),
+			MSR_MTRRCAP => 0x508,
+			MSR_ARCH_CAPABILITIES => 0x13B,
 			0x174 => s.sysenter_cs,
 			0x175 => s.sysenter_esp,
 			0x176 => s.sysenter_eip,
+			MSR_MISC_ENABLE => stored(0x4_0081),
 			0x277 => s.pat,
+			MSR_MTRR_DEF_TYPE => stored(0xC06),
 			0xC000_0080 => s.efer,
 			0xC000_0081 => s.star,
 			0xC000_0082 => s.lstar,
@@ -431,32 +469,155 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			0xC000_0100 => self.cpu.seg[FS].base,
 			0xC000_0101 => self.cpu.seg[GS].base,
 			0xC000_0102 => s.kernel_gs_base,
-			_ => *s.msrs.get(&idx).unwrap_or(&0),
+			_ => stored(0),
 		}
 	}
 
 	fn wrmsr(&mut self, idx: u32, v: u64) {
+		if Self::device_msr(idx) && self.bus.msr_write(idx, v) {
+			return;
+		}
 		let s = &mut self.cpu.sys;
 		match idx {
 			0x10 => s.tsc = v.wrapping_sub(s.icount),
 			0x1B => s.apic_base = v,
+			// IBRS, STIBP and SSBD
+			MSR_SPEC_CTRL => {
+				s.msrs.insert(idx, v & 7);
+			}
+			// writing 0 before CPUID leaf 1 is how software asks for the microcode revision
+			MSR_BIOS_SIGN_ID => {
+				s.msrs.insert(idx, if v == 0 { 0xEA_0000_0000 } else { v });
+			}
+			MSR_PRED_CMD | MSR_MTRRCAP | MSR_ARCH_CAPABILITIES => {}
 			0x174 => s.sysenter_cs = v & 0xFFFF,
 			0x175 => s.sysenter_esp = v,
 			0x176 => s.sysenter_eip = v,
 			0x277 => s.pat = v,
+			MSR_MTRR_DEF_TYPE => {
+				s.msrs.insert(idx, v & 0xCFF);
+			}
 			0xC000_0080 => {
 				let lma = s.efer & EFER_LMA;
-				s.efer = (v & !EFER_LMA) | lma;
+				s.efer = (v & (EFER_SCE | EFER_LME | EFER_NXE)) | lma;
 			}
 			0xC000_0081 => s.star = v,
 			0xC000_0082 => s.lstar = v,
 			0xC000_0083 => s.cstar = v,
-			0xC000_0084 => s.sfmask = v,
+			0xC000_0084 => s.sfmask = v & 0xFFFF_FFFF,
 			0xC000_0100 => self.cpu.seg[FS].base = v,
 			0xC000_0101 => self.cpu.seg[GS].base = v,
 			0xC000_0102 => s.kernel_gs_base = v,
+			MSR_TSC_AUX => {
+				s.msrs.insert(idx, v & 0xFFFF_FFFF);
+			}
 			_ => {
 				s.msrs.insert(idx, v);
+			}
+		}
+	}
+
+	fn tsc_aux(&self) -> u64 {
+		*self.cpu.sys.msrs.get(&MSR_TSC_AUX).unwrap_or(&0)
+	}
+
+	/// SYSCALL from 64-bit mode (to IA32_LSTAR) or compatibility mode (to IA32_CSTAR, the
+	/// entry WOW64 uses on AMD); legacy modes raise #UD as on Intel.
+	fn syscall(&mut self) -> Result<(), Fault> {
+		let s = &self.cpu.sys;
+		if s.efer & EFER_SCE == 0 || !s.long_mode() || self.v86() || !self.protected() {
+			return Err(fault(vector::UD));
+		}
+		let target = if self.is64() { s.lstar } else { s.cstar };
+		let kcs = ((s.star >> 32) & 0xFFFC) as u16;
+		let fmask = s.sfmask;
+		self.cpu.gpr[RCX] = self.next;
+		self.cpu.gpr[11] = self.cpu.rflags & !FLAG_RF;
+		self.cpu.rflags = (self.cpu.rflags & !fmask & !FLAG_RF) | 2;
+		self.cpu.sys.cpl = 0;
+		self.set_seg(SS, kcs.wrapping_add(8), 0, 0xFFFF_FFFF, 0xC93);
+		self.set_seg(CS, kcs, 0, 0xFFFF_FFFF, 0xA9B);
+		self.next = target;
+		Ok(())
+	}
+
+	/// SYSRET: REX.W returns to 64-bit code at RCX, otherwise to compatibility mode at ECX.
+	fn sysret(&mut self, wide: bool) -> Result<(), Fault> {
+		let s = &self.cpu.sys;
+		if s.efer & EFER_SCE == 0 || !self.is64() {
+			return Err(fault(vector::UD));
+		}
+		if s.cpl != 0 {
+			return Err(self.gp(0));
+		}
+		let rcx = self.cpu.gpr[RCX];
+		if wide && !canonical(rcx) {
+			return Err(self.gp(0));
+		}
+		let base = ((s.star >> 48) & 0xFFFF) as u16;
+		self.cpu.rflags = (self.cpu.gpr[11] & 0x3C_7FD7) | 2;
+		self.cpu.sys.cpl = 3;
+		self.set_seg(SS, base.wrapping_add(8) | 3, 0, 0xFFFF_FFFF, 0xCF3);
+		if wide {
+			self.set_seg(CS, base.wrapping_add(16) | 3, 0, 0xFFFF_FFFF, 0xAFB);
+			self.next = rcx;
+		} else {
+			self.set_seg(CS, base | 3, 0, 0xFFFF_FFFF, 0xCFB);
+			self.next = rcx & 0xFFFF_FFFF;
+		}
+		Ok(())
+	}
+
+	/// INVPCID type 0 (one address), 1 (one PCID), 2 (everything) or 3 (all but global). The
+	/// TLB holds only the current address space, so types 1 and 3 drop the non-global
+	/// entries whichever PCID they name.
+	fn invpcid(&mut self) -> Result<(), Fault> {
+		if self.v86() {
+			return Err(fault(vector::UD));
+		}
+		self.need_cpl0()?;
+		let typ = self.read_op(0)?;
+		let a = self.mem_lin(16)?;
+		let pcid = self.read_mem(a, 8)?;
+		let lin = self.read_mem(a.wrapping_add(8), 8)?;
+		if typ > 3 || pcid >> 12 != 0 {
+			return Err(self.gp(0));
+		}
+		if typ <= 1 && pcid != 0 && self.cpu.sys.cr4 & CR4_PCIDE == 0 {
+			return Err(self.gp(0));
+		}
+		match typ {
+			0 => {
+				if self.is64() && !canonical(lin) {
+					return Err(self.gp(0));
+				}
+				self.cpu.sys.flush_page(lin);
+			}
+			2 => self.cpu.sys.flush_tlb(),
+			_ => self.cpu.sys.flush_tlb_nonglobal(),
+		}
+		Ok(())
+	}
+
+	/// RDFSBASE, RDGSBASE, WRFSBASE and WRGSBASE: 64-bit mode with CR4.FSGSBASE only.
+	fn fsgsbase(&mut self, m: Mnemonic) -> Result<(), Fault> {
+		use Mnemonic::*;
+		if !self.is64() || self.cpu.sys.cr4 & CR4_FSGSBASE == 0 {
+			return Err(fault(vector::UD));
+		}
+		let s = if matches!(m, Rdfsbase | Wrfsbase) { FS } else { GS };
+		match m {
+			Rdfsbase | Rdgsbase => {
+				let v = self.cpu.seg[s].base;
+				self.write_op(0, v)
+			}
+			_ => {
+				let v = self.read_op(0)?;
+				if !canonical(v) {
+					return Err(self.gp(0));
+				}
+				self.cpu.seg[s].base = v;
+				Ok(())
 			}
 		}
 	}
@@ -482,7 +643,8 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				self.gset(RAX, 32, t & 0xFFFF_FFFF);
 				self.gset(RDX, 32, t >> 32);
 				if m == Rdtscp {
-					self.gset(RCX, 32, 0);
+					let aux = self.tsc_aux();
+					self.gset(RCX, 32, aux);
 				}
 				Ok(())
 			}
@@ -509,29 +671,71 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				if !self.protected() || cs & !3 == 0 {
 					return Err(self.gp(0));
 				}
+				// in long mode SYSENTER enters 64-bit code with the full ESP and EIP MSRs
+				let long = self.cpu.sys.long_mode();
+				let width = if long { u64::MAX } else { 0xFFFF_FFFF };
 				self.cpu.rflags &= !(FLAG_VM | IF | FLAG_RF);
 				self.cpu.sys.cpl = 0;
-				self.set_seg(CS, cs & !3, 0, 0xFFFF_FFFF, 0xC9B);
 				self.set_seg(SS, (cs & !3) + 8, 0, 0xFFFF_FFFF, 0xC93);
-				self.cpu.gpr[RSP] = self.cpu.sys.sysenter_esp & 0xFFFF_FFFF;
-				self.next = self.cpu.sys.sysenter_eip & 0xFFFF_FFFF;
+				self.set_seg(CS, cs & !3, 0, 0xFFFF_FFFF, if long { 0xA9B } else { 0xC9B });
+				self.cpu.gpr[RSP] = self.cpu.sys.sysenter_esp & width;
+				self.next = self.cpu.sys.sysenter_eip & width;
 				Ok(())
 			}
-			Sysexit => {
+			Sysexit | Sysexitq => {
 				let cs = self.cpu.sys.sysenter_cs as u16;
 				if !self.protected() || self.v86() || self.cpu.sys.cpl != 0 || cs & !3 == 0 {
 					return Err(self.gp(0));
 				}
+				// REX.W SYSEXIT returns to 64-bit code at SYSENTER_CS + 32
+				let wide = m == Sysexitq;
+				if wide && (!canonical(self.cpu.gpr[RCX]) || !canonical(self.cpu.gpr[RDX])) {
+					return Err(self.gp(0));
+				}
 				self.cpu.sys.cpl = 3;
-				self.set_seg(CS, ((cs & !3) + 16) | 3, 0, 0xFFFF_FFFF, 0xCFB);
-				self.set_seg(SS, ((cs & !3) + 24) | 3, 0, 0xFFFF_FFFF, 0xCF3);
-				self.cpu.gpr[RSP] = self.gget(RCX, 32);
-				self.next = self.gget(RDX, 32);
+				if wide {
+					self.set_seg(SS, ((cs & !3) + 40) | 3, 0, 0xFFFF_FFFF, 0xCF3);
+					self.set_seg(CS, ((cs & !3) + 32) | 3, 0, 0xFFFF_FFFF, 0xAFB);
+					self.cpu.gpr[RSP] = self.cpu.gpr[RCX];
+					self.next = self.cpu.gpr[RDX];
+				} else {
+					self.set_seg(SS, ((cs & !3) + 24) | 3, 0, 0xFFFF_FFFF, 0xCF3);
+					self.set_seg(CS, ((cs & !3) + 16) | 3, 0, 0xFFFF_FFFF, 0xCFB);
+					self.cpu.gpr[RSP] = self.gget(RCX, 32);
+					self.next = self.gget(RDX, 32);
+				}
 				Ok(())
 			}
-			Syscall | Sysret | Swapgs => Err(unimplemented()),
+			Syscall => self.syscall(),
+			Sysret | Sysretq => self.sysret(m == Sysretq),
+			Swapgs => {
+				if !self.is64() {
+					return Err(fault(vector::UD));
+				}
+				if self.cpu.sys.cpl != 0 {
+					return Err(self.gp(0));
+				}
+				std::mem::swap(&mut self.cpu.seg[GS].base, &mut self.cpu.sys.kernel_gs_base);
+				Ok(())
+			}
+			Stac | Clac => {
+				if self.v86() || (self.protected() && self.cpu.sys.cpl != 0) {
+					return Err(fault(vector::UD));
+				}
+				self.set_flags(FLAG_AC, if m == Stac { FLAG_AC } else { 0 });
+				Ok(())
+			}
+			Invpcid => self.invpcid(),
+			Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase => self.fsgsbase(m),
 			Xgetbv => {
-				let x = self.cpu.sys.xcr0;
+				if self.cpu.sys.cr4 & (1 << 18) == 0 {
+					return Err(fault(vector::UD));
+				}
+				// ECX=1 is XINUSE; nothing tracks the init state, so every enabled component is in use
+				let x = match self.gget(RCX, 32) {
+					0 | 1 => self.cpu.sys.xcr0,
+					_ => return Err(self.gp(0)),
+				};
 				self.gset(RAX, 32, x & 0xFFFF_FFFF);
 				self.gset(RDX, 32, x >> 32);
 				Ok(())
@@ -583,7 +787,10 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				self.set_flags(ARITH, CF);
 				Ok(())
 			}
-			Rdpid => self.write_op(0, 0),
+			Rdpid => {
+				let aux = self.tsc_aux();
+				self.write_op(0, aux)
+			}
 			Monitor => Ok(()),
 			Mwait => {
 				self.cpu.sys.halted = true;

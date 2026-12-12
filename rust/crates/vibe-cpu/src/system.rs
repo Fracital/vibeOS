@@ -25,6 +25,13 @@ pub const CR4_PSE: u64 = 1 << 4;
 pub const CR4_PAE: u64 = 1 << 5;
 pub const CR4_PGE: u64 = 1 << 7;
 pub const CR4_OSFXSR: u64 = 1 << 9;
+pub const CR4_FSGSBASE: u64 = 1 << 16;
+pub const CR4_PCIDE: u64 = 1 << 17;
+pub const CR4_SMEP: u64 = 1 << 20;
+pub const CR4_SMAP: u64 = 1 << 21;
+
+/// Physical address width reported by CPUID 0x80000008; entry bits above it are reserved.
+pub const MAXPHYADDR: u32 = 40;
 
 pub const EFER_SCE: u64 = 1 << 0;
 pub const EFER_LME: u64 = 1 << 8;
@@ -72,9 +79,18 @@ struct TlbEntry {
 	/// virtual page number + 1, 0 when empty
 	tag: u64,
 	phys: u64,
-	/// bit 0: user access allowed, bit 1: write allowed and dirty bit already set, bit 2: no execute
+	/// TLB_* bits
 	flags: u8,
 }
+
+const TLB_USER: u8 = 1;
+/// write allowed at any CPL and the dirty bit already set
+const TLB_WRITE: u8 = 2;
+const TLB_NX: u8 = 4;
+/// global page (CR4.PGE and the G bit): kept across CR3 loads
+const TLB_GLOBAL: u8 = 8;
+/// part of a 2 MiB, 4 MiB or 1 GiB page, cached per 4 KiB slot
+const TLB_LARGE: u8 = 16;
 
 const TLB_SIZE: usize = 2048;
 
@@ -115,6 +131,10 @@ pub struct System {
 	pub error: Option<u32>,
 	/// Implicit supervisor accesses (descriptor tables, TSS, ring 0 stack pushes).
 	pub(crate) supervisor: bool,
+	/// A supervisor data access to a user page is allowed under CR4.SMAP: EFLAGS.AC for
+	/// explicit accesses below CPL 3. True outside instruction execution, so HLE reads and
+	/// writes through [`Cpu::read_linear`](crate::Cpu::read_linear) are never refused.
+	pub(crate) smap_ok: bool,
 	pub exit: Option<Exit>,
 	/// The last instruction that hit [`Exit::Unimplemented`], for the run loop to report.
 	pub unimplemented: Option<String>,
@@ -124,6 +144,8 @@ pub struct System {
 	pub apic_id: u32,
 	pub cpu_count: u32,
 	tlb: Vec<TlbEntry>,
+	/// Some TLB entry has TLB_LARGE, so INVLPG has to scan.
+	tlb_large: bool,
 }
 
 impl Default for System {
@@ -159,12 +181,14 @@ impl Default for System {
 			msrs: Default::default(),
 			error: None,
 			supervisor: false,
+			smap_ok: true,
 			exit: None,
 			unimplemented: None,
 			icount: 0,
 			apic_id: 0,
 			cpu_count: 1,
 			tlb: vec![TlbEntry::default(); TLB_SIZE],
+			tlb_large: false,
 		}
 	}
 }
@@ -190,17 +214,57 @@ impl System {
 		self.efer & EFER_LMA != 0
 	}
 
+	/// Drops every TLB entry, global pages included (CR0 and CR4 paging-mode changes,
+	/// INVPCID type 2, snapshot restore).
 	pub fn flush_tlb(&mut self) {
 		for e in self.tlb.iter_mut() {
 			e.tag = 0;
 		}
+		self.tlb_large = false;
 	}
 
+	/// Drops the non-global TLB entries, as a CR3 load does. Without CR4.PGE nothing is
+	/// global and this is a full flush.
+	pub fn flush_tlb_nonglobal(&mut self) {
+		if self.cr4 & CR4_PGE == 0 {
+			return self.flush_tlb();
+		}
+		let mut large = false;
+		for e in self.tlb.iter_mut() {
+			if e.flags & TLB_GLOBAL == 0 {
+				e.tag = 0;
+			} else if e.tag != 0 && e.flags & TLB_LARGE != 0 {
+				large = true;
+			}
+		}
+		self.tlb_large = large;
+	}
+
+	/// INVLPG: drops the page holding `lin`, global or not. A large page is cached in one
+	/// slot per 4 KiB page touched, and INVLPG of any address in it has to drop them all, so
+	/// every large entry goes.
 	pub fn flush_page(&mut self, lin: u64) {
 		let vpn = lin >> 12;
 		let e = &mut self.tlb[(vpn as usize) & (TLB_SIZE - 1)];
 		if e.tag == vpn + 1 {
 			e.tag = 0;
+		}
+		if self.tlb_large {
+			for e in self.tlb.iter_mut() {
+				if e.flags & TLB_LARGE != 0 {
+					e.tag = 0;
+				}
+			}
+			self.tlb_large = false;
+		}
+	}
+
+	/// A supervisor access to a user page that SMEP (fetch) or SMAP (data) refuses.
+	fn smep_smap(&self, acc: Access) -> bool {
+		if acc == Access::Fetch {
+			self.cr4 & CR4_SMEP != 0
+		} else {
+			self.cr4 & CR4_SMAP != 0 && !self.smap_ok
 		}
 	}
 
@@ -215,7 +279,10 @@ impl System {
 		let slot = (vpn as usize) & (TLB_SIZE - 1);
 		let e = self.tlb[slot];
 		if e.tag == vpn + 1 {
-			let ok = (!user || e.flags & 1 != 0) && (acc != Access::Write || e.flags & 2 != 0) && (acc != Access::Fetch || e.flags & 4 == 0);
+			let ok = (!user || e.flags & TLB_USER != 0)
+				&& (acc != Access::Write || e.flags & TLB_WRITE != 0)
+				&& (acc != Access::Fetch || e.flags & TLB_NX == 0)
+				&& (user || e.flags & TLB_USER == 0 || !self.smep_smap(acc));
 			if ok {
 				return Ok(e.phys | (lin & 0xFFF));
 			}
@@ -223,7 +290,7 @@ impl System {
 		self.walk(bus, lin, acc, user, slot)
 	}
 
-	fn page_fault(&mut self, lin: u64, present: bool, acc: Access, user: bool) -> Fault {
+	fn page_fault(&mut self, lin: u64, present: bool, acc: Access, user: bool, rsvd: bool) -> Fault {
 		self.cr2 = lin;
 		let mut code = present as u32;
 		if acc == Access::Write {
@@ -232,7 +299,11 @@ impl System {
 		if user {
 			code |= 4;
 		}
-		if acc == Access::Fetch && self.efer & EFER_NXE != 0 {
+		if rsvd {
+			code |= 8;
+		}
+		// the I/D bit is reported when NX or SMEP can make a fetch fault
+		if acc == Access::Fetch && (self.efer & EFER_NXE != 0 && self.cr4 & CR4_PAE != 0 || self.cr4 & CR4_SMEP != 0) {
 			code |= 0x10;
 		}
 		self.error = Some(code);
@@ -242,6 +313,7 @@ impl System {
 	fn walk<B: Bus>(&mut self, bus: &mut B, lin: u64, acc: Access, user: bool, slot: usize) -> Result<u64, Fault> {
 		let wp = self.cr0 & CR0_WP != 0;
 		let nxe = self.efer & EFER_NXE != 0;
+		let pge = self.cr4 & CR4_PGE != 0;
 		// (table entry physical addresses visited, so A and D bits can be set after the checks)
 		let mut entries: [(u64, u64, bool); 4] = [(0, 0, false); 4];
 		let mut n = 0usize;
@@ -255,14 +327,18 @@ impl System {
 			let pde_a = (self.cr3 & 0xFFFF_F000) | ((lin >> 20) & 0xFFC);
 			let pde = read_u32(bus, pde_a) as u64;
 			if pde & 1 == 0 {
-				return Err(self.page_fault(lin, false, acc, user));
+				return Err(self.page_fault(lin, false, acc, user, false));
 			}
 			writable &= pde & 2 != 0;
 			usr &= pde & 4 != 0;
 			entries[n] = (pde_a, pde, false);
 			n += 1;
 			if pde & 0x80 != 0 && self.cr4 & CR4_PSE != 0 {
-				// 4 MiB page; PSE-36 bits 13-20 give physical address bits 32-39
+				// 4 MiB page; PSE-36 bits 13-20 give physical address bits 32-39, bit 21 is
+				// reserved
+				if pde & (1 << 21) != 0 {
+					return Err(self.page_fault(lin, true, acc, user, true));
+				}
 				phys_page = (pde & 0xFFC0_0000) | ((pde & 0x1F_E000) << 19);
 				page_size = 1 << 22;
 				entries[n - 1].2 = true;
@@ -270,7 +346,7 @@ impl System {
 				let pte_a = (pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC);
 				let pte = read_u32(bus, pte_a) as u64;
 				if pte & 1 == 0 {
-					return Err(self.page_fault(lin, false, acc, user));
+					return Err(self.page_fault(lin, false, acc, user, false));
 				}
 				writable &= pte & 2 != 0;
 				usr &= pte & 4 != 0;
@@ -281,13 +357,19 @@ impl System {
 			}
 		} else {
 			let addr_mask = 0x000F_FFFF_FFFF_F000u64;
+			// bits MAXPHYADDR..51 of every entry, and the NX bit while EFER.NXE is clear
+			let high_rsvd = (0x000F_FFFF_FFFF_FFFFu64 & !((1u64 << MAXPHYADDR) - 1)) | if nxe { 0 } else { 1 << 63 };
 			let (mut table, levels) = if self.long_mode() {
 				(self.cr3 & addr_mask, 4)
 			} else {
 				let pdpte_a = (self.cr3 & 0xFFFF_FFE0) | (((lin >> 30) & 3) << 3);
 				let pdpte = read_u64(bus, pdpte_a);
 				if pdpte & 1 == 0 {
-					return Err(self.page_fault(lin, false, acc, user));
+					return Err(self.page_fault(lin, false, acc, user, false));
+				}
+				// a legacy PAE PDPTE has no R/W, U/S, A, D or NX bits
+				if pdpte & 0x1E6 != 0 || pdpte & (high_rsvd | 1 << 63) != 0 {
+					return Err(self.page_fault(lin, true, acc, user, true));
 				}
 				(pdpte & addr_mask, 2)
 			};
@@ -297,13 +379,21 @@ impl System {
 				let ea = table | (((lin >> shift) & 0x1FF) << 3);
 				let ent = read_u64(bus, ea);
 				if ent & 1 == 0 {
-					return Err(self.page_fault(lin, false, acc, user));
+					return Err(self.page_fault(lin, false, acc, user, false));
+				}
+				let large = level > 1 && level <= 3 && ent & 0x80 != 0;
+				// PS is reserved in a PML4E; a large page's address bits below its size
+				// (above the PAT bit 12) must be zero
+				let rsvd = ent & high_rsvd != 0
+					|| (level == 4 && ent & 0x80 != 0)
+					|| (large && ent & (((1u64 << shift) - 1) & !0x1FFF) != 0);
+				if rsvd {
+					return Err(self.page_fault(lin, true, acc, user, true));
 				}
 				// in legacy PAE the PDPTE has no R/W or U/S bits; only the walked levels count
 				writable &= ent & 2 != 0;
 				usr &= ent & 4 != 0;
 				nx |= nxe && ent & (1 << 63) != 0;
-				let large = level > 1 && level <= 3 && ent & 0x80 != 0;
 				entries[n] = (ea, ent, large || level == 1);
 				n += 1;
 				if large || level == 1 {
@@ -319,13 +409,16 @@ impl System {
 
 		let present = true;
 		if user && !usr {
-			return Err(self.page_fault(lin, present, acc, user));
+			return Err(self.page_fault(lin, present, acc, user, false));
+		}
+		if !user && usr && self.smep_smap(acc) {
+			return Err(self.page_fault(lin, present, acc, user, false));
 		}
 		if acc == Access::Write && !writable && (user || wp) {
-			return Err(self.page_fault(lin, present, acc, user));
+			return Err(self.page_fault(lin, present, acc, user, false));
 		}
 		if acc == Access::Fetch && nx {
-			return Err(self.page_fault(lin, present, acc, user));
+			return Err(self.page_fault(lin, present, acc, user, false));
 		}
 
 		// accessed bits on every level, dirty on the leaf for a write
@@ -343,21 +436,28 @@ impl System {
 				}
 			}
 		}
-		let leaf_dirty = acc == Access::Write || entries[n - 1].1 & 0x40 != 0;
+		let leaf = entries[n - 1].1;
+		let leaf_dirty = acc == Access::Write || leaf & 0x40 != 0;
 
 		let phys = phys_page | (lin & (page_size - 1) & !0xFFF);
 		let mut flags = 0u8;
 		if usr {
-			flags |= 1;
+			flags |= TLB_USER;
 		}
-		// writes hit the TLB only once the dirty bit is set and a write is allowed for any CPL
+		// writes hit the TLB only once the dirty bit is set and a write is allowed for any
+		// CPL; a supervisor write to a read-only page with CR0.WP clear walks every time
 		if writable && leaf_dirty {
-			flags |= 2;
-		} else if !wp && leaf_dirty && !user {
-			// supervisor writes to read-only pages with CR0.WP clear: do not cache, recheck
+			flags |= TLB_WRITE;
 		}
 		if nx {
-			flags |= 4;
+			flags |= TLB_NX;
+		}
+		if pge && leaf & 0x100 != 0 {
+			flags |= TLB_GLOBAL;
+		}
+		if page_size > 0x1000 {
+			flags |= TLB_LARGE;
+			self.tlb_large = true;
 		}
 		let vpn = lin >> 12;
 		self.tlb[slot] = TlbEntry { tag: vpn + 1, phys, flags };
