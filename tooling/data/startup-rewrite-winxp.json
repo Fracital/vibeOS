@@ -26,6 +26,15 @@
 			"why": "AutoAdminLogon needs DefaultPassword present; the Administrator password is blank"
 		},
 		{
+			"op": "reg-set",
+			"hive": "SYSTEM",
+			"key": "CurrentControlSet\\Services\\i8042prt\\Parameters",
+			"value": "EnableWheelDetection",
+			"type": "dword",
+			"data": 2,
+			"why": "the default 1 first reads a legacy PnP ID from the mouse, which the emulated PS/2 mouse does not send, and then leaves the wheel off; 2 goes straight to the 200/100/80 IntelliMouse sequence that memory.ts answers with device ID 3"
+		},
+		{
 			"op": "service-start",
 			"service": "W32Time",
 			"start": 4,

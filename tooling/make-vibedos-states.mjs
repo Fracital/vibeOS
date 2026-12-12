@@ -919,7 +919,7 @@ function generateOsSnapshot(osKey, opts) {
 	let lastReportInsns = 0;
 	let ckptSaved = false;
 
-	const effectiveMinInsns = opts.resume ? 0 : preset.minInsns;
+	const effectiveMinInsns = opts.minInsns ?? (opts.resume ? 0 : preset.minInsns);
 
 	while (totalInsns < maxInsns) {
 		const res = vm.stepFrame(frameChunk);
@@ -1136,6 +1136,7 @@ function parseArgs(argv) {
 		skipVerify: false,
 		startupPlan: [],
 		noKeys: false,
+		minInsns: null,
 		help: false,
 	};
 	for (let i = 2; i < argv.length; i++) {
@@ -1165,6 +1166,8 @@ function parseArgs(argv) {
 			if (argv[i + 1]) opts.startupPlan.push(argv[++i]);
 		} else if (arg === '--no-keys') {
 			opts.noKeys = true;
+		} else if (arg === '--min-insns') {
+			opts.minInsns = parseCount(argv[++i], null);
 		} else if (arg === '--help' || arg === '-h') {
 			opts.help = true;
 		} else {
@@ -1188,7 +1191,8 @@ if (opts.help) {
 		`  --skip-verify        (skip round-trip restore check)\n` +
 		`  --startup-plan <f>   (apply tooling/data/startup-rewrite-<os>.json to the disk overlay at cold boot;\n` +
 		`                        repeat for tooling/data/boot-accel-<os>.json)\n` +
-		`  --no-keys            (skip the preset's key presses, for a plan that turns on auto-logon)`,
+		`  --no-keys            (skip the preset's key presses, for a plan that turns on auto-logon)\n` +
+		`  --min-insns <N>      (do not take the desktop before N instructions, e.g. 3g)`,
 	);
 	process.exit(0);
 }
