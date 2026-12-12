@@ -97,6 +97,23 @@ export interface AotIndexEntry {
 	hasRelocs: boolean;
 }
 
+// One module of a binary. Binaries over the build's part size (tooling/build-aot-wasm-corpus.mjs
+// --part-blocks) are several modules over contiguous RVA ranges; the rest have a single part.
+export interface AotPartEntry {
+	part: number;
+	url: string;
+	rvaStart: number;
+	rvaEnd: number;
+	blocks: number;
+}
+
+// shards/<first two hex digits of the sha256>.json.br: the per-binary lookup, so a session
+// fetches a few KB for the binaries it maps instead of the full index
+interface AotShard {
+	schemaVersion: number;
+	modules: Record<string, { name: string; programId: string; blockCount: number; parts: AotPartEntry[] }>;
+}
+
 export interface AotCatalogIndex {
 	schemaVersion: number;
 	generatedAt: string;
@@ -116,6 +133,8 @@ export type AotDispatchFn = (blockIdx: number, maxSteps: number, imageBase: numb
 
 export class LoadedAotModule {
 	readonly sha256: string;
+	// which module of a split binary this is (0 for single-module binaries)
+	part = 0;
 	readonly loadBase: number;
 	readonly preferredImageBase: number;
 	readonly hasRelocs: boolean;
@@ -349,6 +368,7 @@ function bindCompiledModule(
 	mem: GuestMemory,
 	loadBase: number,
 	sha256: string,
+	part = 0,
 ): LoadedAotModule | null {
 	const meta = getOrParseAotMeta(module);
 	if (!meta) return null;
@@ -362,7 +382,9 @@ function bindCompiledModule(
 	const dispatch = instance.exports.dispatch as AotDispatchFn | undefined;
 	if (typeof dispatch !== 'function') return null;
 
-	return new LoadedAotModule(sha256, loadBase, meta, dispatch);
+	const bound = new LoadedAotModule(sha256, loadBase, meta, dispatch);
+	bound.part = part;
+	return bound;
 }
 
 export async function instantiateAotModule(
@@ -449,6 +471,11 @@ export class AotWasmLoader {
 	private readonly rawWasmCache = new Map<string, Promise<Uint8Array | null>>();
 	private readonly compiledCache = new Map<string, Promise<WebAssembly.Module | null>>();
 	private readonly compiledModules = new Map<string, WebAssembly.Module>();
+	private readonly shardCache = new Map<string, Promise<AotShard | null>>();
+	private readonly partsCache = new Map<string, Promise<AotPartEntry[] | null>>();
+	private readonly partsResolved = new Map<string, AotPartEntry[]>();
+	// decompressed module bytes handed over by an app bundle, keyed `${sha256}:${part}`
+	private readonly providedBytes = new Map<string, Uint8Array>();
 
 	constructor(options: AotLoaderOptions = {}) {
 		this.baseUrl = (options.baseUrl ?? AOT_CATALOG_BASE_URL).replace(/\/+$/, '');
@@ -487,7 +514,7 @@ export class AotWasmLoader {
 		return map;
 	}
 
-	private resolveEntryUrl(entry: AotIndexEntry): string {
+	private resolveEntryUrl(entry: { url: string }): string {
 		return entry.url.startsWith('http') ? entry.url : `${this.baseUrl}/${entry.url}`;
 	}
 
@@ -515,13 +542,13 @@ export class AotWasmLoader {
 		return matches;
 	}
 
-	private async fetchAndDecompressWasm(entry: AotIndexEntry): Promise<Uint8Array | null> {
-		const normSha = entry.sha256.trim().toLowerCase();
+	private async fetchAndDecompressWasm(entry: { url: string }): Promise<Uint8Array | null> {
+		const url = this.resolveEntryUrl(entry);
+		const normSha = url;
 		let pending = this.rawWasmCache.get(normSha);
 		if (!pending) {
 			const doFetch = this.fetchImpl;
 			if (!doFetch) return null;
-			const url = this.resolveEntryUrl(entry);
 			pending = (async () => {
 				try {
 					let compressed: Uint8Array | null = null;
@@ -624,39 +651,85 @@ export class AotWasmLoader {
 		return this.indexPromise;
 	}
 
-	async compileModuleForSha256(
-		sha256: string,
-		sharedMaxPages?: number,
-	): Promise<WebAssembly.Module | null> {
+	// Registers module bytes an app bundle already carries, so compiling that part skips the
+	// fetch. `bytes` is the decompressed module (application/wasm).
+	provideWasmBytes(sha256: string, part: number, bytes: Uint8Array): void {
+		this.providedBytes.set(`${sha256.trim().toLowerCase()}:${part | 0}`, bytes);
+	}
+
+	private fetchShard(prefix: string): Promise<AotShard | null> {
+		let pending = this.shardCache.get(prefix);
+		if (!pending) {
+			const doFetch = this.fetchImpl;
+			if (!doFetch) return Promise.resolve(null);
+			const url = `${this.baseUrl}/shards/${prefix}.json.br`;
+			pending = (async () => {
+				try {
+					let raw = this.useCacheStorage ? await readBytesFromCacheStorage(url) : null;
+					if (!raw) {
+						const res = await doFetch(url);
+						if (!res.ok) return null;
+						raw = new Uint8Array(await res.arrayBuffer());
+						if (this.useCacheStorage && raw.byteLength > 0) writeBytesToCacheStorage(url, raw);
+					}
+					const parsed = JSON.parse(new TextDecoder().decode(await this.decompressBrotli(raw))) as AotShard;
+					return parsed && parsed.modules ? parsed : null;
+				} catch {
+					return null;
+				}
+			})();
+			this.shardCache.set(prefix, pending);
+		}
+		return pending;
+	}
+
+	// The modules of one binary: from its shard (every binary the full build covers, split ones
+	// as several parts), else from the bundled catalog index (single module).
+	resolvePartsForSha256(sha256: string): Promise<AotPartEntry[] | null> {
 		const normSha = sha256.trim().toLowerCase();
-		if (!normSha || !this.fetchImpl) return null;
+		let pending = this.partsCache.get(normSha);
+		if (!pending) {
+			pending = (async () => {
+				const shard = await this.fetchShard(normSha.slice(0, 2));
+				const hit = shard?.modules?.[normSha];
+				if (hit && hit.parts && hit.parts.length > 0) return hit.parts;
+				const index = this.indexCache ?? (await this.loadIndex());
+				const entry = index?.modules?.[normSha];
+				if (entry) return [{ part: 0, url: entry.url, rvaStart: 0, rvaEnd: 0xffffffff, blocks: entry.blockCount }];
+				const provided = this.providedBytes.has(`${normSha}:0`);
+				return provided ? [{ part: 0, url: '', rvaStart: 0, rvaEnd: 0xffffffff, blocks: 0 }] : null;
+			})().then((parts) => {
+				if (parts) this.partsResolved.set(normSha, parts);
+				else this.partsCache.delete(normSha);
+				return parts;
+			});
+			this.partsCache.set(normSha, pending);
+		}
+		return pending;
+	}
 
-		const cacheKey = sharedMaxPages ? `${normSha}:s${sharedMaxPages}` : `${normSha}:n`;
+	private compilePart(normSha: string, part: AotPartEntry, sharedMaxPages?: number): Promise<WebAssembly.Module | null> {
+		const cacheKey = `${normSha}:${part.part}:${sharedMaxPages ? `s${sharedMaxPages}` : 'n'}`;
 		const ready = this.compiledModules.get(cacheKey);
-		if (ready) return ready;
-
+		if (ready) return Promise.resolve(ready);
 		let modPromise = this.compiledCache.get(cacheKey);
 		if (!modPromise) {
 			modPromise = (async () => {
 				try {
-					const index = this.indexCache ?? (await this.loadIndex());
-					const entry = index?.modules?.[normSha];
-					if (!entry) return null;
+					const provided = this.providedBytes.get(`${normSha}:${part.part}`);
 					// warm launch: the decoded module sits in CacheStorage as application/wasm, and
 					// compileStreaming from it lets the browser reuse its cached machine code
-					const rawUrl = `${this.resolveEntryUrl(entry)}#wasm${sharedMaxPages ? `-s${sharedMaxPages}` : ''}`;
-					const streamed = this.useCacheStorage ? await compileFromCodeCache(rawUrl) : null;
+					const rawUrl = part.url ? `${this.resolveEntryUrl(part)}#wasm${sharedMaxPages ? `-s${sharedMaxPages}` : ''}` : '';
+					const streamed = !provided && rawUrl && this.useCacheStorage ? await compileFromCodeCache(rawUrl) : null;
 					if (streamed) {
 						this.compiledModules.set(cacheKey, streamed);
 						getOrParseAotMeta(streamed);
 						return streamed;
 					}
-					const wasmBytes = await this.fetchAndDecompressWasm(entry);
+					const wasmBytes = provided ?? (part.url ? await this.fetchAndDecompressWasm(part) : null);
 					if (!wasmBytes) return null;
-					const finalBytes = sharedMaxPages
-						? patchWasmMemoryImportForShared(wasmBytes, sharedMaxPages)
-						: wasmBytes;
-					if (this.useCacheStorage) storeForCodeCache(rawUrl, finalBytes);
+					const finalBytes = sharedMaxPages ? patchWasmMemoryImportForShared(wasmBytes, sharedMaxPages) : wasmBytes;
+					if (rawUrl && this.useCacheStorage) storeForCodeCache(rawUrl, finalBytes);
 					const compiled = await WebAssembly.compile(finalBytes as BufferSource);
 					this.compiledModules.set(cacheKey, compiled);
 					// Pre-parse the embedded block table immediately so repeat binds take <1 ms.
@@ -666,14 +739,42 @@ export class AotWasmLoader {
 					return null;
 				}
 			})().then((mod) => {
-				if (!mod) {
-					this.compiledCache.delete(cacheKey);
-				}
+				if (!mod) this.compiledCache.delete(cacheKey);
 				return mod;
 			});
 			this.compiledCache.set(cacheKey, modPromise);
 		}
 		return modPromise;
+	}
+
+	// Compiles every part of a binary; `onPart` sees each one as soon as it is ready, so a large
+	// split DLL starts serving blocks before its last part lands.
+	async compileModulesForSha256(
+		sha256: string,
+		sharedMaxPages?: number,
+		onPart?: (module: WebAssembly.Module, part: number) => void,
+	): Promise<WebAssembly.Module[]> {
+		const normSha = sha256.trim().toLowerCase();
+		if (!normSha || !this.fetchImpl) return [];
+		const parts = await this.resolvePartsForSha256(normSha);
+		if (!parts) return [];
+		const mods = await Promise.all(
+			parts.map((p) =>
+				this.compilePart(normSha, p, sharedMaxPages).then((m) => {
+					if (m && onPart) onPart(m, p.part);
+					return m;
+				}),
+			),
+		);
+		return mods.filter((m): m is WebAssembly.Module => m !== null);
+	}
+
+	async compileModuleForSha256(
+		sha256: string,
+		sharedMaxPages?: number,
+	): Promise<WebAssembly.Module | null> {
+		const mods = await this.compileModulesForSha256(sha256, sharedMaxPages);
+		return mods[0] ?? null;
 	}
 
 	async prefetchAotSha256sParallel(
@@ -692,13 +793,12 @@ export class AotWasmLoader {
 			if (unique.length >= limit) break;
 		}
 		if (unique.length === 0) return 0;
-		await this.loadIndex();
 		const settled = await Promise.allSettled(
-			unique.map((sha) => this.compileModuleForSha256(sha, options.sharedMaxPages)),
+			unique.map((sha) => this.compileModulesForSha256(sha, options.sharedMaxPages)),
 		);
 		let okCount = 0;
 		for (const item of settled) {
-			if (item.status === 'fulfilled' && item.value) okCount++;
+			if (item.status === 'fulfilled' && item.value.length > 0) okCount++;
 		}
 		return okCount;
 	}
@@ -727,13 +827,33 @@ export class AotWasmLoader {
 		}
 		if (targetShas.length === 0) return 0;
 		const settled = await Promise.allSettled(
-			targetShas.map((sha) => this.compileModuleForSha256(sha, options.sharedMaxPages)),
+			targetShas.map((sha) => this.compileModulesForSha256(sha, options.sharedMaxPages)),
 		);
 		let okCount = 0;
 		for (const item of settled) {
-			if (item.status === 'fulfilled' && item.value) okCount++;
+			if (item.status === 'fulfilled' && item.value.length > 0) okCount++;
 		}
 		return okCount;
+	}
+
+	// Binds every part of the binary at `loadBase`, calling onReady for each as it compiles.
+	async loadModulesForSha256(
+		sha256: string,
+		mem: GuestMemory,
+		loadBase: number,
+		onReady?: (mod: LoadedAotModule) => void,
+	): Promise<LoadedAotModule[]> {
+		const normSha = sha256.trim().toLowerCase();
+		if (!normSha || !this.fetchImpl) return [];
+		const sharedMaxPages = mem.isShared ? Math.max(1, Math.ceil(mem.maxBytes / WASM_PAGE_SIZE)) : undefined;
+		const out: LoadedAotModule[] = [];
+		await this.compileModulesForSha256(normSha, sharedMaxPages, (module, part) => {
+			const bound = bindCompiledModule(module, mem, loadBase, normSha, part);
+			if (!bound) return;
+			out.push(bound);
+			onReady?.(bound);
+		});
+		return out;
 	}
 
 	async loadModuleForSha256(
@@ -741,24 +861,11 @@ export class AotWasmLoader {
 		mem: GuestMemory,
 		loadBase: number,
 	): Promise<LoadedAotModule | null> {
-		const normSha = sha256.trim().toLowerCase();
-		if (!normSha || !this.fetchImpl) return null;
-
-		const sharedMaxPages = mem.isShared
-			? Math.max(1, Math.ceil(mem.maxBytes / WASM_PAGE_SIZE))
-			: undefined;
-		const cacheKey = sharedMaxPages ? `${normSha}:s${sharedMaxPages}` : `${normSha}:n`;
-		const ready = this.compiledModules.get(cacheKey);
-		if (ready) {
-			return bindCompiledModule(ready, mem, loadBase, normSha);
-		}
-
-		const compiled = await this.compileModuleForSha256(normSha, sharedMaxPages);
-		if (!compiled) return null;
-		return bindCompiledModule(compiled, mem, loadBase, normSha);
+		const mods = await this.loadModulesForSha256(sha256, mem, loadBase);
+		return mods[0] ?? null;
 	}
 
-	// Resolves once the module is bound (or known to be missing), so a caller can wait a
+	// Resolves once every part is bound (or known to be missing), so a caller can wait a
 	// bounded time for warm modules before running the image's first instruction.
 	prefetchForPeBytes(
 		peBytes: Uint8Array,
@@ -769,26 +876,26 @@ export class AotWasmLoader {
 	): Promise<void> {
 		if (!this.fetchImpl) return Promise.resolve();
 		if (knownSha256) {
+			// warm path: every part already compiled, so bind before the first instruction
+			// without yielding
 			const normSha = knownSha256.trim().toLowerCase();
-			const sharedMaxPages = mem.isShared
-				? Math.max(1, Math.ceil(mem.maxBytes / WASM_PAGE_SIZE))
-				: undefined;
-			const cacheKey = sharedMaxPages ? `${normSha}:s${sharedMaxPages}` : `${normSha}:n`;
-			const ready = this.compiledModules.get(cacheKey);
-			if (ready) {
-				const bound = bindCompiledModule(ready, mem, loadBase, normSha);
-				if (bound) {
-					onReady(bound);
-					return Promise.resolve();
-				}
+			const parts = this.partsResolved.get(normSha);
+			const sharedMaxPages = mem.isShared ? Math.max(1, Math.ceil(mem.maxBytes / WASM_PAGE_SIZE)) : undefined;
+			const suffix = sharedMaxPages ? `s${sharedMaxPages}` : 'n';
+			const mods = parts?.map((p) => this.compiledModules.get(`${normSha}:${p.part}:${suffix}`));
+			if (parts && mods && mods.every((m) => m)) {
+				parts.forEach((p, i) => {
+					const bound = bindCompiledModule(mods[i]!, mem, loadBase, normSha, p.part);
+					if (bound) onReady(bound);
+				});
+				return Promise.resolve();
 			}
 		}
 		return (async () => {
 			try {
 				const sha = knownSha256 || (await computeSha256Hex(peBytes));
 				if (!sha) return;
-				const mod = await this.loadModuleForSha256(sha, mem, loadBase);
-				if (mod) onReady(mod);
+				await this.loadModulesForSha256(sha, mem, loadBase, onReady);
 			} catch {
 				// Non-fatal: X86HleJit handles execution without AOT
 			}

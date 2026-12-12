@@ -260,8 +260,11 @@ export interface X86HleRunOptions {
 	// the first slice waits up to aotWaitMs for the image's AOT modules. 'first-window' interprets until the guest has
 	// a visible top-level window and blocks for messages (or keeps busy 500 ms past it, or
 	// retires 50M instructions), then turns the JITs on. 'eager' compiles synchronously from
-	// the first instruction. 'interp-only' never compiles, for differential runs.
-	jitTiering?: 'background' | 'first-window' | 'eager' | 'interp-only';
+	// the first instruction. 'interp-only' never compiles, for differential runs. 'aot-first'
+	// runs AOT modules from the first instruction and interprets what they do not cover; the
+	// JS JIT compiles only blocks that reach 64 executions and the wasm JIT starts once
+	// start-up is over (the first-window rule), so run-once start-up code is never compiled.
+	jitTiering?: 'background' | 'first-window' | 'eager' | 'interp-only' | 'aot-first';
 	// how long the first slice waits for the exe's and its DLLs' AOT modules before running
 	// (default 250 ms): warm modules come from CacheStorage and bind within it, so the image
 	// starts on AOT code instead of interpreting until the bind lands
@@ -373,7 +376,7 @@ export class X86HleKernel {
 	x64Cpu: X64HleCpu | null = null;
 	jit: WasmJitCache | null;
 	// set while JIT tiering waits for the first window (see X86HleRunOptions.jitTiering)
-	private jitTierPending: { threshold: number; firstVisibleAt: number } | null = null;
+	private jitTierPending: { threshold: number; firstVisibleAt: number; aotFirst: boolean } | null = null;
 	// jitTiering 'background': the JS JIT queues blocks and drainBackgroundCompiles builds them
 	private backgroundJit = false;
 	// AOT modules requested by loadExe; the first frame waits up to aotWaitMs for them
@@ -465,7 +468,8 @@ export class X86HleKernel {
 		// synchronous compiles of start-up code that runs once made time to first window 1.3x
 		// slower at the median on the 2026-12-11 catalog bench, so the default compiles off the
 		// hot path instead ('background'); 'first-window' keeps the older deferral
-		const deferJit = jitEnabled && tiering === 'first-window';
+		const deferJit = jitEnabled && (tiering === 'first-window' || tiering === 'aot-first');
+		const aotFirst = jitEnabled && tiering === 'aot-first';
 		this.backgroundJit = jitEnabled && tiering === 'background';
 		this.aotWaitMs = options.aotWaitMs ?? 250;
 		if (this.backgroundJit) {
@@ -475,9 +479,12 @@ export class X86HleKernel {
 			// the first or second execution also queued every address stepped through once
 			this.cpu.jit.deferCompile = options.jitDeferJs ?? false;
 		}
-		this.cpu.jitEnabled = jitEnabled && !deferJit;
+		// aot-first keeps the CPU's JIT path on (it is where AOT modules run) with a high
+		// threshold so only hot uncovered blocks compile before promotion
+		this.cpu.jitEnabled = jitEnabled && (!deferJit || aotFirst);
+		if (aotFirst) this.cpu.jit.hotThreshold = Math.max(this.cpu.jit.hotThreshold, 64);
 		this.jit = jitEnabled && !deferJit ? new WasmJitCache(options.jitThreshold ?? 2, undefined, { background: this.backgroundJit }) : null;
-		if (deferJit) this.jitTierPending = { threshold: options.jitThreshold ?? 2, firstVisibleAt: 0 };
+		if (deferJit) this.jitTierPending = { threshold: options.jitThreshold ?? 2, firstVisibleAt: 0, aotFirst };
 		this.maxSteps = options.maxSteps ?? 10_000_000;
 		this.callbacks = options.callbacks ?? {};
 		this.customDllResolver = options.resolveDllBytes;
@@ -1193,6 +1200,7 @@ export class X86HleKernel {
 		if (!promote) return;
 		this.jitTierPending = null;
 		this.cpu.jitEnabled = true;
+		if (pending.aotFirst) this.cpu.jit.hotThreshold = 8;
 		this.jit = new WasmJitCache(pending.threshold);
 	}
 

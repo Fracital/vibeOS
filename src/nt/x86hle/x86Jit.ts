@@ -1823,7 +1823,8 @@ export class X86HleJit {
 	}
 
 	attachAotModule(mod: LoadedAotModule): void {
-		const idx = this.aotModules.findIndex((m) => m.loadBase === mod.loadBase);
+		// a split binary attaches one module per part at the same load base
+		const idx = this.aotModules.findIndex((m) => m.loadBase === mod.loadBase && m.part === mod.part);
 		if (idx >= 0) {
 			this.aotModules[idx] = mod;
 		} else {
@@ -1833,8 +1834,9 @@ export class X86HleJit {
 
 	detachAotModule(loadBase: number): void {
 		const base = loadBase >>> 0;
-		const idx = this.aotModules.findIndex((m) => m.loadBase === base);
-		if (idx >= 0) this.aotModules.splice(idx, 1);
+		for (let i = this.aotModules.length - 1; i >= 0; i--) {
+			if (this.aotModules[i].loadBase === base) this.aotModules.splice(i, 1);
+		}
 	}
 
 	// true when an attached AOT module has a block starting at eip; the runner then skips the

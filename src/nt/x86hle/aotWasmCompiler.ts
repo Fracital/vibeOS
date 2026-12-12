@@ -204,6 +204,17 @@ export interface AotCompileResult {
 	relocCandidates: number;
 	relocCandidatesKept: number;
 	blocks: AotBlockMeta[];
+	// set when the block list was split into several modules (options.partBlocks): each part is
+	// a complete module covering a contiguous RVA range, and wasmBytes above is parts[0]'s
+	parts?: AotCompilePart[];
+}
+
+export interface AotCompilePart {
+	wasmBytes: Uint8Array;
+	blockCount: number;
+	totalInsns: number;
+	codeRvaStart: number;
+	codeRvaEnd: number;
 }
 
 export interface AotCustomSectionData {
@@ -2569,6 +2580,122 @@ function assembleWasmModule(
 	return new Uint8Array(out);
 }
 
+// Length of the x86-32 instruction at `off`, or 0 when it cannot be sized. Discovery uses it to
+// step over instructions the block compiler does not translate (DIV, x87, SSE, string ops):
+// without it everything after the first such instruction in a function was unreachable, and
+// WordPad's MFC42 hash lookups and message loops ran in the JIT instead of AOT.
+const NO_MODRM_0F = new Set([0x05, 0x06, 0x07, 0x08, 0x09, 0x0b, 0x0e, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x77, 0xa0, 0xa1, 0xa2, 0xa8, 0xa9, 0xaa]);
+const IMM8_0F = new Set([0x70, 0x71, 0x72, 0x73, 0xa4, 0xac, 0xba, 0xc2, 0xc4, 0xc5, 0xc6, 0x0f]);
+
+function modrmLength(b: Uint8Array, p: number, addr16: boolean): number {
+	if (p >= b.length) return -1;
+	const m = b[p];
+	const mod = m >> 6;
+	const rm = m & 7;
+	if (mod === 3) return 1;
+	if (addr16) {
+		if (mod === 0) return rm === 6 ? 3 : 1;
+		return mod === 1 ? 2 : 3;
+	}
+	let n = 1;
+	if (rm === 4) {
+		if (p + 1 >= b.length) return -1;
+		n++;
+		if (mod === 0 && (b[p + 1] & 7) === 5) return n + 4;
+	} else if (mod === 0 && rm === 5) {
+		return n + 4;
+	}
+	return n + (mod === 1 ? 1 : mod === 2 ? 4 : 0);
+}
+
+export function x86InsnLength32(b: Uint8Array, off: number): number {
+	let p = off;
+	let op16 = false;
+	let addr16 = false;
+	for (let k = 0; k < 14 && p < b.length; k++) {
+		const x = b[p];
+		if (x === 0x66) op16 = true;
+		else if (x === 0x67) addr16 = true;
+		else if (!(x === 0x26 || x === 0x2e || x === 0x36 || x === 0x3e || x === 0x64 || x === 0x65 || x === 0xf0 || x === 0xf2 || x === 0xf3)) break;
+		p++;
+	}
+	if (p >= b.length) return 0;
+	const iv = op16 ? 2 : 4;
+	const op = b[p++];
+	const withModrm = (imm: number): number => {
+		const n = modrmLength(b, p, addr16);
+		return n < 0 ? 0 : p + n + imm - off;
+	};
+	if (op === 0x0f) {
+		if (p >= b.length) return 0;
+		const op2 = b[p++];
+		if (op2 === 0x38) return p < b.length ? (p++, withModrm(0)) : 0;
+		if (op2 === 0x3a) return p < b.length ? (p++, withModrm(1)) : 0;
+		if (op2 >= 0x80 && op2 <= 0x8f) return p + iv - off;
+		if (op2 >= 0xc8 && op2 <= 0xcf) return p - off;
+		if (NO_MODRM_0F.has(op2)) return p - off;
+		return withModrm(IMM8_0F.has(op2) ? 1 : 0);
+	}
+	if (op < 0x40) {
+		const lo = op & 7;
+		if (op === 0x26 || op === 0x2e || op === 0x36 || op === 0x3e) return 0;
+		if (lo < 4) return withModrm(0);
+		if (lo === 4) return p + 1 - off;
+		if (lo === 5) return p + iv - off;
+		return p - off;
+	}
+	if (op < 0x62) return p - off;
+	if (op === 0x62 || op === 0x63) return withModrm(0);
+	if (op === 0x68) return p + iv - off;
+	if (op === 0x69) return withModrm(iv);
+	if (op === 0x6a) return p + 1 - off;
+	if (op === 0x6b) return withModrm(1);
+	if (op < 0x70) return p - off;
+	if (op < 0x80) return p + 1 - off;
+	if (op === 0x81) return withModrm(iv);
+	if (op === 0x80 || op === 0x82 || op === 0x83) return withModrm(1);
+	if (op < 0x90) return withModrm(0);
+	if (op === 0x9a) return p + iv + 2 - off;
+	if (op < 0xa0) return p - off;
+	if (op < 0xa4) return p + (addr16 ? 2 : 4) - off;
+	if (op === 0xa8) return p + 1 - off;
+	if (op === 0xa9) return p + iv - off;
+	if (op < 0xb0) return p - off;
+	if (op < 0xb8) return p + 1 - off;
+	if (op < 0xc0) return p + iv - off;
+	if (op === 0xc0 || op === 0xc1 || op === 0xc6) return withModrm(1);
+	if (op === 0xc7) return withModrm(iv);
+	if (op === 0xc2 || op === 0xca) return p + 2 - off;
+	if (op === 0xc8) return p + 3 - off;
+	if (op === 0xc4 || op === 0xc5) {
+		// VEX when the next byte would be a register-form ModRM (not valid for LES/LDS)
+		if (p < b.length && b[p] >= 0xc0) {
+			const vexLen = op === 0xc5 ? 1 : 2;
+			const map = op === 0xc5 ? 1 : b[p] & 0x1f;
+			p += vexLen + 1;
+			return withModrm(map === 3 ? 1 : 0);
+		}
+		return withModrm(0);
+	}
+	if (op === 0xcd || op === 0xd4 || op === 0xd5) return p + 1 - off;
+	if (op < 0xd0) return p - off;
+	if (op < 0xd4) return withModrm(0);
+	if (op < 0xd8) return p - off;
+	if (op < 0xe0) return withModrm(0);
+	if (op < 0xe8) return p + 1 - off;
+	if (op === 0xe8 || op === 0xe9) return p + iv - off;
+	if (op === 0xea) return p + iv + 2 - off;
+	if (op === 0xeb) return p + 1 - off;
+	if (op < 0xf6) return p - off;
+	if (op === 0xf6 || op === 0xf7) {
+		if (p >= b.length) return 0;
+		const reg = (b[p] >> 3) & 7;
+		return withModrm(reg < 2 ? (op === 0xf6 ? 1 : iv) : 0);
+	}
+	if (op < 0xfe) return p - off;
+	return withModrm(0);
+}
+
 // --- Seed discovery and CFG worklist ---
 
 // A block that ends without a terminator before the size limits stopped at an instruction the
@@ -2614,6 +2741,7 @@ function discoverAndCompileBlocks(
 	seedRvas: number[],
 	maxBlocks: number,
 	candidateRvas: number[] = [],
+	partBlocks = 0,
 ): AotCompileResult | null {
 	const visited = new Set<number>();
 	const worklist: number[] = [];
@@ -2663,7 +2791,13 @@ function discoverAndCompileBlocks(
 		if (!reg) continue;
 		const decoder = new BlockDecoder(img, reg, rva);
 		const blk = decoder.decode();
-		if (!blk) continue;
+		if (!blk) {
+			// the block compiler stops at an untranslated instruction; the interpreter runs it
+			// and resumes at the next one, so discovery continues there too
+			const n = x86InsnLength32(reg.bytes, rva - reg.rvaStart);
+			if (n > 0) pushSeed(rva + n);
+			continue;
+		}
 		decodedBlocks.push(blk);
 
 		const t = blk.term;
@@ -2687,23 +2821,38 @@ function discoverAndCompileBlocks(
 
 	// Sort blocks by startRva ascending for O(log N) lookup and compact delta compression
 	decodedBlocks.sort((a, b) => a.startRva - b.startRva);
-	const rvaToBlockIdx = new Map<number, number>();
 	let totalInsns = 0;
-	for (let i = 0; i < decodedBlocks.length; i++) {
-		rvaToBlockIdx.set(decodedBlocks[i].startRva, i);
-		totalInsns += decodedBlocks[i].insnCount;
-	}
+	for (let i = 0; i < decodedBlocks.length; i++) totalInsns += decodedBlocks[i].insnCount;
 
-	const wasmBytes = assembleWasmModule(
-		decodedBlocks,
-		rvaToBlockIdx,
-		img.preferredImageBase,
-		img.hasRelocs,
-		img.rvaStart,
-		img.rvaEnd,
-	);
+	// Large images are split into modules of at most partBlocks blocks over contiguous RVA
+	// ranges. A branch into another part has no block index here, so it leaves the module and
+	// the JIT dispatch loop enters the part that owns the target.
+	const split = partBlocks > 0 && decodedBlocks.length > partBlocks;
+	const parts: AotCompilePart[] = [];
+	for (let start = 0; start < decodedBlocks.length; start += split ? partBlocks : decodedBlocks.length) {
+		const slice = decodedBlocks.slice(start, split ? start + partBlocks : decodedBlocks.length);
+		const local = new Map<number, number>();
+		let insns = 0;
+		let endRva = 0;
+		for (let i = 0; i < slice.length; i++) {
+			local.set(slice[i].startRva, i);
+			insns += slice[i].insnCount;
+			if (slice[i].endRva > endRva) endRva = slice[i].endRva;
+		}
+		const rvaStart = split ? slice[0].startRva : img.rvaStart;
+		const rvaEnd = split ? endRva : img.rvaEnd;
+		parts.push({
+			wasmBytes: assembleWasmModule(slice, local, img.preferredImageBase, img.hasRelocs, rvaStart, rvaEnd),
+			blockCount: slice.length,
+			totalInsns: insns,
+			codeRvaStart: rvaStart,
+			codeRvaEnd: rvaEnd,
+		});
+	}
+	const wasmBytes = parts[0].wasmBytes;
 
 	return {
+		parts: split ? parts : undefined,
 		wasmBytes,
 		preferredImageBase: img.preferredImageBase,
 		hasRelocs: img.hasRelocs,
@@ -2752,7 +2901,7 @@ export function compilePeToAotWasm(
 	// relocSeeds: also start from base relocations whose target lies in executable code
 	// (filtered by plausibleCodeTrace), which reaches vtable methods and callbacks that no
 	// direct call or export names
-	options: { maxBlocks?: number; relocSeeds?: boolean } = {},
+	options: { maxBlocks?: number; relocSeeds?: boolean; partBlocks?: number } = {},
 ): AotCompileResult | null {
 	let info;
 	try {
@@ -2871,5 +3020,5 @@ export function compilePeToAotWasm(
 		}
 		candidates.sort((a, b) => a - b);
 	}
-	return discoverAndCompileBlocks(img, seeds, options.maxBlocks ?? DEFAULT_MAX_BLOCKS, candidates);
+	return discoverAndCompileBlocks(img, seeds, options.maxBlocks ?? DEFAULT_MAX_BLOCKS, candidates, options.partBlocks ?? 0);
 }
