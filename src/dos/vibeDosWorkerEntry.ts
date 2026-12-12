@@ -820,6 +820,7 @@ export class VibeDosDedicatedWorker {
 					: null;
 				this.guestWindowsAtMs = 0;
 				this.guestWindowsKey = '';
+				return;
 			}
 
 			case 'request-display-resize': {
