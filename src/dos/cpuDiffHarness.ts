@@ -25,7 +25,7 @@ registerHooks({
 const { DosMemory } = await import('./memory.ts');
 const { Cpu16 } = await import('./cpu16.ts');
 const x64mod = await import('./x64.ts');
-const { writeFloat80 } = await import('./x87Mmx.ts');
+const x87mod = await import('./x87Mmx.ts');
 
 type Cpu16T = InstanceType<typeof Cpu16>;
 type X64T = InstanceType<typeof x64mod.X64Engine>;
@@ -158,11 +158,40 @@ function f64HexToNumber(h: string): number {
 	return dv.getFloat64(0, false);
 }
 
-function f80Hex(val: number): string {
-	const b = writeFloat80(val);
+// big-endian hex of an 80-bit register image (the x87 unit keeps NaN payloads and
+// loaded images that a double cannot hold)
+function f80Hex(b: Uint8Array): string {
 	let s = '';
 	for (let i = 9; i >= 0; i--) s += HEX[b[i]];
 	return s;
+}
+
+type X87Unit = InstanceType<typeof x87mod.X87MmxUnit>;
+
+// the x87 input state: ST(i) as doubles, the abridged tag byte expanded to tag classes
+function loadX87(x87: X87Unit, c: CaseSpec): void {
+	x87.reset();
+	if (c.f) {
+		x87.cw = c.f.cw;
+		x87.setStatusWord(c.f.sw);
+		for (let i = 0; i < 8; i++) x87.st[(x87.top + i) & 7] = f64HexToNumber(c.f.st[i]);
+		let tw = 0;
+		for (let p = 0; p < 8; p++) {
+			const v = x87.st[p];
+			const cls = (c.f.tw & (1 << p)) === 0 ? 3 : v === 0 ? 1 : Number.isFinite(v) ? 0 : 2;
+			tw |= cls << (p * 2);
+		}
+		x87.tw = tw;
+	}
+	if (c.mm) x87.mmBytes.set(hexToBytes(c.mm));
+}
+
+function snapX87(x87: X87Unit): NonNullable<StateOut['f']> {
+	let ftw = 0;
+	for (let p = 0; p < 8; p++) if (x87.getTag(p) !== 3) ftw |= 1 << p;
+	const sts: string[] = [];
+	for (let i = 0; i < 8; i++) sts.push(f80Hex(x87.stBytes80(i)));
+	return { cw: x87.cw & 0xFFFF, sw: x87.getStatusWord() & 0xFFFF, tw: ftw, st: sts };
 }
 
 class HarnessFault extends Error {
@@ -403,7 +432,7 @@ class Cpu16Runner {
 			let ftw = 0;
 			for (let p = 0; p < 8; p++) if (x87.getTag(p) !== 3) ftw |= 1 << p;
 			const sts: string[] = [];
-			for (let i = 0; i < 8; i++) sts.push(f80Hex(x87.getSt(i)));
+			for (let i = 0; i < 8; i++) sts.push(f80Hex(x87.stBytes80(i)));
 			st.f = { cw: x87.cw & 0xFFFF, sw: x87.getStatusWord() & 0xFFFF, tw: ftw, st: sts };
 			st.mm = bytesToHex(x87.mmBytes);
 		}
@@ -510,9 +539,7 @@ class X64Runner {
 		cpu.cr4 |= x64mod.CR4_OSXSAVE | (1n << 16n);
 		cpu.xcr0 = 7n;
 		cpu.mxcsr = c.mx ? parseInt(c.mx, 16) : 0x1F80;
-		cpu.fpuControlWord = c.f ? c.f.cw : 0x37F;
-		cpu.fpuStatusWord = c.f ? c.f.sw : 0;
-		cpu.fpuTagWord = 0xFFFF;
+		loadX87(cpu.x87, c);
 
 		const states: StateOut[] = [];
 		let fault: number | null = null;
@@ -569,7 +596,8 @@ class X64Runner {
 			st.mx = (cpu.mxcsr >>> 0).toString(16);
 		}
 		if (cmp.includes('f') || cmp.includes('m')) {
-			st.f = { cw: cpu.fpuControlWord & 0xFFFF, sw: cpu.fpuStatusWord & 0xFFFF, tw: 0, st: [] };
+			st.f = snapX87(cpu.x87);
+			st.mm = bytesToHex(cpu.x87.mmBytes);
 		}
 		if (fault !== null) st.e = fault;
 		return st;

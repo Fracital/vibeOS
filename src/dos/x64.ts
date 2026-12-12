@@ -4,6 +4,7 @@
 
 import { X64WasmJit } from './x64WasmJit.ts';
 import { vexExecute, legacyExecute, type VexHost } from './vexExec.ts';
+import { X87MmxUnit, type X87MemAccess } from './x87Mmx.ts';
 
 export const MASK64 = 0xFFFFFFFFFFFFFFFFn;
 export const SIGN64 = 0x8000000000000000n;
@@ -1024,9 +1025,27 @@ export class X64Engine {
 	ymmHiStride: number;
 	private vexHost: VexHost | null = null;
 	mxcsr: number;
-	fpuControlWord: number;
-	fpuStatusWord: number;
-	fpuTagWord: number;
+	// the x87 unit, shared with Cpu16 when it hosts this engine; the word fields below are
+	// views of it for FXSAVE, XSAVE and app snapshots
+	readonly x87: X87MmxUnit;
+	get fpuControlWord(): number {
+		return this.x87.cw;
+	}
+	set fpuControlWord(v: number) {
+		this.x87.cw = v & 0xFFFF;
+	}
+	get fpuStatusWord(): number {
+		return this.x87.getStatusWord();
+	}
+	set fpuStatusWord(v: number) {
+		this.x87.setStatusWord(v);
+	}
+	get fpuTagWord(): number {
+		return this.x87.tw;
+	}
+	set fpuTagWord(v: number) {
+		this.x87.tw = v & 0xFFFF;
+	}
 
 	tsc: bigint;
 	xcr0: bigint;
@@ -1039,7 +1058,8 @@ export class X64Engine {
 
 	// xmm: optional shared xmm register file, so a host engine that runs the 32-bit modes sees the
 	// same registers (it must exist before the JIT captures it)
-	constructor(phys?: X64PhysMemory, xmm?: Uint8Array) {
+	constructor(phys?: X64PhysMemory, xmm?: Uint8Array, x87?: X87MmxUnit) {
+		this.x87 = x87 ?? new X87MmxUnit();
 		this.phys = phys ?? new SimplePhysMemory();
 		this.msr = new MsrBank();
 		this.mmu = new X64PagingMmu(this.phys);
@@ -1074,9 +1094,7 @@ export class X64Engine {
 		this.ymmHiStride = 16;
 		this.xmmView = new DataView(this.xmm.buffer, this.xmm.byteOffset, this.xmm.byteLength);
 		this.mxcsr = 0x1F80;
-		this.fpuControlWord = 0x037F;
-		this.fpuStatusWord = 0x0000;
-		this.fpuTagWord = 0xFFFF;
+		if (!x87) this.x87.reset();
 
 		this.tsc = 0n;
 		this.xcr0 = 1n;
@@ -2336,57 +2354,45 @@ export class X64Engine {
 			case 0xDD:
 			case 0xDE:
 			case 0xDF: {
-				// x87 FPU escape opcodes (control/status words used by x64 ntoskrnl boot)
+				if ((this.cr0 & (CR0_EM | CR0_TS)) !== 0n) throw new X64Fault(VEC_NM);
 				const m = this.decodeModRm(p);
-				const sub = m.reg & 7;
-				const rm = m.rm & 7;
-				if (op === 0xD9 && m.isMem) {
+				const modrm = ((m.isMem ? 0 : 3) << 6) | ((m.reg & 7) << 3) | (m.rm & 7);
+				let mem: X87MemAccess | undefined;
+				let dp: bigint | undefined;
+				if (m.isMem) {
 					const addr = this.resolveAddr(m, p);
-					if (sub === 5) {
-						// FLDCW m16
-						this.fpuControlWord = this.readV16(addr, 'read', this.cpl, m.isStack);
-					} else if (sub === 7) {
-						// FNSTCW m16
-						this.writeV16(addr, this.fpuControlWord, this.cpl, m.isStack);
-					} else if (sub === 6) {
-						// FNSTENV
-						this.writeV32(addr, this.fpuControlWord, this.cpl, m.isStack);
-						this.writeV32(addr + 4n, this.fpuStatusWord, this.cpl, m.isStack);
-						this.writeV32(addr + 8n, this.fpuTagWord, this.cpl, m.isStack);
-					}
-				} else if (op === 0xDB && !m.isMem) {
-					if (sub === 4 && rm === 3) {
-						// FNINIT (DB E3)
-						this.fpuControlWord = 0x037F;
-						this.fpuStatusWord = 0x0000;
-						this.fpuTagWord = 0xFFFF;
-					} else if (sub === 4 && rm === 2) {
-						// FNCLEX (DB E2)
-						this.fpuStatusWord &= 0x7F00;
-					}
-				} else if (op === 0xDD && m.isMem) {
-					const addr = this.resolveAddr(m, p);
-					if (sub === 7) {
-						// FNSTSW m16
-						this.writeV16(addr, this.fpuStatusWord, this.cpl, m.isStack);
-					} else if (sub === 6) {
-						// FNSAVE
-						this.writeV32(addr, this.fpuControlWord, this.cpl, m.isStack);
-						this.writeV32(addr + 4n, this.fpuStatusWord, this.cpl, m.isStack);
-						this.writeV32(addr + 8n, this.fpuTagWord, this.cpl, m.isStack);
-						this.fpuControlWord = 0x037F;
-						this.fpuStatusWord = 0x0000;
-						this.fpuTagWord = 0xFFFF;
-					} else if (sub === 4) {
-						// FRSTOR
-						this.fpuControlWord = this.readV16(addr, 'read', this.cpl, m.isStack);
-						this.fpuStatusWord = this.readV16(addr + 4n, 'read', this.cpl, m.isStack);
-						this.fpuTagWord = this.readV16(addr + 8n, 'read', this.cpl, m.isStack);
-					}
-				} else if (op === 0xDF && !m.isMem && sub === 4 && rm === 0) {
-					// FNSTSW AX (DF E0)
-					this.setReg(REG_RAX, 2, BigInt(this.fpuStatusWord), false);
+					dp = addr;
+					mem = {
+						readBytes: (offset: number, length: number): Uint8Array => {
+							const out = new Uint8Array(length);
+							for (let i = 0; i < length; i++) out[i] = this.readV8((addr + BigInt(offset + i)) & MASK64, 'read', this.cpl, m.isStack);
+							return out;
+						},
+						writeBytes: (offset: number, data: Uint8Array): void => {
+							// probe both ends first so a page fault leaves memory untouched
+							const end = (addr + BigInt(offset + data.length - 1)) & MASK64;
+							this.mmu.translate(end, 'write', this.cpl, m.isStack);
+							for (let i = 0; i < data.length; i++) this.writeV8((addr + BigInt(offset + i)) & MASK64, data[i], this.cpl, m.isStack);
+						},
+					};
 				}
+				const res = this.x87.execX87(op, modrm, {
+					mem,
+					eflags: Number(this.rflags & 0xFFFFFFFFn),
+					is32Bit: !p.p66,
+					isProtected: true,
+					dp,
+					setFlags: (f) => {
+						this.setFlag(FLAG_ZF, f.zf);
+						this.setFlag(FLAG_PF, f.pf);
+						this.setFlag(FLAG_CF, f.cf);
+						this.setFlag(FLAG_OF, false);
+						this.setFlag(FLAG_SF, false);
+						this.setFlag(FLAG_AF, false);
+					},
+					setAx: (ax) => this.setReg(REG_RAX, 2, BigInt(ax), false),
+				});
+				if (res.ud) throw new X64Fault(VEC_UD);
 				return;
 			}
 			case 0xF4: {

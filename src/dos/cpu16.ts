@@ -430,7 +430,7 @@ export class Cpu16 {
 			host.metaBase = x64MetaBase;
 		}
 		// one register file for both engines: 64-bit code and compatibility mode code share xmm and ymm
-		const eng = new X64Engine(phys, this.simd.xmmBytes);
+		const eng = new X64Engine(phys, this.simd.xmmBytes, this.x87);
 		eng.ymmHi = this.ymm.data;
 		eng.ymmHiBase = 16;
 		eng.ymmHiStride = 32;
@@ -4055,7 +4055,7 @@ export class Cpu16 {
 						}
 					},
 				} : undefined;
-				this.x87.execX87(op, modrm, {
+				const res = this.x87.execX87(op, modrm, {
 					mem,
 					eflags: this.eflags,
 					is32Bit: this.op32,
@@ -4076,6 +4076,7 @@ export class Cpu16 {
 						this.ax = ax & 0xFFFF;
 					},
 				});
+				if (res.ud) throw new CpuException(6);
 				this.fpuControlWord = this.x87.cw & 0xFFFF;
 				this.fpuStatusWord = this.x87.getStatusWord() & 0xFFFF;
 				this.fpuTagWord = this.x87.tw & 0xFFFF;
