@@ -13,6 +13,7 @@ import {
 	type MinecraftLaunchProfile,
 } from '../nt/java/javaWorker';
 import { JavaNetHost, type JavaNetFetch, type JavaNetLocalTarget, type JavaNetMessage } from '../nt/java/javaNet';
+import { JavaAudioOutput } from './javaAudioOutput';
 import { getRelayUrl } from './relayEndpoints';
 import type { DesktopAPI, DesktopWindow } from './types';
 
@@ -62,7 +63,8 @@ function pushSabEvent(sab: Int32Array | null, kind: number, a: number, b: number
 }
 
 interface WorkerOutMsg {
-	type: 'status' | 'title' | 'grab' | 'frame' | 'error';
+	type: 'status' | 'title' | 'grab' | 'frame' | 'error' | 'audio' | 'exit';
+	samples?: Float32Array;
 	text?: string;
 	title?: string;
 	grabbed?: boolean;
@@ -77,7 +79,7 @@ function createJavaWindow(
 	api: DesktopAPI,
 	title: string,
 	icon: string,
-	bootConfig: Omit<JavaWorkerBootMsg, 'type' | 'width' | 'height' | 'sharedInput' | 'netShared'>,
+	bootConfig: Omit<JavaWorkerBootMsg, 'type' | 'width' | 'height' | 'sharedInput' | 'netShared' | 'audioSampleRate'>,
 	netOptions: JavaNetOptions = {}
 ): DesktopWindow {
 	return api.openWindow({
@@ -180,12 +182,27 @@ function createJavaWindow(
 					)
 				: null;
 
+			// the worker mixes OpenAL and javax.sound at this context's rate; the context starts
+			// suspended until a gesture unless the page already has sticky user activation
+			const audioOut = JavaAudioOutput.create();
+			const resumeAudio = (): void => audioOut?.resume();
+			win.content.addEventListener('pointerdown', resumeAudio, true);
+			win.content.addEventListener('keydown', resumeAudio, true);
+
 			const worker = new Worker(new URL('../nt/java/javaWorker.ts', import.meta.url), { type: 'module' });
 			worker.onmessage = (ev: MessageEvent<WorkerOutMsg | JavaNetMessage>) => {
 				const msg = ev.data;
 				if (!msg) return;
 				if (msg.type === 'net') {
 					netHost?.handle(msg);
+					return;
+				}
+				if (msg.type === 'audio') {
+					if (msg.samples) audioOut?.push(msg.samples);
+					return;
+				}
+				if (msg.type === 'exit') {
+					audioOut?.close();
 					return;
 				}
 				if (msg.type === 'status' && msg.text) {
@@ -215,6 +232,7 @@ function createJavaWindow(
 					ctx2d?.drawImage(msg.bitmap, 0, 0);
 					msg.bitmap.close();
 				} else if (msg.type === 'error') {
+					audioOut?.close();
 					overlay.style.display = 'flex';
 					overlay.style.color = '#ff8080';
 					overlay.textContent = `Boot failed: ${msg.message ?? 'Unknown error'}`;
@@ -339,12 +357,16 @@ function createJavaWindow(
 				height: canvas.height,
 				sharedInput: sharedBuf,
 				netShared: netHost?.sab ?? null,
+				audioSampleRate: audioOut?.sampleRate ?? 0,
 			};
 			worker.postMessage(bootMsg);
 
 			return () => {
 				if (sab) Atomics.store(sab, 0, 1);
 				worker.terminate();
+				audioOut?.close();
+				win.content.removeEventListener('pointerdown', resumeAudio, true);
+				win.content.removeEventListener('keydown', resumeAudio, true);
 				netHost?.dispose();
 				resizeObserver.disconnect();
 				canvas.removeEventListener('click', onCanvasClick);

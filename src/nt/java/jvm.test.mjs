@@ -800,3 +800,338 @@ test('LwjglBridge recreates texture on glBindTexture after glDeleteTextures, sup
 	assert.equal(restored.runLoopMethod, 'az');
 	assert.equal(restored.textureCount, 1);
 });
+
+// ---- audio: OpenAL state machine, mixer, javax.sound lines, paulscode SimpleThread steps ----
+
+const audioMod = await import('./javaAudio.ts');
+const {
+	JavaAudio,
+	AL_BUFFER,
+	AL_SOURCE_STATE,
+	AL_INITIAL,
+	AL_PLAYING,
+	AL_PAUSED,
+	AL_STOPPED,
+	AL_BUFFERS_QUEUED,
+	AL_BUFFERS_PROCESSED,
+	AL_SAMPLE_OFFSET,
+	AL_POSITION,
+	AL_SOURCE_RELATIVE,
+	AL_FORMAT_MONO16,
+	AL_INVALID_NAME,
+	AL_INVALID_VALUE,
+} = audioMod;
+
+const AL10 = 'org/lwjgl/openal/AL10';
+
+function makeAudioVm() {
+	const vm = new JavaVm(new JarClassPath());
+	const audio = new JavaAudio();
+	const clock = { t: 1000 };
+	audio.now = () => clock.t;
+	const out = [];
+	audio.setOutput(48000, (s) => out.push(s));
+	vm.attachAudio(audio);
+	// time passes in 20 ms pumps, as Display.update would drive it
+	const advance = (ms) => {
+		for (let done = 0; done < ms; done += 20) {
+			clock.t += Math.min(20, ms - done);
+			audio.pump(true);
+		}
+	};
+	const take = () => {
+		const frames = out.reduce((n, s) => n + s.length / 2, 0);
+		const all = new Float32Array(frames * 2);
+		let p = 0;
+		for (const s of out) {
+			all.set(s, p);
+			p += s.length;
+		}
+		out.length = 0;
+		let l = 0;
+		let r = 0;
+		for (let i = 0; i < all.length; i += 2) {
+			l += all[i] * all[i];
+			r += all[i + 1] * all[i + 1];
+		}
+		return { frames, rmsL: Math.sqrt(l / Math.max(1, frames)), rmsR: Math.sqrt(r / Math.max(1, frames)) };
+	};
+	return { vm, audio, clock, advance, take };
+}
+
+function sineBuffer(vm, seconds, rate, amp = 0.5, freq = 440) {
+	const frames = Math.round(seconds * rate);
+	const bb = vm.invokeStatic('java/nio/ByteBuffer', 'allocateDirect', '(I)Ljava/nio/ByteBuffer;', [frames * 2]);
+	const dv = new DataView(bb.nativeData.bytes.buffer);
+	for (let i = 0; i < frames; i++) dv.setInt16(i * 2, Math.round(Math.sin((i * 2 * Math.PI * freq) / rate) * amp * 32767), true);
+	const id = vm.invokeStatic(AL10, 'alGenBuffers', '()I', []);
+	vm.invokeStatic(AL10, 'alBufferData', '(IILjava/nio/ByteBuffer;I)V', [id, AL_FORMAT_MONO16, bb, rate]);
+	return id;
+}
+
+function intBuffer(vm, n) {
+	const bb = vm.invokeStatic('java/nio/ByteBuffer', 'allocateDirect', '(I)Ljava/nio/ByteBuffer;', [n * 4]);
+	return vm.invokeVirtual('java/nio/ByteBuffer', 'asIntBuffer', '()Ljava/nio/IntBuffer;', [bb]);
+}
+
+test('OpenAL source state machine: play, pause, resume, end, rewind, stop and error codes', () => {
+	const { vm, advance } = makeAudioVm();
+	const buf = sineBuffer(vm, 0.5, 48000);
+	const src = vm.invokeStatic(AL10, 'alGenSources', '()I', []);
+	const state = () => vm.invokeStatic(AL10, 'alGetSourcei', '(II)I', [src, AL_SOURCE_STATE]);
+	vm.invokeStatic(AL10, 'alSourcei', '(III)V', [src, AL_BUFFER, buf]);
+	assert.equal(state(), AL_INITIAL);
+	vm.invokeStatic(AL10, 'alSourcePlay', '(I)V', [src]);
+	assert.equal(state(), AL_PLAYING);
+	advance(200);
+	const offset = vm.invokeStatic(AL10, 'alGetSourcei', '(II)I', [src, AL_SAMPLE_OFFSET]);
+	assert.ok(Math.abs(offset - 9600) <= 48, `offset after 200 ms was ${offset}`);
+	vm.invokeStatic(AL10, 'alSourcePause', '(I)V', [src]);
+	advance(1000);
+	assert.equal(state(), AL_PAUSED);
+	assert.equal(vm.invokeStatic(AL10, 'alGetSourcei', '(II)I', [src, AL_SAMPLE_OFFSET]), offset);
+	vm.invokeStatic(AL10, 'alSourcePlay', '(I)V', [src]);
+	assert.equal(state(), AL_PLAYING);
+	advance(320);
+	assert.equal(state(), AL_STOPPED);
+	assert.equal(vm.invokeStatic(AL10, 'alGetSourcei', '(II)I', [src, AL_BUFFERS_PROCESSED]), 1);
+	vm.invokeStatic(AL10, 'alSourceRewind', '(I)V', [src]);
+	assert.equal(state(), AL_INITIAL);
+	assert.equal(vm.invokeStatic(AL10, 'alGetSourcei', '(II)I', [src, AL_BUFFERS_PROCESSED]), 0);
+	vm.invokeStatic(AL10, 'alSourceStop', '(I)V', [src]);
+	assert.equal(state(), AL_STOPPED);
+	assert.equal(vm.invokeStatic(AL10, 'alGetError', '()I', []), 0);
+	vm.invokeStatic(AL10, 'alSourcePlay', '(I)V', [9999]);
+	assert.equal(vm.invokeStatic(AL10, 'alGetError', '()I', []), AL_INVALID_NAME);
+	assert.equal(vm.invokeStatic(AL10, 'alGetError', '()I', []), 0);
+
+	// IntBuffer overloads generate and delete names
+	const ids = intBuffer(vm, 3);
+	vm.invokeStatic(AL10, 'alGenSources', '(Ljava/nio/IntBuffer;)V', [ids]);
+	const made = Array.from(ids.nativeData.ints);
+	assert.equal(new Set(made).size, 3);
+	for (const id of made) assert.equal(vm.invokeStatic(AL10, 'alIsSource', '(I)Z', [id]), 1);
+	vm.invokeStatic(AL10, 'alDeleteSources', '(Ljava/nio/IntBuffer;)V', [ids]);
+	for (const id of made) assert.equal(vm.invokeStatic(AL10, 'alIsSource', '(I)Z', [id]), 0);
+});
+
+test('OpenAL buffer queue: processed count follows the wall clock, unqueue and requeue', () => {
+	const { vm, advance } = makeAudioVm();
+	const bufs = intBuffer(vm, 3);
+	vm.invokeStatic(AL10, 'alGenBuffers', '(Ljava/nio/IntBuffer;)V', [bufs]);
+	const ids = Array.from(bufs.nativeData.ints);
+	const bb = vm.invokeStatic('java/nio/ByteBuffer', 'allocateDirect', '(I)Ljava/nio/ByteBuffer;', [4800 * 2]);
+	bb.nativeData.bytes.fill(0x10);
+	for (const id of ids) vm.invokeStatic(AL10, 'alBufferData', '(IILjava/nio/ByteBuffer;I)V', [id, AL_FORMAT_MONO16, bb, 48000]);
+	const src = vm.invokeStatic(AL10, 'alGenSources', '()I', []);
+	vm.invokeStatic(AL10, 'alSourceQueueBuffers', '(ILjava/nio/IntBuffer;)V', [src, bufs]);
+	const geti = (p) => vm.invokeStatic(AL10, 'alGetSourcei', '(II)I', [src, p]);
+	assert.equal(geti(AL_BUFFERS_QUEUED), 3);
+	assert.equal(geti(AL_BUFFERS_PROCESSED), 0);
+	vm.invokeStatic(AL10, 'alSourcePlay', '(I)V', [src]);
+	advance(60);
+	assert.equal(geti(AL_BUFFERS_PROCESSED), 0);
+	advance(90);
+	assert.equal(geti(AL_BUFFERS_PROCESSED), 1);
+	// only processed buffers may be unqueued
+	const two = intBuffer(vm, 2);
+	vm.invokeStatic(AL10, 'alSourceUnqueueBuffers', '(ILjava/nio/IntBuffer;)V', [src, two]);
+	assert.equal(vm.invokeStatic(AL10, 'alGetError', '()I', []), AL_INVALID_VALUE);
+	const first = vm.invokeStatic(AL10, 'alSourceUnqueueBuffers', '(I)I', [src]);
+	assert.equal(first, ids[0]);
+	assert.equal(geti(AL_BUFFERS_QUEUED), 2);
+	assert.equal(geti(AL_BUFFERS_PROCESSED), 0);
+	vm.invokeStatic(AL10, 'alSourceQueueBuffers', '(II)V', [src, first]);
+	assert.equal(geti(AL_BUFFERS_QUEUED), 3);
+	advance(100);
+	assert.equal(geti(AL_BUFFERS_PROCESSED), 1);
+	assert.equal(geti(AL_SOURCE_STATE), AL_PLAYING);
+	advance(200);
+	assert.equal(geti(AL_SOURCE_STATE), AL_STOPPED);
+	assert.equal(geti(AL_BUFFERS_PROCESSED), 3);
+});
+
+test('mixer output: sine buffers are attenuated by distance and equal-power panned', () => {
+	const { vm, audio, advance, take } = makeAudioVm();
+	const buf = sineBuffer(vm, 2, 44100, 0.5);
+	const sineRms = 0.5 / Math.SQRT2;
+	const src = vm.invokeStatic(AL10, 'alGenSources', '()I', []);
+	vm.invokeStatic(AL10, 'alSourcei', '(III)V', [src, AL_BUFFER, buf]);
+
+	// 2 units to the right: inverse clamped distance gives 1 / (1 + 1 * (2 - 1)) = 0.5, fully right
+	vm.invokeStatic(AL10, 'alSource3f', '(IIFFF)V', [src, AL_POSITION, 2, 0, 0]);
+	vm.invokeStatic(AL10, 'alSourcePlay', '(I)V', [src]);
+	take();
+	advance(200);
+	let m = take();
+	assert.ok(m.frames >= 9500 && m.frames <= 9700, `frames ${m.frames}`);
+	assert.ok(m.rmsL < 1e-4, `left ${m.rmsL}`);
+	assert.ok(Math.abs(m.rmsR - 0.5 * sineRms) < 0.01, `right ${m.rmsR}`);
+
+	// 1 unit ahead (-Z): no attenuation, centered at cos(pi/4) per channel
+	vm.invokeStatic(AL10, 'alSource3f', '(IIFFF)V', [src, AL_POSITION, 0, 0, -1]);
+	advance(200);
+	m = take();
+	assert.ok(Math.abs(m.rmsL - sineRms * Math.SQRT1_2) < 0.01, `left ${m.rmsL}`);
+	assert.ok(Math.abs(m.rmsR - m.rmsL) < 0.002, `right ${m.rmsR}`);
+
+	// listener-relative source on the left; the listener turned to face +X does not move it
+	const fb = vm.invokeVirtual('java/nio/ByteBuffer', 'asFloatBuffer', '()Ljava/nio/FloatBuffer;', [
+		vm.invokeStatic('java/nio/ByteBuffer', 'allocateDirect', '(I)Ljava/nio/ByteBuffer;', [24]),
+	]);
+	fb.nativeData.floats.set([1, 0, 0, 0, 1, 0]);
+	vm.invokeStatic(AL10, 'alListener', '(ILjava/nio/FloatBuffer;)V', [0x100f, fb]);
+	assert.deepEqual(audio.listener.at, [1, 0, 0]);
+	vm.invokeStatic(AL10, 'alSourcei', '(III)V', [src, AL_SOURCE_RELATIVE, 1]);
+	vm.invokeStatic(AL10, 'alSource3f', '(IIFFF)V', [src, AL_POSITION, -1, 0, 0]);
+	advance(200);
+	m = take();
+	assert.ok(m.rmsR < 1e-4 && Math.abs(m.rmsL - sineRms) < 0.01, `relative left ${m.rmsL} right ${m.rmsR}`);
+
+	// absolute source at +Z is on the right of a listener facing +X (right = at x up = +Z)
+	vm.invokeStatic(AL10, 'alSourcei', '(III)V', [src, AL_SOURCE_RELATIVE, 0]);
+	vm.invokeStatic(AL10, 'alSource3f', '(IIFFF)V', [src, AL_POSITION, 0, 0, 1]);
+	advance(200);
+	m = take();
+	assert.ok(m.rmsL < 1e-4 && Math.abs(m.rmsR - sineRms) < 0.01, `turned listener left ${m.rmsL} right ${m.rmsR}`);
+	assert.ok(audio.stats.nonZeroSamples > 0);
+});
+
+// AudioFormat stand-in read through the same getters the lines call on the rt.jar class
+function fakeAudioFormat(vm, rate, bits, channels) {
+	const F = 'javax/sound/sampled/AudioFormat';
+	vm.registerNative(F, 'getEncoding', '*', (a) => a[0].nativeData.enc);
+	vm.registerNative(F, 'getSampleRate', '*', (a) => a[0].nativeData.rate);
+	vm.registerNative(F, 'getSampleSizeInBits', '*', (a) => a[0].nativeData.bits);
+	vm.registerNative(F, 'getChannels', '*', (a) => a[0].nativeData.channels);
+	vm.registerNative(F, 'isBigEndian', '*', () => 0);
+	vm.registerNative(F + '$Encoding', 'toString', '*', (a) => vm.createString(a[0].nativeData));
+	const enc = vm.createObject(F + '$Encoding', 'PCM_SIGNED');
+	return vm.createObject(F, { enc, rate, bits, channels });
+}
+
+test('javax.sound SourceDataLine: write blocks past the buffer, drain plays it out, positions advance', () => {
+	const { vm, audio, clock, take } = makeAudioVm();
+	const fmt = fakeAudioFormat(vm, 8000, 16, 1);
+	const line = vm.invokeStatic('javax/sound/sampled/AudioSystem', 'getSourceDataLine', '(Ljavax/sound/sampled/AudioFormat;)Ljavax/sound/sampled/SourceDataLine;', [fmt]);
+	assert.ok(vm.isAssignableFrom('javax/sound/sampled/SourceDataLine', line.cls));
+	const SDL = 'javax/sound/sampled/SourceDataLine';
+	vm.invokeVirtual(SDL, 'open', '(Ljavax/sound/sampled/AudioFormat;I)V', [line, fmt, 1600]);
+	assert.equal(vm.invokeVirtual(SDL, 'getBufferSize', '()I', [line]), 1600);
+	assert.equal(vm.invokeVirtual(SDL, 'available', '()I', [line]), 1600);
+	vm.invokeVirtual(SDL, 'start', '()V', [line]);
+	const data = vm.createPrimitiveArray(8, 4000);
+	const dv = new DataView(data.array.buffer);
+	for (let i = 0; i < 2000; i++) dv.setInt16(i * 2, Math.round(Math.sin(i * 0.3) * 12000), true);
+	const t0 = clock.t;
+	assert.equal(vm.invokeVirtual(SDL, 'write', '([BII)I', [line, data, 0, 1600]), 1600);
+	assert.equal(vm.invokeVirtual(SDL, 'available', '()I', [line]), 0);
+	assert.equal(vm.invokeVirtual(SDL, 'isRunning', '()Z', [line]), 1);
+	assert.equal(clock.t, t0);
+	// from here the clock moves 2 ms per read, so the blocking loops see the mixer progress;
+	// a write that does not fit waits for it to free 100 ms (800 frames)
+	audio.now = () => (clock.t += 2);
+	assert.equal(vm.invokeVirtual(SDL, 'write', '([BII)I', [line, data, 1600, 2400]), 2400);
+	assert.ok(clock.t - t0 >= 100, `write returned after ${clock.t - t0} ms of mixer time`);
+	vm.invokeVirtual(SDL, 'drain', '()V', [line]);
+	assert.ok(clock.t - t0 >= 250, `drain returned after ${clock.t - t0} ms`);
+	assert.equal(vm.invokeVirtual(SDL, 'getLongFramePosition', '()J', [line]), 2000n);
+	assert.equal(vm.invokeVirtual(SDL, 'getMicrosecondPosition', '()J', [line]), 250000n);
+	assert.equal(vm.invokeVirtual(SDL, 'isRunning', '()Z', [line]), 0);
+	const m = take();
+	assert.ok(m.rmsL > 0.1 && Math.abs(m.rmsL - m.rmsR) < 1e-3, `rms ${m.rmsL} ${m.rmsR}`);
+	vm.invokeVirtual(SDL, 'close', '()V', [line]);
+	assert.equal(vm.invokeVirtual(SDL, 'isOpen', '()Z', [line]), 0);
+});
+
+test('javax.sound Clip: loop(n) replays, LOOP_CONTINUOUSLY keeps going until stop, start at end is a no-op', () => {
+	const { vm, advance } = makeAudioVm();
+	const fmt = fakeAudioFormat(vm, 8000, 8, 1);
+	const clip = vm.invokeStatic('javax/sound/sampled/AudioSystem', 'getClip', '()Ljavax/sound/sampled/Clip;', []);
+	const C = 'javax/sound/sampled/Clip';
+	const pcm = vm.createPrimitiveArray(8, 800);
+	for (let i = 0; i < 800; i++) pcm.array[i] = (i & 8) !== 0 ? 60 : -60;
+	vm.invokeVirtual(C, 'open', '(Ljavax/sound/sampled/AudioFormat;[BII)V', [clip, fmt, pcm, 0, 800]);
+	assert.equal(vm.invokeVirtual(C, 'getFrameLength', '()I', [clip]), 800);
+	assert.equal(vm.invokeVirtual(C, 'getMicrosecondLength', '()J', [clip]), 100000n);
+	const running = () => vm.invokeVirtual(C, 'isRunning', '()Z', [clip]);
+	vm.invokeVirtual(C, 'loop', '(I)V', [clip, 1]);
+	advance(150);
+	assert.equal(running(), 1);
+	advance(80);
+	assert.equal(running(), 0);
+	assert.equal(vm.invokeVirtual(C, 'getFramePosition', '()I', [clip]), 800);
+	vm.invokeVirtual(C, 'start', '()V', [clip]);
+	assert.equal(running(), 0);
+	vm.invokeVirtual(C, 'setFramePosition', '(I)V', [clip, 400]);
+	vm.invokeVirtual(C, 'start', '()V', [clip]);
+	assert.equal(running(), 1);
+	advance(40);
+	assert.ok(Math.abs(vm.invokeVirtual(C, 'getFramePosition', '()I', [clip]) - 720) <= 2);
+	vm.invokeVirtual(C, 'stop', '()V', [clip]);
+	vm.invokeVirtual(C, 'setFramePosition', '(I)V', [clip, 0]);
+	vm.invokeVirtual(C, 'loop', '(I)V', [clip, -1]);
+	advance(1000);
+	assert.equal(running(), 1);
+	vm.invokeVirtual(C, 'stop', '()V', [clip]);
+	assert.equal(running(), 0);
+});
+
+test('paulscode SimpleThread: one cooperative step per pump, ends at the second snooze, exits through dying()', () => {
+	const cp = new JarClassPath();
+	const st = new ClassBuilder('paulscode/sound/SimpleThread', 'java/lang/Thread');
+	st.addMethod(ACC_PUBLIC, 'snooze', '(J)V', [0xb1], 2, 3);
+	cp.addClassBytes(st.build());
+
+	const cb = new ClassBuilder('TestCmdThread', 'paulscode/sound/SimpleThread');
+	cb.addField(ACC_PUBLIC, 'dying', 'Z');
+	cb.addField(ACC_PUBLIC | ACC_STATIC, 'passes', 'I');
+	cb.addField(ACC_PUBLIC | ACC_STATIC, 'finished', 'I');
+	const snooze = cb.addMethodref('TestCmdThread', 'snooze', '(J)V');
+	const dying = cb.addFieldref('TestCmdThread', 'dying', 'Z');
+	const passes = cb.addFieldref('TestCmdThread', 'passes', 'I');
+	const finished = cb.addFieldref('TestCmdThread', 'finished', 'I');
+	const u2 = (v) => [(v >> 8) & 0xff, v & 0xff];
+	// run(): snooze(100); while (!dying) { passes++; snooze(100); } finished = 1;
+	cb.addMethod(ACC_PUBLIC, 'run', '()V', [
+		0x2a, 0x10, 100, 0x85, 0xb6, ...u2(snooze), // 0: snooze at the loop top
+		0x2a, 0xb4, ...u2(dying), // 7
+		0x9a, ...u2(21), // 11: ifne -> 32
+		0xb2, ...u2(passes), 0x04, 0x60, 0xb3, ...u2(passes), // 14
+		0x2a, 0x10, 100, 0x85, 0xb6, ...u2(snooze), // 22
+		0xa7, ...u2(-22 & 0xffff), // 29: goto 7
+		0x04, 0xb3, ...u2(finished), // 32
+		0xb1, // 36
+	], 4, 2);
+	cp.addClassBytes(cb.build());
+
+	const runner = new ClassBuilder('TestLoader', 'java/lang/Object', ['java/lang/Runnable']);
+	runner.addField(ACC_PUBLIC | ACC_STATIC, 'ran', 'I');
+	const ran = runner.addFieldref('TestLoader', 'ran', 'I');
+	runner.addMethod(ACC_PUBLIC, 'run', '()V', [0x04, 0xb3, ...u2(ran), 0xb1], 2, 1);
+	cp.addClassBytes(runner.build());
+
+	const vm = new JavaVm(cp, { jitThreshold: 1000 });
+	const t = vm.createObject('TestCmdThread');
+	const stat = (name) => vm.loadClass('TestCmdThread').staticFields.get(`${name}:I`);
+	vm.invokeVirtual('java/lang/Thread', 'start', '()V', [t]);
+	assert.equal(vm.invokeVirtual('java/lang/Thread', 'isAlive', '()Z', [t]), 1);
+	assert.equal(stat('passes'), 0);
+	vm.pumpCooperativeThreads();
+	assert.equal(stat('passes'), 1);
+	// Thread.sleep and a snooze outside the step are idle points that pump the thread
+	vm.invokeStatic('java/lang/Thread', 'sleep', '(J)V', [10n]);
+	vm.invokeVirtual('TestCmdThread', 'snooze', '(J)V', [t, 10n]);
+	assert.equal(stat('passes'), 3);
+	t.fields.set('dying:Z', 1);
+	vm.pumpCooperativeThreads();
+	assert.equal(stat('finished'), 1);
+	assert.equal(stat('passes'), 3);
+	assert.equal(vm.invokeVirtual('java/lang/Thread', 'isAlive', '()Z', [t]), 0);
+
+	// the "Sound Library Loader" runnable finishes inside start()
+	const loader = vm.createObject('java/lang/Thread', { name: 'Sound Library Loader' });
+	loader.fields.set('target:Ljava/lang/Runnable;', vm.createObject('TestLoader'));
+	vm.invokeVirtual('java/lang/Thread', 'start', '()V', [loader]);
+	assert.equal(vm.loadClass('TestLoader').staticFields.get('ran:I'), 1);
+});

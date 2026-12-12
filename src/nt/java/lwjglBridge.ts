@@ -1,5 +1,7 @@
 // Hardware-accelerated LWJGL 2 -> WebGL2 + WebAudio OpenAL bridge for vibeDOS Java 8 / Minecraft 1.12.2.
 
+import { JavaAudio } from './javaAudio';
+
 export interface LwjglNativeTarget {
 	registerNative(
 		className: string,
@@ -312,7 +314,6 @@ export interface LwjglSnapshot {
 export class LwjglBridge {
 	canvas: HTMLCanvasElement | OffscreenCanvas | null = null;
 	gl: WebGL2RenderingContext | null = null;
-	audioCtx: AudioContext | null = null;
 
 	// Display state
 	created = false;
@@ -446,11 +447,9 @@ export class LwjglBridge {
 	mouseDWheel = 0;
 	mouseGrabbed = false;
 
-	// OpenAL state
-	alCreated = false;
-	private nextAlId = 1;
-	private readonly alBuffers = new Map<number, { format: number; data: Uint8Array; freq: number }>();
-	private readonly alSources = new Map<number, { buffer: number; gain: number; pitch: number; playing: boolean }>();
+	// OpenAL and javax.sound state plus the mixer (src/nt/java/javaAudio.ts); JavaVm.attachLwjgl
+	// registers its natives
+	readonly audio = new JavaAudio();
 
 	// Optional shadow state recording for JVM + WebGL2 snapshot export (disabled during normal play)
 	recordSnapshots = false;
@@ -1131,6 +1130,7 @@ export class LwjglBridge {
 			this.forceOpaqueBackbufferAlpha();
 			this.frameCount++;
 			this.onTick?.();
+			this.audio.pump(true);
 			this.onFrame?.();
 			return undefined;
 		});
@@ -2230,68 +2230,5 @@ export class LwjglBridge {
 			reg(sysImpl, 'getTime', () => BigInt(Math.floor(performance.now())));
 			reg(sysImpl, 'setDebug', () => undefined);
 		}
-
-		// org.lwjgl.openal.AL / AL10 / AL11 / ALC10
-		reg('org/lwjgl/openal/AL', 'create', () => {
-			this.alCreated = true;
-			if (typeof AudioContext !== 'undefined' && !this.audioCtx) {
-				try {
-					this.audioCtx = new AudioContext();
-				} catch {
-					// headless or autoplay-blocked environment
-				}
-			}
-		});
-		reg('org/lwjgl/openal/AL', 'destroy', () => {
-			this.alCreated = false;
-			void this.audioCtx?.close();
-			this.audioCtx = null;
-		});
-		reg('org/lwjgl/openal/AL', 'isCreated', () => (this.alCreated ? 1 : 0));
-
-		const al10 = 'org/lwjgl/openal/AL10';
-		reg(al10, 'alGenBuffers', () => {
-			const id = this.nextAlId++;
-			this.alBuffers.set(id, { format: 0, data: new Uint8Array(0), freq: 44100 });
-			return id;
-		});
-		reg(al10, 'alBufferData', (a) => {
-			const id = Number(a[0]);
-			const data = vm.extractByteBuffer(a[2]) ?? new Uint8Array(0);
-			this.alBuffers.set(id, { format: Number(a[1]), data: new Uint8Array(data), freq: Number(a[3]) });
-		});
-		reg(al10, 'alGenSources', () => {
-			const id = this.nextAlId++;
-			this.alSources.set(id, { buffer: 0, gain: 1, pitch: 1, playing: false });
-			return id;
-		});
-		reg(al10, 'alSourcei', (a) => {
-			const src = this.alSources.get(Number(a[0]));
-			if (src && Number(a[1]) === 0x1009) src.buffer = Number(a[2]);
-		});
-		reg(al10, 'alSourcef', (a) => {
-			const src = this.alSources.get(Number(a[0]));
-			if (!src) return;
-			if (Number(a[1]) === 0x100a) src.gain = Number(a[2]);
-			if (Number(a[1]) === 0x1003) src.pitch = Number(a[2]);
-		});
-		reg(al10, 'alSource3f', () => undefined);
-		reg(al10, 'alSourcePlay', (a) => {
-			const src = this.alSources.get(Number(a[0]));
-			if (src) src.playing = true;
-		});
-		reg(al10, 'alSourceStop', (a) => {
-			const src = this.alSources.get(Number(a[0]));
-			if (src) src.playing = false;
-		});
-		reg(al10, 'alDeleteSources', (a) => {
-			this.alSources.delete(Number(a[0]));
-		});
-		reg(al10, 'alDeleteBuffers', (a) => {
-			this.alBuffers.delete(Number(a[0]));
-		});
-		reg(al10, 'alGetError', () => 0);
-		reg('org/lwjgl/openal/AL11', 'alSpeedOfSound', () => undefined);
-		reg('org/lwjgl/openal/ALC10', 'alcGetError', () => 0);
 	}
 }

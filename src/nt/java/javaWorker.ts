@@ -42,6 +42,8 @@ export interface JavaWorkerBootMsg {
 	netShared?: SharedArrayBuffer | null;
 	// what the launcher (src/dom/mcLauncher.ts) chose; the plain app entry sends none of these
 	launch?: MinecraftLaunchProfile;
+	// the main thread's AudioContext rate; 0 when it has none, and the mixer then only keeps time
+	audioSampleRate?: number;
 }
 
 export interface MinecraftLaunchProfile {
@@ -81,6 +83,32 @@ function applyLaunchProfile(vm: JavaVmType, mc: JObject, launch: MinecraftLaunch
 		]);
 		vm.invokeVirtual('bib', 'a', '(Lblk;)V', [mc, screen]);
 	}
+}
+
+// a JVM snapshot carries neither cooperative threads nor OpenAL state, so a restored paulscode
+// SoundSystem is dead; start the 1.12.2 SoundManager (bib.aL is the SoundHandler cho, its f the
+// SoundManager chm, g its loaded flag) again from scratch
+function restartSoundEngine(vm: JavaVmType, mc: JObject): void {
+	if (mc.cls.name !== 'bib') return;
+	const handler = mc.fields.get('aL:Lcho;') as JObject | null | undefined;
+	const manager = handler?.fields.get('f:Lchm;') as JObject | null | undefined;
+	if (!manager) return;
+	for (const key of ['i:Ljava/util/Map;', 'm:Ljava/util/Map;', 'n:Ljava/util/Map;', 'l:Ljava/util/List;', 'k:Lcom/google/common/collect/Multimap;']) {
+		const coll = manager.fields.get(key) as JObject | null | undefined;
+		if (coll) vm.invokeVirtual(coll.cls.name, 'clear', '()V', [coll]);
+	}
+	manager.fields.set('g:Z', 0);
+	vm.invokeVirtual('chm', 'i', '()V', [manager]);
+}
+
+// after main() returns, keep the mixer running until queued sound has played out
+function drainAudioThenExit(bridge: LwjglBridge, workerScope: Worker): void {
+	const timer = setInterval(() => {
+		bridge.audio.pump(true);
+		if (bridge.audio.audible()) return;
+		clearInterval(timer);
+		workerScope.postMessage({ type: 'exit' });
+	}, 20);
 }
 
 function seedGuestFiles(vm: JavaVmType, launch: MinecraftLaunchProfile | undefined): void {
@@ -213,6 +241,9 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 		bridge.attachCanvas(offscreen);
 		bridge.onTitleChange = (title) => workerScope.postMessage({ type: 'title', title });
 		bridge.onGrabChange = (grabbed) => workerScope.postMessage({ type: 'grab', grabbed });
+		if (msg.audioSampleRate && msg.audioSampleRate > 0) {
+			bridge.audio.setOutput(msg.audioSampleRate, (samples) => workerScope.postMessage({ type: 'audio', samples }, [samples.buffer]));
+		}
 		bridge.onFrame = () => {
 			drainSharedInput(sab, bridge, offscreen);
 			bridge.gl?.flush();
@@ -257,7 +288,12 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 			});
 			vm.attachLwjgl(bridge);
 			attachNet(vm, msg, workerScope);
-			vm.runMain(entryClass, msg.args ?? []);
+			try {
+				vm.runMain(entryClass, msg.args ?? []);
+			} catch (err) {
+				if (!(err instanceof Error && err.message === 'System.exit(0)')) throw err;
+			}
+			drainAudioThenExit(bridge, workerScope);
 			return;
 		}
 
@@ -339,6 +375,11 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 					);
 				}
 				if (launch) applyLaunchProfile(vm, restored.rootObj, launch);
+				try {
+					restartSoundEngine(vm, restored.rootObj);
+				} catch (soundErr) {
+					console.warn('[Minecraft] Sound engine restart failed:', soundErr);
+				}
 				while (!bridge.closeRequested) {
 					vm.invokeSpecial(restored.runLoopClass, restored.runLoopMethod, restored.runLoopDesc, [restored.rootObj]);
 					const running = restored.rootObj.fields.get('D:Z');
@@ -369,7 +410,10 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 		vm.runMain(mainClass, launchArgs);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		if (message === 'System.exit(0)') return;
+		if (message === 'System.exit(0)') {
+			workerScope.postMessage({ type: 'exit' });
+			return;
+		}
 		console.error('[Minecraft] Boot failed:', err);
 		workerScope.postMessage({ type: 'error', message });
 	}

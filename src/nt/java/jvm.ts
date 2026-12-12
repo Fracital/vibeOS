@@ -20,6 +20,7 @@ import {
 } from './classFile';
 import { JarClassPath, deflateStored, inflateRawSync, inflateRawWithConsumed } from './jarLoader';
 import type { LwjglBridge, LwjglNativeTarget } from './lwjglBridge';
+import { registerJavaSoundNatives, registerOpenAlNatives, type JavaAudio } from './javaAudio';
 
 const CRC32_TABLE = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {
@@ -47,6 +48,10 @@ function adler32UpdateBytes(adler: number, bytes: Int8Array | Uint8Array, off: n
 	}
 	return ((s2 << 16) | s1) | 0;
 }
+
+// thrown by paulscode SimpleThread.snooze() inside a cooperative step to end the step; it is not a
+// JavaThrowable, so no Java catch or finally handler sees it
+const COOP_YIELD = new Error('cooperative thread yield');
 
 interface CooperativeThread {
 	threadObj: JObject;
@@ -350,6 +355,11 @@ export class JavaVm implements LwjglNativeTarget {
 	// Netty executors only drain their task queue here; an NIO event loop also needs its socket
 	// readiness processed after each drain, which javaNet.ts does through this hook
 	executorStepHook?: (executor: JObject) => void;
+	// runs on every idle point (Thread.sleep, yield, park, Object.wait, paulscode snooze) after the
+	// cooperative threads; the audio mixer renders the frames due on the wall clock here
+	idleHook?: () => void;
+	// paulscode SimpleThread steps in progress: snooze() calls seen so far in the current step
+	private readonly snoozeSteps = new Map<JObject, number>();
 	// the in-memory C:\ the guest sees; the launcher seeds files such as servers.dat into it
 	virtualFiles = new Map<string, Uint8Array>();
 	virtualDirs = new Set<string>();
@@ -445,6 +455,35 @@ export class JavaVm implements LwjglNativeTarget {
 	attachLwjgl(bridge: LwjglBridge): void {
 		bridge.registerNatives(this);
 		bridge.onTick = () => this.pumpCooperativeThreads();
+		this.attachAudio(bridge.audio);
+	}
+
+	// OpenAL (LWJGL) and javax.sound.sampled, both mixed by one JavaAudio
+	attachAudio(audio: JavaAudio): void {
+		registerOpenAlNatives(this, audio);
+		registerJavaSoundNatives(this, audio);
+		audio.idle = () => this.pumpCooperativeThreads();
+		this.idleHook = () => audio.pump(true);
+	}
+
+	private idle(): void {
+		this.pumpCooperativeThreads();
+		this.idleHook?.();
+	}
+
+	// paulscode's CommandThread and StreamThread loop forever around snooze(); one step runs run()
+	// from the top until its second snooze() call, which unwinds back here (see the snooze native)
+	private stepSnoozingThread(t: JObject): boolean {
+		this.snoozeSteps.set(t, 0);
+		try {
+			this.invokeVirtual(t.cls.name, 'run', '()V', [t]);
+			return false;
+		} catch (err) {
+			if (err === COOP_YIELD) return true;
+			throw err;
+		} finally {
+			this.snoozeSteps.delete(t);
+		}
 	}
 
 	registerNative(
@@ -3048,7 +3087,7 @@ export class JavaVm implements LwjglNativeTarget {
 		reg('java/lang/Object', 'notify', '()V', () => undefined);
 		reg('java/lang/Object', 'notifyAll', '()V', () => undefined);
 		reg('java/lang/Object', 'wait', '*', () => {
-			this.pumpCooperativeThreads();
+			this.idle();
 		});
 		reg('java/lang/Object', 'registerNatives', '()V', () => undefined);
 
@@ -4088,6 +4127,9 @@ export class JavaVm implements LwjglNativeTarget {
 		const getThreadName = (self: JObject): string => {
 			const ndName = (self.nativeData as { name?: string } | undefined)?.name;
 			if (ndName) return ndName;
+			// the rt.jar in use keeps Thread.name as a String; older JDK 8 builds use char[]
+			const nameStr = self.fields.get('name:Ljava/lang/String;') as JObject | null | undefined;
+			if (nameStr) return this.extractString(nameStr);
 			const nameArr = self.fields.get('name:[C') as JObject | undefined;
 			if (nameArr?.array instanceof Uint16Array) {
 				let s = '';
@@ -4102,6 +4144,30 @@ export class JavaVm implements LwjglNativeTarget {
 			const targetClsName = target.cls.name;
 			this.onThreadStart?.(name, targetClsName);
 			t.fields.set('threadStatus:I', 5);
+
+			// Minecraft's SoundManager starts its paulscode SoundSystem from a one-shot "Sound Library
+			// Loader" thread; it runs to completion inside start() so the engine is up before the
+			// game asks for a sound
+			if (name === 'Sound Library Loader') {
+				const prev = this.currentThreadObj;
+				this.currentThreadObj = t;
+				try {
+					this.invokeVirtual(targetClsName, 'run', '()V', [target]);
+				} catch (err) {
+					if (!(err instanceof JavaThrowable)) throw err;
+					this.stderr(`[JVM Thread "${name}"] Uncaught exception: ${err.message}`);
+				} finally {
+					this.currentThreadObj = prev;
+					t.fields.set('threadStatus:I', 2);
+				}
+				return;
+			}
+
+			// paulscode CommandThread / StreamThread
+			if (this.isAssignableFrom('paulscode/sound/SimpleThread', t.cls)) {
+				this.coopThreads.push({ threadObj: t, name, alive: true, step: () => this.stepSnoozingThread(t) });
+				return;
+			}
 
 			// 1. MinecraftServer / IntegratedServer ("Server thread")
 			if (this.isAssignableFrom('net/minecraft/server/MinecraftServer', target.cls)) {
@@ -4255,10 +4321,24 @@ export class JavaVm implements LwjglNativeTarget {
 		});
 		reg('java/lang/Thread', 'getName', '()Ljava/lang/String;', (a) => this.createString(getThreadName(a[0] as JObject)));
 		reg('java/lang/Thread', 'sleep', '(J)V', () => {
-			this.pumpCooperativeThreads();
+			this.idle();
 		});
 		reg('java/lang/Thread', 'yield', '()V', () => {
-			this.pumpCooperativeThreads();
+			this.idle();
+		});
+		// inside a SimpleThread step the first snooze() returns (the loop top) and the second ends
+		// the step; anywhere else it is an idle point like Thread.sleep
+		reg('paulscode/sound/SimpleThread', 'snooze', '(J)V', (a) => {
+			const self = a[0] as JObject;
+			const seen = this.snoozeSteps.get(self);
+			if (seen !== undefined && this.currentThreadObj === self) {
+				if (seen === 0) {
+					this.snoozeSteps.set(self, 1);
+					return;
+				}
+				throw COOP_YIELD;
+			}
+			this.idle();
 		});
 		reg('java/lang/Thread', 'start', '()V', (a) => startJavaThread(a[0] as JObject));
 		reg('java/lang/Thread', 'start0', '()V', (a) => startJavaThread(a[0] as JObject));
@@ -5020,7 +5100,7 @@ export class JavaVm implements LwjglNativeTarget {
 		reg('sun/misc/Unsafe', 'storeFence', '()V', () => undefined);
 		reg('sun/misc/Unsafe', 'fullFence', '()V', () => undefined);
 		reg('sun/misc/Unsafe', 'park', '(ZJ)V', () => {
-			this.pumpCooperativeThreads();
+			this.idle();
 		});
 		reg('sun/misc/Unsafe', 'unpark', '(Ljava/lang/Object;)V', () => undefined);
 		reg('sun/misc/Unsafe', 'allocateMemory', '(J)J', (a) => {
