@@ -1,8 +1,9 @@
 // Typed MessagePort protocol between the parent vibeBox VibeDosSession and the isolated vibedos-host iframe.
-import type { VibeDosCpuRegs } from '../../dos/vibeDosWorkerEntry';
+import type { VibeDosCpuRegs, VibeDosSplashReleaseReason } from '../../dos/vibeDosWorkerEntry';
 import type { WispNetStats } from '../../dos/wispNet';
+import type { WindowsBootSplashKind } from './osBootSplash';
 
-export type { VibeDosCpuRegs };
+export type { VibeDosCpuRegs, VibeDosSplashReleaseReason };
 
 export const VIBEDOS_HOST_PROTOCOL = 'vibedos-host-v1';
 
@@ -66,8 +67,12 @@ export type HostToRunnerMsg =
 		stateBytes?: ArrayBuffer | null;
 		cyclesPerSlice?: number;
 		bootTelemetry?: boolean;
+		splashHold?: WindowsBootSplashKind | null;
 	}
 	| { type: 'set-boot-telemetry'; enabled: boolean }
+	// the page's Windows boot splash covers the VM (kind) or is gone (null): while it covers
+	// the VM the worker converts and publishes no frames
+	| { type: 'set-splash-hold'; kind: WindowsBootSplashKind | null }
 	| { type: 'attach-hdb'; hdbBytes: Uint8Array | null }
 	| {
 		type: 'http-proxy-response';
@@ -169,6 +174,7 @@ export type RunnerToHostMsg =
 		moduleName: string | null;
 		percent: number;
 	}
+	| { type: 'splash-release'; reason: VibeDosSplashReleaseReason }
 	| {
 		type: 'disk-read-chunk';
 		chunkIndex: number;

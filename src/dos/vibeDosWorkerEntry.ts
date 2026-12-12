@@ -6,6 +6,7 @@
 import { VibeDosMachine, type IdeBlockDevice } from './vibeDos';
 import { brotliDecode } from './brotliDecode';
 import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from '../dom/vibebox/snapshotGuard';
+import { classifyBootFrame, type WindowsBootSplashKind } from '../dom/vibebox/osBootSplash';
 import { GuestKernelMouseSync } from './guestMouseSync';
 import { GuestCursorSpriteTracker } from './guestCursorSprite';
 import {
@@ -67,6 +68,14 @@ const MAX_SLICE_BUDGET_MS = 14;
 const BOOT_TURBO_SLICE_BUDGET_MS = 48;
 const FRAME_PUBLISH_INTERVAL_MS = 12;
 const BOOT_TURBO_FRAME_INTERVAL_MS = 160;
+// While the page's Windows boot splash covers the VM nothing is converted or published;
+// a sampled frame every SPLASH_SAMPLE_INTERVAL_MS is classified for a STOP screen or the
+// logon/desktop. Two matching samples (250 ms apart) confirm the desktop, so one transient
+// frame during the mode switch does not lift the splash. SPLASH_HOLD_MAX_MS bounds the hold:
+// past it frames publish again and the page's own frame polling decides, as before.
+const SPLASH_SAMPLE_INTERVAL_MS = 250;
+const SPLASH_DESKTOP_CONFIRM_SAMPLES = 2;
+const SPLASH_HOLD_MAX_MS = 300_000;
 const TEXT_BLINK_INTERVAL_MS = 250;
 const HALT_SLEEP_FAST_MS = 2;
 const HALT_SLEEP_IDLE_MS = 4;
@@ -453,7 +462,11 @@ export type VibeDosWorkerHostMessage =
 		wispUrl?: string;
 		nicIrq?: number;
 		cpuidMaxBasicLeaf?: number;
+		// the boot splash the page shows over this VM, null when none (see 'splash-hold')
+		splashHold?: WindowsBootSplashKind | null;
 	}
+	// the page shows (kind) or removed (null) its Windows boot splash over the VM
+	| { type: 'splash-hold'; kind: WindowsBootSplashKind | null }
 	| { type: 'attach-hdb'; hdbBytes: Uint8Array | null }
 	| {
 		type: 'http-proxy-response';
@@ -578,7 +591,12 @@ export type VibeDosWorkerOutMessage =
 	}
 	| { type: 'state'; state: 'running' | 'paused' | 'stopped' | 'terminated'; exitCode?: number }
 	| { type: 'error'; message: string }
+	// the splash hold ended: the guest shows a STOP or error screen ('error'), reached its
+	// logon or desktop ('desktop'), or SPLASH_HOLD_MAX_MS passed ('timeout'); frames publish again
+	| { type: 'splash-release'; reason: VibeDosSplashReleaseReason }
 	| VibeDosWorkerEvent;
+
+export type VibeDosSplashReleaseReason = 'desktop' | 'error' | 'timeout';
 
 interface WorkerScopeLike {
 	postMessage(message: VibeDosWorkerOutMessage, transfer?: Transferable[]): void;
@@ -667,6 +685,11 @@ export class VibeDosDedicatedWorker {
 	// and once the user types the text screen is the UI (DOS prompt): turbo there suppressed
 	// the 250 ms text refresh and ran 32M-cycle slices, so DOS states looked frozen on resume.
 	private bootTurboEnded = false;
+	// set while the page's boot splash hides the VM (see SPLASH_SAMPLE_INTERVAL_MS)
+	private splashHoldKind: WindowsBootSplashKind | null = null;
+	private splashHoldSinceMs = 0;
+	private splashLastSampleMs = 0;
+	private splashDesktopSamples = 0;
 
 	private readonly post: (msg: VibeDosWorkerOutMessage, transfer?: Transferable[]) => void;
 
@@ -711,6 +734,17 @@ export class VibeDosDedicatedWorker {
 
 			case 'wake': {
 				this.wakeNow();
+				return;
+			}
+
+			case 'splash-hold': {
+				const wasHeld = this.splashHoldKind !== null;
+				this.setSplashHold(msg.kind ?? null);
+				// the page lifted the splash itself (boot menu, its own frame poll, a restore):
+				// repaint the whole screen now instead of waiting for the next dirty write
+				if (wasHeld && this.splashHoldKind === null && this.machine && this.running && !this.inSlice) {
+					this.maybePublishVideoFrame(performance.now(), true, Boolean(this.machine.cpu.halted), false, 0);
+				}
 				return;
 			}
 
@@ -836,6 +870,7 @@ export class VibeDosDedicatedWorker {
 					wispUrl: this.lastWispUrl,
 					nicIrq: this.lastNicIrq,
 					cpuidMaxBasicLeaf: this.lastCpuidMaxBasicLeaf,
+					splashHold: this.splashHoldKind,
 				});
 				return;
 			}
@@ -1047,6 +1082,7 @@ export class VibeDosDedicatedWorker {
 						this.bridge?.isShared ? this.bridge.videoBytes : undefined
 					);
 					this.bootTurboEnded = true;
+					this.setSplashHold(null);
 					if (canRespawnAp && !this.hasRestoredActiveOrProtectedAp(this.machine)) {
 						this.spawnApWorkers(this.machine, this.machine.cpuCount);
 					}
@@ -1158,6 +1194,7 @@ export class VibeDosDedicatedWorker {
 		this.running = false;
 		this.paused = false;
 		this.bootTurboEnded = false;
+		this.setSplashHold(msg.splashHold ?? null);
 
 		this.lastDiskBytes = msg.diskBytes ?? null;
 		this.lastBootDrive = msg.bootDrive;
@@ -1314,6 +1351,9 @@ export class VibeDosDedicatedWorker {
 						bridge.isShared ? bridge.videoBytes : undefined
 					);
 					this.bootTurboEnded = true;
+					// a restored machine is past boot: its frames go out, and the page's own
+					// frame poll lifts a splash it may still show
+					this.setSplashHold(null);
 				} catch {
 					// Fall back cleanly to the cold-booted machine if snapshot decode, validation, or restore fails.
 					capturedInitialFrame = null;
@@ -2021,6 +2061,46 @@ export class VibeDosDedicatedWorker {
 		);
 	}
 
+	private setSplashHold(kind: WindowsBootSplashKind | null): void {
+		this.splashHoldKind = kind;
+		this.splashHoldSinceMs = 0;
+		this.splashLastSampleMs = 0;
+		this.splashDesktopSamples = 0;
+	}
+
+	// classify the guest screen while the splash hides it. The sample renders into the
+	// machine's own scratch buffer (no target), so the shared framebuffer, the frame sequence
+	// and the GPU worker stay idle; an unchanged screen is not rendered again.
+	// returns why the hold ended, or null while it continues
+	private sampleSplashHold(machine: VibeDosMachine, now: number): VibeDosSplashReleaseReason | null {
+		if (this.splashHoldSinceMs === 0) this.splashHoldSinceMs = now;
+		let reason: VibeDosSplashReleaseReason | null = null;
+		if (now - this.splashHoldSinceMs >= SPLASH_HOLD_MAX_MS) {
+			reason = 'timeout';
+		} else if (now - this.splashLastSampleMs >= SPLASH_SAMPLE_INTERVAL_MS) {
+			this.splashLastSampleMs = now;
+			if (!machine.isVideoDirty()) {
+				// still the screen the last sample classified as the desktop: it held steady
+				if (this.splashDesktopSamples > 0 && ++this.splashDesktopSamples >= SPLASH_DESKTOP_CONFIRM_SAMPLES) {
+					reason = 'desktop';
+				}
+			} else {
+				const rendered = machine.renderDirtyFrame(undefined, true);
+				const graphical = machine.svga.isEnabled() || !machine.vga.isTextMode();
+				const cls = rendered ? classifyBootFrame(rendered.frame, graphical, this.splashHoldKind) : 'blank-or-cursor';
+				if (cls === 'bsod-or-error') {
+					reason = 'error';
+				} else if (cls === 'desktop-or-ui') {
+					if (++this.splashDesktopSamples >= SPLASH_DESKTOP_CONFIRM_SAMPLES) reason = 'desktop';
+				} else {
+					this.splashDesktopSamples = 0;
+				}
+			}
+		}
+		if (reason !== null) this.setSplashHold(null);
+		return reason;
+	}
+
 	private maybePublishVideoFrame(
 		now: number,
 		force: boolean,
@@ -2031,6 +2111,16 @@ export class VibeDosDedicatedWorker {
 		const machine = this.machine;
 		const bridge = this.bridge;
 		if (!machine || !bridge) return;
+
+		if (this.splashHoldKind !== null && !terminated) {
+			const released = this.sampleSplashHold(machine, now);
+			if (released === null) return;
+			// publish the full frame before the release so the host knows its size and has it
+			// on the canvas when the page lifts the splash
+			this.maybePublishVideoFrame(now, true, halted, terminated, exitCode);
+			this.post({ type: 'splash-release', reason: released });
+			return;
+		}
 
 		const bootTurbo = this.isBootTurboActive();
 		const elapsedSinceFrame = now - this.lastFramePublishMs;
@@ -2110,7 +2200,10 @@ export class VibeDosDedicatedWorker {
 			const tStep = performance.now();
 
 			this.maybePublishVideoFrame(tStep, false, halted, terminated, exitCode);
-			this.maybeReportMouseStatus();
+			// nothing can point at the VM under the splash, and the status check scans guest RAM
+			// for the kernel cursor (guestMouseSync.detect: about 160 ms per failed scan on Windows
+			// XP, every 4 s while booting); the first slice after the hold scans at the new size
+			if (this.splashHoldKind === null) this.maybeReportMouseStatus();
 			const tEnd = performance.now();
 
 			this.cpuUserMicros += Math.max(0, Math.round((tStep - t0) * 1000));

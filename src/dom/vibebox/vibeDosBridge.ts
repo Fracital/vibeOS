@@ -47,7 +47,9 @@ import {
 	type VibeDosHandshakeMsg,
 	type VibeDosRemoteDiskMeta,
 	type VibeDosShaderMode,
+	type VibeDosSplashReleaseReason,
 } from './vibeDosProtocol';
+import type { WindowsBootSplashKind } from './osBootSplash';
 import {
 	alignGuestDisplaySize,
 	computeSeamlessDisplayGeometry,
@@ -921,6 +923,8 @@ export class VibeDosSession implements VmSession {
 	private readonly processMeta?: VmProcessMeta;
 	private bootTelemetryEnabled = false;
 	private bootProgressListener: ((progress: VibeDosBootProgress) => void) | null = null;
+	private splashHoldKind: WindowsBootSplashKind | null = null;
+	private splashReleaseListener: ((reason: VibeDosSplashReleaseReason) => void) | null = null;
 
 	constructor(config: VmConfig, processMeta?: VmProcessMeta) {
 		this.vmId = config.id;
@@ -982,6 +986,19 @@ export class VibeDosSession implements VmSession {
 
 	setBootProgressListener(listener: ((progress: VibeDosBootProgress) => void) | null): void {
 		this.bootProgressListener = listener;
+	}
+
+	// KIND while the page's Windows boot splash covers the VM, null once it is gone: the
+	// worker then skips frame conversion and publishing and reports the STOP screen or
+	// desktop through the splash release listener
+	setSplashHold(kind: WindowsBootSplashKind | null): void {
+		if (this.splashHoldKind === kind) return;
+		this.splashHoldKind = kind;
+		this.postToRunner({ type: 'set-splash-hold', kind });
+	}
+
+	setSplashReleaseListener(listener: ((reason: VibeDosSplashReleaseReason) => void) | null): void {
+		this.splashReleaseListener = listener;
 	}
 
 	private emitGpuInfo(): void {
@@ -1511,6 +1528,7 @@ export class VibeDosSession implements VmSession {
 					hdaRemote,
 					stateBytes,
 					bootTelemetry: this.bootTelemetryEnabled,
+					splashHold: this.splashHoldKind,
 				},
 				transfer
 			);
@@ -1995,6 +2013,12 @@ export class VibeDosSession implements VmSession {
 						percent: msg.percent,
 					});
 				}
+				return;
+			}
+
+			case 'splash-release': {
+				this.splashHoldKind = null;
+				this.splashReleaseListener?.(msg.reason);
 				return;
 			}
 

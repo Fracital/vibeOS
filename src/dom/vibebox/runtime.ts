@@ -1163,9 +1163,13 @@ export function launchVmRuntime(
 				? createWindowsBootSplash(osSplashKind)
 				: null;
 			let bootProgressStatusText = 'Starting up...';
+			// called with true exactly when the Windows boot splash goes up and false at every
+			// place it comes down, so it also tells the worker to stop converting and publishing
+			// frames the splash would hide (setSplashHold)
 			const syncBootTelemetry = (enabled: boolean): void => {
 				if (session instanceof VibeDosSession) {
 					session.setBootTelemetryEnabled(enabled);
+					session.setSplashHold(enabled && osBootSplash ? osBootSplash.kind : null);
 				}
 			};
 			if (session instanceof VibeDosSession) {
@@ -1266,8 +1270,18 @@ export function launchVmRuntime(
 					session.requestSeamlessFrame();
 				}
 				// Poll every 900ms instead of 350ms to avoid main-thread 3 MiB RGBA copy stalls during splash animations.
+				// While the worker holds frames back the frame sequence does not move and each poll
+				// costs one empty reply; the poll decides only after the hold ends ('timeout', restore).
 				osSplashRevealTimer = window.setInterval(checkOsSplashReveal, 900);
 			};
+			if (session instanceof VibeDosSession) {
+				// the worker classifies the hidden screen itself and publishes that frame when
+				// it shows a STOP/error screen or the logon/desktop
+				session.setSplashReleaseListener((reason) => {
+					if (closed || !osBootSplash?.isVisible()) return;
+					if (reason === 'desktop' || reason === 'error') dismissOsSplashImmediate();
+				});
+			}
 			restoreOverlay.style.overflow = 'hidden';
 
 			const restorePreviewImg = document.createElement('img');

@@ -50,6 +50,7 @@ import type {
 	VibeDosGpuWorkerOutMsg,
 } from './vibeDosGpuWorker';
 import { alignGuestDisplaySize, computeSeamlessDisplayGeometry } from './seamlessMode';
+import type { WindowsBootSplashKind } from './osBootSplash';
 
 const PROD_PARENT_ORIGIN = 'https://vibeos.fracit.al';
 const WORKER_RUNNER_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
@@ -694,6 +695,8 @@ class VibeDosHostApp {
 	private cpuSystemMicros = 0;
 
 	private bootTelemetryEnabled = false;
+	// the page's boot splash over the VM, forwarded to the worker (see 'set-splash-hold')
+	private splashHoldKind: WindowsBootSplashKind | null = null;
 	private bootStage: VibeDosBootStage = 'bios';
 	private bootPercent = 0;
 	private bootModuleName: string | null = null;
@@ -1123,7 +1126,14 @@ class VibeDosHostApp {
 		switch (msg.type) {
 			case 'boot': {
 				this.resetBootTelemetry(Boolean(msg.bootTelemetry));
+				this.splashHoldKind = msg.splashHold ?? null;
 				this.bootWorker(msg);
+				return;
+			}
+
+			case 'set-splash-hold': {
+				this.splashHoldKind = msg.kind ?? null;
+				if (this.worker) this.postToWorker({ type: 'splash-hold', kind: this.splashHoldKind });
 				return;
 			}
 
@@ -1783,6 +1793,7 @@ class VibeDosHostApp {
 				controlBuffer: controlBuffer ?? undefined,
 				fbBuffer: videoBuffer ?? undefined,
 				cyclesPerSlice: msg.cyclesPerSlice,
+				splashHold: this.splashHoldKind,
 			};
 			const transfer: Transferable[] = msg.stateBytes ? [msg.stateBytes] : [];
 			worker.postMessage(bootMsg, transfer);
@@ -2084,6 +2095,19 @@ class VibeDosHostApp {
 
 			case 'error': {
 				this.postToParent({ type: 'error', message: msg.message });
+				return;
+			}
+
+			case 'splash-release': {
+				this.splashHoldKind = null;
+				// the worker published the revealed frame just before this message; the GPU worker
+				// reports its size only when it next presents, so send the size first and the page
+				// sizes its window for this frame when it drops the splash
+				if (this.sharedBridge?.isShared) {
+					const meta = this.sharedBridge.readFrameMeta();
+					if (meta.width > 0 && meta.height > 0) this.handleNativeResize(meta.width, meta.height);
+				}
+				this.postToParent({ type: 'splash-release', reason: msg.reason });
 				return;
 			}
 		}
