@@ -2540,6 +2540,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-gl"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-holywisp"
 version = "0.1.0"
 
