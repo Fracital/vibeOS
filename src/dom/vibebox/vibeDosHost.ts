@@ -2683,9 +2683,9 @@ class VibeDosHostApp {
 			this.container.style.overflow = 'hidden';
 			this.container.style.alignItems = 'center';
 			this.container.style.justifyContent = 'center';
-			// Fit exact aspect ratio cleanly inside the container so canvas.getBoundingClientRect()
-			// matches rendered guest pixels without stretching or tiny letterboxed windows.
-			const factor = Math.min(vpW / w, vpH / h);
+			// Keep crisp 1:1 native guest pixels when the window is larger than the guest;
+			// only downscale if the guest exceeds the viewport. Never magnify/blur on maximize.
+			const factor = Math.min(1, vpW / w, vpH / h);
 			const cssW = Math.max(1, Math.min(vpW, Math.round(w * factor)));
 			const cssH = Math.max(1, Math.min(vpH, Math.round(h * factor)));
 			this.canvas.style.width = `${cssW}px`;

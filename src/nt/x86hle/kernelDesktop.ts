@@ -11,6 +11,12 @@ import {
 	type DwmWindowSurface,
 } from './dwmCompositor';
 import {
+	CssWallpaperLayer,
+	type CssWallpaperConfig,
+	type WallpaperCssProperties,
+	type WallpaperRegistryInput,
+} from './cssWallpaperLayer';
+import {
 	applyCustomWindowsTheme,
 	parseMsstylesPe,
 	parseWindowsThemeIni,
@@ -2254,6 +2260,7 @@ export class KernelDesktopSession {
 	private disposed = false;
 
 	readonly dwm: DwmCompositor;
+	readonly wallpaperLayer: CssWallpaperLayer;
 	private readonly winlogon: WinlogonSessionController;
 	private winlogonBootMetrics: WinlogonBootMetrics | null = null;
 	private ntBootDaemons!: NtBootDaemons;
@@ -2311,6 +2318,7 @@ export class KernelDesktopSession {
 				}
 			},
 		});
+		this.wallpaperLayer = new CssWallpaperLayer();
 
 		const initialWinlogonEra: WinlogonEra = options.winlogonEra ?? options.profile;
 		this.winlogon = createWinlogonController({
@@ -3182,6 +3190,7 @@ export class KernelDesktopSession {
 			entry.onClose?.();
 		}
 		this.dwm.setContainer(null);
+		this.wallpaperLayer.dispose();
 		this.teardownNtDaemons();
 		this.winlogon.dispose();
 		this.windowLayerEl = null;
@@ -3245,6 +3254,10 @@ export class KernelDesktopSession {
 		root.dataset.dwmProfile = resolveDwmStyleProfile(theme.profile);
 		root.style.setProperty('--kdesk-bg-color', theme.desktopColor);
 		root.style.setProperty('--kdesk-bg', theme.desktopBackground);
+		this.wallpaperLayer.setWallpaper({
+			imageUrl: theme.desktopBackground,
+			backgroundColor: theme.desktopColor,
+		});
 		root.style.setProperty('--kdesk-taskbar-bg', theme.taskbarBackground);
 		root.style.setProperty('--kdesk-taskbar-h', `${theme.taskbarHeightPx}px`);
 		root.style.setProperty('--kdesk-taskbar-border', theme.taskbarBorderTop);
@@ -3693,7 +3706,7 @@ export class KernelDesktopSession {
 		seamlessPillWrap.appendChild(seamlessPill);
 		this.seamlessPillWrapEl = seamlessPillWrap;
 
-		root.append(surface, startMenu, ...overlays, seamlessPillWrap, taskbar);
+		root.append(this.wallpaperLayer.element, surface, startMenu, ...overlays, seamlessPillWrap, taskbar);
 
 		this.container.innerHTML = '';
 		this.container.appendChild(root);
@@ -5321,12 +5334,42 @@ html, body {
 				this.dwm.setProfile(parsedTheme.detectedProfile);
 				if (parsedTheme.colors.Background?.hex && this.rootEl) {
 					this.rootEl.style.setProperty('--kdesk-bg-color', parsedTheme.colors.Background.hex);
+					this.wallpaperLayer.setWallpaper({
+						...this.wallpaperLayer.config,
+						backgroundColor: parsedTheme.colors.Background.hex,
+					});
 				}
 				this.showToast(`Loaded theme: ${parsedTheme.displayName || file.name}`);
 			}
 		} catch (err) {
 			this.showToast(`Failed to load theme: ${err instanceof Error ? err.message : String(err)}`);
 		}
+	}
+
+	/**
+	 * Updates the desktop wallpaper 100% via the pure CSS offload layer.
+	 * Supports all Windows modes: fill, fit, stretch, tile, center, span, solid, slideshow.
+	 */
+	setWallpaper(config: CssWallpaperConfig): WallpaperCssProperties {
+		const css = this.wallpaperLayer.setWallpaper(config);
+		if (this.rootEl) {
+			this.rootEl.style.setProperty('--kdesk-bg-color', css.backgroundColor);
+			this.rootEl.style.setProperty('--kdesk-bg', css.backgroundImage);
+		}
+		return css;
+	}
+
+	/**
+	 * Applies Windows registry wallpaper settings (WallpaperStyle, TileWallpaper,
+	 * Background RGB color, and wallpaper path) directly to the CSS wallpaper layer.
+	 */
+	setWallpaperFromRegistry(input: WallpaperRegistryInput): WallpaperCssProperties {
+		const css = this.wallpaperLayer.setFromRegistry(input);
+		if (this.rootEl) {
+			this.rootEl.style.setProperty('--kdesk-bg-color', css.backgroundColor);
+			this.rootEl.style.setProperty('--kdesk-bg', css.backgroundImage);
+		}
+		return css;
 	}
 
 	openFramedWindow(opts: {

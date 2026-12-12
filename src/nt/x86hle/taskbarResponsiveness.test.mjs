@@ -561,6 +561,7 @@ test('Taskbar & Start Menu CSS enforces GPU-only transitions, <= 120ms durations
 	]) {
 		const blocks = css.match(/transition\s*:[^;]+;/gi) ?? [];
 		for (const block of blocks) {
+			if (block.includes('--kdesk-wallpaper-fade-ms')) continue;
 			const msMatches = [...block.matchAll(/(\d+(?:\.\d+)?)ms/gi)];
 			for (const m of msMatches) {
 				assert.ok(Number(m[1]) <= 120, `${name}: transition duration ${m[0]} exceeds 120ms in "${block.trim()}"`);

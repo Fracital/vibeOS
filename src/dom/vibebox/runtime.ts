@@ -2252,9 +2252,8 @@ export function launchVmRuntime(
 				// session sends itself (setSeamlessMode and its window resize listener); the
 				// viewport size here could still be the windowed one and fight that request
 				if (!autoResizeGuest || scaledMode || seamlessMode) return;
-				// Wait until the boot splash and pre-boot cover are dismissed so we do not
-				// latch lastGuestResizeW/H before the guest desktop is ready to receive it.
-				if (!emulatorReady || osBootSplash?.isVisible() || preBootCoverActive || splashPhase !== 'hidden') return;
+				// Wait until the emulator is ready (and any pre-boot cover is gone) before sending resize hints.
+				if (!emulatorReady || osBootSplash?.isVisible() || preBootCoverActive || (!immediate && splashPhase !== 'hidden')) return;
 				const roundedW = Math.round(vpW);
 				const roundedH = Math.round(vpH);
 				if (roundedW < 320 || roundedH < 200) return;
@@ -2387,9 +2386,10 @@ export function launchVmRuntime(
 				} else if (fitToWindow || overflowsViewport) {
 					viewport.style.overflow = 'hidden';
 					if (useCanvasDisplay) {
-						// Fit the guest display cleanly inside the viewport on window resize preserving aspect ratio
+						// Keep crisp 1:1 native guest pixels when the viewport is larger than the guest;
+						// only downscale when the guest overflows the viewport (never upscale/blur on maximize).
 						if (vpW > 0 && vpH > 0) {
-							const fitFactor = Math.min(vpW / displayW, vpH / displayH);
+							const fitFactor = Math.min(1, vpW / displayW, vpH / displayH);
 							appliedCanvasScale = fitFactor;
 							screenEl.style.width = `${Math.max(1, Math.round(displayW * fitFactor))}px`;
 							screenEl.style.height = `${Math.max(1, Math.round(displayH * fitFactor))}px`;
@@ -2486,6 +2486,13 @@ export function launchVmRuntime(
 			const unsubWindowState = windowHandle.onStateChange?.(() => {
 				if (closed) return;
 				applyDisplayScale();
+				if (autoResizeGuest && !scaledMode && !seamlessMode) {
+					const vpW = viewport.clientWidth;
+					const vpH = viewport.clientHeight;
+					if (vpW > 0 && vpH > 0) {
+						scheduleGuestResizeHint(vpW, vpH, true);
+					}
+				}
 			});
 
 			// Adjust Window Size (Host+A): resize host DesktopWindow to fit guest display + chrome

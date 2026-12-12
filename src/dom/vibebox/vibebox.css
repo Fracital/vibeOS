@@ -82,7 +82,7 @@
 /* Flat Qt6 Fusion toolbar & buttons inside vibeBox windows */
 .vibebox-manager .vqt-toolbar {
 	background: var(--gtk-bg, #efefef);
-	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	padding: 3px 6px;
 	gap: 2px;
 	min-height: 58px;
@@ -125,7 +125,7 @@
 .vibebox-manager .vqt-toolbar-sep {
 	height: 38px;
 	margin: 0 4px;
-	background: var(--gtk-borders, #b8b8b8);
+	background: var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 }
 
 /* Split toolbar button (Start / Show with dropdown arrow) */
@@ -201,80 +201,206 @@
 	cursor: default;
 }
 
-/* Standard Qt6 Fusion pushbuttons, groupboxes, tabs, and forms */
-.vibebox-manager .vqt-pushbutton,
-.vibebox-settings .vqt-pushbutton,
-.vibebox-wizard .vqt-pushbutton {
+/* Standard Qt5/Qt6 Fusion pushbuttons, checkboxes, comboboxes, groupboxes, tabs, and forms */
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window,
+		.vibebox-about-window
+	)
+	.vqt-pushbutton {
+	flex-shrink: 0;
 	min-height: 24px;
 	padding: 3px 12px;
-	border: 1px solid var(--gtk-borders, #adadad);
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	border-radius: 3px;
 	background: var(--gtk-button-bg, rgba(128, 128, 128, 0.1));
 	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 0 rgba(0, 0, 0, 0.04);
 	font-size: 12px;
+	line-height: 1.2;
+	white-space: nowrap;
 }
 
-.vibebox-manager .vqt-pushbutton:hover:not(:disabled),
-.vibebox-settings .vqt-pushbutton:hover:not(:disabled),
-.vibebox-wizard .vqt-pushbutton:hover:not(:disabled) {
-	border-color: var(--gtk-selected-bg, #3584e4);
-	background: rgba(53, 132, 228, 0.1);
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window,
+		.vibebox-about-window
+	)
+	.vqt-pushbutton:hover:not(:disabled) {
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	background: rgba(82, 148, 226, 0.12);
 }
 
-.vibebox-manager .vqt-pushbutton:active:not(:disabled),
-.vibebox-settings .vqt-pushbutton:active:not(:disabled),
-.vibebox-wizard .vqt-pushbutton:active:not(:disabled) {
-	border-color: var(--gtk-selected-bg, #286ec2);
-	background: rgba(53, 132, 228, 0.2);
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window,
+		.vibebox-about-window
+	)
+	.vqt-pushbutton:active:not(:disabled) {
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	background: rgba(82, 148, 226, 0.22);
 	box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.22);
 	padding-top: 4px;
 	padding-bottom: 2px;
 }
 
-.vibebox-manager .vqt-pushbutton:focus-visible,
-.vibebox-settings .vqt-pushbutton:focus-visible,
-.vibebox-wizard .vqt-pushbutton:focus-visible {
-	outline: 1px solid var(--gtk-selected-bg, #3584e4);
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window,
+		.vibebox-about-window
+	)
+	.vqt-pushbutton:focus-visible {
+	outline: 1px solid var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
 	outline-offset: 1px;
 }
 
-.vibebox-manager .vqt-pushbutton.vqt-default,
-.vibebox-settings .vqt-pushbutton.vqt-default,
-.vibebox-wizard .vqt-pushbutton.vqt-default {
-	background: var(--gtk-selected-bg, #3584e4);
-	border-color: #2468ba;
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window,
+		.vibebox-about-window
+	)
+	.vqt-pushbutton.vqt-default {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	border-color: #3b79c4;
 	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
 	color: #ffffff;
 }
 
-.vibebox-manager .vqt-pushbutton.vqt-default:hover:not(:disabled),
-.vibebox-settings .vqt-pushbutton.vqt-default:hover:not(:disabled),
-.vibebox-wizard .vqt-pushbutton.vqt-default:hover:not(:disabled) {
-	background: #408ee8;
-	border-color: #1f5ca8;
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window,
+		.vibebox-about-window
+	)
+	.vqt-pushbutton.vqt-default:hover:not(:disabled) {
+	background: #61a0ea;
+	border-color: #326bb0;
 }
 
-.vibebox-manager .vqt-pushbutton.vqt-default:active:not(:disabled),
-.vibebox-settings .vqt-pushbutton.vqt-default:active:not(:disabled),
-.vibebox-wizard .vqt-pushbutton.vqt-default:active:not(:disabled) {
-	background: #276fc4;
-	border-color: #1b5094;
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window,
+		.vibebox-about-window
+	)
+	.vqt-pushbutton.vqt-default:active:not(:disabled) {
+	background: #3d7ec9;
+	border-color: #295a96;
 	box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.3);
 	padding-top: 4px;
 	padding-bottom: 2px;
 }
 
-.vibebox-manager .vqt-pushbutton:disabled,
-.vibebox-settings .vqt-pushbutton:disabled,
-.vibebox-wizard .vqt-pushbutton:disabled {
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window,
+		.vibebox-about-window
+	)
+	.vqt-pushbutton:disabled {
 	opacity: 0.48;
 	box-shadow: none;
+}
+
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window
+	)
+	.vqt-checkbox {
+	align-self: flex-start;
+	min-height: 20px;
+	line-height: 1.3;
+}
+
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window
+	)
+	.vqt-checkbox
+	input[type='checkbox'] {
+	flex: 0 0 auto;
+	width: 14px;
+	height: 14px;
+	margin: 0;
+	accent-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+}
+
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window
+	)
+	:is(.vqt-combobox, .vqt-spinbox) {
+	height: 26px;
+	min-height: 26px;
+	max-height: 26px;
+	min-width: 0;
+	max-width: 100%;
+	border-color: var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
+}
+
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window
+	)
+	.vqt-lineedit {
+	min-height: 26px;
+	min-width: 0;
+	max-width: 100%;
+	border-color: var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
+}
+
+:is(.vibebox-manager, .vibebox-settings, .vibebox-wizard) .vqt-form-grid > .vqt-pushbutton {
+	justify-self: start;
 }
 
 .vibebox-manager .vqt-groupbox,
 .vibebox-settings .vqt-groupbox,
 .vibebox-wizard .vqt-groupbox {
-	border: 1px solid var(--gtk-borders, #b8b8b8);
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	border-radius: 2px;
 	padding: 8px 10px 10px;
 	margin: 2px 0;
@@ -299,7 +425,7 @@
 .vibebox-wizard .vqt-tabbar {
 	padding: 0;
 	gap: 1px;
-	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 }
 
 .vibebox-manager .vqt-tab,
@@ -313,9 +439,10 @@
 	margin-bottom: 0;
 	box-sizing: border-box;
 	background: var(--gtk-bg, #efefef);
-	border: 1px solid var(--gtk-borders, #b8b8b8);
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	border-bottom: none;
 	opacity: 0.85;
+	outline: none;
 }
 
 .vibebox-manager .vqt-tab:hover,
@@ -331,7 +458,7 @@
 .vibebox-settings .vqt-tab.active,
 .vibebox-wizard .vqt-tab.active {
 	background: var(--gtk-base, #ffffff);
-	border-color: var(--gtk-borders, #b8b8b8);
+	border-color: var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	font-weight: 400;
 	opacity: 1;
 	margin-bottom: -1px;
@@ -341,26 +468,41 @@
 .vibebox-manager .vqt-tab-pages,
 .vibebox-settings .vqt-tab-pages,
 .vibebox-wizard .vqt-tab-pages {
-	border: 1px solid var(--gtk-borders, #b8b8b8);
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	border-top: none;
 	border-radius: 0;
 	background: var(--gtk-base, #ffffff);
 	padding: 10px 12px;
 }
 
-.vibebox-manager .vqt-dialog-footer,
-.vibebox-settings .vqt-dialog-footer,
-.vibebox-wizard .vqt-dialog-footer {
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window,
+		.vibebox-about-window
+	)
+	.vqt-dialog-footer {
 	padding: 10px 14px 12px 14px;
 	gap: 8px;
-	border-top: 1px solid var(--gtk-borders, #b8b8b8);
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	background: var(--gtk-bg, #efefef);
 	flex-wrap: wrap;
 }
 
-.vibebox-manager .vqt-dialog-footer > button,
-.vibebox-settings .vqt-dialog-footer > button,
-.vibebox-wizard .vqt-dialog-footer > button {
+:is(
+		.vibebox-manager,
+		.vibebox-settings,
+		.vibebox-wizard,
+		.vibebox-dialog-window,
+		.vibebox-close-window,
+		.vibebox-confirm-window,
+		.vibebox-about-window
+	)
+	.vqt-dialog-footer
+	> button {
 	flex: 0 0 auto;
 	min-width: 72px;
 }
@@ -386,7 +528,7 @@
 	gap: 6px;
 	padding: 6px 8px;
 	background: var(--gtk-bg, #efefef);
-	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	cursor: var(--vo-cursor-default, default);
 	user-select: none;
 	flex-shrink: 0;
@@ -438,7 +580,7 @@
 	align-items: center;
 	gap: 4px;
 	padding: 5px 6px;
-	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	background: var(--gtk-base, #ffffff);
 	flex-shrink: 0;
 }
@@ -467,7 +609,7 @@
 	font-size: 11px;
 	font-weight: 700;
 	background: var(--gtk-bg, #efefef);
-	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	cursor: var(--vo-cursor-default, default);
 }
 
@@ -568,7 +710,7 @@
 	gap: 14px;
 	padding: 12px 14px;
 	background: var(--gtk-bg, #efefef);
-	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 }
 
 .vibebox-welcome-logo {
@@ -633,7 +775,7 @@
 	gap: 6px 10px;
 	padding: 7px 12px;
 	background: var(--gtk-base, #ffffff);
-	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	flex-shrink: 0;
 	min-width: 0;
 }
@@ -712,7 +854,7 @@
 
 .vibebox-card {
 	background: var(--gtk-base, #ffffff);
-	border: 1px solid var(--gtk-borders, #b8b8b8);
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	border-radius: 2px;
 	overflow: hidden;
 }
@@ -723,8 +865,8 @@
 	justify-content: space-between;
 	gap: 6px;
 	padding: 4px 8px;
-	background: rgba(53, 132, 228, 0.12);
-	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
+	background: rgba(82, 148, 226, 0.12);
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	font-weight: 700;
 	font-size: 11.5px;
 }
@@ -845,35 +987,39 @@
 	position: fixed;
 	z-index: 99999;
 	min-width: 175px;
-	padding: 2px;
-	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #ffffff)));
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #222222));
-	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #a0a0a0));
+	padding: 4px 0;
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #383c4a)));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	border-radius: 2px;
-	box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+	box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
 	display: flex;
 	flex-direction: column;
-	gap: 1px;
+	gap: 0;
 	font-size: var(--gtk-font-size, 12px);
+	outline: none;
 }
 
 .vibebox-ctx-item {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	padding: 4px 9px;
+	padding: 4px 10px;
 	border: none;
 	border-radius: 0;
 	background: transparent;
 	color: inherit;
 	font: inherit;
 	text-align: left;
+	outline: none;
 	cursor: var(--vo-cursor-default, default);
 }
 
-.vibebox-ctx-item:hover:not(:disabled) {
-	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3584e4));
+.vibebox-ctx-item:hover:not(:disabled),
+.vibebox-ctx-item:focus-visible:not(:disabled) {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
 	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	outline: none;
 }
 
 .vibebox-ctx-item:disabled {
@@ -883,8 +1029,9 @@
 
 .vibebox-ctx-sep {
 	height: 1px;
-	margin: 2px 4px;
-	background: var(--vgtk-color-borders, var(--gtk-borders, #c4c4c4));
+	min-height: 1px;
+	margin: 4px 0;
+	background: var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 }
 
 .vibebox-table-card {
@@ -938,7 +1085,7 @@
 	width: 148px;
 	flex: 0 0 148px;
 	background: var(--gtk-base, #ffffff);
-	border: 1px solid var(--gtk-borders, #b8b8b8);
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	border-radius: 0;
 	overflow-y: auto;
 	overflow-x: hidden;
@@ -997,7 +1144,7 @@
 	justify-content: space-between;
 	gap: 10px;
 	padding: 6px 10px;
-	border: 1px solid var(--gtk-borders, #b8b8b8);
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	background: var(--gtk-base, #ffffff);
 	font-weight: 700;
 	font-size: 13.5px;
@@ -1238,7 +1385,7 @@
 	gap: 12px;
 	padding: 10px 14px;
 	background: var(--gtk-base, #ffffff);
-	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	flex-shrink: 0;
 }
 
@@ -1616,7 +1763,7 @@
 	gap: 6px;
 	padding: 5px 8px;
 	background: var(--gtk-bg, #efefef);
-	border-top: 1px solid var(--gtk-borders, #b8b8b8);
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	flex-shrink: 0;
 }
 
@@ -1633,6 +1780,7 @@
 	height: 24px;
 	padding: 0 6px 0 10px;
 	gap: 6px;
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 }
 
 .vibebox-statusbar .vqt-statusbar-right {
@@ -1647,15 +1795,16 @@
 	align-items: center;
 	justify-content: center;
 	gap: 4px;
-	height: 20px;
+	height: 22px;
 	min-width: 22px;
-	padding: 0 4px;
+	padding: 0 3px;
 	border: 1px solid transparent;
 	border-radius: 2px;
 	background: transparent;
 	color: var(--gtk-fg, #222222);
 	font: inherit;
 	font-size: 11px;
+	outline: none;
 	cursor: default;
 	appearance: none;
 	flex-shrink: 0;
@@ -1667,7 +1816,7 @@
 
 .vibebox-led.vibebox-led-clickable:hover {
 	background: rgba(128, 128, 128, 0.16);
-	border-color: var(--gtk-borders, #b8b8b8);
+	border-color: var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 }
 
 .vibebox-led.vibebox-led-inactive {
@@ -1677,22 +1826,25 @@
 /* Authentic VirtualBox 7.x Top Menubar (24px crisp system face, subtle hairline bottom border) */
 .vibebox-runtime-menubar.vo-gtk-menubar {
 	display: flex;
+	flex-wrap: nowrap;
 	flex-shrink: 0;
 	height: 24px;
 	min-height: 24px;
 	padding: 0 2px;
 	background: var(--gtk-bg, #f0f0f0);
 	color: var(--gtk-fg, #222222);
-	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	box-shadow: none;
 	font-size: 12px;
 	align-items: center;
+	overflow: hidden;
+	white-space: nowrap;
 }
 
 .vibebox-runtime-menubar .vo-gtk-menubar-item {
 	display: inline-flex;
 	align-items: center;
-	flex-shrink: 0;
+	flex: 0 0 auto;
 	height: 22px;
 	min-height: 22px;
 	padding: 0 8px;
@@ -1702,18 +1854,21 @@
 	color: inherit;
 	line-height: 20px;
 	white-space: nowrap;
+	outline: none;
 }
 
 .vibebox-runtime-menubar .vo-gtk-menubar-item:hover {
-	background: rgba(128, 128, 128, 0.14);
-	border-color: rgba(128, 128, 128, 0.25);
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	border-color: transparent;
 }
 
 .vibebox-runtime-menubar .vo-gtk-menubar-item.vo-selected {
-	background: var(--gtk-selected-bg, #3584e4);
-	color: var(--gtk-selected-fg, #ffffff);
-	border-color: var(--gtk-selected-bg, #3584e4);
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	border-color: transparent;
 	box-shadow: none;
+	outline: none;
 }
 
 .vibebox-led.vibebox-led-seamless {
@@ -1742,7 +1897,18 @@
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
+	width: 16px;
+	height: 16px;
+	flex-shrink: 0;
 	line-height: 0;
+}
+
+.vibebox-led-icon img,
+.vibebox-led-icon svg {
+	width: 16px;
+	height: 16px;
+	object-fit: contain;
+	display: block;
 }
 
 .vibebox-led-text {
@@ -1762,6 +1928,9 @@
 	flex-direction: column;
 	width: 100%;
 	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
 	background: var(--gtk-bg, #efefef);
 	color: var(--gtk-fg, #222222);
 }
@@ -1846,6 +2015,9 @@
 	flex-direction: column;
 	width: 100%;
 	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
 	background: var(--gtk-bg, #efefef);
 	color: var(--gtk-fg, #222222);
 }
@@ -1864,7 +2036,7 @@
 	width: 100%;
 	height: 148px;
 	overflow: hidden;
-	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	flex-shrink: 0;
 }
 
@@ -1939,6 +2111,9 @@
 	flex-direction: column;
 	width: 100%;
 	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
 	background: var(--gtk-bg, #efefef);
 	color: var(--gtk-fg, #222222);
 }
@@ -2009,13 +2184,20 @@
 	align-items: center;
 	justify-content: center;
 	width: 16px;
+	min-width: 16px;
+	max-width: 16px;
 	height: 16px;
+	min-height: 16px;
+	max-height: 16px;
+	margin: 0 6px 0 0;
 	flex-shrink: 0;
 }
 
 .vibebox-menu-icon img {
 	width: 16px;
 	height: 16px;
+	max-width: 16px;
+	max-height: 16px;
 	object-fit: contain;
 	display: block;
 }
@@ -2176,6 +2358,9 @@
 }
 
 .vibebox-mini-menubar.vo-gtk-menubar {
+	display: flex;
+	flex-wrap: nowrap;
+	flex-shrink: 0;
 	height: 22px;
 	min-height: 22px;
 	background: transparent;
@@ -2184,15 +2369,19 @@
 	box-shadow: none;
 	font-size: 11.5px;
 	align-items: center;
+	white-space: nowrap;
 }
 
 .vibebox-mini-menubar .vo-gtk-menubar-item {
+	flex: 0 0 auto;
 	height: 20px;
 	min-height: 20px;
 	padding: 0 6px;
 	border-radius: 2px;
 	color: #eef2f7;
 	line-height: 20px;
+	white-space: nowrap;
+	outline: none;
 }
 
 .vibebox-mini-menubar .vo-gtk-menubar-item:hover {
@@ -2201,9 +2390,10 @@
 }
 
 .vibebox-mini-menubar .vo-gtk-menubar-item.vo-selected {
-	background: #3584e4;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
 	color: #ffffff;
 	box-shadow: none;
+	outline: none;
 }
 
 .vibebox-mini-vm-name {

@@ -27,18 +27,38 @@
 //! - [`multimedia`]: `d3d9.dll`, `d3d11.dll`, `mfplat.dll` Media Foundation, and `winmm.dll` Wave/MIDI/Timers/Joystick.
 //! - [`net_dlls`]: `ws2_32.dll` Winsock2, `iphlpapi.dll`, `netapi32.dll`, and `secur32.dll` SSPI/NTLMv2/Schannel.
 //! - [`newdev`]: Silent zero-popup `newdev.dll`, `umpnpmgr.dll`, `cfgmgr32.dll`, `devmgr.dll`, and `hotplug.dll`.
+//! - [`winrt`]: `combase.dll`, `HSTRING`, `CoreMessaging.dll`, `twinapi.appcore.dll`, and `.winmd` metadata.
+//! - [`xaml_dcomp`]: `dcomp.dll` DirectComposition (Acrylic/Mica), `Windows.UI.Xaml.dll` parser & layout, and Win 11 shell hosts.
+//! - [`win11_services`]: `StateRepository`, `AppXSvc`, `BrokerInfrastructure`, `DcomLaunch`/`rpcss` OXID, `profsvc`, `NlaSvc`, `WpnService`, `BFE`.
+//! - [`d3d12_wic`]: `d3d12.dll`, `d3dcompiler_47.dll` DXBC->WGSL, `windowscodecs.dll` WIC, and `mmdevapi`/`audioses` WASAPI mixer.
+//! - [`win11_compat`]: `shcore`, `propsys`, `windows.storage`, `oleaut32`, `cabinet`, `samlib`, `ncrypt`, `version`, `psapi`, `wtsapi32`, `powrprof`.
+//! - [`win9x_win16`]: `VMM32.VXD`, `KRNL386.EXE`, `IFSMGR.VXD`, `CONFIGMG.VXD`, `msxml6`, `urlmon`, and `vcruntime140` SEH.
+//! - [`msi_ucrt`]: `msi.dll` relational SQL, `ucrtbase`, `bcryptprimitives`, `taskschd`, and `wevtapi` XML.
+//! - [`directx_legacy`]: `d3d8`, `d3d10`, `glu32`, `dsound` 3D mixer, `xaudio2`, `mfreadwrite`, and `evr`.
+//! - [`auth_sec`]: `kerberos` KRB5/PAC, `msv1_0`, `credssp`, `wintrust` PKCS#7/Authenticode, and `dpapisrv`.
+//! - [`accessibility`]: `uiautomationcore`, `oleacc` MSAA, `sapi`, `magnification`, and `osk`.
+//! - [`enterprise_mgmt`]: Group Policy `PReg`, `wuauserv`/`wuapi`, `dism`/`cbs`, and `vssapi`.
+//! - [`clr_scripting`]: `wscript`/`cscript` WSH, `powershell` pipeline/cmdlets, and `mscoree.dll` .NET CLR/CLI.
+//! - [`wireless_bt`]: `wlanapi`, `bluetooth`/BLE GATT, `winusb`, `portabledeviceapi` WPD/MTP, and `sensors`/`location`.
 
+pub mod accessibility;
+pub mod auth_sec;
 pub mod boot;
 pub mod bootloader;
+pub mod clr_scripting;
 pub mod console;
 pub mod controls;
 pub mod crypto;
 pub mod d2d_dwrite;
+pub mod d3d12_wic;
+pub mod directx_legacy;
 pub mod drivers;
+pub mod enterprise_mgmt;
 pub mod gdi_full;
 pub mod help;
 pub mod input_io;
 pub mod logon;
+pub mod msi_ucrt;
 pub mod multimedia;
 pub mod net_dlls;
 pub mod netstack;
@@ -51,6 +71,12 @@ pub mod shell;
 pub mod shellinfra;
 pub mod spool;
 pub mod ui_dlls;
+pub mod win11_compat;
+pub mod win11_services;
 pub mod win32k;
+pub mod win9x_win16;
 pub mod wininet;
+pub mod winrt;
+pub mod wireless_bt;
 pub mod wmi;
+pub mod xaml_dcomp;

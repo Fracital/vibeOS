@@ -38,6 +38,17 @@ export interface HwndDomSystemMetrics {
 	family: HwndDomEraFamily;
 	taskbarHeight: number;
 	titlebarHeight: number;
+	captionButtonWidth: number;
+	captionMaxButtonWidth: number;
+	captionCloseWidth: number;
+	captionButtonHeight: number;
+	captionCloseGap: number;
+	scrollbarWidth: number;
+	menubarHeight: number;
+	menuSelectionBg: string;
+	menuSelectionFg: string;
+	fontFamily: string;
+	fontSize: number;
 	checkboxSize: number;
 	checkboxGap: number;
 	menuRowHeight: number;
@@ -245,6 +256,17 @@ export function getEraSystemMetrics(era: HwndDomEra): HwndDomSystemMetrics {
 				family,
 				taskbarHeight: 0,
 				titlebarHeight: 18,
+				captionButtonWidth: 18,
+				captionMaxButtonWidth: 18,
+				captionCloseWidth: 18,
+				captionButtonHeight: 18,
+				captionCloseGap: 0,
+				scrollbarWidth: 16,
+				menubarHeight: 19,
+				menuSelectionBg: '#000080',
+				menuSelectionFg: '#ffffff',
+				fontFamily: '"System", "MS Sans Serif", sans-serif',
+				fontSize: 11,
 				checkboxSize: 13,
 				checkboxGap: 6,
 				menuRowHeight: 16,
@@ -259,6 +281,17 @@ export function getEraSystemMetrics(era: HwndDomEra): HwndDomSystemMetrics {
 				family,
 				taskbarHeight: 30,
 				titlebarHeight: 26,
+				captionButtonWidth: 21,
+				captionMaxButtonWidth: 21,
+				captionCloseWidth: 21,
+				captionButtonHeight: 21,
+				captionCloseGap: 2,
+				scrollbarWidth: 17,
+				menubarHeight: 20,
+				menuSelectionBg: '#316ac5',
+				menuSelectionFg: '#ffffff',
+				fontFamily: 'Tahoma, "MS Sans Serif", sans-serif',
+				fontSize: 11,
 				checkboxSize: 13,
 				checkboxGap: 6,
 				menuRowHeight: 16,
@@ -273,6 +306,17 @@ export function getEraSystemMetrics(era: HwndDomEra): HwndDomSystemMetrics {
 				family,
 				taskbarHeight: 40,
 				titlebarHeight: 28,
+				captionButtonWidth: 29,
+				captionMaxButtonWidth: 27,
+				captionCloseWidth: 49,
+				captionButtonHeight: 20,
+				captionCloseGap: 0,
+				scrollbarWidth: 17,
+				menubarHeight: 20,
+				menuSelectionBg: '#3399ff',
+				menuSelectionFg: '#ffffff',
+				fontFamily: '"Segoe UI", Tahoma, sans-serif',
+				fontSize: 12,
 				checkboxSize: 13,
 				checkboxGap: 6,
 				menuRowHeight: 22,
@@ -287,6 +331,17 @@ export function getEraSystemMetrics(era: HwndDomEra): HwndDomSystemMetrics {
 				family,
 				taskbarHeight: 40,
 				titlebarHeight: 28,
+				captionButtonWidth: 45,
+				captionMaxButtonWidth: 45,
+				captionCloseWidth: 45,
+				captionButtonHeight: 26,
+				captionCloseGap: 0,
+				scrollbarWidth: 17,
+				menubarHeight: 22,
+				menuSelectionBg: '#0078d7',
+				menuSelectionFg: '#ffffff',
+				fontFamily: '"Segoe UI", Tahoma, sans-serif',
+				fontSize: 12,
 				checkboxSize: 13,
 				checkboxGap: 6,
 				menuRowHeight: 22,
@@ -301,6 +356,17 @@ export function getEraSystemMetrics(era: HwndDomEra): HwndDomSystemMetrics {
 				family,
 				taskbarHeight: 40,
 				titlebarHeight: 30,
+				captionButtonWidth: 46,
+				captionMaxButtonWidth: 46,
+				captionCloseWidth: 46,
+				captionButtonHeight: 32,
+				captionCloseGap: 0,
+				scrollbarWidth: 17,
+				menubarHeight: 22,
+				menuSelectionBg: '#0078d7',
+				menuSelectionFg: '#ffffff',
+				fontFamily: '"Segoe UI", Tahoma, sans-serif',
+				fontSize: 12,
 				checkboxSize: 13,
 				checkboxGap: 6,
 				menuRowHeight: 22,
@@ -315,6 +381,17 @@ export function getEraSystemMetrics(era: HwndDomEra): HwndDomSystemMetrics {
 				family,
 				taskbarHeight: 48,
 				titlebarHeight: 32,
+				captionButtonWidth: 46,
+				captionMaxButtonWidth: 46,
+				captionCloseWidth: 46,
+				captionButtonHeight: 32,
+				captionCloseGap: 0,
+				scrollbarWidth: 12,
+				menubarHeight: 26,
+				menuSelectionBg: 'rgba(0, 0, 0, 0.04)',
+				menuSelectionFg: '#1a1a1a',
+				fontFamily: '"Segoe UI Variable", "Segoe UI", sans-serif',
+				fontSize: 12,
 				checkboxSize: 13,
 				checkboxGap: 6,
 				menuRowHeight: 22,
@@ -323,12 +400,24 @@ export function getEraSystemMetrics(era: HwndDomEra): HwndDomSystemMetrics {
 				controlRadius: 4,
 				windowRadius: 8,
 			};
-		default:
+		default: {
+			const isWin2k = era === 'win2k';
 			return {
 				era,
 				family,
 				taskbarHeight: 28,
 				titlebarHeight: 18,
+				captionButtonWidth: 16,
+				captionMaxButtonWidth: 16,
+				captionCloseWidth: 16,
+				captionButtonHeight: 14,
+				captionCloseGap: 2,
+				scrollbarWidth: 16,
+				menubarHeight: 19,
+				menuSelectionBg: isWin2k ? '#0a246a' : '#000080',
+				menuSelectionFg: '#ffffff',
+				fontFamily: isWin2k ? 'Tahoma, "MS Sans Serif", sans-serif' : '"MS Sans Serif", Tahoma, sans-serif',
+				fontSize: 11,
 				checkboxSize: 13,
 				checkboxGap: 6,
 				menuRowHeight: 16,
@@ -337,6 +426,7 @@ export function getEraSystemMetrics(era: HwndDomEra): HwndDomSystemMetrics {
 				controlRadius: 0,
 				windowRadius: 0,
 			};
+		}
 	}
 }
 
@@ -458,6 +548,15 @@ export class HwndDomBridge implements HwndDomBridgeLike {
 		this.layerEl.setAttribute('data-era-family', metrics.family);
 		this.layerEl.style.setProperty('--hdom-taskbar-h', `${metrics.taskbarHeight}px`);
 		this.layerEl.style.setProperty('--hdom-titlebar-h', `${metrics.titlebarHeight}px`);
+		this.layerEl.style.setProperty('--hdom-caption-btn-w', `${metrics.captionButtonWidth}px`);
+		this.layerEl.style.setProperty('--hdom-caption-max-w', `${metrics.captionMaxButtonWidth}px`);
+		this.layerEl.style.setProperty('--hdom-caption-close-w', `${metrics.captionCloseWidth}px`);
+		this.layerEl.style.setProperty('--hdom-caption-btn-h', `${metrics.captionButtonHeight}px`);
+		this.layerEl.style.setProperty('--hdom-caption-close-gap', `${metrics.captionCloseGap}px`);
+		this.layerEl.style.setProperty('--hdom-scrollbar-w', `${metrics.scrollbarWidth}px`);
+		this.layerEl.style.setProperty('--hdom-menubar-h', `${metrics.menubarHeight}px`);
+		this.layerEl.style.setProperty('--hdom-menu-sel-bg', metrics.menuSelectionBg);
+		this.layerEl.style.setProperty('--hdom-menu-sel-fg', metrics.menuSelectionFg);
 		this.layerEl.style.setProperty('--hdom-menu-row-h', `${metrics.menuRowHeight}px`);
 		this.layerEl.style.setProperty('--hdom-progress-h', `${metrics.progressHeight}px`);
 	}

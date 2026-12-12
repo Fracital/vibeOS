@@ -76,6 +76,7 @@
 	z-index: 2000;
 	background: #1c1c1c;
 	color: #f2f2f2;
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	display: flex;
 	justify-content: space-between;
 	align-items: stretch;
@@ -99,13 +100,14 @@
 	gap: 5px;
 	max-width: 165px;
 	min-width: 50px;
-	height: 24px;
+	height: 23px;
 	padding: 1px 6px;
 	border: 1px solid #565656;
 	border-radius: 2px;
 	background: #303030;
 	color: white;
 	font-size: 12px;
+	outline: none;
 	contain: layout style paint;
 	touch-action: manipulation;
 }
@@ -138,6 +140,7 @@
 	font-size: var(--gtk-font-size, 12px);
 	font-weight: 400;
 	white-space: nowrap;
+	outline: none;
 }
 
 .vo-applications {
@@ -228,8 +231,10 @@
 	width: 160px;
 	padding: 4px 0;
 	margin: 0;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	border-radius: 2px;
 	overflow: visible;
+	outline: none;
 }
 
 .vo-application-menu {
@@ -305,6 +310,7 @@
 	left: 100%;
 	top: -5px;
 	width: 160px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	border-radius: 2px;
 	display: none;
 }
@@ -323,7 +329,7 @@
 	flex-direction: column;
 	border-radius: 9px;
 	background: transparent;
-	box-shadow: 0 0 8px 2px rgb(0 0 0 / 52%);
+	box-shadow: 0 2px 8px 0 rgb(0 0 0 / 28%);
 	min-width: 120px;
 	min-height: 30px;
 	color: #000;
@@ -331,6 +337,18 @@
 	overflow: visible;
 	overscroll-behavior: contain;
 	contain: style;
+}
+
+.vo-window.vo-active {
+	box-shadow:
+		0 4px 16px 2px rgb(0 0 0 / 48%),
+		0 1px 4px 0 rgb(0 0 0 / 32%);
+}
+
+#vibeos-root:not([data-xfwm-engine='pixmap'])
+	.vo-windows
+	> .vo-window:not(.vo-window-chrome, .vo-window-frameless, .vo-maximized, .vo-xfwm-fullscreen) {
+	border: 1px solid #232731;
 }
 
 .vo-window.vo-xfwm-moving {
@@ -380,6 +398,7 @@ body.vo-desktop-menu-open iframe,
 }
 
 .vo-window.vo-maximized {
+	border: 0;
 	border-radius: 0;
 	box-shadow: none;
 }
@@ -449,14 +468,19 @@ body.vo-desktop-menu-open iframe,
 	height: 30px;
 	min-height: 30px;
 	width: 100%;
-	background: #404040;
+	background: #383c4a;
 	border-radius: 9px 9px 0 0;
 	display: flex;
 	align-items: center;
 	position: relative;
-	color: white;
+	color: #7c818c;
 	cursor: var(--vo-cursor-default, default);
 	touch-action: none;
+}
+
+.vo-window.vo-active > .vo-titlebar {
+	background: #2f343f;
+	color: #d3dae3;
 }
 
 .vo-titlebar:active {
@@ -510,6 +534,7 @@ body.vo-desktop-menu-open iframe,
 	border: 0;
 	border-radius: 50%;
 	flex: none;
+	outline: none;
 	cursor: var(--vo-cursor-default, default);
 }
 
@@ -518,10 +543,12 @@ body.vo-desktop-menu-open iframe,
 }
 
 .vo-window-minimize:hover {
+	background-color: #444a58;
 	background-image: url('/tango/window/min_hover.png');
 }
 
 .vo-window-minimize:active {
+	background-color: #383e4a;
 	background-image: url('/tango/window/min_press.png');
 }
 
@@ -530,10 +557,12 @@ body.vo-desktop-menu-open iframe,
 }
 
 .vo-window-maximize:hover {
+	background-color: #444a58;
 	background-image: url('/tango/window/max_hover.png');
 }
 
 .vo-window-maximize:active {
+	background-color: #383e4a;
 	background-image: url('/tango/window/max_press.png');
 }
 
@@ -546,14 +575,17 @@ body.vo-desktop-menu-open iframe,
 	border-radius: 50%;
 	background: transparent url('/tango/window/close_idle.png') center / 18px 18px no-repeat;
 	flex: none;
+	outline: none;
 	cursor: var(--vo-cursor-default, default);
 }
 
 .vo-window-close:hover {
+	background-color: #cc575d;
 	background-image: url('/tango/window/close_hover.png');
 }
 
 .vo-window-close:active {
+	background-color: #b5454b;
 	background-image: url('/tango/window/close_press.png');
 }
 
@@ -623,6 +655,7 @@ body.vo-desktop-menu-open iframe,
 	background: transparent;
 	color: #f2f2f2;
 	flex: 0 0 auto;
+	outline: none;
 }
 
 .vo-pointer-lock-btn:hover {
@@ -835,6 +868,9 @@ body.vo-desktop-menu-open iframe,
 /* show_frame_shadow and the shadow_* options: one 12 px radius shadow
    (compositor.c) under regular windows that are not maximized */
 #vibeos-root#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-frame-shadow='true'] .vo-windows > .vo-window:not(.vo-maximized, .vo-xfwm-fullscreen) {
+	box-shadow: var(--xfwm-shadow-x) var(--xfwm-shadow-y) 20px var(--xfwm-shadow-spread) rgb(0 0 0 / calc(var(--xfwm-shadow-alpha) * 65%));
+}
+#vibeos-root#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-frame-shadow='true'] .vo-windows > .vo-window.vo-active:not(.vo-maximized, .vo-xfwm-fullscreen) {
 	box-shadow: var(--xfwm-shadow-x) var(--xfwm-shadow-y) 24px var(--xfwm-shadow-spread) rgb(0 0 0 / calc(var(--xfwm-shadow-alpha) * 100%));
 }
 #vibeos-root#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-frame-shadow='false'] .vo-windows > .vo-window {
@@ -1079,6 +1115,7 @@ html > body > .vgtk-menu-surface:not(.vgtk-menubar-popup) > .g-menu {
 	border: 0;
 	border-radius: 2px;
 	background: transparent;
+	outline: none;
 	cursor: default;
 	contain: layout style paint;
 }
@@ -1137,8 +1174,8 @@ html > body > .vgtk-menu-surface.vo-electron-menu > .g-menu {
 }
 
 .vgtk-menu-surface.vo-electron-menu > .g-menu > .g-menuitem:not([hidden]):not([aria-disabled='true']):is(:hover, [data-vgtk-menu-selected]) {
-	background-color: var(--vgtk-color-theme_selected_bg_color, #094771);
-	color: var(--vgtk-color-theme_selected_fg_color, #ffffff);
+	background-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
 }
 
 .vgtk-menu-surface.vo-electron-menu > .g-menu > .g-menuitem[aria-disabled='true'] {

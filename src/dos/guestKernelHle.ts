@@ -34,6 +34,7 @@ import { decompressLznt1 } from '../nt/ntdll/rtl';
 import { sha1Blocks, sha256Blocks } from './shaBlocks';
 import { Win32kHle, win32kBaseFromModuleList, type Win32kHleOptions } from './win32kHle';
 import { GuestWinsockHle, type GuestWinsockHleOptions } from './guestWinsockHle';
+import { ExplorerHlePatches, type ExplorerHlePatchesOptions } from './explorerHlePatches';
 
 export const CB_GUEST_HLE = 0xC0;
 export const TRAP_BYTES = 3;
@@ -130,7 +131,7 @@ export interface GuestHleTrapStats {
 }
 
 interface PrologueOp {
-	kind: 'push' | 'nop' | 'movEbpEsp' | 'loadEspRel';
+	kind: 'push' | 'pushImm' | 'nop' | 'movEbpEsp' | 'movImm32' | 'loadEspRel';
 	reg: number;
 	disp: number;
 	size: 2 | 4;
@@ -170,35 +171,55 @@ export function matchSignature(bytes: Uint8Array, sig: string): boolean {
 }
 
 // Decodes the x86-32 prologue instructions the trap overwrites, so a declined call can
-// emulate them and continue in the original code. Only plain register pushes, mov edi,edi,
-// mov ebp,esp and loads from [esp+disp8] are accepted: none of them touch flags.
+// emulate them and continue in the original code. Only plain register/immediate pushes,
+// mov edi,edi, mov ebp,esp, mov r32,imm32 and loads from [esp+disp8] are accepted: none of them touch flags.
 export function decodePrologue(bytes: Uint8Array): { ops: PrologueOp[]; length: number } | null {
 	const ops: PrologueOp[] = [];
 	let p = 0;
 	while (p < TRAP_BYTES) {
+		if (p >= bytes.length) return null;
 		const b = bytes[p];
 		if (b >= 0x50 && b <= 0x57) {
 			ops.push({ kind: 'push', reg: b - 0x50, disp: 0, size: 4 });
 			p += 1;
 			continue;
 		}
-		if (b === 0x8B && bytes[p + 1] === 0xFF) {
+		if (b === 0x6A && p + 2 <= bytes.length) {
+			// push imm8 (sign-extended to 32-bit)
+			const imm = (bytes[p + 1] << 24) >> 24;
+			ops.push({ kind: 'pushImm', reg: 0, disp: imm >>> 0, size: 4 });
+			p += 2;
+			continue;
+		}
+		if (b === 0x68 && p + 5 <= bytes.length) {
+			ops.push({ kind: 'pushImm', reg: 0, disp: u32le(bytes, p + 1), size: 4 });
+			p += 5;
+			continue;
+		}
+		if (b >= 0xB8 && b <= 0xBF && p + 5 <= bytes.length) {
+			ops.push({ kind: 'movImm32', reg: b - 0xB8, disp: u32le(bytes, p + 1), size: 4 });
+			p += 5;
+			continue;
+		}
+		if (b === 0x8B && p + 2 <= bytes.length && bytes[p + 1] === 0xFF) {
 			ops.push({ kind: 'nop', reg: 0, disp: 0, size: 4 });
 			p += 2;
 			continue;
 		}
-		if (b === 0x8B && bytes[p + 1] === 0xEC) {
+		if (b === 0x8B && p + 2 <= bytes.length && bytes[p + 1] === 0xEC) {
 			ops.push({ kind: 'movEbpEsp', reg: 0, disp: 0, size: 4 });
 			p += 2;
 			continue;
 		}
 		const has66 = b === 0x66;
 		const q = has66 ? p + 1 : p;
-		const modrm = bytes[q + 1];
-		if (bytes[q] === 0x8B && (modrm & 0xC7) === 0x44 && bytes[q + 2] === 0x24) {
-			ops.push({ kind: 'loadEspRel', reg: (modrm >> 3) & 7, disp: bytes[q + 3], size: has66 ? 2 : 4 });
-			p = q + 4;
-			continue;
+		if (q + 4 <= bytes.length) {
+			const modrm = bytes[q + 1];
+			if (bytes[q] === 0x8B && (modrm & 0xC7) === 0x44 && bytes[q + 2] === 0x24) {
+				ops.push({ kind: 'loadEspRel', reg: (modrm >> 3) & 7, disp: bytes[q + 3], size: has66 ? 2 : 4 });
+				p = q + 4;
+				continue;
+			}
 		}
 		return null;
 	}
@@ -976,12 +997,12 @@ export class GuestTrapManager {
 		if (pro === null) throw new Error(`guest HLE ${trap.spec.name} declined without an emulable prologue`);
 		// probe the pushes first so a fault leaves every register untouched
 		let sp = Number(cpu.getReg(REG_ESP) & 0xFFFFFFFFn);
-		const pushes = pro.ops.filter((o) => o.kind === 'push').length;
+		const pushes = pro.ops.filter((o) => o.kind === 'push' || o.kind === 'pushImm').length;
 		if (pushes > 0) ctx.probe((sp - pushes * 4) >>> 0, pushes * 4, true);
 		const loads: number[] = [];
 		let probeSp = sp;
 		for (const op of pro.ops) {
-			if (op.kind === 'push') probeSp = (probeSp - 4) >>> 0;
+			if (op.kind === 'push' || op.kind === 'pushImm') probeSp = (probeSp - 4) >>> 0;
 			if (op.kind === 'loadEspRel') loads.push(op.size === 2 ? ctx.readU16((probeSp + op.disp) >>> 0) : ctx.readU32((probeSp + op.disp) >>> 0));
 		}
 		let li = 0;
@@ -990,8 +1011,14 @@ export class GuestTrapManager {
 				sp = (sp - 4) >>> 0;
 				ctx.writeU32(sp, Number(cpu.getReg(op.reg) & 0xFFFFFFFFn));
 				cpu.setReg(REG_ESP, BigInt(sp));
+			} else if (op.kind === 'pushImm') {
+				sp = (sp - 4) >>> 0;
+				ctx.writeU32(sp, op.disp >>> 0);
+				cpu.setReg(REG_ESP, BigInt(sp));
 			} else if (op.kind === 'movEbpEsp') {
 				cpu.setReg(REG_EBP, BigInt(sp));
+			} else if (op.kind === 'movImm32') {
+				cpu.setReg(op.reg, BigInt(op.disp >>> 0));
 			} else if (op.kind === 'loadEspRel') {
 				const v = loads[li++];
 				if (op.size === 2) {
@@ -1502,6 +1529,8 @@ export interface GuestKernelHleOptions {
 	win32k?: Win32kHleOptions & { enabled?: boolean };
 	// Winsock without a guest network stack (guestWinsockHle.ts)
 	winsock?: GuestWinsockHleOptions;
+	// Live explorer.exe balloon killer and UI fast-path patches (explorerHlePatches.ts)
+	explorer?: ExplorerHlePatchesOptions;
 }
 
 // guest instructions between win32k polls: discovery and pending traps, then revalidation
@@ -1620,6 +1649,7 @@ export class GuestKernelHle {
 	readonly traps: GuestTrapManager;
 	readonly win32k: Win32kHle;
 	readonly winsock: GuestWinsockHle;
+	readonly explorer: ExplorerHlePatches;
 	private win32kEnabled: boolean;
 	private sinceWin32kPoll = 0;
 	// user-mode CR3 values seen at polls: their processes map session space
@@ -1655,6 +1685,7 @@ export class GuestKernelHle {
 		this.win32kEnabled = options?.win32k?.enabled ?? true;
 		this.win32k = new Win32kHle(this.traps, { log: this.log ?? undefined, ...options?.win32k });
 		this.winsock = new GuestWinsockHle(this.traps, memory, { log: this.log ?? undefined, ...options?.winsock });
+		this.explorer = new ExplorerHlePatches(this.traps, memory, { log: this.log ?? undefined, ...options?.explorer });
 	}
 
 	selectedTargets(): KernelTarget[] {
@@ -1691,6 +1722,7 @@ export class GuestKernelHle {
 		this.win32k.reset();
 		this.sessionCr3s.length = 0;
 		this.winsock.reset();
+		this.explorer.reset();
 		this.sinceWin32kPoll = WIN32K_POLL_PENDING;
 		this.kernelBase = -1n;
 		this.pendingExports.clear();
@@ -1714,10 +1746,14 @@ export class GuestKernelHle {
 	poll(cpu: Cpu16, executed: number, allowed = true, userAllowed = allowed): void {
 		// independent of the kernel targets, which stay off by default
 		this.winsock.poll(cpu, executed, userAllowed);
+		this.explorer.poll(cpu, executed, userAllowed);
 		if (!allowed) {
 			const keep = (t: GuestHleTrap): boolean => userAllowed && t.spec.processImage === true;
 			if (this.traps.installed.some((t) => t.active && !keep(t))) this.traps.disarmAll((t) => !keep(t));
-			if (!userAllowed) this.winsock.dropTraps();
+			if (!userAllowed) {
+				this.winsock.dropTraps();
+				this.explorer.dropTraps();
+			}
 			return;
 		}
 		if (!this.enabled) return;

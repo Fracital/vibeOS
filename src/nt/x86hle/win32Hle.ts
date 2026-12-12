@@ -79,6 +79,13 @@ import { decodeDibToRgba, parseDialogTemplate, type ParsedDialogTemplate } from 
 import { PROPSHEET_FRAME_PROC, PropertySheetEngine } from './propertySheet';
 import { WebView2Engine, type WebView2HostAdapter } from './webview2';
 import {
+	parseWindowsRgbColor,
+	resolveWallpaperModeFromRegistry,
+	wallpaperModeToCss,
+	type WallpaperCssProperties,
+	type WindowsWallpaperMode,
+} from './cssWallpaperLayer';
+import {
 	WindowStationManager,
 	UOI_FLAGS,
 	UOI_NAME,
@@ -1186,6 +1193,16 @@ export interface Win32ColorDialogRequest {
 	flags: number;
 }
 
+export interface Win32WallpaperChangeEvent {
+	wallpaperPath: string;
+	mode: WindowsWallpaperMode;
+	wallpaperStyle: string;
+	tileWallpaper: string;
+	backgroundColor: string;
+	css: WallpaperCssProperties;
+	fWinIni: number;
+}
+
 export interface Win32HleCallbacks {
 	onStdout?: (text: string) => void;
 	onStderr?: (text: string) => void;
@@ -1208,6 +1225,7 @@ export interface Win32HleCallbacks {
 	onExit?: (exitCode: number, reason: 'exit-process' | 'post-quit') => void;
 	onShutdown?: (flags: number) => void;
 	onLockWorkStation?: () => void;
+	onWallpaperChange?: (event: Win32WallpaperChangeEvent) => void;
 }
 
 export type Win32CompatProfile =
@@ -1908,6 +1926,10 @@ export class Win32HleSubsystem {
 	private shellTaskSwHwnd = 0;
 	private shellDesktopReadyKey = '';
 	private readonly shellPaintedBuffers = new WeakSet<Uint8ClampedArray>();
+	private cssWallpaperOffload = false;
+	private suppressedDesktopPaints = 0;
+	private currentWallpaperPath = '';
+	private wallpaperChangeListener: ((event: Win32WallpaperChangeEvent) => void) | null = null;
 	private activeDialogResult: number | null = null;
 	private activeDialogHwnd = 0;
 	private registeredShellHwnd = 0;
@@ -2098,6 +2120,7 @@ export class Win32HleSubsystem {
 		this.mem = mem;
 		this.imports = imports;
 		this.callbacks = options.callbacks ?? {};
+		this.cssWallpaperOffload = Boolean(this.callbacks.onWallpaperChange);
 		this.moduleLookup = options.moduleLookup;
 		setAdvapiKeyResolver(kernel, (hkey) => this.regHandles.get(hkey)?.keyPath ?? null);
 		this.mainModuleBase = (options.imageBase ?? 0x0040_0000) >>> 0;
@@ -4865,9 +4888,8 @@ export class Win32HleSubsystem {
 			case 0x006e: return dword(1); // SPI_GETSHOWIMEUI
 			case 0x0070: return dword(10); // SPI_GETMOUSESPEED
 			case 0x0072: return dword(0); // SPI_GETSCREENSAVERRUNNING
-			case 0x0073: // SPI_GETDESKWALLPAPER: no wallpaper is an empty path
-				if (isWide) this.mem.writeU16(pv, 0);
-				else this.mem.writeU8(pv, 0);
+			case 0x0073: // SPI_GETDESKWALLPAPER
+				this.writeStr(pv, this.currentWallpaperPath, isWide, 260);
 				return true;
 			case 0x1000: case 0x100c: return dword(0); // SPI_GETACTIVEWINDOWTRACKING, SPI_GETACTIVEWNDTRKZORDER
 			case 0x1002: case 0x1004: case 0x1006: return dword(era9x ? 0 : 1); // menu, combo box and list box animation
@@ -6171,6 +6193,13 @@ export class Win32HleSubsystem {
 		const exportAlias = resolveHleExportAlias(this.normalizedImportDll(entry.dllName), entry.funcName);
 		const dll = exportAlias?.dll ?? this.normalizedImportDll(entry.dllName);
 		const fn = exportAlias?.fn ?? entry.funcName;
+
+		// CSS wallpaper offload fast-path: suppress guest PaintDesktop before coverage fallback
+		if (this.cssWallpaperOffload && dll === 'user32.dll' && fn === 'PaintDesktop') {
+			this.suppressedDesktopPaints++;
+			this.returnStdcall(cpu, 1, 1);
+			return;
+		}
 
 		// exports no handler below takes (apiCoverage.ts); one map probe per call
 		const coverage = lookupCoverage(dll, fn);
@@ -13879,10 +13908,14 @@ export class Win32HleSubsystem {
 					win.needsPaint = false;
 					if (win.needsErase !== false) {
 						win.needsErase = false;
-						const hdc = this.gdi.createWindowDc(hwnd, win.surface);
-						await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_ERASEBKGND, hdc, 0);
-						this.gdi.deleteDc(hdc);
-						win.dirty = true;
+						if (this.cssWallpaperOffload && this.isDesktopWallpaperHwnd(hwnd)) {
+							this.suppressedDesktopPaints++;
+						} else {
+							const hdc = this.gdi.createWindowDc(hwnd, win.surface);
+							await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_ERASEBKGND, hdc, 0);
+							this.gdi.deleteDc(hdc);
+							win.dirty = true;
+						}
 					}
 					ret = 0;
 				}
@@ -14258,10 +14291,15 @@ export class Win32HleSubsystem {
 				let fErase = 0;
 				if (win.needsErase !== false) {
 					win.needsErase = false;
-					fErase = 1;
-					if (win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
-						const erased = await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_ERASEBKGND, hdc, 0);
-						fErase = erased !== 0 ? 0 : 1;
+					if (this.cssWallpaperOffload && this.isDesktopWallpaperHwnd(hwnd)) {
+						this.suppressedDesktopPaints++;
+						fErase = 0;
+					} else {
+						fErase = 1;
+						if (win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
+							const erased = await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_ERASEBKGND, hdc, 0);
+							fErase = erased !== 0 ? 0 : 1;
+						}
 					}
 				}
 				if (lpPaint !== 0) {
@@ -15802,6 +15840,19 @@ export class Win32HleSubsystem {
 				const isWide = fn === 'SystemParametersInfoW';
 				const uiAction = this.readArg(cpu, 0);
 				const pvParam = this.readArg(cpu, 2);
+				const fWinIni = this.readArg(cpu, 3);
+				if (uiAction === 0x0014) { // SPI_SETDESKWALLPAPER
+					const wallpaperPath =
+						pvParam !== 0 && pvParam !== 0xffff_ffff
+							? this.readStr(pvParam, isWide, 4096)
+							: '';
+					this.currentWallpaperPath = wallpaperPath;
+					if (this.cssWallpaperOffload) {
+						this.emitCssWallpaperChange(wallpaperPath, fWinIni);
+					}
+					this.returnStdcall(cpu, 1, 4);
+					return;
+				}
 				if (uiAction === 0x0030 && pvParam !== 0) { // SPI_GETWORKAREA
 					const workH = Math.max(200, this.screenHeight - this.getDefaultTaskbarHeight());
 					this.mem.writeU32(pvParam + 0, 0);
@@ -18339,11 +18390,16 @@ export class Win32HleSubsystem {
 				});
 			}
 		} else if (msg === WM_ERASEBKGND) {
-			const win = this.windows.get(hwnd);
-			const cls = win ? this.windowClasses.get(win.className.toLowerCase()) : undefined;
-			if (win && cls && cls.hBrush) {
-				this.gdi.fillRect(wParam, 0, 0, win.width, win.height, this.resolveClassBackgroundBrush(cls.hBrush));
+			if (this.cssWallpaperOffload && this.isDesktopWallpaperHwnd(hwnd)) {
+				this.suppressedDesktopPaints++;
 				ret = 1;
+			} else {
+				const win = this.windows.get(hwnd);
+				const cls = win ? this.windowClasses.get(win.className.toLowerCase()) : undefined;
+				if (win && cls && cls.hBrush) {
+					this.gdi.fillRect(wParam, 0, 0, win.width, win.height, this.resolveClassBackgroundBrush(cls.hBrush));
+					ret = 1;
+				}
 			}
 		} else if (msg === WM_GETTEXT) {
 			const win = this.windows.get(hwnd);
@@ -27691,7 +27747,90 @@ export class Win32HleSubsystem {
 		return `${h12}:${mm} ${ampm}`;
 	}
 
+	/**
+	 * Enables or disables 100% CSS wallpaper offload.
+	 * When enabled, PaintDesktop, desktop-HWND WM_ERASEBKGND, and software
+	 * wallpaper surface painting are suppressed with zero guest CPU work,
+	 * and SPI_SETDESKWALLPAPER forwards directly to the CSS wallpaper layer.
+	 */
+	setCssWallpaperOffload(
+		enabled: boolean,
+		onWallpaperChange?: (event: Win32WallpaperChangeEvent) => void,
+	): void {
+		this.cssWallpaperOffload = enabled;
+		if (onWallpaperChange !== undefined) {
+			this.wallpaperChangeListener = onWallpaperChange;
+		}
+	}
+
+	isCssWallpaperOffloadEnabled(): boolean {
+		return this.cssWallpaperOffload;
+	}
+
+	getSuppressedDesktopPaints(): number {
+		return this.suppressedDesktopPaints;
+	}
+
+	getCurrentWallpaperPath(): string {
+		return this.currentWallpaperPath;
+	}
+
+	private isDesktopWallpaperHwnd(hwnd: number): boolean {
+		if (hwnd === 0x0001_0000) return true;
+		if (this.shellProgmanHwnd !== 0 && hwnd === this.shellProgmanHwnd) return true;
+		const win = this.windows.get(hwnd);
+		if (!win) return false;
+		const cls = win.className.toLowerCase();
+		return cls === 'progman' || cls === 'workerw';
+	}
+
+	private emitCssWallpaperChange(wallpaperPath: string, fWinIni: number): Win32WallpaperChangeEvent {
+		const wallpaperStyle = this.kernel.registry.queryString(
+			'HKCU\\Control Panel\\Desktop',
+			'WallpaperStyle',
+			'10',
+		);
+		const tileWallpaper = this.kernel.registry.queryString(
+			'HKCU\\Control Panel\\Desktop',
+			'TileWallpaper',
+			'0',
+		);
+		const bgRgb = this.kernel.registry.queryString(
+			'HKCU\\Control Panel\\Colors',
+			'Background',
+			'0 128 128',
+		);
+		const backgroundColor = parseWindowsRgbColor(bgRgb, '#008080');
+		const trimmedPath = wallpaperPath.trim();
+		const mode: WindowsWallpaperMode = trimmedPath
+			? resolveWallpaperModeFromRegistry(wallpaperStyle, tileWallpaper)
+			: 'solid';
+		const css = wallpaperModeToCss({
+			mode,
+			imageUrl: trimmedPath || null,
+			backgroundColor,
+		});
+		const event: Win32WallpaperChangeEvent = {
+			wallpaperPath: trimmedPath,
+			mode,
+			wallpaperStyle,
+			tileWallpaper,
+			backgroundColor,
+			css,
+			fWinIni: fWinIni >>> 0,
+		};
+		this.wallpaperChangeListener?.(event);
+		if (this.callbacks.onWallpaperChange && this.callbacks.onWallpaperChange !== this.wallpaperChangeListener) {
+			this.callbacks.onWallpaperChange(event);
+		}
+		return event;
+	}
+
 	private paintWallpaperSurface(surf: GdiSurface): void {
+		if (this.cssWallpaperOffload) {
+			this.suppressedDesktopPaints++;
+			return;
+		}
 		const w = surf.width;
 		const h = surf.height;
 		const rgba = surf.rgba;

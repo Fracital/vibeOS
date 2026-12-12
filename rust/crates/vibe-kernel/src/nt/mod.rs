@@ -4,7 +4,9 @@
 //! Cache Manager + FsRtl (`io_cc`), Security Reference Monitor + Jobs + `regf` +
 //! Power/WNF/ETW (`se_ps_po`), Executive Sync + KTM (`ex_tm`), Kernel Debugger + Driver
 //! Verifier + PnP Arbiter + BugCheck (`kd_vf`), Kernel FS Drivers (`fs_drivers`), and
-//! Multi-Era SSDT / Shadow SSDT (`ssdt`).
+//! Multi-Era SSDT / Shadow SSDT (`ssdt`), Kernel Storage/USB/HDAudio (`storage_usb`),
+//! Kernel Network/WFP/HTTP/SMB2/CNG (`net_drivers`), `win32kbase`/`win32kfull`/`dxgmms2`
+//! (`win32k_bridge`), and Hyper-V VMBus + `lxcore` WSL1 (`virt_hyperv`).
 
 pub mod alpc;
 pub mod ex_tm;
@@ -13,6 +15,7 @@ pub mod io_cc;
 pub mod kd_vf;
 pub mod ke_sched;
 pub mod mm_exec;
+pub mod net_drivers;
 pub mod object_manager;
 pub mod registry;
 pub mod rtl;
@@ -20,3 +23,6 @@ pub mod scm;
 pub mod se_ps_po;
 pub mod ssdt;
 pub mod status;
+pub mod storage_usb;
+pub mod virt_hyperv;
+pub mod win32k_bridge;

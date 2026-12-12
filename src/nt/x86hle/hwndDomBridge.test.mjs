@@ -1048,3 +1048,105 @@ test('DOM renderer enforces strict 1:1 pixel parity across all Windows eras (win
 		env.restore();
 	}
 });
+
+test('Framework parity: per-era caption buttons, DrawFocusRect, disabled etching, scrollbars, menubars, and fonts', () => {
+	const env = installMockDom();
+	try {
+		const captionSpecs = [
+			{ era: 'win31', btnW: 18, maxW: 18, closeW: 18, btnH: 18, closeGap: 0, sbW: 16, mbH: 19, selBg: '#000080', font: '"System", "MS Sans Serif", sans-serif', fontSize: 11 },
+			{ era: 'win95', btnW: 16, maxW: 16, closeW: 16, btnH: 14, closeGap: 2, sbW: 16, mbH: 19, selBg: '#000080', font: '"MS Sans Serif", Tahoma, sans-serif', fontSize: 11 },
+			{ era: 'win98', btnW: 16, maxW: 16, closeW: 16, btnH: 14, closeGap: 2, sbW: 16, mbH: 19, selBg: '#000080', font: '"MS Sans Serif", Tahoma, sans-serif', fontSize: 11 },
+			{ era: 'winme', btnW: 16, maxW: 16, closeW: 16, btnH: 14, closeGap: 2, sbW: 16, mbH: 19, selBg: '#000080', font: '"MS Sans Serif", Tahoma, sans-serif', fontSize: 11 },
+			{ era: 'winnt4', btnW: 16, maxW: 16, closeW: 16, btnH: 14, closeGap: 2, sbW: 16, mbH: 19, selBg: '#000080', font: '"MS Sans Serif", Tahoma, sans-serif', fontSize: 11 },
+			{ era: 'win2k', btnW: 16, maxW: 16, closeW: 16, btnH: 14, closeGap: 2, sbW: 16, mbH: 19, selBg: '#0a246a', font: 'Tahoma, "MS Sans Serif", sans-serif', fontSize: 11 },
+			{ era: 'winxp', btnW: 21, maxW: 21, closeW: 21, btnH: 21, closeGap: 2, sbW: 17, mbH: 20, selBg: '#316ac5', font: 'Tahoma, "MS Sans Serif", sans-serif', fontSize: 11 },
+			{ era: 'win7', btnW: 29, maxW: 27, closeW: 49, btnH: 20, closeGap: 0, sbW: 17, mbH: 20, selBg: '#3399ff', font: '"Segoe UI", Tahoma, sans-serif', fontSize: 12 },
+			{ era: 'win81', btnW: 45, maxW: 45, closeW: 45, btnH: 26, closeGap: 0, sbW: 17, mbH: 22, selBg: '#0078d7', font: '"Segoe UI", Tahoma, sans-serif', fontSize: 12 },
+			{ era: 'win10', btnW: 46, maxW: 46, closeW: 46, btnH: 32, closeGap: 0, sbW: 17, mbH: 22, selBg: '#0078d7', font: '"Segoe UI", Tahoma, sans-serif', fontSize: 12 },
+			{ era: 'win11', btnW: 46, maxW: 46, closeW: 46, btnH: 32, closeGap: 0, sbW: 12, mbH: 26, selBg: 'rgba(0, 0, 0, 0.04)', font: '"Segoe UI Variable", "Segoe UI", sans-serif', fontSize: 12 },
+		];
+
+		const host = env.doc.createElement('div');
+		const bridge = new HwndDomBridge(host, { era: 'win95' });
+
+		for (const s of captionSpecs) {
+			bridge.setEra(s.era);
+			const m = getEraSystemMetrics(s.era);
+			assert.equal(m.captionButtonWidth, s.btnW, `${s.era}: captionButtonWidth`);
+			assert.equal(m.captionMaxButtonWidth, s.maxW, `${s.era}: captionMaxButtonWidth`);
+			assert.equal(m.captionCloseWidth, s.closeW, `${s.era}: captionCloseWidth`);
+			assert.equal(m.captionButtonHeight, s.btnH, `${s.era}: captionButtonHeight`);
+			assert.equal(m.captionCloseGap, s.closeGap, `${s.era}: captionCloseGap`);
+			assert.equal(m.scrollbarWidth, s.sbW, `${s.era}: scrollbarWidth`);
+			assert.equal(m.menubarHeight, s.mbH, `${s.era}: menubarHeight`);
+			assert.equal(m.menuSelectionBg, s.selBg, `${s.era}: menuSelectionBg`);
+			assert.equal(m.fontFamily, s.font, `${s.era}: fontFamily`);
+			assert.equal(m.fontSize, s.fontSize, `${s.era}: fontSize`);
+
+			const layer = bridge.getLayerElement();
+			assert.equal(layer.style.getPropertyValue('--hdom-caption-btn-w'), `${s.btnW}px`);
+			assert.equal(layer.style.getPropertyValue('--hdom-caption-btn-h'), `${s.btnH}px`);
+			assert.equal(layer.style.getPropertyValue('--hdom-caption-close-w'), `${s.closeW}px`);
+			assert.equal(layer.style.getPropertyValue('--hdom-scrollbar-w'), `${s.sbW}px`);
+			assert.equal(layer.style.getPropertyValue('--hdom-menubar-h'), `${s.mbH}px`);
+			assert.equal(layer.style.getPropertyValue('--hdom-menu-sel-bg'), s.selBg);
+		}
+		bridge.dispose();
+
+		const bridgeCss = fs.readFileSync(new URL('./hwndDomBridge.css', import.meta.url), 'utf8');
+		const kdeskCss = fs.readFileSync(new URL('./kernelDesktop.css', import.meta.url), 'utf8');
+		const htmlRendererTs = fs.readFileSync(new URL('./htmlRenderer.ts', import.meta.url), 'utf8');
+
+		// 1. Disabled control etching (#808080 with 1px 1px 0 #ffffff highlight on classic)
+		assert.match(bridgeCss, /\.w32-hdom-node\[data-disabled="true"\][\s\S]*color:\s*#808080;\s*text-shadow:\s*1px 1px 0 #ffffff/);
+		assert.match(htmlRendererTs, /\.w32-btn:disabled\s*\{[^}]*color:\s*#808080;\s*text-shadow:\s*1px 1px 0 #ffffff/);
+		assert.match(kdeskCss, /\.w32-kdesk-btn:disabled\s*\{[^}]*color:\s*#808080;\s*text-shadow:\s*1px 1px 0 #ffffff/);
+
+		// 2. DrawFocusRect dotted focus (inset 3px inside push buttons + around checkbox/radio label) and browser outline suppression
+		assert.match(bridgeCss, /\.w32-hdom-button:focus-visible::after,\s*\.w32-hdom-button:focus::after\s*\{[^}]*inset:\s*3px;[^}]*border:\s*1px dotted #000000/);
+		assert.match(bridgeCss, /\.w32-hdom-check:focus-within > span,\s*\.w32-hdom-radio:focus-within > span\s*\{[^}]*outline:\s*1px dotted #000000/);
+		assert.match(htmlRendererTs, /\.w32-btn:focus-visible::after,\s*\.w32-btn:focus::after\s*\{[^}]*inset:\s*3px;[^}]*border:\s*1px dotted #000000/);
+		assert.match(htmlRendererTs, /\.w32-check-label:focus-within > span\s*\{[^}]*outline:\s*1px dotted #000000/);
+		assert.match(kdeskCss, /\.w32-kdesk-btn:focus-visible::after,\s*\.w32-kdesk-btn:focus::after\s*\{[^}]*inset:\s*3px;[^}]*border:\s*1px dotted #000000/);
+
+		// 3. Per-era caption button geometry in htmlRenderer.ts and hwndDomBridge.css
+		assert.match(htmlRendererTs, /data-w32-os="win31"\]\s*\.w32-caption-btn\s*\{[^}]*width:\s*18px;[^}]*height:\s*18px;[^}]*border:\s*1px solid #000000/);
+		assert.match(htmlRendererTs, /\.w32-caption-btn\s*\{[^}]*width:\s*16px;\s*height:\s*14px/);
+		assert.match(htmlRendererTs, /\.w32-caption-btn-close\s*\{\s*margin-left:\s*2px/);
+		assert.match(htmlRendererTs, /data-w32-os="winxp"\]\s*\.w32-caption-btn\s*\{[^}]*width:\s*21px;[^}]*height:\s*21px;[^}]*border-radius:\s*3px/);
+		assert.match(htmlRendererTs, /data-w32-os="winxp"\]\s*\.w32-caption-btn-close\s*\{[^}]*#e4583c 0%,\s*#c42b1c 100%[^}]*border:\s*1px solid #ffffff/);
+		assert.match(htmlRendererTs, /data-w32-os="win7"\]\s*\.w32-caption-btns\s*\{[^}]*border-radius:\s*0 0 4px 4px/);
+		assert.match(htmlRendererTs, /data-w32-os="win7"\]\s*\.w32-caption-btn\s*\{[^}]*width:\s*29px;[^}]*height:\s*20px/);
+		assert.match(htmlRendererTs, /data-w32-os="win7"\]\s*\.w32-caption-btn-max\s*\{[^}]*width:\s*27px/);
+		assert.match(htmlRendererTs, /data-w32-os="win7"\]\s*\.w32-caption-btn-close\s*\{[^}]*width:\s*49px/);
+		assert.match(htmlRendererTs, /data-w32-os="win7"\]\s*\.w32-caption-btn-close:hover\s*\{[^}]*#e85a47[^}]*#c5221f/);
+		assert.match(htmlRendererTs, /data-w32-os="win81"\]\s*\.w32-caption-btn\s*\{[^}]*width:\s*45px;[^}]*height:\s*26px/);
+		assert.match(htmlRendererTs, /data-w32-os="win10"\]\s*\.w32-caption-btn\s*\{[^}]*width:\s*46px;[^}]*height:\s*32px/);
+		assert.match(htmlRendererTs, /data-w32-os="win11"\]\s*\.w32-caption-btn\s*\{[^}]*width:\s*46px;[^}]*height:\s*32px/);
+		assert.match(htmlRendererTs, /data-w32-os="win10"\]\s*\.w32-caption-btn-close:hover\s*\{[^}]*background:\s*#e81123;[^}]*color:\s*#ffffff/);
+		assert.match(htmlRendererTs, /data-w32-os="win11"\]\s*\.w32-caption-btn-close:hover\s*\{[^}]*background:\s*#e81123;[^}]*color:\s*#ffffff/);
+
+		// 4. Exact menu selection colors & menubar heights
+		assert.match(bridgeCss, /\[data-era="win2k"\]\s*\.w32-hdom-menuitem:hover\s*\{[^}]*background:\s*#0a246a/);
+		assert.match(bridgeCss, /\[data-era-family="luna"\]\s*\.w32-hdom-menuitem:hover\s*\{[^}]*background:\s*#316ac5/);
+		assert.match(bridgeCss, /\[data-era-family="aero"\]\s*\.w32-hdom-menuitem:hover\s*\{[^}]*#3399ff/);
+		assert.match(bridgeCss, /\[data-era-family="fluent"\]\s*\.w32-hdom-menuitem:hover\s*\{[^}]*background:\s*#0078d7/);
+		assert.match(bridgeCss, /\[data-era-family="mica"\]\s*\.w32-hdom-menuitem:hover\s*\{[^}]*background:\s*rgba\(0, 0, 0, 0\.04\)/);
+		assert.match(htmlRendererTs, /data-w32-os="winxp"\]\s*\.w32-menubar\s*\{[^}]*height:\s*20px/);
+		assert.match(htmlRendererTs, /data-w32-os="win7"\]\s*\.w32-menubar\s*\{[^}]*height:\s*20px/);
+		assert.match(htmlRendererTs, /data-w32-os="win10"\]\s*\.w32-menu-item:hover:not\(\.w32-disabled\)\s*\{[^}]*background:\s*#0078d7;[^}]*color:\s*#ffffff/);
+		assert.match(htmlRendererTs, /data-w32-os="win11"\]\s*\.w32-menu-item:hover:not\(\.w32-disabled\)\s*\{[^}]*background:\s*rgba\(0, 0, 0, 0\.04\)/);
+
+		// 5. Exact scrollbar widths (16px classic, 17px XP/7/10, 12px Win 11)
+		assert.match(htmlRendererTs, /data-win-theme="classic"\]\s*\.w32-client::-webkit-scrollbar\s*\{[^}]*width:\s*16px;\s*height:\s*16px/);
+		assert.match(htmlRendererTs, /data-win-theme="fluent10"\]\s*\.w32-client::-webkit-scrollbar\s*\{[^}]*width:\s*17px;\s*height:\s*17px/);
+		assert.match(htmlRendererTs, /data-w32-os="win11"\]\s*\.w32-client::-webkit-scrollbar\s*\{[^}]*width:\s*12px;\s*height:\s*12px/);
+
+		// 6. Exact era font stacks & smoothing
+		assert.match(bridgeCss, /\[data-era="win2k"\]\s*\.w32-hdom-node\s*\{[^}]*font-family:\s*Tahoma,\s*"MS Sans Serif"/);
+		assert.match(bridgeCss, /\[data-era-family="luna"\]\s*\.w32-hdom-node\s*\{[^}]*font-family:\s*Tahoma[^}]*-webkit-font-smoothing:\s*none;\s*font-smooth:\s*never/);
+		assert.match(kdeskCss, /\.w32-kdesk--mica11\s*\{[^}]*font-family:\s*'Segoe UI Variable',\s*'Segoe UI'/);
+	} finally {
+		env.restore();
+	}
+});
