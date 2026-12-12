@@ -41,6 +41,7 @@ import './coverageUxtheme';
 import './coverageImeUsp';
 import './coverageAdvapiCrypt';
 import './coverageSetupSpool';
+import './coverageShellStreams';
 
 export { listCoverage, lookupCoverage, runCoverage, setCoverageEnabled } from './apiCoverageCore';
 export type { CoverageHost } from './apiCoverageCore';
