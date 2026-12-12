@@ -259,10 +259,11 @@ test('live running VM dirty writes bypass baked index and read from live disk br
 		{ session: liveSession },
 	);
 
-	// Before any live VM write, listing '/' uses the baked index (0 live RPCs).
-	const bakedRoot = await mount.listDir('/');
+	// A fast listing of a clean path uses the baked index (0 live RPCs); the exact one reads
+	// the live disk, since a VM restored from a saved state differs from the base image.
+	const bakedRoot = await mount.listDir('/', { fast: true });
 	assert.ok(bakedRoot.length > 0);
-	assert.equal(liveReads, 0, 'clean mount must serve listDir from baked index with 0 live RPCs');
+	assert.equal(liveReads, 0, 'clean mount must serve a fast listDir from baked index with 0 live RPCs');
 
 	// Once the live VM writes to disk, notifyVmDiskWrite marks the mount dirty
 	// and subsequent listDir/stat prefer the live VM disk bridge.

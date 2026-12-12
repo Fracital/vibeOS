@@ -1,0 +1,205 @@
+{
+	"note": "RT_ICON images copied unchanged from each VM disk image (vibeBox presets); groupIndex is the ExtractIcon index",
+	"sources": {
+		"win95/floppy-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 6,
+			"groupId": 7,
+			"iconId": 35,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"win95/cd-drive-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 11,
+			"groupId": 12,
+			"iconId": 65,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"win98/floppy-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 6,
+			"groupId": 7,
+			"iconId": 35,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"win98/cd-drive-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 11,
+			"groupId": 12,
+			"iconId": 65,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"winme/floppy-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 6,
+			"groupId": 7,
+			"iconId": 38,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"winme/cd-drive-16.png": {
+			"module": "WINDOWS\\SYSTEM\\SHELL32.DLL",
+			"groupIndex": 11,
+			"groupId": 12,
+			"iconId": 68,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"winnt4/floppy-16.png": {
+			"module": "WINNT\\system32\\shell32.dll",
+			"groupIndex": 6,
+			"groupId": 7,
+			"iconId": 35,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"winnt4/cd-drive-16.png": {
+			"module": "WINNT\\system32\\shell32.dll",
+			"groupIndex": 11,
+			"groupId": 12,
+			"iconId": 61,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"win2k/floppy-16.png": {
+			"module": "WINNT\\system32\\shell32.dll",
+			"groupIndex": 6,
+			"groupId": 7,
+			"iconId": 35,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"win2k/cd-drive-16.png": {
+			"module": "WINNT\\system32\\shell32.dll",
+			"groupIndex": 11,
+			"groupId": 12,
+			"iconId": 65,
+			"size": "16x16",
+			"bitCount": 4
+		},
+		"winxp/hard-disk-16.png": {
+			"module": "WINDOWS\\system32\\shell32.dll",
+			"groupIndex": 8,
+			"groupId": 9,
+			"iconId": 66,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"winxp/floppy-16.png": {
+			"module": "WINDOWS\\system32\\shell32.dll",
+			"groupIndex": 6,
+			"groupId": 7,
+			"iconId": 51,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"winxp/cd-drive-16.png": {
+			"module": "WINDOWS\\system32\\shell32.dll",
+			"groupIndex": 11,
+			"groupId": 12,
+			"iconId": 93,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win7/hard-disk-16.png": {
+			"module": "Windows\\System32\\imageres.dll",
+			"groupIndex": 27,
+			"groupId": 32,
+			"iconId": 288,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win7/system-drive-16.png": {
+			"module": "Windows\\System32\\imageres.dll",
+			"groupIndex": 31,
+			"groupId": 36,
+			"iconId": 406,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win7/floppy-16.png": {
+			"module": "Windows\\System32\\imageres.dll",
+			"groupIndex": 23,
+			"groupId": 28,
+			"iconId": 245,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win7/cd-drive-16.png": {
+			"module": "Windows\\System32\\imageres.dll",
+			"groupIndex": 25,
+			"groupId": 30,
+			"iconId": 265,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win81/hard-disk-16.png": {
+			"module": "Windows\\System32\\imageres.dll",
+			"groupIndex": 27,
+			"groupId": 32,
+			"iconId": 305,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win81/system-drive-16.png": {
+			"module": "Windows\\System32\\imageres.dll",
+			"groupIndex": 31,
+			"groupId": 36,
+			"iconId": 408,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win81/floppy-16.png": {
+			"module": "Windows\\System32\\imageres.dll",
+			"groupIndex": 23,
+			"groupId": 28,
+			"iconId": 262,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win81/cd-drive-16.png": {
+			"module": "Windows\\System32\\imageres.dll",
+			"groupIndex": 25,
+			"groupId": 30,
+			"iconId": 282,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win11/hard-disk-16.png": {
+			"module": "Windows\\SystemResources\\imageres.dll.mun",
+			"groupIndex": 27,
+			"groupId": 32,
+			"iconId": 216,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win11/system-drive-16.png": {
+			"module": "Windows\\SystemResources\\imageres.dll.mun",
+			"groupIndex": 31,
+			"groupId": 36,
+			"iconId": 312,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win11/floppy-16.png": {
+			"module": "Windows\\SystemResources\\imageres.dll.mun",
+			"groupIndex": 23,
+			"groupId": 28,
+			"iconId": 184,
+			"size": "16x16",
+			"bitCount": 32
+		},
+		"win11/cd-drive-16.png": {
+			"module": "Windows\\SystemResources\\imageres.dll.mun",
+			"groupIndex": 25,
+			"groupId": 30,
+			"iconId": 200,
+			"size": "16x16",
+			"bitCount": 32
+		}
+	}
+}

@@ -32,6 +32,10 @@ export interface DiskFilesystem {
 	readFile(path: string): Promise<Uint8Array>;
 	statfs(): Promise<DiskStatfs>;
 	invalidateCache?(): void;
+	// a listing with each child's stat from one directory read (NTFS index entries)
+	readdirStat?(path: string): Promise<Array<DiskStat & { name: string }>>;
+	// bytes [offset, offset + length) of a file without reading the rest of it
+	readRange?(path: string, offset: number, length: number): Promise<Uint8Array>;
 }
 
 export const normalizeDiskPath = (path: string): string => {

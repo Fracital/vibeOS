@@ -1,5 +1,6 @@
 // vibeBox New Virtual Machine wizard modal dialog built on vqt with real VirtualBox icons.
 import type { DesktopAPI, DesktopWindow } from '../types';
+import { vbOsIconFile } from './model';
 import {
 	QComboBox,
 	QFormLayout,
@@ -44,46 +45,8 @@ export function vbIconEl(filename: string, size: number): HTMLImageElement {
 	return img;
 }
 
-export function vbOsIconFile(osFamily: VmOsFamily, vmId?: string): string {
-	const id = (vmId ?? '').toLowerCase();
-	if (id.includes('winxp')) return 'os_winxp.png';
-	if (id.includes('winme')) return 'os_winme.png';
-	if (id.includes('winnt')) return 'os_winnt4.png';
-	switch (osFamily) {
-		case 'dos':
-			return 'os_dos.png';
-		case 'win31':
-			return 'os_win31.png';
-		case 'win95':
-			return 'os_win95.png';
-		case 'win98':
-			return 'os_win98.png';
-		case 'win2k':
-			return 'os_win2k.png';
-		case 'win7':
-			return 'os_win7.png';
-		case 'win81':
-			return 'os_win81.png';
-		case 'win10':
-			return 'os_win10.png';
-		case 'win11':
-			return 'os_win11.png';
-		case 'reactos':
-			return 'os_win_other.png';
-		case 'archlinux':
-			return 'os_archlinux.png';
-		case 'debian':
-			return 'os_debian.png';
-		case 'freebsd':
-			return 'os_freebsd.png';
-		case 'linux':
-			return 'os_linux.png';
-		case 'kolibri':
-			return 'os_other.png';
-		default:
-			return 'os_other.png';
-	}
-}
+// moved to model.ts so the file manager can name VM icons without loading the wizard UI
+export { vbOsIconFile };
 
 export function vbStateIconFile(state: VmState): string {
 	switch (state) {

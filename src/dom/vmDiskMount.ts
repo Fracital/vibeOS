@@ -1,8 +1,21 @@
 // Live VM Disk Registry and Mount Bridge for vibeOS.
-// Tracks running vibeBox VMs, exposes their primary disk at /mnt/vm/<vmId>
-// (supporting FAT12/16/32, NTFS, exFAT, ext2/3/4 over cached BlockDevice reads),
-// routes .exe launches to vibeDOS Suite (Win32 HLE) with C:\ = VM disk and
-// Z:\ = vibeOS root (/), and stages non-EXE files to native vibeOS apps.
+// Every vibeBox VM appears under /mnt/vm: its primary volume at /mnt/vm/<vmId> and each other
+// disk or partition at /mnt/vm/<vmId>.<suffix> (supporting FAT12/16/32, NTFS, exFAT,
+// ext2/3/4 over cached BlockDevice reads). Routes .exe launches to vibeDOS Suite (Win32 HLE)
+// with C:\ = VM disk and Z:\ = vibeOS root (/), and stages non-EXE files to native vibeOS apps.
+//
+// What a volume shows: a stopped VM's disk as its next start will see it, the base image
+// with the sectors the guest wrote laid over it, taken from the saved state that start
+// restores (vmSnapshotOverlay.ts). A running VM's primary disk reads through the live disk
+// bridge of its worker, copy-on-write sectors included; its other disks show the stopped view.
+// Nothing is read from a disk until a listing or a file read needs it.
+//
+// Write policy: VM volumes are read-only to the desktop (GVfs, the file manager, copy and
+// drag), running or stopped. The VM reads only base + sector overlay, and there is no NTFS
+// or FAT writer that could put host files into that sector overlay, so a host-side file
+// overlay would show files the guest never sees. The in-memory file overlay on the mount
+// object stays for the Win32 HLE prefix sync (prefixManager.ts), which runs programs against
+// it and never claims the guest sees those files.
 
 import type { DesktopAPI } from './types';
 import { vibeBoxStore, type VmConfig, type VmOsFamily, type VmStorageSlot } from './vibebox/model';
@@ -25,6 +38,7 @@ import {
 import { gvfsManager } from '../gvfs/manager';
 import type { GVfsBackend, GVfsChangeEvent, GVfsStat, GVfsStatFs } from '../gvfs/types';
 import { brotliDecode } from '../dos/brotliDecode';
+import { OverlayBlockDevice, loadVmSectorOverlay, vmResumeState } from './vmSnapshotOverlay';
 
 export const VM_MOUNT_ROOT = '/mnt/vm';
 export const DEFAULT_VM_DISK_ICON = 'devices/16/drive-harddisk.png';
@@ -51,8 +65,36 @@ export interface VmDiskDirEntry {
 	modified: number;
 }
 
+// one disk or partition of a VM. The primary volume (the boot disk's OS partition) keeps the
+// VM id as its key, so /mnt/vm/<vmId> and C:\ mean what they always did
+export interface VmVolumeInfo {
+	readonly key: string;
+	readonly ownerVmId: string;
+	readonly slotKind: 'fda' | 'hda' | 'cdrom';
+	// index in the disk's partition table, null for the whole disk or the automatic choice
+	readonly partitionIndex: number | null;
+	readonly primary: boolean;
+	readonly letter: string | null;
+	readonly label: string;
+}
+
+export interface VmDiskListOptions {
+	// the pre-baked index of the base image when it has the path: a fast first answer that
+	// can miss what the guest wrote; the file manager follows it with an exact listing
+	fast?: boolean;
+}
+
 export interface MountedVmDisk {
 	readonly vmId: string;
+	readonly ownerVmId: string;
+	readonly volume: VmVolumeInfo;
+	// identity of the bytes behind the volume, for caches keyed by disk content
+	readonly diskId: string;
+	// the disk has been opened (filesystem read); eject() closes it again
+	readonly isOpen: boolean;
+	// listings and reads can differ from the pre-baked base image index
+	readonly mayDifferFromIndex: boolean;
+	readonly readOnly: true;
 	readonly name: string;
 	readonly displayLabel: string;
 	readonly mountPath: string;
@@ -65,9 +107,11 @@ export interface MountedVmDisk {
 	readonly slot?: VmStorageSlot;
 	readonly liveBridge?: boolean;
 	fsType?: string;
-	listDir(relPath?: string): Promise<VmDiskDirEntry[]>;
-	stat(relPath?: string): Promise<VmDiskStat>;
+	listDir(relPath?: string, options?: VmDiskListOptions): Promise<VmDiskDirEntry[]>;
+	stat(relPath?: string, options?: VmDiskListOptions): Promise<VmDiskStat>;
 	readFile(relPath: string): Promise<Uint8Array>;
+	readFileRange(relPath: string, offset: number, length: number): Promise<Uint8Array>;
+	eject(): void;
 	writeFile?(relPath: string, data: Uint8Array): Promise<void>;
 	mkdir?(relPath: string): Promise<void>;
 	rm?(relPath: string, recursive?: boolean): Promise<void>;
@@ -82,6 +126,7 @@ export interface RegisterRunningVmDiskOptions {
 	fs?: DiskFilesystem;
 	session?: VmSession;
 	icon?: string;
+	volume?: VmVolumeInfo;
 }
 
 export interface ParsedVmMountPath {
@@ -1395,32 +1440,55 @@ async function openSingleVolumeFilesystem(dev: BlockDevice): Promise<DiskFilesys
 	return openFilesystem(dev);
 }
 
-export async function openVmFilesystemFromDevice(dev: BlockDevice): Promise<DiskFilesystem> {
+export interface VmDiskPartition {
+	index: number;
+	offsetBytes: number;
+	sizeBytes: number;
+}
+
+export interface OpenedVmVolume {
+	fs: DiskFilesystem;
+	partitions: VmDiskPartition[];
+	// the partition the filesystem came from, null for an unpartitioned disk
+	partitionIndex: number | null;
+}
+
+// partitionIndex null: the largest partition with a filesystem this module reads, so a
+// Windows disk opens its OS volume rather than System Reserved or the EFI partition
+export async function openVmVolumeFromDevice(dev: BlockDevice, partitionIndex: number | null = null): Promise<OpenedVmVolume> {
 	const { SliceBlockDevice } = await import('../storage/fs/blockDevice');
 	const { parsePartitionTable } = await import('../storage/fs/partitionTable');
 
 	const table = await parsePartitionTable(dev);
-	if (table.partitions.length > 0) {
-		// Prefer larger partitions first so multi-partition Windows disks mount the OS
-		// volume instead of a small System Reserved or EFI System Partition.
+	const partitions: VmDiskPartition[] = table.partitions.map((part, index) => ({
+		index,
+		offsetBytes: part.offsetBytes,
+		sizeBytes: part.sizeBytes,
+	}));
+	if (partitions.length > 0) {
 		const ordered =
-			table.partitions.length > 1
-				? [...table.partitions].sort((a, b) => b.sizeBytes - a.sizeBytes)
-				: table.partitions;
+			partitionIndex !== null
+				? partitions.filter((p) => p.index === partitionIndex)
+				: [...partitions].sort((a, b) => b.sizeBytes - a.sizeBytes);
 		for (const part of ordered) {
 			const slice = new SliceBlockDevice(dev, part.offsetBytes, part.sizeBytes);
 			try {
 				const fs = await openSingleVolumeFilesystem(slice);
-				if (fs) return fs;
+				if (fs) return { fs, partitions, partitionIndex: part.index };
 			} catch {
 				// Try next partition.
 			}
 		}
+		if (partitionIndex !== null) throw new Error(`No filesystem this reader knows on partition ${partitionIndex + 1}`);
 	}
 
 	const rawFs = await openSingleVolumeFilesystem(dev);
-	if (rawFs) return rawFs;
+	if (rawFs) return { fs: rawFs, partitions, partitionIndex: null };
 	throw new Error('Could not recognize a FAT12/FAT16/FAT32/NTFS/ext filesystem on this VM disk');
+}
+
+export async function openVmFilesystemFromDevice(dev: BlockDevice): Promise<DiskFilesystem> {
+	return (await openVmVolumeFromDevice(dev)).fs;
 }
 
 export function doesLiveDiskMatchSlot(
@@ -1496,6 +1564,7 @@ export function getMountedVmDisk(vmId: string): MountedVmDisk | undefined {
 }
 
 export function onMountedVmDisksChanged(cb: (disks: MountedVmDisk[]) => void): () => void {
+	ensureStoreSync();
 	listeners.add(cb);
 	return () => {
 		listeners.delete(cb);
@@ -1551,20 +1620,28 @@ export function registerRunningVmDisk(
 	vm: VmConfig,
 	options: RegisterRunningVmDiskOptions = {},
 ): MountedVmDisk {
-	const slot = selectPrimaryVmSlot(vm);
+	const volume = options.volume ?? primaryVmVolume(vm);
+	const slot = vm.storage[volume.slotKind] ?? selectPrimaryVmSlot(vm);
 	const cleanName = cleanVmLabel(vm.name);
-	const mountPath = `${VM_MOUNT_ROOT}/${vm.id}`;
+	const mountPath = `${VM_MOUNT_ROOT}/${volume.key}`;
 	const dwmStyle = inferVmDwmStyle(vm);
 	const winTheme = dwmStyleToWin32HtmlTheme(dwmStyle);
 	const iconUri = options.icon ?? getVmOsIconDataUri(vm.osFamily, vm.osLabel, vm.id, false);
 	const dimmedIconUri = getVmOsIconDataUri(vm.osFamily, vm.osLabel, vm.id, true);
-	const session = options.session;
+	// the live bridge exposes the boot disk only
+	const session = volume.primary ? options.session : undefined;
 	const hasLiveBridge = Boolean(session?.readLiveDisk);
+	const biosDrive = volume.slotKind === 'hda' ? 0x80 : volume.slotKind === 'fda' ? 0x00 : -1;
 
 	let fsInstance: DiskFilesystem | null = options.fs ?? null;
 	let fsPromise: Promise<DiskFilesystem> | null = null;
 	let usingLiveBridge = false;
 	let liveBlockDevice: LiveSessionBlockDevice | null = null;
+	let openGeneration = 0;
+	// sectors of the saved state laid over the base image; null until known
+	let overlaySectorCount: number | null = options.fs || options.blockDevice || biosDrive < 0 ? 0 : null;
+	let overlayCountPromise: Promise<number> | null = null;
+	let resumeKey = vmResumeState(vm, vibeBoxStore).key;
 
 	// Live write overlay for host-initiated edits/creations/deletes on top of the
 	// running VM's live disk state.
@@ -1574,7 +1651,7 @@ export function registerRunningVmDisk(
 
 	// Track live VM guest writes so clean paths are served in <1 ms from the
 	// pre-baked vm-dir-index.json.br while dirty paths fall through to the live disk.
-	const useBakedIndex = !options.fs && !options.blockDevice;
+	const useBakedIndex = !options.fs && !options.blockDevice && volume.primary;
 	let dirtyAll = false;
 	const dirtyPaths = new Set<string>();
 	const dirtyDirs = new Set<string>();
@@ -1599,9 +1676,32 @@ export function registerRunningVmDisk(
 		return dirtyDirs.has(lower) || dirtyPaths.has(lower);
 	};
 
-	const getBakedIndexIfClean = async (normRel: string, forDir: boolean): Promise<VmDirIndexRegistry | null> => {
+	// how many guest sectors the saved state lays over the base image (reads only the
+	// state's metadata, never the disk)
+	const sectorOverlayCount = async (): Promise<number> => {
+		if (overlaySectorCount !== null) return overlaySectorCount;
+		if (!overlayCountPromise) {
+			const state = vmResumeState(vm, vibeBoxStore);
+			overlayCountPromise = loadVmSectorOverlay(vm.id, state, biosDrive).then((map) => {
+				overlaySectorCount = map.size;
+				return map.size;
+			});
+		}
+		return overlayCountPromise;
+	};
+
+	const getBakedIndexIfClean = async (
+		normRel: string,
+		forDir: boolean,
+		fast = false,
+	): Promise<VmDirIndexRegistry | null> => {
 		if (!useBakedIndex) return null;
 		if (forDir ? isDirDirty(normRel) : isPathDirty(normRel)) return null;
+		if (!fast) {
+			// a running VM, or one resuming a state with guest writes, can differ anywhere
+			if (session) return null;
+			if ((await sectorOverlayCount()) > 0) return null;
+		}
 		const idx = getLoadedVmDirIndex() ?? (await ensureAutoPreloadedVmDirIndex());
 		if (!idx || !idx.hasOs(mount)) return null;
 		return idx;
@@ -1634,6 +1734,7 @@ export function registerRunningVmDisk(
 	const ensureFs = async (): Promise<DiskFilesystem> => {
 		if (fsInstance) return fsInstance;
 		if (!fsPromise) {
+			const generation = openGeneration;
 			fsPromise = (async () => {
 				let dev: BlockDevice | null = options.blockDevice ?? null;
 				if (!dev && session?.getLiveDiskInfo && session.readLiveDisk) {
@@ -1653,14 +1754,26 @@ export function registerRunningVmDisk(
 				}
 				if (!dev && slot) {
 					dev = await createBlockDeviceForSlot(slot);
+					if (biosDrive >= 0) {
+						const state = vmResumeState(vm, vibeBoxStore);
+						resumeKey = state.key;
+						const sectors = await loadVmSectorOverlay(vm.id, state, biosDrive);
+						overlaySectorCount = sectors.size;
+						if (sectors.size > 0) dev = new OverlayBlockDevice(dev, sectors);
+					}
 				}
 				if (!dev) {
-					throw new Error(`VM "${cleanName}" has no attached hard disk`);
+					throw new Error(`VM "${cleanName}" has no attached disk in ${volume.slotKind}`);
 				}
-				const opened = await openVmFilesystemFromDevice(dev);
-				fsInstance = opened;
-				mount.fsType = opened instanceof Fat12Filesystem ? opened.actualFsType : opened.fsType;
-				return opened;
+				const opened = await openVmVolumeFromDevice(dev, volume.partitionIndex);
+				if (generation !== openGeneration) throw new Error(`${mountPath} was ejected`);
+				fsInstance = opened.fs;
+				mount.fsType = opened.fs instanceof Fat12Filesystem ? opened.fs.actualFsType : opened.fs.fsType;
+				if (volume.primary && volume.slotKind === 'hda' && opened.partitions.length > 1) {
+					registerSiblingPartitions(vm, opened.partitions, opened.partitionIndex);
+				}
+				notifyListeners();
+				return opened.fs;
 			})().catch((err) => {
 				fsPromise = null;
 				throw err;
@@ -1679,8 +1792,8 @@ export function registerRunningVmDisk(
 			}
 		}
 	};
-	diskChangeNotifiers.set(vm.id, emitGvfsChange);
-	diskDirtyMarkers.set(vm.id, (relPath?: string) => {
+	diskChangeNotifiers.set(volume.key, emitGvfsChange);
+	diskDirtyMarkers.set(volume.key, (relPath?: string) => {
 		if (!relPath || relPath === '/') {
 			dirtyAll = true;
 			return;
@@ -1692,17 +1805,41 @@ export function registerRunningVmDisk(
 		dirtyDirs.add(parent);
 		dirtyDirs.add(lower);
 	});
-	diskOverlayInvalidators.set(vm.id, (relPath?: string) => {
+	diskOverlayInvalidators.set(volume.key, (relPath?: string) => {
 		if (!relPath || relPath === '/') return;
 		overlayFiles.delete(relPath);
 		overlayDeleted.delete(relPath);
 	});
 
-	const driveLetter = slot?.kind === 'fda' ? 'A:' : 'C:';
+	// closes the disk: the next listing opens it again, with the saved state of that moment
+	const closeDisk = (): void => {
+		openGeneration++;
+		fsInstance = options.fs ?? null;
+		fsPromise = null;
+		liveBlockDevice = null;
+		usingLiveBridge = false;
+		if (!options.fs && !options.blockDevice && biosDrive >= 0) {
+			overlaySectorCount = null;
+			overlayCountPromise = null;
+		}
+	};
+	resumeStateWatchers.set(volume.key, () => {
+		if (session) return;
+		const next = vmResumeState(vm, vibeBoxStore).key;
+		if (next === resumeKey) return;
+		resumeKey = next;
+		const wasOpen = fsInstance !== null || overlaySectorCount !== null;
+		closeDisk();
+		if (wasOpen) emitGvfsChange({ type: 'modify', path: '/' });
+	});
+
+	const fallbackLetter = volume.letter ?? (slot?.kind === 'fda' ? 'A:' : 'C:');
 	const mount: MountedVmDisk = {
-		vmId: vm.id,
+		vmId: volume.key,
+		ownerVmId: vm.id,
+		volume,
 		name: cleanName,
-		displayLabel: `${cleanName} (${driveLetter})`,
+		displayLabel: `${cleanName} (${fallbackLetter})`,
 		mountPath,
 		osFamily: vm.osFamily,
 		osLabel: vm.osLabel,
@@ -1713,6 +1850,16 @@ export function registerRunningVmDisk(
 		slot,
 		liveBridge: hasLiveBridge,
 		fsType: options.fs?.fsType,
+		readOnly: true,
+		get diskId(): string {
+			return `${volume.key}|${slot?.url ?? slot?.image ?? slot?.uploadId ?? ''}`;
+		},
+		get isOpen(): boolean {
+			return fsInstance !== null && !options.fs;
+		},
+		get mayDifferFromIndex(): boolean {
+			return Boolean(session) || dirtyAll || overlaySectorCount !== 0;
+		},
 
 		invalidateCache(): void {
 			liveBlockDevice?.invalidateCache();
@@ -1721,18 +1868,27 @@ export function registerRunningVmDisk(
 			}
 		},
 
-		async listDir(relPath = '/'): Promise<VmDiskDirEntry[]> {
+		eject(): void {
+			const wasOpen = fsInstance !== null;
+			closeDisk();
+			gvfsMounted = false;
+			if (wasOpen) emitGvfsChange({ type: 'modify', path: '/' });
+			notifyListeners();
+		},
+
+		async listDir(relPath = '/', listOptions: VmDiskListOptions = {}): Promise<VmDiskDirEntry[]> {
 			const normRel = normalizeVmRelPath(relPath);
 			const byName = new Map<string, VmDiskDirEntry>();
+			gvfsMounted = true;
 
 			if (!isDeleted(normRel)) {
-				const bakedIdx = await getBakedIndexIfClean(normRel, true);
-				if (bakedIdx) {
+				const bakedIdx = await getBakedIndexIfClean(normRel, true, listOptions.fast);
+				const tuples = bakedIdx ? bakedIdx.listDir(mount, normRel) : null;
+				if (bakedIdx && (tuples !== null || !listOptions.fast)) {
 					const tree = bakedIdx.getOsTree(mount);
 					if (tree?.fsType && !mount.fsType) {
 						mount.fsType = tree.fsType;
 					}
-					const tuples = bakedIdx.listDir(mount, normRel);
 					if (tuples !== null) {
 						for (const tuple of tuples) {
 							const name = tuple[0];
@@ -1757,13 +1913,12 @@ export function registerRunningVmDisk(
 				} else {
 					try {
 						const fs = await ensureFs();
-						const names = await fs.readdir(normRel);
-						for (const name of names) {
-							if (!name || name === '.' || name === '..') continue;
-							const childRel = normRel === '/' ? `/${name}` : `${normRel}/${name}`;
-							if (isDeleted(childRel)) continue;
-							try {
-								const st = await fs.stat(childRel);
+						if (fs.readdirStat) {
+							for (const st of await fs.readdirStat(normRel)) {
+								const name = st.name;
+								if (!name || name === '.' || name === '..') continue;
+								const childRel = normRel === '/' ? `/${name}` : `${normRel}/${name}`;
+								if (isDeleted(childRel)) continue;
 								byName.set(name, {
 									name,
 									relPath: childRel,
@@ -1772,15 +1927,33 @@ export function registerRunningVmDisk(
 									size: st.size,
 									modified: st.mtimeMs,
 								});
-							} catch {
-								byName.set(name, {
-									name,
-									relPath: childRel,
-									path: `${mountPath}${childRel}`,
-									directory: false,
-									size: 0,
-									modified: 0,
-								});
+							}
+						} else {
+							const names = await fs.readdir(normRel);
+							for (const name of names) {
+								if (!name || name === '.' || name === '..') continue;
+								const childRel = normRel === '/' ? `/${name}` : `${normRel}/${name}`;
+								if (isDeleted(childRel)) continue;
+								try {
+									const st = await fs.stat(childRel);
+									byName.set(name, {
+										name,
+										relPath: childRel,
+										path: `${mountPath}${childRel}`,
+										directory: st.isDirectory,
+										size: st.size,
+										modified: st.mtimeMs,
+									});
+								} catch {
+									byName.set(name, {
+										name,
+										relPath: childRel,
+										path: `${mountPath}${childRel}`,
+										directory: false,
+										size: 0,
+										modified: 0,
+									});
+								}
 							}
 						}
 					} catch (err) {
@@ -1822,7 +1995,7 @@ export function registerRunningVmDisk(
 			return [...byName.values()];
 		},
 
-		async stat(relPath = '/'): Promise<VmDiskStat> {
+		async stat(relPath = '/', statOptions: VmDiskListOptions = {}): Promise<VmDiskStat> {
 			const normRel = normalizeVmRelPath(relPath);
 			if (normRel === '/') {
 				return { isFile: false, isDirectory: true, size: 0, mtimeMs: Date.now() };
@@ -1838,11 +2011,13 @@ export function registerRunningVmDisk(
 			if (isDeleted(normRel)) {
 				throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${normRel}'`), { code: 'ENOENT' });
 			}
-			const bakedIdx = await getBakedIndexIfClean(normRel, false);
+			const bakedIdx = await getBakedIndexIfClean(normRel, false, statOptions.fast);
 			if (bakedIdx) {
 				const st = bakedIdx.stat(mount, normRel);
 				if (st) return st;
-				throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${normRel}'`), { code: 'ENOENT' });
+				if (!statOptions.fast) {
+					throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${normRel}'`), { code: 'ENOENT' });
+				}
 			}
 			const fs = await ensureFs();
 			const st = await fs.stat(normRel);
@@ -1863,6 +2038,18 @@ export function registerRunningVmDisk(
 			}
 			const fs = await ensureFs();
 			return fs.readFile(normRel);
+		},
+
+		async readFileRange(relPath: string, offset: number, length: number): Promise<Uint8Array> {
+			const normRel = normalizeVmRelPath(relPath);
+			const ovFile = overlayFiles.get(normRel);
+			if (ovFile) return ovFile.data.slice(offset, offset + length);
+			if (isDeleted(normRel)) {
+				throw Object.assign(new Error(`ENOENT: no such file or directory, open '${normRel}'`), { code: 'ENOENT' });
+			}
+			const fs = await ensureFs();
+			if (fs.readRange) return fs.readRange(normRel, offset, length);
+			return (await fs.readFile(normRel)).slice(offset, offset + length);
 		},
 
 		async writeFile(relPath: string, data: Uint8Array): Promise<void> {
@@ -1919,7 +2106,7 @@ export function registerRunningVmDisk(
 
 		async statfs(): Promise<DiskStatfs> {
 			if (!fsInstance) {
-				const bakedIdx = await getBakedIndexIfClean('/', true);
+				const bakedIdx = await getBakedIndexIfClean('/', true, true);
 				if (bakedIdx) {
 					const tree = bakedIdx.getOsTree(mount);
 					const fallbackSize = slot?.size && slot.size > 0 ? slot.size : 512 * 1024 * 1024;
@@ -1972,14 +2159,19 @@ export function registerRunningVmDisk(
 		},
 	};
 
-	// Register this running VM into the real GVfsManager so /mnt/vm/<vmId> and
-	// Thunar's Devices sidebar expose it live (and allow unmounting/remounting
-	// without shutting down the VM).
+	// Register the volume into the real GVfsManager so /mnt/vm/<key> and Thunar's
+	// Devices sidebar expose it live (and allow unmounting/remounting without shutting
+	// down the VM). Read-only: see the write policy at the top of this file.
 	let gvfsMounted = true;
+	const readOnlyError = (syscall: string, relPath: string): Error =>
+		Object.assign(new Error(`EROFS: read-only VM disk, ${syscall} '${mountPath}${normalizeVmRelPath(relPath)}'`), {
+			code: 'EROFS',
+			syscall,
+		});
 	const gvfsBackend: GVfsBackend = {
 		scheme: 'vm',
-		id: vm.id,
-		label: cleanName,
+		id: volume.key,
+		label: volume.primary ? cleanName : `${cleanName} ${volume.label}`,
 		iconName: 'computer',
 		iconUrl: iconUri,
 		dimmedIconUrl: dimmedIconUri,
@@ -1990,12 +2182,13 @@ export function registerRunningVmDisk(
 		removable: false,
 		canEject: true,
 		keepWhenUnmounted: true,
-		readOnly: false,
+		readOnly: true,
 		friendlyMountPath: mountPath,
 		get metadata() {
 			return {
 				vmId: vm.id,
 				vmName: cleanName,
+				volume: volume.label,
 				osFamily: vm.osFamily,
 				osLabel: vm.osLabel,
 				engine: session?.engine ?? vm.engine ?? 'vibedos',
@@ -2030,10 +2223,10 @@ export function registerRunningVmDisk(
 				mtimeMs: mtime,
 				atimeMs: mtime,
 				ctimeMs: mtime,
-				mode: st.isDirectory ? 0o040755 : 0o100644,
+				mode: st.isDirectory ? 0o040555 : 0o100444,
 				uid: 1000,
 				gid: 1000,
-				ino: hashVmIno(vm.id, normRel),
+				ino: hashVmIno(volume.key, normRel),
 				nlink: st.isDirectory ? 2 : 1,
 				rdev: 0,
 				blksize: 4096,
@@ -2050,20 +2243,20 @@ export function registerRunningVmDisk(
 		async readFile(relPath: string): Promise<Uint8Array> {
 			return guardVmFs('open', mountPath + normalizeVmRelPath(relPath), () => mount.readFile(relPath));
 		},
-		async writeFile(relPath: string, data: Uint8Array): Promise<void> {
-			await mount.writeFile!(relPath, data);
+		async writeFile(relPath: string): Promise<void> {
+			throw readOnlyError('open', relPath);
 		},
 		async mkdir(relPath: string): Promise<void> {
-			await mount.mkdir!(relPath);
+			throw readOnlyError('mkdir', relPath);
 		},
 		async unlink(relPath: string): Promise<void> {
-			await mount.rm!(relPath, false);
+			throw readOnlyError('unlink', relPath);
 		},
-		async rm(relPath: string, recursive?: boolean): Promise<void> {
-			await mount.rm!(relPath, Boolean(recursive));
+		async rm(relPath: string): Promise<void> {
+			throw readOnlyError('rm', relPath);
 		},
-		async rename(fromRelPath: string, toRelPath: string): Promise<void> {
-			await mount.rename!(fromRelPath, toRelPath);
+		async rename(fromRelPath: string): Promise<void> {
+			throw readOnlyError('rename', fromRelPath);
 		},
 		async statfs(): Promise<GVfsStatFs> {
 			const sf = await mount.statfs!();
@@ -2074,7 +2267,7 @@ export function registerRunningVmDisk(
 				freeBytes: sf.freeBytes,
 				availableBytes: sf.freeBytes,
 				usedBytes: used,
-				filesystemId: `vm:${vm.id}`,
+				filesystemId: `vm:${volume.key}`,
 				maxNameLength: 255,
 				capacityScope: 'mount',
 			};
@@ -2085,6 +2278,9 @@ export function registerRunningVmDisk(
 		},
 		unmount(): void {
 			gvfsMounted = false;
+			closeDisk();
+			// an unregistered volume already told its listeners it went away
+			if (mountedDisks.get(volume.key) === mount) notifyListeners();
 		},
 		subscribe(listener: (event: GVfsChangeEvent) => void): () => void {
 			gvfsSubscribers.add(listener);
@@ -2094,7 +2290,7 @@ export function registerRunningVmDisk(
 		},
 	};
 
-	mountedDisks.set(vm.id, mount);
+	mountedDisks.set(volume.key, mount);
 	gvfsManager.mount(gvfsBackend, { friendlyPath: mountPath });
 	notifyListeners();
 	return mount;
@@ -2126,7 +2322,8 @@ async function guardVmFs<T>(syscall: string, path: string, op: () => Promise<T>)
 	}
 }
 
-const WINDOWS_OS_FAMILIES: ReadonlySet<VmOsFamily> = new Set([
+const LETTER_FAMILIES: ReadonlySet<VmOsFamily> = new Set([
+	'dos',
 	'win31',
 	'win95',
 	'win98',
@@ -2138,6 +2335,91 @@ const WINDOWS_OS_FAMILIES: ReadonlySet<VmOsFamily> = new Set([
 	'reactos',
 ]);
 
+const usesDriveLetters = (vm: VmConfig): boolean =>
+	LETTER_FAMILIES.has(vm.osFamily) || vm.group === 'Windows' || vm.group === 'DOS';
+
+const slotHasMedia = (slot: VmStorageSlot | undefined): slot is VmStorageSlot =>
+	Boolean(slot && slot.source !== 'none' && (slot.url || slot.image || slot.uploadId || slot.source === 'preset'));
+
+const SLOT_NAMES = {
+	letters: { fda: 'Floppy Disk', hda: 'Local Disk', cdrom: 'CD Drive' },
+	plain: { fda: 'Floppy Disk', hda: 'Hard Disk', cdrom: 'CD-ROM' },
+} as const;
+
+// the boot disk volume: hda unless the VM boots a floppy with no hard disk
+export function primaryVmVolume(vm: VmConfig): VmVolumeInfo {
+	const slot = selectPrimaryVmSlot(vm);
+	const kind = slot?.kind === 'fda' && !slotHasMedia(vm.storage.hda) ? 'fda' : slotHasMedia(vm.storage.hda) ? 'hda' : (slot?.kind ?? 'hda');
+	const letters = usesDriveLetters(vm);
+	const letter = letters ? (kind === 'fda' ? 'A:' : kind === 'cdrom' ? 'D:' : 'C:') : null;
+	const name = (letters ? SLOT_NAMES.letters : SLOT_NAMES.plain)[kind];
+	return {
+		key: vm.id,
+		ownerVmId: vm.id,
+		slotKind: kind,
+		partitionIndex: null,
+		primary: true,
+		letter,
+		label: letter ? `${name} (${letter})` : name,
+	};
+}
+
+// every disk of a VM from its configuration alone, so the side pane lists them without
+// reading anything; partitions beyond the OS one join once the disk has been opened
+export function vmVolumeSpecs(vm: VmConfig): VmVolumeInfo[] {
+	const primary = primaryVmVolume(vm);
+	const letters = usesDriveLetters(vm);
+	const names = letters ? SLOT_NAMES.letters : SLOT_NAMES.plain;
+	const out: VmVolumeInfo[] = [];
+	for (const kind of ['fda', 'hda', 'cdrom'] as const) {
+		if (!slotHasMedia(vm.storage[kind])) continue;
+		if (kind === primary.slotKind) {
+			out.push(primary);
+			continue;
+		}
+		const letter = letters ? (kind === 'fda' ? 'A:' : kind === 'hda' ? 'C:' : 'D:') : null;
+		out.push({
+			key: `${vm.id}.${kind}`,
+			ownerVmId: vm.id,
+			slotKind: kind,
+			partitionIndex: null,
+			primary: false,
+			letter,
+			label: letter ? `${names[kind]} (${letter})` : names[kind],
+		});
+	}
+	if (out.length === 0) out.push(primary);
+	for (const [key, mount] of mountedDisks) {
+		if (mount.ownerVmId === vm.id && mount.volume.partitionIndex !== null && !out.some((v) => v.key === key)) {
+			out.push(mount.volume);
+		}
+	}
+	return out;
+}
+
+// the other partitions of an opened boot disk, as volumes of their own without letters
+// (the OS volume keeps C:, as System Reserved has none in the guest)
+function registerSiblingPartitions(vm: VmConfig, partitions: VmDiskPartition[], chosen: number | null): void {
+	const current = vibeBoxStore.getVms().find((v) => v.id === vm.id);
+	if (!current) return;
+	for (const part of partitions) {
+		if (part.index === chosen) continue;
+		const key = `${vm.id}.p${part.index + 1}`;
+		if (mountedDisks.has(key)) continue;
+		registerRunningVmDisk(current, {
+			volume: {
+				key,
+				ownerVmId: vm.id,
+				slotKind: 'hda',
+				partitionIndex: part.index,
+				primary: false,
+				letter: null,
+				label: `Partition ${part.index + 1}`,
+			},
+		});
+	}
+}
+
 // Mounts a stopped VM preset lazily under /mnt/vm/<vm.id>. No disk image or
 // extent map is fetched until a caller lists a directory or reads a file.
 // If the VM is already mounted with an active live session bridge, keep it.
@@ -2145,32 +2427,82 @@ export function registerPresetVmDisk(
 	vm: VmConfig,
 	options: RegisterRunningVmDiskOptions = {},
 ): MountedVmDisk {
-	const existing = mountedDisks.get(vm.id);
+	const key = options.volume?.key ?? vm.id;
+	const existing = mountedDisks.get(key);
 	if (existing?.liveBridge && !options.session && !options.fs && !options.blockDevice) {
 		return existing;
 	}
 	return registerRunningVmDisk(vm, options);
 }
 
-// Mounts all Windows and ReactOS presets lazily under /mnt/vm/<vmId>/ so their
-// filesystems are browsable over extent catalogs without fetching .img files.
+// Mounts every disk of every vibeBox VM lazily under /mnt/vm, without fetching anything.
+// The name stays from when only Windows presets were mounted.
 export function registerAllWindowsVmDisks(vms?: readonly VmConfig[]): MountedVmDisk[] {
 	if (typeof location !== 'undefined' && !loadedVmDirIndex) {
 		void preloadVmDirIndex();
 	}
+	ensureStoreSync();
 	const candidates = vms ?? vibeBoxStore.getVms();
 	const mounted: MountedVmDisk[] = [];
 	for (const vm of candidates) {
 		if (!isOfflineBrowsableVm(vm)) continue;
-		// a running VM keeps its live mount
-		mounted.push(mountedDisks.get(vm.id) ?? registerPresetVmDisk(vm));
+		for (const volume of vmVolumeSpecs(vm)) {
+			// a running VM keeps its live mount
+			mounted.push(mountedDisks.get(volume.key) ?? registerPresetVmDisk(vm, { volume }));
+		}
 	}
 	return mounted;
 }
 
-// VMs whose disk image this module can read while the VM is stopped
+export const registerAllVmDisks = registerAllWindowsVmDisks;
+
+// VMs with at least one disk this module can try to read while the VM is stopped
 function isOfflineBrowsableVm(vm: VmConfig): boolean {
-	return (vm.group === 'Windows' || WINDOWS_OS_FAMILIES.has(vm.osFamily)) && Boolean(selectPrimaryVmSlot(vm));
+	return ['fda', 'hda', 'cdrom'].some((k) => slotHasMedia(vm.storage[k as 'fda' | 'hda' | 'cdrom']));
+}
+
+const resumeStateWatchers = new Map<string, () => void>();
+let storeSyncStarted = false;
+
+function dropVolume(key: string): void {
+	mountedDisks.delete(key);
+	diskChangeNotifiers.delete(key);
+	diskOverlayInvalidators.delete(key);
+	diskDirtyMarkers.delete(key);
+	resumeStateWatchers.delete(key);
+	void gvfsManager.unmount(`vm:${key}`, { remove: true });
+}
+
+// new VMs appear and deleted ones disappear without a reload; a stopped VM whose saved
+// state changed (Save State, Discard) reopens its disks against the new state
+function syncWithStore(): void {
+	const vms = vibeBoxStore.getVms();
+	const byId = new Map(vms.map((vm) => [vm.id, vm]));
+	let changed = false;
+	for (const [key, mount] of [...mountedDisks]) {
+		const vm = byId.get(mount.ownerVmId);
+		const stillThere = vm && isOfflineBrowsableVm(vm) && (mount.volume.partitionIndex !== null || vmVolumeSpecs(vm).some((v) => v.key === key));
+		if (!stillThere) {
+			dropVolume(key);
+			changed = true;
+		}
+	}
+	for (const vm of vms) {
+		if (!isOfflineBrowsableVm(vm)) continue;
+		for (const volume of vmVolumeSpecs(vm)) {
+			if (mountedDisks.has(volume.key)) continue;
+			registerRunningVmDisk(vm, { volume });
+			changed = true;
+		}
+	}
+	for (const watch of resumeStateWatchers.values()) watch();
+	if (changed) notifyListeners();
+}
+
+function ensureStoreSync(): void {
+	if (storeSyncStarted) return;
+	storeSyncStarted = true;
+	vibeBoxStore.subscribe(() => syncWithStore());
 }
 
 // Takes the live mount of a VM down when it stops. A VM whose image is readable
@@ -2181,6 +2513,7 @@ export function unregisterRunningVmDisk(vmId: string, options: { keepOffline?: b
 	diskChangeNotifiers.delete(vmId);
 	diskOverlayInvalidators.delete(vmId);
 	diskDirtyMarkers.delete(vmId);
+	resumeStateWatchers.delete(vmId);
 	const unmounted = gvfsManager.unmount(`vm:${vmId}`, { remove: true });
 	if (removed) {
 		notifyListeners();
@@ -2223,6 +2556,7 @@ export function clearMountedVmDisks(): void {
 	diskChangeNotifiers.clear();
 	diskOverlayInvalidators.clear();
 	diskDirtyMarkers.clear();
+	resumeStateWatchers.clear();
 	vmDiskWriteListeners.clear();
 	for (const id of ids) {
 		void gvfsManager.unmount(`vm:${id}`, { remove: true });

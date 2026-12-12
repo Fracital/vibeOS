@@ -189,6 +189,14 @@ export class NtfsFilesystem implements DiskFilesystem {
 	private mftRecordSize: number;
 	private mftOffset: number;
 	private totalSectors: number;
+	// $MFT's own data runs: a grown MFT is fragmented, and record N is not always at
+	// mftOffset + N * mftRecordSize once the first run is full
+	private mftRuns: DataRun[] | null = null;
+	// a folder like System32 lists from one directory read instead of one per child, and
+	// repeated lookups under the same folder stop re-reading its index from the disk
+	private readonly recordCache = new Map<number, NtfsMftRecord>();
+	private readonly dirCache = new Map<number, NtfsDirEntry[]>();
+	private readonly pathCache = new Map<string, number>();
 
 	private constructor(
 		dev: BlockDevice,
@@ -231,6 +239,14 @@ export class NtfsFilesystem implements DiskFilesystem {
 		});
 
 		try {
+			const mft = await fs.readMftRecord(0);
+			const data = mft.attributes.find((a) => a.type === NTFS_ATTR_DATA && a.name === '' && a.nonResident);
+			if (data?.runs && data.runs.length > 1) fs.mftRuns = data.runs;
+		} catch {
+			// keep the contiguous layout
+		}
+		fs.recordCache.clear();
+		try {
 			const vol = await fs.readMftRecord(NTFS_MFT_VOLUME);
 			const volName = vol.attributes.find((a) => a.type === NTFS_ATTR_VOLUME_NAME && !a.nonResident);
 			if (volName?.residentData && volName.residentData.length > 0) {
@@ -243,8 +259,41 @@ export class NtfsFilesystem implements DiskFilesystem {
 		return fs;
 	}
 
+	invalidateCache(): void {
+		this.recordCache.clear();
+		this.dirCache.clear();
+		this.pathCache.clear();
+	}
+
+	private mftRecordOffset(recordNumber: number): number {
+		const byteOff = recordNumber * this.mftRecordSize;
+		if (!this.mftRuns) return this.mftOffset + byteOff;
+		let vcnBytes = 0;
+		for (const run of this.mftRuns) {
+			const runBytes = run.lengthClusters * this.bytesPerCluster;
+			if (byteOff < vcnBytes + runBytes) {
+				if (run.lcn === null) break;
+				return run.lcn * this.bytesPerCluster + (byteOff - vcnBytes);
+			}
+			vcnBytes += runBytes;
+		}
+		return this.mftOffset + byteOff;
+	}
+
 	private async readMftRecord(recordNumber: number): Promise<NtfsMftRecord> {
-		const raw = await this.dev.read(this.mftOffset + recordNumber * this.mftRecordSize, this.mftRecordSize);
+		const cached = this.recordCache.get(recordNumber);
+		if (cached) return cached;
+		const record = await this.readMftRecordUncached(recordNumber);
+		if (this.recordCache.size >= 4096) {
+			const oldest = this.recordCache.keys().next().value;
+			if (oldest !== undefined) this.recordCache.delete(oldest);
+		}
+		this.recordCache.set(recordNumber, record);
+		return record;
+	}
+
+	private async readMftRecordUncached(recordNumber: number): Promise<NtfsMftRecord> {
+		const raw = await this.dev.read(this.mftRecordOffset(recordNumber), this.mftRecordSize);
 		if (raw.length < 48) throw new Error('truncated NTFS MFT record ' + recordNumber);
 		// Check "FILE" signature.
 		if (raw[0] !== 0x46 || raw[1] !== 0x49 || raw[2] !== 0x4c || raw[3] !== 0x45) {
@@ -266,21 +315,39 @@ export class NtfsFilesystem implements DiskFilesystem {
 		};
 	}
 
-	private async readAttributeData(attr: NtfsAttribute): Promise<Uint8Array> {
-		if (!attr.nonResident) return attr.residentData ?? new Uint8Array(0);
-		const out = new Uint8Array(attr.dataSize);
-		let written = 0;
+	// bytes [offset, offset + length) of an attribute's value, reading only the clusters
+	// that hold them: a PE icon lookup reads the header and resource section, not the file
+	private async readAttributeRange(attr: NtfsAttribute, offset: number, length: number): Promise<Uint8Array> {
+		const start = Math.max(0, Math.min(offset, attr.dataSize));
+		const end = Math.max(start, Math.min(attr.dataSize, offset + Math.max(0, length)));
+		if (!attr.nonResident) return (attr.residentData ?? new Uint8Array(0)).slice(start, end);
+		const out = new Uint8Array(end - start);
+		const reads: Promise<void>[] = [];
+		let runStart = 0;
 		for (const run of attr.runs ?? []) {
 			const runBytes = run.lengthClusters * this.bytesPerCluster;
-			const toCopy = Math.min(runBytes, attr.dataSize - written);
-			if (toCopy <= 0) break;
-			if (run.lcn !== null) {
-				const data = await this.dev.read(run.lcn * this.bytesPerCluster, toCopy);
-				out.set(data, written);
+			const runEnd = runStart + runBytes;
+			if (runEnd > start && runStart < end && run.lcn !== null) {
+				const from = Math.max(start, runStart);
+				const to = Math.min(end, runEnd);
+				const diskOff = run.lcn * this.bytesPerCluster + (from - runStart);
+				reads.push(
+					this.dev.read(diskOff, to - from).then((data) => {
+						out.set(data.subarray(0, to - from), from - start);
+					}),
+				);
 			}
-			written += toCopy;
+			runStart = runEnd;
+			if (runStart >= end) break;
 		}
+		await Promise.all(reads);
 		return out;
+	}
+
+	// every run is read at once: a large directory index or file spans many runs, and the
+	// device behind them (extent packs, live RPC) serves parallel reads
+	private async readAttributeData(attr: NtfsAttribute): Promise<Uint8Array> {
+		return this.readAttributeRange(attr, 0, attr.dataSize);
 	}
 
 	private parseIndexEntries(buf: Uint8Array, startOffset: number, out: Map<number, NtfsDirEntry>): void {
@@ -326,6 +393,18 @@ export class NtfsFilesystem implements DiskFilesystem {
 	}
 
 	private async readDirectory(record: NtfsMftRecord): Promise<NtfsDirEntry[]> {
+		const cached = this.dirCache.get(record.recordNumber);
+		if (cached) return cached;
+		const entries = await this.readDirectoryUncached(record);
+		if (this.dirCache.size >= 256) {
+			const oldest = this.dirCache.keys().next().value;
+			if (oldest !== undefined) this.dirCache.delete(oldest);
+		}
+		this.dirCache.set(record.recordNumber, entries);
+		return entries;
+	}
+
+	private async readDirectoryUncached(record: NtfsMftRecord): Promise<NtfsDirEntry[]> {
 		const map = new Map<number, NtfsDirEntry>();
 		const indexRoot = record.attributes.find((a) => a.type === NTFS_ATTR_INDEX_ROOT && !a.nonResident);
 		if (indexRoot?.residentData && indexRoot.residentData.length >= 32) {
@@ -353,16 +432,52 @@ export class NtfsFilesystem implements DiskFilesystem {
 
 	private async resolveRecord(path: string): Promise<NtfsMftRecord> {
 		const norm = normalizeDiskPath(path);
+		const key = norm.toLowerCase();
+		const known = this.pathCache.get(key);
+		if (known !== undefined) return this.readMftRecord(known);
 		let current = await this.readMftRecord(NTFS_MFT_ROOT_DIR);
 		if (norm === '/') return current;
+		let walked = '';
 		for (const part of norm.split('/').filter(Boolean)) {
+			walked += '/' + part.toLowerCase();
+			const hit = this.pathCache.get(walked);
+			if (hit !== undefined) {
+				current = await this.readMftRecord(hit);
+				continue;
+			}
 			if (!current.isDirectory) throw diskErrno('ENOTDIR', norm);
 			const entries = await this.readDirectory(current);
-			const match = entries.find((e) => e.name.toLowerCase() === part.toLowerCase());
+			const needle = part.toLowerCase();
+			const match = entries.find((e) => e.name.toLowerCase() === needle);
 			if (!match) throw diskErrno('ENOENT', norm);
 			current = await this.readMftRecord(match.mftRecord);
+			if (this.pathCache.size >= 8192) this.pathCache.clear();
+			this.pathCache.set(walked, match.mftRecord);
 		}
 		return current;
+	}
+
+	// a directory listing with each child's type, size and time from the index entries
+	// themselves, so listing N files costs one directory read instead of N record reads
+	async readdirStat(path: string): Promise<Array<DiskStat & { name: string }>> {
+		const rec = await this.resolveRecord(path);
+		if (!rec.isDirectory) throw diskErrno('ENOTDIR', path);
+		const entries = await this.readDirectory(rec);
+		return entries.map((e) => ({
+			name: e.name,
+			isFile: !e.isDirectory,
+			isDirectory: e.isDirectory,
+			size: e.isDirectory ? 0 : e.size,
+			mtimeMs: e.mtimeMs,
+		}));
+	}
+
+	async readRange(path: string, offset: number, length: number): Promise<Uint8Array> {
+		const rec = await this.resolveRecord(path);
+		if (rec.isDirectory) throw diskErrno('EISDIR', path);
+		const dataAttr = rec.attributes.find((a) => a.type === NTFS_ATTR_DATA && a.name === '');
+		if (!dataAttr) return new Uint8Array(0);
+		return this.readAttributeRange(dataAttr, offset, length);
 	}
 
 	async stat(path: string): Promise<DiskStat> {

@@ -419,13 +419,16 @@ test('running VM registers into GVfsManager, exposes /mnt/vm/<id>, and supports 
 	assert.ok(resolved.mount.dimmedIconUrl?.includes('opacity%3D%220.46%22'));
 	assert.equal(resolved.relPath, '/AUTOEXEC.BAT');
 
-	// Read and write through GVfs backend
+	// reads go through; writes are refused, since the guest could never see them
 	const bytes = await resolved.mount.backend.readFile('/AUTOEXEC.BAT');
 	assert.equal(new TextDecoder().decode(bytes), 'echo hello\r\n');
-	await resolved.mount.backend.writeFile('/NOTES.TXT', new TextEncoder().encode('live from thunar'));
+	await assert.rejects(
+		resolved.mount.backend.writeFile('/NOTES.TXT', new TextEncoder().encode('live from thunar')),
+		(err) => err.code === 'EROFS',
+	);
 	const dirNames = await resolved.mount.backend.readdir('/');
 	assert.ok(dirNames.includes('AUTOEXEC.BAT'));
-	assert.ok(dirNames.includes('NOTES.TXT'));
+	assert.ok(!dirNames.includes('NOTES.TXT'));
 
 	// Live guest write invalidates FS cache and emits GVfs change event
 	const events = [];
