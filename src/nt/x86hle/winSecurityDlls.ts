@@ -125,7 +125,7 @@ const SHA256_K = new Uint32Array([
 	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
-interface StreamingHash {
+export interface StreamingHash {
 	readonly digestSize: number;
 	readonly blockSize: number;
 	update(data: Uint8Array): void;
@@ -141,7 +141,7 @@ function rotl32(v: number, n: number): number {
 	return ((v << n) | (v >>> (32 - n))) >>> 0;
 }
 
-class Sha256State implements StreamingHash {
+export class Sha256State implements StreamingHash {
 	readonly digestSize = 32;
 	readonly blockSize = 64;
 	private h = new Uint32Array([
@@ -258,7 +258,7 @@ class Sha256State implements StreamingHash {
 	}
 }
 
-class Sha1State implements StreamingHash {
+export class Sha1State implements StreamingHash {
 	readonly digestSize = 20;
 	readonly blockSize = 64;
 	private h = new Uint32Array([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]);
@@ -383,7 +383,7 @@ for (let i = 0; i < 64; i++) {
 	MD5_K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x1_0000_0000) >>> 0;
 }
 
-class Md5State implements StreamingHash {
+export class Md5State implements StreamingHash {
 	readonly digestSize = 16;
 	readonly blockSize = 64;
 	private h = new Uint32Array([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]);
