@@ -109,6 +109,17 @@ export interface AotPartEntry {
 
 // shards/<first two hex digits of the sha256>.json.br: the per-binary lookup, so a session
 // fetches a few KB for the binaries it maps instead of the full index
+// shards-manifest.json, uploaded after every shard: its presence says the shards exist on the
+// edge, and its stamp versions the shard URLs so a rebuild never serves a stale part list
+interface AotShardManifest {
+	stamp: string;
+	prefixes: string[];
+}
+
+// how long a fetched manifest, or the fact that there is none, is trusted before asking again;
+// without the remembered miss every worker session re-requested one 404 shard per binary
+const SHARD_MANIFEST_TTL_MS = 10 * 60 * 1000;
+
 interface AotShard {
 	schemaVersion: number;
 	modules: Record<string, { name: string; programId: string; blockCount: number; parts: AotPartEntry[] }>;
@@ -472,6 +483,7 @@ export class AotWasmLoader {
 	private readonly compiledCache = new Map<string, Promise<WebAssembly.Module | null>>();
 	private readonly compiledModules = new Map<string, WebAssembly.Module>();
 	private readonly shardCache = new Map<string, Promise<AotShard | null>>();
+	private shardManifest: Promise<{ stamp: string; prefixes: Set<string> } | null> | null = null;
 	private readonly partsCache = new Map<string, Promise<AotPartEntry[] | null>>();
 	private readonly partsResolved = new Map<string, AotPartEntry[]>();
 	// decompressed module bytes handed over by an app bundle, keyed `${sha256}:${part}`
@@ -657,13 +669,64 @@ export class AotWasmLoader {
 		this.providedBytes.set(`${sha256.trim().toLowerCase()}:${part | 0}`, bytes);
 	}
 
+	// Registers every part of one binary an app bundle carries, with the part ranges copied from
+	// its shard, so resolving that binary needs no shard or index request at all.
+	provideWasmParts(
+		sha256: string,
+		parts: Array<{ part: number; rvaStart: number; rvaEnd: number; blocks: number; bytes: Uint8Array }>,
+	): void {
+		const normSha = sha256.trim().toLowerCase();
+		if (parts.length === 0) return;
+		const entries: AotPartEntry[] = [];
+		for (const p of parts) {
+			this.providedBytes.set(`${normSha}:${p.part | 0}`, p.bytes);
+			entries.push({ part: p.part | 0, url: '', rvaStart: p.rvaStart >>> 0, rvaEnd: p.rvaEnd >>> 0, blocks: p.blocks | 0 });
+		}
+		entries.sort((a, b) => a.part - b.part);
+		this.partsResolved.set(normSha, entries);
+		this.partsCache.set(normSha, Promise.resolve(entries));
+	}
+
+	// The shard manifest, from CacheStorage while it is fresh (a remembered miss included), else
+	// from the edge. Null means the edge has no shards: callers skip shard requests entirely.
+	private loadShardManifest(): Promise<{ stamp: string; prefixes: Set<string> } | null> {
+		if (this.shardManifest) return this.shardManifest;
+		const url = `${this.baseUrl}/shards-manifest.json`;
+		const doFetch = this.fetchImpl;
+		this.shardManifest = (async () => {
+			const parse = (m: AotShardManifest | null) => (m && Array.isArray(m.prefixes) ? { stamp: String(m.stamp), prefixes: new Set(m.prefixes) } : null);
+			try {
+				const cache = this.useCacheStorage ? await openAotCacheStorage() : null;
+				const hit = cache ? await cache.match(url) : undefined;
+				const at = Number(hit?.headers.get('X-Vibeos-Fetched-At') ?? 0);
+				if (hit && Date.now() - at < SHARD_MANIFEST_TTL_MS) {
+					return parse((await hit.json()) as AotShardManifest | null);
+				}
+				if (!doFetch) return null;
+				const res = await doFetch(url);
+				const manifest = res.ok ? ((await res.json()) as AotShardManifest) : null;
+				if (cache) {
+					void cache
+						.put(url, new Response(JSON.stringify(manifest), { headers: { 'Content-Type': 'application/json', 'X-Vibeos-Fetched-At': String(Date.now()) } }))
+						.catch(() => {});
+				}
+				return parse(manifest);
+			} catch {
+				return null;
+			}
+		})();
+		return this.shardManifest;
+	}
+
 	private fetchShard(prefix: string): Promise<AotShard | null> {
 		let pending = this.shardCache.get(prefix);
 		if (!pending) {
 			const doFetch = this.fetchImpl;
 			if (!doFetch) return Promise.resolve(null);
-			const url = `${this.baseUrl}/shards/${prefix}.json.br`;
 			pending = (async () => {
+				const manifest = await this.loadShardManifest();
+				if (!manifest || !manifest.prefixes.has(prefix)) return null;
+				const url = `${this.baseUrl}/shards/${prefix}.json.br?v=${encodeURIComponent(manifest.stamp)}`;
 				try {
 					let raw = this.useCacheStorage ? await readBytesFromCacheStorage(url) : null;
 					if (!raw) {

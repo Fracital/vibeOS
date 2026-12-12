@@ -22,7 +22,8 @@
 //   node tooling/build-aot-wasm-corpus.mjs --missing         print shas not yet in index.json
 //   node tooling/build-aot-wasm-corpus.mjs --upload [--host=edge] [--dry-run]
 //       rsync modules and shards to the edge catalog (no --delete: the 629 modules built by
-//       tooling/build-catalog-aot-wasm.mjs stay), shards last so no shard names a missing file
+//       tooling/build-catalog-aot-wasm.mjs stay), shards after modules and shards-manifest.json
+//       last, so no shard names a missing file and no client asks for a shard before all exist
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -127,6 +128,9 @@ function writeShards(index) {
 		writeFileSync(join(dir, `${k}.json.br`), br);
 		bytes += br.byteLength;
 	}
+	// uploaded last: the loader requests no shard until this exists, and the stamp versions the
+	// shard URLs in its cache
+	writeFileSync(join(outDir, 'shards-manifest.json'), JSON.stringify({ stamp: new Date().toISOString(), prefixes: [...byPrefix.keys()].sort() }));
 	console.log(`[aot-corpus] ${byPrefix.size} shards, ${(bytes / 1024).toFixed(0)} KiB, largest prefix ${Math.max(...[...byPrefix.values()].map((m) => Object.keys(m).length))} binaries`);
 }
 
@@ -145,6 +149,7 @@ if (process.argv.includes('--upload')) {
 		['-a', '--info=stats1', ...dry, '--include=*.wasm.br', '--exclude=*', `${outDir}/`, dest],
 		['-a', '--info=stats1', ...dry, `${outDir}/shards`, dest],
 		['-a', '--info=stats1', ...dry, `${outDir}/index.json`, `${dest}index-full.json`],
+		['-a', '--info=stats1', ...dry, `${outDir}/shards-manifest.json`, dest],
 	];
 	for (const a of steps) {
 		console.log(`rsync ${a.join(' ')}`);
