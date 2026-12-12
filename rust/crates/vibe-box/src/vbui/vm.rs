@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::json::{self, Json};
-use crate::devtools::Tools;
+use crate::devtools::{self, Tools};
 use crate::engine::Engine;
 use crate::native::{AppHandle, Surface};
+use crate::profile::{ProfileState, ProfileTracker};
 use crate::EngineKind;
 
 enum Cmd {
@@ -237,7 +238,9 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 	let mut px: Vec<u32> = Vec::new();
 	let (mut last_w, mut last_h) = (0u32, 0u32);
 	let mut last_status = Instant::now();
-	let (mut insns, mut frames, mut total_insns, mut total_frames) = (0u64, 0u64, 0u64, 0u64);
+	let mut tracker = ProfileTracker::new();
+	let mut prof = ProfileState { vm_title: o.title.clone(), engine_name: e.name().to_string(), cpus: o.cpus, ..Default::default() };
+	let (mut insns, mut frames, mut total_insns, mut total_frames, mut render_ms, mut run_ms) = (0u64, 0u64, 0u64, 0u64, 0.0f64, 0.0f64);
 	loop {
 		let start = Instant::now();
 		for c in rx.try_iter() {
@@ -304,11 +307,16 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 		}
 		if !paused {
 			match tools.run_until(e.as_mut(), start + frame - Duration::from_millis(2)) {
-				Ok(st) => insns += st.instructions,
+				Ok(st) => {
+					insns += st.instructions;
+					run_ms += st.elapsed.as_secs_f64() * 1e3;
+				}
 				Err(err) => return fail(err),
 			}
 		}
+		let r0 = Instant::now();
 		let (w, h) = e.render(&mut px);
+		render_ms += r0.elapsed().as_secs_f64() * 1e3;
 		frames += 1;
 		if w > 0 && h > 0 {
 			if (w, h) != (last_w, last_h) {
@@ -332,17 +340,26 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 			let secs = last_status.elapsed().as_secs_f64();
 			total_insns += insns;
 			total_frames += frames;
+			let mips = insns as f64 / secs / 1e6;
+			let fps = frames as f64 / secs;
+			let avg_render_ms = render_ms / frames.max(1) as f64;
+			let avg_guest_ms = run_ms / frames.max(1) as f64;
+			let probe = e.profile_probe();
+			prof.engine_name = e.name().to_string();
+			prof.width = last_w;
+			prof.height = last_h;
+			prof.total_instructions = total_insns;
+			tracker.update(&mut prof, mips, fps, avg_render_ms, avg_guest_ms, devtools::rss_mb(), paused, &probe, true);
+			let extra_json = prof.to_json_fields();
 			post(
 				&app,
 				&vm,
 				"stats",
 				&format!(
-					"\"mips\":{:.2},\"fps\":{:.1},\"instructions\":{total_insns},\"frames\":{total_frames}",
-					insns as f64 / secs / 1e6,
-					frames as f64 / secs
+					"\"mips\":{mips:.2},\"fps\":{fps:.1},\"instructions\":{total_insns},\"frames\":{total_frames},{extra_json}"
 				),
 			);
-			(insns, frames) = (0, 0);
+			(insns, frames, render_ms, run_ms) = (0, 0, 0.0, 0.0);
 			last_status = Instant::now();
 		}
 		let spent = start.elapsed();

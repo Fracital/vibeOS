@@ -2540,11 +2540,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-holywisp"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-hot"
 version = "0.1.0"
 dependencies = [
  "brotli-decompressor",
 ]
+
+[[package]]
+name = "vibe-io"
+version = "0.1.0"
 
 [[package]]
 name = "vibe-jit"
@@ -2630,6 +2638,10 @@ dependencies = [
  "serde_json",
  "vibe-dev",
 ]
+
+[[package]]
+name = "vibe-win"
+version = "0.1.0"
 
 [[package]]
 name = "wasi"

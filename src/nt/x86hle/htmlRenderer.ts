@@ -332,11 +332,53 @@ interface ChildCanvasRecord {
 	lastBlittedRevision: number;
 }
 
+interface ControlRenderCache {
+	lastPass: number;
+	initialized: boolean;
+	left: number;
+	top: number;
+	width: number;
+	effectiveHeight: number;
+	effectiveVisible: boolean;
+	controlId: number;
+	className: string;
+	style: number;
+	exStyle: number;
+	enabled: boolean;
+	text: string;
+	radioGroupIdx: number;
+	checkedState: number | undefined;
+	editTextVersion: number | undefined;
+	selStart: number | undefined;
+	selEnd: number | undefined;
+	bgColor: string | undefined;
+	textColor: string | undefined;
+	font: Win32FontSnapshot | undefined;
+	iconUrl: string | undefined;
+	selectedIndex: number | undefined;
+	fbRevision: number;
+	listItems: Win32WindowSnapshot['listItems'];
+	tabs: Win32WindowSnapshot['tabs'];
+	listView: Win32WindowSnapshot['listView'];
+	treeView: Win32WindowSnapshot['treeView'];
+	statusParts: Win32WindowSnapshot['statusParts'];
+	trackbar: Win32WindowSnapshot['trackbar'];
+	toolbarButtons: Win32WindowSnapshot['toolbarButtons'];
+	toolbarBitmapWidth: number | undefined;
+	toolbarBitmapHeight: number | undefined;
+	toolbarButtonWidth: number | undefined;
+	toolbarButtonHeight: number | undefined;
+	scrollInfo: Win32WindowSnapshot['scrollInfo'];
+	progress: Win32WindowSnapshot['progress'];
+	headerItems: Win32WindowSnapshot['headerItems'];
+}
+
 interface WindowDomRecord {
 	hwnd: number;
 	// set the first time the window is shown; a window activates then, not when created hidden
 	everShown?: boolean;
 	isPrimaryEmbedded: boolean;
+	isShellTaskbar: boolean;
 	externalHost: Win32SecondaryWindowHost | null;
 	lastExternalTitle: string;
 	lastExternalSizeKey: string;
@@ -351,12 +393,147 @@ interface WindowDomRecord {
 	lastBlittedRevision: number;
 	controlsLayer: HTMLDivElement;
 	controls: Map<number, HTMLElement>;
+	controlCaches: Map<number, ControlRenderCache>;
+	controlSyncPass: number;
 	dragOffsetX: number;
 	dragOffsetY: number;
 	userMoved: boolean;
 	menuSignature: string;
+	lastMenuRef: Win32MenuSnapshot | null;
+	lastWinKey: string;
+	lastPureCanvas: boolean;
+	lastSyncPass: number;
 	// SC_KEYMENU requests already acted on (Win32WindowSnapshot.keyMenu.seq)
 	keyMenuSeq: number;
+}
+
+function fontSnapshotEquals(a: Win32FontSnapshot | undefined, b: Win32FontSnapshot | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return (
+		a.faceName === b.faceName &&
+		a.heightPx === b.heightPx &&
+		a.weight === b.weight &&
+		a.italic === b.italic &&
+		a.underline === b.underline &&
+		a.strikeOut === b.strikeOut
+	);
+}
+
+function stringArrayEquals(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b || a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] !== b[i]) return false;
+	}
+	return true;
+}
+
+function tabsSnapshotEquals(a: Win32WindowSnapshot['tabs'], b: Win32WindowSnapshot['tabs']): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return a.selectedIndex === b.selectedIndex && stringArrayEquals(a.items, b.items);
+}
+
+function listViewSnapshotEquals(a: Win32WindowSnapshot['listView'], b: Win32WindowSnapshot['listView']): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	if (a.selectedIndex !== b.selectedIndex || a.columns.length !== b.columns.length || a.rows.length !== b.rows.length) {
+		return false;
+	}
+	for (let i = 0; i < a.columns.length; i++) {
+		if (a.columns[i].text !== b.columns[i].text || a.columns[i].width !== b.columns[i].width) return false;
+	}
+	for (let r = 0; r < a.rows.length; r++) {
+		if (!stringArrayEquals(a.rows[r], b.rows[r])) return false;
+	}
+	return true;
+}
+
+function treeViewSnapshotEquals(a: Win32WindowSnapshot['treeView'], b: Win32WindowSnapshot['treeView']): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	if (a.selectedHItem !== b.selectedHItem || a.nodes.length !== b.nodes.length) return false;
+	for (let i = 0; i < a.nodes.length; i++) {
+		const na = a.nodes[i];
+		const nb = b.nodes[i];
+		if (
+			na.hItem !== nb.hItem ||
+			na.parentHItem !== nb.parentHItem ||
+			na.text !== nb.text ||
+			na.expanded !== nb.expanded ||
+			na.hasChildren !== nb.hasChildren
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function trackbarSnapshotEquals(a: Win32WindowSnapshot['trackbar'], b: Win32WindowSnapshot['trackbar']): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return a.min === b.min && a.max === b.max && a.pos === b.pos;
+}
+
+function toolbarButtonsSnapshotEquals(
+	a: Win32WindowSnapshot['toolbarButtons'],
+	b: Win32WindowSnapshot['toolbarButtons'],
+): boolean {
+	if (a === b) return true;
+	if (!a || !b || a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		const ba = a[i];
+		const bb = b[i];
+		if (
+			ba.id !== bb.id ||
+			ba.state !== bb.state ||
+			ba.style !== bb.style ||
+			ba.text !== bb.text ||
+			ba.iconUrl !== bb.iconUrl
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function scrollInfoSnapshotEquals(
+	a: Win32WindowSnapshot['scrollInfo'],
+	b: Win32WindowSnapshot['scrollInfo'],
+): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	const ca = a.ctl;
+	const cb = b.ctl;
+	if (ca === cb) return true;
+	if (!ca || !cb) return false;
+	return (
+		ca.min === cb.min &&
+		ca.max === cb.max &&
+		ca.page === cb.page &&
+		ca.pos === cb.pos &&
+		ca.enabled === cb.enabled &&
+		ca.visible === cb.visible
+	);
+}
+
+function progressSnapshotEquals(a: Win32WindowSnapshot['progress'], b: Win32WindowSnapshot['progress']): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return a.min === b.min && a.max === b.max && a.pos === b.pos;
+}
+
+function headerItemsSnapshotEquals(
+	a: Win32WindowSnapshot['headerItems'],
+	b: Win32WindowSnapshot['headerItems'],
+): boolean {
+	if (a === b) return true;
+	if (!a || !b || a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		if (a[i].text !== b[i].text || a[i].width !== b[i].width) return false;
+	}
+	return true;
 }
 
 // Every snapshot pass revisits every control. Writing an unchanged inline style, data
@@ -5218,6 +5395,11 @@ export class Win32HtmlRenderer {
 	private readonly childCanvases = new Map<number, ChildCanvasRecord>();
 	private readonly fbCache = new Map<number, CachedFramebuffer>();
 	private fbRevision = 1;
+	private windowSyncPass = 0;
+	private lastRenderedTreeRef: Win32WindowTreeSnapshot | null = null;
+	private lastRenderedFbRevision = -1;
+	private closedByUserVersion = 0;
+	private lastRenderedClosedVersion = -1;
 	// windows whose newest framebuffer has not reached its canvas yet, flushed once per frame
 	private readonly pendingBlits = new Set<number>();
 	private blitFrame = 0;
@@ -7194,7 +7376,10 @@ export class Win32HtmlRenderer {
 	private patchGuestWindow(hwnd: number, fields: Record<string, number | string | boolean>): void {
 		if (this.attachedKernel) {
 			const gw = this.attachedKernel.win32.getWindow(hwnd);
-			if (gw) Object.assign(gw, fields);
+			if (gw) {
+				Object.assign(gw, fields);
+				this.attachedKernel.win32.windowTreeVersion++;
+			}
 			return;
 		}
 		if (this.remoteKernel) {
@@ -7264,15 +7449,19 @@ export class Win32HtmlRenderer {
 	}
 
 	renderWindowTree(tree: Win32WindowTreeSnapshot): void {
-		const seen = new Set<number>();
-		const primary = selectPrimaryWin32Window(tree.windows);
-		let checkedStateByHwnd: Map<number, number> | undefined;
-		if (this.attachedKernel) {
-			checkedStateByHwnd = new Map<number, number>();
-			for (const w of this.attachedKernel.win32.getAllWindows()) {
-				checkedStateByHwnd.set(w.hwnd, w.checkedState);
-			}
+		const incomingCmId = tree.contextMenu?.id ?? 0;
+		if (
+			tree === this.lastRenderedTreeRef &&
+			this.fbRevision === this.lastRenderedFbRevision &&
+			this.closedByUserVersion === this.lastRenderedClosedVersion &&
+			incomingCmId === this.lastContextMenuId
+		) {
+			return;
 		}
+
+		const pass = ++this.windowSyncPass;
+		let seenCount = 0;
+		const primary = selectPrimaryWin32Window(tree.windows);
 
 		if (this.embedded) {
 			const currentPrimary = tree.windows.find((w) => w.hwnd === this.primaryEmbeddedHwnd);
@@ -7286,14 +7475,26 @@ export class Win32HtmlRenderer {
 			}
 		}
 
-		const visibleTreeHwnds = new Set<number>();
-		for (const w of tree.windows) {
-			if (w.visible) visibleTreeHwnds.add(w.hwnd);
-		}
-		for (const hwnd of this.closedByUserHwnds) {
-			if (!visibleTreeHwnds.has(hwnd)) {
-				this.closedByUserHwnds.delete(hwnd);
+		if (this.closedByUserHwnds.size > 0) {
+			const visibleTreeHwnds = new Set<number>();
+			for (const w of tree.windows) {
+				if (w.visible) visibleTreeHwnds.add(w.hwnd);
 			}
+			for (const hwnd of this.closedByUserHwnds) {
+				if (!visibleTreeHwnds.has(hwnd)) {
+					this.closedByUserHwnds.delete(hwnd);
+					this.closedByUserVersion++;
+				}
+			}
+		}
+
+		// Read desktopEl dimensions once before any DOM writes in this frame to avoid
+		// read-after-write layout thrashing across top-level windows.
+		let deskW = 0;
+		let deskH = 0;
+		if (this.embedded || this.desktopShell) {
+			deskW = this.desktopEl.clientWidth;
+			deskH = this.desktopEl.clientHeight;
 		}
 
 		for (const winSnap of tree.windows) {
@@ -7315,7 +7516,6 @@ export class Win32HtmlRenderer {
 				}
 			}
 
-			seen.add(winSnap.hwnd);
 			let rec = this.windows.get(winSnap.hwnd);
 			const expectFillMode = isPrimaryEmbedded || shouldUseExternalHost;
 			const hostModeMismatch =
@@ -7333,6 +7533,7 @@ export class Win32HtmlRenderer {
 					const targetHwnd = winSnap.hwnd;
 					externalHost = this.createSecondaryWindowHost(winSnap, () => {
 						this.closedByUserHwnds.add(targetHwnd);
+						this.closedByUserVersion++;
 						this.emitHostMessage({ type: 'close-window', hwnd: targetHwnd });
 					});
 				}
@@ -7352,16 +7553,24 @@ export class Win32HtmlRenderer {
 					rec.root.focus({ preventScroll: true });
 				}
 			}
-			this.syncTopLevelWindow(rec, winSnap, checkedStateByHwnd);
+			if (rec.lastSyncPass !== pass) {
+				rec.lastSyncPass = pass;
+				seenCount++;
+			}
+			this.syncTopLevelWindow(rec, winSnap, deskW, deskH);
 		}
 
-		for (const [hwnd, rec] of this.windows.entries()) {
-			if (!seen.has(hwnd)) {
-				rec.root.remove();
-				rec.externalHost?.close();
-				this.windows.delete(hwnd);
-				this.fbCache.delete(hwnd);
-				this.closedByUserHwnds.delete(hwnd);
+		if (seenCount !== this.windows.size) {
+			for (const [hwnd, rec] of this.windows.entries()) {
+				if (rec.lastSyncPass !== pass) {
+					rec.root.remove();
+					rec.externalHost?.close();
+					this.windows.delete(hwnd);
+					this.fbCache.delete(hwnd);
+					if (this.closedByUserHwnds.delete(hwnd)) {
+						this.closedByUserVersion++;
+					}
+				}
 			}
 		}
 
@@ -7379,6 +7588,10 @@ export class Win32HtmlRenderer {
 				this.onTitleChange(title);
 			}
 		}
+
+		this.lastRenderedTreeRef = tree;
+		this.lastRenderedFbRevision = this.fbRevision;
+		this.lastRenderedClosedVersion = this.closedByUserVersion;
 	}
 
 	focusPrimaryWindow(): void {
@@ -7789,6 +8002,7 @@ export class Win32HtmlRenderer {
 		const rec: WindowDomRecord = {
 			hwnd: snap.hwnd,
 			isPrimaryEmbedded,
+			isShellTaskbar: isTaskbar,
 			externalHost,
 			lastExternalTitle: '',
 			lastExternalSizeKey: '',
@@ -7803,10 +8017,16 @@ export class Win32HtmlRenderer {
 			lastBlittedRevision: -1,
 			controlsLayer,
 			controls: new Map(),
+			controlCaches: new Map(),
+			controlSyncPass: 0,
 			dragOffsetX: 0,
 			dragOffsetY: 0,
 			userMoved: false,
 			menuSignature: '',
+			lastMenuRef: null,
+			lastWinKey: '',
+			lastPureCanvas: false,
+			lastSyncPass: 0,
 			keyMenuSeq: snap.keyMenu?.seq ?? 0,
 		};
 
@@ -8126,85 +8346,104 @@ export class Win32HtmlRenderer {
 	private syncTopLevelWindow(
 		rec: WindowDomRecord,
 		snap: Win32WindowSnapshot,
-		checkedStateByHwnd?: Map<number, number>,
+		deskW: number,
+		deskH: number,
 	): void {
-		const nextDisplay = snap.visible ? 'flex' : 'none';
-		if (rec.root.style.display !== nextDisplay) {
-			rec.root.style.display = nextDisplay;
-		}
-		if (snap.visible && !rec.everShown) {
-			rec.everShown = true;
-			if (isActivatingWindow(snap)) this.focusWindow(snap.hwnd);
-		}
-
-		if (rec.titleText) {
-			const nextTitleText = snap.text || snap.className;
-			if (rec.titleText.textContent !== nextTitleText) {
-				rec.titleText.textContent = nextTitleText;
-			}
-		}
-
 		const clientW = Math.max(1, Math.round(snap.clientRect.right - snap.clientRect.left));
 		const clientH = Math.max(1, Math.round(snap.clientRect.bottom - snap.clientRect.top));
-		if (rec.externalHost) {
-			const nextTitle = isCleanWin32Title(snap.text)
-				? snap.text.trim()
-				: (snap.text.trim() || snap.className);
-			if (nextTitle && nextTitle !== rec.lastExternalTitle) {
-				rec.lastExternalTitle = nextTitle;
-				rec.externalHost.setTitle(nextTitle);
-			}
-			const menuBarH =
-				snap.menu && snap.menu.items.length > 0
-					? (rec.menuBar?.offsetHeight || this.getOsMenuBarHeight())
-					: 0;
-			const sizeKey = `${clientW}x${clientH}+${menuBarH}`;
-			if (sizeKey !== rec.lastExternalSizeKey) {
-				const isInitial = rec.lastExternalSizeKey === '';
-				rec.lastExternalSizeKey = sizeKey;
-				rec.externalHost.setClientSize(clientW, clientH, menuBarH, isInitial);
-			}
-		} else if (!rec.isPrimaryEmbedded) {
-			const wPx = `${clientW}px`;
-			const hPx = `${clientH}px`;
-			if (rec.clientArea.style.width !== wPx) rec.clientArea.style.width = wPx;
-			if (rec.clientArea.style.height !== hPx) rec.clientArea.style.height = hPx;
-		}
-
-		if (!rec.isPrimaryEmbedded && !rec.userMoved) {
-			if (this.embedded) {
-				const deskW = this.desktopEl.clientWidth;
-				const deskH = this.desktopEl.clientHeight;
-				const titleH = rec.titleBar ? rec.titleBar.offsetHeight || 28 : 0;
-				const dialogW = rec.root.offsetWidth || clientW + 2;
-				const dialogH = rec.root.offsetHeight || clientH + titleH + 2;
-				const leftPx = `${deskW > 0 ? Math.max(0, Math.round((deskW - dialogW) / 2)) : 0}px`;
-				const topPx = `${deskH > 0 ? Math.max(0, Math.round((deskH - dialogH) / 2)) : 0}px`;
-				if (rec.root.style.left !== leftPx) rec.root.style.left = leftPx;
-				if (rec.root.style.top !== topPx) rec.root.style.top = topPx;
-			} else {
-				let left = Math.round(snap.rect.left);
-				let top = Math.round(snap.rect.top);
-				if (this.desktopShell && rec.root.classList.contains('w32-shell-taskbar')) {
-					const deskW = this.desktopEl.clientWidth;
-					const deskH = this.desktopEl.clientHeight;
-					if (deskW > 0 && deskH > 0 && left === 0 && top === 0 && clientH > 0 && clientH <= deskH / 2) {
-						top = Math.max(0, deskH - clientH);
-						const deskWPx = `${deskW}px`;
-						if (rec.clientArea.style.width !== deskWPx) rec.clientArea.style.width = deskWPx;
-					}
-					this.ensureTaskbarShellOverlay(rec, snap);
-				}
-				const leftPx = `${left}px`;
-				const topPx = `${top}px`;
-				if (rec.root.style.left !== leftPx) rec.root.style.left = leftPx;
-				if (rec.root.style.top !== topPx) rec.root.style.top = topPx;
-			}
-		}
-
-		// Pure framebuffer apps (e.g. DOOM, Spider Solitaire) with no child controls scale cleanly inside embedded host windows.
+		const rectLeft = Math.round(snap.rect.left);
+		const rectTop = Math.round(snap.rect.top);
 		const isPureCanvas = rec.isPrimaryEmbedded && !rec.externalHost && snap.children.length === 0;
-		rec.root.classList.toggle('w32-pure-canvas', isPureCanvas);
+		const hasMenu = Boolean(snap.menu && snap.menu.items.length > 0);
+		const useDeskDims =
+			!rec.isPrimaryEmbedded && !rec.userMoved && (this.embedded || (this.desktopShell && rec.isShellTaskbar));
+		const winKey =
+			`${snap.visible ? 1 : 0}|${snap.text}|${snap.className}|${clientW}x${clientH}|${rectLeft},${rectTop}|` +
+			`${isPureCanvas ? 1 : 0}|${rec.userMoved ? 1 : 0}|${hasMenu ? 1 : 0}|${useDeskDims ? `${deskW}x${deskH}` : ''}`;
+
+		if (winKey !== rec.lastWinKey) {
+			// Batch layout reads before any style or text writes to prevent forced synchronous reflows.
+			let menuBarH = 0;
+			if (rec.externalHost && hasMenu) {
+				menuBarH = rec.menuBar?.offsetHeight || this.getOsMenuBarHeight();
+			}
+			let embeddedDialogW = 0;
+			let embeddedDialogH = 0;
+			if (!rec.isPrimaryEmbedded && !rec.userMoved && this.embedded) {
+				const titleH = rec.titleBar ? rec.titleBar.offsetHeight || 28 : 0;
+				embeddedDialogW = rec.root.offsetWidth || clientW + 2;
+				embeddedDialogH = rec.root.offsetHeight || clientH + titleH + 2;
+			}
+
+			rec.lastWinKey = winKey;
+
+			const nextDisplay = snap.visible ? 'flex' : 'none';
+			if (rec.root.style.display !== nextDisplay) {
+				rec.root.style.display = nextDisplay;
+			}
+			if (snap.visible && !rec.everShown) {
+				rec.everShown = true;
+				if (isActivatingWindow(snap)) this.focusWindow(snap.hwnd);
+			}
+
+			if (rec.titleText) {
+				const nextTitleText = snap.text || snap.className;
+				if (rec.titleText.textContent !== nextTitleText) {
+					rec.titleText.textContent = nextTitleText;
+				}
+			}
+
+			if (rec.externalHost) {
+				const nextTitle = isCleanWin32Title(snap.text)
+					? snap.text.trim()
+					: (snap.text.trim() || snap.className);
+				if (nextTitle && nextTitle !== rec.lastExternalTitle) {
+					rec.lastExternalTitle = nextTitle;
+					rec.externalHost.setTitle(nextTitle);
+				}
+				const sizeKey = `${clientW}x${clientH}+${menuBarH}`;
+				if (sizeKey !== rec.lastExternalSizeKey) {
+					const isInitial = rec.lastExternalSizeKey === '';
+					rec.lastExternalSizeKey = sizeKey;
+					rec.externalHost.setClientSize(clientW, clientH, menuBarH, isInitial);
+				}
+			} else if (!rec.isPrimaryEmbedded) {
+				const wPx = `${clientW}px`;
+				const hPx = `${clientH}px`;
+				if (rec.clientArea.style.width !== wPx) rec.clientArea.style.width = wPx;
+				if (rec.clientArea.style.height !== hPx) rec.clientArea.style.height = hPx;
+			}
+
+			if (!rec.isPrimaryEmbedded && !rec.userMoved) {
+				if (this.embedded) {
+					const leftPx = `${deskW > 0 ? Math.max(0, Math.round((deskW - embeddedDialogW) / 2)) : 0}px`;
+					const topPx = `${deskH > 0 ? Math.max(0, Math.round((deskH - embeddedDialogH) / 2)) : 0}px`;
+					if (rec.root.style.left !== leftPx) rec.root.style.left = leftPx;
+					if (rec.root.style.top !== topPx) rec.root.style.top = topPx;
+				} else {
+					let left = rectLeft;
+					let top = rectTop;
+					if (this.desktopShell && rec.isShellTaskbar) {
+						if (deskW > 0 && deskH > 0 && left === 0 && top === 0 && clientH > 0 && clientH <= deskH / 2) {
+							top = Math.max(0, deskH - clientH);
+							const deskWPx = `${deskW}px`;
+							if (rec.clientArea.style.width !== deskWPx) rec.clientArea.style.width = deskWPx;
+						}
+						this.ensureTaskbarShellOverlay(rec, snap);
+					}
+					const leftPx = `${left}px`;
+					const topPx = `${top}px`;
+					if (rec.root.style.left !== leftPx) rec.root.style.left = leftPx;
+					if (rec.root.style.top !== topPx) rec.root.style.top = topPx;
+				}
+			}
+
+			// Pure framebuffer apps (e.g. DOOM, Spider Solitaire) with no child controls scale cleanly inside embedded host windows.
+			if (rec.lastPureCanvas !== isPureCanvas) {
+				rec.lastPureCanvas = isPureCanvas;
+				rec.root.classList.toggle('w32-pure-canvas', isPureCanvas);
+			}
+		}
 
 		// Sync 1:1 canvas size if no larger framebuffer has been blitted yet
 		const cached = this.fbCache.get(snap.hwnd);
@@ -8224,7 +8463,7 @@ export class Win32HtmlRenderer {
 			rec.keyMenuSeq = snap.keyMenu.seq;
 			this.enterKeyboardMenu(rec, snap.hwnd, snap.keyMenu.ch);
 		}
-		this.syncChildControls(rec, snap.hwnd, snap.children, checkedStateByHwnd);
+		this.syncChildControls(rec, snap.hwnd, snap.children);
 	}
 
 	private menuMnemonic(el: HTMLElement): string {
@@ -8517,7 +8756,9 @@ export class Win32HtmlRenderer {
 	}
 
 	private syncMenuBar(rec: WindowDomRecord, hwnd: number, menu: Win32MenuSnapshot | null): void {
+		if (menu === rec.lastMenuRef && (menu !== null || rec.menuSignature === '')) return;
 		const sig = menu ? JSON.stringify(menu) : '';
+		rec.lastMenuRef = menu;
 		if (sig === rec.menuSignature) return;
 		rec.menuSignature = sig;
 
@@ -8625,9 +8866,12 @@ export class Win32HtmlRenderer {
 		rec: WindowDomRecord,
 		parentHwnd: number,
 		children: Win32WindowSnapshot[],
-		checkedStateByHwnd?: Map<number, number>,
 	): void {
-		const seen = new Set<number>();
+		if (children.length === 0 && rec.controls.size === 0) return;
+
+		const pass = ++rec.controlSyncPass;
+		let seenCount = 0;
+		const inShellTaskbar = this.desktopShell && rec.isShellTaskbar;
 
 		const walk = (
 			nodes: Win32WindowSnapshot[],
@@ -8641,15 +8885,62 @@ export class Win32HtmlRenderer {
 				if ((child.style & WS_GROUP) !== 0) {
 					radioGroupIdx += 1;
 				}
-				seen.add(child.hwnd);
 				let el = rec.controls.get(child.hwnd);
+				let cache = rec.controlCaches.get(child.hwnd);
 				if (!el) {
 					el = this.createControlElement(ownerHwnd, child, radioGroupIdx);
 					rec.controls.set(child.hwnd, el);
 					rec.controlsLayer.appendChild(el);
 				}
+				if (!cache) {
+					cache = {
+						lastPass: 0,
+						initialized: false,
+						left: 0,
+						top: 0,
+						width: 0,
+						effectiveHeight: 0,
+						effectiveVisible: false,
+						controlId: 0,
+						className: '',
+						style: 0,
+						exStyle: 0,
+						enabled: false,
+						text: '',
+						radioGroupIdx: -1,
+						checkedState: undefined,
+						editTextVersion: undefined,
+						selStart: undefined,
+						selEnd: undefined,
+						bgColor: undefined,
+						textColor: undefined,
+						font: undefined,
+						iconUrl: undefined,
+						selectedIndex: undefined,
+						fbRevision: -1,
+						listItems: undefined,
+						tabs: undefined,
+						listView: undefined,
+						treeView: undefined,
+						statusParts: undefined,
+						trackbar: undefined,
+						toolbarButtons: undefined,
+						toolbarBitmapWidth: undefined,
+						toolbarBitmapHeight: undefined,
+						toolbarButtonWidth: undefined,
+						toolbarButtonHeight: undefined,
+						scrollInfo: undefined,
+						progress: undefined,
+						headerItems: undefined,
+					};
+					rec.controlCaches.set(child.hwnd, cache);
+				}
+				if (cache.lastPass !== pass) {
+					cache.lastPass = pass;
+					seenCount++;
+				}
 				const effectiveVisible = parentVisible && child.visible;
-				this.updateControlElement(el, child, offsetX, offsetY, effectiveVisible, radioGroupIdx, checkedStateByHwnd);
+				this.updateControlElement(el, child, offsetX, offsetY, effectiveVisible, radioGroupIdx, inShellTaskbar, cache);
 
 				if (child.children.length > 0) {
 					walk(
@@ -8665,12 +8956,16 @@ export class Win32HtmlRenderer {
 
 		walk(children, parentHwnd, 0, 0, true);
 
-		for (const [hwnd, el] of rec.controls.entries()) {
-			if (!seen.has(hwnd)) {
-				el.remove();
-				rec.controls.delete(hwnd);
-				this.childCanvases.delete(hwnd);
-				this.fbCache.delete(hwnd);
+		if (seenCount !== rec.controls.size) {
+			for (const [hwnd, el] of rec.controls.entries()) {
+				const cache = rec.controlCaches.get(hwnd);
+				if (!cache || cache.lastPass !== pass) {
+					el.remove();
+					rec.controls.delete(hwnd);
+					rec.controlCaches.delete(hwnd);
+					this.childCanvases.delete(hwnd);
+					this.fbCache.delete(hwnd);
+				}
 			}
 		}
 	}
@@ -9365,7 +9660,8 @@ export class Win32HtmlRenderer {
 		offsetY: number,
 		effectiveVisible = snap.visible,
 		radioGroupIdx = 0,
-		checkedStateByHwnd?: Map<number, number>,
+		inShellTaskbar = false,
+		cache?: ControlRenderCache,
 	): void {
 		const left = Math.round(offsetX + snap.rect.left);
 		const top = Math.round(offsetY + snap.rect.top);
@@ -9378,15 +9674,153 @@ export class Win32HtmlRenderer {
 		const effectiveHeight =
 			cls === 'combobox' && (snap.style & 0x3) !== 1 ? (height > 0 ? 21 : 0) : height;
 
-		setDataIfChanged(el, 'hwnd', String(snap.hwnd));
-		setDataIfChanged(el, 'controlId', String(snap.controlId));
-		setDataIfChanged(el, 'w32Class', snap.className);
-		setStyleIfChanged(el, 'left', `${left}px`);
-		setStyleIfChanged(el, 'top', `${top}px`);
-		setStyleIfChanged(el, 'width', `${width}px`);
-		setStyleIfChanged(el, 'height', `${effectiveHeight}px`);
-		setStyleIfChanged(el, 'display', effectiveVisible ? '' : 'none');
-		if (this.desktopShell && el.closest('.w32-shell-taskbar')) {
+		const snapChecked = (snap as Win32WindowSnapshot & { checkedState?: number }).checkedState;
+		const isCheckOrRadioButton =
+			cls === 'button' &&
+			(() => {
+				const bt = snap.style & BS_TYPEMASK;
+				return (
+					bt === BS_CHECKBOX ||
+					bt === BS_AUTOCHECKBOX ||
+					bt === BS_RADIOBUTTON ||
+					bt === BS_3STATE ||
+					bt === BS_AUTO3STATE ||
+					bt === BS_AUTORADIOBUTTON
+				);
+			})();
+		const checkedState =
+			snapChecked !== undefined
+				? snapChecked
+				: isCheckOrRadioButton
+					? this.attachedKernel?.win32.getWindow(snap.hwnd)?.checkedState
+					: undefined;
+		const cachedFb = this.fbCache.get(snap.hwnd);
+		const fbRevision = cachedFb ? cachedFb.revision : -1;
+
+		if (cache && cache.initialized) {
+			const geomChanged =
+				cache.left !== left ||
+				cache.top !== top ||
+				cache.width !== width ||
+				cache.effectiveHeight !== effectiveHeight ||
+				cache.effectiveVisible !== effectiveVisible;
+			const idChanged = cache.controlId !== snap.controlId || cache.className !== snap.className;
+			const contentSame =
+				!idChanged &&
+				cache.style === snap.style &&
+				cache.exStyle === snap.exStyle &&
+				cache.enabled === snap.enabled &&
+				cache.text === snap.text &&
+				cache.radioGroupIdx === radioGroupIdx &&
+				cache.checkedState === checkedState &&
+				cache.editTextVersion === snap.editTextVersion &&
+				cache.selStart === snap.selStart &&
+				cache.selEnd === snap.selEnd &&
+				cache.bgColor === snap.bgColor &&
+				cache.textColor === snap.textColor &&
+				fontSnapshotEquals(cache.font, snap.font) &&
+				cache.iconUrl === snap.iconUrl &&
+				cache.selectedIndex === snap.selectedIndex &&
+				cache.fbRevision === fbRevision &&
+				stringArrayEquals(cache.listItems, snap.listItems) &&
+				tabsSnapshotEquals(cache.tabs, snap.tabs) &&
+				listViewSnapshotEquals(cache.listView, snap.listView) &&
+				treeViewSnapshotEquals(cache.treeView, snap.treeView) &&
+				stringArrayEquals(cache.statusParts, snap.statusParts) &&
+				trackbarSnapshotEquals(cache.trackbar, snap.trackbar) &&
+				toolbarButtonsSnapshotEquals(cache.toolbarButtons, snap.toolbarButtons) &&
+				cache.toolbarBitmapWidth === snap.toolbarBitmapWidth &&
+				cache.toolbarBitmapHeight === snap.toolbarBitmapHeight &&
+				cache.toolbarButtonWidth === snap.toolbarButtonWidth &&
+				cache.toolbarButtonHeight === snap.toolbarButtonHeight &&
+				scrollInfoSnapshotEquals(cache.scrollInfo, snap.scrollInfo) &&
+				progressSnapshotEquals(cache.progress, snap.progress) &&
+				headerItemsSnapshotEquals(cache.headerItems, snap.headerItems);
+
+			if (!geomChanged && contentSame) {
+				return;
+			}
+			if (geomChanged) {
+				if (cache.left !== left) {
+					el.style.setProperty('left', `${left}px`);
+					cache.left = left;
+				}
+				if (cache.top !== top) {
+					el.style.setProperty('top', `${top}px`);
+					cache.top = top;
+				}
+				if (cache.width !== width) {
+					el.style.setProperty('width', `${width}px`);
+					cache.width = width;
+				}
+				if (cache.effectiveHeight !== effectiveHeight) {
+					el.style.setProperty('height', `${effectiveHeight}px`);
+					cache.effectiveHeight = effectiveHeight;
+				}
+				if (cache.effectiveVisible !== effectiveVisible) {
+					el.style.setProperty('display', effectiveVisible ? '' : 'none');
+					cache.effectiveVisible = effectiveVisible;
+				}
+				if (contentSame && !inShellTaskbar) {
+					return;
+				}
+			}
+		} else {
+			setDataIfChanged(el, 'hwnd', String(snap.hwnd));
+			setDataIfChanged(el, 'controlId', String(snap.controlId));
+			setDataIfChanged(el, 'w32Class', snap.className);
+			setStyleIfChanged(el, 'left', `${left}px`);
+			setStyleIfChanged(el, 'top', `${top}px`);
+			setStyleIfChanged(el, 'width', `${width}px`);
+			setStyleIfChanged(el, 'height', `${effectiveHeight}px`);
+			setStyleIfChanged(el, 'display', effectiveVisible ? '' : 'none');
+		}
+
+		if (cache) {
+			if (cache.initialized && (cache.controlId !== snap.controlId || cache.className !== snap.className)) {
+				setDataIfChanged(el, 'controlId', String(snap.controlId));
+				setDataIfChanged(el, 'w32Class', snap.className);
+			}
+			cache.initialized = true;
+			cache.left = left;
+			cache.top = top;
+			cache.width = width;
+			cache.effectiveHeight = effectiveHeight;
+			cache.effectiveVisible = effectiveVisible;
+			cache.controlId = snap.controlId;
+			cache.className = snap.className;
+			cache.style = snap.style;
+			cache.exStyle = snap.exStyle;
+			cache.enabled = snap.enabled;
+			cache.text = snap.text;
+			cache.radioGroupIdx = radioGroupIdx;
+			cache.checkedState = checkedState;
+			cache.editTextVersion = snap.editTextVersion;
+			cache.selStart = snap.selStart;
+			cache.selEnd = snap.selEnd;
+			cache.bgColor = snap.bgColor;
+			cache.textColor = snap.textColor;
+			cache.font = snap.font;
+			cache.iconUrl = snap.iconUrl;
+			cache.selectedIndex = snap.selectedIndex;
+			cache.fbRevision = fbRevision;
+			cache.listItems = snap.listItems;
+			cache.tabs = snap.tabs;
+			cache.listView = snap.listView;
+			cache.treeView = snap.treeView;
+			cache.statusParts = snap.statusParts;
+			cache.trackbar = snap.trackbar;
+			cache.toolbarButtons = snap.toolbarButtons;
+			cache.toolbarBitmapWidth = snap.toolbarBitmapWidth;
+			cache.toolbarBitmapHeight = snap.toolbarBitmapHeight;
+			cache.toolbarButtonWidth = snap.toolbarButtonWidth;
+			cache.toolbarButtonHeight = snap.toolbarButtonHeight;
+			cache.scrollInfo = snap.scrollInfo;
+			cache.progress = snap.progress;
+			cache.headerItems = snap.headerItems;
+		}
+
+		if (inShellTaskbar) {
 			const isStartBtn =
 				cls === 'start' ||
 				(cls === 'button' &&
@@ -9446,8 +9880,6 @@ export class Win32HtmlRenderer {
 							input.name = groupName;
 						}
 					}
-					const snapChecked = (snap as Win32WindowSnapshot & { checkedState?: number }).checkedState;
-					const checkedState = snapChecked !== undefined ? snapChecked : checkedStateByHwnd?.get(snap.hwnd);
 					if (checkedState !== undefined) {
 						const shouldCheck = checkedState === 1;
 						const shouldIndet = checkedState === 2;
@@ -10303,6 +10735,7 @@ export class Win32HtmlRenderer {
 		this.childCanvases.clear();
 		this.closedByUserHwnds.clear();
 		this.fbCache.clear();
+		this.lastRenderedTreeRef = null;
 		this.desktopEl.remove();
 	}
 }

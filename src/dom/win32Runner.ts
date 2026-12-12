@@ -7211,7 +7211,9 @@ interface ProgmanAppItem {
 	command: string;
 	icon: string;
 	portableAppId?: string;
-	win31Applet?: 'winfile' | 'clock' | 'calendar' | 'cardfile';
+	portableOsId?: string;
+	portableVersionId?: string;
+	win31Applet?: 'winfile' | 'clock' | 'calendar' | 'cardfile' | 'supermium' | 'catalog';
 	folderPath?: string;
 }
 
@@ -7256,6 +7258,8 @@ function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): reado
 
 	const mainItems: ProgmanAppItem[] = [
 		{ label: 'File Manager', command: 'winfile.exe', win31Applet: 'winfile', icon: w31('file-manager') },
+		{ label: 'Supermium', command: 'supermium.exe', win31Applet: 'supermium', icon: w31('browser') },
+		{ label: 'App Catalog', command: 'catalog.exe', win31Applet: 'catalog', icon: w31('progman-group') },
 		{ label: 'Control Panel', command: 'control.exe', icon: w31('control-panel') },
 		{ label: 'Print Manager', command: 'control.exe', icon: w31('printer') },
 		{ label: 'Clipboard Viewer', command: 'clipbrd.exe', icon: w31('clipboard') },
@@ -7296,7 +7300,10 @@ function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): reado
 	];
 	appendUnique(gamesItems, universalByCategory('games'));
 
-	const applicationsItems: ProgmanAppItem[] = [];
+	const applicationsItems: ProgmanAppItem[] = [
+		{ label: 'Supermium', command: 'supermium.exe', win31Applet: 'supermium', icon: w31('browser') },
+		{ label: 'App Catalog', command: 'catalog.exe', win31Applet: 'catalog', icon: w31('progman-group') },
+	];
 	appendUnique(applicationsItems, universalByCategory('applications'));
 	appendUnique(applicationsItems, universalByCategory('accessories'));
 	appendUnique(applicationsItems, universalByCategory('games'));
@@ -8091,8 +8098,12 @@ export function openRealProgmanDesktop(
 			let processHandle: LiveWin32ProcessHandle | null = null;
 			let activeNtKernel: NtKernel | null = null;
 
+			const activeGroups: ProgmanGroupDef[] = [...cfg.groups];
+			const groupGrids = new Map<string, HTMLDivElement>();
+			const groupItemKeys = new Map<string, Set<string>>();
+
 			const focusGroupByFile = (grpFile: string): void => {
-				const found = cfg.groups.find((g) => g.grpFile.toUpperCase() === grpFile.toUpperCase());
+				const found = activeGroups.find((g) => g.grpFile.toUpperCase() === grpFile.toUpperCase());
 				if (found) focusGroupWindow(found.id);
 			};
 
@@ -8113,6 +8124,18 @@ export function openRealProgmanDesktop(
 				}
 				if (cmdLower === 'cardfile' || cmdLower === 'cardfile.exe') {
 					openWin31Cardfile(sessionApi);
+					return;
+				}
+				if (cmdLower === 'supermium' || cmdLower === 'supermium.exe' || cmdLower === 'chrome' || cmdLower === 'chrome.exe') {
+					withWin32SessionDesktopApi(sessionApi, 'win31', () => {
+						openSupermiumWin32App(sessionApi);
+					});
+					return;
+				}
+				if (cmdLower === 'catalog' || cmdLower === 'catalog.exe') {
+					withWin32SessionDesktopApi(sessionApi, 'win31', () => {
+						openPortableAppCatalog(sessionApi, { compatProfile: profile });
+					});
 					return;
 				}
 				withWin32SessionDesktopApi(sessionApi, 'win31', () => {
@@ -8150,10 +8173,23 @@ export function openRealProgmanDesktop(
 					openWin31Cardfile(sessionApi);
 					return;
 				}
+				if (item.win31Applet === 'supermium') {
+					withWin32SessionDesktopApi(sessionApi, 'win31', () => {
+						openSupermiumWin32App(sessionApi);
+					});
+					return;
+				}
+				if (item.win31Applet === 'catalog') {
+					withWin32SessionDesktopApi(sessionApi, 'win31', () => {
+						openPortableAppCatalog(sessionApi, { compatProfile: profile });
+					});
+					return;
+				}
 				if (item.portableAppId) {
 					withWin32SessionDesktopApi(sessionApi, 'win31', () => {
 						openPortableVapp(sessionApi, item.portableAppId!, {
-							osId: 'win31',
+							osId: item.portableOsId ?? 'win31',
+							versionId: item.portableVersionId,
 							compatProfile: profile,
 							title: item.label,
 							icon: item.icon,
@@ -8444,12 +8480,95 @@ export function openRealProgmanDesktop(
 				});
 			};
 
-			// Create MDI child window for each Program Group.
-			cfg.groups.forEach((group, groupIdx) => {
+			// Minimized Program Group icons along the bottom of the MDI workspace.
+			const groupStrip = document.createElement('div');
+			groupStrip.style.position = 'absolute';
+			groupStrip.style.left = '12px';
+			groupStrip.style.right = '12px';
+			groupStrip.style.bottom = '10px';
+			groupStrip.style.display = 'flex';
+			groupStrip.style.flexWrap = 'wrap';
+			groupStrip.style.gap = '18px';
+			groupStrip.style.pointerEvents = 'none';
+			groupStrip.style.zIndex = '5';
+
+			const appendTileToGroup = (groupId: string, iconGrid: HTMLDivElement, item: ProgmanAppItem): void => {
+				let seen = groupItemKeys.get(groupId);
+				if (!seen) {
+					seen = new Set<string>();
+					groupItemKeys.set(groupId, seen);
+				}
+				const dedupeKey = `${item.portableAppId ?? item.command.toLowerCase()}::${item.portableVersionId ?? ''}`;
+				if (seen.has(dedupeKey)) return;
+				seen.add(dedupeKey);
+
+				const tile = document.createElement('button');
+				tile.type = 'button';
+				tile.style.display = 'flex';
+				tile.style.flexDirection = 'column';
+				tile.style.alignItems = 'center';
+				tile.style.gap = '4px';
+				tile.style.padding = '4px 2px';
+				tile.style.background = 'transparent';
+				tile.style.border = '1px solid transparent';
+				tile.style.cursor = 'pointer';
+				tile.style.color = '#000000';
+				tile.style.fontFamily = 'inherit';
+				tile.style.fontSize = '11px';
+
+				const img = document.createElement('img');
+				img.src = item.icon;
+				img.width = 32;
+				img.height = 32;
+				img.alt = '';
+				img.style.imageRendering = 'pixelated';
+				img.draggable = false;
+				img.decoding = 'async';
+
+				const lbl = document.createElement('span');
+				lbl.textContent = item.label;
+				lbl.style.textAlign = 'center';
+				lbl.style.lineHeight = '1.15';
+				lbl.style.wordBreak = 'break-word';
+				lbl.style.padding = '0 2px';
+
+				tile.append(img, lbl);
+				if (item.portableAppId) {
+					tile.addEventListener(
+						'pointerenter',
+						() => {
+							void prefetchAppRuntimeBundle(item.portableAppId!, {
+								osId: item.portableOsId ?? 'win31',
+								versionId: item.portableVersionId,
+								compatProfile: profile,
+							});
+						},
+						{ passive: true },
+					);
+				}
+				tile.addEventListener('click', () => {
+					for (const sibling of iconGrid.querySelectorAll<HTMLElement>('.pm-icon-selected')) {
+						sibling.classList.remove('pm-icon-selected');
+						const sLbl = sibling.querySelector('span');
+						if (sLbl) {
+							sLbl.style.background = 'transparent';
+							sLbl.style.color = '#000000';
+						}
+					}
+					tile.classList.add('pm-icon-selected');
+					lbl.style.background = '#000080';
+					lbl.style.color = '#ffffff';
+				});
+				tile.addEventListener('dblclick', () => launchProgmanItem(item));
+				iconGrid.append(tile);
+			};
+
+			// Create MDI child window and minimized strip button for a Program Group.
+			const mountProgramGroup = (group: ProgmanGroupDef, groupIdx: number): void => {
 				const mdiWin = document.createElement('div');
 				mdiWin.style.position = 'absolute';
-				mdiWin.style.left = `${12 + groupIdx * 24}px`;
-				mdiWin.style.top = `${10 + groupIdx * 22}px`;
+				mdiWin.style.left = `${12 + (groupIdx % 8) * 24}px`;
+				mdiWin.style.top = `${10 + (groupIdx % 6) * 22}px`;
 				mdiWin.style.width = '580px';
 				mdiWin.style.height = '290px';
 				mdiWin.style.display = group.openByDefault ? 'flex' : 'none';
@@ -8462,7 +8581,7 @@ export function openRealProgmanDesktop(
 				mdiWin.style.zIndex = String(++mdiTopZ);
 
 				let mdiMaximized = false;
-				let mdiSaved = { left: 12 + groupIdx * 24, top: 10 + groupIdx * 22, width: 580, height: 290 };
+				let mdiSaved = { left: 12 + (groupIdx % 8) * 24, top: 10 + (groupIdx % 6) * 22, width: 580, height: 290 };
 
 				const mdiTitle = document.createElement('div');
 				mdiTitle.className = 'pm-mdi-titlebar';
@@ -8569,52 +8688,9 @@ export function openRealProgmanDesktop(
 				iconGrid.style.overflowY = 'auto';
 
 				for (const item of group.items) {
-					const tile = document.createElement('button');
-					tile.type = 'button';
-					tile.style.display = 'flex';
-					tile.style.flexDirection = 'column';
-					tile.style.alignItems = 'center';
-					tile.style.gap = '4px';
-					tile.style.padding = '4px 2px';
-					tile.style.background = 'transparent';
-					tile.style.border = '1px solid transparent';
-					tile.style.cursor = 'pointer';
-					tile.style.color = '#000000';
-					tile.style.fontFamily = 'inherit';
-					tile.style.fontSize = '11px';
-
-					const img = document.createElement('img');
-					img.src = item.icon;
-					img.width = 32;
-					img.height = 32;
-					img.alt = '';
-					img.style.imageRendering = 'pixelated';
-					img.draggable = false;
-
-					const lbl = document.createElement('span');
-					lbl.textContent = item.label;
-					lbl.style.textAlign = 'center';
-					lbl.style.lineHeight = '1.15';
-					lbl.style.wordBreak = 'break-word';
-					lbl.style.padding = '0 2px';
-
-					tile.append(img, lbl);
-					tile.addEventListener('click', () => {
-						for (const sibling of iconGrid.querySelectorAll<HTMLElement>('.pm-icon-selected')) {
-							sibling.classList.remove('pm-icon-selected');
-							const sLbl = sibling.querySelector('span');
-							if (sLbl) {
-								sLbl.style.background = 'transparent';
-								sLbl.style.color = '#000000';
-							}
-						}
-						tile.classList.add('pm-icon-selected');
-						lbl.style.background = '#000080';
-						lbl.style.color = '#ffffff';
-					});
-					tile.addEventListener('dblclick', () => launchProgmanItem(item));
-					iconGrid.append(tile);
+					appendTileToGroup(group.id, iconGrid, item);
 				}
+				groupGrids.set(group.id, iconGrid);
 
 				const mdiGrip = document.createElement('div');
 				mdiGrip.style.position = 'absolute';
@@ -8646,21 +8722,7 @@ export function openRealProgmanDesktop(
 				mdiWin.append(mdiTitle, iconGrid, mdiGrip);
 				mdiClient.append(mdiWin);
 				groupWindows.set(group.id, mdiWin);
-			});
 
-			// Minimized Program Group icons along the bottom of the MDI workspace.
-			const groupStrip = document.createElement('div');
-			groupStrip.style.position = 'absolute';
-			groupStrip.style.left = '12px';
-			groupStrip.style.right = '12px';
-			groupStrip.style.bottom = '10px';
-			groupStrip.style.display = 'flex';
-			groupStrip.style.flexWrap = 'wrap';
-			groupStrip.style.gap = '18px';
-			groupStrip.style.pointerEvents = 'none';
-			groupStrip.style.zIndex = '5';
-
-			for (const group of cfg.groups) {
 				const grpBtn = document.createElement('button');
 				grpBtn.type = 'button';
 				grpBtn.style.pointerEvents = 'auto';
@@ -8695,8 +8757,74 @@ export function openRealProgmanDesktop(
 				grpBtn.addEventListener('click', () => focusGroupWindow(group.id));
 				groupMinButtons.set(group.id, grpBtn);
 				groupStrip.append(grpBtn);
-			}
+			};
+
+			cfg.groups.forEach((group, groupIdx) => mountProgramGroup(group, groupIdx));
 			mdiClient.append(groupStrip);
+
+			// Populate Program Manager groups with the full live Portable App Catalog across all categories.
+			void getPortableStartMenuTree()
+				.then((tree) => {
+					if (disposed) return;
+					const iconForCategory = (cat: string): string => {
+						const c = cat.toLowerCase();
+						if (c.includes('game')) return w31('games');
+						if (c.includes('internet') || c.includes('web') || c.includes('browser')) return w31('browser');
+						if (c.includes('media') || c.includes('audio') || c.includes('video')) return w31('media');
+						if (c.includes('graphic') || c.includes('paint')) return w31('paint');
+						if (c.includes('system') || c.includes('util')) return w31('system-tools');
+						if (c.includes('office') || c.includes('doc')) return w31('write');
+						return w31('executable');
+					};
+					const collectFolderItems = (node: PortableStartMenuFolder, out: PortableStartMenuItem[]): void => {
+						for (const it of node.items) out.push(it);
+						for (const child of node.folders) collectFolderItems(child, out);
+					};
+					const toProgmanItem = (it: PortableStartMenuItem): ProgmanAppItem => ({
+						label: it.displayName,
+						command: it.entrypoint || it.appId,
+						icon: iconForCategory(it.category || it.startMenuPath[0] || ''),
+						portableAppId: it.appId,
+						portableOsId: it.osId,
+						portableVersionId: it.versionId,
+					});
+
+					for (const folder of tree.folders) {
+						const folderItems: PortableStartMenuItem[] = [];
+						collectFolderItems(folder, folderItems);
+						if (folderItems.length === 0) continue;
+						const seenApps = new Set<string>();
+						const mapped: ProgmanAppItem[] = [];
+						for (const it of folderItems) {
+							if (seenApps.has(it.appId)) continue;
+							seenApps.add(it.appId);
+							mapped.push(toProgmanItem(it));
+						}
+						const normName = folder.name.trim().toLowerCase();
+						const existing = activeGroups.find((g) => g.title.toLowerCase() === normName);
+						if (existing) {
+							const grid = groupGrids.get(existing.id);
+							if (grid) {
+								for (const pmItem of mapped) {
+									appendTileToGroup(existing.id, grid, pmItem);
+								}
+							}
+						} else {
+							const slug = normName.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'catalog';
+							const newGroup: ProgmanGroupDef = {
+								id: `cat-${slug}`,
+								title: folder.name,
+								grpFile: `${slug.slice(0, 8).toUpperCase()}.GRP`,
+								items: mapped,
+							};
+							activeGroups.push(newGroup);
+							mountProgramGroup(newGroup, activeGroups.length - 1);
+						}
+					}
+				})
+				.catch(() => {
+					// Static universal groups remain available when offline.
+				});
 
 			// Wire classic menu bar dropdowns.
 			const showDropdown = (anchor: HTMLElement, entries: Array<{ label: string; action: () => void }>): void => {
@@ -8795,7 +8923,7 @@ export function openRealProgmanDesktop(
 			addMenuButton('Window', () => [
 				{ label: 'Cascade', action: () => cascadeGroups() },
 				{ label: 'Tile', action: () => tileGroups() },
-				...cfg.groups.map((g, i) => ({
+				...activeGroups.map((g, i) => ({
 					label: `${i + 1} ${g.title}`,
 					action: () => focusGroupWindow(g.id),
 				})),
@@ -8810,7 +8938,7 @@ export function openRealProgmanDesktop(
 								{
 									hwnd: 0,
 									caption: 'About Program Manager',
-									text: `Microsoft ${cfg.title}\nProgram Manager\nGroups: ${cfg.groups.map((g) => g.title).join(', ')}`,
+									text: `Microsoft ${cfg.title}\nProgram Manager\nGroups: ${activeGroups.map((g) => g.title).join(', ')}`,
 									type: 0x40,
 								},
 								win,

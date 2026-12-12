@@ -4,6 +4,7 @@
 //! cannot move between threads. Frames come back through a shared buffer, input goes out
 //! through a channel, and both engines see the same keyboard and mouse path.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,7 +14,8 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use crate::devtools::{self, HotWatch, Tools};
-use crate::engine::Engine;
+use crate::engine::{Engine, EngineProfileProbe};
+use crate::profile::{self, OverlayMode, ProfileState, ProfileTracker};
 use crate::{EngineKind, RunOpts};
 
 enum Input {
@@ -36,7 +38,8 @@ struct Shared {
 	h: u32,
 	serial: u64,
 	status: String,
-	perf: String,
+	profile: ProfileState,
+	profile_serial: u64,
 	error: Option<String>,
 	first_frame_ms: Option<f64>,
 }
@@ -76,7 +79,7 @@ fn send_key(tx: &Sender<Input>, keycode: u32, release: bool) {
 }
 
 /// The guest thread: owns the engine, paces it to 60 frames a second, publishes frames.
-fn guest_thread(mut o: RunOpts, vds: crate::snapcache::SnapBytes, shared: Arc<Mutex<Shared>>, rx: Receiver<Input>, t0: Instant) {
+fn guest_thread(mut o: RunOpts, vds: crate::snapcache::SnapBytes, shared: Arc<Mutex<Shared>>, overlay_mode: Arc<AtomicU8>, rx: Receiver<Input>, t0: Instant) {
 	let mut e: Box<dyn Engine> = match crate::open_engine(o.engine, &o, &vds) {
 		Ok(e) => e,
 		Err(err) => {
@@ -90,7 +93,8 @@ fn guest_thread(mut o: RunOpts, vds: crate::snapcache::SnapBytes, shared: Arc<Mu
 	let mut paused = false;
 	let mut px = Vec::new();
 	let mut last_status = Instant::now();
-	let (mut insns, mut frames, mut render_ms, mut run_ms) = (0u64, 0u64, 0.0f64, 0.0f64);
+	let mut tracker = ProfileTracker::new();
+	let (mut insns, mut frames, mut render_ms, mut run_ms, mut total_insns) = (0u64, 0u64, 0.0f64, 0.0f64, 0u64);
 	loop {
 		let start = Instant::now();
 		for msg in rx.try_iter() {
@@ -177,24 +181,36 @@ fn guest_thread(mut o: RunOpts, vds: crate::snapcache::SnapBytes, shared: Arc<Mu
 		}
 		if last_status.elapsed() >= Duration::from_millis(500) {
 			let secs = last_status.elapsed().as_secs_f64();
+			total_insns += insns;
 			let mips = insns as f64 / secs / 1e6;
 			let fps = frames as f64 / secs;
 			let frame_ms = render_ms / frames.max(1) as f64;
 			let guest_ms = run_ms / frames.max(1) as f64;
+			let rss = devtools::rss_mb();
 			(insns, frames, render_ms, run_ms) = (0, 0, 0.0, 0.0);
 			last_status = Instant::now();
-			let extra = e.extra_stats();
+			let mode = OverlayMode::from_u8(overlay_mode.load(Ordering::Relaxed));
+			let active_overlay = mode != OverlayMode::Hidden;
+			let probe = if active_overlay { e.profile_probe() } else { EngineProfileProbe::default() };
+			let extra = if active_overlay { e.extra_stats() } else { String::new() };
 			let mut s = shared.lock().unwrap();
-			s.status = format!("{}  |  {}  |  {mips:.1} MIPS  |  {fps:.0} fps", if paused { "Paused" } else { "Running" }, e.name());
-			s.perf = format!(
-				"engine    {}\nguest     {w}x{h}\nMIPS      {mips:.1}\nFPS       {fps:.1}\nframe     {frame_ms:.2} ms render\nguest cpu {:.1} ms per frame\nRSS       {:.0} MB\n{}",
+			s.status = format!(
+				"{}  |  {}  |  {mips:.1} MIPS  |  {fps:.0} fps  |  {frame_ms:.1} ms  |  {rss:.0} MB  |  F12: {}",
+				if paused { "Paused" } else { "Running" },
 				e.name(),
-				guest_ms,
-				devtools::rss_mb(),
-				extra
+				mode.label()
 			);
+			s.profile.vm_title = o.title.clone();
+			s.profile.engine_name = e.name().to_string();
+			s.profile.width = w;
+			s.profile.height = h;
+			s.profile.cpus = o.cpus;
+			s.profile.total_instructions = total_insns;
+			s.profile.extra_line = extra.lines().next().unwrap_or("").to_string();
+			tracker.update(&mut s.profile, mips, fps, frame_ms, guest_ms, rss, paused, &probe, active_overlay);
+			s.profile_serial += 1;
 			if o.perf {
-				println!("[perf] {}: {fps:.0} fps, {mips:.1} MIPS, render {frame_ms:.2} ms, RSS {:.0} MB", e.name(), devtools::rss_mb());
+				println!("[perf] {}: {fps:.0} fps, {mips:.1} MIPS, render {frame_ms:.2} ms, RSS {rss:.0} MB", e.name());
 			}
 		}
 		if let Some(h) = &mut hot {
@@ -217,10 +233,12 @@ fn action(app: &gtk::Application, name: &str, f: impl Fn() + 'static) {
 
 pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result<(), String> {
 	let shared = Arc::new(Mutex::new(Shared::default()));
+	let initial_mode = initial_overlay_mode(o.profile_view);
+	let overlay_mode = Arc::new(AtomicU8::new(initial_mode as u8));
 	let (tx, rx) = mpsc::channel::<Input>();
 	let guest = {
-		let (o, shared) = (o.clone(), shared.clone());
-		std::thread::Builder::new().name("vibebox-guest".into()).stack_size(64 << 20).spawn(move || guest_thread(o, vds, shared, rx, t0)).map_err(|e| e.to_string())?
+		let (o, shared, mode) = (o.clone(), shared.clone(), overlay_mode.clone());
+		std::thread::Builder::new().name("vibebox-guest".into()).stack_size(64 << 20).spawn(move || guest_thread(o, vds, shared, mode, rx, t0)).map_err(|e| e.to_string())?
 	};
 	let title = format!("{} - vibeBox", o.title);
 	let shot = o.window_screenshot.clone();
@@ -243,7 +261,9 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 		machine.append(Some("Quit"), Some("app.quit"));
 		menu.append_submenu(Some("Machine"), &machine);
 		let view = gio::Menu::new();
-		view.append(Some("Performance Overlay (F12)"), Some("app.perf"));
+		view.append(Some("Cycle Profile Overlay (F12)"), Some("app.perf"));
+		view.append(Some("Compact VirtualBox HUD"), Some("app.perf-compact"));
+		view.append(Some("Full Profile Viewer"), Some("app.perf-full"));
 		menu.append_submenu(Some("View"), &view);
 		let engines = gio::Menu::new();
 		engines.append(Some("vibeDOS RS (Rust)"), Some("app.engine-rust"));
@@ -260,16 +280,25 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 		picture.set_vexpand(true);
 		picture.set_can_shrink(true);
 		picture.set_focusable(true);
-		let perf = gtk::Label::new(None);
-		perf.set_halign(gtk::Align::Start);
-		perf.set_valign(gtk::Align::Start);
-		perf.set_margin_start(8);
-		perf.set_margin_top(8);
-		perf.set_visible(false);
-		perf.add_css_class("monospace");
+		let perf_area = gtk::DrawingArea::new();
+		perf_area.set_hexpand(true);
+		perf_area.set_vexpand(true);
+		perf_area.set_can_target(false);
+		perf_area.set_visible(initial_mode != OverlayMode::Hidden);
+		{
+			let (sh, om) = (shared.clone(), overlay_mode.clone());
+			perf_area.set_draw_func(move |_, cr, w, h| {
+				let mode = OverlayMode::from_u8(om.load(Ordering::Relaxed));
+				if mode == OverlayMode::Hidden {
+					return;
+				}
+				let s = sh.lock().unwrap();
+				profile::draw_overlay(cr, w as f64, h as f64, mode, &s.profile);
+			});
+		}
 		let overlay = gtk::Overlay::new();
 		overlay.set_child(Some(&picture));
-		overlay.add_overlay(&perf);
+		overlay.add_overlay(&perf_area);
 		let status = gtk::Label::new(Some("Starting"));
 		status.set_halign(gtk::Align::Start);
 		status.set_margin_start(6);
@@ -284,9 +313,19 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 		win.set_child(Some(&vbox));
 
 		let css = gtk::CssProvider::new();
-		css.load_from_string("picture { background: black; } .perf { background: rgba(0,0,0,0.7); color: #e6e6e6; padding: 6px 8px; font-family: monospace; font-size: 11px; }");
+		css.load_from_string("picture { background: black; }");
 		gtk::style_context_add_provider_for_display(&gtk::prelude::WidgetExt::display(&win), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-		perf.add_css_class("perf");
+
+		let set_overlay_mode = {
+			let (om, pa) = (overlay_mode.clone(), perf_area.clone());
+			move |mode: OverlayMode| {
+				om.store(mode as u8, Ordering::Relaxed);
+				pa.set_visible(mode != OverlayMode::Hidden);
+				if mode != OverlayMode::Hidden {
+					pa.queue_draw();
+				}
+			}
+		};
 
 		{
 			let t = tx.clone();
@@ -303,20 +342,28 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 			action(app, "engine-rust", move || drop(t.send(Input::SwitchEngine(EngineKind::Rust))));
 			let t = tx.clone();
 			action(app, "engine-legacy", move || drop(t.send(Input::SwitchEngine(EngineKind::Legacy))));
-			let p = perf.clone();
-			action(app, "perf", move || p.set_visible(!p.is_visible()));
+			let (om, sm) = (overlay_mode.clone(), set_overlay_mode.clone());
+			action(app, "perf", move || {
+				let next = OverlayMode::from_u8(om.load(Ordering::Relaxed)).next();
+				sm(next);
+			});
+			let sm = set_overlay_mode.clone();
+			action(app, "perf-compact", move || sm(OverlayMode::Compact));
+			let sm = set_overlay_mode.clone();
+			action(app, "perf-full", move || sm(OverlayMode::Full));
 			let w = win.clone();
 			action(app, "quit", move || w.close());
 		}
 
-		// keyboard: every key goes to the guest except F12, which toggles the overlay
+		// keyboard: every key goes to the guest except F12, which cycles the overlay
 		let keys = gtk::EventControllerKey::new();
 		keys.set_propagation_phase(gtk::PropagationPhase::Capture);
 		{
-			let (t, p) = (tx.clone(), perf.clone());
+			let (t, om, sm) = (tx.clone(), overlay_mode.clone(), set_overlay_mode.clone());
 			keys.connect_key_pressed(move |_, key, code, _| {
 				if key == gdk::Key::F12 {
-					p.set_visible(!p.is_visible());
+					let next = OverlayMode::from_u8(om.load(Ordering::Relaxed)).next();
+					sm(next);
 					return glib::Propagation::Stop;
 				}
 				send_key(&t, code, false);
@@ -392,10 +439,11 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 
 		// present the newest guest frame on every display frame
 		let last_gen = std::cell::Cell::new(0u64);
+		let last_profile_gen = std::cell::Cell::new(0u64);
 		let shot_done = std::cell::Cell::new(false);
 		let opened = Instant::now();
 		{
-			let (sh, st, pf, w2, shot, app2) = (shared.clone(), status.clone(), perf.clone(), win.clone(), shot.clone(), app.clone());
+			let (sh, st, pf, w2, shot, app2) = (shared.clone(), status.clone(), perf_area.clone(), win.clone(), shot.clone(), app.clone());
 			let chrome: std::cell::RefCell<Option<crate::ui::HtmlChrome>> = std::cell::RefCell::new(None);
 			let chrome_failed = std::cell::Cell::new(false);
 			let (pg, vm_title) = (page_geom.clone(), vm_title.clone());
@@ -437,8 +485,9 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 				if !s.status.is_empty() {
 					st.set_text(&s.status);
 				}
-				if pf.is_visible() {
-					pf.set_text(&s.perf);
+				if pf.is_visible() && s.profile_serial != last_profile_gen.get() {
+					last_profile_gen.set(s.profile_serial);
+					pf.queue_draw();
 				}
 				let have_frame = s.w > 0;
 				drop(s);
@@ -459,9 +508,6 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 				glib::ControlFlow::Continue
 			});
 		}
-		if o_perf_overlay() {
-			perf.set_visible(true);
-		}
 		// VIBEBOX_SWITCH_AFTER=SECONDS flips to the other engine once, for headless checks of the
 		// Engine menu path (menus cannot be clicked under Xvfb without a window manager)
 		if let Some(secs) = std::env::var("VIBEBOX_SWITCH_AFTER").ok().and_then(|v| v.parse::<f64>().ok()) {
@@ -477,9 +523,17 @@ pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result
 	Ok(())
 }
 
-// VIBEBOX_PERF_OVERLAY=1 opens the window with the overlay shown (for screenshots)
-fn o_perf_overlay() -> bool {
-	std::env::var_os("VIBEBOX_PERF_OVERLAY").is_some()
+// --profile-view or VIBEBOX_PROFILE_VIEW=1 opens the Full Profile Viewer;
+// VIBEBOX_PERF_OVERLAY=1 opens the Compact VirtualBox HUD (or "full" for Full).
+fn initial_overlay_mode(profile_view: bool) -> OverlayMode {
+	if profile_view || std::env::var_os("VIBEBOX_PROFILE_VIEW").is_some() {
+		return OverlayMode::Full;
+	}
+	match std::env::var("VIBEBOX_PERF_OVERLAY").ok().as_deref() {
+		Some("full" | "FULL" | "2") => OverlayMode::Full,
+		Some(_) => OverlayMode::Compact,
+		None => OverlayMode::Hidden,
+	}
 }
 
 /// Captures the window as the display server shows it (X11: xdotool finds the window by its

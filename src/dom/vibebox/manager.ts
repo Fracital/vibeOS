@@ -1,6 +1,9 @@
 // vibeBox Manager: 1:1 VirtualBox Manager built on vqt (QMainWindow, QToolBar, QSplitter, QStatusBar) with real VirtualBox icons.
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../types';
-import { fetchCachedSnapshotBytes, prefetchSnapshot } from './vibeDosBridge';
+import { VibeDosSession, fetchCachedSnapshotBytes, prefetchSnapshot } from './vibeDosBridge';
+import { VibeRustSession } from './vibeRustEngine';
+import { createPerfOverlay, type PerfOverlay } from './perfOverlay';
+import { listLiveWin32Processes } from '../win32ProcessRegistry';
 import { prefetchSelectedVm } from './vmBootPrefetch';
 import { createGtkMenubar } from '../gtkMenubar';
 import { openFileManager } from '../fileManager';
@@ -668,6 +671,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			let netDraft: VirtualNetwork | null = null;
 			let activeContextMenu: HTMLElement | null = null;
 			let previewResizeObserver: ResizeObserver | null = null;
+			let activityPerfOverlay: PerfOverlay | null = null;
 			const childDialogs = new ChildDialogTracker();
 
 			const dismissContextMenu = (): void => {
@@ -2528,6 +2532,113 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				}
 
 				const stats = session.getStats();
+
+				const profileHost = document.createElement('div');
+				profileHost.className = 'vibebox-activity-profile-host';
+				pane.appendChild(profileHost);
+
+				activityPerfOverlay?.destroy();
+				activityPerfOverlay = createPerfOverlay(
+					profileHost,
+					() => {
+						const liveSession = runningSessions.get(vm.id);
+						if (!liveSession) return null;
+						const s = liveSession.getStats();
+						const native = liveSession.getNativeDisplaySize();
+						const resolution = `${native.width}x${native.height}`;
+						const processes = listLiveWin32Processes();
+						const audioActive = vm.audioEnabled && !liveSession.isAudioMuted();
+						const stateText = s.paused ? 'Paused' : s.running ? 'Running' : 'Stopped';
+
+						if (liveSession instanceof VibeDosSession) {
+							const gpuInfo = liveSession.getGpuInfo();
+							return {
+								hostFps: gpuInfo?.uploadsPerSec ?? null,
+								guestFrames: liveSession.getGuestFrameCounter(),
+								instructions: liveSession.getInstructionCounter(),
+								net: liveSession.getNetCounters(),
+								vmName: cleanVmDisplayName(vm.name),
+								engineLabel: 'vibeDOS TS',
+								stateLabel: stateText,
+								paused: s.paused,
+								uptimeMs: s.uptimeMs,
+								guestRamMb: s.memoryMb,
+								vramMb: vm.vgaMemoryMb,
+								cpuCount: s.cpuCount ?? vm.cpuCount ?? 1,
+								gpuBackend: gpuInfo ? gpuInfo.backend.toUpperCase() : '2D Canvas',
+								diskReads: s.diskReads,
+								diskWrites: s.diskWrites,
+								audioActive,
+								resolution,
+								processes,
+							};
+						}
+						if (liveSession instanceof VibeRustSession && liveSession.getActiveEngine() === 'rust') {
+							const renderStats = liveSession.getRenderStats();
+							return {
+								hostFps: renderStats.hostFps,
+								guestFrames: liveSession.getPaintedFrames(),
+								instructions: liveSession.getInstructionCounter(),
+								net: {
+									framesFromGuest: s.net.txPackets,
+									framesToGuest: s.net.rxPackets,
+									bytesFromGuest: s.net.txBytes,
+									bytesToGuest: s.net.rxBytes,
+									tcpActive: 0,
+									relayLatencyMs: 0,
+								},
+								vmName: cleanVmDisplayName(vm.name),
+								engineLabel: 'vibeBox Rust',
+								stateLabel: stateText,
+								paused: s.paused,
+								uptimeMs: s.uptimeMs,
+								guestRamMb: s.memoryMb,
+								vramMb: vm.vgaMemoryMb,
+								cpuCount: s.cpuCount ?? vm.cpuCount ?? 1,
+								renderTimeMs: renderStats.paintMs,
+								tilesPerFrame: renderStats.tilesPerFrame,
+								guestWindows: renderStats.guestWindows,
+								gpuBackend: 'Tile 2D',
+								diskReads: s.diskReads,
+								diskWrites: s.diskWrites,
+								streamedBytes: renderStats.streamedBytes,
+								audioActive,
+								resolution,
+								processes,
+							};
+						}
+						return {
+							hostFps: null,
+							guestFrames: 0,
+							instructions: liveSession.getInstructionCounter?.() ?? 0,
+							vmName: cleanVmDisplayName(vm.name),
+							engineLabel: 'vibeBox',
+							stateLabel: stateText,
+							paused: s.paused,
+							uptimeMs: s.uptimeMs,
+							guestRamMb: s.memoryMb,
+							vramMb: vm.vgaMemoryMb,
+							cpuCount: s.cpuCount ?? vm.cpuCount ?? 1,
+							diskReads: s.diskReads,
+							diskWrites: s.diskWrites,
+							audioActive,
+							resolution,
+							processes,
+						};
+					},
+					{
+						vmName: cleanVmDisplayName(vm.name),
+						engineLabel:
+							session instanceof VibeRustSession && session.getActiveEngine() === 'rust'
+								? 'vibeBox Rust'
+								: 'vibeDOS TS',
+						embedded: true,
+						defaultExpanded: true,
+						defaultTab: 'graphs',
+					}
+				);
+				activityPerfOverlay.setEnabled(true);
+
 				const tableCard = document.createElement('div');
 				tableCard.className = 'vibebox-table-card';
 				const table = document.createElement('table');
@@ -3059,6 +3170,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					previewResizeObserver.disconnect();
 					previewResizeObserver = null;
 				}
+				if (activityPerfOverlay) {
+					activityPerfOverlay.destroy();
+					activityPerfOverlay = null;
+				}
 				if (activeTool === 'welcome') {
 					renderWelcomeView();
 					return;
@@ -3155,6 +3270,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				if (previewResizeObserver) {
 					previewResizeObserver.disconnect();
 					previewResizeObserver = null;
+				}
+				if (activityPerfOverlay) {
+					activityPerfOverlay.destroy();
+					activityPerfOverlay = null;
 				}
 				unsubscribe();
 				window.clearInterval(telemetryTimer);

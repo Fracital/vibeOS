@@ -20,6 +20,7 @@ import type { VmConfig, VmState } from './model';
 import { VibeDosSession } from './vibeDosBridge';
 import { VibeRustSession, rustEngineFallbackReason } from './vibeRustEngine';
 import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
+import { listLiveWin32Processes } from '../win32ProcessRegistry';
 import { activeVmSessions, type VmSession } from './session';
 import { notifyVmDiskWrite, registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
 import {
@@ -2093,29 +2094,103 @@ export function launchVmRuntime(
 
 			centralWrap.append(viewport, keybarEl);
 
-			const perfOverlay = createPerfOverlay(viewport, () => {
-				if (session instanceof VibeDosSession) {
-					return {
-						hostFps: session.getGpuInfo()?.uploadsPerSec ?? null,
-						guestFrames: session.getGuestFrameCounter(),
-						instructions: session.getInstructionCounter(),
-						net: session.getNetCounters(),
-					};
+			const perfOverlay = createPerfOverlay(
+				viewport,
+				() => {
+					const stats = session.getStats();
+					const native = session.getNativeDisplaySize();
+					const resolution = `${native.width}x${native.height}`;
+					const processes = listLiveWin32Processes();
+					const audioActive = vm.audioEnabled && !session.isAudioMuted();
+					const stateLabel = stateTitleTag(vibeBoxStore.getState(vmId));
+
+					if (session instanceof VibeDosSession) {
+						const gpuInfo = session.getGpuInfo();
+						const gpuBackend = gpuInfo
+							? gpuInfo.backend === 'webgpu'
+								? 'WebGPU'
+								: gpuInfo.backend === 'webgl2'
+									? 'WebGL2'
+									: '2D Canvas'
+							: '2D Canvas';
+						return {
+							hostFps: gpuInfo?.uploadsPerSec ?? null,
+							guestFrames: session.getGuestFrameCounter(),
+							instructions: session.getInstructionCounter(),
+							net: session.getNetCounters(),
+							vmName: cleanVmDisplayName(vm.name),
+							engineLabel: 'vibeDOS TS',
+							stateLabel,
+							paused: stats.paused,
+							uptimeMs: stats.uptimeMs,
+							guestRamMb: stats.memoryMb,
+							vramMb: vm.vgaMemoryMb,
+							cpuCount: stats.cpuCount ?? vm.cpuCount ?? 1,
+							gpuBackend,
+							diskReads: stats.diskReads,
+							diskWrites: stats.diskWrites,
+							audioActive,
+							resolution,
+							processes,
+						};
+					}
+					if (session instanceof VibeRustSession && session.getActiveEngine() === 'rust') {
+						const renderStats = session.getRenderStats();
+						return {
+							hostFps: renderStats.hostFps,
+							guestFrames: session.getPaintedFrames(),
+							instructions: session.getInstructionCounter(),
+							net: {
+								framesFromGuest: stats.net.txPackets,
+								framesToGuest: stats.net.rxPackets,
+								bytesFromGuest: stats.net.txBytes,
+								bytesToGuest: stats.net.rxBytes,
+								tcpActive: 0,
+								relayLatencyMs: 0,
+							},
+							vmName: cleanVmDisplayName(vm.name),
+							engineLabel: 'vibeBox Rust',
+							stateLabel,
+							paused: stats.paused,
+							uptimeMs: stats.uptimeMs,
+							guestRamMb: stats.memoryMb,
+							vramMb: vm.vgaMemoryMb,
+							cpuCount: stats.cpuCount ?? vm.cpuCount ?? 1,
+							renderTimeMs: renderStats.paintMs,
+							tilesPerFrame: renderStats.tilesPerFrame,
+							guestWindows: renderStats.guestWindows,
+							gpuBackend: 'Tile 2D',
+							diskReads: stats.diskReads,
+							diskWrites: stats.diskWrites,
+							streamedBytes: renderStats.streamedBytes,
+							audioActive,
+							resolution,
+							processes,
+						};
+					}
+					return null;
+				},
+				{
+					vmName: cleanVmDisplayName(vm.name),
+					engineLabel:
+						session instanceof VibeRustSession && session.getActiveEngine() === 'rust'
+							? 'vibeBox Rust'
+							: 'vibeDOS TS',
+					onTogglePause: () => togglePause(),
+					onClose: () => {
+						setPerfOverlayEnabled(false);
+						perfOverlay.setEnabled(false);
+						syncPerfLed();
+					},
 				}
-				if (session instanceof VibeRustSession && session.getActiveEngine() === 'rust') {
-					return {
-						hostFps: session.getRenderStats().hostFps,
-						guestFrames: session.getPaintedFrames(),
-						instructions: session.getInstructionCounter(),
-					};
-				}
-				return null;
-			});
+			);
+			let syncPerfLed = (): void => {};
 			perfOverlay.setEnabled(isPerfOverlayEnabled());
 			const togglePerfOverlay = (): void => {
 				const next = !perfOverlay.isEnabled();
 				setPerfOverlayEnabled(next);
 				perfOverlay.setEnabled(next);
+				syncPerfLed();
 			};
 
 			// Keep 720x400 and 640x400 DOS text/VGA modes at their native un-stretched aspect ratio.
@@ -3407,6 +3482,33 @@ export function launchVmRuntime(
 				onClick: toggleSeamlessMode,
 			});
 			seamlessLed.el.classList.add('vibebox-led-seamless');
+
+			const perfLedBtn = document.createElement('button');
+			perfLedBtn.type = 'button';
+			perfLedBtn.className = 'vibebox-led vibebox-led-clickable';
+			perfLedBtn.dataset.led = 'perf';
+			const perfLedImg = document.createElement('img');
+			perfLedImg.width = 16;
+			perfLedImg.height = 16;
+			perfLedImg.alt = '';
+			perfLedImg.draggable = false;
+			perfLedImg.style.display = 'block';
+			perfLedImg.style.width = '16px';
+			perfLedImg.style.height = '16px';
+			perfLedImg.src = VBOX_ICON_URL('performance_monitor_16px.png');
+			perfLedBtn.appendChild(perfLedImg);
+			perfLedBtn.addEventListener('click', togglePerfOverlay);
+			statusBar.addPermanentWidget(perfLedBtn);
+			syncPerfLed = (): void => {
+				const on = perfOverlay.isEnabled();
+				perfLedBtn.classList.toggle('vibebox-led-active', on);
+				perfLedBtn.classList.toggle('vibebox-led-inactive', !on);
+				perfLedBtn.title = on
+					? 'Profile Viewer Overlay: Visible (F12 to hide)'
+					: 'Profile Viewer Overlay: Hidden (F12 to show)';
+			};
+			syncPerfLed();
+
 			const hostKeyLed = makeLed('hostkey', { text: hostKeyLabel(vm.hostKey) });
 
 			const setLedState = (item: LedItem | undefined, enabled: boolean, title: string): void => {
@@ -4265,7 +4367,9 @@ export function launchVmRuntime(
 								activate: fitGuestNow,
 							},
 							{
-								label: 'FPS / MIPS _Overlay',
+								label: 'Profile _Viewer Overlay',
+								icon: 'performance_monitor_16px.png',
+								accel: 'F12',
 								kind: 'check',
 								checked: perfOverlay.isEnabled(),
 								activate: togglePerfOverlay,
@@ -4843,6 +4947,12 @@ export function launchVmRuntime(
 						(target instanceof HTMLElement && target.isContentEditable);
 					const menuOpen = Boolean(document.querySelector('.vibebox-menu-popup'));
 					if (!inTextInput && !menuOpen) {
+						if (event.key === 'F12' && splashPhase === 'hidden' && !osBootSplash?.isVisible()) {
+							event.preventDefault();
+							event.stopPropagation();
+							togglePerfOverlay();
+							return;
+						}
 						const fnKey = isFunctionKeyName(event.key);
 						if (fnKey) {
 							event.preventDefault();

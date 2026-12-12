@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime};
 
-use crate::engine::{CpuState, Engine, RunStats};
+use crate::engine::{CpuState, Engine, EngineProfileProbe, RunStats};
 
 static START: OnceLock<Instant> = OnceLock::new();
 static PACK_CACHE: OnceLock<PathBuf> = OnceLock::new();
@@ -472,5 +472,38 @@ impl Engine for Legacy {
 			s.push_str(&hle);
 		}
 		s
+	}
+
+	fn profile_probe(&mut self) -> EngineProfileProbe {
+		let st = self.cpu_state();
+		let hle = self.hle_stats();
+		let mut by_mod: HashMap<String, f64> = HashMap::new();
+		for line in hle.lines() {
+			let trimmed = line.trim();
+			if let Some((sym, rest)) = trimmed.split_once(':') {
+				let module = sym.split('!').next().unwrap_or(sym).trim();
+				let count: f64 = rest.trim().split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(1.0);
+				if !module.is_empty() {
+					*by_mod.entry(module.to_string()).or_insert(0.0) += count.max(1.0);
+				}
+			}
+		}
+		let mut guest_modules: Vec<(String, String, f64)> = by_mod.into_iter().map(|(m, w)| (m, "HLE/V8".to_string(), w)).collect();
+		guest_modules.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+		EngineProfileProbe {
+			rip: st.ip,
+			cr3: 0,
+			cpl: (st.sregs[1] & 3) as u8,
+			is_protected: st.ip > 0xF_FFFF,
+			is_64bit: false,
+			guest_ram_mb: self.heap_bytes() as f64 / 1e6,
+			svga_enabled: true,
+			jit_enabled: false,
+			disk_ops: 0,
+			disk_irq_pending: false,
+			net_ops: 0,
+			audio_active: false,
+			guest_modules,
+		}
 	}
 }

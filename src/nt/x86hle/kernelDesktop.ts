@@ -2243,6 +2243,9 @@ export class KernelDesktopSession {
 	private marqueeActive = false;
 	private marqueeOriginX = 0;
 	private marqueeOriginY = 0;
+	private marqueeSurfaceRect: { left: number; top: number; width: number; height: number } | null = null;
+	private marqueeIconRects: Array<{ id: string; left: number; top: number; right: number; bottom: number }> = [];
+	private lastClockMinuteKey = -1;
 
 	private readonly handleDocumentMouseDown: (ev: MouseEvent) => void;
 	private readonly handleDocumentKeyDown: (ev: KeyboardEvent) => void;
@@ -2419,35 +2422,30 @@ export class KernelDesktopSession {
 
 		this.handleWindowMouseMove = (ev: MouseEvent) => {
 			if (!this.marqueeActive || !this.surfaceEl || !this.marqueeEl) return;
-			const rect = this.surfaceEl.getBoundingClientRect();
+			const rect = this.marqueeSurfaceRect ?? this.surfaceEl.getBoundingClientRect();
 			const curX = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
 			const curY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
 			const left = Math.min(this.marqueeOriginX, curX);
 			const top = Math.min(this.marqueeOriginY, curY);
 			const width = Math.abs(curX - this.marqueeOriginX);
 			const height = Math.abs(curY - this.marqueeOriginY);
+			const hidden = width < 3 && height < 3;
 
 			this.marqueeEl.style.left = `${left}px`;
 			this.marqueeEl.style.top = `${top}px`;
 			this.marqueeEl.style.width = `${width}px`;
 			this.marqueeEl.style.height = `${height}px`;
-			this.marqueeEl.hidden = width < 3 && height < 3;
+			this.marqueeEl.hidden = hidden;
 
-			if (!this.marqueeEl.hidden) {
+			if (!hidden) {
 				const selLeft = rect.left + left;
 				const selTop = rect.top + top;
 				const selRight = selLeft + width;
 				const selBottom = selTop + height;
 				this.selectedIconIds.clear();
-				for (const [id, el] of this.iconElements) {
-					const ir = el.getBoundingClientRect();
-					const intersects =
-						ir.left < selRight &&
-						ir.right > selLeft &&
-						ir.top < selBottom &&
-						ir.bottom > selTop;
-					if (intersects) {
-						this.selectedIconIds.add(id);
+				for (const ir of this.marqueeIconRects) {
+					if (ir.left < selRight && ir.right > selLeft && ir.top < selBottom && ir.bottom > selTop) {
+						this.selectedIconIds.add(ir.id);
 					}
 				}
 				this.applyIconSelectionClasses();
@@ -2457,6 +2455,8 @@ export class KernelDesktopSession {
 		this.handleWindowMouseUp = () => {
 			if (!this.marqueeActive) return;
 			this.marqueeActive = false;
+			this.marqueeSurfaceRect = null;
+			this.marqueeIconRects = [];
 			if (this.marqueeEl) {
 				this.marqueeEl.hidden = true;
 			}
@@ -2985,7 +2985,7 @@ export class KernelDesktopSession {
 		this.charmsOpen = true;
 		this.charmsEl.hidden = false;
 		if (this.metroClockEl) this.metroClockEl.hidden = false;
-		this.updateClock();
+		this.updateClock(true);
 	}
 
 	closeCharmsBar(): void {
@@ -3253,6 +3253,12 @@ export class KernelDesktopSession {
 			}
 			const rect = surface.getBoundingClientRect();
 			this.marqueeActive = true;
+			this.marqueeSurfaceRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+			this.marqueeIconRects = [];
+			for (const [id, el] of this.iconElements) {
+				const ir = el.getBoundingClientRect();
+				this.marqueeIconRects.push({ id, left: ir.left, top: ir.top, right: ir.right, bottom: ir.bottom });
+			}
 			this.marqueeOriginX = ev.clientX - rect.left;
 			this.marqueeOriginY = ev.clientY - rect.top;
 			if (this.marqueeEl) {
@@ -3670,7 +3676,7 @@ export class KernelDesktopSession {
 		}
 
 		this.updateHardwareBadge();
-		this.updateClock();
+		this.updateClock(true);
 		this.renderTasks();
 		this.applySeamlessVisualState();
 		this.winlogon.mountOverlay(root);
@@ -5478,7 +5484,7 @@ html, body {
 		const style = this._theme.chromeStyle;
 		const refreshDesktop = (): void => {
 			this.renderTasks();
-			this.updateClock();
+			this.updateClock(true);
 		};
 		const viewSubmenu = [
 			{ label: 'Large icons', onClick: () => this.showToast('Icon view set to Large icons') },
@@ -5582,7 +5588,7 @@ html, body {
 	private openLegacyWin10ContextMenu(x: number, y: number): void {
 		const refreshDesktop = (): void => {
 			this.renderTasks();
-			this.updateClock();
+			this.updateClock(true);
 		};
 		this.openContextMenuItems(x, y, [
 			{
@@ -5813,8 +5819,15 @@ html, body {
 		this.hwBadgeEl.title = `${this._theme.title} (${this._theme.versionLabel}) running with zero ntoskrnl.exe, vmm32.vxd, or win32k.sys`;
 	}
 
-	private updateClock(): void {
+	private updateClock(force = false): void {
 		const now = new Date();
+		const minuteKey =
+			(((now.getFullYear() * 12 + now.getMonth()) * 31 + now.getDate()) * 24 + now.getHours()) * 60 +
+			now.getMinutes();
+		if (!force && minuteKey === this.lastClockMinuteKey) {
+			return;
+		}
+		this.lastClockMinuteKey = minuteKey;
 		if (this.clockEl) {
 			const nextTime = formatTrayClock(now);
 			if (this.clockEl.textContent !== nextTime) {

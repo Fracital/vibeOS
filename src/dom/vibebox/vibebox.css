@@ -2257,24 +2257,613 @@
 	display: none;
 }
 
-/* View > FPS / MIPS Overlay: top-right corner of the VM display, above the runner frame */
+/* View > Profile Viewer Overlay (F12): VirtualBox-styled Session Information & Profile HUD */
 .vb-perf-overlay {
 	position: absolute;
-	top: 4px;
-	right: 4px;
+	top: 6px;
+	right: 6px;
 	z-index: 12;
-	padding: 2px 6px;
-	border-radius: 3px;
-	background: rgba(0, 0, 0, 0.62);
-	color: #b8f5b0;
-	font: 11px/1.35 'Roboto Mono', 'Inconsolata', monospace;
-	white-space: nowrap;
-	pointer-events: none;
+	max-width: min(460px, calc(100% - 12px));
+	max-height: calc(100% - 12px);
+	display: flex;
+	flex-direction: column;
+	border: 1px solid #3c4758;
+	border-radius: 4px;
+	background: rgba(18, 22, 29, 0.92);
+	color: #e2e8f0;
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+	font: 11px/1.35 'Segoe UI', 'Open Sans', system-ui, sans-serif;
+	pointer-events: auto;
 	user-select: none;
+	overflow: hidden;
+}
+
+.vb-perf-overlay.vb-perf-expanded {
+	width: min(444px, calc(100% - 12px));
+}
+
+.vb-perf-overlay.vb-perf-embedded {
+	position: relative;
+	top: auto;
+	right: auto;
+	z-index: 1;
+	width: 100%;
+	max-width: none;
+	max-height: none;
+	margin-bottom: 10px;
+	box-shadow: none;
+	background: #171c24;
 }
 
 .vb-perf-overlay[hidden] {
 	display: none;
+}
+
+.vb-perf-strip {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 6px;
+	background: linear-gradient(180deg, #27303f 0%, #1c232f 100%);
+	border-bottom: 1px solid #2e3847;
+	white-space: nowrap;
+}
+
+.vb-perf-overlay:not(.vb-perf-expanded) .vb-perf-strip {
+	border-bottom: none;
+}
+
+.vb-perf-status-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	flex: 0 0 auto;
+}
+
+.vb-perf-dot-run {
+	background: #22c55e;
+	box-shadow: 0 0 5px rgba(34, 197, 94, 0.75);
+}
+
+.vb-perf-dot-pause {
+	background: #f59e0b;
+	box-shadow: 0 0 5px rgba(245, 158, 11, 0.75);
+}
+
+.vb-perf-strip-metrics {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font: 11px/1.3 'Roboto Mono', 'Inconsolata', monospace;
+	font-variant-numeric: tabular-nums;
+	color: #cbd5e1;
+}
+
+.vb-perf-strip-leds {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	flex: 0 0 auto;
+}
+
+.vb-perf-mini-led {
+	padding: 0 4px;
+	border: 1px solid #394456;
+	border-radius: 2px;
+	background: #141922;
+	color: #64748b;
+	font: 600 9px/1.4 'Roboto Mono', monospace;
+	letter-spacing: 0.03em;
+}
+
+.vb-perf-mini-led-on {
+	border-color: #22c55e;
+	background: rgba(34, 197, 94, 0.18);
+	color: #86efac;
+}
+
+.vb-perf-strip-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	flex: 0 0 auto;
+}
+
+.vb-perf-btn {
+	appearance: none;
+	border: 1px solid #435064;
+	border-radius: 2px;
+	background: linear-gradient(180deg, #323d4e 0%, #252e3c 100%);
+	color: #e2e8f0;
+	padding: 1px 6px;
+	font: 600 10px/1.4 'Segoe UI', 'Open Sans', sans-serif;
+	cursor: pointer;
+}
+
+.vb-perf-btn:hover {
+	border-color: #60a5fa;
+	background: linear-gradient(180deg, #3b495e 0%, #2c3748 100%);
+}
+
+.vb-perf-btn-active {
+	border-color: #f59e0b;
+	background: rgba(245, 158, 11, 0.22);
+	color: #fde68a;
+}
+
+.vb-perf-close-btn {
+	padding: 1px 5px;
+	color: #cbd5e1;
+}
+
+.vb-perf-panel {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.vb-perf-panel[hidden] {
+	display: none;
+}
+
+.vb-perf-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	padding: 5px 8px;
+	background: #1f2734;
+	border-bottom: 1px solid #2e3847;
+}
+
+.vb-perf-header-title-wrap {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.vb-perf-vm-name {
+	font-weight: 700;
+	font-size: 11px;
+	color: #f8fafc;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.vb-perf-engine-badge {
+	padding: 1px 5px;
+	border-radius: 2px;
+	background: rgba(45, 125, 210, 0.26);
+	border: 1px solid #2d7dd2;
+	color: #93c5fd;
+	font: 600 9.5px/1.3 'Roboto Mono', monospace;
+	white-space: nowrap;
+}
+
+.vb-perf-state-badge {
+	padding: 1px 5px;
+	border-radius: 2px;
+	background: rgba(34, 197, 94, 0.16);
+	border: 1px solid rgba(34, 197, 94, 0.55);
+	color: #86efac;
+	font: 600 9.5px/1.3 'Roboto Mono', monospace;
+	white-space: nowrap;
+}
+
+.vb-perf-state-paused {
+	background: rgba(245, 158, 11, 0.18);
+	border-color: rgba(245, 158, 11, 0.65);
+	color: #fde68a;
+}
+
+.vb-perf-header-controls {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex: 0 0 auto;
+}
+
+.vb-perf-tabs {
+	display: flex;
+	align-items: stretch;
+	gap: 2px;
+	padding: 4px 8px 0;
+	background: #181e28;
+	border-bottom: 1px solid #2e3847;
+}
+
+.vb-perf-tab {
+	appearance: none;
+	border: 1px solid transparent;
+	border-bottom: none;
+	border-radius: 3px 3px 0 0;
+	background: transparent;
+	color: #94a3b8;
+	padding: 3px 10px 4px;
+	font: 600 10.5px/1.2 'Segoe UI', 'Open Sans', sans-serif;
+	cursor: pointer;
+}
+
+.vb-perf-tab:hover {
+	color: #e2e8f0;
+	background: rgba(255, 255, 255, 0.04);
+}
+
+.vb-perf-tab-active {
+	border-color: #3c4758;
+	background: #131820;
+	color: #f8fafc;
+	box-shadow: inset 0 2px 0 #2d7dd2;
+}
+
+.vb-perf-body {
+	padding: 8px;
+	background: #131820;
+	overflow-y: auto;
+	max-height: 340px;
+}
+
+.vb-perf-pane[hidden] {
+	display: none;
+}
+
+/* Runtime Session Information KV table */
+.vb-perf-kv-grid {
+	display: grid;
+	grid-template-columns: 1fr;
+	gap: 3px;
+}
+
+.vb-perf-kv-row {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 2px 4px;
+	border-radius: 2px;
+	background: rgba(255, 255, 255, 0.025);
+}
+
+.vb-perf-kv-key {
+	color: #94a3b8;
+	font-weight: 600;
+	font-size: 10.5px;
+	white-space: nowrap;
+}
+
+.vb-perf-kv-val {
+	color: #f1f5f9;
+	font: 10.5px/1.3 'Roboto Mono', monospace;
+	font-variant-numeric: tabular-nums;
+	text-align: right;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vb-perf-mini-bar-wrap {
+	margin-top: 8px;
+	padding-top: 6px;
+	border-top: 1px solid #263040;
+}
+
+.vb-perf-section-label {
+	font-size: 10px;
+	font-weight: 600;
+	color: #94a3b8;
+	margin-bottom: 4px;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+/* Live Usage Graphs (2x2 SVG area/sparkline grid) */
+.vb-perf-graphs-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 6px;
+}
+
+.vb-perf-graph-card {
+	border: 1px solid #293343;
+	border-radius: 3px;
+	background: #0e131a;
+	padding: 5px 6px;
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+
+.vb-perf-graph-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 4px;
+}
+
+.vb-perf-graph-title {
+	font-size: 10px;
+	font-weight: 700;
+	color: #cbd5e1;
+	white-space: nowrap;
+}
+
+.vb-perf-graph-val {
+	font: 600 10px/1.2 'Roboto Mono', monospace;
+	font-variant-numeric: tabular-nums;
+	color: #f8fafc;
+	white-space: nowrap;
+}
+
+.vb-perf-graph-svg {
+	width: 100%;
+	height: 54px;
+	display: block;
+	background: #0a0e14;
+	border: 1px solid #1e2633;
+	border-radius: 2px;
+}
+
+.vb-perf-graph-grid {
+	stroke: rgba(148, 163, 184, 0.14);
+	stroke-width: 1;
+	stroke-dasharray: 2 2;
+}
+
+.vb-perf-graph-line {
+	stroke-width: 1.6;
+	vector-effect: non-scaling-stroke;
+}
+
+.vb-perf-graph-line-sec {
+	stroke-width: 1.1;
+	stroke-dasharray: 3 2;
+	opacity: 0.85;
+	vector-effect: non-scaling-stroke;
+}
+
+.vb-perf-graph-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	font: 9.5px/1.2 'Roboto Mono', monospace;
+	color: #8492a6;
+}
+
+.vb-perf-graph-peak {
+	color: #94a3b8;
+}
+
+/* Consumers Tab: Proportional Consumer Blocks Bar + Active EXE/Thread Cards */
+.vb-perf-consumers-summary {
+	font: 600 10.5px/1.3 'Roboto Mono', monospace;
+	color: #cbd5e1;
+	margin-bottom: 5px;
+}
+
+.vb-perf-block-bar {
+	display: flex;
+	width: 100%;
+	height: 18px;
+	border: 1px solid #323e50;
+	border-radius: 3px;
+	overflow: hidden;
+	background: #0b0f16;
+	gap: 1px;
+}
+
+.vb-perf-block-bar-sm {
+	height: 11px;
+}
+
+.vb-perf-block-seg {
+	height: 100%;
+	min-width: 3px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: hidden;
+	transition: width 180ms ease;
+}
+
+.vb-perf-block-seg-lbl {
+	font: 700 9px/1 'Roboto Mono', monospace;
+	color: #0b0f16;
+	padding: 0 3px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.vb-perf-bar-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin: 5px 0 7px;
+}
+
+.vb-perf-legend-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font: 9.5px/1.2 'Roboto Mono', monospace;
+	color: #cbd5e1;
+}
+
+.vb-perf-legend-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 1px;
+	flex: 0 0 auto;
+}
+
+.vb-perf-consumers-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 5px;
+}
+
+.vb-perf-consumer-card {
+	border: 1px solid #293343;
+	border-radius: 3px;
+	background: #171d27;
+	padding: 5px 6px;
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+
+.vb-perf-consumer-card[hidden] {
+	display: none;
+}
+
+.vb-perf-consumer-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 4px;
+}
+
+.vb-perf-consumer-id {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+}
+
+.vb-perf-consumer-swatch {
+	width: 7px;
+	height: 7px;
+	border-radius: 1px;
+	flex: 0 0 auto;
+}
+
+.vb-perf-consumer-name {
+	font: 700 10.5px/1.2 'Roboto Mono', monospace;
+	color: #f8fafc;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vb-perf-consumer-badges {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	flex: 0 0 auto;
+}
+
+.vb-perf-consumer-pid {
+	font: 9px/1.2 'Roboto Mono', monospace;
+	color: #94a3b8;
+}
+
+.vb-perf-consumer-state {
+	padding: 0 3px;
+	border-radius: 2px;
+	font: 700 8.5px/1.3 'Roboto Mono', monospace;
+}
+
+.vb-perf-st-run {
+	background: rgba(34, 197, 94, 0.2);
+	color: #86efac;
+}
+
+.vb-perf-st-wait {
+	background: rgba(245, 158, 11, 0.2);
+	color: #fde68a;
+}
+
+.vb-perf-st-sys {
+	background: rgba(59, 130, 246, 0.22);
+	color: #93c5fd;
+}
+
+.vb-perf-st-idle {
+	background: rgba(100, 116, 139, 0.25);
+	color: #94a3b8;
+}
+
+.vb-perf-consumer-mid {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 4px;
+}
+
+.vb-perf-consumer-sub {
+	font-size: 9.5px;
+	color: #8492a6;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vb-perf-consumer-metrics {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 5px;
+	font: 600 9.5px/1.2 'Roboto Mono', monospace;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.vb-perf-consumer-cpu {
+	color: #93c5fd;
+}
+
+.vb-perf-consumer-mem {
+	color: #cbd5e1;
+}
+
+.vb-perf-consumer-threads {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 4px;
+	padding-top: 2px;
+	border-top: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.vb-perf-thr-blocks {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+}
+
+.vb-perf-thr-blk {
+	width: 7px;
+	height: 7px;
+	border-radius: 1px;
+	background: #273142;
+	border: 1px solid #334155;
+}
+
+.vb-perf-thr-active {
+	border-color: rgba(255, 255, 255, 0.35);
+}
+
+.vb-perf-thr-ready {
+	background: #475569;
+	border-color: #64748b;
+}
+
+.vb-perf-thr-idle {
+	background: #1b2230;
+	border-color: #293345;
+}
+
+.vb-perf-thr-count {
+	font: 9px/1.2 'Roboto Mono', monospace;
+	color: #94a3b8;
+	white-space: nowrap;
+}
+
+.vibebox-activity-profile-host {
+	width: 100%;
 }
 
 .vb-os-boot-splash {

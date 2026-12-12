@@ -37,6 +37,25 @@ impl std::fmt::Display for CpuState {
 	}
 }
 
+/// Lightweight execution and device probe read every 500 ms by the Profile Viewer.
+#[derive(Clone, Debug, Default)]
+pub struct EngineProfileProbe {
+	pub rip: u64,
+	pub cr3: u64,
+	pub cpl: u8,
+	pub is_protected: bool,
+	pub is_64bit: bool,
+	pub guest_ram_mb: f64,
+	pub svga_enabled: bool,
+	pub jit_enabled: bool,
+	pub disk_ops: u64,
+	pub disk_irq_pending: bool,
+	pub net_ops: u64,
+	pub audio_active: bool,
+	/// Optional guest module/EXE consumers `(name, pid_or_tag, relative_weight)`.
+	pub guest_modules: Vec<(String, String, f64)>,
+}
+
 pub trait Engine {
 	fn name(&self) -> &'static str;
 	/// Runs `n` instructions (a halted guest counts idle time as instructions, as both engines'
@@ -60,6 +79,10 @@ pub trait Engine {
 	/// Engine-specific numbers for the perf overlay (V8 heap, HLE call counts).
 	fn extra_stats(&mut self) -> String {
 		String::new()
+	}
+	/// Lightweight execution and subsystem probe for the VirtualBox Profile Viewer.
+	fn profile_probe(&mut self) -> EngineProfileProbe {
+		EngineProfileProbe::default()
 	}
 }
 
@@ -147,5 +170,31 @@ impl Engine for RustEngine {
 			s.push('\n');
 		}
 		s.trim_end().to_string()
+	}
+
+	fn profile_probe(&mut self) -> EngineProfileProbe {
+		let c = &self.m.cpu;
+		let hw = &self.m.board.hw;
+		let overlay_sectors: u64 = hw.disks.values().map(|d| d.overlay_len() as u64).sum();
+		let cow_sectors = hw.ide.cow_sector_count(0) as u64 + hw.ide.cow_sector_count(1) as u64;
+		let mut guest_modules = Vec::new();
+		if self.m.board.win32k.enabled {
+			guest_modules.push(("win32k.sys".into(), "HLE trap".into(), 1.0));
+		}
+		EngineProfileProbe {
+			rip: c.rip,
+			cr3: c.sys.cr3,
+			cpl: c.sys.cpl,
+			is_protected: (c.sys.cr0 & 1) != 0,
+			is_64bit: c.mode.bitness() == 64,
+			guest_ram_mb: hw.ram.len() as f64 / 1e6,
+			svga_enabled: hw.svga.is_enabled(),
+			jit_enabled: self.m.executor.is_some(),
+			disk_ops: overlay_sectors + cow_sectors,
+			disk_irq_pending: hw.ide.is_irq_pending(),
+			net_ops: 0,
+			audio_active: false,
+			guest_modules,
+		}
 	}
 }

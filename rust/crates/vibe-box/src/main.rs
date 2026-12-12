@@ -22,6 +22,7 @@ mod devtools;
 mod engine;
 mod legacy;
 mod native;
+mod profile;
 mod snapcache;
 mod ui;
 mod vbui;
@@ -86,6 +87,7 @@ engines:
 
 options:
   --window                 open a GTK4 window: framebuffer, keyboard and mouse, perf overlay (F12)
+  --profile-view           with --window: open with the VirtualBox-styled Profile Viewer visible
   --html-ui                with --window: draw the VM window chrome (menus, LED status bar) with
                            vibe-html from the browser vibeBox's CSS (tooling/vibebox-ui-capture.mjs)
   --seconds N              close the window after N seconds (with --window-screenshot PATH: save it first)
@@ -125,6 +127,7 @@ pub struct RunOpts {
 	pub disks: Vec<(u8, String)>,
 	pub vext: Option<String>,
 	pub window: bool,
+	pub profile_view: bool,
 	pub breakpoints: Vec<u64>,
 	pub trace_dll: Vec<String>,
 	pub diff: bool,
@@ -236,6 +239,7 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 		disks: Vec::new(),
 		vext: None,
 		window: false,
+		profile_view: false,
 		breakpoints: Vec::new(),
 		trace_dll: Vec::new(),
 		diff: false,
@@ -273,6 +277,7 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 			}
 			"--legacy" => o.engine = EngineKind::Legacy,
 			"--window" => o.window = true,
+			"--profile-view" => o.profile_view = true,
 			"--window-screenshot" => o.window_screenshot = Some(val()?),
 			"--html-ui" => o.html_ui = true,
 			"--seconds" => o.window_seconds = Some(val()?.parse().map_err(|_| "--seconds needs a number")?),

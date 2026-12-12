@@ -2319,6 +2319,35 @@ function dispatchWinRtString(
 	}
 }
 
+const SHLWAPI_EXPLORER_DLLS = new Set([
+	'shlwapi.dll',
+	'api-ms-win-shlwapi-winrt-storage-l1-1-1.dll',
+	'api-ms-win-core-shlwapi-legacy-l1-1-0.dll',
+	'api-ms-win-core-shlwapi-obsolete-l1-1-0.dll',
+	'api-ms-win-core-registryuserspecific-l1-1-0.dll',
+	'api-ms-win-core-string-l2-1-1.dll',
+	'api-ms-win-core-url-l1-1-0.dll',
+	'api-ms-win-core-path-l1-1-0.dll',
+	'api-ms-win-shell-shdirectory-l1-1-0.dll',
+]);
+
+const DWM_RUNTIME_DLLS = new Set([
+	'dwmcore.dll',
+	'milcore.dll',
+	'dwmredir.dll',
+	'dwminit.dll',
+	'udwm.dll',
+	'coremessaging.dll',
+	'win32u.dll',
+	'dcomp.dll',
+	'dxgi.dll',
+	'imm32.dll',
+	'msvcp_win.dll',
+	'kernel32.dll',
+	'user32.dll',
+	'gdi32.dll',
+]);
+
 export function tryDispatchExplorerDll(
 	dll: string,
 	fn: string,
@@ -2330,19 +2359,8 @@ export function tryDispatchExplorerDll(
 	const d = dll.toLowerCase();
 
 	// 1. shlwapi.dll & shlwapi/path/url API-set forwarders
-	if (
-		d === 'shlwapi.dll' ||
-		d === 'api-ms-win-shlwapi-winrt-storage-l1-1-1.dll' ||
-		d === 'api-ms-win-core-shlwapi-legacy-l1-1-0.dll' ||
-		d === 'api-ms-win-core-shlwapi-obsolete-l1-1-0.dll' ||
-		d === 'api-ms-win-core-registryuserspecific-l1-1-0.dll' ||
-		d === 'api-ms-win-core-string-l2-1-1.dll' ||
-		d === 'api-ms-win-core-url-l1-1-0.dll' ||
-		d === 'api-ms-win-core-path-l1-1-0.dll' ||
-		d === 'api-ms-win-shell-shdirectory-l1-1-0.dll'
-	) {
-		if (dispatchShlwapiExplorer(fn, cpu, mem, readArg, returnStdcall)) return true;
-		return false;
+	if (SHLWAPI_EXPLORER_DLLS.has(d)) {
+		return dispatchShlwapiExplorer(fn, cpu, mem, readArg, returnStdcall);
 	}
 
 	// 2. browseui.dll
@@ -2428,23 +2446,10 @@ export function tryDispatchExplorerDll(
 	// 7b. DWM compositor runtime DLLs (dwmcore, dwmredir, dwminit, udwm, milcore,
 	//     coremessaging, win32u, dcomp, dxgi, imm32, msvcp_win, and Win10/11 composition/d3dkmt API-sets)
 	if (
-		d === 'dwmcore.dll' ||
-		d === 'milcore.dll' ||
-		d === 'dwmredir.dll' ||
-		d === 'dwminit.dll' ||
-		d === 'udwm.dll' ||
-		d === 'coremessaging.dll' ||
-		d === 'win32u.dll' ||
-		d === 'dcomp.dll' ||
-		d === 'dxgi.dll' ||
-		d === 'imm32.dll' ||
-		d === 'msvcp_win.dll' ||
+		DWM_RUNTIME_DLLS.has(d) ||
 		d.startsWith('api-ms-win-composition-') ||
 		d.startsWith('api-ms-win-dx-d3dkmt-') ||
-		d.startsWith('api-ms-win-rtcore-ntuser-private-') ||
-		d === 'kernel32.dll' ||
-		d === 'user32.dll' ||
-		d === 'gdi32.dll'
+		d.startsWith('api-ms-win-rtcore-ntuser-private-')
 	) {
 		if (dispatchDwmRuntimeDll(d, fn, cpu, mem, readArg, returnStdcall)) return true;
 	}
@@ -3187,7 +3192,7 @@ function dispatchComctl32Explorer(
 			const cGrow = Math.max(1, mem.readI32(hdsa + 16));
 			if (idx < 0 || idx > cItem) idx = cItem;
 			if (cItem + 1 > cAlloc) {
-				const nextAlloc = cAlloc + cGrow;
+				const nextAlloc = Math.max(cAlloc + cGrow, cAlloc + (cAlloc >> 1));
 				const nextBuf = mem.heapAlloc(nextAlloc * cbItem, true);
 				if (aItem !== 0 && cItem > 0) {
 					mem.copyBlock(nextBuf, aItem, cItem * cbItem);
@@ -3366,7 +3371,7 @@ function dispatchComctl32Explorer(
 			const cpGrow = Math.max(8, mem.readI32(hdpa + 16));
 			if (idx < 0 || idx > cp) idx = cp;
 			if (cp + 1 > cpAlloc) {
-				const nextAlloc = cpAlloc + cpGrow;
+				const nextAlloc = Math.max(cpAlloc + cpGrow, cpAlloc + (cpAlloc >> 1));
 				const nextPp = mem.heapAlloc(nextAlloc * 4, true);
 				if (pp !== 0 && cp > 0) {
 					mem.copyBlock(nextPp, pp, cp * 4);

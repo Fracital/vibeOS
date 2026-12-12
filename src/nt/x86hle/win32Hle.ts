@@ -1940,6 +1940,14 @@ export class Win32HleSubsystem {
 	private nextIconHandle = 0x0001_2000;
 	private windowTreeBatchDepth = 0;
 	private windowTreeDirty = false;
+	private cachedWindowTreeSnapshot: Win32WindowTreeSnapshot | null = null;
+	private cachedWindowTreeVersion = -1;
+	private cachedWindowTreeContextMenuId = -1;
+	private menuVersion = 0;
+	private readonly cachedMenuSnapshots = new Map<number, Win32MenuSnapshot | null>();
+	private cachedMenuSnapshotsVersion = -1;
+	private cachedAllWindows: GuestWindow[] | null = null;
+	private cachedAllWindowsVersion = -1;
 	private readonly findReplaceDialogs = new Map<
 		number,
 		{
@@ -2416,7 +2424,17 @@ export class Win32HleSubsystem {
 	}
 
 	getAllWindows(): GuestWindow[] {
-		return [...this.windows.values()];
+		if (
+			this.cachedAllWindows !== null &&
+			this.cachedAllWindowsVersion === this.windowTreeVersion &&
+			this.cachedAllWindows.length === this.windows.size
+		) {
+			return this.cachedAllWindows;
+		}
+		const all = [...this.windows.values()];
+		this.cachedAllWindows = all;
+		this.cachedAllWindowsVersion = this.windowTreeVersion;
+		return all;
 	}
 
 	postMessage(msg: Win32QueuedMessage): void {
@@ -2546,7 +2564,7 @@ export class Win32HleSubsystem {
 				const effWin = this.windows.get(msg.hwnd);
 				const effX = (msg.lParam << 16) >> 16;
 				const effY = msg.lParam >> 16;
-				for (const [trackedHwnd, entry] of [...this.trackedMouseWindows.entries()]) {
+				for (const [trackedHwnd, entry] of this.trackedMouseWindows) {
 					const isLeft =
 						trackedHwnd !== msg.hwnd ||
 						(effWin !== undefined && (effX < 0 || effY < 0 || effX >= effWin.width || effY >= effWin.height));
@@ -3835,9 +3853,21 @@ export class Win32HleSubsystem {
 
 	private snapshotMenu(hmenu: number, depth = 0): Win32MenuSnapshot | null {
 		if (!hmenu || depth > 8) return null;
+		if (depth === 0) {
+			if (this.cachedMenuSnapshotsVersion !== this.menuVersion) {
+				this.cachedMenuSnapshots.clear();
+				this.cachedMenuSnapshotsVersion = this.menuVersion;
+			}
+			if (this.cachedMenuSnapshots.has(hmenu)) {
+				return this.cachedMenuSnapshots.get(hmenu) ?? null;
+			}
+		}
 		const menu = this.menus.get(hmenu);
-		if (!menu) return null;
-		return {
+		if (!menu) {
+			if (depth === 0) this.cachedMenuSnapshots.set(hmenu, null);
+			return null;
+		}
+		const snap: Win32MenuSnapshot = {
 			hmenu: menu.hmenu,
 			items: menu.items.map((it) => {
 				const isSep = (it.flags & 0x0800) !== 0 || (!it.subMenu && it.id === 0 && it.text.length === 0);
@@ -3852,6 +3882,10 @@ export class Win32HleSubsystem {
 				};
 			}),
 		};
+		if (depth === 0) {
+			this.cachedMenuSnapshots.set(hmenu, snap);
+		}
+		return snap;
 	}
 
 	private findMenuItem(
@@ -3877,6 +3911,14 @@ export class Win32HleSubsystem {
 	}
 
 	getWindowTreeSnapshot(): Win32WindowTreeSnapshot {
+		const cmId = this.activeContextMenu?.id ?? 0;
+		if (
+			this.cachedWindowTreeSnapshot !== null &&
+			this.cachedWindowTreeVersion === this.windowTreeVersion &&
+			this.cachedWindowTreeContextMenuId === cmId
+		) {
+			return this.cachedWindowTreeSnapshot;
+		}
 		const byHwnd = new Map<number, Win32WindowSnapshot>();
 		for (const w of this.windows.values()) {
 			const menu = w.hMenu ? this.snapshotMenu(w.hMenu) : null;
@@ -3985,7 +4027,11 @@ export class Win32HleSubsystem {
 				menu: cm.menu,
 			};
 		}
-		return contextMenu ? { windows: roots, contextMenu } : { windows: roots };
+		const snapshot: Win32WindowTreeSnapshot = contextMenu ? { windows: roots, contextMenu } : { windows: roots };
+		this.cachedWindowTreeSnapshot = snapshot;
+		this.cachedWindowTreeVersion = this.windowTreeVersion;
+		this.cachedWindowTreeContextMenuId = cmId;
+		return snapshot;
 	}
 
 	private openHelpTopicsDialog(helpFile: string, uCommand: number): number {
@@ -13268,7 +13314,10 @@ export class Win32HleSubsystem {
 
 			case 'DestroyMenu': {
 				const ok = this.menus.delete(this.readArg(cpu, 0));
-				if (ok) this.windowTreeVersion++;
+				if (ok) {
+					this.menuVersion++;
+					this.windowTreeVersion++;
+				}
 				this.returnStdcall(cpu, ok ? 1 : 0, 1);
 				return;
 			}
@@ -13297,6 +13346,7 @@ export class Win32HleSubsystem {
 						flags: uFlags,
 						subMenu: (uFlags & 0x0010) !== 0 ? uIdNewItem : undefined, // MF_POPUP
 					});
+					this.menuVersion++;
 					this.emitWindowTree();
 					this.returnStdcall(cpu, 1, 4);
 				} else {
@@ -13333,6 +13383,7 @@ export class Win32HleSubsystem {
 							: Math.max(0, menu.items.findIndex((it) => it.id === uPosition));
 						menu.items.splice(idx, 0, { id: uIdNewItem, text, flags: uFlags, subMenu });
 					}
+					this.menuVersion++;
 					this.emitWindowTree();
 					this.returnStdcall(cpu, 1, 5);
 				} else {
@@ -13371,6 +13422,7 @@ export class Win32HleSubsystem {
 					return false;
 				};
 				if (removeFromMenu(hmenu)) {
+					this.menuVersion++;
 					this.emitWindowTree();
 					this.returnStdcall(cpu, 1, 3);
 					return;
@@ -13426,6 +13478,7 @@ export class Win32HleSubsystem {
 					prev = item.flags & 0x0008; // MF_CHECKED
 					if (uCheck & 0x0008) item.flags |= 0x0008;
 					else item.flags &= ~0x0008;
+					this.menuVersion++;
 					this.emitWindowTree();
 				}
 				this.returnStdcall(cpu, prev, 3);
@@ -13456,6 +13509,7 @@ export class Win32HleSubsystem {
 					}
 				};
 				applyRadio(hmenu);
+				this.menuVersion++;
 				this.emitWindowTree();
 				this.returnStdcall(cpu, 1, 5);
 				return;
@@ -13470,6 +13524,7 @@ export class Win32HleSubsystem {
 				if (item) {
 					prev = item.flags & 0x0003; // MF_GRAYED | MF_DISABLED
 					item.flags = (item.flags & ~0x0003) | (uEnable & 0x0003);
+					this.menuVersion++;
 					this.emitWindowTree();
 				}
 				this.returnStdcall(cpu, prev, 3);
@@ -16772,6 +16827,7 @@ export class Win32HleSubsystem {
 							const dwTypeData = this.mem.readU32(lpmii + 36);
 							if (dwTypeData !== 0) it.text = this.readStr(dwTypeData, isWide);
 						}
+						this.menuVersion++;
 						this.emitWindowTree();
 					}
 				}
@@ -16816,6 +16872,7 @@ export class Win32HleSubsystem {
 					} else {
 						menu.items.push(entry);
 					}
+					this.menuVersion++;
 					this.emitWindowTree();
 				}
 				this.returnStdcall(cpu, 1, 4);
@@ -27953,7 +28010,10 @@ export class Win32HleSubsystem {
 
 	private handleShellMenuCommand(cmdId: number): boolean {
 		if (cmdId < 0xf101 || cmdId > 0xf12f) return false;
-		this.activeContextMenu = null;
+		if (this.activeContextMenu !== null) {
+			this.activeContextMenu = null;
+			this.windowTreeVersion++;
+		}
 		if (cmdId === 0xf103) {
 			// Refresh desktop + taskbar
 			this.ensureShellDesktopAndTaskbar();
