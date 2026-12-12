@@ -1,0 +1,1662 @@
+//! The app thread: one V8 isolate, one vibe-html document, the event loop and the host functions
+//! (`__vn`) prelude.js builds the browser DOM on.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_int, c_void};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use super::canvas::{self, Canvas, Mat};
+use super::ffi::{self, Node};
+use super::{AppEvent, AppSpec, Frame, Input, Shared, text, with_doc};
+
+const PRELUDE: &str = include_str!("../../native/prelude.js");
+
+static START: OnceLock<Instant> = OnceLock::new();
+
+fn now_ms() -> f64 {
+	START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1e3
+}
+
+pub struct FetchResult {
+	pub id: u32,
+	pub status: u16,
+	pub headers: String,
+	pub body: Option<Vec<u8>>,
+	pub error: Option<String>,
+}
+
+#[derive(Default, Clone)]
+struct KeyCtx {
+	key: String,
+	code: String,
+	repeat: bool,
+}
+
+struct Rt {
+	doc: *mut ffi::VibeHtmlDoc,
+	iso: *mut v8::Isolate,
+	ctx: v8::Global<v8::Context>,
+	js_event: RefCell<Option<v8::Global<v8::Function>>>,
+	js_tick: RefCell<Option<v8::Global<v8::Function>>>,
+	js_raf: RefCell<Option<v8::Global<v8::Function>>>,
+	js_fetch: RefCell<Option<v8::Global<v8::Function>>>,
+	js_message: RefCell<Option<v8::Global<v8::Function>>>,
+	js_state: RefCell<Option<v8::Global<v8::Function>>>,
+	shared: Arc<Shared>,
+	root: PathBuf,
+	fonts: PathBuf,
+	dpr: f32,
+	canvases: RefCell<HashMap<usize, Canvas>>,
+	images: RefCell<HashMap<u32, Rc<canvas::Image>>>,
+	next_image: Cell<u32>,
+	key: RefCell<KeyCtx>,
+	keydown_prevented: Cell<bool>,
+	fetch_id: Cell<u32>,
+	raf_wanted: Cell<bool>,
+	storage_path: PathBuf,
+	cursor: RefCell<String>,
+	view_dirty: Cell<bool>,
+	viewport: Cell<(u32, u32)>,
+	screen: Cell<(u32, u32)>,
+	screen_explicit: Cell<bool>,
+}
+
+thread_local! {
+	static RT: RefCell<Option<Rc<Rt>>> = const { RefCell::new(None) };
+	static MODULES: RefCell<HashMap<i32, PathBuf>> = RefCell::new(HashMap::new());
+}
+
+fn rt() -> Rc<Rt> {
+	RT.with(|r| r.borrow().clone()).expect("vibeNative runtime on this thread")
+}
+
+fn try_rt() -> Option<Rc<Rt>> {
+	RT.with(|r| r.borrow().clone())
+}
+
+fn c(s: &str) -> CString {
+	CString::new(s.replace('\0', "")).unwrap()
+}
+
+fn init_v8() {
+	static V8: OnceLock<()> = OnceLock::new();
+	V8.get_or_init(|| {
+		START.get_or_init(Instant::now);
+		// the legacy engine (legacy.rs) may have initialized V8 already in this process
+		crate::legacy::init_v8();
+	});
+}
+
+// ---- argument helpers
+
+fn arg_num(s: &mut v8::PinScope, a: &v8::FunctionCallbackArguments, i: i32) -> f64 {
+	a.get(i).number_value(s).unwrap_or(0.0)
+}
+
+fn arg_node(s: &mut v8::PinScope, a: &v8::FunctionCallbackArguments, i: i32) -> Node {
+	arg_num(s, a, i) as usize as Node
+}
+
+fn arg_str(s: &mut v8::PinScope, a: &v8::FunctionCallbackArguments, i: i32) -> String {
+	let v = a.get(i);
+	if v.is_null_or_undefined() { String::new() } else { v.to_rust_string_lossy(s) }
+}
+
+fn arg_bytes(a: &v8::FunctionCallbackArguments, i: i32) -> Option<Vec<u8>> {
+	let view = v8::Local::<v8::ArrayBufferView>::try_from(a.get(i)).ok()?;
+	let mut v = vec![0u8; view.byte_length()];
+	view.copy_contents(&mut v);
+	Some(v)
+}
+
+fn new_u8<'s>(s: &mut v8::PinScope<'s, '_>, bytes: Vec<u8>) -> v8::Local<'s, v8::Uint8Array> {
+	let len = bytes.len();
+	let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+	let ab = v8::ArrayBuffer::with_backing_store(s, &store);
+	v8::Uint8Array::new(s, ab, 0, len).unwrap()
+}
+
+fn ret_str(s: &mut v8::PinScope, rv: &mut v8::ReturnValue<v8::Value>, t: &str) {
+	match v8::String::new(s, t) {
+		Some(v) => rv.set(v.into()),
+		None => rv.set_empty_string(),
+	}
+}
+
+fn ret_node(rv: &mut v8::ReturnValue<v8::Value>, n: Node) {
+	rv.set_double(n as usize as f64);
+}
+
+fn ret_nums(s: &mut v8::PinScope, rv: &mut v8::ReturnValue<v8::Value>, v: &[f64]) {
+	let els: Vec<v8::Local<v8::Value>> = v.iter().map(|x| v8::Number::new(s, *x).into()).collect();
+	let arr = v8::Array::new_with_elements(s, &els);
+	rv.set(arr.into());
+}
+
+/// The node's DOM call with the app's document selected.
+fn dom<R>(f: impl FnOnce() -> R) -> R {
+	let doc = rt().doc;
+	with_doc(doc, f)
+}
+
+fn take_cstr(p: *mut std::ffi::c_char, len: usize) -> String {
+	if p.is_null() {
+		return String::new();
+	}
+	let s = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(p as *const u8, len) }).into_owned();
+	unsafe { ffi::vhn_free(p as *mut c_void) };
+	s
+}
+
+fn read_buf(f: impl Fn(*mut std::ffi::c_char, usize) -> c_int) -> Option<String> {
+	let mut buf = vec![0u8; 256];
+	let n = f(buf.as_mut_ptr() as *mut _, buf.len());
+	if n < 0 {
+		return None;
+	}
+	if n as usize >= buf.len() {
+		buf = vec![0u8; n as usize + 1];
+		f(buf.as_mut_ptr() as *mut _, buf.len());
+	}
+	buf.truncate(n as usize);
+	Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+// ---- host functions: tree
+
+macro_rules! host {
+	($name:ident, |$s:ident, $a:ident, $rv:ident| $body:block) => {
+		#[allow(unused_variables)]
+		fn $name($s: &mut v8::PinScope, $a: v8::FunctionCallbackArguments, mut $rv: v8::ReturnValue<v8::Value>) {
+			#[allow(unused_mut, unused_variables)]
+			let $rv = &mut $rv;
+			$body
+		}
+	};
+}
+
+host!(h_document, |s, a, rv| { ret_node(rv, dom(|| unsafe { ffi::vhn_document() })) });
+host!(h_root, |s, a, rv| { ret_node(rv, dom(|| unsafe { ffi::vhn_root() })) });
+host!(h_head, |s, a, rv| { ret_node(rv, dom(|| unsafe { ffi::vhn_head() })) });
+host!(h_body, |s, a, rv| { ret_node(rv, dom(|| unsafe { ffi::vhn_body() })) });
+host!(h_type, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	rv.set_int32(unsafe { ffi::vhn_type(n) });
+});
+host!(h_parent, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	ret_node(rv, unsafe { ffi::vhn_parent(n) });
+});
+host!(h_first, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	ret_node(rv, unsafe { ffi::vhn_first_child(n) });
+});
+host!(h_last, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	ret_node(rv, unsafe { ffi::vhn_last_child(n) });
+});
+host!(h_next, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	ret_node(rv, unsafe { ffi::vhn_next(n) });
+});
+host!(h_prev, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	ret_node(rv, unsafe { ffi::vhn_prev(n) });
+});
+host!(h_children, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let mut v = Vec::new();
+	let mut c = unsafe { ffi::vhn_first_child(n) };
+	while !c.is_null() {
+		v.push(c as usize as f64);
+		c = unsafe { ffi::vhn_next(c) };
+	}
+	ret_nums(s, rv, &v);
+});
+host!(h_tag, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let (mut len, mut ns) = (0usize, 0);
+	let p = unsafe { ffi::vhn_tag(n, &mut len, &mut ns) };
+	let t = if p.is_null() { String::new() } else { String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(p as *const u8, len) }).into_owned() };
+	ret_str(s, rv, &t);
+});
+host!(h_ns, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let (mut len, mut ns) = (0usize, 0);
+	unsafe { ffi::vhn_tag(n, &mut len, &mut ns) };
+	rv.set_int32(ns);
+});
+host!(h_create, |s, a, rv| {
+	let t = c(&arg_str(s, &a, 0));
+	ret_node(rv, dom(|| unsafe { ffi::vhn_create_element(t.as_ptr()) }));
+});
+host!(h_create_svg, |s, a, rv| {
+	let t = c(&arg_str(s, &a, 0));
+	ret_node(rv, dom(|| unsafe { ffi::vhn_create_svg_element(t.as_ptr()) }));
+});
+host!(h_create_text, |s, a, rv| {
+	let t = arg_str(s, &a, 0);
+	ret_node(rv, dom(|| unsafe { ffi::vhn_create_text(t.as_ptr() as *const _, t.len()) }));
+});
+host!(h_create_comment, |s, a, rv| {
+	let t = arg_str(s, &a, 0);
+	ret_node(rv, dom(|| unsafe { ffi::vhn_create_comment(t.as_ptr() as *const _, t.len()) }));
+});
+host!(h_create_fragment, |s, a, rv| { ret_node(rv, dom(|| unsafe { ffi::vhn_create_fragment() })) });
+host!(h_insert, |s, a, rv| {
+	let (p, ch, b) = (arg_node(s, &a, 0), arg_node(s, &a, 1), arg_node(s, &a, 2));
+	let ok = dom(|| unsafe { ffi::vhn_insert(p, ch, b) });
+	rv.set_bool(ok != 0);
+});
+host!(h_detach, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	dom(|| unsafe { ffi::vhn_detach(n) });
+});
+host!(h_text_get, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let mut len = 0;
+	let t = take_cstr(dom(|| unsafe { ffi::vhn_text_get(n, &mut len) }), len);
+	ret_str(s, rv, &t);
+});
+host!(h_text_set, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let t = arg_str(s, &a, 1);
+	dom(|| unsafe { ffi::vhn_text_set(n, t.as_ptr() as *const _, t.len()) });
+});
+host!(h_html_get, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let outer = a.get(1).is_true() as c_int;
+	let mut len = 0;
+	let t = take_cstr(dom(|| unsafe { ffi::vhn_html_get(n, outer, &mut len) }), len);
+	ret_str(s, rv, &t);
+});
+host!(h_html_set, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let t = arg_str(s, &a, 1);
+	dom(|| unsafe { ffi::vhn_html_set(n, t.as_ptr() as *const _, t.len()) });
+});
+host!(h_parse, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let t = arg_str(s, &a, 1);
+	ret_node(rv, dom(|| unsafe { ffi::vhn_parse(n, t.as_ptr() as *const _, t.len()) }));
+});
+host!(h_clone, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let deep = a.get(1).is_true() as c_int;
+	ret_node(rv, dom(|| unsafe { ffi::vhn_clone(n, deep) }));
+});
+host!(h_contains, |s, a, rv| {
+	let (x, y) = (arg_node(s, &a, 0), arg_node(s, &a, 1));
+	rv.set_bool(unsafe { ffi::vhn_contains(x, y) } != 0);
+});
+host!(h_connected, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	rv.set_bool(unsafe { ffi::vhn_connected(n) } != 0);
+});
+
+// ---- attributes and style
+
+fn elem(n: Node) -> u32 {
+	unsafe { ffi::vhn_elem(n) }
+}
+
+host!(h_get_attr, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let name = c(&arg_str(s, &a, 1));
+	let e = elem(n);
+	match dom(|| read_buf(|b, l| unsafe { ffi::html_dom_get_attr(e, name.as_ptr(), b, l) })) {
+		Some(v) => ret_str(s, rv, &v),
+		None => rv.set_null(),
+	}
+});
+host!(h_set_attr, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let name = c(&arg_str(s, &a, 1));
+	let v = c(&arg_str(s, &a, 2));
+	let e = elem(n);
+	dom(|| unsafe { ffi::html_dom_set_attr(e, name.as_ptr(), v.as_ptr()) });
+});
+host!(h_rm_attr, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let name = c(&arg_str(s, &a, 1));
+	let e = elem(n);
+	dom(|| unsafe { ffi::html_dom_remove_attr(e, name.as_ptr()) });
+});
+host!(h_attrs, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let mut out: Vec<v8::Local<v8::Value>> = Vec::new();
+	let mut i = 0;
+	loop {
+		let (mut np, mut nl, mut vp, mut vl) = (std::ptr::null(), 0usize, std::ptr::null(), 0usize);
+		if unsafe { ffi::vhn_attr_at(n, i, &mut np, &mut nl, &mut vp, &mut vl) } == 0 {
+			break;
+		}
+		let name = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(np as *const u8, nl) }).into_owned();
+		let val = if vl == 0 { String::new() } else { String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(vp as *const u8, vl) }).into_owned() };
+		out.push(v8::String::new(s, &name).unwrap().into());
+		out.push(v8::String::new(s, &val).unwrap().into());
+		i += 1;
+	}
+	let arr = v8::Array::new_with_elements(s, &out);
+	rv.set(arr.into());
+});
+host!(h_style_set, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let p = c(&arg_str(s, &a, 1));
+	let v = c(&arg_str(s, &a, 2));
+	let e = elem(n);
+	dom(|| unsafe { ffi::html_dom_set_style(e, p.as_ptr(), v.as_ptr()) });
+});
+host!(h_style_get, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let p = c(&arg_str(s, &a, 1));
+	let e = elem(n);
+	let v = dom(|| read_buf(|b, l| unsafe { ffi::html_dom_get_style(e, p.as_ptr(), b, l) })).unwrap_or_default();
+	ret_str(s, rv, &v);
+});
+host!(h_computed, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let p = c(&arg_str(s, &a, 1));
+	let e = elem(n);
+	match dom(|| read_buf(|b, l| unsafe { ffi::vibe_html_computed(e, p.as_ptr(), b, l) })) {
+		Some(v) => ret_str(s, rv, &v),
+		None => rv.set_null(),
+	}
+});
+
+// ---- queries
+
+host!(h_query_all, |s, a, rv| {
+	let root = arg_node(s, &a, 0);
+	let sel = c(&arg_str(s, &a, 1));
+	let first = a.get(2).is_true();
+	let ids = dom(|| {
+		let n = unsafe { ffi::vhn_query_all(root, sel.as_ptr(), std::ptr::null_mut(), 0) };
+		if n <= 0 {
+			return Vec::new();
+		}
+		let n = if first { n.min(1) } else { n };
+		let mut v = vec![std::ptr::null_mut(); n as usize];
+		let got = unsafe { ffi::vhn_query_all(root, sel.as_ptr(), v.as_mut_ptr(), n) };
+		v.truncate(got.min(n) as usize);
+		v
+	});
+	let v: Vec<f64> = ids.iter().map(|p| *p as usize as f64).collect();
+	ret_nums(s, rv, &v);
+});
+host!(h_matches, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let sel = c(&arg_str(s, &a, 1));
+	rv.set_bool(dom(|| unsafe { ffi::vhn_matches(n, sel.as_ptr()) }) != 0);
+});
+
+// ---- layout
+
+host!(h_rect, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let e = elem(n);
+	let mut r = ffi::Rect::default();
+	let ok = dom(|| unsafe { ffi::html_dom_get_rect(e, &mut r) });
+	if ok == 0 {
+		ret_nums(s, rv, &[0.0, 0.0, 0.0, 0.0, 0.0]);
+	} else {
+		ret_nums(s, rv, &[r.x as f64, r.y as f64, r.w as f64, r.h as f64, 1.0]);
+	}
+});
+host!(h_scroll, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let e = elem(n);
+	let mut sc = ffi::Scroll::default();
+	let ok = dom(|| unsafe { ffi::html_dom_get_scroll(e, &mut sc) });
+	ret_nums(s, rv, &[sc.left as f64, sc.top as f64, sc.width as f64, sc.height as f64, sc.client_w as f64, sc.client_h as f64, ok as f64]);
+});
+host!(h_set_scroll, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let (l, t) = (arg_num(s, &a, 1) as f32, arg_num(s, &a, 2) as f32);
+	let e = elem(n);
+	dom(|| unsafe { ffi::html_dom_set_scroll(e, l, t) });
+});
+host!(h_element_at, |s, a, rv| {
+	let (x, y) = (arg_num(s, &a, 0) as f32, arg_num(s, &a, 1) as f32);
+	ret_node(rv, dom(|| unsafe { ffi::vhn_from_elem(ffi::html_dom_element_at(x, y)) }));
+});
+host!(h_shown, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let e = elem(n);
+	rv.set_bool(dom(|| unsafe { ffi::html_dom_is_shown(e) }) != 0);
+});
+host!(h_viewport, |s, a, rv| {
+	let r = rt();
+	let (w, h) = r.viewport.get();
+	let (sw, sh) = r.screen.get();
+	let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8);
+	ret_nums(s, rv, &[w as f64, h as f64, r.dpr as f64, sw as f64, sh as f64, cores as f64]);
+});
+
+// ---- form state, focus
+
+host!(h_value, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let e = elem(n);
+	let v = dom(|| read_buf(|b, l| unsafe { ffi::html_dom_get_value(e, b, l) })).unwrap_or_default();
+	ret_str(s, rv, &v);
+});
+host!(h_set_value, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let v = c(&arg_str(s, &a, 1));
+	let e = elem(n);
+	dom(|| unsafe { ffi::html_dom_set_value(e, v.as_ptr()) });
+});
+host!(h_checked, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let e = elem(n);
+	rv.set_bool(dom(|| unsafe { ffi::html_dom_get_checked(e) }) != 0);
+});
+host!(h_set_checked, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let on = a.get(1).is_true() as c_int;
+	let e = elem(n);
+	dom(|| unsafe { ffi::html_dom_set_checked(e, on) });
+});
+host!(h_focus, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let e = elem(n);
+	dom(|| unsafe { ffi::html_dom_focus(e) });
+});
+host!(h_blur, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let e = elem(n);
+	dom(|| unsafe { ffi::html_dom_blur(e) });
+});
+host!(h_active, |s, a, rv| { ret_node(rv, dom(|| unsafe { ffi::vhn_from_elem(ffi::html_dom_active_element()) })) });
+host!(h_selection, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let e = elem(n);
+	let (mut st, mut en) = (0, 0);
+	let ok = dom(|| unsafe { ffi::html_dom_text_selection(e, &mut st, &mut en) });
+	ret_nums(s, rv, &[st as f64, en as f64, ok as f64]);
+});
+host!(h_set_selection, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let (st, en) = (arg_num(s, &a, 1) as c_int, arg_num(s, &a, 2) as c_int);
+	let e = elem(n);
+	dom(|| unsafe { ffi::html_dom_text_set_selection(e, st, en) });
+});
+
+// ---- canvas 2D
+
+fn canvas_key(n: Node) -> usize {
+	n as usize
+}
+
+fn with_canvas<R>(n: Node, f: impl FnOnce(&mut Canvas) -> R) -> Option<R> {
+	let r = rt();
+	let mut m = r.canvases.borrow_mut();
+	m.get_mut(&canvas_key(n)).map(f)
+}
+
+fn arg_mat(s: &mut v8::PinScope, a: &v8::FunctionCallbackArguments, i: i32) -> Mat {
+	let mut m = canvas::IDENTITY;
+	if let Ok(arr) = v8::Local::<v8::Array>::try_from(a.get(i)) {
+		for (k, slot) in m.iter_mut().enumerate() {
+			if let Some(v) = arr.get_index(s, k as u32) {
+				*slot = v.number_value(s).unwrap_or(0.0) as f32;
+			}
+		}
+	}
+	m
+}
+
+fn arg_color(s: &mut v8::PinScope, a: &v8::FunctionCallbackArguments, i: i32, alpha: f32) -> [f32; 4] {
+	let c = canvas::parse_color(&arg_str(s, a, i)).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+	[c[0] * alpha, c[1] * alpha, c[2] * alpha, c[3] * alpha]
+}
+
+host!(h_cv_size, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let (w, h) = (arg_num(s, &a, 1).max(0.0) as u32, arg_num(s, &a, 2).max(0.0) as u32);
+	let r = rt();
+	let mut m = r.canvases.borrow_mut();
+	match m.get_mut(&canvas_key(n)) {
+		Some(cv) => cv.resize(w, h),
+		None => {
+			m.insert(canvas_key(n), Canvas::new(w, h));
+		}
+	}
+});
+// (canvas, x, y, w, h, color, matrix, alpha, op)
+host!(h_cv_fill_rect, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let (x, y, w, h) = (arg_num(s, &a, 1) as f32, arg_num(s, &a, 2) as f32, arg_num(s, &a, 3) as f32, arg_num(s, &a, 4) as f32);
+	let alpha = arg_num(s, &a, 7) as f32;
+	let col = arg_color(s, &a, 5, alpha);
+	let m = arg_mat(s, &a, 6);
+	let op = canvas::op_from(&arg_str(s, &a, 8));
+	with_canvas(n, |cv| cv.fill_rect(x, y, w, h, &m, col, op));
+});
+host!(h_cv_clear_rect, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let (x, y, w, h) = (arg_num(s, &a, 1) as f32, arg_num(s, &a, 2) as f32, arg_num(s, &a, 3) as f32, arg_num(s, &a, 4) as f32);
+	let m = arg_mat(s, &a, 5);
+	with_canvas(n, |cv| cv.clear_rect(x, y, w, h, &m));
+});
+// (canvas, Float64Array path: [cmd, ...] in device px, color, fill(1)/stroke(0), evenodd, lineWidth(device px), alpha, op)
+// path commands: 0 moveTo x y, 1 lineTo x y, 2 close
+host!(h_cv_path, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let mut cmds: Vec<f64> = Vec::new();
+	if let Ok(arr) = v8::Local::<v8::Float64Array>::try_from(a.get(1)) {
+		cmds = vec![0.0; arr.length()];
+		let bytes = unsafe { std::slice::from_raw_parts_mut(cmds.as_mut_ptr() as *mut u8, cmds.len() * 8) };
+		arr.copy_contents(bytes);
+	}
+	let alpha = arg_num(s, &a, 6) as f32;
+	let col = arg_color(s, &a, 2, alpha);
+	let fill = a.get(3).is_true();
+	let evenodd = a.get(4).is_true();
+	let lw = arg_num(s, &a, 5) as f32;
+	let op = canvas::op_from(&arg_str(s, &a, 7));
+	let mut polys: Vec<(Vec<(f32, f32)>, bool)> = Vec::new();
+	let mut cur: Vec<(f32, f32)> = Vec::new();
+	let mut i = 0;
+	while i < cmds.len() {
+		match cmds[i] as i32 {
+			0 => {
+				if cur.len() > 1 {
+					polys.push((std::mem::take(&mut cur), false));
+				}
+				cur.clear();
+				cur.push((cmds.get(i + 1).copied().unwrap_or(0.0) as f32, cmds.get(i + 2).copied().unwrap_or(0.0) as f32));
+				i += 3;
+			}
+			1 => {
+				cur.push((cmds.get(i + 1).copied().unwrap_or(0.0) as f32, cmds.get(i + 2).copied().unwrap_or(0.0) as f32));
+				i += 3;
+			}
+			_ => {
+				if cur.len() > 1 {
+					let start = cur[0];
+					polys.push((std::mem::take(&mut cur), true));
+					cur.push(start);
+				}
+				i += 1;
+			}
+		}
+	}
+	if cur.len() > 1 {
+		polys.push((cur, false));
+	}
+	with_canvas(n, |cv| {
+		if fill {
+			let p: Vec<Vec<(f32, f32)>> = polys.into_iter().map(|p| p.0).collect();
+			cv.fill_polys(&p, col, evenodd, op);
+		} else {
+			cv.stroke_polys(&polys, lw, col, op);
+		}
+	});
+});
+// (canvas, srcKind 0 canvas / 1 image, srcId, sx, sy, sw, sh, dx, dy, dw, dh, matrix, alpha, smooth, op)
+host!(h_cv_draw, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let kind = arg_num(s, &a, 1) as i32;
+	let src_id = arg_num(s, &a, 2);
+	let mut v = [0f32; 8];
+	for (k, slot) in v.iter_mut().enumerate() {
+		*slot = arg_num(s, &a, 3 + k as i32) as f32;
+	}
+	let m = arg_mat(s, &a, 11);
+	let alpha = arg_num(s, &a, 12) as f32;
+	let smooth = a.get(13).is_true();
+	let op = canvas::op_from(&arg_str(s, &a, 14));
+	let r = rt();
+	let src: Option<(Vec<u8>, u32, u32)> = if kind == 1 {
+		r.images.borrow().get(&(src_id as u32)).map(|im| (im.px.clone(), im.w, im.h))
+	} else {
+		let key = src_id as usize;
+		if key == canvas_key(n) {
+			r.canvases.borrow().get(&key).map(|c| (c.px.clone(), c.w, c.h))
+		} else {
+			r.canvases.borrow().get(&key).map(|c| (c.px.clone(), c.w, c.h))
+		}
+	};
+	if let Some((px, w, h)) = src {
+		with_canvas(n, |cv| cv.draw_image(&px, w, h, [v[0], v[1], v[2], v[3]], [v[4], v[5], v[6], v[7]], &m, alpha, smooth, op));
+	}
+});
+// (canvas, Uint8ClampedArray, iw, ih, dx, dy, rx, ry, rw, rh)
+host!(h_cv_put, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let Some(data) = arg_bytes(&a, 1) else { return };
+	let mut v = [0i32; 8];
+	for (k, slot) in v.iter_mut().enumerate() {
+		*slot = arg_num(s, &a, 2 + k as i32) as i32;
+	}
+	with_canvas(n, |cv| cv.put_image_data(&data, v[0] as u32, v[1] as u32, v[2], v[3], v[4], v[5], v[6], v[7]));
+});
+host!(h_cv_get, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let (x, y, w, h) = (arg_num(s, &a, 1) as i32, arg_num(s, &a, 2) as i32, arg_num(s, &a, 3).max(0.0) as u32, arg_num(s, &a, 4).max(0.0) as u32);
+	let data = with_canvas(n, |cv| cv.get_image_data(x, y, w, h)).unwrap_or_else(|| vec![0; (w * h * 4) as usize]);
+	let u = new_u8(s, data);
+	rv.set(u.into());
+});
+// (canvas, text, x, y, font, color, align, baseline, matrix, alpha, op)
+host!(h_cv_text, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let t = arg_str(s, &a, 1);
+	let (x, y) = (arg_num(s, &a, 2) as f32, arg_num(s, &a, 3) as f32);
+	let spec = text::parse_font(&arg_str(s, &a, 4));
+	let alpha = arg_num(s, &a, 9) as f32;
+	let col = arg_color(s, &a, 5, alpha);
+	let align = arg_str(s, &a, 6);
+	let baseline = arg_str(s, &a, 7);
+	let m = arg_mat(s, &a, 8);
+	let op = canvas::op_from(&arg_str(s, &a, 10));
+	let (dx, dy) = canvas::apply(&m, x, y);
+	let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
+	let r = rt();
+	let mut pts: Vec<(i32, i32, u8)> = Vec::new();
+	dom(|| text::raster(&r.fonts, &spec, &t, dx, dy, scale, &align, &baseline, |px, py, cov| pts.push((px, py, cov))));
+	with_canvas(n, |cv| {
+		for (px, py, cov) in pts {
+			cv.coverage(px, py, cov, col, op);
+		}
+		cv.dirty = true;
+	});
+});
+host!(h_measure, |s, a, rv| {
+	let t = arg_str(s, &a, 0);
+	let spec = text::parse_font(&arg_str(s, &a, 1));
+	let r = rt();
+	let (w, asc, desc) = dom(|| text::measure(&r.fonts, &spec, &t));
+	ret_nums(s, rv, &[w as f64, asc as f64, desc as f64]);
+});
+host!(h_bind_surface, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let name = arg_str(s, &a, 1);
+	let r = rt();
+	let mut m = r.canvases.borrow_mut();
+	let cv = m.entry(canvas_key(n)).or_insert_with(|| Canvas::new(0, 0));
+	cv.surface = if name.is_empty() { None } else { Some(name) };
+	cv.surface_seq = u64::MAX;
+	cv.dirty = true;
+});
+host!(h_cv_drop, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	rt().canvases.borrow_mut().remove(&canvas_key(n));
+});
+
+// ---- images
+
+fn resolve_local(root: &Path, url: &str) -> Option<PathBuf> {
+	let u = url.split(['?', '#']).next().unwrap_or(url);
+	if let Some(p) = u.strip_prefix("file://") {
+		return Some(PathBuf::from(p));
+	}
+	if u.contains("://") || u.starts_with("data:") || u.starts_with("blob:") {
+		return None;
+	}
+	let rel = u.trim_start_matches('/');
+	let rel = percent_decode(rel);
+	Some(root.join(rel))
+}
+
+fn percent_decode(s: &str) -> String {
+	let b = s.as_bytes();
+	let mut out = Vec::with_capacity(b.len());
+	let mut i = 0;
+	while i < b.len() {
+		if b[i] == b'%' && i + 2 < b.len() {
+			if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+				out.push(v);
+				i += 3;
+				continue;
+			}
+		}
+		out.push(b[i]);
+		i += 1;
+	}
+	String::from_utf8_lossy(&out).into_owned()
+}
+
+fn store_image(img: canvas::Image) -> (u32, u32, u32) {
+	let r = rt();
+	let id = r.next_image.get() + 1;
+	r.next_image.set(id);
+	let (w, h) = (img.w, img.h);
+	r.images.borrow_mut().insert(id, Rc::new(img));
+	(id, w, h)
+}
+
+// (bytes) -> [id, w, h] or null
+host!(h_img_decode, |s, a, rv| {
+	let Some(b) = arg_bytes(&a, 0) else {
+		rv.set_null();
+		return;
+	};
+	let img = if b.starts_with(b"<svg") || b.starts_with(b"<?xml") { rasterize_svg(&b) } else { canvas::decode(&b) };
+	match img {
+		Some(img) => {
+			let (id, w, h) = store_image(img);
+			ret_nums(s, rv, &[id as f64, w as f64, h as f64]);
+		}
+		None => rv.set_null(),
+	}
+});
+host!(h_img_drop, |s, a, rv| {
+	let id = arg_num(s, &a, 0) as u32;
+	rt().images.borrow_mut().remove(&id);
+});
+
+unsafe extern "C" {
+	fn nsvgParse(input: *mut std::ffi::c_char, units: *const std::ffi::c_char, dpi: f32) -> *mut c_void;
+	fn nsvgDelete(img: *mut c_void);
+	fn nsvgCreateRasterizer() -> *mut c_void;
+	fn nsvgDeleteRasterizer(r: *mut c_void);
+	fn nsvgRasterize(r: *mut c_void, img: *mut c_void, tx: f32, ty: f32, scale: f32, dst: *mut u8, w: c_int, h: c_int, stride: c_int);
+}
+
+fn rasterize_svg(b: &[u8]) -> Option<canvas::Image> {
+	let mut src = b.to_vec();
+	src.push(0);
+	let units = c("px");
+	unsafe {
+		let img = nsvgParse(src.as_mut_ptr() as *mut _, units.as_ptr(), 96.0);
+		if img.is_null() {
+			return None;
+		}
+		// NSVGimage starts with float width, height
+		let wh = img as *const f32;
+		let (w, h) = ((*wh).ceil().max(1.0) as u32, (*wh.add(1)).ceil().max(1.0) as u32);
+		let mut px = vec![0u8; (w * h * 4) as usize];
+		let r = nsvgCreateRasterizer();
+		nsvgRasterize(r, img, 0.0, 0.0, 1.0, px.as_mut_ptr(), w as c_int, h as c_int, (w * 4) as c_int);
+		nsvgDeleteRasterizer(r);
+		nsvgDelete(img);
+		canvas::premultiply(&mut px);
+		Some(canvas::Image { w, h, px })
+	}
+}
+
+// ---- loop, misc
+
+host!(h_now, |s, a, rv| { rv.set_double(now_ms()) });
+host!(h_print, |s, a, rv| {
+	let lvl = arg_str(s, &a, 0);
+	let t = arg_str(s, &a, 1);
+	let name = &rt().shared.name;
+	if lvl.is_empty() { eprintln!("[{name}] {t}") } else { eprintln!("[{name}] {lvl}: {t}") }
+});
+host!(h_want_raf, |s, a, rv| {
+	rt().raf_wanted.set(true);
+});
+host!(h_utf8_encode, |s, a, rv| {
+	let t = arg_str(s, &a, 0);
+	let u = new_u8(s, t.into_bytes());
+	rv.set(u.into());
+});
+host!(h_utf8_decode, |s, a, rv| {
+	let b = arg_bytes(&a, 0).unwrap_or_default();
+	let st = v8::String::new_from_utf8(s, &b, v8::NewStringType::Normal).unwrap_or_else(|| v8::String::empty(s));
+	rv.set(st.into());
+});
+host!(h_latin1_decode, |s, a, rv| {
+	let b = arg_bytes(&a, 0).unwrap_or_default();
+	let st = v8::String::new_from_one_byte(s, &b, v8::NewStringType::Normal).unwrap_or_else(|| v8::String::empty(s));
+	rv.set(st.into());
+});
+host!(h_host, |s, a, rv| {
+	let name = arg_str(s, &a, 0);
+	let arg = arg_str(s, &a, 1);
+	let r = rt();
+	match r.shared.hosts.get(&name) {
+		Some(f) => {
+			let out = f(&arg);
+			ret_str(s, rv, &out);
+		}
+		None => rv.set_undefined(),
+	}
+});
+host!(h_emit, |s, a, rv| {
+	let name = arg_str(s, &a, 0);
+	let json = arg_str(s, &a, 1);
+	let r = rt();
+	let ev = match name.as_str() {
+		"pointerlock" => AppEvent::PointerLock(json == "true"),
+		"fullscreen" => AppEvent::Fullscreen(json == "true"),
+		"title" => AppEvent::Title(json),
+		_ => AppEvent::Emit { name, json },
+	};
+	r.shared.emit(ev);
+});
+host!(h_view, |s, a, rv| {
+	// (op 0 open/move, 1 close, id, x, y, w, h)
+	let op = arg_num(s, &a, 0) as i32;
+	let id = arg_str(s, &a, 1);
+	let (x, y, w, h) = (arg_num(s, &a, 2) as f32, arg_num(s, &a, 3) as f32, arg_num(s, &a, 4) as f32, arg_num(s, &a, 5) as f32);
+	let r = rt();
+	let ev = {
+		let mut views = r.shared.views.lock().unwrap();
+		if op == 1 {
+			views.retain(|v| v.id != id);
+			AppEvent::ViewClose { id }
+		} else if let Some(v) = views.iter_mut().find(|v| v.id == id) {
+			v.x = x;
+			v.y = y;
+			v.w = w;
+			v.h = h;
+			AppEvent::ViewMove { id, x, y, w, h }
+		} else {
+			views.push(super::View { id: id.clone(), x, y, w, h, frame: None });
+			AppEvent::ViewOpen { id, x, y, w, h }
+		}
+	};
+	r.view_dirty.set(true);
+	r.shared.emit(ev);
+});
+host!(h_storage_load, |s, a, rv| {
+	let t = std::fs::read_to_string(&rt().storage_path).unwrap_or_default();
+	ret_str(s, rv, &t);
+});
+host!(h_storage_save, |s, a, rv| {
+	let t = arg_str(s, &a, 0);
+	let p = rt().storage_path.clone();
+	if let Some(d) = p.parent() {
+		let _ = std::fs::create_dir_all(d);
+	}
+	let tmp = p.with_extension("tmp");
+	if std::fs::write(&tmp, t).is_ok() {
+		let _ = std::fs::rename(&tmp, &p);
+	}
+});
+host!(h_read_file, |s, a, rv| {
+	// synchronous local read (module loaders, ?raw imports): bytes or null
+	let url = arg_str(s, &a, 0);
+	let r = rt();
+	match resolve_local(&r.root, &url).and_then(|p| std::fs::read(p).ok()) {
+		Some(b) => {
+			let u = new_u8(s, b);
+			rv.set(u.into());
+		}
+		None => rv.set_null(),
+	}
+});
+// (url, method, headersJson, body|null) -> id; completion arrives as __vnFetchDone
+host!(h_fetch, |s, a, rv| {
+	let url = arg_str(s, &a, 0);
+	let method = arg_str(s, &a, 1);
+	let headers = arg_str(s, &a, 2);
+	let body = arg_bytes(&a, 3);
+	let r = rt();
+	let id = r.fetch_id.get() + 1;
+	r.fetch_id.set(id);
+	let tx = r.shared.tx.clone();
+	let root = r.root.clone();
+	std::thread::spawn(move || {
+		let res = do_fetch(id, &root, &url, &method, &headers, body);
+		let _ = tx.send(Input::FetchDone(res));
+	});
+	rv.set_double(id as f64);
+});
+
+fn do_fetch(id: u32, root: &Path, url: &str, method: &str, headers: &str, body: Option<Vec<u8>>) -> FetchResult {
+	if let Some(p) = resolve_local(root, url) {
+		return match std::fs::read(&p) {
+			Ok(b) => FetchResult { id, status: 200, headers: format!("{{\"content-type\":\"{}\"}}", mime(&p)), body: Some(b), error: None },
+			Err(_) => FetchResult { id, status: 404, headers: "{}".into(), body: Some(Vec::new()), error: None },
+		};
+	}
+	if !(url.starts_with("http://") || url.starts_with("https://")) {
+		return FetchResult { id, status: 0, headers: "{}".into(), body: None, error: Some(format!("unsupported URL {url}")) };
+	}
+	let dir = std::env::temp_dir();
+	let hfile = dir.join(format!("vn-fetch-{}-{id}.h", std::process::id()));
+	let mut cmd = std::process::Command::new("curl");
+	cmd.args(["-sS", "-L", "--max-time", "60", "-D"]).arg(&hfile).arg("-X").arg(if method.is_empty() { "GET" } else { method });
+	// headers JSON is a flat {"name":"value"} object from prelude.js
+	for pair in headers.trim_matches(|c| c == '{' || c == '}').split("\",\"") {
+		let kv: Vec<&str> = pair.trim_matches('"').splitn(2, "\":\"").collect();
+		if kv.len() == 2 && !kv[0].is_empty() {
+			cmd.arg("-H").arg(format!("{}: {}", kv[0], kv[1]));
+		}
+	}
+	let body_file = body.map(|b| {
+		let f = dir.join(format!("vn-fetch-{}-{id}.b", std::process::id()));
+		let _ = std::fs::write(&f, b);
+		f
+	});
+	if let Some(f) = &body_file {
+		cmd.arg("--data-binary").arg(format!("@{}", f.display()));
+	}
+	cmd.arg("--").arg(url);
+	let out = cmd.output();
+	let head = std::fs::read_to_string(&hfile).unwrap_or_default();
+	let _ = std::fs::remove_file(&hfile);
+	if let Some(f) = body_file {
+		let _ = std::fs::remove_file(f);
+	}
+	match out {
+		Ok(o) if o.status.success() => {
+			// the last response block (after redirects)
+			let block = head.split("\r\n\r\n").filter(|b| b.starts_with("HTTP/")).last().unwrap_or("");
+			let mut lines = block.lines();
+			let status = lines.next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse().ok()).unwrap_or(200);
+			let mut hj = String::from("{");
+			for l in lines {
+				if let Some((k, v)) = l.split_once(':') {
+					if hj.len() > 1 {
+						hj.push(',');
+					}
+					hj.push_str(&format!("{:?}:{:?}", k.trim().to_ascii_lowercase(), v.trim()));
+				}
+			}
+			hj.push('}');
+			FetchResult { id, status, headers: hj, body: Some(o.stdout), error: None }
+		}
+		Ok(o) => FetchResult { id, status: 0, headers: "{}".into(), body: None, error: Some(String::from_utf8_lossy(&o.stderr).trim().to_string()) },
+		Err(e) => FetchResult { id, status: 0, headers: "{}".into(), body: None, error: Some(e.to_string()) },
+	}
+}
+
+fn mime(p: &Path) -> &'static str {
+	match p.extension().and_then(|e| e.to_str()).unwrap_or("") {
+		"html" | "htm" => "text/html",
+		"css" => "text/css",
+		"js" | "mjs" => "text/javascript",
+		"json" => "application/json",
+		"png" => "image/png",
+		"jpg" | "jpeg" => "image/jpeg",
+		"gif" => "image/gif",
+		"svg" => "image/svg+xml",
+		"webp" => "image/webp",
+		"wasm" => "application/wasm",
+		"txt" => "text/plain",
+		_ => "application/octet-stream",
+	}
+}
+
+macro_rules! install_hosts {
+	($s:expr, $obj:expr, $($name:literal => $f:ident),* $(,)?) => {
+		$({
+			let func = v8::Function::new($s, $f).unwrap();
+			let k = v8::String::new($s, $name).unwrap();
+			$obj.set($s, k.into(), func.into());
+		})*
+	};
+}
+
+fn install(cs: &mut v8::PinScope, host: v8::Local<v8::Object>) {
+	install_hosts!(cs, host,
+		"document" => h_document,
+		"root" => h_root,
+		"head" => h_head,
+		"body" => h_body,
+		"type" => h_type,
+		"parent" => h_parent,
+		"first" => h_first,
+		"last" => h_last,
+		"next" => h_next,
+		"prev" => h_prev,
+		"children" => h_children,
+		"tag" => h_tag,
+		"ns" => h_ns,
+		"create" => h_create,
+		"createSvg" => h_create_svg,
+		"createText" => h_create_text,
+		"createComment" => h_create_comment,
+		"createFragment" => h_create_fragment,
+		"insert" => h_insert,
+		"detach" => h_detach,
+		"textGet" => h_text_get,
+		"textSet" => h_text_set,
+		"htmlGet" => h_html_get,
+		"htmlSet" => h_html_set,
+		"parse" => h_parse,
+		"clone" => h_clone,
+		"contains" => h_contains,
+		"connected" => h_connected,
+		"getAttr" => h_get_attr,
+		"setAttr" => h_set_attr,
+		"rmAttr" => h_rm_attr,
+		"attrs" => h_attrs,
+		"styleSet" => h_style_set,
+		"styleGet" => h_style_get,
+		"computed" => h_computed,
+		"queryAll" => h_query_all,
+		"matches" => h_matches,
+		"rect" => h_rect,
+		"scroll" => h_scroll,
+		"setScroll" => h_set_scroll,
+		"elementAt" => h_element_at,
+		"shown" => h_shown,
+		"viewport" => h_viewport,
+		"value" => h_value,
+		"setValue" => h_set_value,
+		"checked" => h_checked,
+		"setChecked" => h_set_checked,
+		"focus" => h_focus,
+		"blur" => h_blur,
+		"active" => h_active,
+		"selection" => h_selection,
+		"setSelection" => h_set_selection,
+		"cvSize" => h_cv_size,
+		"cvFillRect" => h_cv_fill_rect,
+		"cvClearRect" => h_cv_clear_rect,
+		"cvPath" => h_cv_path,
+		"cvDraw" => h_cv_draw,
+		"cvPut" => h_cv_put,
+		"cvGet" => h_cv_get,
+		"cvText" => h_cv_text,
+		"measure" => h_measure,
+		"bindSurface" => h_bind_surface,
+		"cvDrop" => h_cv_drop,
+		"imgDecode" => h_img_decode,
+		"imgDrop" => h_img_drop,
+		"now" => h_now,
+		"print" => h_print,
+		"wantRaf" => h_want_raf,
+		"utf8Encode" => h_utf8_encode,
+		"utf8Decode" => h_utf8_decode,
+		"latin1Decode" => h_latin1_decode,
+		"host" => h_host,
+		"emit" => h_emit,
+		"view" => h_view,
+		"storageLoad" => h_storage_load,
+		"storageSave" => h_storage_save,
+		"readFile" => h_read_file,
+		"fetch" => h_fetch,
+	);
+}
+
+// ---- engine events -> JS
+
+unsafe extern "C" fn event_hook(_user: *mut c_void, ev: *const c_void, target: Node, bubbles: c_int) -> c_int {
+	let Some(r) = try_rt() else { return 1 };
+	let ev = unsafe { &*(ev as *const ffi::HtmlEvent) };
+	let ty = unsafe { CStr::from_ptr(ev.kind) }.to_string_lossy().into_owned();
+	let value = if ev.value.is_null() { String::new() } else { unsafe { CStr::from_ptr(ev.value) }.to_string_lossy().into_owned() };
+	let key = r.key.borrow().clone();
+	let f = r.js_event.borrow().clone();
+	let Some(f) = f else { return 1 };
+	let res = with_js(&r, |s| {
+		let f = v8::Local::new(s, &f);
+		let args: Vec<v8::Local<v8::Value>> = vec![
+			v8::String::new(s, &ty).unwrap().into(),
+			v8::Number::new(s, target as usize as f64).into(),
+			v8::Number::new(s, ev.x as f64).into(),
+			v8::Number::new(s, ev.y as f64).into(),
+			v8::Number::new(s, ev.button as f64).into(),
+			v8::Number::new(s, ev.key as f64).into(),
+			v8::Number::new(s, ev.mods as f64).into(),
+			v8::String::new(s, &value).unwrap().into(),
+			v8::Boolean::new(s, ev.checked != 0).into(),
+			v8::Boolean::new(s, bubbles != 0).into(),
+			v8::String::new(s, &key.key).unwrap().into(),
+			v8::String::new(s, &key.code).unwrap().into(),
+			v8::Boolean::new(s, key.repeat).into(),
+		];
+		let recv = v8::undefined(s).into();
+		f.call(s, recv, &args).map(|v| v.boolean_value(s))
+	});
+	let ok = res.flatten().unwrap_or(true);
+	if ty == "keydown" && !ok {
+		r.keydown_prevented.set(true);
+	}
+	ok as c_int
+}
+
+/// Runs `f` in the app's context, reporting an uncaught exception. Safe to call from a host
+/// function or an engine event (it opens a callback scope on the isolate).
+fn with_js<R>(r: &Rt, f: impl for<'s, 'i> FnOnce(&mut v8::PinScope<'s, 'i>) -> R) -> Option<R> {
+	let iso = unsafe { &mut *r.iso };
+	v8::callback_scope!(unsafe cs, iso);
+	v8::scope!(let hs, cs);
+	let ctx = v8::Local::new(hs, &r.ctx);
+	let cs = &mut v8::ContextScope::new(hs, ctx);
+	v8::tc_scope!(let tc, cs);
+	let out = f(tc);
+	if tc.has_caught() {
+		let msg = exception_text(tc);
+		eprintln!("[{}] uncaught: {msg}", r.shared.name);
+		return None;
+	}
+	Some(out)
+}
+
+fn exception_text(tc: &mut v8::PinnedRef<'_, v8::TryCatch<v8::HandleScope>>) -> String {
+	let Some(exc) = tc.exception() else { return "unknown exception".into() };
+	let mut s = exc.to_rust_string_lossy(tc);
+	if let Some(stack) = tc.stack_trace() {
+		let st = stack.to_rust_string_lossy(tc);
+		if !st.is_empty() {
+			s = st;
+		}
+	}
+	s
+}
+
+fn microtasks(r: &Rt) {
+	let iso = unsafe { &mut *r.iso };
+	iso.perform_microtask_checkpoint();
+}
+
+fn call_global(r: &Rt, which: &RefCell<Option<v8::Global<v8::Function>>>, args: impl for<'s, 'i> FnOnce(&mut v8::PinScope<'s, 'i>) -> Vec<v8::Local<'s, v8::Value>>) -> Option<f64> {
+	let f = which.borrow().clone()?;
+	let out = with_js(r, |s| {
+		let f = v8::Local::new(s, &f);
+		let argv = args(s);
+		let recv = v8::undefined(s).into();
+		f.call(s, recv, &argv).and_then(|v| v.number_value(s))
+	});
+	microtasks(r);
+	out.flatten()
+}
+
+fn run_source(r: &Rt, name: &str, code: &str, module: bool) -> Result<(), String> {
+	let mut err: Option<String> = None;
+	with_js(r, |s| {
+		let src = v8::String::new(s, code).unwrap();
+		let nm = v8::String::new(s, name).unwrap();
+		if module {
+			let origin = v8::ScriptOrigin::new(s, nm.into(), 0, 0, false, 0, None, false, false, true, None);
+			let mut source = v8::script_compiler::Source::new(src, Some(&origin));
+			let Some(m) = v8::script_compiler::compile_module(s, &mut source) else {
+				err = Some(format!("{name}: syntax error"));
+				return;
+			};
+			MODULES.with(|mm| mm.borrow_mut().insert(m.get_identity_hash().get(), PathBuf::from(name)));
+			if m.instantiate_module(s, resolve_module) != Some(true) {
+				err = Some(format!("{name}: cannot instantiate"));
+				return;
+			}
+			let _ = m.evaluate(s);
+			if m.get_status() == v8::ModuleStatus::Errored {
+				let e = m.get_exception().to_rust_string_lossy(s);
+				err = Some(format!("{name}: {e}"));
+			}
+		} else {
+			let origin = v8::ScriptOrigin::new(s, nm.into(), 0, 0, false, 0, None, false, false, false, None);
+			if let Some(sc) = v8::Script::compile(s, src, Some(&origin)) {
+				sc.run(s);
+			}
+		}
+	})
+	.ok_or_else(|| format!("{name}: uncaught exception"))?;
+	microtasks(r);
+	err.map_or(Ok(()), Err)
+}
+
+fn resolve_module<'s>(context: v8::Local<'s, v8::Context>, specifier: v8::Local<'s, v8::String>, _attrs: v8::Local<'s, v8::FixedArray>, referrer: v8::Local<'s, v8::Module>) -> Option<v8::Local<'s, v8::Module>> {
+	v8::callback_scope!(unsafe scope, context);
+	let spec = specifier.to_rust_string_lossy(scope);
+	let base = MODULES.with(|m| m.borrow().get(&referrer.get_identity_hash().get()).cloned())?;
+	let path = base.parent()?.join(&spec);
+	let code = std::fs::read_to_string(&path).ok()?;
+	let src = v8::String::new(scope, &code)?;
+	let nm = v8::String::new(scope, &path.display().to_string())?;
+	let origin = v8::ScriptOrigin::new(scope, nm.into(), 0, 0, false, 0, None, false, false, true, None);
+	let mut source = v8::script_compiler::Source::new(src, Some(&origin));
+	let m = v8::script_compiler::compile_module(scope, &mut source)?;
+	MODULES.with(|mm| mm.borrow_mut().insert(m.get_identity_hash().get(), path));
+	Some(m)
+}
+
+// ---- GLFW key codes for DOM `code` values (vibe-html's key input is GLFW-numbered)
+
+fn glfw_key(code: &str, key: &str) -> i32 {
+	if let Some(l) = code.strip_prefix("Key") {
+		if l.len() == 1 {
+			return l.as_bytes()[0] as i32;
+		}
+	}
+	if let Some(d) = code.strip_prefix("Digit") {
+		if d.len() == 1 {
+			return d.as_bytes()[0] as i32;
+		}
+	}
+	if let Some(f) = code.strip_prefix('F') {
+		if let Ok(n) = f.parse::<i32>() {
+			if (1..=25).contains(&n) {
+				return 289 + n;
+			}
+		}
+	}
+	match code {
+		"Space" => 32,
+		"Quote" => 39,
+		"Comma" => 44,
+		"Minus" => 45,
+		"Period" => 46,
+		"Slash" => 47,
+		"Semicolon" => 59,
+		"Equal" => 61,
+		"BracketLeft" => 91,
+		"Backslash" => 92,
+		"BracketRight" => 93,
+		"Backquote" => 96,
+		"Escape" => 256,
+		"Enter" => 257,
+		"Tab" => 258,
+		"Backspace" => 259,
+		"Insert" => 260,
+		"Delete" => 261,
+		"ArrowRight" => 262,
+		"ArrowLeft" => 263,
+		"ArrowDown" => 264,
+		"ArrowUp" => 265,
+		"PageUp" => 266,
+		"PageDown" => 267,
+		"Home" => 268,
+		"End" => 269,
+		"CapsLock" => 280,
+		"NumpadEnter" => 335,
+		"ShiftLeft" => 340,
+		"ControlLeft" => 341,
+		"AltLeft" => 342,
+		"MetaLeft" => 343,
+		"ShiftRight" => 344,
+		"ControlRight" => 345,
+		"AltRight" => 346,
+		"MetaRight" => 347,
+		_ => {
+			let mut ch = key.chars();
+			match (ch.next(), ch.next()) {
+				(Some(c), None) => c.to_ascii_uppercase() as i32,
+				_ => 0,
+			}
+		}
+	}
+}
+
+// ---- the app thread
+
+fn storage_dir() -> PathBuf {
+	let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
+	base.join("vibebox/native")
+}
+
+fn get_fn(r: &Rt, name: &str) -> Option<v8::Global<v8::Function>> {
+	with_js(r, |s| {
+		let ctx = s.get_current_context();
+		let g = ctx.global(s);
+		let k = v8::String::new(s, name).unwrap();
+		let v = g.get(s, k.into())?;
+		let f = v8::Local::<v8::Function>::try_from(v).ok()?;
+		Some(v8::Global::new(s, f))
+	})
+	.flatten()
+}
+
+/// Puts changed canvas bitmaps and bound surfaces into the document. Holds the engine lock.
+fn sync_canvases(r: &Rt) {
+	let surfaces = r.shared.surfaces.lock().unwrap();
+	let mut m = r.canvases.borrow_mut();
+	for (key, cv) in m.iter_mut() {
+		let e = unsafe { ffi::vhn_elem(*key as Node) };
+		if e == 0 {
+			continue;
+		}
+		if let Some(name) = &cv.surface {
+			if let Some(sf) = surfaces.get(name) {
+				let b = sf.lock();
+				if b.seq != cv.surface_seq && b.w > 0 && b.h > 0 {
+					unsafe { ffi::html_dom_canvas_put(e, b.rgba.as_ptr(), b.w as c_int, b.h as c_int) };
+					cv.surface_seq = b.seq;
+				}
+			}
+			continue;
+		}
+		if cv.dirty && cv.w > 0 && cv.h > 0 {
+			let px = cv.straight();
+			unsafe { ffi::html_dom_canvas_put(e, px.as_ptr(), cv.w as c_int, cv.h as c_int) };
+			cv.dirty = false;
+		}
+	}
+}
+
+/// Renders every view when the document changed. Returns true when a frame was published.
+fn render(r: &Rt, force: bool) -> bool {
+	let t0 = Instant::now();
+	let views: Vec<(String, f32, f32, f32, f32, Option<Arc<Frame>>)> = r.shared.views.lock().unwrap().iter().map(|v| (v.id.clone(), v.x, v.y, v.w, v.h, v.frame.clone())).collect();
+	if views.is_empty() {
+		return false;
+	}
+	let mut out: Vec<(String, Frame)> = Vec::new();
+	let mut timings = ffi::Timings::default();
+	let drew = with_doc(r.doc, || {
+		sync_canvases(r);
+		unsafe { ffi::vibe_html_doc_update() };
+		let need = unsafe { ffi::vibe_html_doc_wants_frame() } != 0;
+		if !need && !force && !r.view_dirty.get() {
+			return false;
+		}
+		r.view_dirty.set(false);
+		let dpr = r.dpr;
+		let mut sum = ffi::Timings::default();
+		for (id, x, y, w, h, old) in &views {
+			let (pw, ph) = (((w * dpr).round() as u32).max(1), ((h * dpr).round() as u32).max(1));
+			// reuse the previous buffer when nobody holds that frame any more
+			let mut px = match old.clone().and_then(|f| Arc::try_unwrap(f).ok()) {
+				Some(f) if f.w == pw && f.h == ph => {
+					let mut v = f.rgba;
+					v.fill(0);
+					v
+				}
+				_ => vec![0u8; (pw * ph * 4) as usize],
+			};
+			unsafe { ffi::vibe_html_doc_render(px.as_mut_ptr(), pw as c_int, ph as c_int, (pw * 4) as c_int, x * dpr, y * dpr) };
+			let mut t = ffi::Timings::default();
+			unsafe { ffi::vibe_html_timings(&mut t) };
+			sum.restyle_ms += t.restyle_ms;
+			sum.layout_ms += t.layout_ms;
+			sum.paint_ms += t.paint_ms;
+			sum.raster_ms += t.raster_ms;
+			sum.dl_items = t.dl_items;
+			out.push((id.clone(), Frame { w: pw, h: ph, rgba: px, seq: 0, render_ms: 0.0, timings: t }));
+		}
+		timings = sum;
+		let cur = unsafe { CStr::from_ptr(ffi::vibe_html_doc_cursor()) }.to_string_lossy().into_owned();
+		if *r.cursor.borrow() != cur {
+			*r.cursor.borrow_mut() = cur.clone();
+			r.shared.emit(AppEvent::Cursor(cur));
+		}
+		true
+	});
+	if !drew {
+		return false;
+	}
+	let ms = t0.elapsed().as_secs_f64() * 1e3;
+	let seq = super::next_seq(&r.shared);
+	let ids: Vec<String> = {
+		let mut views = r.shared.views.lock().unwrap();
+		let mut ids = Vec::new();
+		for (id, mut f) in out {
+			f.seq = seq;
+			f.render_ms = ms;
+			if let Some(v) = views.iter_mut().find(|v| v.id == id) {
+				v.frame = Some(Arc::new(f));
+				ids.push(id);
+			}
+		}
+		ids
+	};
+	{
+		let mut st = r.shared.stats.lock().unwrap();
+		st.frames += 1;
+		st.last_render_ms = ms;
+		st.avg_render_ms = if st.frames == 1 { ms } else { st.avg_render_ms * 0.9 + ms * 0.1 };
+		st.max_render_ms = st.max_render_ms.max(ms);
+		st.timings = timings;
+	}
+	for id in ids {
+		r.shared.emit(AppEvent::Frame { view: id });
+	}
+	true
+}
+
+fn deliver_input(r: &Rt, i: Input, pending_input: &mut Option<Instant>) -> bool {
+	let dpr = r.dpr as f64;
+	match i {
+		Input::Quit => return false,
+		Input::Wake => {}
+		Input::MouseMove { x, y } => {
+			pending_input.get_or_insert_with(Instant::now);
+			with_doc(r.doc, || unsafe { ffi::vibe_html_doc_mouse_move(x as f64 * dpr, y as f64 * dpr) });
+		}
+		Input::MouseDelta { dx, dy } => {
+			pending_input.get_or_insert_with(Instant::now);
+			call_global(r, &r.js_state, |s| vec![v8::String::new(s, "mousedelta").unwrap().into(), v8::Number::new(s, dx as f64).into(), v8::Number::new(s, dy as f64).into()]);
+		}
+		Input::MouseButton { button, down, mods } => {
+			pending_input.get_or_insert_with(Instant::now);
+			with_doc(r.doc, || unsafe { ffi::vibe_html_doc_mouse_button(button as c_int, down as c_int, mods.bits()) });
+		}
+		Input::MouseLeave => {
+			with_doc(r.doc, || unsafe { ffi::vibe_html_doc_mouse_move(-1e6, -1e6) });
+		}
+		Input::Wheel { dx, dy } => {
+			pending_input.get_or_insert_with(Instant::now);
+			with_doc(r.doc, || unsafe { ffi::vibe_html_doc_scroll(-(dx as f64) / 53.0, -(dy as f64) / 53.0) });
+		}
+		Input::Key { down, key, code, mods, repeat } => {
+			pending_input.get_or_insert_with(Instant::now);
+			*r.key.borrow_mut() = KeyCtx { key: key.clone(), code: code.clone(), repeat };
+			r.keydown_prevented.set(false);
+			let k = glfw_key(&code, &key);
+			let action = if !down { 0 } else if repeat { 2 } else { 1 };
+			with_doc(r.doc, || unsafe { ffi::vibe_html_doc_key(k, 0, action, mods.bits()) });
+			// the character a keydown types, unless a listener cancelled the keydown
+			let mut chars = key.chars();
+			if down && !r.keydown_prevented.get() && !mods.ctrl && !mods.alt && !mods.meta {
+				if let (Some(ch), None) = (chars.next(), chars.next()) {
+					with_doc(r.doc, || unsafe { ffi::vibe_html_doc_char(ch as u32) });
+				}
+			}
+			*r.key.borrow_mut() = KeyCtx::default();
+		}
+		Input::Text(t) => {
+			pending_input.get_or_insert_with(Instant::now);
+			for ch in t.chars() {
+				with_doc(r.doc, || unsafe { ffi::vibe_html_doc_char(ch as u32) });
+			}
+		}
+		Input::Resize { width, height } => {
+			if !r.screen_explicit.get() {
+				r.screen.set((width, height));
+			}
+			r.viewport.set((width, height));
+			with_doc(r.doc, || unsafe { ffi::vibe_html_doc_resize((width as f32 * r.dpr).round() as c_int, (height as f32 * r.dpr).round() as c_int) });
+			if let Some(v) = r.shared.views.lock().unwrap().iter_mut().find(|v| v.id == "main") {
+				v.w = width as f32;
+				v.h = height as f32;
+			}
+			r.view_dirty.set(true);
+			call_global(r, &r.js_state, |s| vec![v8::String::new(s, "resize").unwrap().into(), v8::Number::new(s, width as f64).into(), v8::Number::new(s, height as f64).into()]);
+		}
+		Input::ScreenSize { width, height } => {
+			r.screen_explicit.set(true);
+			r.screen.set((width, height));
+			call_global(r, &r.js_state, |s| vec![v8::String::new(s, "screen").unwrap().into(), v8::Number::new(s, width as f64).into(), v8::Number::new(s, height as f64).into()]);
+		}
+		Input::PointerLockChanged(on) => {
+			call_global(r, &r.js_state, |s| vec![v8::String::new(s, "pointerlock").unwrap().into(), v8::Boolean::new(s, on).into()]);
+		}
+		Input::FullscreenChanged(on) => {
+			call_global(r, &r.js_state, |s| vec![v8::String::new(s, "fullscreen").unwrap().into(), v8::Boolean::new(s, on).into()]);
+		}
+		Input::Message { name, json } => {
+			call_global(r, &r.js_message, |s| vec![v8::String::new(s, &name).unwrap().into(), v8::String::new(s, &json).unwrap().into()]);
+		}
+		Input::Eval(code) => {
+			if let Err(e) = run_source(r, "eval", &code, false) {
+				eprintln!("[{}] {e}", r.shared.name);
+			}
+		}
+		Input::FetchDone(f) => {
+			call_global(r, &r.js_fetch, |s| {
+				let body: v8::Local<v8::Value> = match f.body {
+					Some(b) => new_u8(s, b).into(),
+					None => v8::null(s).into(),
+				};
+				vec![
+					v8::Number::new(s, f.id as f64).into(),
+					v8::Number::new(s, f.status as f64).into(),
+					v8::String::new(s, &f.headers).unwrap().into(),
+					body,
+					match &f.error {
+						Some(e) => v8::String::new(s, e).unwrap().into(),
+						None => v8::null(s).into(),
+					},
+				]
+			});
+		}
+	}
+	true
+}
+
+pub(super) fn run(spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -> Result<(), String> {
+	init_v8();
+	let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+	isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+	let root = std::fs::canonicalize(&spec.root).unwrap_or(spec.root.clone());
+	let dir = c(&root.to_string_lossy());
+	let html = c(&spec.html);
+	let doc = {
+		let d = with_doc(std::ptr::null_mut(), || {
+			unsafe { ffi::vibe_html_set_event_hook(Some(event_hook), std::ptr::null_mut()) };
+			unsafe { ffi::vibe_html_doc_open_html(dir.as_ptr(), html.as_ptr(), spec.width as c_int, spec.height as c_int, spec.dpr) }
+		});
+		if d.is_null() {
+			return Err(format!("vibe-html cannot open the document of {}", spec.name));
+		}
+		d
+	};
+	let context = {
+		v8::scope!(let hs, &mut isolate);
+		let context = v8::Context::new(hs, Default::default());
+		let cs = &mut v8::ContextScope::new(hs, context);
+		let global = context.global(cs);
+		let host = v8::Object::new(cs);
+		install(cs, host);
+		let k = v8::String::new(cs, "__vn").unwrap();
+		global.set(cs, k.into(), host.into());
+		v8::Global::new(cs, context)
+	};
+	let iso_ptr: *mut v8::Isolate = &mut *isolate;
+	let safe_name: String = spec.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+	let r = Rc::new(Rt {
+		doc,
+		iso: iso_ptr,
+		ctx: context,
+		js_event: RefCell::new(None),
+		js_tick: RefCell::new(None),
+		js_raf: RefCell::new(None),
+		js_fetch: RefCell::new(None),
+		js_message: RefCell::new(None),
+		js_state: RefCell::new(None),
+		shared: shared.clone(),
+		root: root.clone(),
+		fonts: crate::repo_root().join("public"),
+		dpr: spec.dpr,
+		canvases: RefCell::new(HashMap::new()),
+		images: RefCell::new(HashMap::new()),
+		next_image: Cell::new(0),
+		key: RefCell::new(KeyCtx::default()),
+		keydown_prevented: Cell::new(false),
+		fetch_id: Cell::new(0),
+		raf_wanted: Cell::new(false),
+		storage_path: spec.storage_dir.clone().unwrap_or_else(|| storage_dir().join(&safe_name)).join("localStorage.json"),
+		cursor: RefCell::new(String::new()),
+		view_dirty: Cell::new(true),
+		viewport: Cell::new((spec.width, spec.height)),
+		screen: Cell::new((spec.width, spec.height)),
+		screen_explicit: Cell::new(false),
+	});
+	RT.with(|s| *s.borrow_mut() = Some(r.clone()));
+	let result = (|| -> Result<(), String> {
+		let t0 = Instant::now();
+		run_source(&r, "vibenative:prelude.js", PRELUDE, false)?;
+		*r.js_event.borrow_mut() = get_fn(&r, "__vnEvent");
+		*r.js_tick.borrow_mut() = get_fn(&r, "__vnTick");
+		*r.js_raf.borrow_mut() = get_fn(&r, "__vnRaf");
+		*r.js_fetch.borrow_mut() = get_fn(&r, "__vnFetchDone");
+		*r.js_message.borrow_mut() = get_fn(&r, "__vnMessage");
+		*r.js_state.borrow_mut() = get_fn(&r, "__vnState");
+		let prelude_ms = t0.elapsed().as_secs_f64() * 1e3;
+		for p in &spec.scripts {
+			let code = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+			let module = p.extension().map(|e| e == "mjs").unwrap_or(false);
+			run_source(&r, &p.display().to_string(), &code, module)?;
+		}
+		call_global(&r, &r.js_state, |s| vec![v8::String::new(s, "loaded").unwrap().into()]);
+		if std::env::var_os("VIBENATIVE_VERBOSE").is_some() {
+			eprintln!("[{}] prelude {prelude_ms:.1} ms, scripts {:.1} ms", spec.name, t0.elapsed().as_secs_f64() * 1e3 - prelude_ms);
+		}
+		event_loop(&r, &rx, spec.refresh_hz.max(1.0));
+		Ok(())
+	})();
+	// globals and the document go before the isolate
+	RT.with(|s| s.borrow_mut().take());
+	let canvases = std::mem::take(&mut *r.canvases.borrow_mut());
+	drop(canvases);
+	drop(r);
+	with_doc(doc, || unsafe { ffi::vibe_html_doc_close(doc) });
+	drop(isolate);
+	result
+}
+
+fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64) {
+	let period = Duration::from_secs_f64(1.0 / hz);
+	let mut next_frame = Instant::now();
+	let mut pending_input: Option<Instant> = None;
+	let mut lat_n = 0u64;
+	loop {
+		// input first: everything queued since the last turn
+		loop {
+			match rx.try_recv() {
+				Ok(i) => {
+					if !deliver_input(r, i, &mut pending_input) {
+						return;
+					}
+					microtasks(r);
+				}
+				Err(std::sync::mpsc::TryRecvError::Empty) => break,
+				Err(_) => return,
+			}
+		}
+		// timers
+		let next_timer = call_global(r, &r.js_tick, |s| vec![v8::Number::new(s, now_ms()).into()]).unwrap_or(-1.0);
+		let now = Instant::now();
+		let mut frame_due = false;
+		if now >= next_frame {
+			let raf = r.raf_wanted.replace(false);
+			if raf {
+				call_global(r, &r.js_raf, |s| vec![v8::Number::new(s, now_ms()).into()]);
+			}
+			if render(r, false) {
+				if let Some(t) = pending_input.take() {
+					let ms = t.elapsed().as_secs_f64() * 1e3;
+					lat_n += 1;
+					let mut st = r.shared.stats.lock().unwrap();
+					st.last_input_to_frame_ms = ms;
+					st.avg_input_to_frame_ms = if lat_n == 1 { ms } else { st.avg_input_to_frame_ms * 0.9 + ms * 0.1 };
+				}
+			} else {
+				pending_input = None;
+			}
+			next_frame += period;
+			if next_frame < now {
+				next_frame = now + period;
+			}
+			frame_due = r.raf_wanted.get();
+		}
+		// sleep until input, the next timer, or the next frame when one is wanted
+		let busy = frame_due || r.raf_wanted.get() || with_doc(r.doc, || unsafe { ffi::vibe_html_doc_wants_frame() } != 0) || r.view_dirty.get();
+		let mut wait = Duration::from_secs(3600);
+		if busy {
+			wait = next_frame.saturating_duration_since(Instant::now());
+		}
+		if next_timer >= 0.0 {
+			let dt = (next_timer - now_ms()).max(0.0);
+			wait = wait.min(Duration::from_secs_f64(dt / 1e3));
+		}
+		if wait.is_zero() {
+			continue;
+		}
+		match rx.recv_timeout(wait) {
+			Ok(i) => {
+				if !deliver_input(r, i, &mut pending_input) {
+					return;
+				}
+				microtasks(r);
+			}
+			Err(RecvTimeoutError::Timeout) => {}
+			Err(RecvTimeoutError::Disconnected) => return,
+		}
+	}
+}

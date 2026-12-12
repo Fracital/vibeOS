@@ -1554,6 +1554,74 @@ void dom_append_text(Dom *dom, HtmlElem parent, const char *text, size_t len)
     mark_node(dom, n, DOM_DIRTY_CHILDREN | DOM_DIRTY_TEXT);
 }
 
+/* ---- node-level mutation (vh_node.c, the script DOM bridge) -------------- */
+/* Scripts keep references to nodes they removed and insert them again, so these move nodes
+ * without destroying them, and work on text and comment nodes as well as elements. */
+
+void dom_node_register(Dom *dom, lxb_dom_node_t *node)
+{
+    if (node != NULL) {
+        register_subtree(dom, node);
+    }
+}
+
+void dom_node_detach(Dom *dom, lxb_dom_node_t *node)
+{
+    lxb_dom_node_t *parent = node->parent;
+    lxb_dom_node_t *next = node->next;
+    const int is_elem = node->type == LXB_DOM_NODE_TYPE_ELEMENT;
+    if (parent == NULL) {
+        return;
+    }
+    if (is_elem && subtree_has_id(node)) {
+        dom->ids_stale = 1;
+    }
+    if (touches_style(node)) {
+        dom->style_epoch++;
+    }
+    lxb_dom_node_remove(node);
+    mark_node(dom, parent, DOM_DIRTY_CHILDREN | DOM_DIRTY_TEXT);
+    if (is_elem) {
+        mark_structural(dom, parent, next);
+    } else {
+        dom->any_dirty = 1;
+    }
+}
+
+void dom_node_insert(Dom *dom, lxb_dom_node_t *parent, lxb_dom_node_t *child, lxb_dom_node_t *before)
+{
+    if (child->parent != NULL) {
+        dom_node_detach(dom, child);
+    }
+    if (before != NULL && before->parent == parent) {
+        lxb_dom_node_insert_before(before, child);
+    } else {
+        lxb_dom_node_insert_child(parent, child);
+    }
+    after_insert(dom, child);
+}
+
+void dom_node_text_changed(Dom *dom, lxb_dom_node_t *text)
+{
+    if (text->parent == NULL) {
+        return;
+    }
+    if (text->parent->local_name == LXB_TAG_STYLE) {
+        dom->style_epoch++;
+    }
+    dom->any_dirty = 1;
+    mark_node(dom, text->parent, DOM_DIRTY_CHILDREN | DOM_DIRTY_TEXT);
+}
+
+lxb_dom_node_t *dom_node_parse_fragment(Dom *dom, lxb_dom_node_t *ctx, const char *html, size_t len)
+{
+    lxb_dom_node_t *frag = parse_fragment(dom, ctx, html, len);
+    if (frag != NULL) {
+        register_subtree(dom, frag);
+    }
+    return frag;
+}
+
 /* The element's outerHTML (lexbor's HTML serializer), malloc'd; e == 0: the whole document. Debug
  * tooling only (ui_scenario.c KRUNKNATIVE_SCENARIO_HTML). */
 char *dom_outer_html(Dom *dom, HtmlElem e)

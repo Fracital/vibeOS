@@ -52,6 +52,8 @@ add_library(vibe_html STATIC
     src/core/html_dom_core.c
     src/core/html_ui.c
     src/core/vibe_html.c
+    src/core/vh_node.c
+    src/core/vh_canvas_text.c
     src/third_party_impl.c)
 target_include_directories(vibe_html
     PUBLIC include

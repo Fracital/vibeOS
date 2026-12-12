@@ -54,6 +54,37 @@ typedef struct VibeHtmlTimings {
 } VibeHtmlTimings;
 void vibe_html_timings(VibeHtmlTimings *out);
 
+// ---- Documents: several pages alive at once, one per script app (vibeNative,
+// docs/VIBENATIVE_RUNTIME.md). Every call below and the DOM-ops API act on the selected
+// document. The engine is still single threaded: the caller serializes all calls.
+typedef struct VibeHtmlDoc VibeHtmlDoc;
+VibeHtmlDoc *vibe_html_doc_open(const char *html_path, int css_w, int css_h, float dpr);
+// The same with the markup given: `dir` is the base of its URLs ("/x.png" and "x.png" both
+// name dir/x.png).
+VibeHtmlDoc *vibe_html_doc_open_html(const char *dir, const char *html, int css_w, int css_h, float dpr);
+void vibe_html_doc_select(VibeHtmlDoc *doc);
+void vibe_html_doc_close(VibeHtmlDoc *doc);
+void vibe_html_doc_resize(int fb_w, int fb_h);       // device px
+void vibe_html_doc_update(void);                     // animations, observers (no timers: the runtime owns them)
+int vibe_html_doc_wants_frame(void);                 // 1: a render now draws something new
+// Renders the page region whose top left is (ox, oy) device px into px (w x h, cleared by the
+// caller): a view onto part of a large page.
+int vibe_html_doc_render(uint8_t *px, int w, int h, int stride, float ox, float oy);
+// Input in device px of the page; GLFW button, action (1 press, 0 release, 2 repeat), key
+// codes and modifier bits (1 Shift, 2 Control, 4 Alt, 8 Super).
+void vibe_html_doc_mouse_move(double x, double y);
+void vibe_html_doc_mouse_button(int button, int action, int mods);
+void vibe_html_doc_scroll(double dx, double dy);     // wheel clicks, positive dy = up
+void vibe_html_doc_key(int key, int scancode, int action, int mods);
+void vibe_html_doc_char(unsigned codepoint);
+const char *vibe_html_doc_cursor(void);              // CSS cursor name of the hovered element
+
+// Every DOM event the engine fires (click, mousedown, keydown, input, focus, wheel, ...) goes to
+// fn instead of the page's inline handlers: target is the lexbor node of the target element
+// (NULL: the document); ev is an HtmlEvent (html_dom.h). Returns 0 to prevent the default.
+typedef int (*VibeHtmlEventHook)(void *user, const void *ev, void *target, int bubbles);
+void vibe_html_set_event_hook(VibeHtmlEventHook fn, void *user);
+
 #ifdef __cplusplus
 }
 #endif

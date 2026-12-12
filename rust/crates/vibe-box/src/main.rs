@@ -21,6 +21,7 @@ mod chunkdisk;
 mod devtools;
 mod engine;
 mod legacy;
+mod native;
 mod snapcache;
 mod ui;
 mod vext;
@@ -561,6 +562,13 @@ fn main() -> ExitCode {
 			}
 		},
 		Some("list") => list(),
+		Some("native") => match native::main(&args[1..]) {
+			Ok(()) => ExitCode::SUCCESS,
+			Err(e) => {
+				eprintln!("vibebox native: {e}");
+				ExitCode::FAILURE
+			}
+		},
 		Some("ui") => match ui::main(&args[1..]) {
 			Ok(()) => ExitCode::SUCCESS,
 			Err(e) => {

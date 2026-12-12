@@ -2103,6 +2103,8 @@ void swb_begin(SwBackend *b, const SwSurface *target, float device_scale) {
     b->root.w = target->w;
     b->root.h = target->h;
     b->root.stride = target->stride;
+    b->root.ox = target->ox;
+    b->root.oy = target->oy;
     b->target = b->root;
     b->xform = dl_mat2d_identity();
     b->n_xform = 0;
@@ -2227,7 +2229,7 @@ void swb_submit(SwBackend *b, const DisplayList *list) {
         w->lazy_resolver_user = b->lazy_resolver_user;
         memcpy(w->gamma, b->gamma, sizeof(w->gamma));
         w->in_frame = 0;
-        const SwSurface surf = {b->root.px, b->root.w, b->root.h, b->root.stride};
+        const SwSurface surf = {b->root.px, b->root.w, b->root.h, b->root.stride, b->root.ox, b->root.oy};
         swb_begin(w, &surf, b->scale);
         jobs[t] = (BandJob){w, list, &next_band, bands, SWB_BAND_ROWS};
         if (t == 0) continue;   // band 0's worker runs on this thread

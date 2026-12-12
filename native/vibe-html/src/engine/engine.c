@@ -2384,6 +2384,8 @@ static void engine_destroy(Engine *g)
 
 /* Creates the engine for <ui_dir><page> and makes it current (g_engine) while it
  * loads; NULL (and g_engine NULL) on failure. */
+static const char *g_page_source;
+
 static Engine *engine_create(const char *ui_dir, const char *page, const int width, const int height)
 {
     Engine *g = calloc(1, sizeof(Engine));
@@ -2418,9 +2420,16 @@ static Engine *engine_create(const char *ui_dir, const char *page, const int wid
     }
     vlog("ui dir %s, viewport %dx%d, display %.0f Hz", g->ui_dir, g->fb_w, g->fb_h, g->display_hz);
 
-    /* document */
+    /* document: the page file, or markup a script runtime handed over (engine_doc_create_html) */
     size_t html_len = 0;
-    char *html = read_ui_file(g, g->page, &html_len);
+    char *html = NULL;
+    if (g_page_source) {
+        html_len = strlen(g_page_source);
+        html = malloc(html_len + 1);
+        if (html) memcpy(html, g_page_source, html_len + 1);
+    } else {
+        html = read_ui_file(g, g->page, &html_len);
+    }
     if (!html) goto fail;
     g->dom = dom_create();
     if (!g->dom || dom_load_html(g->dom, html, html_len) != 0) {
@@ -2587,6 +2596,96 @@ void html_ui_backend_fini(void)
     g_base = NULL;
     g_engine = NULL;
     css_property_registry_clear();   /* @property rules of the pages' sheets */
+}
+
+/* Several documents (vibe_html_doc_*, one per script app): each is a full Engine; the
+ * process-wide state the cascade and value parser read (viewport, @media environment, the ch/ex
+ * font hook, the cascade's animation hook) belongs to the selected one and is re-applied on
+ * every switch. The caller serializes all calls (the engine is not thread safe). */
+Engine *engine_doc_create(const char *ui_dir, const char *page, const int width, const int height)
+{
+    Engine *prev = g_engine;
+    Engine *g = engine_create(ui_dir, page, width, height);
+    g_engine = prev;
+    if (prev) engine_doc_select(prev);
+    return g;
+}
+
+/* The same with the page's markup given (base for its URLs: ui_dir + page). */
+Engine *engine_doc_create_html(const char *ui_dir, const char *page, const char *html, const int width, const int height)
+{
+    g_page_source = html;
+    Engine *g = engine_doc_create(ui_dir, page, width, height);
+    g_page_source = NULL;
+    return g;
+}
+
+void engine_doc_select(Engine *g)
+{
+    g_engine = g;
+    if (!g) return;
+    css_values_set_viewport(g->vw, g->vh);
+    CssMediaEnv env = *css_media_env();
+    env.width = g->vw;
+    env.height = g->vh;
+    css_media_set_env(&env);
+    css_values_set_font_ratio_fn(layout_font_unit_ratios, g->text);
+    cascade_bind(g);
+}
+
+void engine_doc_destroy(Engine *g)
+{
+    if (!g) return;
+    Engine *prev = g_engine == g ? NULL : g_engine;
+    g_engine = g;
+    engine_destroy(g);
+    g_engine = prev;
+    if (prev) engine_doc_select(prev);
+}
+
+/* vh_node.c: `node` (any type) is about to leave its parent but stays alive, so a script can
+ * insert it again. Its boxes go (layout reads box->node), and an element subtree stops being
+ * hovered, focused, animated or captured, as on removal. */
+void engine_node_detaching(Engine *g, lxb_dom_node_t *node)
+{
+    if (!g || !node || !node->parent) return;
+    const HtmlElem parent = dom_node_elem(g->dom, node->parent);
+    if (node->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+        const HtmlElem e = dom_node_elem(g->dom, node);
+        if (e) {
+            engine_before_remove(g, e, 1);
+            return;
+        }
+    }
+    if (g->tree) layout_nodes_removed(g->tree, node, 1);
+    if (parent) engine_children_changed(g, parent);
+    else g->need_rebuild = 1;
+}
+
+/* vh_node.c: `node`'s child list or text changed in place (insertion, Text.data). */
+void engine_node_changed(Engine *g, lxb_dom_node_t *node)
+{
+    if (!g || !node) return;
+    const HtmlElem e = dom_node_elem(g->dom, node);
+    if (e) engine_children_changed(g, e);
+    else g->need_rebuild = 1;
+}
+
+/* 1 when the next render would draw something new: a DOM, style or layout change, a running
+ * animation or transition (anim ticks mark styles dirty), a widget's caret blink. A script
+ * runtime skips the raster of idle documents with it. */
+int engine_wants_frame(Engine *g)
+{
+    if (!g || !g->dom) return 0;
+    if (g->need_paint || g->need_layout || g->need_rebuild || g->structure_dirty || g->observe_pending) return 1;
+    if (dom_any_style_dirty(g->dom) || dom_style_epoch(g->dom) != g->style_epoch) return 1;
+    if (g->anim_count) return 1;
+    if (g->widgets) {
+        const double now = engine_now_ms();
+        const double wake = widgets_next_repaint_ms(g->widgets, now);
+        if (wake >= 0.0 && wake <= now) return 1;
+    }
+    return 0;
 }
 
 static void engine_apply_size(Engine *g, int width, int height);

@@ -813,11 +813,28 @@ static int dispatch_element_listeners(EventSystem *es, const HtmlElem *chain, in
     return result;
 }
 
+static EventsScriptHook g_script_hook;
+static void *g_script_hook_user;
+
+void events_set_script_hook(EventsScriptHook fn, void *user)
+{
+    g_script_hook = fn;
+    g_script_hook_user = user;
+}
+
 static int fire_ex(EventSystem *es, HtmlElem target, const char *type, int key, int button, int bubbles)
 {
     HtmlElem chain[EV_MAX_CHAIN];
     int n = 0;
     int result = 1;
+    /* a script runtime (vibeNative) dispatches the DOM event itself, with capture and bubbling
+     * through its own listeners; its answer decides the default action */
+    if (g_script_hook) {
+        if (target && !alive(es, target)) return 1;
+        HtmlEvent ev;
+        fill_event(es, &ev, type, target, key, button);
+        return g_script_hook(g_script_hook_user, &ev, target ? dom_elem_node(es->dom, target) : NULL, bubbles);
+    }
     if (target) {
         if (!alive(es, target)) return 1;
         n = bubbles ? build_chain(es, target, chain) : (chain[0] = target, 1);
@@ -1292,7 +1309,8 @@ int events_key(EventSystem *es, int key, int scancode, int action, int mods)
         int r = fire_ex(es, 0, type, key, 0, 0);
         return r == 0;
     }
-    if (action != EV_RELEASE && key == EV_KEY_ESCAPE) {
+    /* a script runtime sees Escape like any key: browsers do not blur a field on it */
+    if (action != EV_RELEASE && key == EV_KEY_ESCAPE && !g_script_hook) {
         focus_set(es, 0);
         /* A text field keeps its Escape (it only blurs). A switch / button / link that kept the
          * focus after a click does not: the key goes on to the window listener as if nothing

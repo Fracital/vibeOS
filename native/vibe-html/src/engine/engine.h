@@ -72,6 +72,20 @@ void engine_before_remove(Engine *g, HtmlElem e, int include_root);
 void engine_children_changed(Engine *g, HtmlElem e);
 /* Before dom_append()/insert moves an attached element to a new parent. */
 void engine_before_move(Engine *g, HtmlElem e);
+
+/* Several live documents (core/vibe_html.c vibe_html_doc_*): create one (the selected engine is
+ * kept), make one current, destroy one. */
+Engine *engine_doc_create(const char *ui_dir, const char *page, int width, int height);
+Engine *engine_doc_create_html(const char *ui_dir, const char *page, const char *html, int width, int height);
+void engine_doc_select(Engine *g);
+void engine_doc_destroy(Engine *g);
+/* core/vh_node.c: a node of any type leaves its parent alive (call before dom_node_detach), or
+ * its text was rewritten in place (call before dom_node_text_changed). */
+void engine_node_detaching(Engine *g, lxb_dom_node_t *node);
+/* core/vh_node.c: `node`'s child list changed (after dom_node_insert into it). */
+void engine_node_changed(Engine *g, lxb_dom_node_t *node);
+/* 1 when a render now would change pixels (dirty DOM/style/layout, animations, caret). */
+int engine_wants_frame(Engine *g);
 /* html_dom_canvas_put: a <canvas>'s bitmap (straight RGBA8, row 0 on top), w x h px.
  * Uploaded as a texture the paint of the canvas box draws; 0 on failure. */
 int engine_canvas_put(Engine *g, HtmlElem e, const unsigned char *rgba, int w, int h);

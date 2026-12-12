@@ -276,6 +276,12 @@ typedef struct EventSystem {
     uint8_t in_after_layout;
 } EventSystem;
 
+/* Every event the engine fires goes to `fn` instead of the inline handlers and listeners
+ * (process-wide; NULL restores them). target is the element's node, NULL for the document.
+ * Returns 0 when the default action is prevented. */
+typedef int (*EventsScriptHook)(void *user, const HtmlEvent *ev, lxb_dom_node_t *target, int bubbles);
+void events_set_script_hook(EventsScriptHook fn, void *user);
+
 void events_init(EventSystem *es, Dom *dom, const EventsHost *host);
 void events_fini(EventSystem *es);
 void events_set_widget_hooks(EventSystem *es, const EventsWidgetHooks *hooks);

@@ -92,7 +92,7 @@ pub fn ensure_bundle(force: bool) -> Result<PathBuf, String> {
 	Ok(bundle)
 }
 
-fn init_v8() {
+pub(crate) fn init_v8() {
 	V8_INIT.get_or_init(|| {
 		START.get_or_init(Instant::now);
 		let platform = v8::new_default_platform(0, false).make_shared();

@@ -191,6 +191,16 @@ size_t dom_map_text(Dom *dom, HtmlElem root, const char *skip_selector, DomTextM
 /* Appends a text node (createTextNode + appendChild). */
 void dom_append_text(Dom *dom, HtmlElem parent, const char *text, size_t len);
 
+/* Node-level mutation for the script DOM bridge (core/vh_node.c): nodes of any type move without
+ * being destroyed, so a script can hold a removed node and insert it again. */
+void dom_node_register(Dom *dom, lxb_dom_node_t *node);          /* handles for a cloned / parsed subtree */
+void dom_node_detach(Dom *dom, lxb_dom_node_t *node);            /* removeChild, node kept */
+void dom_node_insert(Dom *dom, lxb_dom_node_t *parent, lxb_dom_node_t *child, lxb_dom_node_t *before); /* before NULL: append */
+void dom_node_text_changed(Dom *dom, lxb_dom_node_t *text);      /* Text.data was rewritten */
+/* Parses `html` with `ctx` as the context element; the returned fragment root (registered,
+ * detached) holds the parsed nodes as its children. */
+lxb_dom_node_t *dom_node_parse_fragment(Dom *dom, lxb_dom_node_t *ctx, const char *html, size_t len);
+
 /* ---- attributes -------------------------------------------------------- */
 
 /* Returns NULL when absent.  The pointer is NUL-terminated and owned by the

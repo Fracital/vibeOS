@@ -25,6 +25,7 @@ typedef struct SwSurfaceTag {
     uint8_t *px;        // premultiplied RGBA8, row 0 at the top
     int w, h;
     int stride;         // bytes per row
+    float ox, oy;       // device px of the page at the surface's top left (a region render)
 } SwSurface;
 
 typedef struct {
