@@ -828,8 +828,16 @@ impl Vga {
 
 	/// Records the BDA baselines that out8 or import_state left pending. Every method that
 	/// gets RAM calls this first; the machine may also call it after restoring RAM.
+	#[inline]
 	pub fn sync_bda(&mut self, ram: &[u8]) {
 		self.bda_char_height = ram[BDA_VIDEO_CHAR_HEIGHT];
+		if self.bda_pos_pending || self.bda_shape_pending {
+			self.sync_bda_pending(ram);
+		}
+	}
+
+	#[cold]
+	fn sync_bda_pending(&mut self, ram: &[u8]) {
 		if self.bda_pos_pending {
 			self.bda_pos_pending = false;
 			let page = (ram[BDA_ACTIVE_PAGE] & 7) as usize;
@@ -998,6 +1006,41 @@ impl Vga {
 		ram[BDA_CURSOR_SHAPE] = 0x0E;
 		ram[BDA_CURSOR_SHAPE + 1] = 0x0D;
 		self.bda_char_height = 16;
+	}
+
+	/// Bulk guest read in 0xA0000..0xBFFFF: copies directly from RAM in text and chained
+	/// modes without per-byte register checks.
+	#[inline]
+	pub fn read_mem_slice(&mut self, ram: &[u8], addr: u32, buf: &mut [u8]) {
+		if self.bda_pos_pending || self.bda_shape_pending {
+			self.sync_bda(ram);
+		}
+		if addr >= 0xB0000 || (!self.is_text_font_plane_access() && !self.is_planar_mode() && !self.is_unchained256()) {
+			let s = addr as usize;
+			buf.copy_from_slice(&ram[s..s + buf.len()]);
+			return;
+		}
+		for (i, b) in buf.iter_mut().enumerate() {
+			*b = self.read_mem(ram, addr + i as u32);
+		}
+	}
+
+	/// Bulk guest write in 0xA0000..0xBFFFF: copies directly into RAM in text and chained
+	/// modes without per-byte register checks or RGBA conversion.
+	#[inline]
+	pub fn write_mem_slice(&mut self, ram: &mut [u8], addr: u32, data: &[u8]) {
+		if self.bda_pos_pending || self.bda_shape_pending {
+			self.sync_bda(ram);
+		}
+		self.dirty = true;
+		if addr >= 0xB0000 || (!self.is_text_font_plane_access() && !self.is_planar_mode() && !self.is_unchained256()) {
+			let s = addr as usize;
+			ram[s..s + data.len()].copy_from_slice(data);
+			return;
+		}
+		for (i, &b) in data.iter().enumerate() {
+			self.write_mem(ram, addr + i as u32, b);
+		}
 	}
 
 	/// Guest read in 0xA0000..0xBFFFF.
@@ -1389,8 +1432,8 @@ impl Vga {
 	}
 
 	/// The 16 attribute colors through color plane enable, P5:4 select, color select and the
-	/// DAC mask, shared by text and planar modes.
-	fn pal16(&self, dac32: &[u32; 256]) -> [u32; 16] {
+	/// DAC mask, shared by text and planar modes. Resolves only the 16 referenced DAC entries.
+	fn pal16(&self) -> [u32; 16] {
 		let plane_enable = self.attr_regs[0x12] & 0x0F;
 		let p54s = self.attr_regs[0x10] & 0x80 != 0;
 		let select_hi = (self.attr_regs[0x14] & 0x0C) << 4;
@@ -1398,8 +1441,8 @@ impl Vga {
 		let mut out = [0u32; 16];
 		for (c, o) in out.iter_mut().enumerate() {
 			let raw = self.attr_palette[c & plane_enable as usize] & 0x3F;
-			let idx = (if p54s { (raw & 0x0F) | select_full } else { raw | select_hi }) & self.dac_mask;
-			*o = dac32[idx as usize];
+			let idx = ((if p54s { (raw & 0x0F) | select_full } else { raw | select_hi }) & self.dac_mask) as usize;
+			*o = rgba(dac6_to_8(self.dac[idx * 3]), dac6_to_8(self.dac[idx * 3 + 1]), dac6_to_8(self.dac[idx * 3 + 2]));
 		}
 		out
 	}
@@ -1491,7 +1534,7 @@ impl Vga {
 				// EGA/VGA 16-color planar (0Dh/0Eh/10h/12h)
 				let stride = self.width as usize >> 3;
 				FrameKind::Planar {
-					pal16: self.pal16(&self.dac32()),
+					pal16: self.pal16(),
 					stride,
 					row_stride: if self.crtc_regs[0x13] > 0 { self.crtc_regs[0x13] as usize * 2 } else { stride },
 					start: self.start_addr() as usize,
@@ -1542,8 +1585,7 @@ impl Vga {
 
 	fn prepare_text(&mut self, ram: &[u8], now_ms: f64) -> (u32, u32) {
 		let (cols, rows, cw, chh) = self.sync_text_dimensions();
-		let dac32 = self.dac32();
-		let pal16 = self.pal16(&dac32);
+		let pal16 = self.pal16();
 
 		let page = (ram[BDA_ACTIVE_PAGE] & 7) as usize;
 		let bda_col = ram[BDA_CURSOR_POS + page * 2];

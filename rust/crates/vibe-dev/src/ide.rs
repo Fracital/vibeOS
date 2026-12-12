@@ -439,7 +439,7 @@ impl IdeController {
 
 	fn ensure_buf(&mut self, n: usize) {
 		if self.buf.len() < n {
-			self.buf = vec![0; n];
+			self.buf.resize(n, 0);
 		}
 	}
 
@@ -823,13 +823,9 @@ impl IdeController {
 			}
 			let take = c.left.min(len - done);
 			if to_guest {
-				for i in 0..take {
-					ctx.mem.w8(c.addr.wrapping_add(i as u32), buf[done + i]);
-				}
+				ctx.mem.write(c.addr, &buf[done..done + take]);
 			} else {
-				for i in 0..take {
-					buf[done + i] = ctx.mem.r8(c.addr.wrapping_add(i as u32));
-				}
+				ctx.mem.read(c.addr, &mut buf[done..done + take]);
 			}
 			c.addr = c.addr.wrapping_add(take as u32);
 			c.left -= take;
@@ -846,6 +842,30 @@ impl IdeController {
 		let mut remaining = self.dma_sectors as usize;
 		let mut short = false;
 		while remaining > 0 {
+			if cursor.left == 0 && !Self::next_prd(ctx, &mut cursor) {
+				short = true;
+				break;
+			}
+			// Fast path: transfer full sectors directly between disk and guest RAM without
+			// copying through the scratch buffer.
+			let direct_sectors = (cursor.left / SECTOR).min(remaining);
+			if direct_sectors > 0 {
+				let bytes = direct_sectors * SECTOR;
+				let addr = cursor.addr as usize;
+				if addr.checked_add(bytes).is_some_and(|end| end <= ctx.mem.ram.len()) {
+					let drive = self.drives[slot].as_mut().unwrap();
+					if to_guest {
+						read_drive(drive, lba, direct_sectors, &mut ctx.mem.ram[addr..addr + bytes]);
+					} else {
+						write_drive(drive, lba, &ctx.mem.ram[addr..addr + bytes]);
+					}
+					cursor.addr = cursor.addr.wrapping_add(bytes as u32);
+					cursor.left -= bytes;
+					lba += direct_sectors as u64;
+					remaining -= direct_sectors;
+					continue;
+				}
+			}
 			let n = remaining.min(DMA_CHUNK_SECTORS);
 			let bytes = n * SECTOR;
 			self.ensure_buf(bytes);
@@ -1098,6 +1118,14 @@ impl IdeController {
 	/// registers inside this controller (no second bus decode).
 	pub fn in16(&mut self, ctx: &mut DevCtx, port: u16) -> u16 {
 		if port == self.base_port {
+			if self.dir == Dir::Read && self.offset + 2 <= self.length {
+				let v = u16::from_le_bytes([self.buf[self.offset], self.buf[self.offset + 1]]);
+				self.offset += 2;
+				if self.offset >= self.length {
+					self.finish_read(ctx);
+				}
+				return v;
+			}
 			let lo = self.read_data(ctx) as u16;
 			let hi = self.read_data(ctx) as u16;
 			return lo | hi << 8;
@@ -1107,6 +1135,14 @@ impl IdeController {
 
 	pub fn out16(&mut self, ctx: &mut DevCtx, port: u16, v: u16) {
 		if port == self.base_port {
+			if self.dir == Dir::Write && self.offset + 2 <= self.length {
+				self.buf[self.offset..self.offset + 2].copy_from_slice(&v.to_le_bytes());
+				self.offset += 2;
+				if self.offset >= self.length {
+					self.finish_write(ctx);
+				}
+				return;
+			}
 			self.write_data(ctx, v as u8);
 			self.write_data(ctx, (v >> 8) as u8);
 			return;
@@ -1117,6 +1153,19 @@ impl IdeController {
 
 	pub fn in32(&mut self, ctx: &mut DevCtx, port: u16) -> u32 {
 		if port == self.base_port {
+			if self.dir == Dir::Read && self.offset + 4 <= self.length {
+				let v = u32::from_le_bytes([
+					self.buf[self.offset],
+					self.buf[self.offset + 1],
+					self.buf[self.offset + 2],
+					self.buf[self.offset + 3],
+				]);
+				self.offset += 4;
+				if self.offset >= self.length {
+					self.finish_read(ctx);
+				}
+				return v;
+			}
 			let mut v = 0u32;
 			for i in 0..4 {
 				v |= (self.read_data(ctx) as u32) << (i * 8);
@@ -1128,6 +1177,14 @@ impl IdeController {
 
 	pub fn out32(&mut self, ctx: &mut DevCtx, port: u16, v: u32) {
 		if port == self.base_port {
+			if self.dir == Dir::Write && self.offset + 4 <= self.length {
+				self.buf[self.offset..self.offset + 4].copy_from_slice(&v.to_le_bytes());
+				self.offset += 4;
+				if self.offset >= self.length {
+					self.finish_write(ctx);
+				}
+				return;
+			}
 			for i in 0..4 {
 				self.write_data(ctx, (v >> (i * 8)) as u8);
 			}

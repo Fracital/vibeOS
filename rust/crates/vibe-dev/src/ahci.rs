@@ -69,6 +69,8 @@ pub struct AhciController {
 	ncq_error: Option<NcqError>,
 	halted: bool,
 	remapped: bool,
+	/// Reusable scratch buffer for unaligned or out-of-RAM PRDT transfers.
+	scratch: Vec<u8>,
 }
 
 impl Default for AhciController {
@@ -122,6 +124,7 @@ impl AhciController {
 			ncq_error: None,
 			halted: false,
 			remapped: false,
+			scratch: Vec::new(),
 		}
 	}
 
@@ -315,9 +318,7 @@ impl AhciController {
 		f[9] = (lba >> 32) as u8;
 		f[12] = count as u8;
 		f[13] = (count >> 8) as u8;
-		for (i, b) in f.iter().enumerate() {
-			ctx.mem.w8(base.wrapping_add(i as u32), *b);
-		}
+		ctx.mem.write(base, &f);
 	}
 
 	fn write_pio_setup(&self, ctx: &mut DevCtx, status: u8, error: u8, count: u32) {
@@ -333,9 +334,7 @@ impl AhciController {
 		f[15] = status;
 		f[16] = count as u8;
 		f[17] = (count >> 8) as u8;
-		for (i, b) in f.iter().enumerate() {
-			ctx.mem.w8(base.wrapping_add(i as u32), *b);
-		}
+		ctx.mem.write(base, &f);
 	}
 
 	fn identify(&self) -> [u8; SECTOR] {
@@ -384,17 +383,86 @@ impl AhciController {
 			let dbc = ctx.mem.r32(ent.wrapping_add(12));
 			let len = ((dbc & 0x3F_FFFF) + 1) as usize;
 			let n = len.min(src.len() - written);
-			for j in 0..n {
-				ctx.mem.w8(dba.wrapping_add(j as u32), src[written + j]);
-			}
+			ctx.mem.write(dba, &src[written..written + n]);
 			written += n;
 			i += 1;
 		}
 		written as u32
 	}
 
-	fn read_prdt(ctx: &mut DevCtx, ctba: u32, prdtl: u32, total: usize) -> Vec<u8> {
-		let mut out = vec![0u8; total];
+	fn total_sectors(&self) -> u64 {
+		self.device.as_ref().map(|d| d.size_bytes() / SECTOR as u64).unwrap_or(0)
+	}
+
+	fn read_disk_into(&mut self, lba: u64, count: usize, dest: &mut [u8]) {
+		let bytes = count * SECTOR;
+		self.device.as_mut().unwrap().read_sectors_into(lba, count, &mut dest[..bytes]);
+		if !self.cow_overlay.is_empty() {
+			for i in 0..count {
+				if let Some(s) = self.cow_overlay.get(&(lba + i as u64)) {
+					let off = i * SECTOR;
+					let n = s.len().min(SECTOR).min(bytes.saturating_sub(off));
+					dest[off..off + n].copy_from_slice(&s[..n]);
+				}
+			}
+		}
+	}
+
+	/// Reads `count` sectors from `lba` into the PRDT entries at `ctba`. Sector-aligned
+	/// in-RAM entries read directly into guest RAM with zero intermediate allocation or copy;
+	/// unaligned or out-of-RAM remainders reuse `self.scratch`.
+	fn read_disk_to_prdt(&mut self, ctx: &mut DevCtx, ctba: u32, prdtl: u32, lba: u64, count: usize) -> u32 {
+		let total = count * SECTOR;
+		let mut written = 0usize;
+		let mut i = 0;
+		while i < prdtl && written < total {
+			let ent = ctba.wrapping_add(0x80 + i * 16);
+			let dba = ctx.mem.r32(ent) & 0xFFFF_FFFE;
+			let dbc = ctx.mem.r32(ent.wrapping_add(12));
+			let len = ((dbc & 0x3F_FFFF) + 1) as usize;
+			let n = len.min(total - written);
+			if written % SECTOR == 0 && n >= SECTOR && n % SECTOR == 0 {
+				let addr = dba as usize;
+				if addr.checked_add(n).is_some_and(|end| end <= ctx.mem.ram.len()) {
+					let sectors = n / SECTOR;
+					self.read_disk_into(lba + (written / SECTOR) as u64, sectors, &mut ctx.mem.ram[addr..addr + n]);
+					written += n;
+					i += 1;
+					continue;
+				}
+			}
+			// Fallback: read the remaining sectors into the reusable scratch buffer and scatter.
+			let start_sector = written / SECTOR;
+			let rem_sectors = count - start_sector;
+			let rem_bytes = rem_sectors * SECTOR;
+			if self.scratch.len() < rem_bytes {
+				self.scratch.resize(rem_bytes, 0);
+			}
+			let mut scratch = std::mem::take(&mut self.scratch);
+			self.read_disk_into(lba + start_sector as u64, rem_sectors, &mut scratch[..rem_bytes]);
+			let mut off = written - start_sector * SECTOR;
+			while i < prdtl && off < rem_bytes {
+				let ent = ctba.wrapping_add(0x80 + i * 16);
+				let dba = ctx.mem.r32(ent) & 0xFFFF_FFFE;
+				let dbc = ctx.mem.r32(ent.wrapping_add(12));
+				let len = ((dbc & 0x3F_FFFF) + 1) as usize;
+				let take = len.min(rem_bytes - off);
+				ctx.mem.write(dba, &scratch[off..off + take]);
+				off += take;
+				written += take;
+				i += 1;
+			}
+			self.scratch = scratch;
+			break;
+		}
+		written as u32
+	}
+
+	/// Writes `count` sectors to `lba` from the PRDT entries at `ctba`. Sector-aligned in-RAM
+	/// entries write directly from guest RAM; unaligned remainders or short PRDTs reuse
+	/// `self.scratch` (zero-padded to `count * SECTOR`).
+	fn write_disk_from_prdt(&mut self, ctx: &mut DevCtx, ctba: u32, prdtl: u32, lba: u64, count: usize) -> u32 {
+		let total = count * SECTOR;
 		let mut copied = 0usize;
 		let mut i = 0;
 		while i < prdtl && copied < total {
@@ -403,31 +471,49 @@ impl AhciController {
 			let dbc = ctx.mem.r32(ent.wrapping_add(12));
 			let len = ((dbc & 0x3F_FFFF) + 1) as usize;
 			let n = len.min(total - copied);
-			for j in 0..n {
-				out[copied + j] = ctx.mem.r8(dba.wrapping_add(j as u32));
-			}
-			copied += n;
-			i += 1;
-		}
-		out
-	}
-
-	fn total_sectors(&self) -> u64 {
-		self.device.as_ref().map(|d| d.size_bytes() / SECTOR as u64).unwrap_or(0)
-	}
-
-	fn read_disk(&mut self, lba: u64, count: usize) -> Vec<u8> {
-		let mut data = self.device.as_mut().unwrap().read_sectors(lba, count);
-		if !self.cow_overlay.is_empty() {
-			for i in 0..count {
-				if let Some(s) = self.cow_overlay.get(&(lba + i as u64)) {
-					let off = i * SECTOR;
-					let n = s.len().min(SECTOR).min(data.len().saturating_sub(off));
-					data[off..off + n].copy_from_slice(&s[..n]);
+			if copied % SECTOR == 0 && n >= SECTOR && n % SECTOR == 0 {
+				let addr = dba as usize;
+				if addr.checked_add(n).is_some_and(|end| end <= ctx.mem.ram.len()) {
+					self.write_disk(lba + (copied / SECTOR) as u64, &ctx.mem.ram[addr..addr + n]);
+					copied += n;
+					i += 1;
+					continue;
 				}
 			}
+			let start_sector = copied / SECTOR;
+			let rem_bytes = total - start_sector * SECTOR;
+			if self.scratch.len() < rem_bytes {
+				self.scratch.resize(rem_bytes, 0);
+			}
+			let mut scratch = std::mem::take(&mut self.scratch);
+			scratch[..rem_bytes].fill(0);
+			let mut off = copied - start_sector * SECTOR;
+			while i < prdtl && off < rem_bytes {
+				let ent = ctba.wrapping_add(0x80 + i * 16);
+				let dba = ctx.mem.r32(ent) & 0xFFFF_FFFE;
+				let dbc = ctx.mem.r32(ent.wrapping_add(12));
+				let len = ((dbc & 0x3F_FFFF) + 1) as usize;
+				let take = len.min(rem_bytes - off);
+				ctx.mem.read(dba, &mut scratch[off..off + take]);
+				off += take;
+				i += 1;
+			}
+			self.write_disk(lba + start_sector as u64, &scratch[..rem_bytes]);
+			self.scratch = scratch;
+			copied = total;
+			break;
 		}
-		data
+		if copied < total {
+			let rem_bytes = total - copied;
+			if self.scratch.len() < rem_bytes {
+				self.scratch.resize(rem_bytes, 0);
+			}
+			let mut scratch = std::mem::take(&mut self.scratch);
+			scratch[..rem_bytes].fill(0);
+			self.write_disk(lba + (copied / SECTOR) as u64, &scratch[..rem_bytes]);
+			self.scratch = scratch;
+		}
+		total as u32
 	}
 
 	fn write_disk(&mut self, lba: u64, data: &[u8]) {
@@ -542,13 +628,9 @@ impl AhciController {
 					break;
 				}
 				if cmd == 0x60 {
-					let data = self.read_disk(lba48, n);
-					transferred = Self::write_prdt(ctx, ctba, prdtl, &data);
+					transferred = self.read_disk_to_prdt(ctx, ctba, prdtl, lba48, n);
 				} else {
-					let bytes = n * SECTOR;
-					let data = Self::read_prdt(ctx, ctba, prdtl, bytes);
-					self.write_disk(lba48, &data);
-					transferred = bytes as u32;
+					transferred = self.write_disk_from_prdt(ctx, ctba, prdtl, lba48, n);
 				}
 				ctx.mem.w32(hdr.wrapping_add(4), transferred);
 				let tag_bit = 1u32 << tag;
@@ -571,8 +653,7 @@ impl AhciController {
 						status = 0x51;
 						error = ATA_ERR_IDNF;
 					} else {
-						let data = self.read_disk(lba28, count28);
-						transferred = Self::write_prdt(ctx, ctba, prdtl, &data);
+						transferred = self.read_disk_to_prdt(ctx, ctba, prdtl, lba28, count28);
 					}
 				}
 				0x24 | 0x29 | 0x25 => {
@@ -581,8 +662,7 @@ impl AhciController {
 						status = 0x51;
 						error = ATA_ERR_IDNF;
 					} else {
-						let data = self.read_disk(lba48, count48);
-						transferred = Self::write_prdt(ctx, ctba, prdtl, &data);
+						transferred = self.read_disk_to_prdt(ctx, ctba, prdtl, lba48, count48);
 					}
 				}
 				0x30 | 0xC5 | 0xCA => {
@@ -591,10 +671,7 @@ impl AhciController {
 						status = 0x51;
 						error = ATA_ERR_IDNF;
 					} else {
-						let total_bytes = count28 * SECTOR;
-						let data = Self::read_prdt(ctx, ctba, prdtl, total_bytes);
-						self.write_disk(lba28, &data);
-						transferred = total_bytes as u32;
+						transferred = self.write_disk_from_prdt(ctx, ctba, prdtl, lba28, count28);
 					}
 				}
 				0x34 | 0x39 | 0x35 => {
@@ -603,10 +680,7 @@ impl AhciController {
 						status = 0x51;
 						error = ATA_ERR_IDNF;
 					} else {
-						let total_bytes = count48 * SECTOR;
-						let data = Self::read_prdt(ctx, ctba, prdtl, total_bytes);
-						self.write_disk(lba48, &data);
-						transferred = total_bytes as u32;
+						transferred = self.write_disk_from_prdt(ctx, ctba, prdtl, lba48, count48);
 					}
 				}
 				0x2F => {

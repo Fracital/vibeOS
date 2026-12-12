@@ -685,7 +685,8 @@ impl Bios {
 				cpu.read_linear(hw, buf, &mut sig);
 				let vbe2 = &sig == b"VBE2";
 				let len = if vbe2 { 512 } else { 256 };
-				let mut b = vec![0u8; len];
+				let mut b = [0u8; 512];
+				let b = &mut b[..len];
 				b[0..4].copy_from_slice(b"VESA");
 				b[4..6].copy_from_slice(&0x0200u16.to_le_bytes());
 				b[6..10].copy_from_slice(&0xC000_0100u32.to_le_bytes());
@@ -1107,13 +1108,19 @@ impl Bios {
 				return;
 			}
 			let high_end = ram_size.min(0xE000_0000);
-			let mut e: Vec<(u64, u64, u32)> = vec![(0, 0x9FC00, 1), (0x9FC00, 1024, 2), (0xA0000, 0x60000, 2)];
+			let mut e = [(0u64, 0u64, 0u32); 5];
+			e[0] = (0, 0x9FC00, 1);
+			e[1] = (0x9FC00, 1024, 2);
+			e[2] = (0xA0000, 0x60000, 2);
+			let mut e_len = 3;
 			if high_end > 0x100000 {
-				e.push((0x100000, high_end - 0x100000, 1));
+				e[e_len] = (0x100000, high_end - 0x100000, 1);
+				e_len += 1;
 			}
-			e.push((0xE000_0000, 0x2000_0000, 2));
+			e[e_len] = (0xE000_0000, 0x2000_0000, 2);
+			e_len += 1;
 			let idx = cpu.gpr[BX] as u32 as usize;
-			if idx >= e.len() {
+			if idx >= e_len {
 				Self::set_cf(cpu, hw, true);
 				return;
 			}
@@ -1126,7 +1133,7 @@ impl Bios {
 			hw.ram[dst..dst + 20].copy_from_slice(&b);
 			cpu.gpr[AX] = 0x534D_4150;
 			cpu.gpr[CX] = 20;
-			cpu.gpr[BX] = if idx + 1 < e.len() { idx as u64 + 1 } else { 0 };
+			cpu.gpr[BX] = if idx + 1 < e_len { idx as u64 + 1 } else { 0 };
 			Self::set_cf(cpu, hw, false);
 			return;
 		}

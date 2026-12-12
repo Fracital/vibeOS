@@ -400,7 +400,22 @@ impl Hw {
 	/// Routes everything the devices raised since the last call: ISA lines to the 8259 pair
 	/// and the I/O APIC, HPET comparators, I/O APIC deliveries and IPIs to the local APIC,
 	/// local APIC EOIs back to the I/O APIC, and ACPI power events.
+	#[inline]
 	pub fn service(&mut self) {
+		if self.irq.events.is_empty()
+			&& self.chip.irq_out.raise == 0
+			&& self.ioapic.delivered.is_empty()
+			&& self.lapic.eois.is_empty()
+			&& self.lapic.ipis.is_empty()
+			&& self.acpi_pm.events.is_empty()
+		{
+			return;
+		}
+		self.service_slow();
+	}
+
+	#[cold]
+	fn service_slow(&mut self) {
 		loop {
 			let mut busy = false;
 			for e in std::mem::take(&mut self.irq.events) {
@@ -484,10 +499,14 @@ impl Hw {
 			return;
 		}
 		self.now_ns += ns;
-		self.hpet.tick_ns(&mut self.irq, ns as f64);
+		if self.hpet.is_enabled() {
+			self.hpet.tick_ns(&mut self.irq, ns as f64);
+		}
 		self.acpi_pm.clock_ns = self.now_ns as f64;
 		self.acpi_pm.read_pm_timer(&mut self.irq);
-		self.lapic.tick_cycles(apic_cycles);
+		if self.lapic.timer_current_count != 0 {
+			self.lapic.tick_cycles(apic_cycles);
+		}
 		if self.inport_mouse.is_listening() {
 			let isr = self.chip.pic[0].isr;
 			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
@@ -640,6 +659,10 @@ impl Bus for Hw {
 			buf.copy_from_slice(&self.ram[s..s + buf.len()]);
 			return true;
 		}
+		if a >= 0xA0000 && a + buf.len() as u64 <= 0xC0000 && (a >= 0xB0000 || !self.svga.banked_enabled()) {
+			self.vga.read_mem_slice(&self.ram, a as u32, buf);
+			return true;
+		}
 		let lfb = self.svga.lfb_base as u64;
 		if a >= lfb && a + buf.len() as u64 <= lfb + self.svga.vram.len() as u64 {
 			self.svga.lfb_read((a - lfb) as u32, buf);
@@ -669,6 +692,10 @@ impl Bus for Hw {
 			let s = a as usize;
 			self.ram[s..s + data.len()].copy_from_slice(data);
 			self.note_code_write(a, data.len());
+			return true;
+		}
+		if a >= 0xA0000 && a + data.len() as u64 <= 0xC0000 && (a >= 0xB0000 || !self.svga.banked_enabled()) {
+			self.vga.write_mem_slice(&mut self.ram, a as u32, data);
 			return true;
 		}
 		let lfb = self.svga.lfb_base as u64;
@@ -1371,18 +1398,48 @@ impl Machine {
 		self.board.hw.lapic.cr8 = if self.cpu.mode == Mode::Bits64 { (self.cpu.sys.cr8 & 0xF) as u8 } else { 0 };
 	}
 
+	/// Fast check for whether the 8259 pair, local APIC IRR, or Hyper-V assist page could
+	/// have a pending interrupt, avoiding the 8-word IRR scan on every block boundary.
+	#[inline]
+	fn has_any_irq_candidate(&self) -> bool {
+		let hw = &self.board.hw;
+		if (hw.chip.pic[0].irr | hw.chip.pic[1].irr) != 0 {
+			return true;
+		}
+		if hw.lapic.assist.is_some() {
+			return true;
+		}
+		if hw.lapic.is_enabled() {
+			let irr = &hw.lapic.irr;
+			if (irr[0] | irr[1] | irr[2] | irr[3] | irr[4] | irr[5] | irr[6] | irr[7]) != 0 {
+				return true;
+			}
+		}
+		false
+	}
+
 	/// An unmasked interrupt is waiting at the local APIC or the 8259 pair.
+	#[inline]
 	fn irq_pending(&mut self) -> bool {
+		if !self.has_any_irq_candidate() {
+			return false;
+		}
 		self.sync_cr8();
 		let hw = &mut self.board.hw;
 		hw.chip.has_pending_irq() || hw.lapic.has_pending_interrupt(&mut hw.ram)
 	}
 
 	/// Cpu16.deliverPendingIrq: a local APIC vector of 16 or above goes first, then the 8259.
+	#[inline]
 	fn deliver_irq(&mut self) -> bool {
-		if !self.cpu.interruptible() {
+		if !self.has_any_irq_candidate() || !self.cpu.interruptible() {
 			return false;
 		}
+		self.deliver_irq_slow()
+	}
+
+	#[cold]
+	fn deliver_irq_slow(&mut self) -> bool {
 		self.sync_cr8();
 		let apic_vec = {
 			let hw = &mut self.board.hw;
@@ -1407,6 +1464,36 @@ impl Machine {
 			return true;
 		}
 		false
+	}
+
+	/// Adaptive instruction batch size for run loops: 16,384 when no short timer (< 50 us)
+	/// is armed and no device IRQ is pending, clamping to any imminent timer deadline down
+	/// to the 4,096 base slice.
+	#[inline]
+	fn adaptive_slice(&self) -> u64 {
+		const BASE_SLICE: u64 = 4096;
+		const BURST_SLICE: u64 = 16_384;
+		if self.has_any_irq_candidate() || self.board.hw.wake || !self.board.hw.irq.events.is_empty() {
+			return BASE_SLICE;
+		}
+		let hw = &self.board.hw;
+		let mut slice = BURST_SLICE;
+		if let Some(c) = hw.lapic.next_timer_deadline_cycles() {
+			if c < 5_000.0 {
+				return BASE_SLICE;
+			}
+			slice = slice.min(c as u64);
+		}
+		if let Some(hpet_ns) = hw.hpet.next_deadline_ns() {
+			if hpet_ns < 50_000.0 {
+				return BASE_SLICE;
+			}
+			slice = slice.min((hpet_ns / 10.0) as u64);
+		}
+		if hw.chip.pit.ticks_to_fire() < 60 {
+			return BASE_SLICE;
+		}
+		slice.max(BASE_SLICE)
 	}
 
 	/// Runs up to `n` instructions (or until the CPU halts with nothing to wake it), through
@@ -1543,7 +1630,8 @@ impl Machine {
 					continue;
 				}
 			}
-			instr += self.run_slice(4096);
+			let slice = self.adaptive_slice();
+			instr += self.run_slice(slice);
 			if self.board.hw.reset_requested {
 				break;
 			}
@@ -1599,7 +1687,8 @@ impl Machine {
 				}
 				break;
 			}
-			instr += self.run_slice((max - instr).min(4096));
+			let slice = self.adaptive_slice();
+			instr += self.run_slice((max - instr).min(slice));
 			if self.board.hw.reset_requested {
 				break;
 			}
@@ -1613,15 +1702,16 @@ impl Machine {
 		let t0 = Instant::now();
 		let mut done = 0;
 		while done < n {
-			let k = self.run_slice((n - done).min(4096));
+			let slice = self.adaptive_slice();
+			let k = self.run_slice((n - done).min(slice));
 			done += k;
 			let pit_ticks = (k / 1000).max(1) as i64;
 			let chip = &mut self.board.hw.chip;
 			if chip.pit.tick(pit_ticks) {
 				chip.raise_irq(0);
 				chip.tick_rtc();
+				self.board.hw.service();
 			}
-			self.board.hw.service();
 			if std::mem::take(&mut self.board.hw.wake) {
 				self.cpu.sys.halted = false;
 			}
@@ -1855,8 +1945,13 @@ impl Machine {
 	}
 
 	/// Polls guest cursor suppression (modern CURSOR+ACON blanking and legacy queue hiding).
+	/// Skipped during real-mode, pre-paging early boot, and text-mode frames where no
+	/// Windows win32k guest cursor exists.
 	pub fn poll_cursor_suppression(&mut self, root: Option<&Root>) -> Option<ModernCursorShape> {
 		let hw = &mut self.board.hw;
+		if !self.cpu.sys.protected() || !self.cpu.sys.paging() || (!hw.svga.is_enabled() && hw.vga.is_text_mode()) {
+			return None;
+		}
 		self.mouse_engine.poll_cursor_suppression(&mut hw.ram, root)
 	}
 
@@ -2136,5 +2231,84 @@ mod tests {
 		m.board.bios.callback(&mut m.cpu, &mut m.board.hw, crate::bios::CB_INT15);
 		assert_eq!(m.cpu.rflags & 1, 0);
 		assert_eq!(m.board.hw.ram[0x3000] & 0x80, 0x80);
+	}
+
+	#[test]
+	fn adaptive_slice_cursor_skip_and_direct_dma_fast_paths() {
+		let ram_size = 0x20_0000usize;
+		let ram = vec![0u8; ram_size];
+		let vram = vec![0u8; 16 << 20];
+		let planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+		let seed_meta = serde_json::json!({
+			"version": 1,
+			"cpu": {
+				"regs": [0, 0, 0, 0, 0x7C00u32, 0, 0, 0],
+				"eip": 0x7C00u32,
+				"eflags": 0x202u32,
+				"mmu": { "cr0": 0x10, "cr2": 0, "cr3": 0, "cr4": 0 },
+				"gdtr": { "base": 0, "limit": 0xFFFF },
+				"idtr": { "base": 0, "limit": 0x3FF },
+				"ldtr": { "selector": 0, "base": 0, "limit": 0, "access": 0 },
+				"tr": { "selector": 0, "base": 0, "limit": 0, "access": 0, "type": 0 },
+				"sregs": [0, 0, 0, 0, 0, 0],
+				"segCache": [],
+				"dr": [0, 0, 0, 0, 0, 0, 0, 0],
+				"msrs": [],
+				"halted": false,
+				"irqInhibit": false,
+				"apicId": 0,
+				"cpuCount": 1,
+				"cycles": 1000,
+				"cpl": 0,
+			},
+			"memory": { "ramSize": ram_size, "a20Enabled": true },
+			"vga": {},
+			"svga": { "lfbBase": 0xE000_0000u32, "mmioBase": 0xFEBF_1000u32 },
+			"pci": { "configAddress": 0, "devices": [] },
+			"bios": {},
+		});
+		let seed_vds = snapshot::serialize(&seed_meta, &ram, &vram, &planes).unwrap();
+		let mut disk_img = vec![0u8; 512 * 32];
+		for (i, b) in disk_img.iter_mut().enumerate() {
+			*b = (i.wrapping_mul(29) ^ 0x5A) as u8;
+		}
+		let cfg = MachineConfig { disks: vec![(0x80, Disk::new(Box::new(crate::disk::MemSource(disk_img.clone())), 0x80, false))] };
+		let mut m = Machine::restore(&seed_vds, cfg).unwrap();
+
+		// 1. Adaptive slice bursts to 16,384 with no short timers and no pending IRQs.
+		assert_eq!(m.adaptive_slice(), 16_384);
+
+		// Short HPET deadline (< 50 us) drops slice back to 4,096.
+		m.board.hw.hpet.write32(0x010, 1);
+		m.board.hw.hpet.write32(0x100, 1 << 2);
+		let mc = m.board.hw.hpet.main_counter;
+		m.board.hw.hpet.write64(0x108, mc + 200); // 20 us
+		assert_eq!(m.adaptive_slice(), 4096);
+		m.board.hw.hpet.write32(0x010, 0);
+		assert_eq!(m.adaptive_slice(), 16_384);
+
+		// Pending PIC IRQ drops slice back to 4,096.
+		m.board.hw.chip.pic[0].irr |= 1;
+		assert_eq!(m.adaptive_slice(), 4096);
+		m.board.hw.chip.pic[0].irr = 0;
+
+		// 2. Real-mode / text-mode skips poll_cursor_suppression cleanly.
+		assert!(m.poll_cursor_suppression(None).is_none());
+
+		// 3. IDE Bus Master READ DMA direct-to-RAM fast path (16 sectors = 8 KiB).
+		let prdt_addr = 0x10000usize;
+		let dst_addr = 0x20000u32;
+		m.board.hw.ram[prdt_addr..prdt_addr + 4].copy_from_slice(&dst_addr.to_le_bytes());
+		m.board.hw.ram[prdt_addr + 4..prdt_addr + 8].copy_from_slice(&(0x8000_0000u32 | 8192).to_le_bytes());
+		let bm = m.board.hw.ide.bm_io_base;
+		m.board.hw.io_write(bm + 4, 4, prdt_addr as u32);
+		m.board.hw.io_write(0x1F6, 1, 0xE0); // Master, LBA
+		m.board.hw.io_write(0x1F2, 1, 16);   // 16 sectors
+		m.board.hw.io_write(0x1F3, 1, 4);    // LBA 4
+		m.board.hw.io_write(0x1F4, 1, 0);
+		m.board.hw.io_write(0x1F5, 1, 0);
+		m.board.hw.io_write(0x1F7, 1, 0xC8); // READ DMA
+		m.board.hw.io_write(bm, 1, 0x09);    // Start DMA (to memory)
+		assert_eq!(&m.board.hw.ram[dst_addr as usize..dst_addr as usize + 8192], &disk_img[4 * 512..20 * 512]);
 	}
 }
