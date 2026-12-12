@@ -5,7 +5,7 @@
 
 use iced_x86::{MemorySize, Mnemonic, Register};
 
-use super::{gp0, unimplemented, FpCtx, Fpu, Reg, MXCSR_MASK};
+use super::{gp0, mxcsr_mask, unimplemented, FpCtx, Fpu, Reg};
 use crate::system::{CR4_OSFXSR, FLAG_VM};
 use crate::{Fault, Mode};
 
@@ -40,8 +40,11 @@ pub fn env<C: FpCtx>(x: &mut C) -> Result<(), Fault> {
 				f.st[p] = r;
 			}
 		}
-		f.cw = cw | 0x40;
-		f.sw = sw & !0x3800;
+		// reserved control word bits read back as on FLDCW, and ES and B summarize the loaded
+		// exceptions against the loaded masks
+		f.cw = (cw & 0x1F3F) | 0x40;
+		let es = if sw & !cw & 0x3F != 0 { 0x8080 } else { 0 };
+		f.sw = (sw & !0x3800 & !0x8080) | es;
 		f.top = ((sw >> 11) & 7) as u8;
 		f.set_full_tag(tw);
 		match (big, real) {
@@ -135,7 +138,7 @@ pub fn env<C: FpCtx>(x: &mut C) -> Result<(), Fault> {
 }
 
 /// The legacy (FXSAVE) region: x87 part, MXCSR and XMM registers.
-fn fx_image(f: &Fpu, wide: bool, nxmm: usize, sse: bool) -> [u8; 512] {
+fn fx_image(f: &Fpu, wide: bool, nxmm: usize, sse: bool, mxmask: u32) -> [u8; 512] {
 	let mut b = [0u8; 512];
 	b[0..2].copy_from_slice(&f.cw.to_le_bytes());
 	b[2..4].copy_from_slice(&f.status().to_le_bytes());
@@ -152,7 +155,7 @@ fn fx_image(f: &Fpu, wide: bool, nxmm: usize, sse: bool) -> [u8; 512] {
 	}
 	if sse {
 		b[24..28].copy_from_slice(&f.mxcsr.to_le_bytes());
-		b[28..32].copy_from_slice(&MXCSR_MASK.to_le_bytes());
+		b[28..32].copy_from_slice(&mxmask.to_le_bytes());
 	}
 	for i in 0..8 {
 		let r = f.get(i);
@@ -219,13 +222,15 @@ pub fn exec<C: FpCtx>(x: &mut C) -> Result<(), Fault> {
 			}
 			let sse = x.cpu().sys.cr4 & CR4_OSFXSR != 0;
 			if matches!(m, Fxsave | Fxsave64) {
-				let img = fx_image(&x.cpu().fpu, wide, nxmm, sse);
-				return x.write_bytes_at(a, &img);
+				let mxmask = mxcsr_mask(x.cpu());
+				let img = fx_image(&x.cpu().fpu, wide, nxmm, sse, mxmask);
+				// the reserved bytes after the last XMM register are left as they were
+				return x.write_bytes_at(a, &img[..160 + nxmm * 16]);
 			}
 			let mut b = [0u8; 512];
 			x.read_bytes_at(a, &mut b)?;
 			let mx = u32::from_le_bytes(b[24..28].try_into().unwrap());
-			if sse && mx & !MXCSR_MASK != 0 {
+			if sse && mx & !mxcsr_mask(x.cpu()) != 0 {
 				return Err(gp0(x));
 			}
 			let f = &mut x.cpu().fpu;
@@ -251,7 +256,7 @@ pub fn exec<C: FpCtx>(x: &mut C) -> Result<(), Fault> {
 			let mut b = [0u8; 832];
 			x.read_bytes_at(a, &mut b[..size as usize])?;
 			let f = x.cpu().fpu.clone();
-			let img = fx_image(&f, wide, nxmm, true);
+			let img = fx_image(&f, wide, nxmm, true, mxcsr_mask(x.cpu()));
 			if rfbm & 1 != 0 {
 				b[..24].copy_from_slice(&img[..24]);
 				b[32..160].copy_from_slice(&img[32..160]);
@@ -313,7 +318,7 @@ pub fn exec<C: FpCtx>(x: &mut C) -> Result<(), Fault> {
 			}
 			let mx = u32::from_le_bytes(b[24..28].try_into().unwrap());
 			let load_mx = if compact { rfbm & 2 != 0 && bv & 2 != 0 } else { rfbm & 6 != 0 };
-			if load_mx && mx & !MXCSR_MASK != 0 {
+			if load_mx && mx & !mxcsr_mask(x.cpu()) != 0 {
 				return Err(gp0(x));
 			}
 			let f = &mut x.cpu().fpu;

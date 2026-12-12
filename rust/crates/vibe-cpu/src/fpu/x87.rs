@@ -830,7 +830,10 @@ fn exec_op<C: FpCtx>(x: &mut C) -> Result<(), Fault> {
 			f.commit(pe | den, false);
 			f.sw &= !C2;
 			let keep_zero = exact_zero && matches!(m, Fsin | Fptan | F2xm1 | Fsincos);
-			let r0 = if keep_zero { f.get(0) } else { from_host(r0) };
+			// F2XM1 is defined for -1 <= x <= 1 only; the reference CPU leaves larger operands
+			// unchanged
+			let out_of_range = m == F2xm1 && u.kind == Kind::Fin && (u.exp > 0 || (u.exp == 0 && u.mant != 1 << 63));
+			let r0 = if keep_zero || out_of_range { f.get(0) } else { from_host(r0) };
 			match r1 {
 				Some(c) if m == Fsincos => {
 					f.set(0, r0);
