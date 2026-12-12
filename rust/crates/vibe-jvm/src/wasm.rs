@@ -75,6 +75,25 @@ impl JavaVm {
 		std::mem::take(&mut *self.out.borrow_mut())
 	}
 
+	// mixed Java audio (interleaved stereo f32) rendered since the last call; the host feeds it
+	// to an AudioWorklet. rate is the AudioContext sample rate.
+	#[wasm_bindgen(js_name = enableAudio)]
+	pub fn enable_audio(&mut self, rate: u32) {
+		let vm = self.vm();
+		if let Some(a) = &vm.audio {
+			a.borrow_mut().set_output(rate, Box::new(crate::audio::CollectSink::default()));
+		}
+	}
+
+	#[wasm_bindgen(js_name = takeAudio)]
+	pub fn take_audio(&mut self) -> Vec<f32> {
+		let vm = self.vm();
+		let Some(a) = &vm.audio else { return Vec::new() };
+		let mut a = a.borrow_mut();
+		a.pump(true);
+		a.sink.take_samples()
+	}
+
 	#[wasm_bindgen(js_name = instructionsExecuted)]
 	pub fn instructions_executed(&mut self) -> f64 {
 		self.vm().stats.instructions_executed as f64

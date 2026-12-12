@@ -19,6 +19,7 @@ registerHooks({
 
 const { JarClassPath } = await import('../src/nt/java/jarLoader.ts');
 const { JavaVm, JavaThrowable } = await import('../src/nt/java/jvm.ts');
+const { JavaAudio } = await import('../src/nt/java/javaAudio.ts');
 const { PROGRAMS } = await import('./jvm-programs.mjs');
 
 const argv = process.argv.slice(2);
@@ -43,6 +44,8 @@ function runTs(classes, main) {
 	for (const b of classes) cp.addClassBytes(b);
 	const lines = [];
 	const vm = new JavaVm(cp, { maxInstructions: 20_000_000_000, stdout: (t) => lines.push(t), stderr: () => {} });
+	// the worker attaches audio the same way; the Rust VM always has it
+	if (typeof vm.attachAudio === 'function') vm.attachAudio(new JavaAudio());
 	const t0 = performance.now();
 	try {
 		vm.runMain(main, []);

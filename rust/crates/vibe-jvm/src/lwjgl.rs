@@ -680,7 +680,10 @@ fn register(vm: &mut Vm, br: Shared) {
 					b.on_frame = Some(f);
 				}
 			}
-			// the frame tick pumps the cooperative threads (integrated server, chunk workers)
+			if let Some(a) = vm.audio.clone() {
+				a.borrow_mut().pump(true);
+			}
+			// the frame tick pumps the cooperative threads (integrated server, chunk workers, sound)
 			vm.pump_coop_threads();
 			Ok(Value::Void)
 		});
@@ -1699,73 +1702,4 @@ fn register_input_sys_al(vm: &mut Vm, br: &Shared) {
 		reg!(imp, "setDebug", |b, vm, a| Ok(v));
 	}
 
-	reg!("org/lwjgl/openal/AL", "create", |b, vm, a| {
-		b.al_created = true;
-		Ok(v)
-	});
-	reg!("org/lwjgl/openal/AL", "destroy", |b, vm, a| {
-		b.al_created = false;
-		Ok(v)
-	});
-	reg!("org/lwjgl/openal/AL", "isCreated", |b, vm, a| Ok(Value::Int(b.al_created as i32)));
-	let al = "org/lwjgl/openal/AL10";
-	reg!(al, "alGenBuffers", |b, vm, a| {
-		let id = b.next_al_id;
-		b.next_al_id += 1;
-		b.al_buffers.insert(id, (0, Vec::new(), 44100));
-		Ok(Value::Int(id))
-	});
-	reg!(al, "alBufferData", |b, vm, a| {
-		let d = buffers::buffer_bytes(vm, av(a, 2).r(), BufKind::Byte).map(|s| s.to_vec()).unwrap_or_default();
-		b.al_buffers.insert(ai(a, 0), (ai(a, 1), d, ai(a, 3)));
-		Ok(v)
-	});
-	reg!(al, "alGenSources", |b, vm, a| {
-		let id = b.next_al_id;
-		b.next_al_id += 1;
-		b.al_sources.insert(id, (0, 1.0, 1.0, false));
-		Ok(Value::Int(id))
-	});
-	reg!(al, "alSourcei", |b, vm, a| {
-		if let Some(s) = b.al_sources.get_mut(&ai(a, 0)) {
-			if ai(a, 1) == 0x1009 {
-				s.0 = ai(a, 2);
-			}
-		}
-		Ok(v)
-	});
-	reg!(al, "alSourcef", |b, vm, a| {
-		if let Some(s) = b.al_sources.get_mut(&ai(a, 0)) {
-			match ai(a, 1) {
-				0x100a => s.1 = af(a, 2),
-				0x1003 => s.2 = af(a, 2),
-				_ => {}
-			}
-		}
-		Ok(v)
-	});
-	reg!(al, "alSource3f", |b, vm, a| Ok(v));
-	reg!(al, "alSourcePlay", |b, vm, a| {
-		if let Some(s) = b.al_sources.get_mut(&ai(a, 0)) {
-			s.3 = true;
-		}
-		Ok(v)
-	});
-	reg!(al, "alSourceStop", |b, vm, a| {
-		if let Some(s) = b.al_sources.get_mut(&ai(a, 0)) {
-			s.3 = false;
-		}
-		Ok(v)
-	});
-	reg!(al, "alDeleteSources", |b, vm, a| {
-		b.al_sources.remove(&ai(a, 0));
-		Ok(v)
-	});
-	reg!(al, "alDeleteBuffers", |b, vm, a| {
-		b.al_buffers.remove(&ai(a, 0));
-		Ok(v)
-	});
-	reg!(al, "alGetError", |b, vm, a| Ok(Value::Int(0)));
-	reg!("org/lwjgl/openal/AL11", "alSpeedOfSound", |b, vm, a| Ok(v));
-	reg!("org/lwjgl/openal/ALC10", "alcGetError", |b, vm, a| Ok(Value::Int(0)));
 }

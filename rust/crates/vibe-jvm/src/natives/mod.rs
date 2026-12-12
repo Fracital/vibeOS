@@ -55,6 +55,8 @@ pub struct NativeState {
 	pub next_zstream: i64,
 	pub start_nanos: u64,
 	pub rng_state: u64,
+	// inside a SimpleThread step: how many snooze() calls this step made
+	pub snooze_step: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +104,10 @@ pub fn register_core(vm: &mut Vm) {
 	unsafe_mem::register(vm);
 	io::register(vm);
 	crate::threads::register(vm);
+	let audio = std::rc::Rc::new(std::cell::RefCell::new(crate::audio::JavaAudio::new()));
+	vm.audio = Some(audio.clone());
+	crate::al::register(vm, audio.clone());
+	crate::jsound::register(vm, audio);
 }
 
 // TS initStubStatics: statics of classes that rt.jar does not provide

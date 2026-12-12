@@ -303,4 +303,46 @@ function bench() {
 	return c;
 }
 
-export const PROGRAMS = { Hello: hello, Arith: arith, Loops: loops, Objects: objects, Exc: exceptions, Coll: collections, Lam: lambdas, Bench: bench };
+
+function sound() {
+	const c = new ClassAsm('Sound');
+	const AF = 'javax/sound/sampled/AudioFormat';
+	const SDL = 'javax/sound/sampled/SourceDataLine';
+	const CLIP = 'javax/sound/sampled/Clip';
+	// byte[] tone(int frames): 16-bit mono little-endian 440 Hz sine at 22050 Hz
+	c.method(PUBSTATIC, 'tone', '(I)[B', [
+		['iload', 0], ['iconst', 2], ['imul'], ['newarray', 'byte'], ['astore', 1], ['iconst', 0], ['istore', 2],
+		['label', 'top'], ['iload', 2], ['iload', 0], ['if_icmpge', 'end'],
+		['ldc_d', 2 * Math.PI * 440 / 22050], ['iload', 2], ['i2d'], ['dmul'], ['invokestatic', 'java/lang/Math', 'sin', '(D)D'],
+		['ldc_d', 12000], ['dmul'], ['d2i'], ['istore', 3],
+		['aload', 1], ['iload', 2], ['iconst', 2], ['imul'], ['iload', 3], ['i2b'], ['bastore'],
+		['aload', 1], ['iload', 2], ['iconst', 2], ['imul'], ['iconst', 1], ['iadd'], ['iload', 3], ['iconst', 8], ['ishr'], ['i2b'], ['bastore'],
+		['iinc', 2, 1], ['goto', 'top'], ['label', 'end'], ['aload', 1], ['areturn'],
+	]);
+	c.method(PUBSTATIC, 'main', MAIN, [
+		['new', AF], ['dup'], ['ldc_f', 22050], ['iconst', 16], ['iconst', 1], ['iconst', 1], ['iconst', 0],
+		['invokespecial', AF, '<init>', '(FIIZZ)V'], ['astore', 1],
+		['aload', 1], ['invokestatic', 'javax/sound/sampled/AudioSystem', 'getSourceDataLine', `(L${AF};)L${SDL};`], ['astore', 2],
+		['aload', 2], ['aload', 1], ['invokeinterface', SDL, 'open', `(L${AF};)V`],
+		['aload', 2], ['invokeinterface', SDL, 'start', '()V'],
+		['iconst', 4410], ['invokestatic', 'Sound', 'tone', '(I)[B'], ['astore', 3],
+		...show('written', [['aload', 2], ['aload', 3], ['iconst', 0], ['aload', 3], ['arraylength'], ['invokeinterface', SDL, 'write', '([BII)I']], 'I'),
+		['aload', 2], ['invokeinterface', SDL, 'drain', '()V'],
+		...show('sdlOpen', [['aload', 2], ['invokeinterface', SDL, 'isOpen', '()Z']], 'Z'),
+		['aload', 2], ['invokeinterface', SDL, 'close', '()V'],
+		// Clip with the same tone
+		['invokestatic', 'javax/sound/sampled/AudioSystem', 'getClip', `()L${CLIP};`], ['astore', 4],
+		['aload', 4], ['aload', 1], ['aload', 3], ['iconst', 0], ['aload', 3], ['arraylength'], ['invokeinterface', CLIP, 'open', `(L${AF};[BII)V`],
+		...show('clipFrames', [['aload', 4], ['invokeinterface', CLIP, 'getFrameLength', '()I']], 'I'),
+		...show('clipMicros', [['aload', 4], ['invokeinterface', CLIP, 'getMicrosecondLength', '()J']], 'J'),
+		['aload', 4], ['invokeinterface', CLIP, 'start', '()V'],
+		['aload', 4], ['invokeinterface', CLIP, 'drain', '()V'],
+		...show('clipRunning', [['aload', 4], ['invokeinterface', CLIP, 'isRunning', '()Z']], 'Z'),
+		['aload', 4], ['invokeinterface', CLIP, 'close', '()V'],
+		OUT, ['ldc', 'sound done'], println('Ljava/lang/String;'),
+		['return'],
+	]);
+	return c;
+}
+
+export const PROGRAMS = { Hello: hello, Arith: arith, Loops: loops, Objects: objects, Exc: exceptions, Coll: collections, Lam: lambdas, Bench: bench, Sound: sound };

@@ -957,6 +957,10 @@ pub(crate) fn thread_name(vm: &mut Vm, t: Ref) -> String {
 			return name.clone();
 		}
 	}
+	// this rt.jar keeps Thread.name as a String (JDK 8u later builds), older ones as char[]
+	if let Some(s) = vm.field_ref(t, "name", "Ljava/lang/String;") {
+		return vm.str_of(Some(s));
+	}
 	if let Some(arr) = vm.field_ref(t, "name", "[C") {
 		if let Some(ArrayData::Char(c)) = vm.array(arr) {
 			return String::from_utf16_lossy(c);

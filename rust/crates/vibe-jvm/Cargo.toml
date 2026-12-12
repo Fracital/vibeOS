@@ -14,6 +14,8 @@ crate-type = ["rlib", "cdylib"]
 default = ["jit"]
 # headless OpenGL ES 3 through EGL (links libEGL): real rendering, frame dumps, GPU timing
 egl = []
+# PulseAudio / PipeWire playback for Java audio (links libpulse-simple)
+pulse = []
 # Cranelift method compiler for hot Java methods (native hosts only; wasm32 builds ignore it)
 jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-jit", "dep:cranelift-module", "dep:cranelift-native"]
 

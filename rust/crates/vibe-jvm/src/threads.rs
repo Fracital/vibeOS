@@ -15,6 +15,37 @@ pub fn start_java_thread(vm: &mut Vm, t: Ref) -> JResult<()> {
 	}
 	vm.set_field(t, "threadStatus", "I", Value::Int(5));
 
+	// MC SoundManager starts paulscode from a one-shot loader thread
+	if name == "Sound Library Loader" {
+		let tc = vm.class_name_of(target).to_string();
+		let prev = vm.current_thread.replace(t);
+		let r = vm.invoke_virtual(&tc, "run", "()V", &[target.into()]);
+		vm.current_thread = prev;
+		vm.set_field(t, "threadStatus", "I", Value::Int(2));
+		if let Err(e) = r {
+			let d = vm.describe_throw(&e);
+			vm.err(&format!("[JVM Thread \"{name}\"] Uncaught exception: {d}"));
+		}
+		return Ok(());
+	}
+
+	// paulscode CommandThread / StreamThread: each step re-enters run(); the first snooze() of a
+	// step returns (the thread "woke up"), the second unwinds the step
+	if vm.instance_of(Some(t), "paulscode/sound/SimpleThread") {
+		let tc = vm.class_name_of(t).to_string();
+		vm.add_coop_thread(t, name, vec![t], move |vm| {
+			let saved = vm.st.snooze_step.replace(0);
+			let r = vm.invoke_virtual(&tc, "run", "()V", &[t.into()]);
+			vm.st.snooze_step = saved;
+			match r {
+				Ok(_) => Ok(false),
+				Err(crate::vm::Throw::Fatal(m)) if m == COOP_YIELD => Ok(true),
+				Err(e) => Err(e),
+			}
+		});
+		return Ok(());
+	}
+
 	let target_class = vm.obj_class(target);
 	if vm.is_assignable_name("net/minecraft/server/MinecraftServer", target_class) {
 		let mut phase = 0;
@@ -141,8 +172,21 @@ fn find_ref_field_of(vm: &mut Vm, obj: Ref, class: &str) -> Option<Ref> {
 	vals.into_iter().flatten().find(|r| vm.instance_of(Some(*r), class))
 }
 
+pub const COOP_YIELD: &str = "__vibe_coop_yield__";
+
 // Fast 5x5 chunk spawn preload instead of 25x25, so integrated world creation finishes in seconds.
 pub fn register(vm: &mut Vm) {
+	vm.register_native("paulscode/sound/SimpleThread", "snooze", "(J)V", |vm, _| match vm.st.snooze_step {
+		Some(0) => {
+			vm.st.snooze_step = Some(1);
+			Ok(Value::Void)
+		}
+		Some(_) => Err(crate::vm::Throw::Fatal(COOP_YIELD.into())),
+		None => {
+			vm.pump_coop_threads();
+			Ok(Value::Void)
+		}
+	});
 	vm.register_native("net/minecraft/server/MinecraftServer", "l", "()V", |vm, a| {
 		let server = a[0].r().unwrap();
 		let worlds = vm.field_ref(server, "d", "[Loo;");

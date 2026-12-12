@@ -172,3 +172,35 @@ pub fn loc_bytes(vm: &Vm, l: BufLoc) -> Option<&[u8]> {
 		BufLoc::Unsafe(addr, len) => crate::natives::unsafe_slice(vm, addr, len),
 	}
 }
+
+// the bytes between position and limit (TS nioRemainingBytes), for natives that consume a
+// buffer's remaining contents (alBufferData, alGenSources into an IntBuffer)
+pub fn remaining_bytes(vm: &Vm, obj: Option<Ref>) -> Option<&[u8]> {
+	let r = obj?;
+	let all = buffer_bytes(vm, Some(r), BufKind::Byte)?;
+	if vm.array(r).is_some() {
+		return Some(all);
+	}
+	let n = vm.class_name_of(r);
+	let shift = if n.contains("IntBuffer") || n.contains("FloatBuffer") {
+		2
+	} else if n.contains("ShortBuffer") || n.contains("CharBuffer") {
+		1
+	} else if n.contains("LongBuffer") || n.contains("DoubleBuffer") {
+		3
+	} else {
+		0
+	};
+	let pos = field(vm, r, "position:I", Kind::Int).map(|v| v.i()).unwrap_or(0);
+	let lim = field(vm, r, "limit:I", Kind::Int).map(|v| v.i()).unwrap_or(all.len() as i32 >> shift);
+	let len = (((lim - pos).max(0) as usize) << shift).min(all.len());
+	Some(&all[..len])
+}
+
+pub fn remaining_i32s(vm: &Vm, obj: Option<Ref>) -> Vec<i32> {
+	remaining_bytes(vm, obj).map(|b| b.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()).unwrap_or_default()
+}
+
+pub fn remaining_f32s(vm: &Vm, obj: Option<Ref>) -> Vec<f32> {
+	remaining_bytes(vm, obj).map(|b| b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()).unwrap_or_default()
+}

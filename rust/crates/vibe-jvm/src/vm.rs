@@ -310,6 +310,7 @@ pub struct Vm {
 	// threads with no built-in pump stay parked unless this supplies a cooperative step
 	pub thread_start_hook: Option<Rc<ThreadStartHook>>,
 	pub lwjgl: Option<crate::lwjgl::Shared>,
+	pub audio: Option<crate::al::SharedAudio>,
 	pub prof: Option<Box<Prof>>,
 	pub gc_threshold: usize,
 	pub gc_min_threshold: usize,
@@ -417,6 +418,7 @@ impl Vm {
 			executor_step_hook: None,
 			thread_start_hook: None,
 			lwjgl: None,
+			audio: None,
 			prof: None,
 			gc_threshold: 1 << 20,
 			gc_min_threshold: 1 << 20,
@@ -479,6 +481,9 @@ impl Vm {
 		for (k, v) in defaults.iter().take(27) {
 			vm.set_sysprop(k, v);
 		}
+		// Method.invoke would switch to generated accessor classes after 15 calls; this VM cannot
+		// define classes at runtime, so keep the native accessor (paulscode reflects per buffer)
+		vm.set_sysprop("sun.reflect.inflationThreshold", "2147483647");
 		for (k, v) in opts.system_properties {
 			vm.set_sysprop(&k, &v);
 		}
@@ -775,6 +780,21 @@ impl Vm {
 			c.methods.insert(key, mid);
 			c.method_list.push(mid);
 		}
+		id
+	}
+
+	// a class with no bytecode implementing the given interfaces; its methods are natives
+	pub fn define_synthetic_class(&mut self, name: &str, interfaces: Vec<ClassId>) -> ClassId {
+		if let Some(id) = self.find_loaded(name) {
+			return id;
+		}
+		let obj = self.load_class("java/lang/Object");
+		let mut c = self.make_class(name, Some(obj), interfaces, None, 0x0011);
+		c.init = InitState::Done;
+		let id = c.id;
+		let s = c.name_sym;
+		self.classes.push(c);
+		self.class_by_name.insert(s, id);
 		id
 	}
 
@@ -1792,6 +1812,10 @@ impl Vm {
 	// ---- cooperative threads ----
 
 	pub fn pump_coop_threads(&mut self) {
+		if let Some(a) = self.audio.clone() {
+			a.borrow_mut().pump(false);
+			crate::jsound::fire_line_ends(self);
+		}
 		if self.coop_threads.is_empty() {
 			return;
 		}
