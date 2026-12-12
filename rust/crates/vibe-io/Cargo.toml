@@ -1,0 +1,12 @@
+[package]
+name = "vibe-io"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Complete Rust I/O stack for vibeOS and vibeDOS: block devices, filesystems, registry hives, USB/HID/VMMouse/INTERLNK, and Wisp/RetroProxy/Winsock networking."
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]

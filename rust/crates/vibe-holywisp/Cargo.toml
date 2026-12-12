@@ -1,0 +1,9 @@
+[package]
+name = "vibe-holywisp"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Safe Rust FFI bindings to the holyWisp C library (Wisp v2.1 codec, WebSocket/WebTransport client, and virtual LAN framing) for native vibeOS and vibeBox."
+
+[dependencies]
