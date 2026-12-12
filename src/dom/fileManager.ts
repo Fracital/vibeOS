@@ -119,7 +119,9 @@ const iconFor = (file: FileEntry): string =>
 const showError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 const MAX_VM_PE_ICON_READ_BYTES = 4 * 1024 * 1024;
-const MAX_CONCURRENT_PE_ICON_READS = 2;
+// PE icon reads for the rows in view run in parallel; the cap only keeps a folder like
+// System32 from reading hundreds of executables at once while scrolling
+const MAX_CONCURRENT_PE_ICON_READS = Math.max(4, Math.min(8, (globalThis.navigator?.hardwareConcurrency ?? 4) >> 1));
 const vmPeIconInFlight = new Map<string, Promise<string | null>>();
 const vmPeIconQueue: Array<() => void> = [];
 let vmPeIconActiveReads = 0;
@@ -1022,7 +1024,14 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 					row.setAttribute('aria-selected', String(selectedPaths.has(file.path)));
 					if (selectedPaths.has(file.path)) row.classList.add('vo-selected');
 					const first = node('span', 'vo-files-row-name');
+					// a fixed 22x22 slot (the .vo-files-row-name img size) holds the type icon from
+					// the first paint; rows below the fold fetch theirs only once scrolled near
 					const icon = node('img');
+					icon.width = 22;
+					icon.height = 22;
+					icon.decoding = 'async';
+					icon.loading = 'lazy';
+					icon.draggable = false;
 					const desktopIcon = file.desktopEntry?.icon?.trim();
 					const vmFile = !file.directory ? parseVmMountPath(file.path) : null;
 					if (desktopIcon) {

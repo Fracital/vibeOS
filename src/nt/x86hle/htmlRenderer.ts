@@ -5328,6 +5328,8 @@ export class Win32HtmlRenderer {
 	}
 
 	private resolveDesktopRealIcon(label: string): string {
+		const classic = this.resolveClassicDesktopIcon(label);
+		if (classic) return classic;
 		const osDir =
 			this.osProfile === 'win7'
 				? 'win7'
@@ -5370,6 +5372,30 @@ export class Win32HtmlRenderer {
 			return osDir === 'winxp' ? '/icons/windows-real/winxp/folder.png' : `/icons/windows-real/${osDir}/explorer.png`;
 		}
 		return `/icons/windows-real/${osDir}/folder.png`;
+	}
+
+	// Windows 95 through 2000 desktops took the XP Luna icons; these eras have their own
+	// 32x32 sets extracted from shell32.dll, explorer.exe and the applets
+	// (public/icons/windows-real/<era>/<name>-32.png)
+	private resolveClassicDesktopIcon(label: string): string | null {
+		const era = this.osProfile;
+		if (era !== 'win95' && era !== 'win98' && era !== 'winme' && era !== 'winnt4' && era !== 'win2k') return null;
+		const lower = label.toLowerCase();
+		const hasMyDocuments = era === 'win98' || era === 'winme' || era === 'win2k';
+		let name = 'folder';
+		if (lower.includes('computer')) name = 'computer';
+		else if (lower.includes('recycle')) name = 'recycle-bin';
+		else if (lower.includes('network')) name = 'network';
+		else if (lower.includes('internet') || lower.includes('iexplore')) name = 'iexplore';
+		else if (lower.includes('document')) name = hasMyDocuments ? 'my-documents' : 'folder';
+		else if (lower.includes('notepad')) name = 'notepad';
+		else if (lower.includes('paint')) name = 'paint';
+		else if (lower.includes('calc')) name = 'calc';
+		else if (lower.includes('control')) name = 'control-panel';
+		else if (lower.includes('printer')) name = 'printer';
+		else if (lower.includes('explorer')) name = 'explorer';
+		else if (lower.includes('command') || lower.includes('ms-dos')) name = 'ms-dos';
+		return `/icons/windows-real/${era}/${name}-32.png`;
 	}
 
 	private renderFlagshipStartMenu(
@@ -9208,7 +9234,13 @@ export class Win32HtmlRenderer {
 					items.forEach((label, idx) => {
 						const tile = this.doc.createElement('div');
 						tile.className = 'w32-desktop-icon';
+						// fixed 32x32 slot from the start, so tiles never move as the icons arrive;
+						// every icon request goes out at once (desktop icons are always in view)
 						const img = this.doc.createElement('img');
+						img.width = 32;
+						img.height = 32;
+						img.decoding = 'async';
+						img.draggable = false;
 						img.src = this.resolveDesktopRealIcon(label);
 						img.alt = '';
 						const span = this.doc.createElement('span');
