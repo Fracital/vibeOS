@@ -5115,6 +5115,8 @@ export class Cpu16 {
 								(a, v) => this.writeMem32(m.segIdx, a >>> 0, v),
 								m.off >>> 0,
 								false,
+					// bits outside MXCSR_MASK (the value FXSAVE reports) raise #GP(0)
+					if ((val & ~this.simd.mxcsrMask) !== 0) throw new CpuException(EXC_GP, 0);
 							);
 						} else if (m.reg === 1) {
 							// FXRSTOR m512byte: requires 16-byte alignment and restores XMM0..XMM7 + x87 + MXCSR directly into SimdUnit.
@@ -5150,6 +5152,7 @@ export class Cpu16 {
 						throw err;
 					}
 					return;
+							if ((this.readMem32(m.segIdx, (m.off + 24) >>> 0) & ~this.simd.mxcsrMask) !== 0) throw new CpuException(EXC_GP, 0);
 				}
 				if (m.reg === 7) {
 					// CLFLUSH m
@@ -5691,9 +5694,7 @@ export class Cpu16 {
 		const srcSegIdx = this.dataSegIdx(SREG_DS);
 		const dstSegIdx = SREG_ES;
 
-		let cnt = isRep ? (addr32 ? (this.regs[REG_ECX] >>> 0) : (this.regs[REG_ECX] & 0xFFFF)) : 1;
-		if (isRep && cnt === 0) return;
-
+		// the I/O permission check comes first: a REP INS or OUTS with a zero count still faults
 		if (op >= 0x6C && op <= 0x6F) {
 			const width = (op === 0x6C || op === 0x6E) ? 1 : (op32 ? 4 : 2);
 			this.checkIoPermission(this.dx, width);
@@ -5729,6 +5730,9 @@ export class Cpu16 {
 					dstCache.base = (dstSel << 4) >>> 0;
 				}
 				dstBase = dstCache.base;
+		let cnt = isRep ? (addr32 ? (this.regs[REG_ECX] >>> 0) : (this.regs[REG_ECX] & 0xFFFF)) : 1;
+		if (isRep && cnt === 0) return;
+
 				dstLimit = dstCache.limit;
 				if (isMovs) {
 					const srcSel = this.sregs[srcSegIdx];

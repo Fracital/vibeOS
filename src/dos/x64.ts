@@ -1989,7 +1989,7 @@ export class X64Engine {
 				// MOV Sreg, r/m16
 				const m = this.decodeModRm(p);
 				const val = Number(this.readRm(m, 2, p) & 0xFFFFn);
-				this.setSreg(m.reg & 7, val);
+				this.loadDataSreg(m.reg & 7, val);
 				return;
 			}
 			case 0x8F: {
@@ -2006,6 +2006,7 @@ export class X64Engine {
 				const sz = this.opSize(p);
 				if (sz === 2) {
 					this.setReg16(REG_RAX, Number(signExtend(BigInt(this.getReg8(REG_RAX, false)), 1) & 0xFFFFn));
+				if ((m.reg & 7) === 1 || (m.reg & 7) > 5) throw new X64Fault(VEC_UD);
 				} else if (sz === 4) {
 					this.setReg32(REG_RAX, Number(signExtend(BigInt(this.getReg16(REG_RAX)), 2) & 0xFFFFFFFFn));
 				} else {
@@ -2296,6 +2297,7 @@ export class X64Engine {
 				if (op === 0xE6 || op === 0xEE) {
 					this.phys.writePort8(port, this.getReg8(REG_RAX, false));
 				} else if (p.p66) {
+				this.checkIoPort(port, op === 0xE4 || op === 0xEC ? 1 : p.p66 ? 2 : 4);
 					this.phys.writePort16(port, this.getReg16(REG_RAX));
 				} else {
 					this.phys.writePort32(port, this.getReg32(REG_RAX));
@@ -2311,6 +2313,7 @@ export class X64Engine {
 			}
 			case 0xE9: {
 				// JMP rel32
+				this.checkIoPort(port, op === 0xE6 || op === 0xEE ? 1 : p.p66 ? 2 : 4);
 				const rel = this.fetchS32();
 				this.rip = (this.rip + rel) & MASK64;
 				return;
@@ -2395,8 +2398,20 @@ export class X64Engine {
 			case 0xF5: this.setFlag(FLAG_CF, !this.getFlag(FLAG_CF)); return;
 			case 0xF8: this.setFlag(FLAG_CF, false); return;
 			case 0xF9: this.setFlag(FLAG_CF, true); return;
-			case 0xFA: this.setFlag(FLAG_IF, false); return;
-			case 0xFB: this.setFlag(FLAG_IF, true); return;
+			case 0xFA:
+			case 0xFB:
+				// CLI and STI need cpl <= IOPL; at cpl 3 with CR4.PVI they move VIF instead
+				if (this.cpl > Number((this.rflags >> 12n) & 3n)) {
+					const vif = 1n << 19n;
+					const vip = 1n << 20n;
+					if (this.cpl !== 3 || (this.cr4 & 2n) === 0n || (op === 0xFB && (this.rflags & vip) !== 0n)) {
+						throw new X64Fault(VEC_GP, 0);
+					}
+					this.rflags = op === 0xFB ? this.rflags | vif : this.rflags & ~vif;
+					return;
+				}
+				this.setFlag(FLAG_IF, op === 0xFB);
+				return;
 			case 0xFC: this.setFlag(FLAG_DF, false); return;
 			case 0xFD: this.setFlag(FLAG_DF, true); return;
 			case 0xF6:
@@ -2680,11 +2695,17 @@ export class X64Engine {
 			const addr = this.resolveAddr(m, p);
 			const sz = p.rexW ? 8 : 4;
 			const targetRip = this.readV(addr, sz, m.isStack);
-			const targetCs = this.readV16((addr + BigInt(sz)) & MASK64, 'read', this.cpl, m.isStack);
+			const targetCs = this.checkFarCodeTarget(this.readV16((addr + BigInt(sz)) & MASK64, 'read', this.cpl, m.isStack));
 
 			// the return frame uses the operand size, so a 32-bit far call pairs with a 32-bit retf
-			this.pushSized(sz, BigInt(this.cs));
-			this.pushSized(sz, this.rip);
+			const rsp0 = this.regs[REG_RSP];
+			try {
+				this.pushSized(sz, BigInt(this.cs));
+				this.pushSized(sz, this.rip);
+			} catch (err) {
+				this.regs[REG_RSP] = rsp0;
+				throw err;
+			}
 			this.cs = targetCs;
 			this.rip = targetRip;
 			return;
@@ -2700,8 +2721,7 @@ export class X64Engine {
 			const addr = this.resolveAddr(m, p);
 			const sz = p.rexW ? 8 : 4;
 			const targetRip = this.readV(addr, sz, m.isStack);
-			const targetCs = this.readV16((addr + BigInt(sz)) & MASK64, 'read', this.cpl, m.isStack);
-			this.cs = targetCs;
+			this.cs = this.checkFarCodeTarget(this.readV16((addr + BigInt(sz)) & MASK64, 'read', this.cpl, m.isStack));
 			this.rip = targetRip;
 			return;
 		}
@@ -2829,6 +2849,19 @@ export class X64Engine {
 		const sz = (op & 1) === 0 ? 1 : (p.p66 ? 2 : 4);
 		const step = this.getFlag(FLAG_DF) ? -BigInt(sz) : BigInt(sz);
 		const hasRep = p.rep === 0xF3 || p.rep === 0xF2;
+	// IN, OUT, INS and OUTS at cpl > IOPL consult the I/O permission bitmap of the 64-bit TSS;
+	// a port the bitmap does not cover (or a TSS without one) raises #GP(0) before any access
+	private checkIoPort(port: number, size: number): void {
+		if (this.cpl <= Number((this.rflags >> 12n) & 3n)) return;
+		const tr = this.tr;
+		if (tr.limit < 0x67) throw new X64Fault(VEC_GP, 0);
+		const mapBase = this.readV16((tr.base + 0x66n) & MASK64, 'read', 0);
+		const off = mapBase + (port >>> 3);
+		if (off + 1 > tr.limit) throw new X64Fault(VEC_GP, 0);
+		const bits = this.readV16((tr.base + BigInt(off)) & MASK64, 'read', 0);
+		if (((bits >>> (port & 7)) & ((1 << size) - 1)) !== 0) throw new X64Fault(VEC_GP, 0);
+	}
+
 		const port = this.getReg16(REG_RDX);
 		const segBase = p.seg === 'fs' ? this.msr.fsBase : (p.seg === 'gs' ? this.msr.gsBase : 0n);
 
@@ -2836,6 +2869,7 @@ export class X64Engine {
 		if (hasRep) {
 			count = p.p67 ? BigInt(this.getReg32(REG_RCX)) : this.regs[REG_RCX];
 			if (count === 0n) return;
+		this.checkIoPort(port, sz);
 		}
 
 		const isIn = op === 0x6C || op === 0x6D;
@@ -3003,7 +3037,7 @@ export class X64Engine {
 					const sel = Number(this.readRm(m, 2, p) & 0xFFFFn);
 					this.loadSystemSegment(sel, this.tr);
 				} else {
-					this.setFlag(FLAG_ZF, true);
+					throw new X64Fault(VEC_UD);
 				}
 				return;
 			}
@@ -3013,6 +3047,20 @@ export class X64Engine {
 			}
 			case 0x02:
 			case 0x03: {
+				} else if (sub === 4 || sub === 5) {
+					// VERR / VERW: ZF says whether the segment is readable (writable) from this CPL and RPL
+					const sel = Number(this.readRm(m, 2, p) & 0xFFFFn);
+					let ok = false;
+					const d = (sel & 0xFFFC) !== 0 ? this.readDescriptor(sel) : null;
+					if (d !== null && ((d >> 44n) & 1n) !== 0n) {
+						const type = Number((d >> 40n) & 0xFn);
+						const dpl = Number((d >> 45n) & 3n);
+						const code = (type & 8) !== 0;
+						if ((code && (type & 4) !== 0) || (dpl >= this.cpl && dpl >= (sel & 3))) {
+							ok = sub === 4 ? !code || (type & 2) !== 0 : !code && (type & 2) !== 0;
+						}
+					}
+					this.setFlag(FLAG_ZF, ok);
 				// LAR r, r/m16 (0F 02) and LSL r, r/m16 (0F 03)
 				const m = this.decodeModRm(p);
 				const sel = Number(this.readRm(m, 2, p) & 0xFFFFn);
@@ -3288,17 +3336,27 @@ export class X64Engine {
 						this.writeV64(addr + off + 8n, this.xmmView.getBigUint64(i * 16 + 8, true), this.cpl, m.isStack);
 					}
 				} else if (sub === 1) {
-					// FXRSTOR m512byte
+					// FXRSTOR m512byte; an MXCSR image with bits outside MXCSR_MASK raises #GP(0)
+					if ((this.readV32(addr + 24n, 'read', this.cpl, m.isStack) & 0xFFFF0000) !== 0) throw new X64Fault(VEC_GP, 0);
 					this.fpuControlWord = this.readV16(addr, 'read', this.cpl, m.isStack);
 					this.fpuStatusWord = this.readV16(addr + 2n, 'read', this.cpl, m.isStack);
 					this.mxcsr = this.readV32(addr + 24n, 'read', this.cpl, m.isStack);
+				// FXSAVE, FXRSTOR, LDMXCSR, STMXCSR and the XSAVE forms take no 66, F2 or F3 prefix
+				// (66 /6 and 66 /7 are CLWB and CLFLUSHOPT, which this CPU does not advertise)
+				if ((p.p66 || p.rep !== 0) && sub !== 7) throw new X64Fault(VEC_UD);
 					for (let i = 0; i < 16; i++) {
+				// FXSAVE and FXRSTOR need a 16-byte aligned area, the XSAVE forms a 64-byte one
+				if ((sub === 0 || sub === 1) && (addr & 15n) !== 0n) throw new X64Fault(VEC_GP, 0);
+				if ((sub === 4 || sub === 5 || sub === 6) && (addr & 63n) !== 0n) throw new X64Fault(VEC_GP, 0);
 						const off = BigInt(160 + i * 16);
 						this.xmmView.setBigUint64(i * 16, this.readV64(addr + off, 'read', this.cpl, m.isStack), true);
 						this.xmmView.setBigUint64(i * 16 + 8, this.readV64(addr + off + 8n, 'read', this.cpl, m.isStack), true);
 					}
 				} else if (sub === 2) {
-					this.mxcsr = this.readV32(addr, 'read', this.cpl, m.isStack);
+					// bits outside MXCSR_MASK (0xFFFF, the value FXSAVE reports) raise #GP(0)
+					const v = this.readV32(addr, 'read', this.cpl, m.isStack);
+					if ((v & 0xFFFF0000) !== 0) throw new X64Fault(VEC_GP, 0);
+					this.mxcsr = v;
 				} else if (sub === 3) {
 					this.writeV32(addr, this.mxcsr, this.cpl, m.isStack);
 				} else if (sub === 4 || sub === 6) {
@@ -3521,15 +3579,20 @@ export class X64Engine {
 					return;
 				}
 				if (sub === 4 || sub === 5) {
-					// XSAVEC (0F C7 /4) / XSAVES (0F C7 /5)
+					// XSAVEC (0F C7 /4) / XSAVES (0F C7 /5); XSAVES is cpl 0 only, both need 64-byte alignment
+					if (p.p66 || p.rep !== 0) throw new X64Fault(VEC_UD);
+					if (sub === 5 && this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
 					const addr = this.resolveAddr(m, p);
 					this.execXsave(addr, m.isStack, true);
 					return;
 				}
 				if (sub === 3) {
-					// XRSTORS (0F C7 /3)
+					// XRSTORS (0F C7 /3), cpl 0 only
+					if (p.p66 || p.rep !== 0) throw new X64Fault(VEC_UD);
+					if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
 					const addr = this.resolveAddr(m, p);
-					this.execXrstor(addr, m.isStack);
+					if ((addr & 63n) !== 0n) throw new X64Fault(VEC_GP, 0);
+					this.execXrstor(addr, m.isStack, true);
 					return;
 				}
 				throw new X64Fault(VEC_UD);
@@ -3540,6 +3603,7 @@ export class X64Engine {
 			}
 			case 0x3A: {
 				this.execThreeByte3A(p);
+					if ((addr & 63n) !== 0n) throw new X64Fault(VEC_GP, 0);
 				return;
 			}
 			case 0x77: { // EMMS
@@ -4993,7 +5057,7 @@ export class X64Engine {
 		this.writeV64(addr + 520n, compacted ? ((1n << 63n) | activeMask) : 0n, this.cpl, isStack);
 	}
 
-	private execXrstor(addr: bigint, isStack: boolean): void {
+	private execXrstor(addr: bigint, isStack: boolean, compacted = false): void {
 		const reqMask = (BigInt(this.getReg32(REG_RDX)) << 32n) | BigInt(this.getReg32(REG_RAX));
 		const xstateBv = this.readV64(addr + 512n, 'read', this.cpl, isStack);
 		const activeMask = reqMask & this.xcr0 & 7n;
@@ -5049,6 +5113,22 @@ export class X64Engine {
 				this.syncMmu();
 				if (oldPg !== newPg || oldWp !== ((this.cr0 & CR0_WP) !== 0n)) {
 					this.mmu.flushTlb(true);
+		// the header must describe enabled components only; the standard form needs XCOMP_BV and
+		// header bytes 16..63 zero, the compacted form XCOMP_BV bit 63 set; and a restored MXCSR
+		// must fit MXCSR_MASK
+		const xcompBv = this.readV64(addr + 520n, 'read', this.cpl, isStack);
+		if ((xstateBv & ~this.xcr0) !== 0n) throw new X64Fault(VEC_GP, 0);
+		if (compacted) {
+			if ((xcompBv >> 63n) === 0n || (xstateBv & ~xcompBv) !== 0n) throw new X64Fault(VEC_GP, 0);
+		} else {
+			if (xcompBv !== 0n) throw new X64Fault(VEC_GP, 0);
+			for (let off = 528n; off < 576n; off += 8n) {
+				if (this.readV64(addr + off, 'read', this.cpl, isStack) !== 0n) throw new X64Fault(VEC_GP, 0);
+			}
+		}
+		if ((activeMask & 6n) !== 0n && (xstateBv & 2n) !== 0n && (this.readV32(addr + 24n, 'read', this.cpl, isStack) & 0xFFFF0000) !== 0) {
+			throw new X64Fault(VEC_GP, 0);
+		}
 				}
 				return;
 			}
@@ -5136,6 +5216,68 @@ export class X64Engine {
 		selector: number,
 		ist = 0,
 		typeAttr = 0x8E
+	// the 8-byte descriptor of a non-null selector, or null when it lies outside its table
+	private readDescriptor(sel: number): bigint | null {
+		const off = sel & 0xFFF8;
+		const ldt = (sel & 4) !== 0;
+		const base = ldt ? this.ldtr.base : this.gdtr.base;
+		const limit = ldt ? this.ldtr.limit : this.gdtr.limit;
+		if (off + 7 > limit) return null;
+		return this.readV64((base + BigInt(off)) & MASK64, 'read', 0, false);
+	}
+
+	// MOV Sreg runs the protected mode selector checks; FS and GS also take the descriptor's
+	// 32-bit base, as a non-null selector load does in 64-bit mode
+	private loadDataSreg(idx: number, sel: number): void {
+		if (idx === 1 || idx > 5) throw new X64Fault(VEC_UD);
+		const err = sel & 0xFFFC;
+		const rpl = sel & 3;
+		if (err === 0) {
+			// a null selector is fine for DS, ES, FS and GS; SS needs cpl < 3 and RPL = CPL
+			if (idx === 2 && (this.cpl === 3 || rpl !== this.cpl)) throw new X64Fault(VEC_GP, 0);
+			this.setSreg(idx, sel);
+			return;
+		}
+		const d = this.readDescriptor(sel);
+		if (d === null) throw new X64Fault(VEC_GP, err);
+		const type = Number((d >> 40n) & 0xFn);
+		const sys = ((d >> 44n) & 1n) === 0n;
+		const dpl = Number((d >> 45n) & 3n);
+		const present = ((d >> 47n) & 1n) !== 0n;
+		if (idx === 2) {
+			if (rpl !== this.cpl || sys || (type & 0xA) !== 2 || dpl !== this.cpl) throw new X64Fault(VEC_GP, err);
+			if (!present) throw new X64Fault(VEC_SS, err);
+		} else {
+			const code = (type & 8) !== 0;
+			if (sys || (code && (type & 2) === 0)) throw new X64Fault(VEC_GP, err);
+			if (!(code && (type & 4) !== 0) && (rpl > dpl || this.cpl > dpl)) throw new X64Fault(VEC_GP, err);
+			if (!present) throw new X64Fault(VEC_NP, err);
+		}
+		this.setSreg(idx, sel);
+		if (idx === 4 || idx === 5) {
+			const base = ((d >> 16n) & 0xFFFFFFn) | (((d >> 56n) & 0xFFn) << 24n);
+			if (idx === 4) this.msr.fsBase = base;
+			else this.msr.gsBase = base;
+		}
+	}
+
+	// far JMP and CALL in 64-bit mode reach a code segment at the current privilege level; the
+	// selector checks run before anything is pushed. Returns the CS value to load.
+	private checkFarCodeTarget(sel: number): number {
+		const err = sel & 0xFFFC;
+		if (err === 0) throw new X64Fault(VEC_GP, 0);
+		const d = this.readDescriptor(sel);
+		if (d === null) throw new X64Fault(VEC_GP, err);
+		const type = Number((d >> 40n) & 0xFn);
+		const dpl = Number((d >> 45n) & 3n);
+		if (((d >> 44n) & 1n) === 0n || (type & 8) === 0) throw new X64Fault(VEC_GP, err);
+		if ((type & 4) !== 0 ? dpl > this.cpl : ((sel & 3) > this.cpl || dpl !== this.cpl)) {
+			throw new X64Fault(VEC_GP, err);
+		}
+		if (((d >> 47n) & 1n) === 0n) throw new X64Fault(VEC_NP, err);
+		return err | this.cpl;
+	}
+
 	): [bigint, bigint] {
 		const low =
 			(offset & 0xFFFFn) |

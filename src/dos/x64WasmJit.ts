@@ -3807,22 +3807,6 @@ export class X64WasmJit {
 					op2 === 0xC7;
 				if (p.lock && !lockAllowed0F) { cursor = instrStart; body.truncate(codeMark); break; }
 
-				// Group 6: VERR (0F 00 /4) & VERW (0F 00 /5)
-				if (op2 === 0x00 && !p.rep) {
-					const m = decodeModRm(p);
-					if (!m) { cursor = instrStart; body.truncate(codeMark); break; }
-					const sub = m.reg & 7;
-					if (sub === 4 || sub === 5) {
-						body.localGet(LOC.RFLAGS);
-						body.i64Const(BigInt(F_ZF));
-						body.op(WASM.I64_OR);
-						body.localSet(LOC.RFLAGS);
-						instrCount++;
-						continue;
-					}
-					cursor = instrStart; body.truncate(codeMark); break;
-				}
-
 				// Group 7: SWAPGS (0F 01 F8, CPL=0) & RDTSCP (0F 01 F9)
 				if (op2 === 0x01 && !p.op16 && !p.rep) {
 					if (cursor >= maxBytes) { cursor = instrStart; body.truncate(codeMark); break; }
@@ -4354,6 +4338,21 @@ export class X64WasmJit {
 							body.emitMemLoad(4, this.inlineMem, isUser, instrRip);
 							body.op(WASM.I32_WRAP_I64);
 							body.localSet(LOC.TMP_I32);
+							// bits outside MXCSR_MASK: leave it to the interpreter, which raises #GP(0)
+							body.localGet(LOC.TMP_I32);
+							body.i32Const(0xFFFF0000 | 0);
+							body.op(WASM.I32_AND);
+							body.code.push(WASM.IF, WASM.BLOCK_VOID);
+							body.emitSpillState(instrRip);
+							body.localGet(LOC.PREV_EXEC);
+							body.localGet(LOC.ITERS);
+							body.op(WASM.I32_ADD);
+							if (instrCount > 0) {
+								body.i32Const(instrCount);
+								body.op(WASM.I32_ADD);
+							}
+							body.op(WASM.RETURN);
+							body.op(WASM.END);
 							body.i32Const(0);
 							body.localGet(LOC.TMP_I32);
 							body.storeMem(WASM.I32_STORE, 0x02, this.metaBase + STATE_OFF.MXCSR);
