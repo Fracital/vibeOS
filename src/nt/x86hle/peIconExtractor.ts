@@ -424,6 +424,27 @@ export interface PeIconGroupResource {
 }
 
 export function findPeIconGroupResource(bytes: Uint8Array, index: number): PeIconGroupResource | null {
+	// an .ico file (ICONDIR: reserved 0, type 1) is one group, index 0
+	if (bytes.byteLength >= 6 && bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 1 && bytes[3] === 0) {
+		if (index !== 0) return { count: 1, images: [] };
+		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		const images: PeIconGroupResource['images'] = [];
+		const n = view.getUint16(4, true);
+		for (let i = 0; i < n; i++) {
+			const off = 6 + i * 16;
+			if (off + 16 > bytes.byteLength) break;
+			const size = view.getUint32(off + 8, true);
+			const at = view.getUint32(off + 12, true);
+			if (at + size > bytes.byteLength || size < 12) continue;
+			images.push({
+				width: bytes[off] || 256,
+				height: bytes[off + 1] || 256,
+				bitCount: view.getUint16(off + 6, true),
+				data: bytes.subarray(at, at + size),
+			});
+		}
+		return { count: 1, images };
+	}
 	const table = parsePeResourceTable(bytes);
 	if (!table) return null;
 	const names: (number | string)[] = [];

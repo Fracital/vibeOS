@@ -4258,11 +4258,13 @@ export class GdiEngine {
 				let sr = 0;
 				let sg = 0;
 				let sb = 0;
+				let sa = 255;
 				if (srcRowValid && srcSurface && srcData && sCol >= 0 && sCol < srcSurface.width) {
 					const sOff = (sRow * srcSurface.width + sCol) * 4;
 					sr = srcData[sOff];
 					sg = srcData[sOff + 1];
 					sb = srcData[sOff + 2];
+					sa = srcData[sOff + 3];
 				}
 				if (needsMonoConv) {
 					if (dstMono) {
@@ -4290,7 +4292,10 @@ export class GdiEngine {
 				dstSurface.rgba[dOff] = evalTernaryRopByte(activeRop, dr, sr, pr);
 				dstSurface.rgba[dOff + 1] = evalTernaryRopByte(activeRop, dg, sg, pg);
 				dstSurface.rgba[dOff + 2] = evalTernaryRopByte(activeRop, db, sb, pb);
-				dstSurface.rgba[dOff + 3] = 255;
+				// a SRCCOPY between 32 bpp memory bitmaps copies the fourth byte too: shell32
+				// lays the shortcut arrow over an icon this way, with the arrow's alpha cleared
+				// for a target icon that has none, and an opaque 255 made the target vanish
+				dstSurface.rgba[dOff + 3] = activeRop === 0xcc && dstDc.isMemoryDc && !needsMonoConv ? sa : 255;
 			}
 		}
 		dstSurface.dirty = true;
@@ -4992,6 +4997,19 @@ export class GdiEngine {
 			const dstU32 = getSurfaceU32(surf);
 			for (let row = 0; row < copyH; row++) {
 				dstU32.set(srcU32.subarray(row * decoded.width, row * decoded.width + copyW), row * dstW);
+			}
+			// SetDIBits of 32 bpp BI_RGB rows into a 32 bpp bitmap keeps their fourth byte, as
+			// GDI does: shell32 clears the shortcut arrow's alpha this way before laying it
+			// over an icon without alpha
+			const srcBpp = biSize === 12 ? mem.readU16(bmiAddr + 10) : mem.readU16(bmiAddr + 14);
+			if (comp === 0 && srcBpp === 32 && (obj.bpp ?? 32) === 32) {
+				const rowBytes = dibW * 4;
+				for (let row = 0; row < copyH; row++) {
+					const memRow = topDown ? row : dibH - 1 - row;
+					const rowAddr = (bitsAddr + memRow * rowBytes) >>> 0;
+					if (rowAddr + copyW * 4 > mem.u8.length) break;
+					for (let col = 0; col < copyW; col++) surf.rgba[(row * dstW + col) * 4 + 3] = mem.u8[rowAddr + col * 4 + 3];
+				}
 			}
 			surf.dirty = true;
 			if (obj.dibBitsAddr) this.flushDibSectionBitmapToMem(hbm, mem);

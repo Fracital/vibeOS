@@ -86,6 +86,7 @@ import '../nt/x86hle/dwmCompositor.css';
 import {
 	createReactOsDriveFs,
 	loadReactOsShellImages,
+	activateReactOsVisualStyle,
 	mountReactOsHives,
 	REACTOS_SESSION_ENV,
 	type ReactOsShellImages,
@@ -9302,6 +9303,7 @@ export function openRealExplorerDesktop(
 						cwd: cfg.windowsDir,
 						env: reactos ? REACTOS_SESSION_ENV : undefined,
 					});
+					if (reactos) await activateReactOsVisualStyle(hleKernel);
 					if (disposed || !renderer) return;
 
 					detachRenderer = renderer.attachToKernel(hleKernel);

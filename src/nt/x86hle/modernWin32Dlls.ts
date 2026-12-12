@@ -277,6 +277,10 @@ export interface ModernWin32DllPackOptions {
 	profilesDir?: string;
 	allUsersProfileDir?: string;
 	defaultUserProfileDir?: string;
+	// the process environment: USERPROFILE and ALLUSERSPROFILE, when set (the ReactOS session
+	// sets C:\Documents and Settings\Administrator), name the profile directories userenv
+	// reports, so shell32 finds the desktop and start menu of the installed profile
+	getEnv?: (name: string) => string | undefined;
 	userAgent?: string;
 	hardwareConcurrency?: number;
 	setLastError?: (err: number) => void;
@@ -570,10 +574,11 @@ export class ModernWin32DllPack {
 	private readonly imports: HleImportRegistry;
 	private readonly userName: string;
 	private readonly computerName: string;
-	private readonly userProfileDir: string;
-	private readonly profilesDir: string;
-	private readonly allUsersProfileDir: string;
-	private readonly defaultUserProfileDir: string;
+	private readonly fallbackUserProfileDir: string;
+	private readonly fallbackProfilesDir: string;
+	private readonly fallbackAllUsersProfileDir: string;
+	private readonly fallbackDefaultUserProfileDir: string;
+	private readonly getEnv?: (name: string) => string | undefined;
 	private readonly userAgent: string;
 	private readonly hardwareConcurrency: number;
 	private readonly setLastErrorCb?: (err: number) => void;
@@ -623,10 +628,11 @@ export class ModernWin32DllPack {
 		this.imports = options.imports ?? new HleImportRegistry();
 		this.userName = options.userName ?? 'User';
 		this.computerName = options.computerName ?? 'VIBEOS';
-		this.userProfileDir = options.userProfileDir ?? `C:\\Users\\${this.userName}`;
-		this.profilesDir = options.profilesDir ?? 'C:\\Users';
-		this.allUsersProfileDir = options.allUsersProfileDir ?? 'C:\\ProgramData';
-		this.defaultUserProfileDir = options.defaultUserProfileDir ?? 'C:\\Users\\Default';
+		this.fallbackUserProfileDir = options.userProfileDir ?? `C:\\Users\\${this.userName}`;
+		this.fallbackProfilesDir = options.profilesDir ?? 'C:\\Users';
+		this.fallbackAllUsersProfileDir = options.allUsersProfileDir ?? 'C:\\ProgramData';
+		this.fallbackDefaultUserProfileDir = options.defaultUserProfileDir ?? 'C:\\Users\\Default';
+		this.getEnv = options.getEnv;
 		this.userAgent =
 			options.userAgent ??
 			'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -634,6 +640,25 @@ export class ModernWin32DllPack {
 		this.setLastErrorCb = options.setLastError;
 		this.getCurrentProcessIdCb = options.getCurrentProcessId;
 		this.getCurrentThreadIdCb = options.getCurrentThreadId;
+	}
+
+	private get userProfileDir(): string {
+		return this.getEnv?.('USERPROFILE') || this.fallbackUserProfileDir;
+	}
+
+	// the directory holding the user profiles is the parent of USERPROFILE when that is set
+	private get profilesDir(): string {
+		const env = this.getEnv?.('USERPROFILE');
+		const cut = env ? env.lastIndexOf('\\') : -1;
+		return cut > 2 ? env!.slice(0, cut) : this.fallbackProfilesDir;
+	}
+
+	private get allUsersProfileDir(): string {
+		return this.getEnv?.('ALLUSERSPROFILE') || this.fallbackAllUsersProfileDir;
+	}
+
+	private get defaultUserProfileDir(): string {
+		return this.getEnv?.('USERPROFILE') ? `${this.profilesDir}\\Default User` : this.fallbackDefaultUserProfileDir;
 	}
 
 	getImportRegistry(): HleImportRegistry {

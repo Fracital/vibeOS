@@ -13,7 +13,7 @@ export const REACTOS_SYSTEM_ROOT = 'ReactOS';
 // and folder views (shell32), the controls they draw with (comctl32) and the explorer
 // window, address bar and start menu (browseui). Their imports of user32, gdi32, kernel32 and
 // the rest still bind to the HLE.
-export const REACTOS_SHELL_DLLS: readonly string[] = ['shell32.dll', 'comctl32.dll', 'browseui.dll', 'shlwapi.dll'];
+export const REACTOS_SHELL_DLLS: readonly string[] = ['shell32.dll', 'comctl32.dll', 'browseui.dll', 'shlwapi.dll', 'uxtheme.dll'];
 
 // the default profile of the installed system; HKCU comes from its ntuser.dat
 export const REACTOS_PROFILE_DIR = 'Documents and Settings/Administrator';
@@ -125,4 +125,27 @@ export async function mountReactOsHives(registry: NtRegistry, fs: NtFsLike, driv
 		}
 	});
 	return mounted;
+}
+
+export interface ReactOsVisualStyleHost {
+	readonly mem: { heapAlloc(size: number, zero: boolean): number; writeU32(addr: number, value: number): void };
+	readonly win32: { requestThemeChangedBroadcast(): void };
+	callGuestExport(moduleName: string, exportName: string, args: number[]): Promise<number | null>;
+}
+
+// the installed visual style (HKCU ThemeManager DllName, Mizu on a fresh install) through
+// the real uxtheme.dll: its ThemeInitApiHook(uahLoadInit, USERAPIHOOK*) is what user32 runs
+// when it loads the theme hooks into a process, and it loads the style; the windows then
+// learn of it from WM_THEMECHANGED, sent once explorer first waits for input. Call after
+// the bundle is loaded and before the entry point runs.
+export async function activateReactOsVisualStyle(hle: ReactOsVisualStyleHost): Promise<boolean> {
+	// USERAPIHOOK (32-bit): the size field, 19 function pointers and 3 UAHOWP message masks
+	const USERAPIHOOK_SIZE = 0x68;
+	const uah = hle.mem.heapAlloc(USERAPIHOOK_SIZE, true);
+	if (uah === 0) return false;
+	hle.mem.writeU32(uah, USERAPIHOOK_SIZE);
+	const ok = await hle.callGuestExport('uxtheme.dll', 'ThemeInitApiHook', [0 /* uahLoadInit */, uah]);
+	if (!ok) return false;
+	hle.win32.requestThemeChangedBroadcast();
+	return true;
 }

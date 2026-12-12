@@ -3286,8 +3286,88 @@ def(G32, 'ScriptStringFree', 1, (c) => {
 	c.ret(0);
 });
 
-// uxtheme falls back to its own drawing when the stream is refused
-defConst(G32, 'GdiDrawStream', 3, 0);
+// GdiDrawStream(hdc, cb, GDI_DRAW_STREAM*): one visual style image part drawn into a
+// rectangle. The stream is { 'Swrd' signature, 0, hDC, rcDest, 1, hImage, 9, rcClip, rcSrc,
+// drawOption, left/right/top/bottom sizing margins, crTransparent }: a nine-grid of the
+// source rectangle, corners at true size and the edges and center stretched, tiled (DS_TILE
+// 2) or kept at true size (DS_TRUESIZE 0x20), blended with the premultiplied alpha
+// (DS_TRANSPARENTALPHA 4), keyed on crTransparent (DS_TRANSPARENTCLR 8) or copied. Visual
+// style uxtheme builds (ReactOS) draw every themed part this way; refusing it left the
+// taskbar, buttons and headers unpainted. It returns 0 as those builds expect.
+const DRAW_STREAM_SIZE = 96;
+def(G32, 'GdiDrawStream', 3, async (c) => {
+	const [cb, ds] = [c.arg(1), c.arg(2)];
+	if (ds === 0 || cb !== DRAW_STREAM_SIZE) return c.ret(0);
+	const m = c.mem;
+	if (m.readU32(ds) !== 0x4472_7753 || m.readU32(ds + 4) !== 0 || m.readU32(ds + 28) !== 1 || m.readU32(ds + 36) !== 9) return c.ret(0);
+	const hdc = m.readU32(ds + 8);
+	const dst = { l: m.readI32(ds + 12), t: m.readI32(ds + 16), r: m.readI32(ds + 20), b: m.readI32(ds + 24) };
+	const hImage = m.readU32(ds + 32);
+	const src = { l: m.readI32(ds + 56), t: m.readI32(ds + 60), r: m.readI32(ds + 64), b: m.readI32(ds + 68) };
+	const opt = m.readU32(ds + 72);
+	let [ml, mr, mt, mb] = [m.readI32(ds + 76), m.readI32(ds + 80), m.readI32(ds + 84), m.readI32(ds + 88)];
+	const crTransparent = m.readU32(ds + 92);
+	if (dst.r < dst.l || dst.b < dst.t) return c.ret(0);
+	const dw = dst.r - dst.l;
+	const dh = dst.b - dst.t;
+	if (ml + mr > dw) ml = mr = 0;
+	if (mt + mb > dh) mt = mb = 0;
+	const mode = (opt & 4) !== 0 ? 'alpha' : (opt & 8) !== 0 ? 'key' : 'copy';
+	const sizing = (opt & 2) !== 0 ? 'tile' : (opt & 0x20) !== 0 ? 'true' : 'stretch';
+	const hdcSrc = await c.callHle(G32, 'CreateCompatibleDC', [hdc]);
+	if (hdcSrc === 0) return c.ret(0);
+	const old = await c.callHle(G32, 'SelectObject', [hdcSrc, hImage]);
+	const blt = async (x: number, y: number, w: number, h: number, sx: number, sy: number, sw: number, sh: number): Promise<void> => {
+		if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0) return;
+		const X = dst.l + x;
+		const Y = dst.t + y;
+		if (mode === 'key') {
+			await c.callHle(G32, 'GdiTransparentBlt', [hdc, X, Y, w, h, hdcSrc, sx, sy, sw, sh, crTransparent]);
+		} else if (mode === 'alpha') {
+			// AC_SRC_OVER, SourceConstantAlpha 255, AC_SRC_ALPHA
+			await c.callHle(G32, 'GdiAlphaBlend', [hdc, X, Y, w, h, hdcSrc, sx, sy, sw, sh, 0x01ff_0000]);
+		} else {
+			await c.callHle(G32, 'StretchBlt', [hdc, X, Y, w, h, hdcSrc, sx, sy, sw, sh, 0x00cc_0020]);
+		}
+	};
+	const sized = async (x: number, y: number, w: number, h: number, sx: number, sy: number, sw: number, sh: number): Promise<void> => {
+		if (sizing !== 'tile') return blt(x, y, w, h, sx, sy, sw, sh);
+		if (sw <= 0 || sh <= 0) return;
+		for (let ty = 0; ty < h; ty += sh) {
+			for (let tx = 0; tx < w; tx += sw) {
+				const cw = Math.min(sw, w - tx);
+				const ch = Math.min(sh, h - ty);
+				await blt(x + tx, y + ty, cw, ch, sx, sy, cw, ch);
+			}
+		}
+	};
+	const sw = src.r - src.l;
+	const sh = src.b - src.t;
+	if (sizing === 'true') {
+		await blt(0, 0, dw, dh, src.l, src.t, sw, sh);
+	} else {
+		await blt(0, 0, ml, mt, src.l, src.t, ml, mt);
+		await blt(dw - mr, 0, mr, mt, src.r - mr, src.t, mr, mt);
+		await blt(0, dh - mb, ml, mb, src.l, src.b - mb, ml, mb);
+		await blt(dw - mr, dh - mb, mr, mb, src.r - mr, src.b - mb, mr, mb);
+		const dcw = dw - ml - mr;
+		const scw = sw - ml - mr;
+		const dch = dh - mt - mb;
+		const sch = sh - mt - mb;
+		if (dcw > 0) {
+			await sized(ml, 0, dcw, mt, src.l + ml, src.t, scw, mt);
+			await sized(ml, dh - mb, dcw, mb, src.l + ml, src.b - mb, scw, mb);
+		}
+		if (dch > 0) {
+			await sized(0, mt, ml, dch, src.l, src.t + mt, ml, sch);
+			await sized(dw - mr, mt, mr, dch, src.r - mr, src.t + mt, mr, sch);
+		}
+		if (dcw > 0 && dch > 0) await sized(ml, mt, dcw, dch, src.l + ml, src.t + mt, scw, sch);
+	}
+	await c.callHle(G32, 'SelectObject', [hdcSrc, old]);
+	await c.callHle(G32, 'DeleteDC', [hdcSrc]);
+	c.ret(0);
+});
 // DdQueryDisplaySettingsUniqueness: the display mode never changes
 defConst(G32, 'GdiEntry13', 0, 1);
 // no WDDM adapter: LUID lookups and adapter handles are invalid, and Miracast is unsupported

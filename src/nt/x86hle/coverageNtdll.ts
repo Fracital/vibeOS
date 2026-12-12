@@ -3297,3 +3297,72 @@ defCdecl(NT, 'swscanf_s', async (c) => {
 	const args = stripScanfSizes(c.mem.readWString(fmt, 1024), rest);
 	c.ret(await c.callHle(NT, 'swscanf', [src, fmt, ...args.slice(0, 32)]));
 });
+
+// RTL_HANDLE_TABLE (32-bit): MaximumNumberOfHandles, SizeOfHandleTableEntry, Reserved[2],
+// FreeHandles, CommittedHandles, UnCommittedHandles, MaxReservedHandles. Each entry starts
+// with a ULONG whose bit 0 marks it allocated. ReactOS uxtheme keeps its theme handles in
+// one; without these every OpenThemeData failed and the session fell back to the classic look.
+def(NT, 'RtlInitializeHandleTable', 3, (c) => {
+	const [count, size, table] = [c.arg(0), c.arg(1), c.arg(2)];
+	if (table === 0) return c.ret(0);
+	const entrySize = Math.max(4, size);
+	const base = count > 0 ? c.mem.heapAlloc(count * entrySize, true) : 0;
+	c.mem.writeU32(table, count);
+	c.mem.writeU32(table + 4, entrySize);
+	c.mem.writeU32(table + 8, 0);
+	c.mem.writeU32(table + 12, 0);
+	c.mem.writeU32(table + 16, base);
+	c.mem.writeU32(table + 20, base);
+	c.mem.writeU32(table + 24, base + count * entrySize);
+	c.mem.writeU32(table + 28, base + count * entrySize);
+	c.ret(0);
+});
+def(NT, 'RtlDestroyHandleTable', 1, (c) => {
+	const table = c.arg(0);
+	if (table !== 0) {
+		const base = c.mem.readU32(table + 20);
+		if (base !== 0) c.mem.heapFree(base);
+		c.mem.zero(table, 32);
+	}
+	c.ret(0);
+});
+def(NT, 'RtlAllocateHandle', 2, (c) => {
+	const [table, pIndex] = [c.arg(0), c.arg(1)];
+	if (table === 0) return c.ret(0);
+	const count = c.mem.readU32(table);
+	const size = c.mem.readU32(table + 4);
+	const base = c.mem.readU32(table + 20);
+	for (let i = 0; i < count; i++) {
+		const entry = (base + i * size) >>> 0;
+		if ((c.mem.readU32(entry) & 1) === 0) {
+			c.mem.zero(entry, size);
+			c.mem.writeU32(entry, 1);
+			if (pIndex !== 0) c.mem.writeU32(pIndex, i);
+			return c.ret(entry);
+		}
+	}
+	c.ret(0);
+});
+const rtlHandleIndex = (c: CoverageCall, table: number, handle: number): number => {
+	if (table === 0 || handle === 0) return -1;
+	const size = c.mem.readU32(table + 4);
+	const base = c.mem.readU32(table + 20);
+	const off = (handle - base) | 0;
+	if (size === 0 || off < 0 || off % size !== 0 || off / size >= c.mem.readU32(table)) return -1;
+	return (c.mem.readU32(handle) & 1) !== 0 ? off / size : -1;
+};
+def(NT, 'RtlIsValidHandle', 2, (c) => c.ret(rtlHandleIndex(c, c.arg(0), c.arg(1)) >= 0 ? 1 : 0));
+def(NT, 'RtlFreeHandle', 2, (c) => {
+	const [table, handle] = [c.arg(0), c.arg(1)];
+	if (rtlHandleIndex(c, table, handle) < 0) return c.ret(0);
+	c.mem.zero(handle, c.mem.readU32(table + 4));
+	c.ret(1);
+});
+def(NT, 'RtlIsValidIndexHandle', 3, (c) => {
+	const [table, index, pHandle] = [c.arg(0), c.arg(1), c.arg(2)];
+	if (table === 0 || index >= c.mem.readU32(table)) return c.ret(0);
+	const entry = (c.mem.readU32(table + 20) + index * c.mem.readU32(table + 4)) >>> 0;
+	if ((c.mem.readU32(entry) & 1) === 0) return c.ret(0);
+	if (pHandle !== 0) c.mem.writeU32(pHandle, entry);
+	c.ret(1);
+});

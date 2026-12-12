@@ -2248,6 +2248,7 @@ export class Win32HleSubsystem {
 		const computerName = this.env.get('COMPUTERNAME') ?? 'VIBEOS';
 		this.modernDlls = new ModernWin32DllPack({
 			imports: this.imports,
+			getEnv: (name) => this.env.get(name),
 			userName,
 			computerName,
 			hardwareConcurrency: this.cpuCount,
@@ -3092,6 +3093,69 @@ export class Win32HleSubsystem {
 		}
 	}
 
+	// LoadImage(IMAGE_BITMAP, LR_CREATEDIBSECTION) of a 24 or 32 bpp BI_RGB resource: a DIB
+	// section whose bits are the resource's own rows, alpha byte included, at a guest address
+	// GetObject(DIBSECTION) reports. uxtheme premultiplies a visual style's 32 bpp images in
+	// place through those bits and then AlphaBlends them; 0 for any other format, which the
+	// plain bitmap path loads
+	private loadResourceDibSection(data: Uint8Array): number {
+		if (data.byteLength < 40) return 0;
+		const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+		const biSize = view.getUint32(0, true);
+		if (biSize < 40 || biSize > data.byteLength) return 0;
+		const width = view.getInt32(4, true);
+		const rawHeight = view.getInt32(8, true);
+		const bpp = view.getUint16(14, true);
+		const comp = view.getUint32(16, true);
+		const height = Math.abs(rawHeight);
+		if ((bpp !== 24 && bpp !== 32) || comp !== 0 || width <= 0 || height <= 0 || width > 4096 || height > 4096) return 0;
+		const stride = ((width * bpp + 31) >>> 5) << 2;
+		const clrUsed = view.getUint32(32, true);
+		const bitsOff = biSize + clrUsed * 4;
+		if (bitsOff + stride * height > data.byteLength) return 0;
+		const bitsAddr = this.mem.heapAlloc(stride * height, false);
+		if (bitsAddr === 0) return 0;
+		this.mem.writeBytes(bitsAddr, data.subarray(bitsOff, bitsOff + stride * height));
+		const hbm = this.gdi.createBitmapFromSurface(createSurface(width, height, 0), bpp, bitsAddr, undefined, rawHeight < 0);
+		this.gdi.syncDibSectionBitmap(hbm, this.mem);
+		return hbm;
+	}
+
+	private getDescendantWindows(hwnd: number): GuestWindow[] {
+		const out: GuestWindow[] = [];
+		const queue = [hwnd];
+		while (queue.length > 0) {
+			const parent = queue.shift()!;
+			for (const w of this.windows.values()) {
+				if (w.parentHwnd === parent && w.hwnd !== parent) {
+					out.push(w);
+					queue.push(w.hwnd);
+				}
+			}
+		}
+		return out;
+	}
+
+	private themeChangedPending = false;
+
+	// a visual style the session activated after the process started (the ReactOS uxtheme,
+	// loaded with its hooks before explorer's entry point) reaches windows the way a theme
+	// switch does: WM_THEMECHANGED to every window, sent once the process first waits for
+	// input. The ReactOS taskbar, clock, tray and task band open their theme data only there.
+	requestThemeChangedBroadcast(): void {
+		this.themeChangedPending = true;
+	}
+
+	private async broadcastThemeChanged(): Promise<void> {
+		const invoke = this.callbacks.onInvokeWndProc;
+		if (!invoke) return;
+		const order = [...this.windows.values()].sort((a, b) => (a.parentHwnd === 0 ? 0 : 1) - (b.parentHwnd === 0 ? 0 : 1));
+		for (const w of order) {
+			if (!this.windows.has(w.hwnd) || !isGuestCodeWndProc(w.wndProc)) continue;
+			await invoke(w.wndProc, w.hwnd, 0x031a /* WM_THEMECHANGED */, 1, 0);
+		}
+	}
+
 	// MoveWindow and SetWindowPos tell a guest wndproc WM_WINDOWPOSCHANGED with the new
 	// WINDOWPOS before the WM_SIZE this HLE sends itself: comctl32's listview and header
 	// take their new size only from WM_WINDOWPOSCHANGED, so without it the real desktop
@@ -3155,7 +3219,8 @@ export class Win32HleSubsystem {
 			pending = (async (): Promise<Uint8Array | null> => {
 				try {
 					const cwdPosix = this.kernel.objectManager.windowsToPosix(this.currentDir);
-					let full = winPath;
+					// shortcuts keep icon locations unexpanded (%SystemRoot%\system32\cmd.exe)
+					let full = winPath.replace(/%([^%]+)%/g, (m, name: string) => this.env.get(name.toUpperCase()) ?? m);
 					if (!/^[a-z]:|^\\/i.test(full) && !full.includes('\\')) full = `C:\\Windows\\System32\\${full}`;
 					const res = await this.kernel.NtCreateFile(full, NtAccessMask.GENERIC_READ, mapCreateFileDisposition(3), false, cwdPosix);
 					if (!ntSuccess(res.status)) return null;
@@ -9676,8 +9741,23 @@ export class Win32HleSubsystem {
 			}
 
 			case 'LoadResource': {
+				// the HGLOBAL LoadResource returns is the data pointer on Win32, and code reads
+				// through it without LockResource (uxtheme reads the PACKTHEM_VERSION word of a
+				// visual style that way); the pointer is kept as a key so LockResource and
+				// FreeResource still find the record
 				const hResInfo = this.readArg(cpu, 1);
-				this.returnStdcall(cpu, this.resources.has(hResInfo) ? hResInfo : 0, 2);
+				const rec = this.resources.get(hResInfo);
+				if (!rec) {
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
+				if (rec.guestAddr === 0 && rec.data.length > 0) {
+					rec.guestAddr = this.mem.heapAlloc(rec.data.length, false);
+					this.mem.writeBytes(rec.guestAddr, rec.data);
+				}
+				const hData = rec.guestAddr !== 0 ? rec.guestAddr >>> 0 : hResInfo;
+				if (!this.resources.has(hData)) this.resources.set(hData, rec);
+				this.returnStdcall(cpu, hData, 2);
 				return;
 			}
 
@@ -13348,7 +13428,21 @@ export class Win32HleSubsystem {
 				const lParam = this.readArg(cpu, 3);
 				const win = this.windows.get(hwnd);
 				let ret: number | null = null;
-				if (win) {
+				// DefWindowProc(WM_PAINT) is BeginPaint plus EndPaint: a pending erase becomes the
+				// WM_ERASEBKGND that paints a window without a WM_PAINT handler (the ReactOS
+				// taskbar draws its visual style background only there)
+				if (win && msg === WM_PAINT && isGuestCodeWndProc(win.wndProc) && this.callbacks.onInvokeWndProc) {
+					win.needsPaint = false;
+					if (win.needsErase !== false) {
+						win.needsErase = false;
+						const hdc = this.gdi.createWindowDc(hwnd, win.surface);
+						await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_ERASEBKGND, hdc, 0);
+						this.gdi.deleteDc(hdc);
+						win.dirty = true;
+					}
+					ret = 0;
+				}
+				if (win && ret === null) {
 					ret = await this.handleStandardControlMessage(win, msg, wParam, lParam, isWide);
 				}
 				if (ret === null && msg === WM_CLOSE) {
@@ -13495,6 +13589,10 @@ export class Win32HleSubsystem {
 							return;
 						}
 					}
+				}
+				if (this.messageQueue.length === 0 && this.themeChangedPending && this.callbackDepth === 0) {
+					this.themeChangedPending = false;
+					await this.broadcastThemeChanged();
 				}
 				if (this.messageQueue.length === 0 && this.interactiveMode && this.callbackDepth === 0) {
 					const hasTopLevel = [...this.windows.values()].some((w) => w.parentHwnd === 0);
@@ -13818,6 +13916,17 @@ export class Win32HleSubsystem {
 				if (win) {
 					win.needsPaint = true;
 					win.dirty = true;
+					// RDW_INVALIDATE | RDW_ERASE owes the window (and with RDW_ALLCHILDREN its
+					// children) a WM_ERASEBKGND at its next paint; a themed window paints its
+					// background only there
+					if ((flags & 0x0005) === 0x0005) {
+						const marks = (flags & 0x0080) !== 0 ? [win, ...this.getDescendantWindows(win.hwnd)] : [win];
+						for (const w of marks) {
+							w.needsErase = true;
+							w.needsPaint = true;
+							w.dirty = true;
+						}
+					}
 					if ((flags & 0x0100 /* RDW_UPDATENOW */) !== 0 && this.isOwnerDrawControl(win) && this.isWindowChainVisible(win)) {
 						await this.paintOwnerDrawControl(win);
 					} else {
@@ -14464,6 +14573,11 @@ export class Win32HleSubsystem {
 				if (uType === 0) {
 					const name = this.readResIdOrName(lpszName, fn === 'LoadImageW');
 					const res = this.moduleLookup?.findResource?.(hInst, RT_BITMAP, name);
+					const dibSection = res && (fuLoad & 0x3020) === 0x2000 ? this.loadResourceDibSection(res.data) : 0;
+					if (dibSection !== 0) {
+						this.returnStdcall(cpu, dibSection, 6);
+						return;
+					}
 					if (res) {
 						const surface = this.gdi.decodeDibBytes(res.data);
 						if (surface) {
@@ -14567,18 +14681,22 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, 0, 2);
 					return;
 				}
-				const copyBmp = (h: number): number => {
+				const copyBmp = (h: number, clearAlpha = false): number => {
 					const obj = h !== 0 ? this.gdi.getObject(h) : undefined;
 					if (!obj || obj.kind !== 'bitmap') return 0;
 					const surf = createSurface(obj.surface.width, obj.surface.height, 0);
 					surf.rgba.set(obj.surface.rgba);
+					if (clearAlpha) for (let i = 3; i < surf.rgba.length; i += 4) surf.rgba[i] = 0;
 					return this.gdi.createBitmapFromSurface(surf, obj.bpp);
 				};
 				let hbmMask = 0;
 				let hbmColor = 0;
 				if (img) {
 					hbmMask = copyBmp(img.maskBmp);
-					hbmColor = copyBmp(img.colorBmp);
+					// the color bitmap of an icon without an alpha channel (16 or 256 colors, 24
+					// bpp) carries alpha 0 at screen depth, as user32 hands it back: comctl32 then
+					// takes transparency from the mask. Opaque alpha drew those icons on black.
+					hbmColor = copyBmp(img.colorBmp, !img.hasAlpha);
 				}
 				if (hbmMask === 0) {
 					// an icon known only by its URL has no pixels here yet: a fully transparent

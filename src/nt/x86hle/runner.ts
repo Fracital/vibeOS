@@ -574,6 +574,17 @@ export class X86HleKernel {
 		const names = base.includes('.') ? [base] : [base, `${base}.dll`];
 		const missKey = base.toLowerCase();
 		if (this.missingDlls.has(missKey)) return null;
+		// a full path names the file itself (uxtheme loads the visual style with
+		// LoadLibraryEx("C:\\...\\Mizu.msstyles", LOAD_LIBRARY_AS_DATAFILE)); the search below
+		// only tries the base name in the system directories
+		if (/^[a-z]:[\\/]/i.test(dllName.trim())) {
+			try {
+				const posix = this.kernel.objectManager.windowsToPosix(dllName.trim());
+				if (await this.kernel.fs.exists(posix)) return await this.kernel.fs.readFileBytes(posix);
+			} catch {
+				// fall back to the search by base name
+			}
+		}
 		const searchDirs: string[] = [];
 		if (this.mountedCwdPosix) searchDirs.push(this.mountedCwdPosix);
 		const driveC = this.kernel.objectManager.getDrive('C');
@@ -1995,6 +2006,16 @@ export class X86HleKernel {
 			ptX: ix,
 			ptY: iy,
 		});
+	}
+
+	// calls an export of a guest DLL loaded in the process as stdcall; null when the module or
+	// export is not loaded. The ReactOS session starts uxtheme's visual style through it.
+	async callGuestExport(moduleName: string, exportName: string, args: number[]): Promise<number | null> {
+		const mod = this.moduleLoader.getModule(moduleName);
+		if (!mod) return null;
+		const fn = this.moduleLoader.resolveExport(mod.loadBase, exportName, (dep) => this.resolveDllBytesSync(dep));
+		if (!fn) return null;
+		return this.invokeGuestStdcall(fn, args);
 	}
 
 	private lastButtonDown: { hwnd: number; message: number; x: number; y: number; time: number } | null = null;
