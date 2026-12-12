@@ -116,6 +116,84 @@ function isBootableCdromImage(bytes: Uint8Array): boolean {
 	return hasValidElToritoBootRecord(bytes) || hasValidMbrSignature(bytes);
 }
 
+const NON_WINDOWS_OS_FAMILIES: ReadonlySet<VmConfig['osFamily']> = new Set([
+	'dos',
+	'linux',
+	'archlinux',
+	'debian',
+	'freebsd',
+	'kolibri',
+	'reactos',
+	'other',
+]);
+
+// Determines whether a VM start should fetch and restore its saved snapshot.
+// Always returns false on explicit cold boot, boot menu, discarded state, or missing snapshot.
+export function shouldRestoreSavedState(
+	vm: Pick<VmConfig, 'stateImageUrl' | 'bootMenu'>,
+	options?: { cold?: boolean },
+	isSavedStateDiscarded = false
+): boolean {
+	if (options?.cold) return false;
+	if (vm.bootMenu) return false;
+	if (isSavedStateDiscarded) return false;
+	return Boolean(vm.stateImageUrl && vm.stateImageUrl.trim());
+}
+
+// Determines whether the Windows boot splash may hold back frames during this boot.
+// Explicit cold boots, F12 boot menus, and non-Windows OS families (DOS/Linux/BSD/ReactOS)
+// must never hide BIOS or text-mode boot output behind a splash hold.
+export function shouldHoldSplashForBoot(
+	vm: Pick<VmConfig, 'osFamily' | 'bootMenu'>,
+	options?: { cold?: boolean }
+): boolean {
+	if (options?.cold) return false;
+	if (vm.bootMenu) return false;
+	if (NON_WINDOWS_OS_FAMILIES.has(vm.osFamily)) return false;
+	return true;
+}
+
+export interface BootMediaCandidates {
+	fdaBytes?: Uint8Array | null;
+	hdaBootSector?: Uint8Array | null;
+	hasHda?: boolean;
+	cdromBytes?: Uint8Array | null;
+}
+
+// Selects the BIOS boot drive (0x00 floppy, 0x80 hard disk, 0xe0 CD-ROM) according to bootOrder,
+// skipping empty slots and non-bootable data floppies/CDs so hard-disk OSes never stall on an
+// empty or non-system floppy.
+export function selectBootDrive(
+	bootOrder: readonly ('fda' | 'cdrom' | 'hda')[],
+	media: BootMediaCandidates
+): number | null {
+	const fda = media.fdaBytes ?? null;
+	const hdaSector = media.hdaBootSector ?? null;
+	const hasHda = Boolean(media.hasHda ?? hdaSector);
+	const cdrom = media.cdromBytes ?? null;
+
+	const fdaBootable = Boolean(fda && hasValidMbrSignature(fda));
+	const hdaBootable = Boolean(hasHda && (!hdaSector || hasValidMbrSignature(hdaSector)));
+	const cdromBootable = Boolean(cdrom && isBootableCdromImage(cdrom));
+
+	for (const slotKind of bootOrder) {
+		if (slotKind === 'fda' && fdaBootable) return 0x00;
+		if (slotKind === 'hda' && hdaBootable) return 0x80;
+		if (slotKind === 'cdrom' && cdromBootable) return 0xe0;
+	}
+
+	// Fallback when bootOrder is empty or none of the ordered entries was bootable:
+	// prefer any bootable medium before falling back to an attached unbootable medium
+	// (so the caller surfaces the specific missing-boot-sector error).
+	if (hdaBootable) return 0x80;
+	if (cdromBootable) return 0xe0;
+	if (fdaBootable) return 0x00;
+	if (hasHda) return 0x80;
+	if (cdrom) return 0xe0;
+	if (fda) return 0x00;
+	return null;
+}
+
 const SANDBOX_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
 const RUNNER_HANDSHAKE_TIMEOUT_MS = 12000;
 const DEFAULT_REMOTE_CHUNK_SIZE = 262_144;
@@ -948,6 +1026,7 @@ export class VibeDosSession implements VmSession {
 	private bootProgressListener: ((progress: VibeDosBootProgress) => void) | null = null;
 	private guestWindowsListener: ((era: GuestWindowEra | null, windows: GuestWindowInfo[]) => void) | null = null;
 	private splashHoldKind: WindowsBootSplashKind | null = null;
+	private allowSplashHoldForCurrentBoot = true;
 	private splashReleaseListener: ((reason: VibeDosSplashReleaseReason) => void) | null = null;
 
 	constructor(config: VmConfig, processMeta?: VmProcessMeta) {
@@ -955,6 +1034,7 @@ export class VibeDosSession implements VmSession {
 		this.config = config;
 		this.processMeta = processMeta;
 		this.audioMuted = !config.audioEnabled;
+		this.cableConnected = Boolean(config.adapters[0]?.enabled && config.adapters[0]?.cableConnected);
 	}
 
 	getHostPid(): number | null {
@@ -1016,9 +1096,18 @@ export class VibeDosSession implements VmSession {
 	// worker then skips frame conversion and publishing and reports the STOP screen or
 	// desktop through the splash release listener
 	setSplashHold(kind: WindowsBootSplashKind | null): void {
-		if (this.splashHoldKind === kind) return;
-		this.splashHoldKind = kind;
-		this.postToRunner({ type: 'set-splash-hold', kind });
+		const effective = kind !== null && !this.allowSplashHoldForCurrentBoot ? null : kind;
+		if (this.splashHoldKind === effective) {
+			if (kind !== null && effective === null) {
+				this.splashReleaseListener?.('desktop');
+			}
+			return;
+		}
+		this.splashHoldKind = effective;
+		this.postToRunner({ type: 'set-splash-hold', kind: effective });
+		if (kind !== null && effective === null) {
+			this.splashReleaseListener?.('desktop');
+		}
 	}
 
 	setSplashReleaseListener(listener: ((reason: VibeDosSplashReleaseReason) => void) | null): void {
@@ -1175,8 +1264,19 @@ export class VibeDosSession implements VmSession {
 		let dropEarlyRunner: () => void = () => {};
 
 		try {
-			const willRestoreState = Boolean(
-				!options?.cold && this.config.stateImageUrl && !this.config.bootMenu
+			const willRestoreState = shouldRestoreSavedState(
+				this.config,
+				options,
+				vibeBoxStore.isSavedStateDiscarded(this.vmId)
+			);
+			this.allowSplashHoldForCurrentBoot = shouldHoldSplashForBoot(this.config, options);
+			if (!this.allowSplashHoldForCurrentBoot && this.splashHoldKind !== null) {
+				this.splashHoldKind = null;
+				this.splashReleaseListener?.('desktop');
+			}
+			this.audioMuted = !this.config.audioEnabled;
+			this.cableConnected = Boolean(
+				this.config.adapters[0]?.enabled && this.config.adapters[0]?.cableConnected
 			);
 			const trace = createBootTrace(this.vmId, this.config.presetKey ?? null, willRestoreState ? 'resume' : 'cold');
 			this.bootTrace = trace;
@@ -1368,26 +1468,13 @@ export class VibeDosSession implements VmSession {
 				(hdaStream?.totalSize ?? 0);
 
 			const hasHda = Boolean(hdaBytes || hdaStream);
-			let bootDrive: number | null = null;
-			for (const slotKind of this.config.bootOrder) {
-				if (slotKind === 'fda' && fdaBytes) {
-					bootDrive = 0x00;
-					break;
-				}
-				if (slotKind === 'hda' && hasHda) {
-					bootDrive = 0x80;
-					break;
-				}
-				if (slotKind === 'cdrom' && hdbBytes && isBootableCdromImage(hdbBytes)) {
-					bootDrive = 0xe0;
-					break;
-				}
-			}
-			if (bootDrive === null) {
-				if (fdaBytes) bootDrive = 0x00;
-				else if (hasHda) bootDrive = 0x80;
-				else if (hdbBytes) bootDrive = 0xe0;
-			}
+			const hdaBootSector = hdaBytes ?? hdaInitialChunks[0]?.data ?? null;
+			const bootDrive = selectBootDrive(this.config.bootOrder, {
+				fdaBytes,
+				hdaBootSector,
+				hasHda,
+				cdromBytes: hdbBytes,
+			});
 			if (bootDrive === null) {
 				if (cdromLoadError) {
 					throw cdromLoadError instanceof Error ? cdromLoadError : new Error(String(cdromLoadError));
@@ -1402,7 +1489,7 @@ export class VibeDosSession implements VmSession {
 					? fdaBytes
 					: bootDrive === 0xe0
 						? hdbBytes
-						: (hdaBytes ?? hdaInitialChunks[0]?.data ?? null);
+						: hdaBootSector;
 			if (!bootBytes) {
 				throw new Error('Selected boot disk is missing.');
 			}
@@ -1613,7 +1700,7 @@ export class VibeDosSession implements VmSession {
 					stateBytes,
 					vmAotBytes,
 					bootTelemetry: this.bootTelemetryEnabled,
-					splashHold: this.splashHoldKind,
+					splashHold: this.allowSplashHoldForCurrentBoot ? this.splashHoldKind : null,
 					guestKernelHle: guestKernelHleOf(this.config),
 				},
 				transfer
@@ -2039,6 +2126,10 @@ export class VibeDosSession implements VmSession {
 				this.flushPendingGuestResize(true);
 				vibeBoxStore.setState(this.vmId, 'running');
 				this.callbacks.onReady?.();
+				if (!this.allowSplashHoldForCurrentBoot) {
+					this.splashHoldKind = null;
+					this.splashReleaseListener?.('desktop');
+				}
 				if (this.focused && this.iframe && !isEditableOrMenuElement(document.activeElement)) {
 					this.iframe.focus({ preventScroll: true });
 					this.postToRunner({ type: 'focus' });

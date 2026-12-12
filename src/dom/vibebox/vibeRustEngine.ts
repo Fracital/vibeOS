@@ -65,6 +65,13 @@ export function rustEngineFallbackReason(vm: VmConfig, options?: { cold?: boolea
 	if (vm.bootMenu) return 'the boot menu is on, and vibeDOS RS only resumes saved states';
 	if (!vm.stateImageUrl) return 'the VM has no saved state, and vibeDOS RS has no cold boot yet';
 	if (vibeBoxStore.isSavedStateDiscarded(vm.id)) return 'the saved state was discarded, and vibeDOS RS has no cold boot yet';
+	if (
+		vm.storage.hda?.source === 'remote' &&
+		Boolean(vm.storage.hda.useParts) &&
+		!isVextUrl(vm.storage.hda.url)
+	) {
+		return 'partfile-streamed remote disk runs on the TypeScript engine';
+	}
 	// localStorage vibebox.rustEngine.force = 1 skips the preset list, to check a listed preset on
 	// vibe-dev (cold boots still need the TS engine)
 	let forced = false;
@@ -254,6 +261,7 @@ export class VibeRustSession implements VmSession {
 	constructor(config: VmConfig) {
 		this.vmId = config.id;
 		this.config = config;
+		this.audioMuted = !config.audioEnabled;
 		this.cursor = new RustCursor(() => this.canvas, config.osFamily !== 'dos', /^(win7|win81|win10|win11)$/.test(config.osFamily));
 		this.lastCursorSet = this.defaultCursorSet();
 		if (!rustEngineFallbackReason(config)) {
@@ -342,7 +350,8 @@ export class VibeRustSession implements VmSession {
 		const statePromise = fetchCachedSnapshotBytes(this.config.stateImageUrl!, abort.signal);
 		const fdaPromise = loadRustDisk(this.config.storage.fda, 0x00, abort.signal, (l, f) => progress(l, 0.1 + f * 0.4));
 		const hdaPromise = loadRustDisk(this.config.storage.hda, 0x80, abort.signal, (l, f) => progress(l, 0.1 + f * 0.6));
-		const [r, stateBuf, fda, hda] = await Promise.all([readyPromise, statePromise, fdaPromise, hdaPromise]);
+		const cdromPromise = loadRustDisk(this.config.storage.cdrom, 0xe0, abort.signal, () => {}).catch(() => null);
+		const [r, stateBuf, fda, hda, cdrom] = await Promise.all([readyPromise, statePromise, fdaPromise, hdaPromise, cdromPromise]);
 		if (gen !== this.generation || this.destroyed || !r) return;
 		if (!stateBuf) throw new Error(`saved state ${this.config.stateImageUrl} could not be fetched`);
 
@@ -352,7 +361,7 @@ export class VibeRustSession implements VmSession {
 		if (this.splashHoldKind !== null) {
 			this.send({ type: 'splashHold', kind: this.splashHoldKind });
 		}
-		for (const d of [fda, hda]) {
+		for (const d of [fda, hda, cdrom]) {
 			if (!d) continue;
 			if (d.type === 'diskVext') this.send(d, [d.map]);
 			else this.send(d, [d.bytes]);
@@ -380,10 +389,16 @@ export class VibeRustSession implements VmSession {
 		this.canvas = null;
 		this.ctx = null;
 		const fb = new VibeDosSession(this.config);
-		if (this.splashHoldKind !== null) fb.setSplashHold(this.splashHoldKind);
+		const forceCold = Boolean(
+			options?.cold ||
+				this.config.bootMenu ||
+				!this.config.stateImageUrl ||
+				vibeBoxStore.isSavedStateDiscarded(this.vmId)
+		);
 		if (this.splashReleaseListener) fb.setSplashReleaseListener(this.splashReleaseListener);
+		if (this.splashHoldKind !== null && !forceCold) fb.setSplashHold(this.splashHoldKind);
 		this.fb = fb;
-		await fb.start(this.container!, this.callbacks, options);
+		await fb.start(this.container!, this.callbacks, forceCold ? { ...options, cold: true } : options);
 		// the runtime looks VMs up here; keep this wrapper, which forwards to the TS session
 		if (!this.destroyed) activeVmSessions.set(this.vmId, this);
 	}
@@ -1067,7 +1082,7 @@ export class VibeRustSession implements VmSession {
 			startedAt: this.startedAt,
 			uptimeMs: this.startedAt ? Date.now() - this.startedAt : 0,
 			memoryMb: this.config.memoryMb,
-			cpuCount: 1,
+			cpuCount: Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 1))),
 			engine: this.engine,
 			net: { txPackets: 0, rxPackets: 0, txBytes: 0, rxBytes: 0 },
 			diskReads: 0,

@@ -449,7 +449,8 @@ function sampleSplashHold(ex: CoreExports, now: number): VibeDosSplashReleaseRea
 		const graphical = isGuestGraphical(ex, width, height);
 		if (ptr && width > 0 && height > 0) {
 			const rgba = new Uint8ClampedArray(mem(), ptr, width * height * 4);
-			const cls = classifyBootFrame({ width, height, rgba }, graphical, splashHoldKind);
+			const screenText = str(ex.vibe_text_screen(h), ex.vibe_text_len(h));
+			const cls = classifyBootFrame({ width, height, rgba }, graphical, splashHoldKind, screenText);
 			if (cls === 'bsod-or-error') {
 				reason = 'error';
 			} else if (cls === 'desktop-or-ui') {

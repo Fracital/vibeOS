@@ -14,17 +14,22 @@ import {
 	QWidget,
 } from '../../vqt';
 import {
+	VIBEDOS_MAX_MEMORY_MB,
 	createDefaultAdapters,
 	createDefaultSerialPorts,
 	createDefaultVms,
+	defaultEnable3d,
+	defaultGraphicsController,
 	vibeBoxStore,
 	type NetworkAttachment,
 	type VmConfig,
 	type VmEngine,
+	type VmGroup,
 	type VmOsFamily,
 	type VmState,
 	type VmStorageSlot,
 } from './model';
+import { bindDialogEscape } from './dialogs';
 
 export function vbIconUrl(filename: string): string {
 	return `/vibebox-icons/${filename}`;
@@ -63,19 +68,138 @@ export function vbStateIconFile(state: VmState): string {
 	}
 }
 
-const OS_FAMILIES: Array<{ value: VmOsFamily; label: string; defaultOsLabel: string; defaultRam: number }> = [
-	{ value: 'dos', label: 'DOS', defaultOsLabel: 'DOS (32-bit)', defaultRam: 32 },
-	{ value: 'win31', label: 'Windows 1.x / 3.1', defaultOsLabel: 'Windows 3.1', defaultRam: 32 },
-	{ value: 'win95', label: 'Windows 95', defaultOsLabel: 'Windows 95', defaultRam: 64 },
-	{ value: 'win98', label: 'Windows 98', defaultOsLabel: 'Windows 98', defaultRam: 128 },
-	{ value: 'win2k', label: 'Windows 2000', defaultOsLabel: 'Windows 2000', defaultRam: 256 },
-	{ value: 'linux', label: 'Linux', defaultOsLabel: 'Linux (32-bit)', defaultRam: 64 },
-	{ value: 'archlinux', label: 'Arch Linux', defaultOsLabel: 'Arch Linux (32-bit)', defaultRam: 512 },
-	{ value: 'debian', label: 'Debian', defaultOsLabel: 'Debian (32-bit)', defaultRam: 256 },
-	{ value: 'freebsd', label: 'BSD / Unix', defaultOsLabel: 'FreeBSD (32-bit)', defaultRam: 256 },
-	{ value: 'kolibri', label: 'KolibriOS', defaultOsLabel: 'KolibriOS', defaultRam: 64 },
-	{ value: 'other', label: 'Other', defaultOsLabel: 'Other / Unknown', defaultRam: 64 },
+const OS_FAMILIES: Array<{
+	value: VmOsFamily;
+	label: string;
+	defaultOsLabel: string;
+	defaultRam: number;
+	defaultVram: number;
+	defaultGroup: VmGroup;
+}> = [
+	{ value: 'dos', label: 'DOS', defaultOsLabel: 'DOS (32-bit)', defaultRam: 32, defaultVram: 8, defaultGroup: 'DOS' },
+	{ value: 'win31', label: 'Windows 1.x / 3.1', defaultOsLabel: 'Windows 3.1', defaultRam: 32, defaultVram: 8, defaultGroup: 'Windows' },
+	{ value: 'win95', label: 'Windows 95', defaultOsLabel: 'Windows 95', defaultRam: 64, defaultVram: 8, defaultGroup: 'Windows' },
+	{ value: 'win98', label: 'Windows 98', defaultOsLabel: 'Windows 98', defaultRam: 128, defaultVram: 8, defaultGroup: 'Windows' },
+	{ value: 'win2k', label: 'Windows 2000 / NT / XP', defaultOsLabel: 'Windows 2000', defaultRam: 256, defaultVram: 16, defaultGroup: 'Windows' },
+	{ value: 'win7', label: 'Windows 7', defaultOsLabel: 'Windows 7 (32-bit)', defaultRam: 512, defaultVram: 16, defaultGroup: 'Windows' },
+	{ value: 'win81', label: 'Windows 8.1', defaultOsLabel: 'Windows 8.1 (32-bit)', defaultRam: 512, defaultVram: 16, defaultGroup: 'Windows' },
+	{ value: 'win10', label: 'Windows 10', defaultOsLabel: 'Windows 10 (32-bit)', defaultRam: 512, defaultVram: 16, defaultGroup: 'Windows' },
+	{ value: 'win11', label: 'Windows 11', defaultOsLabel: 'Windows 11 (64-bit)', defaultRam: 1024, defaultVram: 32, defaultGroup: 'Windows' },
+	{ value: 'reactos', label: 'ReactOS', defaultOsLabel: 'ReactOS', defaultRam: 256, defaultVram: 16, defaultGroup: 'Hobby & Retro OS' },
+	{ value: 'linux', label: 'Linux', defaultOsLabel: 'Linux (32-bit)', defaultRam: 128, defaultVram: 16, defaultGroup: 'Linux' },
+	{ value: 'archlinux', label: 'Arch Linux', defaultOsLabel: 'Arch Linux (32-bit)', defaultRam: 512, defaultVram: 16, defaultGroup: 'Linux' },
+	{ value: 'debian', label: 'Debian', defaultOsLabel: 'Debian (32-bit)', defaultRam: 256, defaultVram: 16, defaultGroup: 'Linux' },
+	{ value: 'freebsd', label: 'BSD / Unix', defaultOsLabel: 'FreeBSD (32-bit)', defaultRam: 256, defaultVram: 16, defaultGroup: 'BSD & Unix' },
+	{ value: 'kolibri', label: 'KolibriOS', defaultOsLabel: 'KolibriOS', defaultRam: 64, defaultVram: 8, defaultGroup: 'Hobby & Retro OS' },
+	{ value: 'other', label: 'Other', defaultOsLabel: 'Other / Unknown', defaultRam: 64, defaultVram: 8, defaultGroup: 'Hobby & Retro OS' },
 ];
+
+export interface NewVmWizardInput {
+	id: string;
+	name: string;
+	osFamily: VmOsFamily;
+	osLabel?: string;
+	memoryMb?: number;
+	cpuCount?: number;
+	netMode?: NetworkAttachment;
+	selectedPreset?: VmConfig | null;
+	uploadedSlot?: VmStorageSlot | null;
+}
+
+export function buildNewVmConfig(input: NewVmWizardInput): VmConfig {
+	const info = OS_FAMILIES.find((f) => f.value === input.osFamily) ?? OS_FAMILIES[OS_FAMILIES.length - 1];
+	const vmName = input.name.trim() || 'New Virtual Machine';
+	const osLabel = input.osLabel?.trim() || info.defaultOsLabel;
+	const engine: VmEngine = 'vibedos';
+	const memoryMb = Math.max(
+		16,
+		Math.min(VIBEDOS_MAX_MEMORY_MB, Math.round(input.memoryMb ?? input.selectedPreset?.memoryMb ?? info.defaultRam))
+	);
+	const cpuCount = Math.max(1, Math.min(32, Math.floor(input.cpuCount ?? Math.max(2, input.selectedPreset?.cpuCount ?? 2))));
+	const vramMb = Math.max(2, Math.min(128, Math.round(input.selectedPreset?.vramMb ?? input.selectedPreset?.vgaMemoryMb ?? info.defaultVram)));
+	const graphicsController = input.selectedPreset?.graphicsController ?? defaultGraphicsController({ engine, osFamily: input.osFamily });
+	const enable3d = defaultEnable3d({ engine, graphicsController });
+	const netMode: NetworkAttachment = input.netMode ?? 'wisp-nat';
+
+	const adapters = createDefaultAdapters();
+	adapters[0].enabled = netMode !== 'none';
+	adapters[0].attachment = netMode;
+	if (netMode === 'wisp-nat-network') {
+		const firstNat = vibeBoxStore.getNetworks().find((n) => n.kind === 'wisp-nat-network');
+		adapters[0].networkName = firstNat?.name ?? 'WispNet';
+	} else if (netMode === 'internal') {
+		const firstInt = vibeBoxStore.getNetworks().find((n) => n.kind === 'internal');
+		adapters[0].networkName = firstInt?.name ?? 'intnet';
+	} else {
+		adapters[0].networkName = '';
+	}
+
+	const storage: VmConfig['storage'] = input.selectedPreset
+		? {
+				...(input.selectedPreset.storage.fda ? { fda: { ...input.selectedPreset.storage.fda } } : {}),
+				...(input.selectedPreset.storage.hda ? { hda: { ...input.selectedPreset.storage.hda } } : {}),
+				...(input.selectedPreset.storage.cdrom ? { cdrom: { ...input.selectedPreset.storage.cdrom } } : {}),
+			}
+		: {};
+	if (input.uploadedSlot) {
+		storage[input.uploadedSlot.kind] = { ...input.uploadedSlot };
+	}
+
+	const bootOrder: ('fda' | 'cdrom' | 'hda')[] = input.uploadedSlot
+		? input.uploadedSlot.kind === 'cdrom'
+			? ['cdrom', 'hda', 'fda']
+			: input.uploadedSlot.kind === 'hda'
+				? ['hda', 'cdrom', 'fda']
+				: ['fda', 'cdrom', 'hda']
+		: input.selectedPreset
+			? [...input.selectedPreset.bootOrder]
+			: ['cdrom', 'hda', 'fda'];
+
+	const acpi =
+		input.osFamily !== 'dos' &&
+		input.osFamily !== 'win31' &&
+		input.osFamily !== 'win95' &&
+		input.osFamily !== 'kolibri';
+
+	return {
+		id: input.id,
+		name: vmName,
+		group: input.selectedPreset?.group ?? info.defaultGroup,
+		osFamily: input.osFamily,
+		osLabel,
+		engine,
+		description: input.selectedPreset
+			? `Created from ${input.selectedPreset.name} template.`
+			: `Custom ${osLabel} virtual machine.`,
+		cpuCount,
+		cpuExecutionCap: 100,
+		paeNx: true,
+		nestedVirt: false,
+		memoryMb,
+		vgaMemoryMb: vramMb,
+		vramMb,
+		graphicsController,
+		enable3d,
+		bootOrder,
+		acpi,
+		fastBoot: false,
+		bootMenu: false,
+		scalePercent: 100,
+		audioEnabled: true,
+		audioController: 'sb16',
+		storage,
+		adapters,
+		serialPorts: createDefaultSerialPorts(),
+		usbEnabled: false,
+		sharedFolders: [],
+		showMenubar: true,
+		showStatusbar: true,
+		hostKey: 'AltRight',
+		...(input.selectedPreset?.stateImageUrl && !input.uploadedSlot
+			? { stateImageUrl: input.selectedPreset.stateImageUrl }
+			: {}),
+	};
+}
 
 const NETWORK_MODES: Array<{ value: NetworkAttachment; label: string }> = [
 	{ value: 'wisp-nat', label: 'Wisp NAT' },
@@ -169,14 +293,14 @@ export function openNewVmWizard(
 			const memSlider = document.createElement('input');
 			memSlider.type = 'range';
 			memSlider.min = '16';
-			memSlider.max = '512';
+			memSlider.max = String(VIBEDOS_MAX_MEMORY_MB);
 			memSlider.step = '8';
-			memSlider.value = '64';
-			const memSpin = new QSpinBox(16, 512, 64);
+			memSlider.value = '128';
+			const memSpin = new QSpinBox(16, VIBEDOS_MAX_MEMORY_MB, 128);
 			memSpin.setFixedWidth(74);
 			const memUnit = new QLabel('MB');
 			const setMemory = (mb: number): void => {
-				const clamped = Math.max(16, Math.min(512, Math.round(mb)));
+				const clamped = Math.max(16, Math.min(VIBEDOS_MAX_MEMORY_MB, Math.round(mb)));
 				memSlider.value = String(clamped);
 				memSpin.setValue(clamped);
 			};
@@ -184,6 +308,14 @@ export function openNewVmWizard(
 			memSpin.valueChanged.connect((v) => setMemory(v));
 			memRow.append(memSlider, memSpin.element, memUnit.element);
 			idForm.addRow('Base Memory:', memRow);
+
+			const cpuRow = document.createElement('div');
+			cpuRow.className = 'vibebox-wizard-row';
+			const cpuSpin = new QSpinBox(1, 16, 2);
+			cpuSpin.setFixedWidth(74);
+			const cpuUnit = new QLabel('vCPU(s)');
+			cpuRow.append(cpuSpin.element, cpuUnit.element);
+			idForm.addRow('Processors:', cpuRow);
 
 			familyCombo.currentDataChanged.connect((val) => {
 				const fam = val as VmOsFamily;
@@ -217,6 +349,7 @@ export function openNewVmWizard(
 					osLabelInput.setText(cleanVmDisplayName(selectedPreset.osLabel));
 					osLabelEdited = false;
 					setMemory(selectedPreset.memoryMb);
+					cpuSpin.setValue(Math.max(2, selectedPreset.cpuCount ?? 2));
 				}
 			});
 			mediaForm.addRow('Preset Template:', presetCombo);
@@ -226,7 +359,7 @@ export function openNewVmWizard(
 			uploadRow.className = 'vibebox-wizard-row';
 			const fileInput = document.createElement('input');
 			fileInput.type = 'file';
-			fileInput.accept = '.img,.iso,.bin,.ima';
+			fileInput.accept = '.img,.iso,.bin,.ima,.dsk,.raw';
 			fileInput.style.display = 'none';
 
 			const uploadBtn = new QPushButton('ISO / Floppy Image...');
@@ -295,78 +428,17 @@ export function openNewVmWizard(
 			createBtn.clicked.connect(() => {
 				const vmName = nameInput.text().trim() || 'New Virtual Machine';
 				const id = uniqueVmId(vmName);
-				const osFamily = familyCombo.currentData() as VmOsFamily;
-				const osLabel = osLabelInput.text().trim() || osFamily;
-				const engine: VmEngine = 'vibedos';
-				const memoryMb = Math.max(16, Math.min(512, Math.round(memSpin.value())));
-				const netMode = netCombo.currentData() as NetworkAttachment;
-
-				const adapters = createDefaultAdapters();
-				adapters[0].enabled = netMode !== 'none';
-				adapters[0].attachment = netMode;
-				if (netMode === 'wisp-nat-network') {
-					const firstNat = vibeBoxStore.getNetworks().find((n) => n.kind === 'wisp-nat-network');
-					adapters[0].networkName = firstNat?.name ?? 'WispNet';
-				} else if (netMode === 'internal') {
-					const firstInt = vibeBoxStore.getNetworks().find((n) => n.kind === 'internal');
-					adapters[0].networkName = firstInt?.name ?? 'intnet';
-				} else {
-					adapters[0].networkName = '';
-				}
-
-				const storage: VmConfig['storage'] = selectedPreset
-					? {
-							...(selectedPreset.storage.fda ? { fda: { ...selectedPreset.storage.fda } } : {}),
-							...(selectedPreset.storage.hda ? { hda: { ...selectedPreset.storage.hda } } : {}),
-							...(selectedPreset.storage.cdrom ? { cdrom: { ...selectedPreset.storage.cdrom } } : {}),
-						}
-					: {};
-				if (uploadedSlot) {
-					storage[uploadedSlot.kind] = { ...uploadedSlot };
-				}
-
-				const bootOrder: ('fda' | 'cdrom' | 'hda')[] = uploadedSlot
-					? uploadedSlot.kind === 'cdrom'
-						? ['cdrom', 'hda', 'fda']
-						: uploadedSlot.kind === 'hda'
-							? ['hda', 'cdrom', 'fda']
-							: ['fda', 'cdrom', 'hda']
-					: selectedPreset
-						? [...selectedPreset.bootOrder]
-						: ['cdrom', 'hda', 'fda'];
-
-				const newVm: VmConfig = {
+				const newVm = buildNewVmConfig({
 					id,
 					name: vmName,
-					group: selectedPreset?.group ?? 'Linux',
-					osFamily,
-					osLabel,
-					engine,
-					description: selectedPreset
-						? `Created from ${selectedPreset.name} template.`
-						: `Custom ${osLabel} virtual machine.`,
-					memoryMb,
-					vgaMemoryMb: 8,
-					vramMb: 8,
-					graphicsController: 'VBoxSVGA',
-					enable3d: true,
-					bootOrder,
-					acpi: osFamily === 'win98' || osFamily === 'win2k' || osFamily === 'linux',
-					fastBoot: false,
-					bootMenu: false,
-					scalePercent: 100,
-					audioEnabled: true,
-					audioController: 'sb16',
-					storage,
-					adapters,
-					serialPorts: createDefaultSerialPorts(),
-					usbEnabled: false,
-					sharedFolders: [],
-					showMenubar: true,
-					showStatusbar: true,
-					hostKey: 'AltRight',
-					...(selectedPreset?.stateImageUrl && !uploadedSlot ? { stateImageUrl: selectedPreset.stateImageUrl } : {}),
-				};
+					osFamily: familyCombo.currentData() as VmOsFamily,
+					osLabel: osLabelInput.text(),
+					memoryMb: memSpin.value(),
+					cpuCount: cpuSpin.value(),
+					netMode: netCombo.currentData() as NetworkAttachment,
+					selectedPreset,
+					uploadedSlot,
+				});
 
 				vibeBoxStore.upsertVm(newVm);
 				w.close();
@@ -390,6 +462,10 @@ export function openNewVmWizard(
 			container.element.className = 'vibebox-wizard';
 
 			w.content.replaceChildren(container.element);
+			const unbindEscape = bindDialogEscape(w);
+			return () => {
+				unbindEscape();
+			};
 		},
 	});
 

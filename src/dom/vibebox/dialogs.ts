@@ -313,14 +313,10 @@ export function openManagerConfirmDialog(
 			const footer = document.createElement('div');
 			footer.className = 'vqt-dialog-footer';
 			let focusTarget: HTMLElement | null = null;
+			let defaultTrigger: (() => void) | null = null;
 			for (const b of opts.buttons) {
 				const btn = new QPushButton(b.label);
-				if (b.isDefault) {
-					btn.setDefault(true);
-					focusTarget = btn.element;
-				}
-				if (!focusTarget) focusTarget = btn.element;
-				btn.clicked.connect(() => {
+				const activate = (): void => {
 					if (settled) return;
 					settled = true;
 					if (opts.warningKey && b.suppressesWarning && suppressCheckbox?.checked) {
@@ -328,7 +324,14 @@ export function openManagerConfirmDialog(
 					}
 					w.close();
 					opts.onResult(b.id);
-				});
+				};
+				if (b.isDefault) {
+					btn.setDefault(true);
+					focusTarget = btn.element;
+					defaultTrigger = activate;
+				}
+				if (!focusTarget) focusTarget = btn.element;
+				btn.clicked.connect(activate);
 				footer.appendChild(btn.element);
 			}
 
@@ -338,8 +341,20 @@ export function openManagerConfirmDialog(
 				if (focusTarget?.isConnected) focusTarget.focus({ preventScroll: true });
 			});
 
+			const onKeyDown = (event: KeyboardEvent): void => {
+				if (event.key !== 'Enter' || !defaultTrigger) return;
+				const activeEl = document.activeElement;
+				if (!w.element.contains(activeEl) && !w.element.classList.contains('vo-active')) return;
+				if (activeEl instanceof HTMLButtonElement) return;
+				event.preventDefault();
+				event.stopPropagation();
+				defaultTrigger();
+			};
+			window.addEventListener('keydown', onKeyDown, true);
+
 			const unbindEscape = bindDialogEscape(w);
 			return () => {
+				window.removeEventListener('keydown', onKeyDown, true);
 				unbindEscape();
 				opts.tracker?.remove(w);
 				opts.onClose?.();

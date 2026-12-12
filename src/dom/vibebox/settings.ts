@@ -44,6 +44,7 @@ import {
 	type VmStorageSlot,
 } from './model';
 import { runningSessions } from './session';
+import { bindDialogEscape } from './dialogs';
 import { vbIconEl } from './wizard';
 
 interface CategoryDef {
@@ -82,7 +83,12 @@ const OS_FAMILY_OPTIONS: Array<{ value: VmOsFamily; label: string }> = [
 	{ value: 'win31', label: 'Windows 1.x / 3.1' },
 	{ value: 'win95', label: 'Windows 95' },
 	{ value: 'win98', label: 'Windows 98' },
-	{ value: 'win2k', label: 'Windows 2000' },
+	{ value: 'win2k', label: 'Windows 2000 / NT / XP' },
+	{ value: 'win7', label: 'Windows 7' },
+	{ value: 'win81', label: 'Windows 8.1' },
+	{ value: 'win10', label: 'Windows 10' },
+	{ value: 'win11', label: 'Windows 11' },
+	{ value: 'reactos', label: 'ReactOS' },
 	{ value: 'linux', label: 'Linux' },
 	{ value: 'archlinux', label: 'Arch Linux' },
 	{ value: 'debian', label: 'Debian' },
@@ -452,7 +458,9 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 		if (draft.osFamily === 'dos') return 16;
 		if (draft.osFamily === 'win31') return draft.id === 'vibedos-win101' ? 16 : 64;
 		if (draft.osFamily === 'win95') return 128;
-		if (draft.osFamily === 'win98' || draft.osFamily === 'win2k') return 256;
+		if (draft.osFamily === 'win98' || draft.osFamily === 'win2k' || draft.osFamily === 'reactos') return 256;
+		if (draft.osFamily === 'win7' || draft.osFamily === 'win81' || draft.osFamily === 'win10') return 512;
+		if (draft.osFamily === 'win11') return 1024;
 		return 256;
 	})();
 	const memOptimalMax = 1024;
@@ -517,10 +525,18 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 		hda: { label: 'Hard Disk', iconFile: 'hd_16px.png' },
 	};
 
-	const canonical: ('fda' | 'cdrom' | 'hda')[] = ['fda', 'cdrom', 'hda'];
+	const canonical: ('fda' | 'cdrom' | 'hda')[] = ['hda', 'cdrom', 'fda'];
+	const bootEnabled = new Set<'fda' | 'cdrom' | 'hda'>(
+		draft.bootOrder.length > 0 ? draft.bootOrder : ['hda', 'cdrom', 'fda']
+	);
+	const bootSlots: ('fda' | 'cdrom' | 'hda')[] = [...draft.bootOrder];
 	for (const dev of canonical) {
-		if (!draft.bootOrder.includes(dev)) draft.bootOrder.push(dev);
+		if (!bootSlots.includes(dev)) bootSlots.push(dev);
 	}
+	const syncDraftBootOrder = (): void => {
+		draft.bootOrder = bootSlots.filter((dev) => bootEnabled.has(dev));
+	};
+	syncDraftBootOrder();
 	let selectedIdx = 0;
 
 	const upBtn = new QPushButton('Up');
@@ -528,16 +544,42 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 
 	const renderBootOrder = (): void => {
 		bootListEl.replaceChildren();
-		draft.bootOrder.forEach((dev, idx) => {
+		let activeRank = 0;
+		bootSlots.forEach((dev, idx) => {
+			const enabled = bootEnabled.has(dev);
+			if (enabled) activeRank++;
 			const row = document.createElement('div');
 			row.className = 'vibebox-boot-row';
 			if (idx === selectedIdx) row.classList.add('vqt-selected');
+			if (!enabled) row.style.opacity = '0.6';
+
+			const cb = document.createElement('input');
+			cb.type = 'checkbox';
+			cb.checked = enabled;
+			cb.title = `Include ${bootLabels[dev].label} in boot order`;
+			cb.addEventListener('click', (ev) => ev.stopPropagation());
+			cb.addEventListener('change', () => {
+				if (cb.checked) {
+					bootEnabled.add(dev);
+				} else if (bootEnabled.size > 1) {
+					bootEnabled.delete(dev);
+				} else {
+					// Keep at least one boot device enabled.
+					cb.checked = true;
+					return;
+				}
+				syncDraftBootOrder();
+				renderBootOrder();
+			});
+
 			const icon = document.createElement('span');
 			icon.className = 'vibebox-settings-cat-icon';
 			icon.appendChild(vbIconEl(bootLabels[dev].iconFile, 16));
 			const text = document.createElement('span');
-			text.textContent = `${idx + 1}. ${bootLabels[dev].label}`;
-			row.append(icon, text);
+			text.textContent = enabled
+				? `${activeRank}. ${bootLabels[dev].label}`
+				: `${bootLabels[dev].label} (disabled)`;
+			row.append(cb, icon, text);
 			row.addEventListener('click', () => {
 				selectedIdx = idx;
 				renderBootOrder();
@@ -545,24 +587,26 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 			bootListEl.appendChild(row);
 		});
 		upBtn.setEnabled(selectedIdx > 0);
-		downBtn.setEnabled(selectedIdx < draft.bootOrder.length - 1);
+		downBtn.setEnabled(selectedIdx < bootSlots.length - 1);
 	};
 
 	upBtn.clicked.connect(() => {
 		if (selectedIdx <= 0) return;
-		const tmp = draft.bootOrder[selectedIdx - 1];
-		draft.bootOrder[selectedIdx - 1] = draft.bootOrder[selectedIdx];
-		draft.bootOrder[selectedIdx] = tmp;
+		const tmp = bootSlots[selectedIdx - 1];
+		bootSlots[selectedIdx - 1] = bootSlots[selectedIdx];
+		bootSlots[selectedIdx] = tmp;
 		selectedIdx--;
+		syncDraftBootOrder();
 		renderBootOrder();
 	});
 
 	downBtn.clicked.connect(() => {
-		if (selectedIdx >= draft.bootOrder.length - 1) return;
-		const tmp = draft.bootOrder[selectedIdx + 1];
-		draft.bootOrder[selectedIdx + 1] = draft.bootOrder[selectedIdx];
-		draft.bootOrder[selectedIdx] = tmp;
+		if (selectedIdx >= bootSlots.length - 1) return;
+		const tmp = bootSlots[selectedIdx + 1];
+		bootSlots[selectedIdx + 1] = bootSlots[selectedIdx];
+		bootSlots[selectedIdx] = tmp;
 		selectedIdx++;
+		syncDraftBootOrder();
 		renderBootOrder();
 	});
 
@@ -615,6 +659,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const cpuOptimalEnd = Math.max(1, Math.min(maxCpus - 2, hostCores));
 	const cpuWarningEnd = Math.max(cpuOptimalEnd + 1, Math.min(maxCpus - 1, Math.max(hostCores * 2, 16)));
 	const initialCpus = Math.max(1, Math.min(maxCpus, draft.cpuCount ?? defaultCpuCount));
+	draft.cpuCount = initialCpus;
 	const cpuSlider = createColorScaleSliderRow({
 		min: 1,
 		max: maxCpus,
@@ -635,6 +680,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	cpuForm.addRow('Processor(s):', cpuSlider.element);
 
 	const initialCap = Math.max(1, Math.min(100, draft.cpuExecutionCap ?? 100));
+	draft.cpuExecutionCap = initialCap;
 	const capSlider = createColorScaleSliderRow({
 		min: 1,
 		max: 100,
@@ -661,6 +707,8 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	cpuExtWrap.setLayout(cpuExtLayout);
 
 	const initialPaeNx = draft.paeNx ?? true;
+	draft.paeNx = initialPaeNx;
+	draft.nestedVirt = draft.nestedVirt ?? false;
 	const paeNxCheck = new QCheckBox('Enable PAE/NX', initialPaeNx);
 	paeNxCheck.setToolTip('Enables the Physical Address Extension (PAE) feature of the host CPU to be exposed to the virtual machine.');
 	paeNxCheck.toggled.connect((v) => {
@@ -881,7 +929,7 @@ function buildDisplayPage(draft: VmConfig): HTMLElement {
 	return root;
 }
 
-function buildStoragePage(draft: VmConfig): HTMLElement {
+function buildStoragePage(vmId: string, draft: VmConfig): HTMLElement {
 	const { root, body } = buildPageContainer('Storage', 'hd_24px.png');
 	const splitter = new QSplitter(Qt.Horizontal);
 	splitter.element.style.flex = '1 1 auto';
@@ -970,6 +1018,27 @@ function buildStoragePage(draft: VmConfig): HTMLElement {
 		);
 		form.addRow('Current Medium:', currentLabel);
 
+		if (slot && slot.source !== 'none') {
+			const locationText =
+				slot.source === 'remote'
+					? slot.url || slot.label
+					: slot.source === 'preset'
+						? slot.url || `/scripts/v86/images/${slot.image || slot.label}`
+						: `Browser session memory (${slot.uploadId ?? 'upload'})`;
+			const modeText =
+				slot.source === 'remote' && slot.url && /\.vext(\.br)?$/i.test(slot.url)
+					? 'Streamed Catalog Extent (.vext)'
+					: slot.useParts
+						? `Streamed Partfiles (${formatBytes(slot.fixedChunkSize ?? 262144)} chunks)`
+						: slot.async
+							? 'HTTP Range Streamed'
+							: 'Full Disk Image';
+			const infoLabel = new QLabel(`${modeText} | ${locationText}`);
+			infoLabel.element.className = 'vibebox-note';
+			infoLabel.setWordWrap(true);
+			form.addRow('Disk Information:', infoLabel);
+		}
+
 		// Preset image picker
 		const presetCombo = new QComboBox();
 		presetCombo.addItem('Select preset image...', '');
@@ -998,39 +1067,49 @@ function buildStoragePage(draft: VmConfig): HTMLElement {
 
 		// Remote URL input
 		const remoteInput = new QLineEdit(slot?.source === 'remote' ? slot.url ?? '' : '');
-		remoteInput.setPlaceholderText('https://i.copy.sh/...');
-		const applyRemoteBtn = new QPushButton('Set URL');
-		applyRemoteBtn.clicked.connect(() => {
+		remoteInput.setPlaceholderText('https://... (.img, .iso, .vext.br)');
+		const applyRemoteUrl = (): void => {
 			const url = remoteInput.text().trim();
 			if (!url) return;
 			const parts = url.split('/');
 			const label = parts[parts.length - 1] || url;
 			const isSandboXp = /pixelsuft\.github\.io\/SandboXP\/xp_out\/xp\.img$/i.test(url);
 			const isPartDir = /\/\.(img|iso|bin)$/i.test(url);
+			const isVext = /\.vext(\.br)?$/i.test(url);
 			draft.storage[selectedSlot] = {
 				kind: selectedSlot,
 				source: 'remote',
 				label,
 				url,
-				...(isSandboXp
-					? {
-							size: 2684215296,
-							async: true,
-							fixedChunkSize: 134211,
-							useParts: true,
-							partfileFormat: 'start' as const,
-						}
-					: isPartDir
+				...(isVext
+					? { async: true }
+					: isSandboXp
 						? {
+								size: 2684215296,
 								async: true,
-								fixedChunkSize: 262144,
+								fixedChunkSize: 134211,
 								useParts: true,
-								partfileFormat: 'range' as const,
+								partfileFormat: 'start' as const,
 							}
-						: {}),
+						: isPartDir
+							? {
+									async: true,
+									fixedChunkSize: 262144,
+									useParts: true,
+									partfileFormat: 'range' as const,
+								}
+							: {}),
 			};
 			renderTree();
 			renderAttributes();
+		};
+		const applyRemoteBtn = new QPushButton('Set URL');
+		applyRemoteBtn.clicked.connect(applyRemoteUrl);
+		remoteInput.element.addEventListener('keydown', (ev: KeyboardEvent) => {
+			if (ev.key === 'Enter') {
+				ev.preventDefault();
+				applyRemoteUrl();
+			}
 		});
 		const remoteRow = document.createElement('div');
 		remoteRow.className = 'vibebox-inline-row';
@@ -1040,7 +1119,7 @@ function buildStoragePage(draft: VmConfig): HTMLElement {
 		// Local File Upload
 		const fileInput = document.createElement('input');
 		fileInput.type = 'file';
-		fileInput.accept = '.img,.iso,.bin,.ima';
+		fileInput.accept = '.img,.iso,.bin,.ima,.dsk,.raw';
 		fileInput.style.display = 'none';
 		fileInput.addEventListener('change', () => {
 			const file = fileInput.files?.[0];
@@ -1083,8 +1162,12 @@ function buildStoragePage(draft: VmConfig): HTMLElement {
 
 		attrBody.appendChild(formHost);
 
-		const hint = new QLabel('Uploaded images are stored in memory for this browser session.');
+		const hintText = runningSessions.has(vmId)
+			? 'Optical drive changes apply immediately on OK; hard disk and floppy changes apply on next boot.'
+			: 'Uploaded images are stored in memory for this browser session.';
+		const hint = new QLabel(hintText);
 		hint.element.className = 'vibebox-note';
+		hint.setWordWrap(true);
 		attrBody.appendChild(hint.element);
 	};
 
@@ -1382,9 +1465,6 @@ function buildAdapterTab(vmId: string, adapter: VmNetworkAdapter): HTMLElement {
 	const cableCheck = new QCheckBox('Cable Connected', adapter.cableConnected);
 	cableCheck.toggled.connect((checked) => {
 		adapter.cableConnected = checked;
-		if (adapter.index === 0) {
-			runningSessions.get(vmId)?.setCableConnected(checked);
-		}
 	});
 	advForm.addRow('Link Status:', cableCheck);
 
@@ -1654,6 +1734,7 @@ export function openVmSettings(
 	if (!existing) return;
 
 	const draft = existing;
+	const initialCdromKey = JSON.stringify(draft.storage.cdrom ?? null);
 	const normalizedInitial = initialCategory
 		? CATEGORY_ALIASES[initialCategory.toLowerCase()] ?? initialCategory.toLowerCase()
 		: 'general';
@@ -1688,7 +1769,7 @@ export function openVmSettings(
 				}),
 				buildSystemPage(draft),
 				buildDisplayPage(draft),
-				buildStoragePage(draft),
+				buildStoragePage(vmId, draft),
 				buildAudioPage(draft),
 				buildNetworkPage(vmId, draft),
 				buildSerialPage(draft),
@@ -1741,9 +1822,17 @@ export function openVmSettings(
 			okBtn.clicked.connect(() => {
 				if (!draft.name.trim()) draft.name = 'Unnamed VM';
 				vibeBoxStore.upsertVm(draft);
-				const primary = draft.adapters[0];
-				if (primary) {
-					runningSessions.get(vmId)?.setCableConnected(primary.enabled && primary.cableConnected);
+				const liveSession = runningSessions.get(vmId);
+				if (liveSession) {
+					const primary = draft.adapters[0];
+					if (primary) {
+						liveSession.setCableConnected(primary.enabled && primary.cableConnected);
+					}
+					liveSession.setAudioMuted(!draft.audioEnabled);
+					const nextCdromKey = JSON.stringify(draft.storage.cdrom ?? null);
+					if (nextCdromKey !== initialCdromKey) {
+						void liveSession.attachSecondaryDisk?.(draft.storage.cdrom ?? null);
+					}
 				}
 				w.close();
 			});
@@ -1757,6 +1846,10 @@ export function openVmSettings(
 
 			root.append(bodyFrame, footer);
 			w.content.replaceChildren(root);
+			const unbindEscape = bindDialogEscape(w);
+			return () => {
+				unbindEscape();
+			};
 		},
 	});
 
