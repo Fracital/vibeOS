@@ -5196,6 +5196,7 @@ export class Win32HtmlRenderer {
 	private openMenuHwnd = 0;
 	private openMenuIndex = -1;
 	private attachedKernel: X86HleKernel | null = null;
+	private remoteKernel = false;
 	private activeDragCleanup: (() => void) | null = null;
 	private readonly docClickHandler: (ev: MouseEvent) => void;
 	private readonly docKeyHandler: (ev: KeyboardEvent) => void;
@@ -6947,6 +6948,49 @@ export class Win32HtmlRenderer {
 		}
 	}
 
+	// Window state a DOM control owns (edit text and selection, check state, list
+	// selection). An in-process kernel gets it written straight into the window; a
+	// session running in a worker gets a message, which arrives before the
+	// notification the control sends next, so the window procedure sees the new state.
+	private patchGuestWindow(hwnd: number, fields: Record<string, number | string | boolean>): void {
+		if (this.attachedKernel) {
+			const gw = this.attachedKernel.win32.getWindow(hwnd);
+			if (gw) Object.assign(gw, fields);
+			return;
+		}
+		if (this.remoteKernel) {
+			this.emitHostMessage({ type: 'win32-patch', hwnd, fields } as unknown as X86HleHostMessage);
+		}
+	}
+
+	// Common control actions (scroll bars, trackbars, up-down, list and tree views)
+	// that run inside the Win32 subsystem rather than as a plain message.
+	private callGuestWin32(method: string, ...args: Array<number | string | boolean>): void {
+		if (this.attachedKernel) {
+			const fn = (this.attachedKernel.win32 as unknown as Record<string, (...a: unknown[]) => unknown>)[method];
+			if (typeof fn === 'function') void fn.apply(this.attachedKernel.win32, args);
+			return;
+		}
+		if (this.remoteKernel) {
+			this.emitHostMessage({ type: 'win32-call', method, args } as unknown as X86HleHostMessage);
+		}
+	}
+
+	// A session whose kernel runs in a worker: host messages, window patches and
+	// control actions all go to `handler`, which posts them to the worker.
+	attachToRemoteKernel(handler: (msg: X86HleHostMessage) => void): () => void {
+		const prevHandler = this.onHostMessage;
+		this.remoteKernel = true;
+		this.onHostMessage = (msg) => {
+			handler(msg);
+			if (prevHandler) prevHandler(msg);
+		};
+		return () => {
+			this.remoteKernel = false;
+			this.onHostMessage = prevHandler;
+		};
+	}
+
 	// Route any X86HleWorkerMessage received from an in-process kernel,
 	// dedicated Web Worker, or separate-origin iframe.
 	handleWorkerMessage(msg: X86HleWorkerMessage): void {
@@ -8446,11 +8490,8 @@ export class Win32HtmlRenderer {
 					input.name = `w32-radio-${parentHwnd}-${radioGroupIdx}`;
 				}
 				input.addEventListener('change', () => {
-					if (this.attachedKernel) {
-						const gw = this.attachedKernel.win32.getWindow(snap.hwnd);
-						if (gw) {
-							gw.checkedState = input.checked ? 1 : 0;
-						}
+					if (this.attachedKernel || this.remoteKernel) {
+						this.patchGuestWindow(snap.hwnd, { checkedState: input.checked ? 1 : 0 });
 						if (isRadio && input.checked && input.name) {
 							const parentEl = label.parentElement;
 							if (parentEl) {
@@ -8460,8 +8501,7 @@ export class Win32HtmlRenderer {
 									const sibLabel = sib.closest<HTMLElement>('.w32-check-label');
 									const sibHwnd = Number(sibLabel?.dataset.hwnd || '0');
 									if (sibHwnd) {
-										const sibGw = this.attachedKernel.win32.getWindow(sibHwnd);
-										if (sibGw) sibGw.checkedState = 0;
+										this.patchGuestWindow(sibHwnd, { checkedState: 0 });
 									}
 								}
 							}
@@ -8518,22 +8558,17 @@ export class Win32HtmlRenderer {
 				(el as HTMLTextAreaElement).wrap = wordWrap ? 'soft' : 'off';
 			}
 			const syncSelection = () => {
-				if (!this.attachedKernel) return;
-				const gw = this.attachedKernel.win32.getWindow(snap.hwnd);
-				if (!gw) return;
-				gw.selStart = el.selectionStart ?? 0;
-				gw.selEnd = el.selectionEnd ?? gw.selStart;
+				const selStart = el.selectionStart ?? 0;
+				this.patchGuestWindow(snap.hwnd, { selStart, selEnd: el.selectionEnd ?? selStart });
 			};
 			el.addEventListener('input', () => {
-				if (this.attachedKernel) {
-					const gw = this.attachedKernel.win32.getWindow(snap.hwnd);
-					if (gw) {
-						gw.text = el.value;
-						gw.editModified = true;
-						gw.selStart = el.selectionStart ?? el.value.length;
-						gw.selEnd = el.selectionEnd ?? gw.selStart;
-					}
-				}
+				const selStart = el.selectionStart ?? el.value.length;
+				this.patchGuestWindow(snap.hwnd, {
+					text: el.value,
+					editModified: true,
+					selStart,
+					selEnd: el.selectionEnd ?? selStart,
+				});
 				this.emitHostMessage({
 					type: 'command',
 					hwnd: parentHwnd,
@@ -8553,12 +8588,7 @@ export class Win32HtmlRenderer {
 			sel.multiple = true;
 			sel.className = 'w32-ctrl w32-listbox';
 			sel.addEventListener('change', () => {
-				if (this.attachedKernel) {
-					const gw = this.attachedKernel.win32.getWindow(snap.hwnd);
-					if (gw) {
-						gw.selectedIndex = sel.selectedIndex;
-					}
-				}
+				this.patchGuestWindow(snap.hwnd, { selectedIndex: sel.selectedIndex });
 				this.emitHostMessage({
 					type: 'command',
 					hwnd: parentHwnd,
@@ -8583,13 +8613,10 @@ export class Win32HtmlRenderer {
 			const sel = this.doc.createElement('select');
 			sel.className = 'w32-ctrl w32-combobox';
 			sel.addEventListener('change', () => {
-				if (this.attachedKernel) {
-					const gw = this.attachedKernel.win32.getWindow(snap.hwnd);
-					if (gw) {
-						gw.selectedIndex = sel.selectedIndex;
-						gw.text = sel.options[sel.selectedIndex]?.textContent ?? '';
-					}
-				}
+				this.patchGuestWindow(snap.hwnd, {
+					selectedIndex: sel.selectedIndex,
+					text: sel.options[sel.selectedIndex]?.textContent ?? '',
+				});
 				this.emitHostMessage({
 					type: 'command',
 					hwnd: parentHwnd,
@@ -8649,7 +8676,7 @@ export class Win32HtmlRenderer {
 			upBtn.textContent = '\u25B2';
 			upBtn.addEventListener('click', (ev) => {
 				ev.stopPropagation();
-				this.attachedKernel?.win32.handleUpDownStep(snap.hwnd, 1);
+				this.callGuestWin32('handleUpDownStep', snap.hwnd, 1);
 			});
 			const downBtn = this.doc.createElement('button');
 			downBtn.type = 'button';
@@ -8657,7 +8684,7 @@ export class Win32HtmlRenderer {
 			downBtn.textContent = '\u25BC';
 			downBtn.addEventListener('click', (ev) => {
 				ev.stopPropagation();
-				this.attachedKernel?.win32.handleUpDownStep(snap.hwnd, -1);
+				this.callGuestWin32('handleUpDownStep', snap.hwnd, -1);
 			});
 			ud.appendChild(upBtn);
 			ud.appendChild(downBtn);
@@ -8745,9 +8772,7 @@ export class Win32HtmlRenderer {
 					thumb.style.left = `${ratio * 100}%`;
 					thumb.style.top = '50%';
 				}
-				if (this.attachedKernel) {
-					void this.attachedKernel.win32.handleTrackbarScroll(snap.hwnd, nextPos, endTrack);
-				}
+				this.callGuestWin32('handleTrackbarScroll', snap.hwnd, nextPos, endTrack);
 				return nextPos;
 			};
 			tb.addEventListener('pointerdown', (ev: PointerEvent) => {
@@ -8761,9 +8786,7 @@ export class Win32HtmlRenderer {
 				const onUp = () => {
 					this.doc.removeEventListener('pointermove', onMove);
 					this.doc.removeEventListener('pointerup', onUp);
-					if (this.attachedKernel) {
-						void this.attachedKernel.win32.handleTrackbarScroll(snap.hwnd, lastPos, true);
-					}
+					this.callGuestWin32('handleTrackbarScroll', snap.hwnd, lastPos, true);
 				};
 				this.doc.addEventListener('pointermove', onMove);
 				this.doc.addEventListener('pointerup', onUp);
@@ -8881,7 +8904,7 @@ export class Win32HtmlRenderer {
 			enabled: !sb.classList.contains('w32-sb-disabled'),
 		});
 		const send = (code: number, pos = 0) => {
-			this.attachedKernel?.win32.handleScrollBarAction(hwnd, readState().isVert, code, pos, true);
+			this.callGuestWin32('handleScrollBarAction', hwnd, readState().isVert, code, pos, true);
 		};
 
 		// press-and-hold with Windows' repeat timing; `step` returns false to stop repeating
@@ -9302,11 +9325,11 @@ export class Win32HtmlRenderer {
 							ev.stopPropagation();
 							grid.querySelectorAll('.w32-icon-selected').forEach((n) => n.classList.remove('w32-icon-selected'));
 							tile.classList.add('w32-icon-selected');
-							void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'click', idx);
+							this.callGuestWin32('handleListViewAction', snap.hwnd, 'click', idx);
 						});
 						tile.addEventListener('dblclick', (ev) => {
 							ev.stopPropagation();
-							void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'dblclick', idx);
+							this.callGuestWin32('handleListViewAction', snap.hwnd, 'dblclick', idx);
 							const lower = label.toLowerCase();
 							const cmdId =
 								lower.includes('computer') || lower.includes('this pc')
@@ -9352,20 +9375,20 @@ export class Win32HtmlRenderer {
 						const idx = getRowIdx(ev.target);
 						if (idx < 0) return;
 						ev.stopPropagation();
-						void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'click', idx);
+						this.callGuestWin32('handleListViewAction', snap.hwnd, 'click', idx);
 					});
 					bodyEl.addEventListener('dblclick', (ev) => {
 						const idx = getRowIdx(ev.target);
 						if (idx < 0) return;
 						ev.stopPropagation();
-						void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'dblclick', idx);
+						this.callGuestWin32('handleListViewAction', snap.hwnd, 'dblclick', idx);
 					});
 					bodyEl.addEventListener('contextmenu', (ev) => {
 						const idx = getRowIdx(ev.target);
 						if (idx < 0) return;
 						ev.preventDefault();
 						ev.stopPropagation();
-						void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'rclick', idx);
+						this.callGuestWin32('handleListViewAction', snap.hwnd, 'rclick', idx);
 					});
 				}
 				const structSig = JSON.stringify({ columns: snap.listView.columns, rows: snap.listView.rows });
@@ -9426,10 +9449,10 @@ export class Win32HtmlRenderer {
 						ev.stopPropagation();
 						const toggleEl = target?.closest('.w32-tv-toggle') as HTMLElement | null;
 						if (toggleEl && !toggleEl.classList.contains('w32-tv-leaf')) {
-							void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'toggle', hItem);
+							this.callGuestWin32('handleTreeViewAction', snap.hwnd, 'toggle', hItem);
 							return;
 						}
-						void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'select', hItem);
+						this.callGuestWin32('handleTreeViewAction', snap.hwnd, 'select', hItem);
 					});
 					el.addEventListener('dblclick', (ev) => {
 						const target = ev.target as HTMLElement | null;
@@ -9437,14 +9460,14 @@ export class Win32HtmlRenderer {
 						if (!hItem) return;
 						ev.stopPropagation();
 						if (target?.closest('.w32-tv-toggle')) return;
-						void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'dblclick', hItem);
+						this.callGuestWin32('handleTreeViewAction', snap.hwnd, 'dblclick', hItem);
 					});
 					el.addEventListener('contextmenu', (ev) => {
 						const hItem = getRowHItem(ev.target);
 						if (!hItem) return;
 						ev.preventDefault();
 						ev.stopPropagation();
-						void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'rclick', hItem);
+						this.callGuestWin32('handleTreeViewAction', snap.hwnd, 'rclick', hItem);
 					});
 				}
 				const structSig = JSON.stringify(snap.treeView.nodes);

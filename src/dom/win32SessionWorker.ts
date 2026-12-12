@@ -1,0 +1,203 @@
+// Page side of a Win32 HLE session that runs in its own worker
+// (src/nt/x86hle/hleSessionWorker.ts). One worker per program: the guest CPU, JITs and
+// Win32 subsystem execute on their own core while this thread keeps the desktop, the
+// window chrome and the renderer. The page answers the worker's requests for what only
+// it holds (the file systems, dialogs, ShellExecute, the network transport, the process
+// list) and hands every window tree, framebuffer and audio packet to the caller.
+
+import type { NtFsLike } from '../nt/types';
+import type {
+	HleSessionFsTarget,
+	HleSessionHostInput,
+	HleSessionInit,
+	HleSessionToPage,
+	HleSessionToWorker,
+} from '../nt/x86hle/hleSessionProtocol';
+import type { LiveWin32ProcessInfo } from '../nt/x86hle/liberntDlls';
+
+export interface Win32SessionWorkerServices {
+	fs: Record<HleSessionFsTarget, NtFsLike>;
+	fileDialog(req: unknown): Promise<string | null>;
+	fontDialog(req: unknown): Promise<unknown>;
+	colorDialog(req: unknown): Promise<number | null>;
+	shellExecute(req: unknown): boolean | Promise<boolean>;
+	runDialog(req: unknown): Promise<string | null>;
+	browseFolder(req: unknown): Promise<string | null>;
+	fetch(url: string, init: RequestInit): Promise<Response>;
+	listProcesses(): LiveWin32ProcessInfo[];
+	terminateProcess(pid: number): void;
+}
+
+// ?hleWorker=0 or localStorage vibeos.hleWorker=0 keeps sessions on the page thread
+// (debugging with breakpoints in the kernel, differential runs)
+export function win32SessionWorkersEnabled(): boolean {
+	if (typeof Worker === 'undefined') return false;
+	try {
+		if (new URLSearchParams(globalThis.location?.search ?? '').get('hleWorker') === '0') return false;
+		if (globalThis.localStorage?.getItem('vibeos.hleWorker') === '0') return false;
+	} catch {
+		// storage blocked: keep the default
+	}
+	return true;
+}
+
+// the process list taskmgr and the PSAPI calls read inside the worker
+const PROCESS_PUSH_MS = 2000;
+
+export class Win32SessionWorker {
+	private worker: Worker;
+	private stopped = false;
+	private nextResizeId = 1;
+	private resizeWaiters = new Map<number, () => void>();
+	private processTimer: ReturnType<typeof setInterval> | null = null;
+	private startedAt = 0;
+	private exeName = '';
+
+	constructor(
+		init: Omit<HleSessionInit, 'type' | 'processes'>,
+		private services: Win32SessionWorkerServices,
+		private onEvent: (msg: HleSessionToPage) => void,
+	) {
+		// keep new URL(...) inline inside new Worker(...) so Vite bundles the worker
+		this.worker = new Worker(new URL('../nt/x86hle/hleSessionWorker.ts', import.meta.url), {
+			type: 'module',
+			name: `win32:${init.exeName}`,
+		});
+		console.info('[win32] %s runs in its own worker', init.exeName);
+		this.startedAt = performance.now();
+		this.exeName = init.exeName;
+		this.worker.onmessage = (ev: MessageEvent<HleSessionToPage>) => this.handle(ev.data);
+		this.worker.onerror = (ev) => {
+			if (this.stopped) return;
+			ev.preventDefault();
+			this.onEvent({ type: 'error', message: `Win32 worker for ${init.exeName} failed: ${ev.message}`, stage: 'boot' });
+		};
+		const transfer: Transferable[] = [];
+		for (const buf of Object.values(init.files)) transfer.push(buf);
+		this.send({ ...init, type: 'init', processes: services.listProcesses() }, transfer);
+		this.processTimer = setInterval(() => {
+			this.send({ type: 'processes', list: services.listProcesses() });
+		}, PROCESS_PUSH_MS);
+	}
+
+	post(msg: HleSessionHostInput): void {
+		this.send({ type: 'host', msg });
+	}
+
+	resizePrimaryWindow(width: number, height: number): Promise<void> {
+		if (this.stopped) return Promise.resolve();
+		const id = this.nextResizeId++;
+		return new Promise((resolve) => {
+			this.resizeWaiters.set(id, resolve);
+			this.send({ type: 'resize-primary', id, width, height });
+		});
+	}
+
+	// terminate() also ends a program stuck in a loop that never reaches its message pump
+	stop(): void {
+		if (this.stopped) return;
+		this.stopped = true;
+		if (this.processTimer !== null) clearInterval(this.processTimer);
+		this.processTimer = null;
+		for (const done of this.resizeWaiters.values()) done();
+		this.resizeWaiters.clear();
+		this.worker.terminate();
+	}
+
+	private send(msg: HleSessionToWorker, transfer: Transferable[] = []): void {
+		if (this.stopped && msg.type !== 'stop') return;
+		this.worker.postMessage(msg, transfer);
+	}
+
+	private handle(msg: HleSessionToPage): void {
+		if (this.stopped) return;
+		if (msg.type === 'rpc') {
+			void this.answer(msg.id, msg.op, msg.args);
+			return;
+		}
+		if (msg.type === 'resize-done') {
+			const done = this.resizeWaiters.get(msg.id);
+			this.resizeWaiters.delete(msg.id);
+			done?.();
+			return;
+		}
+		if (msg.type === 'loaded') {
+			console.info(
+				'[win32] %s loaded in its worker after %d ms (kernel and image %d ms)',
+				this.exeName,
+				Math.round(performance.now() - this.startedAt),
+				Math.round(msg.loadMs),
+			);
+		}
+		if (msg.type === 'terminate-process') {
+			this.services.terminateProcess(msg.pid);
+			return;
+		}
+		this.onEvent(msg);
+	}
+
+	private async answer(id: number, op: string, args: unknown[]): Promise<void> {
+		try {
+			const transfer: Transferable[] = [];
+			const value = await this.serve(op, args, transfer);
+			this.send({ type: 'rpc-result', id, ok: true, value }, transfer);
+		} catch (err) {
+			this.send({ type: 'rpc-result', id, ok: false, error: err instanceof Error ? err.message : String(err) });
+		}
+	}
+
+	private async serve(op: string, args: unknown[], transfer: Transferable[]): Promise<unknown> {
+		const s = this.services;
+		switch (op) {
+			case 'fs': {
+				const [target, method, ...rest] = args as [HleSessionFsTarget, keyof NtFsLike, ...unknown[]];
+				const fs = s.fs[target];
+				const fn = fs[method] as (...a: unknown[]) => Promise<unknown>;
+				const value = await fn.apply(fs, rest);
+				if (value instanceof Uint8Array) {
+					// a view into the page's own file cache must not be detached, so send a copy
+					const copy = value.slice();
+					transfer.push(copy.buffer);
+					return copy;
+				}
+				return value;
+			}
+			case 'file-dialog':
+				return s.fileDialog(args[0]);
+			case 'font-dialog':
+				return s.fontDialog(args[0]);
+			case 'color-dialog':
+				return s.colorDialog(args[0]);
+			case 'shell-execute':
+				return s.shellExecute(args[0]);
+			case 'run-dialog':
+				return s.runDialog(args[0]);
+			case 'browse-folder':
+				return s.browseFolder(args[0]);
+			case 'net-fetch': {
+				const [url, init] = args as [string, { method: string; headers: Record<string, string>; body?: ArrayBuffer | string }];
+				const res = await s.fetch(url, { method: init.method, headers: init.headers, body: init.body });
+				const body = await res.arrayBuffer();
+				const headers: Record<string, string> = {};
+				res.headers.forEach((v, k) => {
+					headers[k] = v;
+				});
+				transfer.push(body);
+				return { status: res.status, statusText: res.statusText, headers, body };
+			}
+			default:
+				throw new Error(`unknown session request ${op}`);
+		}
+	}
+}
+
+// PE optional header subsystem (2 GUI, 3 console) without a full parse, so the page can
+// keep console programs (which mount conhost on this thread) out of the worker path
+export function peSubsystem(bytes: Uint8Array): number {
+	if (bytes.length < 0x40 || bytes[0] !== 0x4d || bytes[1] !== 0x5a) return 0;
+	const lfanew = bytes[0x3c] | (bytes[0x3d] << 8) | (bytes[0x3e] << 16) | (bytes[0x3f] << 24);
+	const off = lfanew + 24 + 68;
+	if (lfanew < 0 || off + 2 > bytes.length) return 0;
+	if (bytes[lfanew] !== 0x50 || bytes[lfanew + 1] !== 0x45) return 0;
+	return bytes[off] | (bytes[off + 1] << 8);
+}

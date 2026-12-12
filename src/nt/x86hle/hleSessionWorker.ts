@@ -1,0 +1,268 @@
+// Worker entry for one Win32 HLE session: the NtKernel, the x86 CPU, both JITs, the AOT
+// modules, the Win32 subsystem and GDI all run here, so every Win32 program gets its own
+// core and a busy or hung program never stalls the desktop. The page
+// (src/dom/win32SessionWorker.ts) keeps the DOM, serves the file systems and dialogs,
+// and paints the window trees and framebuffers this worker posts.
+
+import { NtKernel } from '../ntoskrnl';
+import { mountRegfHiveLazy } from '../regfParser';
+import type { NtFsLike, NtFsStat } from '../types';
+import { restoreAppSnapshot } from './appSnapshot';
+import type {
+	HleSessionFsTarget,
+	HleSessionHostInput,
+	HleSessionInit,
+	HleSessionRpcOp,
+	HleSessionToPage,
+	HleSessionToWorker,
+} from './hleSessionProtocol';
+import type { LiveWin32ProcessInfo, LiberNtSystemProvider } from './liberntDlls';
+import { X86HleKernel, type X86HleStepLoopHandle } from './runner';
+import { createFetchWinNetTransport } from './winNet';
+
+const scope = self as unknown as {
+	postMessage(msg: HleSessionToPage, transfer?: Transferable[]): void;
+	onmessage: ((ev: MessageEvent<HleSessionToWorker>) => void) | null;
+};
+
+let nextRpcId = 1;
+const pendingRpc = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+
+function rpc<T>(op: HleSessionRpcOp, args: unknown[], transfer: Transferable[] = []): Promise<T> {
+	const id = nextRpcId++;
+	return new Promise<T>((resolve, reject) => {
+		pendingRpc.set(id, { resolve: resolve as (v: unknown) => void, reject });
+		scope.postMessage({ type: 'rpc', id, op, args }, transfer);
+	});
+}
+
+// NtFsLike over the page's file systems: every call is one round trip, which costs well
+// under a millisecond while the page is idle and keeps a single source of truth for
+// the user's files and the NT prefix
+function remoteFs(target: HleSessionFsTarget): NtFsLike {
+	const call = <T>(op: string, ...args: unknown[]) => rpc<T>('fs', [target, op, ...args]);
+	return {
+		readFile: (p) => call<string>('readFile', p),
+		writeFile: (p, d) => call<void>('writeFile', p, d),
+		readFileBytes: (p) => call<Uint8Array>('readFileBytes', p),
+		writeFileBytes: (p, d) => call<void>('writeFileBytes', p, d),
+		readdir: (p) => call<string[]>('readdir', p),
+		mkdir: (p, o) => call<void>('mkdir', p, o),
+		rm: (p, o) => call<void>('rm', p, o),
+		exists: (p) => call<boolean>('exists', p),
+		stat: (p) => call<NtFsStat>('stat', p),
+		rename: (a, b) => call<void>('rename', a, b),
+	};
+}
+
+// fetch through the page's transport (direct fetch, then the Stomp/Wisp proxy), which
+// lives on the page because the proxy's service worker and relay socket do
+async function remoteFetch(url: string, init?: RequestInit): Promise<Response> {
+	let body: ArrayBuffer | string | undefined;
+	if (typeof init?.body === 'string') body = init.body;
+	else if (init?.body instanceof ArrayBuffer) body = init.body;
+	else if (ArrayBuffer.isView(init?.body)) {
+		const v = init.body as ArrayBufferView;
+		body = v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) as ArrayBuffer;
+	}
+	const headers: Record<string, string> = {};
+	new Headers(init?.headers).forEach((v, k) => {
+		headers[k] = v;
+	});
+	const res = await rpc<{ status: number; statusText: string; headers: Record<string, string>; body: ArrayBuffer }>('net-fetch', [
+		url,
+		{ method: init?.method ?? 'GET', headers, body },
+	]);
+	const nullBody = res.status === 204 || res.status === 304 || res.status < 200;
+	return new Response(nullBody ? null : res.body, {
+		status: res.status >= 200 && res.status <= 599 ? res.status : 200,
+		statusText: res.statusText,
+		headers: res.headers,
+	});
+}
+
+let processes: LiveWin32ProcessInfo[] = [];
+const systemProvider: LiberNtSystemProvider = {
+	listProcesses: () => processes,
+	terminateProcess: (pid) => {
+		scope.postMessage({ type: 'terminate-process', pid });
+		return true;
+	},
+};
+
+let hle: X86HleKernel | null = null;
+let loop: X86HleStepLoopHandle | null = null;
+// input that arrives while the image is still loading is applied once it is up
+const early: HleSessionHostInput[] = [];
+
+function post(msg: HleSessionToPage, transfer?: Transferable[]): void {
+	scope.postMessage(msg, transfer);
+}
+
+function applyHostInput(k: X86HleKernel, msg: HleSessionHostInput): void {
+	switch (msg.type) {
+		case 'win32-patch': {
+			const gw = k.win32.getWindow(msg.hwnd);
+			if (gw) Object.assign(gw, msg.fields);
+			return;
+		}
+		case 'win32-call': {
+			const fn = (k.win32 as unknown as Record<string, (...a: unknown[]) => unknown>)[msg.method];
+			if (typeof fn === 'function') void fn.apply(k.win32, msg.args);
+			return;
+		}
+		case 'menu-open':
+			void k.win32.handleMenuOpen(msg.hwnd, msg.hmenu, msg.subMenu, msg.index);
+			return;
+		case 'mouse-event':
+			k.injectMouseEvent(msg.hwnd, msg.kind, msg.x, msg.y, msg.buttons);
+			return;
+		case 'key-event':
+			k.injectKeyEvent(msg.hwnd, msg.kind, msg.keyCode, msg.lParam ?? 0);
+			return;
+		case 'command':
+			k.injectCommand(msg.hwnd, msg.id, msg.notifyCode ?? 0, msg.controlHwnd ?? 0);
+			return;
+		case 'close-window':
+			k.injectClose(msg.hwnd);
+			return;
+		case 'tab-select':
+			void k.injectTabSelect(msg.hwnd, msg.index);
+			return;
+		case 'resize-window':
+			void k.resizeWindow(msg.hwnd, msg.width, msg.height);
+			return;
+		case 'timer':
+			if (msg.hwnd !== undefined) k.injectTimer(msg.hwnd, msg.timerId ?? 1, msg.nowMs ?? Date.now());
+			else k.tickTimers(msg.nowMs ?? Date.now());
+			return;
+		default:
+			return;
+	}
+}
+
+async function boot(init: HleSessionInit): Promise<void> {
+	const t0 = performance.now();
+	const nk = new NtKernel(remoteFs('kernel'), init.prefix);
+	await nk.init();
+	// the profile's registry hives, as the page's prefix manager loaded them
+	for (const h of init.hives) {
+		try {
+			mountRegfHiveLazy(nk.registry, h.mountPoint, new Uint8Array(h.bytes));
+		} catch {
+			// a damaged hive leaves its keys unset, as on the page
+		}
+	}
+	processes = init.processes;
+	const k = new X86HleKernel({
+		kernel: nk,
+		commandLine: init.commandLine,
+		pid: init.pid,
+		compatProfile: init.compatProfile,
+		systemProvider,
+		netTransport: createFetchWinNetTransport(remoteFetch as Parameters<typeof createFetchWinNetTransport>[0]),
+		callbacks: {
+			onStderr: (text) => post({ type: 'stderr', text }),
+			onShutdown: (flags) => post({ type: 'shutdown', flags }),
+			onWindowTreeUpdate: (tree) => post({ type: 'window-tree', tree }),
+			onFramebufferUpdate: (hwnd, width, height, rgba) => {
+				// the guest keeps drawing into its own buffer, so the page gets a copy it can own
+				const copy = new Uint8ClampedArray(rgba);
+				post({ type: 'framebuffer', hwnd, width, height, rgba: copy.buffer }, [copy.buffer]);
+			},
+			onMessageBox: (event) => {
+				post({ type: 'message-box', event });
+				return 1;
+			},
+			onOpenHelp: (req) => post({ type: 'open-help', req }),
+			onFileDialog: (req) => rpc<string | null>('file-dialog', [req]),
+			onFontDialog: (req) => rpc('font-dialog', [req]),
+			onColorDialog: (req) => rpc<number | null>('color-dialog', [req]),
+			onShellExecute: (req) => rpc<boolean>('shell-execute', [req]),
+			onRunFileDialog: (req) => rpc<string | null>('run-dialog', [req]),
+			onBrowseFolder: (req) => rpc<string | null>('browse-folder', [req]),
+			onAudioPcm: (packet) => {
+				const copy = packet.pcm.slice(0);
+				post({ type: 'audio', sampleRate: packet.sampleRate, channels: packet.channels, format: packet.format, pcm: copy }, [copy]);
+			},
+			onExit: (exitCode, reason) => post({ type: 'guest-exit', exitCode, reason }),
+		},
+	});
+	const files: Record<string, Uint8Array> = {};
+	for (const [name, buf] of Object.entries(init.files)) files[name] = new Uint8Array(buf);
+	await k.loadBundle({ exeName: init.exeName, files, args: init.args, cwd: init.cwd });
+	let restoredFromSnapshot = false;
+	if (init.snapshot && !k.is64Bit) {
+		try {
+			restoreAppSnapshot(k, init.snapshot);
+			restoredFromSnapshot = true;
+		} catch {
+			// a snapshot that does not fit this image falls back to a cold start
+		}
+	}
+	hle = k;
+	post({
+		type: 'loaded',
+		subsystem: k.loadedImage?.info.subsystem ?? 2,
+		is64Bit: k.is64Bit,
+		restoredFromSnapshot,
+		loadMs: performance.now() - t0,
+	});
+	post({ type: 'window-tree', tree: k.getWindowTreeSnapshot() });
+	for (const w of k.win32.getAllWindows()) {
+		if (w.framebuffer && w.width > 0 && w.height > 0) {
+			const copy = new Uint8ClampedArray(w.framebuffer);
+			post({ type: 'framebuffer', hwnd: w.hwnd, width: w.width, height: w.height, rgba: copy.buffer }, [copy.buffer]);
+		}
+	}
+	for (const msg of early.splice(0)) applyHostInput(k, msg);
+	loop = k.stepLoop({
+		maxInstructionsPerFrame: 4_000_000,
+		maxWallMs: init.maxWallMs,
+		frameIntervalMs: 16,
+		onExit: (res) => {
+			post({ type: 'loop-exit', result: { exitCode: res.exitCode, instructions: res.instructions, stdout: res.stdout, stderr: res.stderr } });
+		},
+		onError: (err) => post({ type: 'error', message: err instanceof Error ? err.stack ?? err.message : String(err), stage: 'run' }),
+	});
+}
+
+scope.onmessage = (ev) => {
+	const msg = ev.data;
+	switch (msg.type) {
+		case 'init':
+			boot(msg).catch((err) => post({ type: 'error', message: err instanceof Error ? err.stack ?? err.message : String(err), stage: 'boot' }));
+			return;
+		case 'rpc-result': {
+			const p = pendingRpc.get(msg.id);
+			if (!p) return;
+			pendingRpc.delete(msg.id);
+			if (msg.ok) p.resolve(msg.value);
+			else p.reject(new Error(msg.error ?? 'request failed on the page'));
+			return;
+		}
+		case 'host':
+			if (hle) applyHostInput(hle, msg.msg);
+			else early.push(msg.msg);
+			return;
+		case 'resize-primary': {
+			const done = () => post({ type: 'resize-done', id: msg.id });
+			if (!hle) {
+				done();
+				return;
+			}
+			hle.resizePrimaryWindow(msg.width, msg.height).then(done, done);
+			return;
+		}
+		case 'processes':
+			processes = msg.list;
+			return;
+		case 'stop':
+			loop?.stop();
+			loop = null;
+			hle = null;
+			for (const p of pendingRpc.values()) p.reject(new Error('session stopped'));
+			pendingRpc.clear();
+			return;
+	}
+};

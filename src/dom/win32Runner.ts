@@ -50,6 +50,7 @@ import {
 	type Win32WindowsTheme,
 } from '../nt/x86hle/htmlRenderer';
 import { openWin32HtmlHelp } from '../nt/x86hle/htmlHelpViewer';
+import { peSubsystem, Win32SessionWorker, win32SessionWorkersEnabled } from './win32SessionWorker';
 import {
 	getWindowsEraIcon,
 	type WindowsEraIconRole,
@@ -2628,7 +2629,7 @@ function isAbortError(err: unknown): boolean {
 }
 
 interface HostWindowSyncController {
-	attachKernel(kernel: X86HleKernel): void;
+	attachKernel(kernel: Pick<X86HleKernel, 'resizePrimaryWindow'>): void;
 	onWindowTree(tree: Win32WindowTreeSnapshot): void;
 	sawPrimaryWindow(): boolean;
 	dispose(): void;
@@ -2640,7 +2641,7 @@ function createHostWindowSync(
 	getRenderer: () => Win32HtmlRenderer | null,
 	spec: { minWidth?: number; minHeight?: number; onAllWindowsClosed?: () => void },
 ): HostWindowSyncController {
-	let activeKernel: X86HleKernel | null = null;
+	let activeKernel: Pick<X86HleKernel, 'resizePrimaryWindow'> | null = null;
 	let sawWindow = false;
 	let lastPrimaryHwnd = 0;
 	let lastPrimaryThickFrame = true;
@@ -2704,7 +2705,7 @@ function createHostWindowSync(
 	}
 
 	return {
-		attachKernel(kernel: X86HleKernel): void {
+		attachKernel(kernel: Pick<X86HleKernel, 'resizePrimaryWindow'>): void {
 			activeKernel = kernel;
 			pushStageSizeToGuest();
 		},
@@ -4220,6 +4221,139 @@ export function openEmulatedWin2kApp(
 
 					let delegatedToShell = false;
 					const isShellLauncherStub = /^(control|write)\.exe$/i.test(extracted.exeName);
+
+					// GUI programs run in their own worker (src/dom/win32SessionWorker.ts), one core
+					// each, so a busy guest never stalls the desktop; console programs stay here
+					// because conhost renders straight from the kernel
+					if (win32SessionWorkersEnabled() && peSubsystem(extracted.files[extracted.exeName]) === 2) {
+						let warmSnap: DecodedAppSnapshot | undefined;
+						if (launchArgs.length === 0) {
+							const warm = await warmSnapshotPromise.catch(() => null);
+							if (
+								warm &&
+								warm.snap.header.appId.toLowerCase() === warm.entry.appId.toLowerCase() &&
+								warm.snap.header.osId.toLowerCase() === resolvedBinaryOsId.toLowerCase()
+							) {
+								warmSnap = warm.snap;
+							}
+						}
+						const vibeFs = (await getKernel()).fs as unknown as NtFsLike;
+						if (disposed || !renderer) return;
+						const fileCopies: Record<string, ArrayBuffer> = {};
+						for (const [name, data] of Object.entries(extracted.files)) fileCopies[name] = data.slice().buffer;
+						const handleExit = (exitCode: number, stderr: string, stdout: string, instructions: number): void => {
+							if (disposed) return;
+							if ((delegatedToShell && !hostSync.sawPrimaryWindow()) || (exitCode === 0 && hostSync.sawPrimaryWindow())) {
+								closeImmediately();
+								return;
+							}
+							if (exitCode === 0 && !stderr.trim()) {
+								console.info('[win32] %s exited 0 without a window after %d instructions', extracted.exeName, instructions);
+								closeImmediately();
+								return;
+							}
+							const extra = stderr.trim() || stdout.trim();
+							showError(
+								`${spec.title} exited`,
+								new Error(
+									extra
+										? `${extracted.exeName} exited with code ${exitCode}\n\n${extra}`
+										: `${extracted.exeName} exited with code ${exitCode} after ${instructions} instructions.`,
+								),
+							);
+						};
+						const session = new Win32SessionWorker(
+							{
+								compatProfile: resolvedCompatProfile,
+								prefix: ntKernel.objectManager.prefix,
+								hives: getDefaultPrefixManager()
+									.getMemoryHives(targetProfile)
+									.map((h) => ({ mountPoint: h.mountPoint, bytes: h.bytes.slice().buffer })),
+								exeName: extracted.exeName,
+								files: fileCopies,
+								commandLine,
+								args: launchArgs.length > 0 ? [...launchArgs] : undefined,
+								cwd: spec.cwd ?? (source === 'win2k' ? 'C:\\WINNT\\system32' : 'C:\\WINDOWS\\system32'),
+								pid: processHandle.pid,
+								snapshot: warmSnap,
+								maxWallMs: 14,
+							},
+							{
+								fs: { kernel: ntKernel.fs, vibe: vibeFs },
+								fileDialog: (req) => handleWin32FileDialog(ntKernel, req as Parameters<typeof handleWin32FileDialog>[1]),
+								fontDialog: (req) => openWin32FontDialog(api, req as Parameters<typeof openWin32FontDialog>[1], win, resolvedCompatProfile),
+								colorDialog: (req) => openWin32ColorDialog(api, req as Parameters<typeof openWin32ColorDialog>[1], win, resolvedCompatProfile),
+								shellExecute: (req) => {
+									if (disposed) return false;
+									const ok = handleWin32ShellExecute(api, req as Parameters<typeof handleWin32ShellExecute>[1], resolvedCompatProfile);
+									if (ok) {
+										delegatedToShell = true;
+										if (isShellLauncherStub && !hostSync.sawPrimaryWindow()) queueMicrotask(() => closeImmediately());
+									}
+									return ok;
+								},
+								runDialog: (req) =>
+									openWin32RunDialog(api, ntKernel, req as Parameters<typeof openWin32RunDialog>[2], win, resolvedCompatProfile),
+								browseFolder: (req) => handleWin32BrowseFolder(ntKernel, req as Parameters<typeof handleWin32BrowseFolder>[1]),
+								fetch: (url, init) => stompFetch(url, init as Parameters<typeof stompFetch>[1]),
+								listProcesses: () => win32SystemProvider.listProcesses(),
+								terminateProcess: (pid) => void win32SystemProvider.terminateProcess?.(pid),
+							},
+							(msg) => {
+								if (disposed || !renderer) return;
+								switch (msg.type) {
+									case 'window-tree':
+										treeSink.push(msg.tree);
+										return;
+									case 'framebuffer':
+										renderer.updateFramebuffer(msg.hwnd, msg.width, msg.height, msg.rgba);
+										previewLayer.dismiss();
+										return;
+									case 'audio':
+										renderer.playAudioPcm(msg.sampleRate, msg.channels, msg.format, msg.pcm);
+										return;
+									case 'stderr':
+										if (stderrChunks.length < 64) stderrChunks.push(msg.text);
+										return;
+									case 'shutdown':
+										sessionShutdown?.(msg.flags);
+										return;
+									case 'message-box':
+										previewLayer.dismiss();
+										openWin32MessageBox(api, msg.event, win);
+										return;
+									case 'open-help':
+										openWin32HtmlHelp(api, msg.req.helpFile, msg.req.command);
+										return;
+									case 'guest-exit':
+										if (
+											(delegatedToShell && !hostSync.sawPrimaryWindow()) ||
+											(msg.exitCode === 0 && (hostSync.sawPrimaryWindow() || msg.reason === 'post-quit'))
+										) {
+											closeImmediately();
+										}
+										return;
+									case 'loop-exit':
+										handleExit(msg.result.exitCode, msg.result.stderr, msg.result.stdout, msg.result.instructions);
+										return;
+									case 'loaded':
+										if (msg.restoredFromSnapshot) previewLayer.dismiss();
+										return;
+									case 'error':
+										showError(
+											msg.stage === 'boot' ? `Failed to launch ${spec.title}` : `Win32 runtime error in ${extracted.exeName}`,
+											new Error(msg.message),
+										);
+										return;
+								}
+							},
+						);
+						detachRenderer = renderer.attachToRemoteKernel((msg) => session.post(msg));
+						hostSync.attachKernel({ resizePrimaryWindow: (w, h) => session.resizePrimaryWindow(w, h) });
+						stepLoopHandle = { stop: () => session.stop(), isRunning: () => true };
+						renderer.focusPrimaryWindow();
+						return;
+					}
 
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
@@ -8954,6 +9088,13 @@ export function openRealExplorerDesktop(
 				throw new Error(`Could not locate real explorer.exe binary for ${profile} in software catalog.`);
 			};
 
+			// performance marks (vibeos-explorer:<profile>:<phase>) let tooling/smoke-hle-desktop.mjs
+			// report where the time from launch to an interactive desktop goes
+			const markBoot = (phase: string): void => {
+				performance.mark(`vibeos-explorer:${profile}:${phase}`);
+			};
+			markBoot('open');
+
 			const boot = async (): Promise<void> => {
 				try {
 					void ensureAppPreviewCatalogWarmed();
@@ -8966,6 +9107,7 @@ export function openRealExplorerDesktop(
 
 					const vibeKernel = await getKernel();
 					if (disposed || !renderer) return;
+					markBoot('kernel');
 
 					// Fetch explorer.exe in parallel with prefix provisioning and NT kernel/hive init.
 					let shellDlls: Record<string, Uint8Array> = {};
@@ -8977,8 +9119,18 @@ export function openRealExplorerDesktop(
 						: await Promise.all([
 							provisionWindowsPrefix(profile, vibeKernel.fs)
 								.catch(() => {})
-								.then(() => initNtKernelForProfile(vibeKernel.fs, profile)),
-							loadExplorerBinary(vibeKernel.fs),
+								.then(() => {
+									markBoot('prefix');
+									return initNtKernelForProfile(vibeKernel.fs, profile);
+								})
+								.then((nk) => {
+									markBoot('ntkernel');
+									return nk;
+								}),
+							loadExplorerBinary(vibeKernel.fs).then((bytes) => {
+								markBoot('exe');
+								return bytes;
+							}),
 						]);
 					if (disposed || !renderer) return;
 
@@ -9013,7 +9165,10 @@ export function openRealExplorerDesktop(
 							},
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
-								if (tree.windows.length > 0) sawShellWindow = true;
+								if (tree.windows.length > 0 && !sawShellWindow) {
+									sawShellWindow = true;
+									markBoot('first-window');
+								}
 								explorerTreeSink?.push(tree);
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
@@ -9098,6 +9253,7 @@ export function openRealExplorerDesktop(
 						env: reactos ? REACTOS_SESSION_ENV : undefined,
 					});
 					if (disposed || !renderer) return;
+					markBoot('bundle');
 
 					detachRenderer = renderer.attachToKernel(hleKernel);
 					const initialTree = hleKernel.getWindowTreeSnapshot();
