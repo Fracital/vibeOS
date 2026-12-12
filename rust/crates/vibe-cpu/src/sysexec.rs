@@ -140,6 +140,20 @@ fn is_fp(ins: &Instruction) -> bool {
 	})
 }
 
+/// Extensions cpuid.rs does not report (AVX-512 and its VEX opmask instructions, VAES and
+/// VPCLMULQDQ on YMM, SVM, MONITORX, CLZERO, SSE4A, CET shadow stacks): the modelled CPU
+/// raises a plain #UD for them, which is not an interpreter gap.
+fn not_advertised(ins: &Instruction) -> bool {
+	ins.encoding() == iced_x86::EncodingKind::EVEX
+		|| ins.cpuid_features().iter().any(|f| {
+			let n = format!("{f:?}");
+			matches!(f, CpuidFeature::VAES | CpuidFeature::VPCLMULQDQ | CpuidFeature::MONITORX | CpuidFeature::CLZERO | CpuidFeature::SSE4A | CpuidFeature::CET_SS)
+				|| n.starts_with("AVX512")
+				|| n.contains("SVM")
+				|| n.contains("SKINIT")
+		})
+}
+
 impl<'a, B: Bus> Ctx<'a, B> {
 	// ---- faults and implicit accesses ----
 
@@ -405,6 +419,8 @@ impl<'a, B: Bus> Ctx<'a, B> {
 	pub(super) fn fp_or_unimplemented(&mut self) -> Result<(), Fault> {
 		if is_fp(&self.ins) {
 			self.fp_exec()
+		} else if not_advertised(&self.ins) {
+			Err(fault(vector::UD))
 		} else {
 			Err(unimplemented())
 		}

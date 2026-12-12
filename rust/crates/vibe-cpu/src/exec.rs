@@ -450,9 +450,6 @@ impl<'a, B: Bus> Ctx<'a, B> {
 	// ---- dispatch ----
 
 	fn exec(&mut self) -> Result<(), Fault> {
-		if let Some(r) = self.sys_exec() {
-			return r;
-		}
 		let code = self.ins.code();
 		// code segments are never writable: a CS override on a stored operand is #GP, raised
 		// before any memory access (and so before a page fault); real and V86 mode segments
@@ -462,6 +459,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			if info.iter().any(|m| m.segment() == Register::CS && matches!(m.access(), OpAccess::Write | OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite)) {
 				return Err(fault(vector::GP));
 			}
+		}
+		if let Some(r) = self.sys_exec() {
+			return r;
 		}
 		if code.is_string_instruction() {
 			return self.string();
@@ -649,8 +649,16 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				}
 				Ok(())
 			}
+			// the 0F 0D prefetches (PREFETCHW is advertised, the reserved hints run as it does) and
+			// the hint-space encodings of features CPUID leaves out: CLDEMOTE and PREFETCHIT0/1 in
+			// 0F 1C and 0F 18, RDSSP in F3 0F 1E with shadow stacks off
 			Nop | Pause | Reservednop | Fnop | Endbr32 | Endbr64 | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Lfence
-			| Mfence | Sfence => Ok(()),
+			| Mfence | Sfence | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Cldemote | Rdsspd | Rdsspq => Ok(()),
+			// CLWB writes a line back: only the address check is visible
+			Clwb => {
+				let a = self.mem_lin(1)?;
+				self.read_mem(a, 1).map(|_| ())
+			}
 			Rol | Ror | Rcl | Rcr | Shl | Sal | Shr | Sar => self.shift(),
 			Shld | Shrd => self.shift_double(),
 			Mul | Imul | Div | Idiv => self.muldiv(),

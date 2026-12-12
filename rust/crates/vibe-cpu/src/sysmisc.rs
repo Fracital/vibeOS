@@ -662,6 +662,11 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				Ok(())
 			}
 			Rdpmc => {
+				// only CR4.PCE opens the performance counters to CPL 3 and V86 mode
+				let pce = self.cpu.sys.cr4 & (1 << 8) != 0;
+				if self.protected() && (self.cpu.sys.cpl != 0 || self.v86()) && !pce {
+					return Err(self.gp(0));
+				}
 				self.gset(RAX, 32, 0);
 				self.gset(RDX, 32, 0);
 				Ok(())
@@ -760,10 +765,19 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			Enter => {
 				let size = self.ins.immediate16() as u64;
 				let level = (self.ins.immediate8_2nd() & 31) as u64;
-				let osz = if self.is64() { 8 } else if self.ins.code() == iced_x86::Code::Enterw_imm16_imm8 { 2 } else { 4 };
+				// a 0x66 prefix gives 16-bit pushes in every mode, 64-bit included
+				let osz = match self.ins.code() {
+					iced_x86::Code::Enterw_imm16_imm8 => 2,
+					iced_x86::Code::Enterq_imm16_imm8 => 8,
+					_ => 4,
+				};
 				let sb = self.stack_bits();
 				let bp = self.gget(RBP, sb);
+				let sp0 = self.gget(RSP, sb);
+				// the stores are not undone by a later fault (the host leaves them in memory),
+				// so each is committed; the registers still roll back
 				self.push(bp, osz)?;
+				self.cpu.journal.clear();
 				let frame = self.gget(RSP, sb);
 				if level > 0 {
 					let mut tbp = bp;
@@ -772,11 +786,22 @@ impl<'a, B: Bus> Ctx<'a, B> {
 						let a = self.linear(SS, tbp, osz as u64)?;
 						let v = self.read_mem(a, osz)?;
 						self.push(v, osz)?;
+						self.cpu.journal.clear();
 					}
 					self.push(frame, osz)?;
+					self.cpu.journal.clear();
+				}
+				let sp = self.gget(RSP, sb).wrapping_sub(size) & mask(sb);
+				// ENTER ends with a write check of the new top of stack, so a frame that runs
+				// into an unmapped page faults here rather than at its first use
+				let a = self.linear(SS, sp, osz as u64)?;
+				let mut cur = [0u8; 8];
+				let probe = if self.cpu.sys.cr0 & CR0_PG != 0 { self.write_paged(a, &[]).map(|_| ()) } else { self.read_bytes(a, &mut cur[..osz]) };
+				if let Err(e) = probe {
+					self.gset(RSP, sb, sp0);
+					return Err(e);
 				}
 				self.gset(RBP, (osz * 8) as u32, frame);
-				let sp = self.gget(RSP, sb).wrapping_sub(size) & mask(sb);
 				self.gset(RSP, sb, sp);
 				Ok(())
 			}

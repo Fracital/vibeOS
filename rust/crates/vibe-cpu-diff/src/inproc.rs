@@ -83,6 +83,12 @@ fn setup(c: &Case) -> (Cpu, Mem) {
 		}
 	}
 	load_vector_state(&mut cpu, c);
+	// Linux runs user code with CR4.FSGSBASE (WRFSBASE works at CPL 3) and EFER.SCE (SYSRET
+	// at CPL 3 is #GP, not #UD)
+	cpu.sys.cr4 |= vibe_cpu::system::CR4_FSGSBASE;
+	if c.mode == 64 {
+		cpu.sys.efer |= vibe_cpu::system::EFER_SCE;
+	}
 	(cpu, Mem { pages, touched: BTreeMap::new() })
 }
 
