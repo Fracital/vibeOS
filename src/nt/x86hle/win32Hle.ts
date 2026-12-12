@@ -978,6 +978,8 @@ export interface Win32ModuleLookup {
 	// true once the module's en-US .mui satellite is mapped (its strings then answer loadString)
 	hasMuiSatellite?(hModule: number): boolean;
 	loadMessage?(hModule: number, messageId: number): string | null;
+	// a file of the era's system install by name (STDOLE2.TLB), from the catalog or the era's VM image
+	fetchSystemFile?(fileName: string): Promise<Uint8Array | null>;
 }
 
 interface GuestWindowClass {
@@ -1719,6 +1721,26 @@ export class Win32HleSubsystem {
 		const sz = st.size ?? 0;
 		this.mem.writeU32(lpInfo + 28, Math.floor(sz / 0x1_0000_0000) >>> 0);
 		this.mem.writeU32(lpInfo + 32, sz >>> 0);
+	}
+
+	// a type library the era keeps in the Windows or system directory (STDOLE2.TLB, STDOLE32.TLB),
+	// copied into the prefix the first time a program looks for it there: the catalogs ship it
+	// only on the era's VM image, and Visual Basic 5 quits with "Can't find file 'STDOLE2.TLB'"
+	private readonly systemFileTried = new Set<string>();
+	private async faultInSystemFile(winPath: string): Promise<boolean> {
+		const m = /^([a-z]:\\windows(?:\\system32|\\system)?)\\([^\\]+\.(?:tlb|olb))$/i.exec(winPath.replace(/\//g, '\\'));
+		if (!m || !this.moduleLookup?.fetchSystemFile) return false;
+		const key = winPath.toLowerCase();
+		if (this.systemFileTried.has(key)) return false;
+		this.systemFileTried.add(key);
+		try {
+			const bytes = await this.moduleLookup.fetchSystemFile(m[2]);
+			if (!bytes || bytes.byteLength < 16) return false;
+			await this.kernel.fs.writeFileBytes(this.winToPosix(winPath), bytes);
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	// relative names resolve against the process current directory, as in every Win32 file
@@ -7603,11 +7625,14 @@ export class Win32HleSubsystem {
 				// directly; directories open only for reading unless FILE_FLAG_BACKUP_SEMANTICS
 				const wantsWrite = (dwDesiredAccess & (0x4000_0000 | 0x1000_0000 | 0x2 | 0x4)) !== 0;
 				const backupSemantics = (dwFlagsAndAttributes & 0x0200_0000) !== 0;
-				const opened = await this.directVfs.open(
+				let opened = await this.directVfs.open(
 					this.kernel.objectManager.windowsToPosix(path, cwdPosix),
 					wantsWrite && !backupSemantics,
 					dwCreationDisposition >>> 0,
 				);
+				if ('error' in opened && !wantsWrite && (await this.faultInSystemFile(path))) {
+					opened = await this.directVfs.open(this.kernel.objectManager.windowsToPosix(path, cwdPosix), false, dwCreationDisposition >>> 0);
+				}
 				if ('error' in opened) {
 					this.mem.setLastError(opened.error);
 					this.returnStdcall(cpu, INVALID_HANDLE_U32, 7);
@@ -7781,7 +7806,8 @@ export class Win32HleSubsystem {
 					this.failEmptyPath(cpu, INVALID_HANDLE_U32, 1);
 					return;
 				}
-				const found = await this.directVfs.resolve(this.winToPosix(path));
+				let found = await this.directVfs.resolve(this.winToPosix(path));
+				if (!found && (await this.faultInSystemFile(path))) found = await this.directVfs.resolve(this.winToPosix(path));
 				if (found) {
 					this.returnStdcall(cpu, found.stat.isDirectory ? 0x10 : 0x80, 1);
 					return;
@@ -7801,7 +7827,8 @@ export class Win32HleSubsystem {
 					this.failEmptyPath(cpu, 0, 3);
 					return;
 				}
-				const found = await this.directVfs.resolve(this.winToPosix(path));
+				let found = await this.directVfs.resolve(this.winToPosix(path));
+				if (!found && (await this.faultInSystemFile(path))) found = await this.directVfs.resolve(this.winToPosix(path));
 				if (found) {
 					this.writeFileAttributeData(lpFileInfo, found.stat);
 					this.returnStdcall(cpu, 1, 3);

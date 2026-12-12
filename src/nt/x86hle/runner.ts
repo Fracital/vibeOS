@@ -900,6 +900,14 @@ export class X86HleKernel {
 
 	private createModuleLookup(): Win32ModuleLookup {
 		return {
+			fetchSystemFile: async (fileName: string) => {
+				if (!this.customDllResolver) return null;
+				try {
+					return await this.customDllResolver(fileName);
+				} catch {
+					return null;
+				}
+			},
 			findModule: (name: string) => {
 				const mod = this.moduleLoader.getModule(name);
 				return mod ? mod.loadBase : null;
