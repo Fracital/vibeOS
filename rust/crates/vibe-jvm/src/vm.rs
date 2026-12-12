@@ -318,6 +318,7 @@ pub struct Vm {
 	pub gc_threshold: usize,
 	// compiled-code scratch: helper results, a pending throw, and the slot index of the frame base
 	pub jit_ret: u64,
+	pub arg_buf: Vec<Value>,
 	pub jit_throw: Option<Throw>,
 	pub jit_base: u64,
 	pub gc_min_threshold: usize,
@@ -430,6 +431,7 @@ impl Vm {
 			file_provider: None,
 			gc_threshold: 1 << 20,
 			jit_ret: 0,
+			arg_buf: Vec::with_capacity(16),
 			jit_throw: None,
 			jit_base: 0,
 			gc_min_threshold: 1 << 20,
@@ -1675,6 +1677,7 @@ impl Vm {
 					let saved = self.sp;
 					self.sp = self.sp.max(base + md.param_slots + 1);
 					let r = self.call_native(n, &args);
+				self.arg_buf = args;
 					self.sp = saved;
 					return Ok(value_to_slot(r?, md.ret_kind));
 				}
@@ -1703,8 +1706,11 @@ impl Vm {
 		r
 	}
 
-	pub(crate) fn collect_args(&self, base: usize, md: &MethodDescriptor, receiver: bool) -> Vec<Value> {
-		let mut out = Vec::with_capacity(md.kinds.len() + 1);
+	pub(crate) fn collect_args(&mut self, base: usize, md: &MethodDescriptor, receiver: bool) -> Vec<Value> {
+		// natives are called millions of times a second; reuse one buffer (a nested call that finds
+		// it taken allocates its own)
+		let mut out = std::mem::take(&mut self.arg_buf);
+		out.clear();
 		let mut p = base;
 		if receiver {
 			out.push(Value::Ref(Ref::from_slot(self.stack_get(p))));

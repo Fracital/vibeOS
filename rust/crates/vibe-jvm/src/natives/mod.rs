@@ -47,6 +47,8 @@ pub struct NativeState {
 	pub next_unsafe_addr: u64,
 	pub field_offsets: FxHashMap<String, i64>,
 	pub field_offset_meta: FxHashMap<i64, FieldOffsetMeta>,
+	// offset -> (field key symbol, kind, static): the CAS-heavy paths read fields without strings
+	pub field_offset_fast: FxHashMap<i64, (crate::vm::Sym, Kind, bool)>,
 	pub next_field_offset: i64,
 	// the in-memory C:\ the guest sees
 	pub vfs_files: BTreeMap<String, Vec<u8>>,

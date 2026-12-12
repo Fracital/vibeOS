@@ -1012,10 +1012,9 @@ fn register_runtime_thread(vm: &mut Vm) {
 		vm.pump_coop_threads();
 		Ok(Value::Void)
 	});
-	reg(vm, t, "yield", "()V", |vm, _| {
-		vm.pump_coop_threads();
-		Ok(Value::Void)
-	});
+	// Thread.yield is a scheduling hint the client calls every frame; pumping the cooperative
+	// threads here as well ran the server and the chunk workers a second time per frame
+	reg(vm, t, "yield", "()V", |_, _| Ok(Value::Void));
 	reg(vm, t, "start", "()V", |vm, a| {
 		crate::threads::start_java_thread(vm, this(a))?;
 		Ok(Value::Void)

@@ -28,6 +28,8 @@ fn real_main() -> i32 {
 	let mut dump: Vec<(u64, String)> = Vec::new();
 	// --input "450:move:427,236;451:down:0;452:up:0;600:key:KeyW:1" (frame:action), screen pixels top-down
 	let mut input: Vec<(u64, String)> = Vec::new();
+	// --fps-window A:B prints the frame rate between frames A and B (in-game measurement)
+	let mut fps_window: Option<(u64, u64)> = None;
 	while let Some(a) = args.first().cloned() {
 		if !a.starts_with("--") {
 			break;
@@ -62,6 +64,11 @@ fn real_main() -> i32 {
 			"--lwjgl" => lwjgl = true,
 			"--frames" => frames = args.remove(0).parse().unwrap_or(0),
 			"--gl" => gl_kind = args.remove(0),
+			"--fps-window" => {
+				let w = args.remove(0);
+				let (a, b) = w.split_once(':').unwrap_or(("0", "0"));
+				fps_window = Some((a.parse().unwrap_or(0), b.parse().unwrap_or(0)));
+			}
 			"--audio-wav" => audio_wav = Some(args.remove(0)),
 			"--audio-pulse" => audio_wav = Some(String::from("pulse:")),
 			// --vfs HOSTDIR 'C:\\Users\\Player\\.minecraft\\assets': copy a host tree into the guest C:\\
@@ -145,8 +152,18 @@ fn real_main() -> i32 {
 		vibe_jvm::lwjgl::attach(&mut vm, b.clone());
 		b.borrow_mut().frame_limit = frames;
 		b.borrow_mut().trace_frame = std::env::var("VIBE_JVM_GL_TRACE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-		if !dump.is_empty() || !input.is_empty() {
+		if !dump.is_empty() || !input.is_empty() || fps_window.is_some() {
+			let mut win_start = 0u64;
 			b.borrow_mut().on_frame = Some(Box::new(move |br| {
+				if let Some((fa, fb)) = fps_window {
+					if br.frame_count == fa {
+						win_start = vibe_jvm::clock::nanos();
+					}
+					if br.frame_count == fb && win_start > 0 {
+						let s = (vibe_jvm::clock::nanos() - win_start) as f64 / 1e9;
+						eprintln!("[vibe-jvm] fps frames {fa}..{fb}: {:.2} ({:.1} s)", (fb - fa) as f64 / s, s);
+					}
+				}
 				for (n, act) in &input {
 					if br.frame_count != *n {
 						continue;

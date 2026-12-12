@@ -359,16 +359,18 @@ impl Vm {
 			Target::Method(m) => self.invoke_at(m, cbase)?,
 			Target::Native(n) => {
 				let args = self.collect_args(cbase, &md, has_recv);
-				let r = self.call_native(n, &args)?;
-				value_to_slot(r, ret)
+				let r = self.call_native(n, &args);
+				self.arg_buf = args;
+				value_to_slot(r?, ret)
 			}
 			Target::Missing => {
 				let fb = if op == 2 { self.virtual_fallback(cid, idx) } else { None };
 				match fb {
 					Some(n) => {
 						let args = self.collect_args(cbase, &md, true);
-						let r = self.call_native(n, &args)?;
-						value_to_slot(r, ret)
+						let r = self.call_native(n, &args);
+						self.arg_buf = args;
+						value_to_slot(r?, ret)
 					}
 					None => value_to_slot(default_for_kind(ret), ret),
 				}
@@ -609,6 +611,37 @@ fn compile(vm: &mut Vm, mid: MethodId) -> Option<CompiledFn> {
 			}
 		}
 	}
+	// calls the compiler expands inline: Object.<init> does nothing, and Math and the float bit
+	// conversions are single instructions with the same results as their natives
+	let mut intrinsics: HashMap<usize, &'static str> = HashMap::new();
+	{
+		let cf = vm.class(cid).cf.clone()?;
+		for (&pc, _) in depth.iter() {
+			let op = c[pc];
+			if op != 0xb7 && op != 0xb8 {
+				continue;
+			}
+			let Ok(r) = cf.member_ref(rd_u2(c, pc + 1)) else { continue };
+			let key = format!("{}.{}{}", r.class_name, r.name, r.descriptor);
+			let k = match key.as_str() {
+				"java/lang/Object.<init>()V" if op == 0xb7 => "init",
+				"java/lang/Math.min(II)I" | "java/lang/StrictMath.min(II)I" => "imin",
+				"java/lang/Math.max(II)I" | "java/lang/StrictMath.max(II)I" => "imax",
+				"java/lang/Math.min(DD)D" | "java/lang/StrictMath.min(DD)D" => "dmin",
+				"java/lang/Math.max(DD)D" | "java/lang/StrictMath.max(DD)D" => "dmax",
+				"java/lang/Math.min(FF)F" | "java/lang/StrictMath.min(FF)F" => "fmin",
+				"java/lang/Math.max(FF)F" | "java/lang/StrictMath.max(FF)F" => "fmax",
+				"java/lang/Math.abs(I)I" | "java/lang/StrictMath.abs(I)I" => "iabs",
+				"java/lang/Math.abs(F)F" | "java/lang/StrictMath.abs(F)F" => "fabs",
+				"java/lang/Math.abs(D)D" | "java/lang/StrictMath.abs(D)D" => "dabs",
+				"java/lang/Math.sqrt(D)D" | "java/lang/StrictMath.sqrt(D)D" => "dsqrt",
+				"java/lang/Float.floatToRawIntBits(F)I" | "java/lang/Float.intBitsToFloat(I)F" => "same32",
+				"java/lang/Double.doubleToRawLongBits(D)J" | "java/lang/Double.longBitsToDouble(J)D" => "same64",
+				_ => continue,
+			};
+			intrinsics.insert(pc, k);
+		}
+	}
 	// static/special sites whose target is a bytecode method in an initialized class
 	let mut direct: HashMap<usize, u32> = HashMap::new();
 	for (&pc, _) in depth.iter() {
@@ -687,7 +720,7 @@ fn compile(vm: &mut Vm, mid: MethodId) -> Option<CompiledFn> {
 		}
 		b.ins().jump(blocks[&0], &[]);
 
-		let mut g = Gen { b, vars, vmp, basep, ptr, ret_off, mi: &mi, cid, blocks: &blocks, nloc, mi_field_wide: &field_wide, mi_invoke: &invokes, fslots: &fslots, handlers: &handlers, mid, cur_pc: 0, direct: &direct };
+		let mut g = Gen { b, vars, vmp, basep, ptr, ret_off, mi: &mi, cid, blocks: &blocks, nloc, mi_field_wide: &field_wide, mi_invoke: &invokes, fslots: &fslots, handlers: &handlers, mid, cur_pc: 0, direct: &direct, intrinsics: &intrinsics };
 		let mut ok = true;
 		let mut pcs: Vec<usize> = depth.keys().copied().collect();
 		pcs.sort();
@@ -753,6 +786,7 @@ struct Gen<'a, 'b> {
 	mid: MethodId,
 	cur_pc: usize,
 	direct: &'a HashMap<usize, u32>,
+	intrinsics: &'a HashMap<usize, &'static str>,
 }
 
 impl Gen<'_, '_> {
@@ -1603,6 +1637,54 @@ impl Gen<'_, '_> {
 				// absolute slot index of cbase = (base pointer offset) / 8 + cbase_slot, computed at run time
 				let base_idx = self.slot_index_of_base();
 				let cb = self.b.ins().iadd_imm(base_idx, cbase_slot as i64);
+				if let Some(&k) = self.intrinsics.get(&pc) {
+					// stack slots: the arguments start at d - nargs; results go there
+					let at = d - nargs;
+					match k {
+						"init" => {
+							// the receiver is non-null here (invokespecial on a fresh object or this)
+						}
+						"imin" | "imax" => {
+							let a = self.geti(at);
+							let bv = self.geti(at + 1);
+							let r = if k == "imin" { self.b.ins().smin(a, bv) } else { self.b.ins().smax(a, bv) };
+							self.seti(at, r);
+						}
+						"dmin" | "dmax" => {
+							let a = self.getd(at);
+							let bv = self.getd(at + 2);
+							// fmin/fmax return NaN for a NaN operand and order -0 below +0, as Java does
+							let r = if k == "dmin" { self.b.ins().fmin(a, bv) } else { self.b.ins().fmax(a, bv) };
+							self.setd(at, r);
+							let z = self.c64(0);
+							self.set(at + 1, z);
+						}
+						"fmin" | "fmax" => {
+							let a = self.getf(at);
+							let bv = self.getf(at + 1);
+							let r = if k == "fmin" { self.b.ins().fmin(a, bv) } else { self.b.ins().fmax(a, bv) };
+							self.setf(at, r);
+						}
+						"iabs" => {
+							let a = self.geti(at);
+							let r = self.b.ins().iabs(a);
+							self.seti(at, r);
+						}
+						"fabs" => {
+							let a = self.getf(at);
+							let r = self.b.ins().fabs(a);
+							self.setf(at, r);
+						}
+						"dabs" | "dsqrt" => {
+							let a = self.getd(at);
+							let r = if k == "dabs" { self.b.ins().fabs(a) } else { self.b.ins().sqrt(a) };
+							self.setd(at, r);
+						}
+						// raw bit reinterpretation: the slot already holds the bits
+						_ => {}
+					}
+					return Some(false);
+				}
 				if let Some(&m) = self.direct.get(&pc) {
 					let mi = self.c32(m as i64);
 					let rv = self.c32(has_recv as i64);

@@ -1493,6 +1493,7 @@ impl Vm {
 							let md = self.invoke_md(cid, idx);
 							let args = self.collect_args(cbase, &md, true);
 							let r = self.call_native(n, &args);
+				self.arg_buf = args;
 							value_to_slot(tri!(r), ret)
 						}
 						Target::Missing => {
@@ -1502,6 +1503,7 @@ impl Vm {
 									let md = self.invoke_md(cid, idx);
 									let args = self.collect_args(cbase, &md, true);
 									let r = self.call_native(n, &args);
+				self.arg_buf = args;
 									value_to_slot(tri!(r), ret)
 								}
 								None => value_to_slot(default_for_kind(ret), ret),
@@ -1543,6 +1545,7 @@ impl Vm {
 							let md = self.invoke_md(cid, idx);
 							let args = self.collect_args(cbase, &md, !is_static);
 							let r = self.call_native(n, &args);
+				self.arg_buf = args;
 							value_to_slot(tri!(r), ret)
 						}
 						_ => {

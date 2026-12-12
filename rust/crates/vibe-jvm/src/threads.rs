@@ -88,7 +88,9 @@ pub fn start_java_thread(vm: &mut Vm, t: Ref) -> JResult<()> {
 				if now - next_tick > 1000 {
 					next_tick = now;
 				}
-				for _ in 0..2 {
+				// one tick per pump: on one thread every tick delays a frame, so a slow server
+				// runs behind real time instead of stacking ticks into one frame
+				for _ in 0..1 {
 					vm.set_field(target, "ab", "J", Value::Long(now));
 					vm.invoke_virtual(&tc, "C", "()V", &[target.into()])?;
 					next_tick += 50;

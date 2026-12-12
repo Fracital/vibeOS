@@ -1,6 +1,7 @@
 // sun.misc.Unsafe (object field offsets, CAS, off-heap memory) and the java.nio.Bits bulk
 // copies between arrays and direct buffers.
 
+use crate::classfile::Kind;
 use crate::heap::{NativeData, Ref, Value, NULL};
 use crate::vm::{ClassId, JResult, Vm};
 
@@ -41,6 +42,9 @@ fn field_offset(vm: &mut Vm, f: Ref) -> i64 {
 	let off = vm.st.next_field_offset;
 	vm.st.next_field_offset += 8;
 	vm.st.field_offsets.insert(key, off);
+	let sym = vm.sym(&meta.field);
+	let kind = Kind::from_desc(split_key(&meta.field).1);
+	vm.st.field_offset_fast.insert(off, (sym, kind, meta.is_static));
 	vm.st.field_offset_meta.insert(off, meta);
 	off
 }
@@ -57,6 +61,9 @@ fn read_slot(vm: &mut Vm, obj: Option<Ref>, off: i64) -> Value {
 			return a.get(idx as usize);
 		}
 		return NULL;
+	}
+	if let Some(&(sym, kind, false)) = vm.st.field_offset_fast.get(&off) {
+		return vm.get_field_sym(o, sym, kind);
 	}
 	if let Some(meta) = vm.st.field_offset_meta.get(&off).cloned() {
 		let (n, d) = split_key(&meta.field);
@@ -77,6 +84,10 @@ fn write_slot(vm: &mut Vm, obj: Option<Ref>, off: i64, v: Value) {
 		if idx >= 0 && (idx as usize) < a.len() {
 			a.set(idx as usize, v);
 		}
+		return;
+	}
+	if let Some(&(sym, kind, false)) = vm.st.field_offset_fast.get(&off) {
+		vm.set_field_sym(o, sym, kind, v);
 		return;
 	}
 	if let Some(meta) = vm.st.field_offset_meta.get(&off).cloned() {
