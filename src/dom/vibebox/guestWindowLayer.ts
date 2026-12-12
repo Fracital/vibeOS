@@ -142,6 +142,20 @@ export class GuestWindowLayer {
 		});
 	}
 
+	// puts one changed tile (guest pixel coordinates) on every window canvas it overlaps; the canvas
+	// clips what falls outside, so a window is painted only from the tiles inside its rectangle
+	paintTile(img: ImageData, x: number, y: number): void {
+		this.entries.forEach((e) => {
+			const r = e.rect;
+			if (!e.ctx || x >= r.x + r.width || y >= r.y + r.height || x + img.width <= r.x || y + img.height <= r.y) return;
+			e.ctx.putImageData(img, x - r.x, y - r.y);
+		});
+	}
+
+	get size(): number {
+		return this.entries.size;
+	}
+
 	clear(): void {
 		this.entries.forEach((e) => e.canvas.remove());
 		this.entries.clear();

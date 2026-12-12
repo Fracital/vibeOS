@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Builds the vibeDOS RS engine (rust/crates/vibe-wasm) for the browser into public/vibedos-wasm/:
+#
+#   vibe-core.wasm     plain wasm32 on stable, one thread, exports its memory. The fallback when
+#                      the page is not cross-origin isolated (no SharedArrayBuffer).
+#   vibe-core-mt.wasm  atomics and shared memory on nightly with -Z build-std, imports env.memory
+#                      and env.vibe_spawn_worker; tile conversion runs on a pool of Web Workers
+#                      (vibe_dev::pool, src/dom/vibebox/vibeRustWorker.ts).
+#
+# The .wasm files are committed, so `npm run build` and the deploy use them as they are; run this
+# after changing vibe-wasm, vibe-dev or vibe-cpu. Uses the installed `nightly` toolchain with its
+# rust-src component; it installs nothing.
+#
+#   tooling/build-vibe-core-wasm.sh          both builds
+#   tooling/build-vibe-core-wasm.sh st|mt    one of them
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+target=${CARGO_TARGET_DIR:-/home/dev/.cache/vibeos-cargo-target}
+out="$root/public/vibedos-wasm"
+which=${1:-all}
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}
+mkdir -p "$out"
+cd "$root/rust"
+
+if [ "$which" = all ] || [ "$which" = st ]; then
+	CARGO_TARGET_DIR="$target" cargo build --release -p vibe-wasm --target wasm32-unknown-unknown
+	cp "$target/wasm32-unknown-unknown/release/vibe_wasm.wasm" "$out/vibe-core.wasm"
+fi
+
+if [ "$which" = all ] || [ "$which" = mt ]; then
+	# its own target dir: build-std with different target features would otherwise rebuild std
+	# and every crate each time the plain build runs. 4 GiB maximum so XP's 2.7 GB disk and
+	# 256 MB of RAM fit; 32 MiB initial covers the data segments and the 1 MiB main stack.
+	CARGO_TARGET_DIR="$target/wasm-mt" \
+	CARGO_PROFILE_RELEASE_PANIC=abort \
+	RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--initial-memory=33554432 -C link-arg=--max-memory=4294967296 -C link-arg=--export=__stack_pointer -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align' \
+		cargo +nightly build --release -p vibe-wasm --target wasm32-unknown-unknown -Z build-std=std,panic_abort
+	cp "$target/wasm-mt/wasm32-unknown-unknown/release/vibe_wasm.wasm" "$out/vibe-core-mt.wasm"
+fi
+ls -l "$out"

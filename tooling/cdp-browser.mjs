@@ -12,9 +12,12 @@ export const chromePath =
 	process.env.VIBEOS_CHROME ?? path.join(os.homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome');
 export const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// starts Chromium on PORT; close () stops it and deletes its profile
+// starts Chromium on PORT; close () stops it and deletes its profile. VIBEOS_CHROME_PROFILE_DIR puts
+// the profile on disk: /tmp on devbox is RAM, and a VM probe's HTTP cache grows past 1 GB there
 export const launchBrowser = async (port, name) => {
-	const profile = fs.mkdtempSync(path.join('/tmp', `vibeos-${name}-chrome-`));
+	const parent = process.env.VIBEOS_CHROME_PROFILE_DIR ?? '/tmp';
+	fs.mkdirSync(parent, { recursive: true });
+	const profile = fs.mkdtempSync(path.join(parent, `vibeos-${name}-chrome-`));
 	const child = spawn(
 		chromePath,
 		[

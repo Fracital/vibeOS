@@ -11,3 +11,5 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 vibe-dev = { path = "../vibe-dev" }
+# already in the graph through vibe-dev; formats the guest window list for the page
+serde_json = "1"

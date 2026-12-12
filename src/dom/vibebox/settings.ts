@@ -441,8 +441,8 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	draft.engine = 'vibedos';
 	// the engine is chosen per VM and takes effect the next time the VM starts
 	const engineCombo = new QComboBox();
-	engineCombo.addItem(`${VIBEDOS_ENGINE_LABELS.ts} (default)`, 'ts');
-	engineCombo.addItem(`${VIBEDOS_ENGINE_LABELS.rust} (Rust)`, 'rust');
+	engineCombo.addItem(`${VIBEDOS_ENGINE_LABELS.rust} (Rust, default)`, 'rust');
+	engineCombo.addItem(`${VIBEDOS_ENGINE_LABELS.ts} (TypeScript)`, 'ts');
 	engineCombo.setCurrentData(vibeDosEngineOf(draft));
 	form.addRow('Engine:', engineCombo);
 
@@ -719,7 +719,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	};
 	showEngine(vibeDosEngineOf(draft));
 	engineCombo.currentDataChanged.connect((val) => {
-		if (val === 'rust') draft.vibeDosEngine = 'rust';
+		if (val === 'ts') draft.vibeDosEngine = 'ts';
 		else delete draft.vibeDosEngine;
 		showEngine(vibeDosEngineOf(draft));
 	});

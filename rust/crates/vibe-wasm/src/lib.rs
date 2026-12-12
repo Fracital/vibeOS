@@ -6,26 +6,47 @@
 //!
 //! Lifecycle: vibe_create_machine, then vibe_attach_disk for each image the snapshot expects,
 //! then vibe_restore_snapshot with the brotli-decoded VDS1 bytes. Byte buffers cross the boundary
-//! through vibe_alloc and vibe_free. After that the page calls vibe_run once per frame,
-//! vibe_get_framebuffer for R, G, B, A pixels, and vibe_send_key / vibe_send_mouse for input.
+//! through vibe_alloc and vibe_free. After that the page calls vibe_run once per frame and
+//! vibe_send_key / vibe_send_mouse for input.
+//!
+//! Display: vibe_display_present lists the 64x64 tiles that changed in the header at
+//! vibe_display_header (layout in vibe_dev::display), vibe_display_convert_batch converts up
+//! to 64 listed tiles into the atlas in parallel, and the page draws each tile from there. No
+//! full RGBA frame is built on this path; vibe_get_framebuffer remains for screenshots.
+//!
+//! Two builds come from this crate (tooling/build-vibe-core-wasm.sh):
+//!
+//! - vibe-core.wasm: plain wasm32, exports its memory, one thread. vibe_pool_init returns -1.
+//! - vibe-core-mt.wasm: atomics and shared memory (nightly, -Z build-std). It imports
+//!   env.memory (a shared WebAssembly.Memory) and env.vibe_spawn_worker(handle). The page
+//!   calls vibe_pool_init(n) before vibe_create_machine; rayon then asks for n Workers through
+//!   vibe_spawn_worker, each of which instantiates the module on the same memory and calls
+//!   vibe_pool_worker(handle). See vibe_dev::pool for the stack and TLS setup.
 
 use std::cell::RefCell;
 
-use vibe_dev::clock::Instant;
-use vibe_dev::disk::{Disk, MemSource};
-use vibe_dev::machine::MachineConfig;
 use vibe_dev::Machine;
+use vibe_dev::clock::Instant;
+use vibe_dev::disk::{Disk, MemSource, SectorSource};
+use vibe_dev::display::Display;
+use vibe_dev::guest_windows::{self, Root};
+use vibe_dev::machine::MachineConfig;
 
 pub struct Host {
 	ram_mb: u32,
 	cpu_count: u32,
 	disks: Vec<(u8, Vec<u8>)>,
+	chunked: Vec<(u8, ChunkedSource)>,
+	hosted: Vec<HostSource>,
 	machine: Option<Machine>,
+	display: Display,
 	fb: Vec<u32>,
 	width: u32,
 	height: u32,
 	error: String,
 	text: String,
+	windows_root: Option<Root>,
+	windows_json: String,
 }
 
 thread_local! {
@@ -69,7 +90,85 @@ pub unsafe extern "C" fn vibe_free(ptr: *mut u8, len: usize) {
 #[unsafe(no_mangle)]
 pub extern "C" fn vibe_create_machine(ram_mb: u32, cpu_count: u32) -> *mut Host {
 	install_panic_hook();
-	Box::into_raw(Box::new(Host { ram_mb, cpu_count, disks: Vec::new(), machine: None, fb: Vec::new(), width: 0, height: 0, error: String::new(), text: String::new() }))
+	Box::into_raw(Box::new(Host {
+		ram_mb,
+		cpu_count,
+		disks: Vec::new(),
+		chunked: Vec::new(),
+		hosted: Vec::new(),
+		machine: None,
+		display: Display::new(),
+		fb: Vec::new(),
+		width: 0,
+		height: 0,
+		error: String::new(),
+		text: String::new(),
+		windows_root: None,
+		windows_json: String::new(),
+	}))
+}
+
+/// An allocation with a given alignment, for pool Worker stacks (16) and TLS blocks
+/// (`__tls_align`). Never freed: pool threads live as long as the module.
+#[unsafe(no_mangle)]
+pub extern "C" fn vibe_alloc_aligned(size: usize, align: usize) -> *mut u8 {
+	match std::alloc::Layout::from_size_align(size.max(1), align.max(1)) {
+		Ok(l) => unsafe { std::alloc::alloc(l) },
+		Err(_) => std::ptr::null_mut(),
+	}
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+	fn vibe_spawn_worker(handle: u32);
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+extern "C" fn spawn_worker(handle: u32) {
+	unsafe { vibe_spawn_worker(handle) }
+}
+
+/// Starts rayon's pool with `threads` Web Workers (threaded build only). Call once, before
+/// vibe_create_machine: any parallel work before it builds a one-thread pool that cannot be
+/// replaced. Returns 0, or -1 on a build without atomics or when the pool already exists.
+#[unsafe(no_mangle)]
+pub extern "C" fn vibe_pool_init(threads: u32) -> i32 {
+	install_panic_hook();
+	#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+	{
+		match vibe_dev::pool::init_wasm(threads as usize, spawn_worker) {
+			Ok(()) => 0,
+			Err(_) => -1,
+		}
+	}
+	#[cfg(not(all(target_arch = "wasm32", target_feature = "atomics")))]
+	{
+		let _ = threads;
+		-1
+	}
+}
+
+/// Runs one pool thread on the calling Worker until the pool shuts down.
+///
+/// # Safety
+/// `handle` comes from env.vibe_spawn_worker and is passed here exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_pool_worker(handle: u32) {
+	install_panic_hook();
+	unsafe { vibe_dev::pool::worker_entry(handle) }
+}
+
+/// Threads in rayon's pool: 1 on the plain build or before vibe_pool_init.
+#[unsafe(no_mangle)]
+pub extern "C" fn vibe_pool_threads() -> u32 {
+	vibe_dev::pool::threads() as u32
+}
+
+/// 1 on the threaded build (shared memory, vibe_pool_init works), else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn vibe_is_threaded() -> u32 {
+	cfg!(all(target_arch = "wasm32", target_feature = "atomics")) as u32
 }
 
 /// # Safety
@@ -94,8 +193,147 @@ pub unsafe extern "C" fn vibe_attach_disk(h: *mut Host, drive: u32, data: *const
 	}
 	let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
 	h.disks.retain(|d| d.0 != drive as u8);
+	h.chunked.retain(|d| d.0 != drive as u8);
+	h.hosted.retain(|d| d.drive != drive as u8);
 	h.disks.push((drive as u8, bytes));
 	0
+}
+
+/// Bytes per chunk of a disk attached with vibe_disk_begin.
+pub const DISK_CHUNK: usize = 16 << 20;
+
+/// A disk image in [`DISK_CHUNK`] pieces. One Vec cannot hold XP's 2.7 GB disk on wasm32
+/// (isize::MAX is 2 GiB), and chunks the page never filled stay unallocated and read as zeros,
+/// which keeps the free space of a mostly empty image out of the 4 GiB address space.
+struct ChunkedSource {
+	size: u64,
+	chunks: Vec<Option<Box<[u8]>>>,
+}
+
+impl SectorSource for ChunkedSource {
+	fn size_bytes(&self) -> u64 {
+		self.size
+	}
+	fn read_at(&mut self, off: u64, buf: &mut [u8]) {
+		let mut done = 0usize;
+		while done < buf.len() {
+			let pos = off + done as u64;
+			let idx = (pos / DISK_CHUNK as u64) as usize;
+			let within = (pos % DISK_CHUNK as u64) as usize;
+			let n = (DISK_CHUNK - within).min(buf.len() - done);
+			let dst = &mut buf[done..done + n];
+			match self.chunks.get(idx).and_then(|c| c.as_deref()) {
+				Some(c) if within < c.len() => {
+					let m = n.min(c.len() - within);
+					dst[..m].copy_from_slice(&c[within..within + m]);
+					dst[m..].fill(0);
+				}
+				_ => dst.fill(0),
+			}
+			done += n;
+		}
+	}
+}
+
+#[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+	/// Fills `len` bytes at `ptr` from byte `off` of the page's disk `drive`; 0 on success.
+	fn vibe_host_disk_read(drive: u32, off: f64, ptr: *mut u8, len: u32) -> i32;
+}
+
+/// A disk the page serves sector by sector: the machine Worker reads it from a streamed extent
+/// map (src/dos/catalogExtentBlockDevice.ts), fetching packs on first touch. Hard disks of 1 to
+/// 20 GB start without downloading or holding the whole image.
+struct HostSource {
+	drive: u8,
+	size: u64,
+}
+
+impl SectorSource for HostSource {
+	fn size_bytes(&self) -> u64 {
+		self.size
+	}
+	fn read_at(&mut self, off: u64, buf: &mut [u8]) {
+		let end = (off.saturating_add(buf.len() as u64)).min(self.size);
+		let n = end.saturating_sub(off) as usize;
+		buf[n..].fill(0);
+		if n == 0 {
+			return;
+		}
+		#[cfg(target_arch = "wasm32")]
+		{
+			if unsafe { vibe_host_disk_read(self.drive as u32, off as f64, buf.as_mut_ptr(), n as u32) } != 0 {
+				buf[..n].fill(0);
+			}
+		}
+		#[cfg(not(target_arch = "wasm32"))]
+		{
+			let _ = self.drive;
+			buf[..n].fill(0);
+		}
+	}
+}
+
+/// Attaches disk `drive` of `size` bytes whose sectors the page supplies on demand through
+/// env.vibe_host_disk_read. Call before vibe_restore_snapshot.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_disk_attach_host(h: *mut Host, drive: u32, size: f64) -> i32 {
+	let Some(h) = (unsafe { host(h) }) else { return -1 };
+	if !(size >= 0.0) {
+		return -1;
+	}
+	h.disks.retain(|d| d.0 != drive as u8);
+	h.chunked.retain(|d| d.0 != drive as u8);
+	h.hosted.retain(|d| d.drive != drive as u8);
+	h.hosted.push(HostSource { drive: drive as u8, size: size as u64 });
+	0
+}
+
+/// Starts disk `drive` (as vibe_attach_disk) of `size` bytes, all zeros until chunks are filled
+/// with vibe_disk_chunk. Call before vibe_restore_snapshot. Returns the chunk count, -1 on error.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_disk_begin(h: *mut Host, drive: u32, size: f64) -> i32 {
+	let Some(h) = (unsafe { host(h) }) else { return -1 };
+	if !(size >= 0.0) {
+		return -1;
+	}
+	let size = size as u64;
+	let n = size.div_ceil(DISK_CHUNK as u64) as usize;
+	h.disks.retain(|d| d.0 != drive as u8);
+	h.chunked.retain(|d| d.0 != drive as u8);
+	h.hosted.retain(|d| d.drive != drive as u8);
+	h.chunked.push((drive as u8, ChunkedSource { size, chunks: (0..n).map(|_| None).collect() }));
+	n as i32
+}
+
+/// Allocates chunk `index` of a disk from vibe_disk_begin and returns where the page writes
+/// its bytes (DISK_CHUNK, or the remainder for the last chunk); null on error or out of memory.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_disk_chunk(h: *mut Host, drive: u32, index: u32) -> *mut u8 {
+	let Some(h) = (unsafe { host(h) }) else { return std::ptr::null_mut() };
+	let Some((_, src)) = h.chunked.iter_mut().find(|d| d.0 == drive as u8) else { return std::ptr::null_mut() };
+	let start = index as u64 * DISK_CHUNK as u64;
+	if start >= src.size {
+		return std::ptr::null_mut();
+	}
+	let len = (src.size - start).min(DISK_CHUNK as u64) as usize;
+	let mut v = Vec::new();
+	if v.try_reserve_exact(len).is_err() {
+		return std::ptr::null_mut();
+	}
+	v.resize(len, 0u8);
+	let chunk = src.chunks[index as usize].insert(v.into_boxed_slice());
+	chunk.as_mut_ptr()
 }
 
 /// Restores a VDS1 snapshot (already brotli-decoded). Returns 0, or -1 with the reason in
@@ -115,9 +353,18 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 	for (drive, bytes) in h.disks.drain(..) {
 		cfg.disks.push((drive, Disk::new(Box::new(MemSource(bytes)), drive, false)));
 	}
+	for (drive, src) in h.chunked.drain(..) {
+		cfg.disks.push((drive, Disk::new(Box::new(src), drive, false)));
+	}
+	for src in h.hosted.drain(..) {
+		let drive = src.drive;
+		cfg.disks.push((drive, Disk::new(Box::new(src), drive, false)));
+	}
 	match Machine::restore(vds, cfg) {
 		Ok(m) => {
 			h.machine = Some(m);
+			h.display.invalidate();
+			h.windows_root = None;
 			h.error.clear();
 			0
 		}
@@ -195,6 +442,120 @@ pub unsafe extern "C" fn vibe_get_screen_width(h: *mut Host) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_get_screen_height(h: *mut Host) -> u32 {
 	unsafe { host(h) }.map(|h| h.height).unwrap_or(0)
+}
+
+/// Address of the display's tile header (vibe_dev::display::TileHeader); it never moves for
+/// the life of the machine handle.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_display_header(h: *mut Host) -> u32 {
+	unsafe { host(h) }.map(|h| h.display.header_addr() as u32).unwrap_or(0)
+}
+
+/// Lists the tiles that changed since the page last stored `seq` to `consumed` in the header
+/// and returns how many; 0 before a snapshot is restored.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_display_present(h: *mut Host) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let Some(m) = h.machine.as_mut() else { return 0 };
+	h.display.present(m) as u32
+}
+
+/// Converts listed tiles [first, first + count) (at most 64) into the atlas in parallel and
+/// returns how many it converted.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_display_convert_batch(h: *mut Host, first: u32, count: u32) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let Some(m) = h.machine.as_ref() else { return 0 };
+	h.display.convert_batch(m, first as usize, count as usize) as u32
+}
+
+/// Converts one tile into the scratch buffer and returns (w << 16) | h, 0 outside the frame.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_display_convert_tile(h: *mut Host, tx: u32, ty: u32) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let Some(m) = h.machine.as_ref() else { return 0 };
+	let (w, hh) = h.display.convert_tile(m, tx, ty);
+	(w << 16) | hh
+}
+
+/// The next vibe_display_present lists every tile (a new canvas, a lost context).
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_display_invalidate(h: *mut Host) {
+	if let Some(h) = unsafe { host(h) } {
+		h.display.invalidate();
+	}
+}
+
+/// Reads the guest's top-level window list from guest RAM (vibe_dev::guest_windows) and returns
+/// its length in bytes as JSON, `{"era":"nt5.1","windows":[...]}` with the fields of
+/// GuestWindowInfo (src/dos/guestWindowSync.ts), at vibe_guest_windows_json. Returns 0 when no
+/// list is found, which is normal for DOS, Windows 1.x to 3.0 and the 8.1+ eras. Finding the
+/// list the first time scans RAM (30 to 600 ms), so the page calls this every few seconds until
+/// it succeeds; after that a call validates the cached root and walks the list (microseconds).
+/// With `scan` 0 only a cached root is used.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_guest_windows(h: *mut Host, scan: u32) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let Some(m) = h.machine.as_ref() else { return 0 };
+	let ram: &[u8] = &m.board.hw.ram;
+	let (w, hh) = (h.display.header().width as i32, h.display.header().height as i32);
+	if let Some(root) = h.windows_root
+		&& (root.width != w || root.height != hh || !guest_windows::validate(ram, &root))
+	{
+		h.windows_root = None;
+	}
+	if h.windows_root.is_none() && scan != 0 {
+		h.windows_root = guest_windows::detect(ram, w, hh, false);
+	}
+	let Some(root) = h.windows_root else {
+		h.windows_json.clear();
+		return 0;
+	};
+	// None means the list was caught mid-update: keep the last one
+	if let Some(list) = guest_windows::enumerate(ram, &root, guest_windows::Options::default()) {
+		let windows: Vec<serde_json::Value> = list
+			.iter()
+			.map(|wi| {
+				serde_json::json!({
+					"hwnd": wi.hwnd, "parent": wi.parent, "owner": wi.owner,
+					"x": wi.x, "y": wi.y, "width": wi.width, "height": wi.height,
+					"clientX": wi.client_x, "clientY": wi.client_y,
+					"clientWidth": wi.client_width, "clientHeight": wi.client_height,
+					"zOrder": wi.z_order, "depth": wi.depth, "visible": wi.visible,
+					"minimized": wi.minimized, "maximized": wi.maximized, "popup": wi.popup,
+					"child": wi.child, "active": wi.active, "style": wi.style, "exStyle": wi.ex_style,
+					"title": wi.title, "className": wi.class_name,
+				})
+			})
+			.collect();
+		h.windows_json = serde_json::json!({ "era": root.era.name(), "windows": windows }).to_string();
+	}
+	h.windows_json.len() as u32
+}
+
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_guest_windows_json(h: *mut Host) -> *const u8 {
+	unsafe { host(h) }.map(|h| h.windows_json.as_ptr()).unwrap_or(std::ptr::null())
 }
 
 /// A set 1 key: `scancode` is the make code, with 0xE000 or'ed in for extended keys (arrows,

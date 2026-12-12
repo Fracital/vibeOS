@@ -2618,6 +2618,7 @@ version = "0.1.0"
 name = "vibe-wasm"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "vibe-dev",
 ]
 

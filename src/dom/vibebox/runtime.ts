@@ -14,10 +14,11 @@ import {
 	is3dCapableController,
 	vibeBoxStore,
 	vboxIcon,
+	vibeDosEngineOf,
 } from './model';
 import type { VmConfig, VmState } from './model';
 import { VibeDosSession } from './vibeDosBridge';
-import { VibeRustSession } from './vibeRustEngine';
+import { VibeRustSession, rustEngineFallbackReason } from './vibeRustEngine';
 import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
 import { activeVmSessions, type VmSession } from './session';
 import { notifyVmDiskWrite, registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
@@ -28,9 +29,15 @@ import {
 	type WindowsBootSplashController,
 } from './osBootSplash';
 
-// Settings > System > Engine picks the implementation per VM; a change applies at the next start
-function createVmSession(vm: VmConfig): VmSession {
-	if (vm.vibeDosEngine === 'rust') return new VibeRustSession(vm);
+// Settings > System > Engine picks the implementation per VM (Rust unless the VM says 'ts'); a
+// change applies at the next start. A VM the Rust engine cannot run yet (cold boot, boot menu, no
+// saved state, a preset in RUST_FALLBACK_PRESETS) gets the TS session here, so the boot splash and
+// GPU hooks below see a VibeDosSession; a Rust machine that fails to load hands over by itself.
+function createVmSession(vm: VmConfig, cold = false): VmSession {
+	if (vibeDosEngineOf(vm) !== 'rust') return new VibeDosSession(vm);
+	const reason = rustEngineFallbackReason(vm, { cold });
+	if (!reason) return new VibeRustSession(vm);
+	console.info(`vibeDOS RS: ${vm.name} (${vm.presetKey ?? vm.id}) runs on vibeDOS (TS): ${reason}`);
 	return new VibeDosSession(vm);
 }
 import {
@@ -848,7 +855,11 @@ export function launchVmRuntime(
 	if (!initialVm) return null;
 
 	let vm: VmConfig = initialVm;
-	let session: VmSession = createVmSession(vm);
+	// a cold start or a suspended state to restore starts on the TS engine (vibe-dev cannot cold boot)
+	let session: VmSession = createVmSession(
+		vm,
+		Boolean(callbacks?.cold || callbacks?.restoreSnapshotBytes || (!callbacks?.cold && vibeBoxStore.getSuspendedState(vmId)))
+	);
 	let allowClose = false;
 	let requestCloseDialog: (() => void) | null = null;
 
@@ -2037,6 +2048,13 @@ export function launchVmRuntime(
 						guestFrames: session.getGuestFrameCounter(),
 						instructions: session.getInstructionCounter(),
 						net: session.getNetCounters(),
+					};
+				}
+				if (session instanceof VibeRustSession && session.getActiveEngine() === 'rust') {
+					return {
+						hostFps: session.getRenderStats().hostFps,
+						guestFrames: session.getPaintedFrames(),
+						instructions: session.getInstructionCounter(),
 					};
 				}
 				return null;
@@ -4861,7 +4879,7 @@ export function launchVmRuntime(
 				unsubSessionGpu = null;
 				await prev.destroy();
 				if (closed) return;
-				session = createVmSession(vm);
+				session = createVmSession(vm, cold || Boolean(pendingRestoreBytes));
 				runtimeWindows.set(vmId, {
 					vmId,
 					win: windowHandle,

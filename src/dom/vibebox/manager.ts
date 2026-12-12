@@ -1997,7 +1997,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					makeDetailsCard(vm, 'system', 'System', 'chipset_24px.png', 'system', [
 						['Engine:', VIBEDOS_ENGINE_LABELS[vibeDosEngineOf(vm)]],
 						['Base Memory:', `${vm.memoryMb} MB`],
-						['Processors:', rustEngine ? '1 (page thread)' : `${vm.cpuCount ?? 2} (Multithreaded Web Workers)`],
+						['Processors:', rustEngine ? '1 (machine Web Worker)' : `${vm.cpuCount ?? 2} (Multithreaded Web Workers)`],
 						['Boot Order:', vm.bootOrder.map((b) => bootNames[b]).join(', ')],
 						['Acceleration:', `${engineLabel}${vm.acpi ? ', ACPI' : ''}${vm.fastBoot ? ', Fast Boot' : ''}`],
 					])

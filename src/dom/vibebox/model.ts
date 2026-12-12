@@ -6,8 +6,9 @@ export type VmState = 'powered-off' | 'running' | 'paused' | 'saved' | 'aborted'
 
 export type VmEngine = 'vibedos';
 
-// which implementation of the vibeDOS PC runs a VM: 'ts' is the TypeScript engine in src/dos (the
-// default), 'rust' is vibeDOS RS, vibe-dev on vibe-cpu built to public/vibedos-wasm/vibe-core.wasm
+// which implementation of the vibeDOS PC runs a VM: 'rust' is vibeDOS RS (the default), vibe-dev on
+// vibe-cpu built to public/vibedos-wasm/, 'ts' is the TypeScript engine in src/dos. A VM the Rust
+// engine cannot run yet starts on 'ts' by itself (rustEngineFallbackReason in vibeRustEngine.ts).
 export type VibeDosEngine = 'ts' | 'rust';
 
 export const VIBEDOS_ENGINE_LABELS: Record<VibeDosEngine, string> = {
@@ -21,7 +22,7 @@ export const VIBEDOS_ENGINE_BADGES: Record<VibeDosEngine, string> = {
 };
 
 export function vibeDosEngineOf(vm: Pick<VmConfig, 'vibeDosEngine'>): VibeDosEngine {
-	return vm.vibeDosEngine === 'rust' ? 'rust' : 'ts';
+	return vm.vibeDosEngine === 'ts' ? 'ts' : 'rust';
 }
 
 export type VmOsFamily =
@@ -1593,7 +1594,8 @@ export class VibeBoxStore {
 	private normalizeVm(vm: VmConfig): VmConfig {
 		const copy = cloneVmConfig(vm);
 		copy.engine = 'vibedos';
-		if (copy.vibeDosEngine !== 'rust') delete copy.vibeDosEngine;
+		// only an explicit choice of the TypeScript engine is stored; no field means the default, Rust
+		if (copy.vibeDosEngine !== 'ts') delete copy.vibeDosEngine;
 		delete (copy as { unkernelDistro?: unknown }).unkernelDistro;
 		while (copy.adapters.length < 4) {
 			const idx = copy.adapters.length;
