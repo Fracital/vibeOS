@@ -2131,24 +2131,6 @@ function dispatchUxthemeExplorer(
 		case 'BufferedPaintUnInit':
 			returnStdcall(cpu, S_OK, 0);
 			return true;
-		case 'BeginBufferedPaint': {
-			// Returns HPAINTBUFFER (HANDLE), NULL (0) means fall back to direct HDC painting.
-			const phdc = readArg(cpu, 4) >>> 0;
-			if (phdc !== 0) mem.writeU32(phdc, 0);
-			returnStdcall(cpu, 0, 5);
-			return true;
-		}
-		case 'GetBufferedPaintBits': {
-			const ppb = readArg(cpu, 1) >>> 0;
-			const pcx = readArg(cpu, 2) >>> 0;
-			if (ppb !== 0) mem.writeU32(ppb, 0);
-			if (pcx !== 0) mem.writeU32(pcx, 0);
-			returnStdcall(cpu, E_NOTIMPL, 3);
-			return true;
-		}
-		case 'EndBufferedPaint':
-			returnStdcall(cpu, S_OK, 2);
-			return true;
 		case 'Ordinal#86':
 		case 'Ordinal#98':
 		case 'GetImmersiveUserColorSetPreference':

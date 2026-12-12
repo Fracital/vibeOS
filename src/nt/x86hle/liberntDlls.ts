@@ -924,6 +924,13 @@ export class LiberNtDllPack {
 	private readonly tokenHandles = new Set<number>();
 	private readonly threadHandles = new Set<number>();
 	private readonly themeHandles = new Map<number, string>();
+	// the theme OpenThemeData last opened for each window, for GetWindowTheme
+	readonly windowThemes = new Map<number, number>();
+
+	// the class list an HTHEME was opened for, undefined for a handle that is not one
+	themeClassList(hTheme: number): string | undefined {
+		return this.themeHandles.get(hTheme >>> 0);
+	}
 	private readonly immContexts = new Map<number, ImmContextState>();
 	private readonly hwndImmMap = new Map<number, number>();
 	private readonly bcryptAlgs = new Map<number, BCryptAlgEntry>();
@@ -5039,12 +5046,16 @@ export class LiberNtDllPack {
 				const classList = classPtr !== 0 ? mem.readWString(classPtr) : '';
 				const hTheme = this.allocHandle();
 				this.themeHandles.set(hTheme, classList);
+				const hwnd = readArg(cpu, 0) >>> 0;
+				if (hwnd !== 0) this.windowThemes.set(hwnd, hTheme);
 				returnStdcall(cpu, hTheme, argc);
 				return true;
 			}
 
 			case 'CloseThemeData': {
-				this.themeHandles.delete(readArg(cpu, 0) >>> 0);
+				const hTheme = readArg(cpu, 0) >>> 0;
+				this.themeHandles.delete(hTheme);
+				for (const [hwnd, h] of this.windowThemes) if (h === hTheme) this.windowThemes.delete(hwnd);
 				returnStdcall(cpu, S_OK, 1);
 				return true;
 			}
