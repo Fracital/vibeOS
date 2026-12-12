@@ -512,55 +512,43 @@ fn arg_mat(s: &mut v8::PinScope, a: &v8::FunctionCallbackArguments, i: i32) -> M
 	m
 }
 
-fn arg_color(s: &mut v8::PinScope, a: &v8::FunctionCallbackArguments, i: i32, alpha: f32) -> [f32; 4] {
+fn arg_paint(s: &mut v8::PinScope, a: &v8::FunctionCallbackArguments, i: i32, m: &Mat, alpha: f32) -> canvas::Paint {
+	let v = a.get(i);
+	if let Ok(arr) = v8::Local::<v8::Array>::try_from(v) {
+		let kind = arr.get_index(s, 0).and_then(|x| x.number_value(s)).unwrap_or(0.0) as i32;
+		let coord_count: u32 = if kind == 1 { 6 } else { 4 };
+		let mut coords = [0.0f32; 6];
+		for k in 0..coord_count {
+			coords[k as usize] = arr.get_index(s, 1 + k).and_then(|x| x.number_value(s)).unwrap_or(0.0) as f32;
+		}
+		let mut stops = Vec::new();
+		let mut idx = 1 + coord_count;
+		let len = arr.length();
+		while idx + 1 < len {
+			let off = arr.get_index(s, idx).and_then(|x| x.number_value(s)).unwrap_or(0.0) as f32;
+			let col_s = arr.get_index(s, idx + 1).map(|x| x.to_rust_string_lossy(s)).unwrap_or_default();
+			if let Some(c) = canvas::parse_color(&col_s) {
+				stops.push((off, c));
+			}
+			idx += 2;
+		}
+		return if kind == 1 {
+			canvas::Paint::radial(coords[0], coords[1], coords[2], coords[3], coords[4], coords[5], m, stops, alpha)
+		} else {
+			canvas::Paint::linear(coords[0], coords[1], coords[2], coords[3], m, stops, alpha)
+		};
+	}
 	let c = canvas::parse_color(&arg_str(s, a, i)).unwrap_or([0.0, 0.0, 0.0, 1.0]);
-	[c[0] * alpha, c[1] * alpha, c[2] * alpha, c[3] * alpha]
+	canvas::Paint::Solid([c[0] * alpha, c[1] * alpha, c[2] * alpha, c[3] * alpha])
 }
 
-host!(h_cv_size, |s, a, rv| {
-	let n = arg_node(s, &a, 0);
-	let (w, h) = (arg_num(s, &a, 1).max(0.0) as u32, arg_num(s, &a, 2).max(0.0) as u32);
-	let r = rt();
-	let mut m = r.canvases.borrow_mut();
-	match m.get_mut(&canvas_key(n)) {
-		Some(cv) => cv.resize(w, h),
-		None => {
-			m.insert(canvas_key(n), Canvas::new(w, h));
-		}
-	}
-});
-// (canvas, x, y, w, h, color, matrix, alpha, op)
-host!(h_cv_fill_rect, |s, a, rv| {
-	let n = arg_node(s, &a, 0);
-	let (x, y, w, h) = (arg_num(s, &a, 1) as f32, arg_num(s, &a, 2) as f32, arg_num(s, &a, 3) as f32, arg_num(s, &a, 4) as f32);
-	let alpha = arg_num(s, &a, 7) as f32;
-	let col = arg_color(s, &a, 5, alpha);
-	let m = arg_mat(s, &a, 6);
-	let op = canvas::op_from(&arg_str(s, &a, 8));
-	with_canvas(n, |cv| cv.fill_rect(x, y, w, h, &m, col, op));
-});
-host!(h_cv_clear_rect, |s, a, rv| {
-	let n = arg_node(s, &a, 0);
-	let (x, y, w, h) = (arg_num(s, &a, 1) as f32, arg_num(s, &a, 2) as f32, arg_num(s, &a, 3) as f32, arg_num(s, &a, 4) as f32);
-	let m = arg_mat(s, &a, 5);
-	with_canvas(n, |cv| cv.clear_rect(x, y, w, h, &m));
-});
-// (canvas, Float64Array path: [cmd, ...] in device px, color, fill(1)/stroke(0), evenodd, lineWidth(device px), alpha, op)
-// path commands: 0 moveTo x y, 1 lineTo x y, 2 close
-host!(h_cv_path, |s, a, rv| {
-	let n = arg_node(s, &a, 0);
+fn parse_path_cmds(a: &v8::FunctionCallbackArguments, idx: i32) -> Vec<(Vec<(f32, f32)>, bool)> {
 	let mut cmds: Vec<f64> = Vec::new();
-	if let Ok(arr) = v8::Local::<v8::Float64Array>::try_from(a.get(1)) {
+	if let Ok(arr) = v8::Local::<v8::Float64Array>::try_from(a.get(idx)) {
 		cmds = vec![0.0; arr.length()];
 		let bytes = unsafe { std::slice::from_raw_parts_mut(cmds.as_mut_ptr() as *mut u8, cmds.len() * 8) };
 		arr.copy_contents(bytes);
 	}
-	let alpha = arg_num(s, &a, 6) as f32;
-	let col = arg_color(s, &a, 2, alpha);
-	let fill = a.get(3).is_true();
-	let evenodd = a.get(4).is_true();
-	let lw = arg_num(s, &a, 5) as f32;
-	let op = canvas::op_from(&arg_str(s, &a, 7));
 	let mut polys: Vec<(Vec<(f32, f32)>, bool)> = Vec::new();
 	let mut cur: Vec<(f32, f32)> = Vec::new();
 	let mut i = 0;
@@ -591,12 +579,88 @@ host!(h_cv_path, |s, a, rv| {
 	if cur.len() > 1 {
 		polys.push((cur, false));
 	}
+	polys
+}
+
+host!(h_cv_size, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let (w, h) = (arg_num(s, &a, 1).max(0.0) as u32, arg_num(s, &a, 2).max(0.0) as u32);
+	let r = rt();
+	let mut m = r.canvases.borrow_mut();
+	match m.get_mut(&canvas_key(n)) {
+		Some(cv) => cv.resize(w, h),
+		None => {
+			m.insert(canvas_key(n), Canvas::new(w, h));
+		}
+	}
+});
+host!(h_cv_save, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	with_canvas(n, |cv| cv.save());
+});
+host!(h_cv_restore, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	with_canvas(n, |cv| cv.restore());
+});
+host!(h_cv_reset_clip, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	with_canvas(n, |cv| cv.reset_clip());
+});
+// (canvas, Float64Array path, evenodd)
+host!(h_cv_clip, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let polys: Vec<Vec<(f32, f32)>> = parse_path_cmds(&a, 1).into_iter().map(|p| p.0).collect();
+	let evenodd = a.get(2).is_true();
+	with_canvas(n, |cv| cv.clip_polys(&polys, evenodd));
+});
+// (canvas, x, y, w, h, paint, matrix, alpha, op)
+host!(h_cv_fill_rect, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let (x, y, w, h) = (arg_num(s, &a, 1) as f32, arg_num(s, &a, 2) as f32, arg_num(s, &a, 3) as f32, arg_num(s, &a, 4) as f32);
+	let alpha = arg_num(s, &a, 7) as f32;
+	let m = arg_mat(s, &a, 6);
+	let paint = arg_paint(s, &a, 5, &m, alpha);
+	let op = canvas::op_from(&arg_str(s, &a, 8));
+	with_canvas(n, |cv| cv.fill_rect(x, y, w, h, &m, &paint, op));
+});
+host!(h_cv_clear_rect, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let (x, y, w, h) = (arg_num(s, &a, 1) as f32, arg_num(s, &a, 2) as f32, arg_num(s, &a, 3) as f32, arg_num(s, &a, 4) as f32);
+	let m = arg_mat(s, &a, 5);
+	with_canvas(n, |cv| cv.clear_rect(x, y, w, h, &m));
+});
+// (canvas, Float64Array path, paint, fill(1)/stroke(0), evenodd, lineWidth, alpha, op, matrix, cap, join, miterLimit, dash, dashOffset)
+host!(h_cv_path, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let polys = parse_path_cmds(&a, 1);
+	let alpha = arg_num(s, &a, 6) as f32;
+	let m = arg_mat(s, &a, 8);
+	let paint = arg_paint(s, &a, 2, &m, alpha);
+	let fill = a.get(3).is_true();
+	let evenodd = a.get(4).is_true();
+	let lw = arg_num(s, &a, 5) as f32;
+	let op = canvas::op_from(&arg_str(s, &a, 7));
+	let cap = canvas::cap_from(&arg_str(s, &a, 9));
+	let join = canvas::join_from(&arg_str(s, &a, 10));
+	let miter_limit = arg_num(s, &a, 11) as f32;
+	let mut dash = Vec::new();
+	if let Ok(arr) = v8::Local::<v8::Array>::try_from(a.get(12)) {
+		for k in 0..arr.length() {
+			if let Some(v) = arr.get_index(s, k).and_then(|x| x.number_value(s)) {
+				if v >= 0.0 {
+					dash.push(v as f32);
+				}
+			}
+		}
+	}
+	let dash_offset = arg_num(s, &a, 13) as f32;
 	with_canvas(n, |cv| {
 		if fill {
 			let p: Vec<Vec<(f32, f32)>> = polys.into_iter().map(|p| p.0).collect();
-			cv.fill_polys(&p, col, evenodd, op);
+			cv.fill_polys(&p, &paint, evenodd, op);
 		} else {
-			cv.stroke_polys(&polys, lw, col, op);
+			let opts = canvas::StrokeOpts { width: lw, cap, join, miter_limit: if miter_limit > 0.0 { miter_limit } else { 10.0 }, dash: &dash, dash_offset };
+			cv.stroke_polys(&polys, &opts, &paint, op);
 		}
 	});
 });
@@ -645,17 +709,17 @@ host!(h_cv_get, |s, a, rv| {
 	let u = new_u8(s, data);
 	rv.set(u.into());
 });
-// (canvas, text, x, y, font, color, align, baseline, matrix, alpha, op)
+// (canvas, text, x, y, font, paint, align, baseline, matrix, alpha, op)
 host!(h_cv_text, |s, a, rv| {
 	let n = arg_node(s, &a, 0);
 	let t = arg_str(s, &a, 1);
 	let (x, y) = (arg_num(s, &a, 2) as f32, arg_num(s, &a, 3) as f32);
 	let spec = text::parse_font(&arg_str(s, &a, 4));
 	let alpha = arg_num(s, &a, 9) as f32;
-	let col = arg_color(s, &a, 5, alpha);
+	let m = arg_mat(s, &a, 8);
+	let paint = arg_paint(s, &a, 5, &m, alpha);
 	let align = arg_str(s, &a, 6);
 	let baseline = arg_str(s, &a, 7);
-	let m = arg_mat(s, &a, 8);
 	let op = canvas::op_from(&arg_str(s, &a, 10));
 	let (dx, dy) = canvas::apply(&m, x, y);
 	let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
@@ -664,10 +728,39 @@ host!(h_cv_text, |s, a, rv| {
 	dom(|| text::raster(&r.fonts, &spec, &t, dx, dy, scale, &align, &baseline, |px, py, cov| pts.push((px, py, cov))));
 	with_canvas(n, |cv| {
 		for (px, py, cov) in pts {
-			cv.coverage(px, py, cov, col, op);
+			cv.coverage(px, py, cov, &paint, op);
 		}
 		cv.dirty = true;
 	});
+});
+host!(h_cv_to_png, |s, a, rv| {
+	let n = arg_node(s, &a, 0);
+	let png_data = with_canvas(n, |cv| {
+		if cv.w == 0 || cv.h == 0 {
+			return Vec::new();
+		}
+		let straight = cv.straight();
+		let mut out = Vec::new();
+		let mut enc = png::Encoder::new(&mut out, cv.w, cv.h);
+		enc.set_color(png::ColorType::Rgba);
+		enc.set_depth(png::BitDepth::Eight);
+		if let Ok(mut wr) = enc.write_header() {
+			let _ = wr.write_image_data(&straight);
+		}
+		out
+	})
+	.unwrap_or_default();
+	let u = new_u8(s, png_data);
+	rv.set(u.into());
+});
+host!(h_clipboard_get, |s, a, rv| {
+	let text = super::get_clipboard_text();
+	ret_str(s, rv, &text);
+});
+host!(h_clipboard_set, |s, a, rv| {
+	let text = arg_str(s, &a, 0);
+	super::set_clipboard_cache(text.clone());
+	rt().shared.emit(AppEvent::Emit { name: "clipboard".into(), json: text });
 });
 host!(h_measure, |s, a, rv| {
 	let t = arg_str(s, &a, 0);
@@ -1113,6 +1206,10 @@ fn install(cs: &mut v8::PinScope, host: v8::Local<v8::Object>) {
 		"selection" => h_selection,
 		"setSelection" => h_set_selection,
 		"cvSize" => h_cv_size,
+		"cvSave" => h_cv_save,
+		"cvRestore" => h_cv_restore,
+		"cvResetClip" => h_cv_reset_clip,
+		"cvClip" => h_cv_clip,
 		"cvFillRect" => h_cv_fill_rect,
 		"cvClearRect" => h_cv_clear_rect,
 		"cvPath" => h_cv_path,
@@ -1120,6 +1217,9 @@ fn install(cs: &mut v8::PinScope, host: v8::Local<v8::Object>) {
 		"cvPut" => h_cv_put,
 		"cvGet" => h_cv_get,
 		"cvText" => h_cv_text,
+		"cvToPng" => h_cv_to_png,
+		"clipboardGet" => h_clipboard_get,
+		"clipboardSet" => h_clipboard_set,
 		"measure" => h_measure,
 		"bindSurface" => h_bind_surface,
 		"cvDrop" => h_cv_drop,

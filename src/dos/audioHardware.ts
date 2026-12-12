@@ -4,6 +4,20 @@
 
 import type { DualDmaController } from './dma';
 import type { DosMemory, IoPortHandler } from './memory';
+import {
+	HOT_OPL_CH_STRIDE,
+	HOT_SB16_FLAG_16BIT,
+	HOT_SB16_FLAG_HAS_SOURCE,
+	HOT_SB16_FLAG_SIGNED,
+	HOT_SB16_FLAG_SPEAKER_ON,
+	HOT_SB16_FLAG_STEREO,
+	HOT_SB16_STATE_LEN,
+	hotAudioOpl3RenderStereo,
+	hotAudioSb16ResampleMix,
+	isVibeHotReady,
+} from './vibeHot';
+
+const EMPTY_U8 = new Uint8Array(0);
 
 const TWO_PI = Math.PI * 2;
 const PIT_CLOCK_HZ = 1193182;
@@ -195,6 +209,7 @@ export interface AudioHardwareState {
 export class Opl3Synth {
 	readonly regs: [Uint8Array, Uint8Array] = [new Uint8Array(256), new Uint8Array(256)];
 	private readonly channels: OplChannel[] = [];
+	private readonly hotChannelsBuf = new Float32Array(18 * HOT_OPL_CH_STRIDE);
 	private indexBank0 = 0;
 	private indexBank1 = 0;
 	opl3Mode = false;
@@ -556,7 +571,78 @@ export class Opl3Synth {
 		gainL = 1.0,
 		gainR = 1.0,
 	): void {
+		if (numFrames <= 0) return;
 		const activeChannels = this.opl3Mode ? 18 : 9;
+
+		let anyActive = false;
+		for (let c = 0; c < activeChannels; c++) {
+			const ch = this.channels[c];
+			if (ch.mod.envState !== ENV_OFF || ch.car.envState !== ENV_OFF) {
+				anyActive = true;
+				break;
+			}
+		}
+		if (!anyActive) return;
+
+		if (isVibeHotReady()) {
+			const buf = this.hotChannelsBuf;
+			for (let c = 0; c < activeChannels; c++) {
+				const ch = this.channels[c];
+				const base = c * HOT_OPL_CH_STRIDE;
+				buf[base + 0] = ch.fnum;
+				buf[base + 1] = ch.block;
+				buf[base + 2] = ch.feedback;
+				buf[base + 3] = ch.additive ? 1 : 0;
+				buf[base + 4] = ch.panLeft ? 1 : 0;
+				buf[base + 5] = ch.panRight ? 1 : 0;
+
+				const mod = ch.mod;
+				buf[base + 6] = mod.phase;
+				buf[base + 7] = mod.mult;
+				buf[base + 8] = mod.tlGain;
+				buf[base + 9] = mod.waveform;
+				buf[base + 10] = mod.ar;
+				buf[base + 11] = mod.dr;
+				buf[base + 12] = mod.slLevel;
+				buf[base + 13] = mod.rr;
+				buf[base + 14] = mod.egt ? 1 : 0;
+				buf[base + 15] = mod.envState;
+				buf[base + 16] = mod.envLevel;
+				buf[base + 17] = mod.prevOut1;
+				buf[base + 18] = mod.prevOut2;
+
+				const car = ch.car;
+				buf[base + 19] = car.phase;
+				buf[base + 20] = car.mult;
+				buf[base + 21] = car.tlGain;
+				buf[base + 22] = car.waveform;
+				buf[base + 23] = car.ar;
+				buf[base + 24] = car.dr;
+				buf[base + 25] = car.slLevel;
+				buf[base + 26] = car.rr;
+				buf[base + 27] = car.egt ? 1 : 0;
+				buf[base + 28] = car.envState;
+				buf[base + 29] = car.envLevel;
+				buf[base + 30] = car.prevOut1;
+				buf[base + 31] = car.prevOut2;
+			}
+			if (hotAudioOpl3RenderStereo(out, numFrames, buf, activeChannels, sampleRate, gainL, gainR, this.opl3Mode)) {
+				for (let c = 0; c < activeChannels; c++) {
+					const ch = this.channels[c];
+					const base = c * HOT_OPL_CH_STRIDE;
+					ch.mod.phase = buf[base + 6];
+					ch.mod.envState = buf[base + 15] | 0;
+					ch.mod.envLevel = buf[base + 16];
+					ch.mod.prevOut1 = buf[base + 17];
+					ch.mod.prevOut2 = buf[base + 18];
+					ch.car.phase = buf[base + 19];
+					ch.car.envState = buf[base + 28] | 0;
+					ch.car.envLevel = buf[base + 29];
+				}
+				return;
+			}
+		}
+
 		const channelScale = 0.22;
 
 		for (let f = 0; f < numFrames; f++) {
@@ -671,6 +757,7 @@ export class SoundBlaster16 {
 	private outLeft = 0;
 	private outRight = 0;
 	private gate = 0;
+	private readonly hotSb16State = new Float32Array(HOT_SB16_STATE_LEN);
 	private streaming = false;
 
 	private attachedMemory: DosMemory | null = null;
@@ -1183,76 +1270,231 @@ export class SoundBlaster16 {
 		dma?: DualDmaController | null,
 		mem?: DosMemory | null,
 	): void {
+		if (numFrames <= 0) return;
 		const targetMem = mem ?? this.attachedMemory;
 		const [masterL, masterR] = this.getMasterVolume();
 		const [voiceL, voiceR] = this.getVoiceVolume();
 		const gainL = masterL * voiceL;
 		const gainR = masterR * voiceR;
 
-		const rateRatio = Math.max(1, this.sampleRate) / Math.max(1, outputSampleRate);
 		const rate = Math.max(1, outputSampleRate);
+		const rateRatio = Math.max(1, this.sampleRate) / rate;
 		const gateStep = 1 / (0.002 * rate);
 		const holdDecay = Math.exp(-1 / (0.005 * rate));
 
-		for (let f = 0; f < numFrames; f++) {
-			let haveSource = false;
-			let srcL = 0;
-			let srcR = 0;
-			if (this.silenceRemaining > 0) {
-				this.dmaSampleAccum += rateRatio;
-				while (this.dmaSampleAccum >= 1 && this.silenceRemaining > 0) {
-					this.dmaSampleAccum -= 1;
-					this.silenceRemaining--;
-					if (this.silenceRemaining === 0) {
-						this.triggerIrq(false, targetMem);
-					}
-				}
-				this.streaming = false;
-			} else {
+		let frameOff = 0;
+
+		if (isVibeHotReady() && this.silenceRemaining === 0) {
+			const safeDstRate = Math.fround(rate);
+			const rateRatioF32 = Math.fround(Math.fround(Math.max(1, this.sampleRate)) / safeDstRate);
+
+			while (frameOff < numFrames && this.silenceRemaining === 0) {
+				const remFrames = numFrames - frameOff;
 				const paused = this.dma16Active ? this.dmaPaused16 : this.dmaPaused8;
-				if (this.dmaActive && !paused && dma != null && targetMem != null) {
+				const canDma = this.dmaActive && !paused && dma != null && targetMem != null;
+
+				if (canDma) {
 					if (!this.streaming) {
-						// resume from the level the output decayed to, not from a stale sample
 						this.streaming = true;
 						this.currentLeft = this.outLeft;
 						this.currentRight = this.outRight;
 						this.prevLeft = this.outLeft;
 						this.prevRight = this.outRight;
 					}
-					this.dmaSampleAccum += rateRatio;
-					while (this.dmaSampleAccum >= 1 && this.dmaActive) {
-						this.dmaSampleAccum -= 1;
-						this.prevLeft = this.currentLeft;
-						this.prevRight = this.currentRight;
-						this.pullDmaFrame(dma, targetMem);
+
+					const sampleCount = this.dmaStereo ? 2 : 1;
+					const frameBytes = this.dma16Active ? sampleCount * 2 : sampleCount;
+					const maxSafeDmaFrames = Math.max(0, Math.ceil(this.dmaRemaining / sampleCount) - 1);
+
+					let simAccum = Math.fround(this.dmaSampleAccum);
+					let chunkFrames = 0;
+					let dmaFramesToPull = 0;
+					while (chunkFrames < remFrames) {
+						let nextAccum = Math.fround(simAccum + rateRatioF32);
+						let pullsThisFrame = 0;
+						while (nextAccum >= 1) {
+							nextAccum = Math.fround(nextAccum - 1);
+							pullsThisFrame++;
+						}
+						if (dmaFramesToPull + pullsThisFrame > maxSafeDmaFrames) {
+							break;
+						}
+						simAccum = nextAccum;
+						dmaFramesToPull += pullsThisFrame;
+						chunkFrames++;
 					}
-					const t = Math.min(1, this.dmaSampleAccum);
-					srcL = this.prevLeft + (this.currentLeft - this.prevLeft) * t;
-					srcR = this.prevRight + (this.currentRight - this.prevRight) * t;
-					haveSource = true;
-				} else {
+
+					if (chunkFrames > 0) {
+						const ch = this.dma16Active ? this.dma16 : this.dma8;
+						const bytesWanted = dmaFramesToPull * frameBytes;
+						const dmaBytes = bytesWanted > 0 ? dma.readChannelBytes(ch, bytesWanted, targetMem) : EMPTY_U8;
+
+						const st = this.hotSb16State;
+						st[0] = this.dmaSampleAccum;
+						st[1] = this.prevLeft;
+						st[2] = this.prevRight;
+						st[3] = this.currentLeft;
+						st[4] = this.currentRight;
+						st[5] = this.outLeft;
+						st[6] = this.outRight;
+						st[7] = this.gate;
+
+						const sbFlags =
+							(this.dma16Active ? HOT_SB16_FLAG_16BIT : 0) |
+							(this.dmaStereo ? HOT_SB16_FLAG_STEREO : 0) |
+							(this.dmaSigned ? HOT_SB16_FLAG_SIGNED : 0) |
+							(this.speakerOn ? HOT_SB16_FLAG_SPEAKER_ON : 0) |
+							HOT_SB16_FLAG_HAS_SOURCE;
+
+						const outView =
+							frameOff === 0 && chunkFrames === numFrames
+								? out
+								: out.subarray(frameOff * 2, (frameOff + chunkFrames) * 2);
+						const consumed = hotAudioSb16ResampleMix(
+							outView,
+							chunkFrames,
+							dmaBytes,
+							st,
+							this.sampleRate,
+							outputSampleRate,
+							gainL,
+							gainR,
+							sbFlags,
+						);
+						if (consumed >= 0) {
+							this.dmaSampleAccum = st[0];
+							this.prevLeft = st[1];
+							this.prevRight = st[2];
+							this.currentLeft = st[3];
+							this.currentRight = st[4];
+							this.outLeft = st[5];
+							this.outRight = st[6];
+							this.gate = st[7];
+							const framesConsumed = Math.floor(consumed / frameBytes);
+							if (framesConsumed > 0) {
+								this.dmaRemaining -= framesConsumed * sampleCount;
+							}
+							frameOff += chunkFrames;
+							continue;
+						}
+					}
+
+					this.renderSingleFrameJs(out, frameOff, rateRatio, holdDecay, gateStep, gainL, gainR, dma, targetMem);
+					frameOff++;
+					continue;
+				}
+
+				if (this.directDacLevel === 0) {
 					this.streaming = false;
-					if (this.directDacLevel !== 0) {
-						srcL = this.directDacLevel;
-						srcR = this.directDacLevel;
-						haveSource = true;
+					const st = this.hotSb16State;
+					st[0] = this.dmaSampleAccum;
+					st[1] = this.prevLeft;
+					st[2] = this.prevRight;
+					st[3] = this.currentLeft;
+					st[4] = this.currentRight;
+					st[5] = this.outLeft;
+					st[6] = this.outRight;
+					st[7] = this.gate;
+					const outView =
+						frameOff === 0 && remFrames === numFrames
+							? out
+							: out.subarray(frameOff * 2, (frameOff + remFrames) * 2);
+					const consumed = hotAudioSb16ResampleMix(
+						outView,
+						remFrames,
+						EMPTY_U8,
+						st,
+						this.sampleRate,
+						outputSampleRate,
+						gainL,
+						gainR,
+						this.speakerOn ? HOT_SB16_FLAG_SPEAKER_ON : 0,
+					);
+					if (consumed >= 0) {
+						this.outLeft = st[5];
+						this.outRight = st[6];
+						this.gate = st[7];
+						return;
 					}
 				}
-			}
 
-			if (haveSource) {
-				this.outLeft = srcL;
-				this.outRight = srcR;
+				break;
+			}
+		}
+
+		for (let f = frameOff; f < numFrames; f++) {
+			this.renderSingleFrameJs(out, f, rateRatio, holdDecay, gateStep, gainL, gainR, dma, targetMem);
+		}
+	}
+
+	private renderSingleFrameJs(
+		out: Float32Array,
+		f: number,
+		rateRatio: number,
+		holdDecay: number,
+		gateStep: number,
+		gainL: number,
+		gainR: number,
+		dma: DualDmaController | null | undefined,
+		targetMem: DosMemory | null,
+	): void {
+		let haveSource = false;
+		let srcL = 0;
+		let srcR = 0;
+		if (this.silenceRemaining > 0) {
+			this.dmaSampleAccum += rateRatio;
+			while (this.dmaSampleAccum >= 1 && this.silenceRemaining > 0) {
+				this.dmaSampleAccum -= 1;
+				this.silenceRemaining--;
+				if (this.silenceRemaining === 0) {
+					this.triggerIrq(false, targetMem);
+				}
+			}
+			this.streaming = false;
+		} else {
+			const paused = this.dma16Active ? this.dmaPaused16 : this.dmaPaused8;
+			if (this.dmaActive && !paused && dma != null && targetMem != null) {
+				if (!this.streaming) {
+					// resume from the level the output decayed to, not from a stale sample
+					this.streaming = true;
+					this.currentLeft = this.outLeft;
+					this.currentRight = this.outRight;
+					this.prevLeft = this.outLeft;
+					this.prevRight = this.outRight;
+				}
+				this.dmaSampleAccum += rateRatio;
+				while (this.dmaSampleAccum >= 1 && this.dmaActive) {
+					this.dmaSampleAccum -= 1;
+					this.prevLeft = this.currentLeft;
+					this.prevRight = this.currentRight;
+					this.pullDmaFrame(dma, targetMem);
+				}
+				const t = Math.min(1, this.dmaSampleAccum);
+				srcL = this.prevLeft + (this.currentLeft - this.prevLeft) * t;
+				srcR = this.prevRight + (this.currentRight - this.prevRight) * t;
+				haveSource = true;
 			} else {
-				this.outLeft *= holdDecay;
-				this.outRight *= holdDecay;
+				this.streaming = false;
+				if (this.directDacLevel !== 0) {
+					srcL = this.directDacLevel;
+					srcR = this.directDacLevel;
+					haveSource = true;
+				}
 			}
-			if (this.speakerOn) this.gate = Math.min(1, this.gate + gateStep);
-			else this.gate = Math.max(0, this.gate - gateStep);
-			if (this.gate > 0) {
-				out[f * 2] += this.outLeft * this.gate * gainL;
-				out[f * 2 + 1] += this.outRight * this.gate * gainR;
-			}
+		}
+
+		if (haveSource) {
+			this.outLeft = srcL;
+			this.outRight = srcR;
+		} else {
+			this.outLeft *= holdDecay;
+			this.outRight *= holdDecay;
+		}
+		if (this.speakerOn) this.gate = Math.min(1, this.gate + gateStep);
+		else this.gate = Math.max(0, this.gate - gateStep);
+		if (this.gate > 0) {
+			out[f * 2] += this.outLeft * this.gate * gainL;
+			out[f * 2 + 1] += this.outRight * this.gate * gainR;
 		}
 	}
 

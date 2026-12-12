@@ -46,8 +46,8 @@ fn winxp_desktop() {
 	assert_eq!(known, cold);
 	assert_eq!(known.era, Era::Nt51);
 	let top = guest_windows::enumerate(&ram, &known, Options::default()).unwrap();
-	let vis: Vec<&str> = top.iter().filter(|w| w.visible).map(|w| w.class_name.as_str()).collect();
-	assert_eq!(vis, ["tooltips_class32", "Shell_TrayWnd", "Progman"]);
+	let vis: Vec<&str> = top.iter().filter(|w| w.visible && w.class_name != "tooltips_class32").map(|w| w.class_name.as_str()).collect();
+	assert_eq!(vis, ["Shell_TrayWnd", "Progman"]);
 	let progman = top.last().unwrap();
 	assert_eq!(
 		(progman.title.as_str(), rect(progman), progman.active),

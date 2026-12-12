@@ -34,8 +34,8 @@ pub const ISR_RST: u8 = 0x80;
 const TSR_PTX: u8 = 0x01;
 const RSR_PRX: u8 = 0x01;
 const MIN_FRAME: usize = 60;
-const MAX_FRAME: usize = 1518;
-const TX_SCRATCH: usize = 2048;
+const MAX_FRAME: usize = 1522;
+const TX_SCRATCH: usize = SRAM_SIZE;
 
 pub struct Ne2000 {
 	pub mac: [u8; 6],
@@ -70,6 +70,7 @@ pub struct Ne2000 {
 	config2: u8,
 	config3: u8,
 	irq_asserted: bool,
+	missed_packets: u8,
 
 	/// Frames the guest transmitted (not looped back), oldest first.
 	pub tx_frames: Vec<Vec<u8>>,
@@ -119,6 +120,7 @@ impl Ne2000 {
 			config2: 0,
 			config3: 0,
 			irq_asserted: false,
+			missed_packets: 0,
 			tx_frames: Vec::new(),
 			rx_irq_wakes: 0,
 			rx_ring_freed: 0,
@@ -162,6 +164,7 @@ impl Ne2000 {
 		self.config2 = 0;
 		self.config3 = 0;
 		self.irq_asserted = false;
+		self.missed_packets = 0;
 	}
 
 	pub fn pci_io_base(&self) -> u16 {
@@ -202,6 +205,7 @@ impl Ne2000 {
 			irq.raise(self.irq);
 		} else if !want {
 			self.irq_asserted = false;
+		self.missed_packets = 0;
 		}
 	}
 
@@ -225,7 +229,11 @@ impl Ne2000 {
 		if pstart < 0x40 || pstop > 0x80 || pstop <= pstart {
 			return false;
 		}
-		let raw_len = frame.len().min(MAX_FRAME);
+		if frame.len() > MAX_FRAME {
+			self.missed_packets = self.missed_packets.wrapping_add(1);
+			return false;
+		}
+		let raw_len = frame.len();
 		let padded = raw_len.max(MIN_FRAME);
 		let total = padded + 4;
 		let pages = (total + 255) >> 8;
@@ -241,6 +249,7 @@ impl Ne2000 {
 		// signed like the TS: BNRY outside the ring can make this negative or larger than the ring
 		let avail = if cur < bnry { bnry as i64 - cur as i64 } else { ring_pages as i64 - (cur as i64 - bnry as i64) };
 		if avail <= pages as i64 {
+			self.missed_packets = self.missed_packets.wrapping_add(1);
 			self.isr |= ISR_OVW;
 			if !defer_irq {
 				self.update_irq(irq);
@@ -412,7 +421,12 @@ impl Ne2000 {
 				0x0A => 0x50,
 				0x0B => 0x43,
 				0x0C => self.rsr,
-				0x05 | 0x06 | 0x0D | 0x0E | 0x0F => 0,
+				0x05 | 0x06 | 0x0D | 0x0E => 0,
+				0x0F => {
+					let n = self.missed_packets;
+					self.missed_packets = 0;
+					n
+				}
 				_ => 0xFF,
 			},
 			1 => match off {

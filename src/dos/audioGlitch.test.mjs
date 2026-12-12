@@ -153,3 +153,79 @@ test('OPL FM note: sustained tone, frequency change and release have no disconti
 	assert.ok(maxStep(join2) < bound, `release step ${maxStep(join2).toFixed(4)}`);
 	assert.ok(Math.abs(off[off.length - 2]) < 0.001, 'release reaches silence');
 });
+
+test('vibe-hot WASM SB16 and OPL3 render paths match JS fallback closely and preserve snapshot state', async () => {
+	const { readFileSync } = await import('node:fs');
+	const { fileURLToPath } = await import('node:url');
+	const { dirname, resolve } = await import('node:path');
+	const { initVibeHotFromBytes, setVibeHotEnabled, isVibeHotReady } = await import('./vibeHot.ts');
+
+	const here = dirname(fileURLToPath(import.meta.url));
+	const wasmBytes = readFileSync(resolve(here, '../../public/vibedos-wasm/vibe-hot.wasm'));
+	const exports = await initVibeHotFromBytes(wasmBytes);
+	assert.ok(exports, 'vibe-hot.wasm must instantiate');
+
+	const runSb16Scenario = (useWasm) => {
+		setVibeHotEnabled(useWasm);
+		assert.equal(isVibeHotReady(), useWasm);
+		const { mem, audio, irqs } = rig();
+		const rate = 11025;
+		const bytes = 1000;
+		sine8(mem, 0x20000, bytes, rate, 441, 0.8);
+		programDma8(mem, 0x20000, bytes, true);
+		dsp(mem, 0xd1, 0x41, rate >>> 8, rate & 0xff);
+		dsp(mem, 0xc6, 0x00, (500 - 1) & 0xff, (500 - 1) >>> 8);
+		const a = audio.mixAudioSamples(2048, SR);
+		dsp(mem, 0xd3); // speaker off mid-stream
+		const b = audio.mixAudioSamples(1024, SR);
+		return { a, b, irqs: irqs(), state: audio.sb16.exportState() };
+	};
+
+	const sbJs = runSb16Scenario(false);
+	const sbWasm = runSb16Scenario(true);
+	assert.equal(sbWasm.irqs, sbJs.irqs, 'SB16 IRQ count must match between WASM and JS');
+	assert.equal(sbWasm.state.dmaRemaining, sbJs.state.dmaRemaining, 'SB16 dmaRemaining must match');
+	let maxSbDiff = 0;
+	for (let i = 0; i < sbJs.a.length; i++) {
+		maxSbDiff = Math.max(maxSbDiff, Math.abs(sbWasm.a[i] - sbJs.a[i]));
+	}
+	for (let i = 0; i < sbJs.b.length; i++) {
+		maxSbDiff = Math.max(maxSbDiff, Math.abs(sbWasm.b[i] - sbJs.b[i]));
+	}
+	assert.ok(maxSbDiff < 1e-4, `SB16 WASM vs JS max diff ${maxSbDiff} should be < 1e-4`);
+
+	const runOplScenario = (useWasm) => {
+		setVibeHotEnabled(useWasm);
+		assert.equal(isVibeHotReady(), useWasm);
+		const { mem, audio } = rig();
+		opl(mem, 0x20, 0x21);
+		opl(mem, 0x23, 0x21);
+		opl(mem, 0x40, 0x10);
+		opl(mem, 0x43, 0x00);
+		opl(mem, 0x60, 0xf4);
+		opl(mem, 0x63, 0xf4);
+		opl(mem, 0x80, 0x77);
+		opl(mem, 0x83, 0x77);
+		opl(mem, 0xa0, 0x98);
+		opl(mem, 0xb0, 0x31);
+		const on = audio.mixAudioSamples(2048, SR);
+		// Round-trip snapshot state mid-note and verify deterministic continuation
+		const snap = audio.exportState();
+		const { audio: audio2 } = rig();
+		audio2.importState(snap);
+		const cont1 = audio.mixAudioSamples(1024, SR);
+		const cont2 = audio2.mixAudioSamples(1024, SR);
+		assert.deepEqual(Array.from(cont2), Array.from(cont1));
+		return { on, cont1 };
+	};
+
+	const oplJs = runOplScenario(false);
+	const oplWasm = runOplScenario(true);
+	let maxOplDiff = 0;
+	for (let i = 0; i < oplJs.on.length; i++) {
+		maxOplDiff = Math.max(maxOplDiff, Math.abs(oplWasm.on[i] - oplJs.on[i]));
+	}
+	assert.ok(maxOplDiff < 1e-3, `OPL3 WASM vs JS max diff ${maxOplDiff} should be < 1e-3`);
+
+	setVibeHotEnabled(true);
+});

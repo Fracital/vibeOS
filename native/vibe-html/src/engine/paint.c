@@ -25,6 +25,7 @@
 #include "text.h"
 #include "image.h"
 #include "util.h"
+#include <lexbor.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -1228,6 +1229,18 @@ static void paint_collapsed_cell_borders(Painter *p, const Box *b)
     }
 }
 
+static const Box *fieldset_rendered_legend(const Box *b)
+{
+    if (!b || b->pseudo || !b->node || b->node->type != LXB_DOM_NODE_TYPE_ELEMENT || b->node->local_name != LXB_TAG_FIELDSET)
+        return NULL;
+    for (const Box *c = b->first_child; c; c = c->next) {
+        if (c->flags & (BOXF_OUT_OF_FLOW | BOXF_FLOAT)) continue;
+        if (!c->pseudo && c->node && c->node->type == LXB_DOM_NODE_TYPE_ELEMENT && c->node->local_name == LXB_TAG_LEGEND)
+            return c;
+    }
+    return NULL;
+}
+
 static void paint_decorations_rect(Painter *p, const Box *b, DlRect rect, unsigned edge_mask)
 {
     if (layout_cell_collapsed(b) && edge_mask == 0xfu) {
@@ -1237,6 +1250,13 @@ static void paint_decorations_rect(Painter *p, const Box *b, DlRect rect, unsign
         paint_box_shadow(p, b, rect, radii, 1);
         paint_collapsed_cell_borders(p, b);
         return;
+    }
+    const Box *legend = (edge_mask == 0xfu) ? fieldset_rendered_legend(b) : NULL;
+    if (legend) {
+        float legend_mh = legend->margin[CSS_TOP] + legend->h + legend->margin[CSS_BOTTOM];
+        float inset = fmaxf(0.0f, (legend_mh - b->border[CSS_TOP]) * 0.5f);
+        rect.y += inset;
+        rect.h = fmaxf(0.0f, rect.h - inset);
     }
     /* A cut-out box also paints its background inside the hole: same
      * device-pixel rect as the shadow's hole, or the two leave a seam. */
@@ -1248,7 +1268,31 @@ static void paint_decorations_rect(Painter *p, const Box *b, DlRect rect, unsign
     paint_box_shadow(p, b, rect, radii, 0);
     paint_background(p, b, rect, radii);
     paint_box_shadow(p, b, rect, radii, 1);
-    paint_border(p, b, rect, radii, edge_mask);
+    if (legend && b->border[CSS_TOP] > 0.0f) {
+        float lx0, ly0;
+        to_frame(p, legend->x, legend->y, &lx0, &ly0);
+        float lx1 = lx0 + legend->w;
+        float bt = b->border[CSS_TOP];
+        float r_right = rect.x + rect.w;
+        if (rect.h > bt) {
+            emit_push_clip(p, dl_rect(rect.x, rect.y + bt, rect.w, rect.h - bt), dl_radii_all(0.0f));
+            paint_border(p, b, rect, radii, edge_mask);
+            emit_simple(p, DL_POP_CLIP);
+        }
+        if (lx0 > rect.x) {
+            emit_push_clip(p, dl_rect(rect.x, rect.y, fminf(lx0 - rect.x, rect.w), bt), dl_radii_all(0.0f));
+            paint_border(p, b, rect, radii, edge_mask);
+            emit_simple(p, DL_POP_CLIP);
+        }
+        if (lx1 < r_right) {
+            float rx = fmaxf(lx1, rect.x);
+            emit_push_clip(p, dl_rect(rx, rect.y, r_right - rx, bt), dl_radii_all(0.0f));
+            paint_border(p, b, rect, radii, edge_mask);
+            emit_simple(p, DL_POP_CLIP);
+        }
+    } else {
+        paint_border(p, b, rect, radii, edge_mask);
+    }
 }
 
 /* Background + borders + shadows of one box (steps 1 / 4 / 7.2.1).  Inline

@@ -142,6 +142,28 @@ impl PciBus {
 		}
 	}
 
+	pub fn export_state(&self) -> Value {
+		use base64::Engine;
+		let devices: Vec<Value> = self
+			.devices
+			.iter()
+			.map(|d| {
+				let probing: Vec<u8> = d.bars.iter().filter(|b| b.probing).map(|b| b.off).collect();
+				serde_json::json!({
+					"bus": d.bus,
+					"slot": d.slot,
+					"func": d.func,
+					"config": base64::engine::general_purpose::STANDARD.encode(d.config),
+					"probingBars": probing,
+				})
+			})
+			.collect();
+		serde_json::json!({
+			"configAddress": self.config_address,
+			"devices": devices,
+		})
+	}
+
 	pub fn device(&self, slot: u8, func: u8) -> Option<&PciDevice> {
 		self.devices.iter().find(|d| d.bus == 0 && d.slot == slot && d.func == func)
 	}

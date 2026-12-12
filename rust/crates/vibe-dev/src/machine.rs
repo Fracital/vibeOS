@@ -643,6 +643,92 @@ fn sys_seg(c: &Value) -> SysSeg {
 	SysSeg { selector: num(c, "selector") as u16, base: num(c, "base") & 0xFFFF_FFFF, limit: num(c, "limit") as u32, attr: seg_attr(c) }
 }
 
+fn export_seg_cache(base: u64, limit: u32, attr: u16) -> Value {
+	serde_json::json!({
+		"base": base & 0xFFFF_FFFF,
+		"limit": limit,
+		"access": attr & 0xFF,
+		"default32": if attr & ATTR_DB != 0 { 1 } else { 0 },
+		"granularity": if attr & ATTR_G != 0 { 1 } else { 0 },
+	})
+}
+
+fn export_sys_seg(s: &SysSeg) -> Value {
+	serde_json::json!({
+		"selector": s.selector,
+		"base": s.base & 0xFFFF_FFFF,
+		"limit": s.limit,
+		"access": s.attr & 0xFF,
+		"type": s.attr & 0xF,
+		"default32": if s.attr & ATTR_DB != 0 { 1 } else { 0 },
+		"granularity": if s.attr & ATTR_G != 0 { 1 } else { 0 },
+	})
+}
+
+fn export_cpu(cpu: &Cpu) -> Value {
+	let regs: Vec<u32> = cpu.gpr[..8].iter().map(|&r| r as u32).collect();
+	let sregs: Vec<u32> = cpu.seg[..6].iter().map(|s| s.selector as u32).collect();
+	let seg_cache: Vec<Value> = (0..6)
+		.map(|i| export_seg_cache(cpu.seg[i].base, cpu.seg[i].limit, cpu.sys.seg_attr[i]))
+		.collect();
+	let dr: Vec<u32> = cpu.sys.dr.iter().map(|&d| d as u32).collect();
+	let mut msrs: Vec<Value> = vec![
+		serde_json::json!([0x1Bu32, cpu.sys.apic_base as u32, (cpu.sys.apic_base >> 32) as u32]),
+		serde_json::json!([0x174u32, cpu.sys.sysenter_cs as u32, (cpu.sys.sysenter_cs >> 32) as u32]),
+		serde_json::json!([0x175u32, cpu.sys.sysenter_esp as u32, (cpu.sys.sysenter_esp >> 32) as u32]),
+		serde_json::json!([0x176u32, cpu.sys.sysenter_eip as u32, (cpu.sys.sysenter_eip >> 32) as u32]),
+		serde_json::json!([0x277u32, cpu.sys.pat as u32, (cpu.sys.pat >> 32) as u32]),
+		serde_json::json!([0xC000_0080u32, cpu.sys.efer as u32, (cpu.sys.efer >> 32) as u32]),
+	];
+	for (&idx, &v) in &cpu.sys.msrs {
+		msrs.push(serde_json::json!([idx, v as u32, (v >> 32) as u32]));
+	}
+	let hex = |v: u64| format!("{:x}", v);
+	let mut bank = serde_json::Map::new();
+	bank.insert("efer".into(), Value::String(hex(cpu.sys.efer)));
+	bank.insert("star".into(), Value::String(hex(cpu.sys.star)));
+	bank.insert("lstar".into(), Value::String(hex(cpu.sys.lstar)));
+	bank.insert("cstar".into(), Value::String(hex(cpu.sys.cstar)));
+	bank.insert("sfmask".into(), Value::String(hex(cpu.sys.sfmask)));
+	bank.insert("kernelGsBase".into(), Value::String(hex(cpu.sys.kernel_gs_base)));
+	bank.insert("apicBase".into(), Value::String(hex(cpu.sys.apic_base)));
+	bank.insert("pat".into(), Value::String(hex(cpu.sys.pat)));
+	for (k, msr) in [("tscAux", 0xC000_0103u32), ("miscEnable", 0x1A0), ("xss", 0xDA0)] {
+		if let Some(&v) = cpu.sys.msrs.get(&msr) {
+			bank.insert(k.into(), Value::String(hex(v)));
+		}
+	}
+	serde_json::json!({
+		"regs": regs,
+		"eip": cpu.rip & 0xFFFF_FFFF,
+		"eflags": cpu.rflags & 0xFFFF_FFFF,
+		"mmu": {
+			"cr0": cpu.sys.cr0,
+			"cr2": cpu.sys.cr2,
+			"cr3": cpu.sys.cr3,
+			"cr4": cpu.sys.cr4,
+		},
+		"gdtr": { "base": cpu.sys.gdtr.base, "limit": cpu.sys.gdtr.limit },
+		"idtr": { "base": cpu.sys.idtr.base, "limit": cpu.sys.idtr.limit },
+		"ldtr": export_sys_seg(&cpu.sys.ldtr),
+		"tr": export_sys_seg(&cpu.sys.tr),
+		"sregs": sregs,
+		"segCache": seg_cache,
+		"dr": dr,
+		"msrs": msrs,
+		"msrBank": Value::Object(bank),
+		"xcr0": cpu.sys.xcr0,
+		"mxcsr": cpu.fpu.mxcsr,
+		"halted": cpu.sys.halted,
+		"irqInhibit": cpu.sys.inhibit,
+		"apicId": cpu.sys.apic_id,
+		"cpuCount": cpu.sys.cpu_count,
+		"cycles": cpu.sys.tsc,
+		"cpl": cpu.sys.cpl,
+		"longMode64Active": cpu.sys.efer & vibe_cpu::system::EFER_LMA != 0 && cpu.sys.seg_attr[CS] & ATTR_L != 0,
+	})
+}
+
 fn import_cpu(cpu: &mut Cpu, c: &Value) {
 	for (i, r) in snapshot::u32s(c, "regs").iter().enumerate().take(8) {
 		cpu.gpr[i] = *r as u64;
@@ -737,6 +823,28 @@ impl Machine {
 	/// Restores a VDS1 snapshot (already brotli-decoded).
 	pub fn restore(vds: &[u8], cfg: MachineConfig) -> Result<Machine, String> {
 		Self::restore_inner(vds, None, cfg)
+	}
+
+	/// Serializes the running machine into a VDS1 snapshot (uncompressed; wrap with brotli for
+	/// `.vsnap.br` files). Captures CPU, guest RAM, SVGA VRAM, VGA planes, chipset, PCI, BIOS,
+	/// IDE, Local APIC, I/O APIC, HPET, and ACPI PM.
+	pub fn save(&self) -> Result<Vec<u8>, String> {
+		let hw = &self.board.hw;
+		let meta = serde_json::json!({
+			"version": 1,
+			"cpu": export_cpu(&self.cpu),
+			"memory": hw.chip.export(hw.ram.len()),
+			"vga": hw.vga.export_state(),
+			"svga": hw.svga.export_state(),
+			"pci": hw.pci.export_state(),
+			"bios": self.board.bios.export_state(),
+			"ide": hw.ide.export(),
+			"apic": hw.lapic.export(),
+			"ioApic": hw.ioapic.export(),
+			"hpet": hw.hpet.export(),
+			"acpiPm": hw.acpi_pm.export(),
+		});
+		snapshot::serialize(&meta, &hw.ram, &hw.svga.vram, &hw.vga.planes)
 	}
 
 	/// Restores a VDS1 snapshot whose guest RAM is already laid out flat (vibebox's cached
@@ -1251,5 +1359,71 @@ impl Machine {
 
 	pub fn elapsed(&self) -> Duration {
 		self.start.elapsed()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn vds1_machine_save_and_restore_roundtrip() {
+		let ram_size = 0x20_0000usize; // 2 MiB
+		let mut ram = vec![0u8; ram_size];
+		ram[0x7C00] = 0xEB;
+		ram[0x7C01] = 0xFE;
+		ram[0x10_1234] = 0x42;
+		let vram = vec![0u8; 16 << 20];
+		let planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+		let seed_meta = serde_json::json!({
+			"version": 1,
+			"cpu": {
+				"regs": [0x1111_2222u32, 0x3333_4444u32, 0, 0, 0x7C00u32, 0, 0, 0],
+				"eip": 0x7C00u32,
+				"eflags": 0x202u32,
+				"mmu": { "cr0": 0x10, "cr2": 0, "cr3": 0, "cr4": 0 },
+				"gdtr": { "base": 0, "limit": 0xFFFF },
+				"idtr": { "base": 0, "limit": 0x3FF },
+				"ldtr": { "selector": 0, "base": 0, "limit": 0, "access": 0 },
+				"tr": { "selector": 0, "base": 0, "limit": 0, "access": 0, "type": 0 },
+				"sregs": [0, 0, 0, 0, 0, 0],
+				"segCache": [],
+				"dr": [0, 0, 0, 0, 0, 0, 0, 0],
+				"msrs": [],
+				"halted": false,
+				"irqInhibit": false,
+				"apicId": 0,
+				"cpuCount": 1,
+				"cycles": 123456,
+				"cpl": 0,
+			},
+			"memory": { "ramSize": ram_size, "a20Enabled": true },
+			"vga": {},
+			"svga": { "lfbBase": 0xE000_0000u32, "mmioBase": 0xFEBF_1000u32, "currentVbeMode": 0x118 },
+			"pci": { "configAddress": 0, "devices": [] },
+			"bios": {},
+			"hpet": { "genConf": 1 },
+			"acpiPm": { "pm1En": 0x0100 },
+		});
+		let seed_vds = snapshot::serialize(&seed_meta, &ram, &vram, &planes).unwrap();
+		let mut m1 = Machine::restore(&seed_vds, MachineConfig::default()).unwrap();
+		m1.board.hw.svga.hw_cursor.visible = true;
+		m1.board.hw.svga.hw_cursor.x = 320;
+		m1.board.hw.svga.hw_cursor.y = 240;
+
+		let saved = m1.save().unwrap();
+		let m2 = Machine::restore(&saved, MachineConfig::default()).unwrap();
+		assert_eq!(m2.cpu.gpr[0] as u32, 0x1111_2222);
+		assert_eq!(m2.cpu.gpr[1] as u32, 0x3333_4444);
+		assert_eq!(m2.cpu.rip, 0x7C00);
+		assert_eq!(m2.board.hw.ram[0x7C00], 0xEB);
+		assert_eq!(m2.board.hw.ram[0x10_1234], 0x42);
+		assert_eq!(m2.board.hw.svga.mmio_base, 0xFEBF_1000);
+		assert_eq!(m2.board.hw.svga.current_vbe_mode, 0x118);
+		assert!(m2.board.hw.svga.hw_cursor.visible);
+		assert_eq!(m2.board.hw.svga.hw_cursor.x, 320);
+		assert_eq!(m2.board.hw.svga.hw_cursor.y, 240);
+		assert_eq!(m2.board.hw.hpet.export()["genConf"], 1);
+		assert_eq!(m2.board.hw.acpi_pm.export()["pm1En"], 0x0100);
 	}
 }

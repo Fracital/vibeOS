@@ -17,6 +17,18 @@ pub const PRIMARY_BASE: u16 = 0x1F0;
 pub const PRIMARY_CTRL: u16 = 0x3F6;
 pub const PRIMARY_IRQ: u8 = 14;
 
+pub const BUSMASTER_IO_BASE: u16 = 0xC000;
+pub const BUSMASTER_IO_SIZE: u16 = 16;
+pub const BM_CMD_START: u8 = 0x01;
+pub const BM_CMD_READ: u8 = 0x08;
+pub const BM_ST_ACTIVE: u8 = 0x01;
+pub const BM_ST_ERROR: u8 = 0x02;
+pub const BM_ST_INTR: u8 = 0x04;
+pub const BM_ST_DRV0_DMA: u8 = 0x20;
+pub const BM_ST_DRV1_DMA: u8 = 0x40;
+const BM_MAX_PRD_ENTRIES: usize = 8192;
+const DMA_CHUNK_SECTORS: usize = 256;
+
 pub const SR_BSY: u8 = 0x80;
 pub const SR_DRDY: u8 = 0x40;
 pub const SR_DSC: u8 = 0x10;
@@ -209,6 +221,16 @@ struct Drive {
 	cow: BTreeMap<u64, Vec<u8>>,
 	multiple: u32,
 	max_multiple: u32,
+	mwdma_mode: i8,
+	udma_mode: i8,
+}
+
+struct PrdCursor {
+	next: u32,
+	addr: u32,
+	left: usize,
+	eot: bool,
+	entries: usize,
 }
 
 fn chs_geometry(total: u64) -> (u32, u32, u32) {
@@ -275,6 +297,20 @@ pub struct IdeController {
 	remaining: u32,
 	chunk: u32,
 	lba_mode: bool,
+	transfer_ext: bool,
+	hob_features: u8,
+	hob_sector_count: u8,
+	hob_lba_low: u8,
+	hob_lba_mid: u8,
+	hob_lba_high: u8,
+	pub bm_io_base: u16,
+	bm_command: [u8; 2],
+	bm_status: [u8; 2],
+	bm_prdt: [u32; 2],
+	dma_dir: Dir,
+	dma_lba: u64,
+	dma_sectors: u32,
+	remapped: bool,
 }
 
 impl Default for IdeController {
@@ -308,7 +344,30 @@ impl IdeController {
 			remaining: 0,
 			chunk: 1,
 			lba_mode: false,
+			transfer_ext: false,
+			hob_features: 0,
+			hob_sector_count: 0,
+			hob_lba_low: 0,
+			hob_lba_mid: 0,
+			hob_lba_high: 0,
+			bm_io_base: BUSMASTER_IO_BASE,
+			bm_command: [0, 0],
+			bm_status: [0, 0],
+			bm_prdt: [0, 0],
+			dma_dir: Dir::None,
+			dma_lba: 0,
+			dma_sectors: 0,
+			remapped: false,
 		}
+	}
+
+	pub fn relocate_bus_master(&mut self, new_base: u16) {
+		let base = new_base & 0xFFF0;
+		if base == 0 || base == self.bm_io_base {
+			return;
+		}
+		self.bm_io_base = base;
+		self.remapped = true;
 	}
 
 	pub fn attach_drive(&mut self, slot: usize, device: Box<dyn IdeBlockDevice>, opts: DriveOptions) {
@@ -331,7 +390,10 @@ impl IdeController {
 			cow: BTreeMap::new(),
 			multiple: 1,
 			max_multiple: 16,
+			mwdma_mode: -1,
+			udma_mode: 2,
 		});
+		self.bm_status[0] |= if slot == 0 { BM_ST_DRV0_DMA } else { BM_ST_DRV1_DMA };
 		if self.selected() == slot {
 			self.status = SR_DRDY | SR_DSC;
 			self.error = 0x01;
@@ -369,6 +431,7 @@ impl IdeController {
 
 	fn raise(&mut self, ctx: &mut DevCtx) {
 		self.irq_pending = true;
+		self.bm_status[0] |= BM_ST_INTR;
 		if self.control & 0x02 == 0 {
 			ctx.irq.raise(self.irq);
 		}
@@ -395,7 +458,34 @@ impl IdeController {
 		(Some((cyl * d.cur_heads as u64 + head) * d.cur_spt as u64 + (sec - 1)), false)
 	}
 
+	fn address48(&self) -> u64 {
+		(self.lba_low as u64)
+			| ((self.lba_mid as u64) << 8)
+			| ((self.lba_high as u64) << 16)
+			| ((self.hob_lba_low as u64) << 24)
+			| ((self.hob_lba_mid as u64) << 32)
+			| ((self.hob_lba_high as u64) << 40)
+	}
+
+	fn sector_count48(&self) -> u32 {
+		let n = ((self.hob_sector_count as u32) << 8) | self.sector_count as u32;
+		if n == 0 { 65536 } else { n }
+	}
+
+	fn regs_from_lba48(&mut self, lba: u64) {
+		self.lba_low = lba as u8;
+		self.lba_mid = (lba >> 8) as u8;
+		self.lba_high = (lba >> 16) as u8;
+		self.hob_lba_low = (lba >> 24) as u8;
+		self.hob_lba_mid = (lba >> 32) as u8;
+		self.hob_lba_high = (lba >> 40) as u8;
+	}
+
 	fn regs_from_lba(&mut self, lba: u64, is_lba: bool) {
+		if self.transfer_ext {
+			self.regs_from_lba48(lba);
+			return;
+		}
 		let (heads, spt) = {
 			let d = self.drives[self.selected()].as_ref().unwrap();
 			(d.cur_heads.max(1) as u64, d.cur_spt.max(1) as u64)
@@ -434,9 +524,9 @@ impl IdeController {
 		ata_string(&mut w, 27, 20, &d.model);
 		w[47] = 0x8000 | (d.max_multiple as u16 & 0xFF);
 		w[48] = 0x0001;
-		w[49] = 0x0200;
+		w[49] = 0x0300;
 		w[51] = 0x0200;
-		w[53] = 0x0003;
+		w[53] = 0x0007;
 		w[54] = d.cur_cylinders.min(16383) as u16;
 		w[55] = d.cur_heads as u16;
 		w[56] = d.cur_spt as u16;
@@ -445,6 +535,7 @@ impl IdeController {
 		w[59] = if d.multiple > 0 { 0x0100 | (d.multiple as u16 & 0xFF) } else { 0 };
 		w[60] = lba28 as u16;
 		w[61] = (lba28 >> 16) as u16;
+		w[63] = 0x0007 | if d.mwdma_mode >= 0 { 0x0100u16 << (d.mwdma_mode as u16) } else { 0 };
 		w[64] = 0x0003;
 		w[65] = 120;
 		w[66] = 120;
@@ -452,11 +543,17 @@ impl IdeController {
 		w[68] = 120;
 		w[80] = 0x007E;
 		w[82] = 0x4000;
-		w[83] = 0x4000;
+		w[83] = 0x6400;
 		w[84] = 0x4000;
 		w[85] = 0x4000;
-		w[86] = 0;
+		w[86] = 0x2400;
 		w[87] = 0x4000;
+		w[88] = 0x003F | if d.udma_mode >= 0 { 0x0100u16 << (d.udma_mode as u16) } else { 0 };
+		w[93] = 0x6001;
+		w[100] = d.total_sectors as u16;
+		w[101] = (d.total_sectors >> 16) as u16;
+		w[102] = (d.total_sectors >> 32) as u16;
+		w[103] = 0;
 		let mut b = [0u8; SECTOR];
 		for (i, x) in w.iter().enumerate() {
 			b[i * 2..i * 2 + 2].copy_from_slice(&x.to_le_bytes());
@@ -465,6 +562,7 @@ impl IdeController {
 	}
 
 	fn abort(&mut self, ctx: &mut DevCtx, err: u8) {
+		self.dma_dir = Dir::None;
 		self.dir = Dir::None;
 		self.offset = 0;
 		self.length = 0;
@@ -519,8 +617,101 @@ impl IdeController {
 			self.error = ER_ABRT;
 			return;
 		}
+		self.dma_dir = Dir::None;
+		self.transfer_ext = false;
 		let count = if self.sector_count == 0 { 256 } else { self.sector_count as u32 };
 		match cmd {
+			0x24 | 0x29 | 0x34 | 0x39 => {
+				let count48 = self.sector_count48();
+				let lba = self.address48();
+				let d = self.drives[slot].as_ref().unwrap();
+				if lba.saturating_add(count48 as u64) > d.total_sectors {
+					self.abort(ctx, ER_IDNF);
+					return;
+				}
+				let multiple = d.multiple;
+				self.transfer_ext = true;
+				self.xfer_lba = lba;
+				self.lba_mode = true;
+				self.remaining = count48;
+				self.chunk = if cmd == 0x29 || cmd == 0x39 { multiple.max(1) } else { 1 };
+				if cmd == 0x24 || cmd == 0x29 {
+					self.next_read_chunk(ctx);
+				} else {
+					self.next_write_chunk();
+				}
+			}
+			0xC8 | 0xC9 | 0xCA | 0xCB | 0x25 | 0x35 => {
+				let ext = cmd == 0x25 || cmd == 0x35;
+				let d = self.drives[slot].as_ref().unwrap();
+				let total = d.total_sectors;
+				let (lba, cnt) = if ext {
+					(Some(self.address48()), self.sector_count48())
+				} else {
+					(self.address(d).0, count)
+				};
+				let Some(lba) = lba.filter(|l| l.saturating_add(cnt as u64) <= total) else {
+					self.abort(ctx, ER_IDNF);
+					return;
+				};
+				self.dir = Dir::None;
+				self.transfer_ext = ext;
+				self.dma_dir = if matches!(cmd, 0xC8 | 0xC9 | 0x25) { Dir::Read } else { Dir::Write };
+				self.dma_lba = lba;
+				self.dma_sectors = cnt;
+				self.status = SR_DRDY | SR_DSC | SR_DRQ;
+				self.try_start_dma(ctx);
+			}
+			0x40 | 0x41 | 0x42 => {
+				let ext = cmd == 0x42;
+				let d = self.drives[slot].as_ref().unwrap();
+				let total = d.total_sectors;
+				let (lba, cnt) = if ext {
+					(Some(self.address48()), self.sector_count48())
+				} else {
+					(self.address(d).0, count)
+				};
+				if lba.filter(|l| l.saturating_add(cnt as u64) <= total).is_none() {
+					self.abort(ctx, ER_IDNF);
+					return;
+				}
+				self.status = SR_DRDY | SR_DSC;
+				self.raise(ctx);
+			}
+			0xF8 | 0x27 => {
+				let max = self.drives[slot].as_ref().unwrap().total_sectors.saturating_sub(1);
+				if cmd == 0x27 {
+					self.regs_from_lba48(max);
+				} else {
+					let m = max.min(0x0FFF_FFFF) as u32;
+					self.lba_low = m as u8;
+					self.lba_mid = (m >> 8) as u8;
+					self.lba_high = (m >> 16) as u8;
+					self.drive_head = (self.drive_head & 0xF0) | ((m >> 24) as u8 & 0x0F);
+				}
+				self.status = SR_DRDY | SR_DSC;
+				self.raise(ctx);
+			}
+			0xEF => {
+				if self.features == 0x03 {
+					let mode = self.sector_count;
+					let kind = mode & 0xF8;
+					let n = mode & 0x07;
+					let d = self.drives[slot].as_mut().unwrap();
+					if kind == 0x20 && n <= 2 {
+						d.mwdma_mode = n as i8;
+						d.udma_mode = -1;
+					} else if kind == 0x40 && n <= 5 {
+						d.udma_mode = n as i8;
+						d.mwdma_mode = -1;
+					} else if !(mode <= 0x01 || (kind == 0x08 && n <= 4)) {
+						self.abort(ctx, ER_ABRT);
+						return;
+					}
+				}
+				self.status = SR_DRDY | SR_DSC;
+				self.raise(ctx);
+			}
 			0xEC => {
 				let id = Self::identify(self.drives[slot].as_ref().unwrap());
 				self.ensure_buf(SECTOR);
@@ -580,7 +771,7 @@ impl IdeController {
 				self.status = SR_DRDY | SR_DSC;
 				self.raise(ctx);
 			}
-			0xE7 | 0xEA | 0xEF | 0x70 | 0xE0 | 0xE1 => {
+			0xE7 | 0xEA | 0x70 | 0xE0 | 0xE1 => {
 				self.status = SR_DRDY | SR_DSC;
 				self.raise(ctx);
 			}
@@ -597,6 +788,157 @@ impl IdeController {
 				self.raise(ctx);
 			}
 			_ => self.abort(ctx, ER_ABRT),
+		}
+	}
+
+	fn try_start_dma(&mut self, ctx: &mut DevCtx) {
+		if self.dma_dir == Dir::None || self.bm_command[0] & BM_CMD_START == 0 {
+			return;
+		}
+		if !self.has_selected() {
+			return;
+		}
+		self.run_dma(ctx);
+	}
+
+	fn next_prd(ctx: &DevCtx, c: &mut PrdCursor) -> bool {
+		if c.eot || c.entries >= BM_MAX_PRD_ENTRIES {
+			return false;
+		}
+		c.addr = ctx.mem.r32(c.next) & 0xFFFF_FFFE;
+		let ctl = ctx.mem.r32(c.next.wrapping_add(4));
+		let count = (ctl & 0xFFFE) as usize;
+		c.left = if count == 0 { 0x1_0000 } else { count };
+		c.eot = ctl & 0x8000_0000 != 0;
+		c.next = c.next.wrapping_add(8);
+		c.entries += 1;
+		true
+	}
+
+	fn copy_prd(ctx: &mut DevCtx, c: &mut PrdCursor, buf: &mut [u8], len: usize, to_guest: bool) -> usize {
+		let mut done = 0usize;
+		while done < len {
+			if c.left == 0 && !Self::next_prd(ctx, c) {
+				break;
+			}
+			let take = c.left.min(len - done);
+			if to_guest {
+				for i in 0..take {
+					ctx.mem.w8(c.addr.wrapping_add(i as u32), buf[done + i]);
+				}
+			} else {
+				for i in 0..take {
+					buf[done + i] = ctx.mem.r8(c.addr.wrapping_add(i as u32));
+				}
+			}
+			c.addr = c.addr.wrapping_add(take as u32);
+			c.left -= take;
+			done += take;
+		}
+		done
+	}
+
+	fn run_dma(&mut self, ctx: &mut DevCtx) {
+		let slot = self.selected();
+		let to_guest = self.dma_dir == Dir::Read;
+		let mut cursor = PrdCursor { next: self.bm_prdt[0] & 0xFFFF_FFFC, addr: 0, left: 0, eot: false, entries: 0 };
+		let mut lba = self.dma_lba;
+		let mut remaining = self.dma_sectors as usize;
+		let mut short = false;
+		while remaining > 0 {
+			let n = remaining.min(DMA_CHUNK_SECTORS);
+			let bytes = n * SECTOR;
+			self.ensure_buf(bytes);
+			if to_guest {
+				read_drive(self.drives[slot].as_mut().unwrap(), lba, n, &mut self.buf[..bytes]);
+				if Self::copy_prd(ctx, &mut cursor, &mut self.buf[..bytes], bytes, true) < bytes {
+					short = true;
+				}
+			} else {
+				let got = Self::copy_prd(ctx, &mut cursor, &mut self.buf[..bytes], bytes, false);
+				let whole = got / SECTOR;
+				if whole > 0 {
+					write_drive(self.drives[slot].as_mut().unwrap(), lba, &self.buf[..whole * SECTOR]);
+				}
+				if got < bytes {
+					short = true;
+				}
+			}
+			if short {
+				break;
+			}
+			lba += n as u64;
+			remaining -= n;
+		}
+		self.dma_dir = Dir::None;
+		self.dir = Dir::None;
+		self.sector_count = 0;
+		if self.transfer_ext {
+			self.hob_sector_count = 0;
+		}
+		if short {
+			self.bm_status[0] = (self.bm_status[0] & !BM_ST_ACTIVE) | BM_ST_ERROR;
+			self.error = ER_ABRT;
+			self.status = SR_DRDY | SR_DSC | SR_ERR;
+			self.raise(ctx);
+			return;
+		}
+		let prd_longer = cursor.left > 0 || !cursor.eot;
+		if !prd_longer {
+			self.bm_status[0] &= !BM_ST_ACTIVE;
+		}
+		self.status = SR_DRDY | SR_DSC;
+		self.raise(ctx);
+	}
+
+	pub fn is_bus_master_port(&self, port: u16) -> bool {
+		port >= self.bm_io_base && port < self.bm_io_base.wrapping_add(BUSMASTER_IO_SIZE)
+	}
+
+	fn bus_master_read8(&self, port: u16) -> u8 {
+		let off = port.wrapping_sub(self.bm_io_base);
+		let ch = if off >= 8 { 1 } else { 0 };
+		match off & 7 {
+			0 => self.bm_command[ch] & 0x09,
+			2 => self.bm_status[ch] & 0x67,
+			4..=7 => (self.bm_prdt[ch] >> ((off & 3) * 8)) as u8,
+			_ => 0,
+		}
+	}
+
+	fn bus_master_write8(&mut self, ctx: &mut DevCtx, port: u16, v: u8) {
+		let off = port.wrapping_sub(self.bm_io_base);
+		let ch = if off >= 8 { 1 } else { 0 };
+		match off & 7 {
+			0 => {
+				let was_started = self.bm_command[ch] & BM_CMD_START != 0;
+				let start = v & BM_CMD_START != 0;
+				let dir = if was_started { self.bm_command[ch] & BM_CMD_READ } else { v & BM_CMD_READ };
+				self.bm_command[ch] = dir | if start { BM_CMD_START } else { 0 };
+				if start && !was_started {
+					self.bm_status[ch] |= BM_ST_ACTIVE;
+					if ch == 0 {
+						self.try_start_dma(ctx);
+					}
+				} else if !start && was_started {
+					self.bm_status[ch] &= !BM_ST_ACTIVE;
+					if ch == 0 && self.dma_dir != Dir::None {
+						self.dma_dir = Dir::None;
+						self.status = SR_DRDY | SR_DSC;
+					}
+				}
+			}
+			2 => {
+				self.bm_status[ch] = (self.bm_status[ch] & BM_ST_ACTIVE)
+					| (self.bm_status[ch] & !v & (BM_ST_ERROR | BM_ST_INTR))
+					| (v & (BM_ST_DRV0_DMA | BM_ST_DRV1_DMA));
+			}
+			4..=7 => {
+				let shift = (off & 3) * 8;
+				let next = (self.bm_prdt[ch] & !(0xFFu32 << shift)) | ((v as u32) << shift);
+				self.bm_prdt[ch] = next & 0xFFFF_FFFC;
+			}
+			_ => {}
 		}
 	}
 
@@ -667,6 +1009,13 @@ impl IdeController {
 	}
 
 	fn software_reset(&mut self) {
+		self.dma_dir = Dir::None;
+		self.transfer_ext = false;
+		self.hob_features = 0;
+		self.hob_sector_count = 0;
+		self.hob_lba_low = 0;
+		self.hob_lba_mid = 0;
+		self.hob_lba_high = 0;
 		self.dir = Dir::None;
 		self.offset = 0;
 		self.length = 0;
@@ -682,6 +1031,9 @@ impl IdeController {
 	}
 
 	pub fn in8(&mut self, ctx: &mut DevCtx, port: u16) -> u8 {
+		if self.is_bus_master_port(port) {
+			return self.bus_master_read8(port);
+		}
 		if port == self.ctrl_port {
 			// alternate status leaves the pending interrupt alone
 			return if self.has_selected() { self.status } else { 0 };
@@ -691,13 +1043,14 @@ impl IdeController {
 			let head_inv = !(self.drive_head & 0x0F) & 0x0F;
 			return 0x80 | (head_inv << 2) | ds;
 		}
+		let hob = self.control & 0x80 != 0;
 		match port.wrapping_sub(self.base_port) {
 			0 => self.read_data(ctx),
-			1 => self.error,
-			2 => self.sector_count,
-			3 => self.lba_low,
-			4 => self.lba_mid,
-			5 => self.lba_high,
+			1 => if hob { self.hob_features } else { self.error },
+			2 => if hob { self.hob_sector_count } else { self.sector_count },
+			3 => if hob { self.hob_lba_low } else { self.lba_low },
+			4 => if hob { self.hob_lba_mid } else { self.lba_mid },
+			5 => if hob { self.hob_lba_high } else { self.lba_high },
 			6 => self.drive_head,
 			7 => {
 				self.irq_pending = false;
@@ -708,6 +1061,10 @@ impl IdeController {
 	}
 
 	pub fn out8(&mut self, ctx: &mut DevCtx, port: u16, v: u8) {
+		if self.is_bus_master_port(port) {
+			self.bus_master_write8(ctx, port, v);
+			return;
+		}
 		if port == self.ctrl_port {
 			let prev = self.control & 0x04 != 0;
 			let next = v & 0x04 != 0;
@@ -717,13 +1074,17 @@ impl IdeController {
 			}
 			return;
 		}
-		match port.wrapping_sub(self.base_port) {
+		let reg = port.wrapping_sub(self.base_port);
+		if (1..=6).contains(&reg) {
+			self.control &= !0x80;
+		}
+		match reg {
 			0 => self.write_data(ctx, v),
-			1 => self.features = v,
-			2 => self.sector_count = v,
-			3 => self.lba_low = v,
-			4 => self.lba_mid = v,
-			5 => self.lba_high = v,
+			1 => { self.hob_features = self.features; self.features = v; }
+			2 => { self.hob_sector_count = self.sector_count; self.sector_count = v; }
+			3 => { self.hob_lba_low = self.lba_low; self.lba_low = v; }
+			4 => { self.hob_lba_mid = self.lba_mid; self.lba_mid = v; }
+			5 => { self.hob_lba_high = self.lba_high; self.lba_high = v; }
 			6 => {
 				self.drive_head = v;
 				self.status = if self.has_selected() { SR_DRDY | SR_DSC } else { 0 };
@@ -790,6 +1151,8 @@ impl IdeController {
 					"multipleSectors": d.multiple,
 					"cowSectors": sectors(d.cow.iter().map(|(l, s)| (*l, s.clone())).collect()),
 					"deviceDirtySectors": sectors(d.device.export_dirty().unwrap_or_default()),
+					"mwdmaMode": d.mwdma_mode,
+					"udmaMode": d.udma_mode,
 				}),
 			})
 			.collect();
@@ -813,6 +1176,17 @@ impl IdeController {
 			"transferLbaMode": self.lba_mode,
 			"transferData": if self.dir != Dir::None && self.length > 0 { jbytes(&self.buf[..self.length]) } else { Value::Null },
 			"drives": drives,
+			"transferExt": self.transfer_ext,
+			"hob": [self.hob_features, self.hob_sector_count, self.hob_lba_low, self.hob_lba_mid, self.hob_lba_high],
+			"busMaster": {
+				"ioBase": self.bm_io_base,
+				"command": self.bm_command.to_vec(),
+				"status": self.bm_status.to_vec(),
+				"prdt": self.bm_prdt.to_vec(),
+				"dmaDir": self.dma_dir.as_str(),
+				"dmaLba": self.dma_lba,
+				"dmaSectors": self.dma_sectors,
+			},
 		})
 	}
 
@@ -838,6 +1212,42 @@ impl IdeController {
 		self.remaining = num(v, "transferSectorsRemaining") as u32;
 		self.chunk = num(v, "transferChunkSectors") as u32;
 		self.lba_mode = flag(v, "transferLbaMode");
+		self.transfer_ext = flag(v, "transferExt");
+		if let Some(h) = v["hob"].as_array() {
+			self.hob_features = h.first().and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+			self.hob_sector_count = h.get(1).and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+			self.hob_lba_low = h.get(2).and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+			self.hob_lba_mid = h.get(3).and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+			self.hob_lba_high = h.get(4).and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+		} else {
+			self.hob_features = 0;
+			self.hob_sector_count = 0;
+			self.hob_lba_low = 0;
+			self.hob_lba_mid = 0;
+			self.hob_lba_high = 0;
+		}
+		if v["busMaster"].is_object() {
+			let bm = &v["busMaster"];
+			if bm["ioBase"].is_number() {
+				self.relocate_bus_master(num(bm, "ioBase") as u16);
+			}
+			for ch in 0..2 {
+				self.bm_command[ch] = bm["command"].get(ch).and_then(|x| x.as_u64()).unwrap_or(0) as u8 & 0x09;
+				self.bm_status[ch] = bm["status"].get(ch).and_then(|x| x.as_u64()).unwrap_or(0) as u8 & 0x67;
+				self.bm_prdt[ch] = bm["prdt"].get(ch).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+			}
+			self.dma_dir = match bm["dmaDir"].as_str() {
+				Some("read") => Dir::Read,
+				Some("write") => Dir::Write,
+				_ => Dir::None,
+			};
+			self.dma_lba = num(bm, "dmaLba");
+			self.dma_sectors = num(bm, "dmaSectors") as u32;
+		} else {
+			self.bm_command = [0, 0];
+			self.bm_prdt = [0, 0];
+			self.dma_dir = Dir::None;
+		}
 		let data = byte_field(&v["transferData"]);
 		if !data.is_empty() {
 			self.ensure_buf(data.len());
@@ -853,6 +1263,12 @@ impl IdeController {
 			d.cur_heads = num(src, "currentHeads") as u32;
 			d.cur_spt = num(src, "currentSpt") as u32;
 			d.multiple = num(src, "multipleSectors") as u32;
+			if let Some(m) = src["mwdmaMode"].as_i64() {
+				d.mwdma_mode = m as i8;
+			}
+			if let Some(u) = src["udmaMode"].as_i64() {
+				d.udma_mode = u as i8;
+			}
 			d.cow.clear();
 			for (lba, data) in sector_list(&src["cowSectors"]) {
 				d.cow.insert(lba, data);
@@ -936,7 +1352,15 @@ impl Device for IdeController {
 	}
 
 	fn ports(&self) -> Vec<(u16, u16)> {
-		vec![(self.base_port, self.base_port + 7), (self.ctrl_port, self.ctrl_port + 1)]
+		vec![
+			(self.base_port, self.base_port + 7),
+			(self.ctrl_port, self.ctrl_port + 1),
+			(self.bm_io_base, self.bm_io_base + BUSMASTER_IO_SIZE - 1),
+		]
+	}
+
+	fn take_remap(&mut self) -> bool {
+		std::mem::take(&mut self.remapped)
 	}
 
 	fn port_in(&mut self, ctx: &mut DevCtx, port: u16, size: u8) -> Option<u32> {

@@ -210,11 +210,24 @@ pub fn write_vbe_mode_desc(ram: &mut [u8], phys: usize, m: VbeModeDesc) {
 	ram[phys + 10..phys + 16].copy_from_slice(&masks);
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct HwCursor {
+	pub visible: bool,
+	pub x: i32,
+	pub y: i32,
+	pub hot_x: i32,
+	pub hot_y: i32,
+	pub width: u32,
+	pub height: u32,
+	pub rgba: Option<Vec<u8>>,
+}
+
 pub struct Svga {
 	pub vram: Vec<u8>,
 	pub lfb_base: u32,
 	/// Base of the 4 KiB BAR2 block (EDID and DISPI registers).
 	pub mmio_base: u32,
+	pub hw_cursor: HwCursor,
 	pub xres: u32,
 	pub yres: u32,
 	pub bpp: u32,
@@ -234,11 +247,11 @@ pub struct Svga {
 
 	index_reg: u16,
 	dispi_id: u16,
-	current_vbe_mode: u16,
+	pub current_vbe_mode: u16,
 	palette: [u8; 768],
 	palette32: [u32; 256],
-	preferred_width: u32,
-	preferred_height: u32,
+	pub preferred_width: u32,
+	pub preferred_height: u32,
 	edid: [u8; 128],
 }
 
@@ -249,6 +262,7 @@ impl Svga {
 			vram: vec![0; vram_bytes],
 			lfb_base: LFB_BASE_DEFAULT,
 			mmio_base: MMIO_BASE_DEFAULT,
+			hw_cursor: HwCursor::default(),
 			xres: 640,
 			yres: 480,
 			bpp: 32,
@@ -773,6 +787,35 @@ impl Svga {
 		self.virt_height = num(v, "virtHeight") as u32;
 		self.x_offset = num(v, "xOffset") as u32;
 		self.y_offset = num(v, "yOffset") as u32;
+		if v["mmioBase"].is_number() {
+			self.relocate_mmio(num(v, "mmioBase") as u32);
+		}
+		if v["currentVbeMode"].is_number() {
+			self.current_vbe_mode = num(v, "currentVbeMode") as u16;
+		}
+		if v["preferredWidth"].is_number() && v["preferredHeight"].is_number() {
+			self.preferred_width = num(v, "preferredWidth") as u32;
+			self.preferred_height = num(v, "preferredHeight") as u32;
+		}
+		if v["hwCursor"].is_object() {
+			let hc = &v["hwCursor"];
+			self.hw_cursor = HwCursor {
+				visible: hc["visible"].as_bool().unwrap_or(false),
+				x: hc["x"].as_i64().unwrap_or(0) as i32,
+				y: hc["y"].as_i64().unwrap_or(0) as i32,
+				hot_x: hc["hotX"].as_i64().unwrap_or(0) as i32,
+				hot_y: hc["hotY"].as_i64().unwrap_or(0) as i32,
+				width: num(hc, "width") as u32,
+				height: num(hc, "height") as u32,
+				rgba: if hc["rgba"].is_string() {
+					Some(b64(&hc["rgba"]))
+				} else if let Some(a) = hc["rgba"].as_array() {
+					Some(a.iter().map(|x| x.as_u64().unwrap_or(0) as u8).collect())
+				} else {
+					None
+				},
+			};
+		}
 		let pal = b64(&v["palette"]);
 		let n = pal.len().min(768);
 		self.palette[..n].copy_from_slice(&pal[..n]);
@@ -796,6 +839,20 @@ impl Svga {
 			"xOffset": self.x_offset,
 			"yOffset": self.y_offset,
 			"palette": base64::engine::general_purpose::STANDARD.encode(self.palette),
+			"currentVbeMode": self.current_vbe_mode,
+			"mmioBase": self.mmio_base,
+			"preferredWidth": self.preferred_width,
+			"preferredHeight": self.preferred_height,
+			"hwCursor": {
+				"visible": self.hw_cursor.visible,
+				"x": self.hw_cursor.x,
+				"y": self.hw_cursor.y,
+				"hotX": self.hw_cursor.hot_x,
+				"hotY": self.hw_cursor.hot_y,
+				"width": self.hw_cursor.width,
+				"height": self.hw_cursor.height,
+				"rgba": self.hw_cursor.rgba.as_ref().map(|r| base64::engine::general_purpose::STANDARD.encode(r)),
+			},
 		})
 	}
 }

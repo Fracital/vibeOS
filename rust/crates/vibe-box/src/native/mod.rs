@@ -378,3 +378,39 @@ pub(crate) fn with_doc<R>(doc: *mut ffi::VibeHtmlDoc, f: impl FnOnce() -> R) -> 
 pub(crate) fn next_seq(s: &Shared) -> u64 {
 	s.frame_seq.fetch_add(1, Ordering::Relaxed) + 1
 }
+
+static CLIPBOARD: Mutex<String> = Mutex::new(String::new());
+
+/// Updates the shared host clipboard mirror (called from GTK clipboard sync or JS writeText).
+pub fn set_clipboard_cache(text: String) {
+	if let Ok(mut g) = CLIPBOARD.lock() {
+		*g = text;
+	}
+}
+
+/// Reads the shared host clipboard mirror, falling back to wl-paste / xclip when available.
+pub fn get_clipboard_text() -> String {
+	if let Some(s) = read_os_clipboard() {
+		set_clipboard_cache(s.clone());
+		return s;
+	}
+	CLIPBOARD.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+fn read_os_clipboard() -> Option<String> {
+	if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+		if let Ok(out) = std::process::Command::new("wl-paste").arg("--no-newline").output() {
+			if out.status.success() {
+				return Some(String::from_utf8_lossy(&out.stdout).into_owned());
+			}
+		}
+	}
+	if std::env::var_os("DISPLAY").is_some() {
+		if let Ok(out) = std::process::Command::new("xclip").args(["-o", "-selection", "clipboard"]).output() {
+			if out.status.success() {
+				return Some(String::from_utf8_lossy(&out.stdout).into_owned());
+			}
+		}
+	}
+	None
+}

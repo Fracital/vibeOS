@@ -1189,6 +1189,11 @@ typedef struct MarginSet { float pos, neg; } MarginSet;
 static inline void ms_add(MarginSet *m, float pos, float neg) { if (pos > m->pos) m->pos = pos; if (neg < m->neg) m->neg = neg; }
 static inline float ms_value(const MarginSet *m) { return m->pos + m->neg; }
 
+static int box_is_tag(const Box *b, lxb_tag_id_t tag)
+{
+    return b && !b->pseudo && b->node && b->node->type == LXB_DOM_NODE_TYPE_ELEMENT && b->node->local_name == tag;
+}
+
 void layout_block_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *content_h, LayoutOutput *out)
 {
     FloatCtx own_floats;
@@ -1208,6 +1213,8 @@ void layout_block_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *
     int top_open = (b->type == BOX_BLOCK) && !own_bfc && b->border[CSS_TOP] == 0 && b->padding[CSS_TOP] == 0 && box_is_inflow(b);
     int any_content = 0;
     MarginSet top_out = { 0, 0 };
+    int is_fieldset = box_is_tag(b, LXB_TAG_FIELDSET);
+    int legend_done = 0;
 
     for (Box *c = b->first_child; c; c = c->next) {
         if (c->flags & BOXF_OUT_OF_FLOW) {
@@ -1217,6 +1224,27 @@ void layout_block_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *
         }
         if (c->type == BOX_TEXT || c->type == BOX_LINEBREAK) continue;   /* whitespace leftovers */
         layout_resolve_edges(t, c, content_w);
+
+        /* First in-flow <legend> child of a <fieldset>: shrink-wrap and center on top border. */
+        if (is_fieldset && !legend_done && !(c->flags & BOXF_FLOAT) && box_is_tag(c, LXB_TAG_LEGEND)) {
+            legend_done = 1;
+            LayoutInput lin;
+            memset(&lin, 0, sizeof(lin));
+            lin.cb_w = content_w; lin.cb_h = cb_h; lin.avail_w = content_w;
+            lin.floats = NULL; lin.shrink_to_fit = 1; lin.override_w = lin.override_h = -1;
+            LayoutOutput lo;
+            layout_box(t, c, &lin, &lo);
+            float legend_mh = c->margin[CSS_TOP] + c->h + c->margin[CSS_BOTTOM];
+            float bt = b->border[CSS_TOP];
+            c->lx = content_x + c->margin[CSS_LEFT];
+            c->ly = legend_mh >= bt ? c->margin[CSS_TOP] : (bt - legend_mh) * 0.5f + c->margin[CSS_TOP];
+            y = kn_maxf(0.0f, legend_mh - bt);
+            any_content = 1;
+            top_open = 0;
+            pending.pos = 0; pending.neg = 0;
+            layout_relative_offset(c, content_w, cb_h);
+            continue;
+        }
 
         if (c->flags & BOXF_FLOAT) {
             LayoutInput fin = *in;

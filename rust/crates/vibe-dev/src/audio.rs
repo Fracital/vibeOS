@@ -748,6 +748,12 @@ pub struct Sb16 {
 	current_left: f64,
 	current_right: f64,
 	direct_dac_level: f64,
+	prev_left: f64,
+	prev_right: f64,
+	out_left: f64,
+	out_right: f64,
+	gate: f64,
+	streaming: bool,
 }
 
 impl Default for Sb16 {
@@ -790,6 +796,12 @@ impl Sb16 {
 			current_left: 0.0,
 			current_right: 0.0,
 			direct_dac_level: 0.0,
+			prev_left: 0.0,
+			prev_right: 0.0,
+			out_left: 0.0,
+			out_right: 0.0,
+			gate: 0.0,
+			streaming: false,
 		};
 		s.reset_mixer();
 		s.reset_dsp();
@@ -1100,9 +1112,14 @@ impl Sb16 {
 		let (vl, vr) = self.voice_volume();
 		let gain_l = ml * vl;
 		let gain_r = mr * vr;
-		let paused = if self.dma16_active { self.dma_paused16 } else { self.dma_paused8 };
 		let ratio = self.sample_rate.max(1.0) / out_rate.max(1.0);
+		let rate = out_rate.max(1.0);
+		let gate_step = 1.0 / (0.002 * rate);
+		let hold_decay = (-1.0 / (0.005 * rate)).exp();
 		for f in 0..frames {
+			let mut have_source = false;
+			let mut src_l = 0.0;
+			let mut src_r = 0.0;
 			if self.silence_remaining > 0 {
 				self.dma_sample_accum += ratio;
 				while self.dma_sample_accum >= 1.0 && self.silence_remaining > 0 {
@@ -1112,21 +1129,52 @@ impl Sb16 {
 						self.trigger_irq(false, irq);
 					}
 				}
-				continue;
+				self.streaming = false;
+			} else {
+				let paused = if self.dma16_active { self.dma_paused16 } else { self.dma_paused8 };
+				if self.dma_active && !paused && dma.is_some() {
+					if !self.streaming {
+						self.streaming = true;
+						self.current_left = self.out_left;
+						self.current_right = self.out_right;
+						self.prev_left = self.out_left;
+						self.prev_right = self.out_right;
+					}
+					self.dma_sample_accum += ratio;
+					while self.dma_sample_accum >= 1.0 && self.dma_active {
+						self.dma_sample_accum -= 1.0;
+						self.prev_left = self.current_left;
+						self.prev_right = self.current_right;
+						self.pull_frame(dma.as_deref_mut().unwrap(), mem, irq);
+					}
+					let t = self.dma_sample_accum.min(1.0);
+					src_l = self.prev_left + (self.current_left - self.prev_left) * t;
+					src_r = self.prev_right + (self.current_right - self.prev_right) * t;
+					have_source = true;
+				} else {
+					self.streaming = false;
+					if self.direct_dac_level != 0.0 {
+						src_l = self.direct_dac_level;
+						src_r = self.direct_dac_level;
+						have_source = true;
+					}
+				}
 			}
-			if self.dma_active && !paused && dma.is_some() {
-				self.dma_sample_accum += ratio;
-				while self.dma_sample_accum >= 1.0 && self.dma_active {
-					self.dma_sample_accum -= 1.0;
-					self.pull_frame(dma.as_deref_mut().unwrap(), mem, irq);
-				}
-				if self.speaker_on {
-					add_f32(out, f * 2, self.current_left * gain_l);
-					add_f32(out, f * 2 + 1, self.current_right * gain_r);
-				}
-			} else if self.speaker_on && self.direct_dac_level != 0.0 {
-				add_f32(out, f * 2, self.direct_dac_level * gain_l);
-				add_f32(out, f * 2 + 1, self.direct_dac_level * gain_r);
+			if have_source {
+				self.out_left = src_l;
+				self.out_right = src_r;
+			} else {
+				self.out_left *= hold_decay;
+				self.out_right *= hold_decay;
+			}
+			if self.speaker_on {
+				self.gate = (self.gate + gate_step).min(1.0);
+			} else {
+				self.gate = (self.gate - gate_step).max(0.0);
+			}
+			if self.gate > 0.0 {
+				add_f32(out, f * 2, self.out_left * self.gate * gain_l);
+				add_f32(out, f * 2 + 1, self.out_right * self.gate * gain_r);
 			}
 		}
 	}
@@ -1233,6 +1281,13 @@ impl Sb16 {
 		self.current_left = f64_of(v, "currentLeft", 0.0);
 		self.current_right = f64_of(v, "currentRight", 0.0);
 		self.direct_dac_level = f64_of(v, "directDacLevel", 0.0);
+		self.prev_left = f64_of(v, "prevLeft", self.current_left);
+		self.prev_right = f64_of(v, "prevRight", self.current_right);
+		self.out_left = f64_of(v, "outLeft", self.current_left);
+		self.out_right = f64_of(v, "outRight", self.current_right);
+		let default_gate = if self.speaker_on && (self.dma_active || self.dma16_active) { 1.0 } else { 0.0 };
+		self.gate = f64_of(v, "gate", default_gate);
+		self.streaming = if v["streaming"].is_boolean() { flag(v, "streaming") } else { self.dma_active || self.dma16_active };
 	}
 }
 

@@ -93,7 +93,12 @@ pub fn event(ev: AppEvent) {
 		AppEvent::PointerLock(_) => {
 			with_ui(|ui| ui.app.send(Input::PointerLockChanged(false)));
 		}
-		AppEvent::Title(_) | AppEvent::Emit { .. } => {}
+		AppEvent::Title(_) => {}
+		AppEvent::Emit { name, json } => {
+			if name == "clipboard" {
+				native_window::write_clipboard_to_gtk(&json);
+			}
+		}
 		AppEvent::Exited(err) => {
 			if let Some(e) = err {
 				eprintln!("vibebox: the UI stopped: {e}");
@@ -330,6 +335,7 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 					with_ui(|ui| {
 						if active {
 							ui.focused = Some(id.clone());
+							native_window::sync_clipboard_from_gtk();
 						}
 					});
 					post_win(&app, &id, "focus", &format!(",\"value\":{active}"));

@@ -1140,3 +1140,192 @@ test('drawIconSurface composites AND+XOR masks (opaque, transparent, inverted) a
 	const pxHalf = gdi.getPixel(hdc, 1, 4);
 	assert.equal(pxHalf & 0xff, Math.floor((255 * 128 + 0x10 * 127 + 127) / 255));
 });
+
+test('vibe-hot WASM DIB decode (1/4/8/15/16/24/32bpp, BI_BITFIELDS, BI_RLE8/4) and drawIconSurface match JS fallback bit-for-bit', async () => {
+	const { readFileSync } = await import('node:fs');
+	const { fileURLToPath } = await import('node:url');
+	const { dirname, resolve } = await import('node:path');
+	const { initVibeHotFromBytes, setVibeHotEnabled, isVibeHotReady } = await import('../../dos/vibeHot.ts');
+
+	const here = dirname(fileURLToPath(import.meta.url));
+	const wasmBytes = readFileSync(resolve(here, '../../../public/vibedos-wasm/vibe-hot.wasm'));
+	const exports = await initVibeHotFromBytes(wasmBytes);
+	assert.ok(exports, 'vibe-hot.wasm must instantiate');
+
+	const gdi = new GdiEngine();
+	const mem = new GuestMemory(2);
+
+	const compareBoth = (label, fn) => {
+		setVibeHotEnabled(false);
+		assert.equal(isVibeHotReady(), false);
+		const jsOut = fn();
+		setVibeHotEnabled(true);
+		assert.equal(isVibeHotReady(), true);
+		const wasmOut = fn();
+		assert.deepEqual(wasmOut, jsOut, `WASM/JS mismatch for ${label}`);
+	};
+
+	const buildDib = (width, rawHeight, bpp, comp, paletteBgrx, pixelBytes, bitfields) => {
+		const palBytes = paletteBgrx ? paletteBgrx.length : 0;
+		const bfBytes = bitfields ? 12 : 0;
+		const buf = new Uint8Array(40 + bfBytes + palBytes + pixelBytes.length);
+		const v = new DataView(buf.buffer);
+		v.setUint32(0, 40, true);
+		v.setInt32(4, width, true);
+		v.setInt32(8, rawHeight, true);
+		v.setUint16(12, 1, true);
+		v.setUint16(14, bpp, true);
+		v.setUint32(16, comp, true);
+		v.setUint32(20, pixelBytes.length, true);
+		v.setUint32(32, paletteBgrx ? paletteBgrx.length / 4 : 0, true);
+		let off = 40;
+		if (bitfields) {
+			v.setUint32(off, bitfields[0], true);
+			v.setUint32(off + 4, bitfields[1], true);
+			v.setUint32(off + 8, bitfields[2], true);
+			off += 12;
+		}
+		if (paletteBgrx) {
+			buf.set(paletteBgrx, off);
+			off += palBytes;
+		}
+		buf.set(pixelBytes, off);
+		return { buf, bitsOffset: off };
+	};
+
+	const pal16 = new Uint8Array(16 * 4);
+	for (let i = 0; i < 16; i++) {
+		pal16[i * 4] = (i * 17) & 0xff;
+		pal16[i * 4 + 1] = (255 - i * 13) & 0xff;
+		pal16[i * 4 + 2] = (i * 29 + 7) & 0xff;
+		pal16[i * 4 + 3] = 0;
+	}
+	const pal2 = new Uint8Array([0x10, 0x20, 0x30, 0, 0xf0, 0xe0, 0xd0, 0]);
+	const pal256 = new Uint8Array(256 * 4);
+	for (let i = 0; i < 256; i++) {
+		pal256[i * 4] = (i * 3) & 0xff;
+		pal256[i * 4 + 1] = (i * 5 + 11) & 0xff;
+		pal256[i * 4 + 2] = (i * 7 + 23) & 0xff;
+		pal256[i * 4 + 3] = 0;
+	}
+
+	const cases = [
+		['1bpp bottom-up', 11, 4, 1, 0, pal2, new Uint8Array(4 * 4).map((_, i) => (i * 37 + 0xa5) & 0xff), null],
+		['4bpp top-down', 9, -4, 4, 0, pal16, new Uint8Array(8 * 4).map((_, i) => (i * 53 + 0x19) & 0xff), null],
+		['8bpp bottom-up', 13, 5, 8, 0, pal256, new Uint8Array(16 * 5).map((_, i) => (i * 19 + 3) & 0xff), null],
+		['15bpp RGB555', 7, -3, 15, 0, null, new Uint8Array(16 * 3).map((_, i) => (i * 41 + 7) & 0xff), null],
+		['16bpp RGB555', 7, 3, 16, 0, null, new Uint8Array(16 * 3).map((_, i) => (i * 29 + 11) & 0xff), null],
+		['16bpp BI_BITFIELDS RGB565', 9, -4, 16, 3, null, new Uint8Array(20 * 4).map((_, i) => (i * 61 + 5) & 0xff), [0xf800, 0x07e0, 0x001f]],
+		['16bpp BI_BITFIELDS custom 444', 6, 3, 16, 3, null, new Uint8Array(12 * 3).map((_, i) => (i * 73 + 9) & 0xff), [0x0f00, 0x00f0, 0x000f]],
+		['24bpp bottom-up', 7, 4, 24, 0, null, new Uint8Array(24 * 4).map((_, i) => (i * 17 + 13) & 0xff), null],
+		['32bpp BI_RGB top-down', 8, -4, 32, 0, null, new Uint8Array(32 * 4).map((_, i) => (i * 23 + 1) & 0xff), null],
+		['32bpp BI_BITFIELDS', 6, 3, 32, 3, null, new Uint8Array(24 * 3).map((_, i) => (i * 31 + 3) & 0xff), [0x0000_00ff, 0x0000_ff00, 0x00ff_0000]],
+		[
+			'BI_RLE8 bottom-up',
+			6,
+			3,
+			8,
+			1,
+			pal256,
+			new Uint8Array([
+				0x03, 0x05, 0x00, 0x03, 0x07, 0x08, 0x09, 0x00,
+				0x00, 0x00,
+				0x00, 0x02, 0x01, 0x00, 0x04, 0x11,
+				0x00, 0x00,
+				0x06, 0x22,
+				0x00, 0x01,
+			]),
+			null,
+		],
+		[
+			'BI_RLE4 top-down',
+			6,
+			-3,
+			4,
+			2,
+			pal16,
+			new Uint8Array([
+				0x04, 0x12, 0x00, 0x02, 0x34, 0x00,
+				0x00, 0x00,
+				0x00, 0x03, 0x56, 0x70,
+				0x00, 0x00,
+				0x06, 0x9a,
+				0x00, 0x01,
+			]),
+			null,
+		],
+	];
+
+	const scratchAddr = mem.heapAlloc(8192, true);
+	for (const [label, w, rawH, bpp, comp, pal, pix, bf] of cases) {
+		const { buf, bitsOffset } = buildDib(w, rawH, bpp, comp, pal, pix, bf);
+		mem.writeBytes(scratchAddr, buf);
+		compareBoth(`decodeDibBytes ${label}`, () => {
+			const s = gdi.decodeDibBytes(buf);
+			assert.ok(s);
+			return new Uint8Array(s.rgba);
+		});
+		compareBoth(`decodeDib ${label}`, () => {
+			const s = gdi.decodeDib(mem, scratchAddr, scratchAddr + bitsOffset, 0, 0);
+			assert.ok(s);
+			return new Uint8Array(s.rgba);
+		});
+	}
+
+	// syncDibSectionBitmap parity (32bpp ARGB preserving alpha + 16bpp RGB565 + 8bpp paletted)
+	const { hdc: hdcWin } = createTestDc(8, 8, rgbToColorRef(0, 0, 0));
+	const dibBits = mem.heapAlloc(256, true);
+	for (let i = 0; i < 64; i++) mem.u8[dibBits + i] = (i * 29 + 17) & 0xff;
+	const hDib32 = gdi.createBitmapFromSurface(createSurface(4, 4, 0), 32, dibBits, undefined, true);
+	const hDib16 = gdi.createBitmapFromSurface(createSurface(4, 4, 0), 16, dibBits, undefined, false, {
+		rMask: 0xf800,
+		gMask: 0x07e0,
+		bMask: 0x001f,
+	});
+	compareBoth('syncDibSectionBitmap 32bpp ARGB', () => {
+		assert.equal(gdi.syncDibSectionBitmap(hDib32, mem), true);
+		return new Uint8Array(gdi.getObject(hDib32).surface.rgba);
+	});
+	compareBoth('syncDibSectionBitmap 16bpp RGB565', () => {
+		assert.equal(gdi.syncDibSectionBitmap(hDib16, mem), true);
+		return new Uint8Array(gdi.getObject(hDib16).surface.rgba);
+	});
+
+	// drawIconSurface parity across DI_NORMAL/DI_MASK/DI_IMAGE, AND+XOR, 32bpp ARGB, scaling, and clipping
+	const colorIcon = createSurface(8, 8, 0);
+	const maskIcon = createSurface(8, 8, 0);
+	const argbIcon = createSurface(8, 8, 0);
+	for (let i = 0; i < 64; i++) {
+		const o = i * 4;
+		colorIcon.rgba[o] = (i * 19) & 0xff;
+		colorIcon.rgba[o + 1] = (i * 37) & 0xff;
+		colorIcon.rgba[o + 2] = (i * 53) & 0xff;
+		colorIcon.rgba[o + 3] = 255;
+		const m = i % 3 === 0 ? 0 : 255;
+		maskIcon.rgba[o] = m;
+		maskIcon.rgba[o + 1] = m;
+		maskIcon.rgba[o + 2] = m;
+		maskIcon.rgba[o + 3] = 255;
+		argbIcon.rgba[o] = (i * 23 + 10) & 0xff;
+		argbIcon.rgba[o + 1] = (i * 41 + 20) & 0xff;
+		argbIcon.rgba[o + 2] = (i * 67 + 30) & 0xff;
+		argbIcon.rgba[o + 3] = i % 5 === 0 ? 0 : i % 5 === 1 ? 255 : (i * 17) & 0xff;
+	}
+	for (const [label, cSurf, mSurf, expA, flags, dx, dy, dw, dh] of [
+		['AND+XOR DI_NORMAL scaled', colorIcon, maskIcon, false, 3, 2, 3, 12, 10],
+		['AND+XOR DI_MASK clipped', colorIcon, maskIcon, false, 1, -2, -2, 8, 8],
+		['AND+XOR DI_IMAGE', colorIcon, maskIcon, false, 2, 1, 1, 8, 8],
+		['32bpp ARGB DI_NORMAL scaled', argbIcon, null, true, 3, 1, 2, 11, 9],
+		['32bpp ARGB DI_MASK', argbIcon, null, true, 1, 0, 0, 8, 8],
+	]) {
+		compareBoth(`drawIconSurface ${label}`, () => {
+			const ctx = createTestDc(16, 16, rgbToColorRef(0x34, 0x56, 0x78));
+			assert.equal(ctx.gdi.drawIconSurface(ctx.hdc, dx, dy, dw, dh, cSurf, mSurf, expA, flags, 0), true);
+			return new Uint8Array(ctx.surface.rgba);
+		});
+	}
+
+	// Keep hdcWin referenced to silence unused-var concerns and restore default enabled state.
+	assert.ok(hdcWin !== 0);
+	setVibeHotEnabled(true);
+});

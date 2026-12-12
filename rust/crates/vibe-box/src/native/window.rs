@@ -145,6 +145,24 @@ pub fn forward_input(widget: &impl IsA<gtk::Widget>, key_target: &impl IsA<gtk::
 	key_target.as_ref().add_controller(keys);
 }
 
+pub fn sync_clipboard_from_gtk() {
+	if let Some(display) = gdk::Display::default() {
+		let cb = display.clipboard();
+		cb.read_text_async(None::<&gio::Cancellable>, |res| {
+			if let Ok(Some(text)) = res {
+				super::set_clipboard_cache(text.to_string());
+			}
+		});
+	}
+}
+
+pub fn write_clipboard_to_gtk(text: &str) {
+	super::set_clipboard_cache(text.to_string());
+	if let Some(display) = gdk::Display::default() {
+		display.clipboard().set_text(text);
+	}
+}
+
 pub fn run(mut spec: AppSpec) -> Result<(), String> {
 	gtk::init().map_err(|e| format!("GTK: {e}"))?;
 	let (etx, erx) = mpsc::channel::<AppEvent>();
@@ -169,6 +187,18 @@ pub fn run(mut spec: AppSpec) -> Result<(), String> {
 		pic.set_vexpand(true);
 		win.set_child(Some(&pic));
 		forward_input(&pic, &win, &a2, (0.0, 0.0));
+		win.connect_is_active_notify(|w| {
+			if w.is_active() {
+				sync_clipboard_from_gtk();
+			}
+		});
+		{
+			let a_fs = a2.clone();
+			win.connect_fullscreened_notify(move |w| {
+				a_fs.send(Input::FullscreenChanged(w.is_fullscreen()));
+			});
+		}
+		sync_clipboard_from_gtk();
 		let last = std::cell::Cell::new(0u64);
 		let size = std::cell::Cell::new((w as i32, h as i32));
 		let (a, rx, wn) = (a2.clone(), erx.clone(), win.clone());
@@ -182,6 +212,38 @@ pub fn run(mut spec: AppSpec) -> Result<(), String> {
 				match e {
 					AppEvent::Cursor(c) => pic.set_cursor_from_name(Some(if c == "auto" { "default" } else { &c })),
 					AppEvent::Title(t) => wn.set_title(Some(&t)),
+					AppEvent::Fullscreen(on) => {
+						if on {
+							wn.fullscreen();
+						} else {
+							wn.unfullscreen();
+						}
+						a.send(Input::FullscreenChanged(on));
+					}
+					AppEvent::PointerLock(_) => {
+						a.send(Input::PointerLockChanged(false));
+					}
+					AppEvent::Emit { name, json } => match name.as_str() {
+						"clipboard" => write_clipboard_to_gtk(&json),
+						"win.minimize" => wn.minimize(),
+						"win.maximize" => {
+							if json == "false" {
+								wn.unmaximize();
+							} else {
+								wn.maximize();
+							}
+						}
+						"win.fullscreen" => {
+							if json == "false" {
+								wn.unfullscreen();
+							} else {
+								wn.fullscreen();
+							}
+						}
+						"win.close" => wn.close(),
+						"win.title" => wn.set_title(Some(&json)),
+						_ => {}
+					},
 					AppEvent::Exited(err) => {
 						if let Some(e) = err {
 							eprintln!("vibebox native: {e}");

@@ -957,9 +957,13 @@ const canvasSize = (c) => [Number(vn.getAttr(c._id, 'width') ?? 300) || 0, Numbe
 const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
 const ap = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 class CanvasGradient {
-	constructor() { this.stops = []; }
-	addColorStop(o, c) { this.stops.push([o, c]); }
-	get _color() { return this.stops.length ? this.stops[Math.floor(this.stops.length / 2)][1] : 'transparent'; }
+	constructor(kind = 0, coords = [0, 0, 1, 0]) { this._kind = kind; this._coords = coords.map(Number); this.stops = []; }
+	addColorStop(o, c) { this.stops.push([Number(o), String(c)]); }
+	_pack() {
+		const out = [this._kind, ...this._coords];
+		for (const [o, c] of this.stops) out.push(o, c);
+		return out;
+	}
 }
 class CanvasPattern { setTransform() {} }
 class ImageData {
@@ -1033,7 +1037,7 @@ class Path2D {
 	}
 	addPath(p) { this._c.push(...p._c); }
 }
-const colorOf = (s) => (s instanceof CanvasGradient ? s._color : typeof s === 'string' ? s : '#000');
+const paintOf = (s) => (s instanceof CanvasGradient ? s._pack() : typeof s === 'string' ? s : '#000');
 class CanvasRenderingContext2D {
 	constructor(canvas) {
 		this.canvas = canvas;
@@ -1042,9 +1046,9 @@ class CanvasRenderingContext2D {
 		this._path = new Path2D();
 	}
 	get _id() { return this.canvas._id; }
-	save() { this._stack.push(Object.assign({}, this._s, { m: this._s.m.slice() })); }
-	restore() { if (this._stack.length) this._s = this._stack.pop(); }
-	reset() { this._stack = []; this.canvas.width = this.canvas.width; }
+	save() { this._stack.push(Object.assign({}, this._s, { m: this._s.m.slice(), dash: this._s.dash.slice() })); vn.cvSave(this._id); }
+	restore() { if (this._stack.length) { this._s = this._stack.pop(); vn.cvRestore(this._id); } }
+	reset() { this._stack = []; vn.cvResetClip(this._id); this.canvas.width = this.canvas.width; }
 	setTransform(a, b, c, d, e, f) { if (typeof a === 'object' && a) { this._s.m = [a.a ?? a.m11 ?? 1, a.b ?? 0, a.c ?? 0, a.d ?? 1, a.e ?? 0, a.f ?? 0]; } else this._s.m = [a, b, c, d, e, f].map(Number); }
 	resetTransform() { this._s.m = [1, 0, 0, 1, 0, 0]; }
 	getTransform() { const [a, b, c, d, e, f] = this._s.m; return { a, b, c, d, e, f, m11: a, m12: b, m21: c, m22: d, m41: e, m42: f, is2D: true, isIdentity: a === 1 && !b && !c && d === 1 && !e && !f }; }
@@ -1052,7 +1056,7 @@ class CanvasRenderingContext2D {
 	translate(x, y) { this.transform(1, 0, 0, 1, x, y); }
 	scale(x, y) { this.transform(x, 0, 0, y, 0, 0); }
 	rotate(a) { const c = Math.cos(a), s = Math.sin(a); this.transform(c, s, -s, c, 0, 0); }
-	fillRect(x, y, w, h) { vn.cvFillRect(this._id, x, y, w, h, colorOf(this._s.fillStyle), this._s.m, this._s.globalAlpha, this._s.globalCompositeOperation); }
+	fillRect(x, y, w, h) { vn.cvFillRect(this._id, x, y, w, h, paintOf(this._s.fillStyle), this._s.m, this._s.globalAlpha, this._s.globalCompositeOperation); }
 	clearRect(x, y, w, h) { vn.cvClearRect(this._id, x, y, w, h, this._s.m); }
 	strokeRect(x, y, w, h) { const p = new Path2D(); p.rect(x, y, w, h); this.stroke(p); }
 	beginPath() { this._path = new Path2D(); }
@@ -1078,29 +1082,35 @@ class CanvasRenderingContext2D {
 	fill(a, b) {
 		const p = a instanceof Path2D ? a : this._path;
 		const rule = typeof a === 'string' ? a : b;
-		vn.cvPath(this._id, this._dev(p), colorOf(this._s.fillStyle), true, rule === 'evenodd', 0, this._s.globalAlpha, this._s.globalCompositeOperation);
+		vn.cvPath(this._id, this._dev(p), paintOf(this._s.fillStyle), true, rule === 'evenodd', 0, this._s.globalAlpha, this._s.globalCompositeOperation, this._s.m, this._s.lineCap, this._s.lineJoin, this._s.miterLimit, this._s.dash, this._s.lineDashOffset);
 	}
 	stroke(a) {
 		const p = a instanceof Path2D ? a : this._path;
 		const m = this._s.m;
-		const lw = this._s.lineWidth * Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
-		vn.cvPath(this._id, this._dev(p), colorOf(this._s.strokeStyle), false, false, lw, this._s.globalAlpha, this._s.globalCompositeOperation);
+		const scale = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+		const lw = this._s.lineWidth * scale;
+		const dash = this._s.dash.length ? this._s.dash.map((v) => v * scale) : this._s.dash;
+		vn.cvPath(this._id, this._dev(p), paintOf(this._s.strokeStyle), false, false, lw, this._s.globalAlpha, this._s.globalCompositeOperation, this._s.m, this._s.lineCap, this._s.lineJoin, this._s.miterLimit, dash, this._s.lineDashOffset * scale);
 	}
-	clip() {}
+	clip(a, b) {
+		const p = a instanceof Path2D ? a : this._path;
+		const rule = typeof a === 'string' ? a : b;
+		vn.cvClip(this._id, this._dev(p), rule === 'evenodd');
+	}
 	isPointInPath() { return false; }
 	isPointInStroke() { return false; }
-	setLineDash(d) { this._s.dash = d; }
-	getLineDash() { return this._s.dash; }
-	fillText(t, x, y) { vn.cvText(this._id, String(t), x, y, this._s.font, colorOf(this._s.fillStyle), this._align(), this._s.textBaseline, this._s.m, this._s.globalAlpha, this._s.globalCompositeOperation); }
-	strokeText(t, x, y) { vn.cvText(this._id, String(t), x, y, this._s.font, colorOf(this._s.strokeStyle), this._align(), this._s.textBaseline, this._s.m, this._s.globalAlpha, this._s.globalCompositeOperation); }
+	setLineDash(d) { this._s.dash = Array.isArray(d) ? d.map(Number).filter((x) => Number.isFinite(x) && x >= 0) : []; }
+	getLineDash() { return this._s.dash.slice(); }
+	fillText(t, x, y) { vn.cvText(this._id, String(t), x, y, this._s.font, paintOf(this._s.fillStyle), this._align(), this._s.textBaseline, this._s.m, this._s.globalAlpha, this._s.globalCompositeOperation); }
+	strokeText(t, x, y) { vn.cvText(this._id, String(t), x, y, this._s.font, paintOf(this._s.strokeStyle), this._align(), this._s.textBaseline, this._s.m, this._s.globalAlpha, this._s.globalCompositeOperation); }
 	_align() { const a = this._s.textAlign; return a === 'start' ? 'left' : a === 'end' ? 'right' : a; }
 	measureText(t) {
 		const [w, a, d] = vn.measure(String(t), this._s.font);
 		return { width: w, actualBoundingBoxLeft: 0, actualBoundingBoxRight: w, actualBoundingBoxAscent: a, actualBoundingBoxDescent: d, fontBoundingBoxAscent: a, fontBoundingBoxDescent: d, emHeightAscent: a, emHeightDescent: d, alphabeticBaseline: 0, hangingBaseline: a * 0.8, ideographicBaseline: -d };
 	}
-	createLinearGradient() { return new CanvasGradient(); }
-	createRadialGradient() { return new CanvasGradient(); }
-	createConicGradient() { return new CanvasGradient(); }
+	createLinearGradient(x0, y0, x1, y1) { return new CanvasGradient(0, [x0, y0, x1, y1]); }
+	createRadialGradient(x0, y0, r0, x1, y1, r1) { return new CanvasGradient(1, [x0, y0, r0, x1, y1, r1]); }
+	createConicGradient(angle, x, y) { return new CanvasGradient(0, [x, y, x + Math.cos(angle), y + Math.sin(angle)]); }
 	createPattern() { return new CanvasPattern(); }
 	createImageData(w, h) { if (w instanceof ImageData) return new ImageData(w.width, w.height); return new ImageData(Math.abs(w), Math.abs(h)); }
 	getImageData(x, y, w, h) { const b = vn.cvGet(this._id, x, y, w, h); return new ImageData(new Uint8ClampedArray(b.buffer, b.byteOffset, b.byteLength), w, h); }
@@ -1135,8 +1145,19 @@ class HTMLCanvasElement extends HTMLElement {
 		this._ensure();
 		return this._ctx2d;
 	}
-	toDataURL() { return 'data:,'; }
-	toBlob(cb) { setTimeout(() => cb(null), 0); }
+	toDataURL() {
+		this._ensure();
+		const b = vn.cvToPng(this._id);
+		if (!b || !b.length) return 'data:,';
+		let s = '';
+		for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+		return 'data:image/png;base64,' + G.btoa(s);
+	}
+	toBlob(cb) {
+		this._ensure();
+		const b = vn.cvToPng(this._id);
+		setTimeout(() => cb(b && b.length ? new Blob([b], { type: 'image/png' }) : null), 0);
+	}
 	transferControlToOffscreen() { this._ensure(); return this; }
 	captureStream() { return null; }
 }
@@ -1785,7 +1806,7 @@ G.navigator = {
 	platform: 'Linux x86_64', language: 'en-US', languages: ['en-US', 'en'], onLine: true, cookieEnabled: false,
 	hardwareConcurrency: cores, deviceMemory: 8, maxTouchPoints: 0, webdriver: false, pdfViewerEnabled: false,
 	userAgentData: { brands: [{ brand: 'vibeNative', version: '1' }], mobile: false, platform: 'Linux', getHighEntropyValues: () => Promise.resolve({}) },
-	clipboard: { _t: '', writeText(t) { this._t = String(t); vn.emit('clipboard', this._t); return Promise.resolve(); }, readText() { return Promise.resolve(this._t); }, write() { return Promise.resolve(); }, read() { return Promise.resolve([]); } },
+	clipboard: { writeText(t) { vn.clipboardSet(String(t)); return Promise.resolve(); }, readText() { return Promise.resolve(vn.clipboardGet()); }, write() { return Promise.resolve(); }, read() { return Promise.resolve([]); } },
 	storage: { estimate: () => Promise.resolve({ quota: 1 << 30, usage: 0 }), persist: () => Promise.resolve(true), persisted: () => Promise.resolve(true) },
 	permissions: { query: () => Promise.resolve({ state: 'granted', addEventListener() {} }) },
 	mediaDevices: { getUserMedia: () => Promise.reject(new DOMException('no media devices', 'NotFoundError')), enumerateDevices: () => Promise.resolve([]), addEventListener() {} },

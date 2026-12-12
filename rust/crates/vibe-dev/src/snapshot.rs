@@ -87,3 +87,83 @@ pub fn bytes(v: &Value, k: &str) -> Vec<u8> {
 pub fn u32s(v: &Value, k: &str) -> Vec<u32> {
 	v[k].as_array().map(|a| a.iter().map(|x| x.as_u64().unwrap_or(0) as u32).collect()).unwrap_or_default()
 }
+
+fn push_nonzero_pages(out: &mut Vec<u8>, buf: &[u8]) {
+	let n_pages = buf.len() / PAGE;
+	let mut non_zero = Vec::new();
+	for idx in 0..n_pages {
+		let page = &buf[idx * PAGE..(idx + 1) * PAGE];
+		if page.iter().any(|&b| b != 0) {
+			non_zero.push(idx as u32);
+		}
+	}
+	out.extend_from_slice(&(non_zero.len() as u32).to_le_bytes());
+	for idx in non_zero {
+		out.extend_from_slice(&idx.to_le_bytes());
+		let off = idx as usize * PAGE;
+		out.extend_from_slice(&buf[off..off + PAGE]);
+	}
+}
+
+/// Serializes metadata JSON, guest RAM, SVGA VRAM, and the 4 VGA planes into VDS1 format,
+/// skipping all-zero 4 KiB pages (matching src/dos/snapshot.ts).
+pub fn serialize(meta: &Value, ram: &[u8], vram: &[u8], vga_planes: &[Vec<u8>; 4]) -> Result<Vec<u8>, String> {
+	let meta_bytes = serde_json::to_vec(meta).map_err(|e| format!("serialize metadata JSON: {}", e))?;
+	let mut out = Vec::with_capacity(12 + meta_bytes.len() + 12);
+	out.extend_from_slice(b"VDS1");
+	out.extend_from_slice(&1u32.to_le_bytes());
+	out.extend_from_slice(&(meta_bytes.len() as u32).to_le_bytes());
+	out.extend_from_slice(&meta_bytes);
+	push_nonzero_pages(&mut out, ram);
+	push_nonzero_pages(&mut out, vram);
+
+	let mut vga_pages = Vec::new();
+	for (plane, buf) in vga_planes.iter().enumerate() {
+		let subs = buf.len() / PAGE;
+		for sub in 0..subs {
+			let page = &buf[sub * PAGE..(sub + 1) * PAGE];
+			if page.iter().any(|&b| b != 0) {
+				vga_pages.push(((plane as u32) << 4 | sub as u32, page));
+			}
+		}
+	}
+	out.extend_from_slice(&(vga_pages.len() as u32).to_le_bytes());
+	for (idx, page) in vga_pages {
+		out.extend_from_slice(&idx.to_le_bytes());
+		out.extend_from_slice(page);
+	}
+	Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use serde_json::json;
+
+	#[test]
+	fn vds1_serialize_and_parse_roundtrip() {
+		let meta = json!({ "version": 1, "test": "ok" });
+		let mut ram = vec![0u8; PAGE * 4];
+		ram[PAGE + 7] = 0xAB;
+		ram[PAGE * 3 + 4095] = 0xCD;
+		let mut vram = vec![0u8; PAGE * 2];
+		vram[0] = 0x55;
+		let mut planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+		planes[2][PAGE * 3 + 10] = 0xEF;
+
+		let bytes = serialize(&meta, &ram, &vram, &planes).unwrap();
+		let snap = parse(&bytes).unwrap();
+		assert_eq!(snap.meta["test"], "ok");
+		assert_eq!(snap.ram.len(), 2);
+		assert_eq!(snap.ram[0].0, 1);
+		assert_eq!(snap.ram[0].1[7], 0xAB);
+		assert_eq!(snap.ram[1].0, 3);
+		assert_eq!(snap.ram[1].1[4095], 0xCD);
+		assert_eq!(snap.vram.len(), 1);
+		assert_eq!(snap.vram[0].0, 0);
+		assert_eq!(snap.vram[0].1[0], 0x55);
+		assert_eq!(snap.vga_planes.len(), 1);
+		assert_eq!(snap.vga_planes[0].0, (2 << 4) | 3);
+		assert_eq!(snap.vga_planes[0].1[10], 0xEF);
+	}
+}

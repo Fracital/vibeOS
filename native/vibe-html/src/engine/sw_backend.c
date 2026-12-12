@@ -52,7 +52,7 @@ typedef struct {
     int sc_on;
     float sc[4];
     uint8_t *mask;
-    int mx, my, mw;
+    int mx, my, mw, mh;
 } ClipState;
 
 typedef struct {
@@ -254,13 +254,24 @@ static void target_free(Target *t) {
 // Integer scissor box of the current clip, inside the target: x0, y0, x1, y1 (exclusive).
 static void clip_box(const SwBackend *b, int out[4]) {
     out[0] = 0; out[1] = 0; out[2] = b->target.w; out[3] = b->target.h;
-    if (!b->clip.sc_on) return;
-    const int x0 = (int) floorf(b->clip.sc[0]), y0 = (int) floorf(b->clip.sc[1]);
-    const int x1 = (int) ceilf(b->clip.sc[2]), y1 = (int) ceilf(b->clip.sc[3]);
-    if (x0 > out[0]) out[0] = x0;
-    if (y0 > out[1]) out[1] = y0;
-    if (x1 < out[2]) out[2] = x1;
-    if (y1 < out[3]) out[3] = y1;
+    if (b->clip.sc_on) {
+        if (b->clip.sc[2] <= b->clip.sc[0] || b->clip.sc[3] <= b->clip.sc[1]) {
+            out[2] = out[0]; out[3] = out[1];
+            return;
+        }
+        const int x0 = (int) floorf(b->clip.sc[0]), y0 = (int) floorf(b->clip.sc[1]);
+        const int x1 = (int) ceilf(b->clip.sc[2]), y1 = (int) ceilf(b->clip.sc[3]);
+        if (x0 > out[0]) out[0] = x0;
+        if (y0 > out[1]) out[1] = y0;
+        if (x1 < out[2]) out[2] = x1;
+        if (y1 < out[3]) out[3] = y1;
+    }
+    if (b->clip.mask) {
+        if (b->clip.mx > out[0]) out[0] = b->clip.mx;
+        if (b->clip.my > out[1]) out[1] = b->clip.my;
+        if (b->clip.mx + b->clip.mw < out[2]) out[2] = b->clip.mx + b->clip.mw;
+        if (b->clip.my + b->clip.mh < out[3]) out[3] = b->clip.my + b->clip.mh;
+    }
     if (out[2] < out[0]) out[2] = out[0];
     if (out[3] < out[1]) out[3] = out[1];
 }
@@ -1216,6 +1227,7 @@ static void clip_apply_mask(SwBackend *b, ClipFrame *f, CovFn fn, SpanFn span, c
     b->clip.mx = box[0];
     b->clip.my = box[1];
     b->clip.mw = bw;
+    b->clip.mh = bh;
 }
 
 typedef struct {

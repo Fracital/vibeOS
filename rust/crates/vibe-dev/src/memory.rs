@@ -105,6 +105,18 @@ impl Pic {
 		self.icw4_needed = flag(v, "icw4Needed");
 		self.read_isr = flag(v, "readIsr");
 	}
+
+	pub fn export(&self) -> Value {
+		serde_json::json!({
+			"imr": self.imr,
+			"irr": self.irr,
+			"isr": self.isr,
+			"vectorBase": self.vector_base,
+			"icwStep": self.icw_step,
+			"icw4Needed": self.icw4_needed,
+			"readIsr": self.read_isr,
+		})
+	}
 }
 
 #[derive(Clone, Debug)]
@@ -253,6 +265,25 @@ impl Pit {
 				c.write_high = flag(s, "writeHigh");
 			}
 		}
+	}
+
+	pub fn export(&self) -> Value {
+		let channels: Vec<Value> = self
+			.ch
+			.iter()
+			.map(|c| {
+				serde_json::json!({
+					"reload": c.reload,
+					"count": c.count,
+					"mode": c.mode,
+					"accessMode": c.access,
+					"latched": c.latched,
+					"readHigh": c.read_high,
+					"writeHigh": c.write_high,
+				})
+			})
+			.collect();
+		serde_json::json!({ "channels": channels })
 	}
 }
 
@@ -1121,5 +1152,48 @@ impl Chipset {
 		for i in 0..4 {
 			self.fdc_cyl[i] = *cyl.get(i).unwrap_or(&0);
 		}
+	}
+
+	pub fn export(&self, ram_size: usize) -> Value {
+		let kbd_queue: Vec<Value> = self.kbd_queue.iter().map(|e| serde_json::json!({ "byte": e.byte, "isAux": e.aux })).collect();
+		let sense: Vec<Value> = self.fdc_sense.iter().map(|&(a, b)| serde_json::json!([a, b])).collect();
+		serde_json::json!({
+			"ramSize": ram_size,
+			"a20Enabled": self.a20,
+			"picMaster": self.pic[0].export(),
+			"picSlave": self.pic[1].export(),
+			"pit": self.pit.export(),
+			"kbd": {
+				"queue": kbd_queue,
+				"lastByte": self.kbd_last,
+				"lastIsAux": self.kbd_last_aux,
+				"pendingCommand": self.kbd_pending,
+				"expectParam": self.kbd_expect,
+				"commandByte": self.kbd_command,
+				"auxEnabled": self.aux_enabled,
+				"auxReporting": self.aux_reporting,
+				"auxSampleRate": self.aux_sample_rate,
+				"auxResolution": self.aux_resolution,
+				"auxScaling21": self.aux_scaling21,
+				"auxRemoteMode": self.aux_remote,
+				"auxExpectParam": self.aux_expect,
+				"auxButtons": self.aux_buttons,
+				"auxDeviceId": self.aux_device_id,
+			},
+			"port61": self.port61,
+			"refreshToggle": self.refresh,
+			"cmosIndex": self.cmos_index,
+			"cmosRam": self.cmos.to_vec(),
+			"fdc": {
+				"dor": self.fdc_dor,
+				"ccr": self.fdc_ccr,
+				"cmd": self.fdc_cmd,
+				"paramExpected": self.fdc_param_expected,
+				"params": self.fdc_params,
+				"result": self.fdc_result.iter().copied().collect::<Vec<u8>>(),
+				"senseQueue": sense,
+				"cyl": self.fdc_cyl.to_vec(),
+			},
+		})
 	}
 }

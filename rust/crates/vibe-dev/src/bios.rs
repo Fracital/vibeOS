@@ -184,6 +184,27 @@ impl Bios {
 		}
 	}
 
+	pub fn export_state(&self) -> Value {
+		serde_json::json!({
+			"lastDiskStatus": self.last_disk_status,
+			"currentVbeMode": self.current_vbe_mode,
+			"consoleOutput": self.console_output,
+			"ps2HandlerSeg": self.ps2_handler_seg,
+			"ps2HandlerOff": self.ps2_handler_off,
+			"ps2PacketSize": self.ps2_packet_size,
+			"ps2PacketBuf": self.ps2_packet_buf,
+			"mouse": {
+				"x": self.mouse.x,
+				"y": self.mouse.y,
+				"buttons": self.mouse.buttons,
+				"minX": self.mouse.min_x,
+				"maxX": self.mouse.max_x,
+				"minY": self.mouse.min_y,
+				"maxY": self.mouse.max_y,
+			},
+		})
+	}
+
 	/// The INT 74h ROM stub of bios.ts, rewritten on every restore as PcBios.importState does:
 	/// states saved before its EOI-ordering fix carry a stub that sends EOI and calls the HLE
 	/// callback without reading 0x64/0x60 first, so the 8042 queue fills, the guest's mouse
