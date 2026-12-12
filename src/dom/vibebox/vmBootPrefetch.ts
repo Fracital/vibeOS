@@ -282,9 +282,36 @@ export interface VmPrefetchOptions {
 	capMb?: number;
 }
 
+let wasmPrewarmPromise: Promise<void> | null = null;
+
+// Pre-warms vibe-hot.wasm and vibe-core-mt.wasm / vibe-core.wasm compilation off the main
+// thread via WebAssembly.compileStreaming, plus the working-sets catalog, so the first VM
+// launch skips network fetch and WASM compilation.
+export function prewarmVibeBoxWasm(): Promise<void> {
+	if (wasmPrewarmPromise) return wasmPrewarmPromise;
+	if (
+		typeof fetch !== 'function' ||
+		typeof WebAssembly !== 'object' ||
+		typeof location === 'undefined' ||
+		!/^https?:/.test(location.protocol)
+	) {
+		return Promise.resolve();
+	}
+	wasmPrewarmPromise = Promise.all([
+		import('./vibeRustEngine').then((mod) => mod.prewarmRustWasm()),
+		loadWorkingSets(),
+	])
+		.then(() => undefined)
+		.catch(() => {
+			wasmPrewarmPromise = null;
+		});
+	return wasmPrewarmPromise;
+}
+
 let groupSerial = 0;
 
 export function startVmAssetPrefetch(vm: VmConfig, options: VmPrefetchOptions): VmPrefetchHandle {
+	void prewarmVibeBoxWasm();
 	const scheduler = vmAssetScheduler();
 	const group = `${vm.id}:${options.stage}:${++groupSerial}`;
 	const capMb =
@@ -352,20 +379,23 @@ export function startVmAssetPrefetch(vm: VmConfig, options: VmPrefetchOptions): 
 	};
 }
 
-// on select or hover: warm the snapshot cache and the first part of the working set
+// on select or hover: warm WASM compilation, the .vds.br snapshot cache, the .vext map
+// and the first part of the working set concurrently without blocking the main thread
 let selectHandle: VmPrefetchHandle | null = null;
-let selectVmId: string | null = null;
+let selectVmKey: string | null = null;
 
 export function prefetchSelectedVm(
 	vm: VmConfig | undefined,
 	resume: boolean,
 	prefetchSnapshot: (url: string) => void
 ): void {
-	if (vm?.id === selectVmId) return;
+	const nextKey = vm ? `${vm.id}:${resume ? 'resume' : 'cold'}` : null;
+	if (nextKey === selectVmKey) return;
 	selectHandle?.abort();
 	selectHandle = null;
-	selectVmId = vm?.id ?? null;
+	selectVmKey = nextKey;
 	if (!vm || vm.engine !== 'vibedos') return;
+	void prewarmVibeBoxWasm();
 	if (resume && vm.stateImageUrl) prefetchSnapshot(vm.stateImageUrl);
 	selectHandle = startVmAssetPrefetch(vm, { mode: resume ? 'resume' : 'cold', stage: 'select' });
 }

@@ -314,15 +314,15 @@ import { nativeEnabled } from '../dom/variant';
 			})();
 		</script>
 		<noscript>vibeOS needs JavaScript to run the desktop.</noscript>
-		<!-- Keep the original vendored browser transports and x86 emulator available for apps.
-		     Load deferred at low priority so they never contend with boot bandwidth or parse time. -->
-		<script is:inline src="/scripts/net/libcurl.js" defer fetchpriority="low"></script>
-		<script is:inline src="/scripts/stomp/Controller.js" defer fetchpriority="low"></script>
-		<script is:inline src="/scripts/v86/libv86.js" defer fetchpriority="low"></script>
 		<script>
 			import '../dom/page.css';
 			import { bootDesktop } from '../dom/desktop';
 			bootDesktop();
 		</script>
+		<!-- Keep the original vendored browser transports and x86 emulator available for apps.
+		     Load deferred at low priority after the desktop module so they never block bootDesktop(). -->
+		<script is:inline src="/scripts/net/libcurl.js" defer fetchpriority="low"></script>
+		<script is:inline src="/scripts/stomp/Controller.js" defer fetchpriority="low"></script>
+		<script is:inline src="/scripts/v86/libv86.js" defer fetchpriority="low"></script>
 	</body>
 </html>

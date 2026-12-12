@@ -314,10 +314,22 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	const panelSizeObserver = new ResizeObserver(schedulePanelOcclusion);
 	panelSizeObserver.observe(panel);
 	window.addEventListener('resize',schedulePanelOcclusion);
+	const scheduleIdleAfterPaint = (task: () => void, timeout = 1500, fallbackDelay = 0): void => {
+		const schedule = (): void => {
+			const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+				.requestIdleCallback;
+			if(typeof ric === 'function')ric(task, {timeout});
+			else window.setTimeout(task, fallbackDelay);
+		};
+		if(typeof requestAnimationFrame === 'function')requestAnimationFrame(schedule);
+		else schedule();
+	};
 	let mouseSettings = readMouseSettings();
 	applyMouseSettings(root, mouseSettings);
-	initCursorTheme();
-	installPointerLockCursor();
+	scheduleIdleAfterPaint(() => {
+		initCursorTheme();
+		installPointerLockCursor();
+	}, 800, 0);
 	window.addEventListener('vibeos:mouse-changed', () => {
 		mouseSettings = readMouseSettings();
 		applyMouseSettings(root, mouseSettings);
@@ -2178,11 +2190,13 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	});
 	gtkWmLayoutChanged = () => gtkWm.layoutChanged();
 
-	mountDesktopIcons({
-		host: root,
-		api,
-		openFileManager(path){openFileManager(api,path);},
-	});
+	scheduleIdleAfterPaint(() => {
+		mountDesktopIcons({
+			host: root,
+			api,
+			openFileManager(path){openFileManager(api,path);},
+		});
+	}, 500, 0);
 
 	// the applications folder (src/dom/appRegistry.ts): vibeOS's applications
 	// are .desktop files that every menu, launcher and shortcut starts by id
@@ -2212,7 +2226,6 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 
 	// the XFCE applications menu of the applications folder
 	const readApplications = (): AppEntry[] => menuAppEntries();
-	let applications = readApplications();
 	const buildRow = (entry: AppEntry): HTMLElement => {
 		if(entry.separator){
 			const separator = create('div', 'vo-menu-separator');
@@ -2226,6 +2239,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		if(entry.description)item.title = entry.description;
 		const picture = create('img');
 		picture.alt = '';
+		picture.loading = 'lazy';
+		picture.decoding = 'async';
 		setIconImage(picture, entry.iconName ?? entry.icon);
 		const showGeneric = xfconf.getProperty('xfce4-panel', '/plugins/plugin-1/show-generic-names');
 		const label = create('span', '', showGeneric && entry.genericName ? entry.genericName : entry.label);
@@ -2282,20 +2297,13 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}
 		return row;
 	};
-	const renderApplicationMenu = () => {
-		applications = readApplications();
-		applicationMenu.replaceChildren(...applications.map(buildRow));
-	};
-	refreshApplicationMenu = renderApplicationMenu;
-	renderApplicationMenu();
-	const applyApplicationsMenuSettings = () => {
+	let applicationMenuDirty = true;
+	let applicationMenuTimer = 0;
+	const applyLauncherButtonSettings = () => {
 		const channel = 'xfce4-panel';
 		const icon = xfconf.getProperty(channel, '/plugins/plugin-1/button-icon');
 		const title = xfconf.getProperty(channel, '/plugins/plugin-1/button-title');
 		const showTitle = xfconf.getProperty(channel, '/plugins/plugin-1/show-button-title');
-		const showIcons = xfconf.getProperty(channel, '/plugins/plugin-1/show-menu-icons');
-		const showTooltips = xfconf.getProperty(channel, '/plugins/plugin-1/show-tooltips');
-		const genericNames = xfconf.getProperty(channel, '/plugins/plugin-1/show-generic-names');
 		launcherImage.src = iconUrl(icon);
 		launcherCaption.textContent = title;
 		launcherCaption.hidden = !showTitle;
@@ -2305,21 +2313,57 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		// title, or a square of the panel row without the title
 		launcher.style.width = showTitle ? 'auto' : 'var(--vo-panel-row-size, 26px)';
 		launcher.style.minWidth = '';
+	};
+	const applyMenuItemSettings = () => {
+		const channel = 'xfce4-panel';
+		const showIcons = xfconf.getProperty(channel, '/plugins/plugin-1/show-menu-icons');
+		const showTooltips = xfconf.getProperty(channel, '/plugins/plugin-1/show-tooltips');
+		const genericNames = xfconf.getProperty(channel, '/plugins/plugin-1/show-generic-names');
 		applicationMenu.classList.toggle('vo-hide-menu-icons', !showIcons);
 		applicationMenu.classList.toggle('vo-hide-menu-tooltips', !showTooltips);
 		applicationMenu.classList.toggle('vo-show-generic-names', genericNames);
-		for(const item of applicationMenu.querySelectorAll<HTMLElement>('.vo-menu-item')){
-			if(!showTooltips)item.removeAttribute('title');
+		if(!showTooltips){
+			for(const item of applicationMenu.querySelectorAll<HTMLElement>('.vo-menu-item')){
+				item.removeAttribute('title');
+			}
 		}
 	};
-	applyApplicationsMenuSettings();
+	const renderApplicationMenu = () => {
+		applicationMenuDirty = false;
+		if(applicationMenuTimer){
+			window.clearTimeout(applicationMenuTimer);
+			applicationMenuTimer = 0;
+		}
+		applicationMenu.replaceChildren(...readApplications().map(buildRow));
+		applyMenuItemSettings();
+	};
+	const scheduleApplicationMenuRender = () => {
+		if(!applicationMenu.hidden){
+			renderApplicationMenu();
+			return;
+		}
+		applicationMenuDirty = true;
+		if(applicationMenuTimer)return;
+		applicationMenuTimer = window.setTimeout(() => {
+			applicationMenuTimer = 0;
+			if(applicationMenuDirty)renderApplicationMenu();
+		}, 0);
+	};
+	const applyApplicationsMenuSettings = () => {
+		applyLauncherButtonSettings();
+		if(!applicationMenuDirty)applyMenuItemSettings();
+	};
+	refreshApplicationMenu = scheduleApplicationMenuRender;
+	applyLauncherButtonSettings();
+	scheduleIdleAfterPaint(() => {
+		if(applicationMenuDirty)renderApplicationMenu();
+	}, 250, 0);
 	onApplicationsChanged(() => {
-		renderApplicationMenu();
-		applyApplicationsMenuSettings();
+		scheduleApplicationMenuRender();
 	});
 	xfconf.subscribe(() => {
-		renderApplicationMenu();
-		applyApplicationsMenuSettings();
+		applyLauncherButtonSettings();
+		scheduleApplicationMenuRender();
 	}, {channel: 'xfce4-panel'});
 	// Open the menu beside the Applications Menu button on whichever panel and
 	// edge holds it, measured from the panel's untransformed geometry.
@@ -2353,6 +2397,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}
 	};
 	const setMenu = (open: boolean) => {
+		if(open && applicationMenuDirty)renderApplicationMenu();
 		applicationMenu.hidden = !open;
 		document.body.classList.toggle('vo-desktop-menu-open', open);
 		if(open)placeApplicationMenu();
@@ -3041,14 +3086,34 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			console.warn('vibeOS: native shell startup failed; keeping the legacy shell', error);
 		}
 	};
-	if(nativeEnabled)void bootNativeShell();
+	// Pre-warm vibe-hot.wasm and vibe-core-mt.wasm / vibe-core.wasm during browser idle time
+	// right after the desktop renders so the first VM launch skips WASM fetch and compilation.
+	let vibeBoxWasmScheduled = false;
+	const scheduleVibeBoxWasmWarm = (): void => {
+		if(vibeBoxWasmScheduled)return;
+		vibeBoxWasmScheduled = true;
+		scheduleIdleAfterPaint(() => {
+			void import('./vibebox/vmBootPrefetch')
+				.then((mod) => mod.prewarmVibeBoxWasm())
+				.catch(() => { vibeBoxWasmScheduled = false; });
+		}, 3000, 800);
+	};
+	if(nativeEnabled){
+		window.addEventListener('vibeos:shell-native', scheduleVibeBoxWasmWarm, {once: true});
+		window.addEventListener('vibeos:shell-ready', scheduleVibeBoxWasmWarm, {once: true});
+		void bootNativeShell().finally(scheduleVibeBoxWasmWarm);
+	}else{
+		scheduleVibeBoxWasmWarm();
+	}
 	// an embedding host opens the desktop on its own tabs, not on the welcome screen
 	if(!host){
 		bootWelcome(api);
-		mountDesktopSpotlight({
-			host: root,
-			openUrl: (url) => api.openBrowser(url),
-		});
+		scheduleIdleAfterPaint(() => {
+			mountDesktopSpotlight({
+				host: root,
+				openUrl: (url) => api.openBrowser(url),
+			});
+		}, 1200, 100);
 	}
 	return api;
 }

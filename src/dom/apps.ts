@@ -3829,8 +3829,22 @@ export function registerApplications(api: DesktopAPI): void {
 	setVibeosApplications(vibeosApplications(api));
 	window.addEventListener('vibeos:apps-changed', refresh);
 	if (nativeEnabled) void installNativeApplications(api);
-	// Index the 103-app portable catalog into the vibeOS rootfs asynchronously on startup.
-	void getKernel()
-		.then((k) => seedPortableAppIndexToRootfs(k.fs))
-		.catch(() => {});
+	// Defer indexing the 103-app portable catalog into the vibeOS rootfs until after
+	// first desktop paint and browser idle so startup never contends with the fetch or FS write.
+	const seedPortableIndex = (): void => {
+		void getKernel()
+			.then((k) => seedPortableAppIndexToRootfs(k.fs))
+			.catch(() => {});
+	};
+	const scheduleIdleSeed = (): void => {
+		const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+			.requestIdleCallback;
+		if (typeof ric === 'function') ric(seedPortableIndex, { timeout: 4000 });
+		else window.setTimeout(seedPortableIndex, 1500);
+	};
+	if (typeof requestAnimationFrame === 'function') {
+		requestAnimationFrame(scheduleIdleSeed);
+	} else {
+		scheduleIdleSeed();
+	}
 }
