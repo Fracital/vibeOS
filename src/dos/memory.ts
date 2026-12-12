@@ -476,6 +476,11 @@ export class DosMemory {
 	private auxEnabled = false;
 	private auxReporting = false;
 	private auxSampleRate = 100;
+	// IntelliMouse: the sample rates 200, 100, 80 set in a row switch the mouse to device ID 3,
+	// which adds a fourth packet byte with the wheel movement; Windows i8042prt and every
+	// other PS/2 wheel driver probe for it this way and fall back to 3 bytes on ID 0
+	private auxDeviceId = 0;
+	private auxRateHistory: number[] = [];
 	private auxResolution = 2;
 	private auxScaling21 = false;
 	private auxRemoteMode = false;
@@ -1343,6 +1348,29 @@ export class DosMemory {
 		this.enqueue8042(b0, true);
 		this.enqueue8042(b1, true);
 		this.enqueue8042(b2, true);
+		if (this.auxDeviceId === 3) this.enqueue8042(0, true);
+	}
+
+	// one wheel packet: z > 0 is toward the user (scroll down), as the IntelliMouse reports it;
+	// false when the guest never switched the mouse to the wheel protocol
+	pushPs2WheelPacket(z: number, buttons: number): boolean {
+		if (!this.auxEnabled || !this.auxReporting || this.auxDeviceId !== 3) return false;
+		const b = buttons & 0x07;
+		this.auxButtons = b;
+		let left = Math.trunc(z);
+		while (left !== 0) {
+			const step = Math.max(-8, Math.min(7, left));
+			left -= step;
+			this.enqueue8042(0x08 | b, true);
+			this.enqueue8042(0, true);
+			this.enqueue8042(0, true);
+			this.enqueue8042(step & 0xFF, true);
+		}
+		return true;
+	}
+
+	isPs2WheelMouse(): boolean {
+		return this.auxDeviceId === 3;
 	}
 
 	resetPs2MouseFraction(): void {
@@ -1434,6 +1462,10 @@ export class DosMemory {
 			this.auxExpectParam = 0;
 			if (cmd === 0xF3) {
 				this.auxSampleRate = val;
+				this.auxRateHistory.push(val & 0xFF);
+				if (this.auxRateHistory.length > 3) this.auxRateHistory.shift();
+				const [a, b, c] = this.auxRateHistory;
+				if (a === 200 && b === 100 && c === 80) this.auxDeviceId = 3;
 			} else if (cmd === 0xE8) {
 				this.auxResolution = val & 0x03;
 			}
@@ -1444,6 +1476,8 @@ export class DosMemory {
 		switch (val) {
 			case 0xFF: // Reset
 				this.auxReporting = false;
+				this.auxDeviceId = 0;
+				this.auxRateHistory = [];
 				this.auxSampleRate = 100;
 				this.auxResolution = 2;
 				this.auxScaling21 = false;
@@ -1480,9 +1514,9 @@ export class DosMemory {
 				this.auxExpectParam = val;
 				this.enqueue8042(0xFA, true);
 				break;
-			case 0xF2: // Get Device ID (0x00 = standard PS/2 mouse)
+			case 0xF2: // Get Device ID (0x00 standard PS/2 mouse, 0x03 IntelliMouse wheel)
 				this.enqueue8042(0xFA, true);
-				this.enqueue8042(0x00, true);
+				this.enqueue8042(this.auxDeviceId, true);
 				break;
 			case 0xF0: // Set Remote Mode
 				this.auxRemoteMode = true;
@@ -1497,6 +1531,7 @@ export class DosMemory {
 				this.enqueue8042(0x08 | (this.auxButtons & 0x07), true);
 				this.enqueue8042(0x00, true);
 				this.enqueue8042(0x00, true);
+				if (this.auxDeviceId === 3) this.enqueue8042(0x00, true);
 				break;
 			case 0xE9: { // Status Request
 				const status =
@@ -2044,6 +2079,8 @@ export class DosMemory {
 			auxRemoteMode: boolean;
 			auxExpectParam: number;
 			auxButtons: number;
+			// optional: snapshots before 2026-12-12 have a 3-byte mouse
+			auxDeviceId?: number;
 		};
 		port61: number;
 		refreshToggle: number;
@@ -2082,6 +2119,7 @@ export class DosMemory {
 				auxRemoteMode: this.auxRemoteMode,
 				auxExpectParam: this.auxExpectParam,
 				auxButtons: this.auxButtons,
+				auxDeviceId: this.auxDeviceId,
 			},
 			port61: this.port61 & 0xFF,
 			refreshToggle: this.refreshToggle & 0xFF,
@@ -2122,6 +2160,8 @@ export class DosMemory {
 		this.auxRemoteMode = Boolean(state.kbd.auxRemoteMode);
 		this.auxExpectParam = state.kbd.auxExpectParam;
 		this.auxButtons = state.kbd.auxButtons;
+		this.auxDeviceId = state.kbd.auxDeviceId === 3 ? 3 : 0;
+		this.auxRateHistory = [];
 		this.auxFrac.reset();
 		this.auxReportingEpoch++;
 		this.port61 = state.port61 & 0xFF;

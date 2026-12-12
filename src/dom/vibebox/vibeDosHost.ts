@@ -611,6 +611,8 @@ class VibeDosHostApp {
 	private onCanvasPointerDown: ((event: PointerEvent) => void) | null = null;
 	private onCanvasPointerUp: ((event: PointerEvent) => void) | null = null;
 	private onCanvasContextMenu: ((event: MouseEvent) => void) | null = null;
+	// fraction of a wheel notch carried to the next wheel event (trackpads send small deltas)
+	private wheelRemainder = 0;
 
 	private sharedBridge: SharedControlBridge | null = null;
 	private diskSyncCtrlBuffer: SharedArrayBuffer | null = null;
@@ -3178,6 +3180,24 @@ class VibeDosHostApp {
 			event.preventDefault();
 		};
 		this.bindCanvasListeners(this.canvas);
+		// Wheel input: a notch is 100 px in Chromium (deltaMode 0), 3 lines in Firefox (deltaMode
+		// 1) and a page in page mode; smaller trackpad deltas add up until they make a notch.
+		this.container.addEventListener(
+			'wheel',
+			(event: WheelEvent) => {
+				if (!this.running || this.paused || !this.worker || !this.mouseEnabled) return;
+				if (!this.isPointerLocked() && !(this.mouseIntegration && this.pointerInsideVideo)) return;
+				event.preventDefault();
+				const unit = event.deltaMode === 1 ? 3 : event.deltaMode === 2 ? 1 : 100;
+				this.wheelRemainder += event.deltaY / unit;
+				const notches = Math.trunc(this.wheelRemainder);
+				if (notches === 0) return;
+				this.wheelRemainder -= notches;
+				// deltaY > 0 scrolls down; the worker takes positive notches as up
+				this.postToWorker({ type: 'mouse-wheel', notches: -notches, buttons: this.lastMouseButtons });
+			},
+			{ passive: false }
+		);
 		this.container.addEventListener('pointerdown', (event: PointerEvent) => {
 			if (event.target === this.canvas) return;
 			this.focused = true;

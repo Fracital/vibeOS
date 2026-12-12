@@ -472,6 +472,8 @@ export type VibeDosWorkerHostMessage =
 	| { type: 'frame-ack' }
 	| { type: 'mouse'; x: number; y: number; buttons: number; sync?: boolean }
 	| { type: 'mouse-delta'; dx: number; dy: number; buttons: number }
+	// wheel notches, positive away from the user (scroll up)
+	| { type: 'mouse-wheel'; notches: number; buttons: number }
 	| { type: 'set-host-cursor'; active: boolean; pointerInside?: boolean }
 	| { type: 'request-display-resize'; width: number; height: number }
 	| { type: 'pause' }
@@ -736,6 +738,13 @@ export class VibeDosDedicatedWorker {
 			case 'mouse-delta': {
 				if (!this.machine) return;
 				this.applyMouseDelta(msg.dx, msg.dy, msg.buttons & 0x07);
+				this.wakeNow();
+				return;
+			}
+
+			case 'mouse-wheel': {
+				if (!this.machine) return;
+				this.applyMouseWheel(msg.notches, msg.buttons & 0x07);
 				this.wakeNow();
 				return;
 			}
@@ -1530,6 +1539,28 @@ export class VibeDosDedicatedWorker {
 		this.lastMouseY = ty;
 		this.lastMouseButtons = mask;
 		this.maybeReportMouseStatus();
+	}
+
+	// the wheel goes to whichever pointer device the guest drives: the USB tablet's report
+	// byte 5 (positive up), a VMMouse Z word (negative up) without moving the cursor, or the
+	// fourth byte of an IntelliMouse PS/2 packet (positive down) once the guest has switched
+	// the mouse to that protocol. A guest that probed a plain 3-byte mouse gets nothing.
+	private applyMouseWheel(notches: number, buttons: number): void {
+		const machine = this.machine;
+		if (!machine) return;
+		const n = Math.max(-127, Math.min(127, Math.trunc(notches)));
+		if (n === 0) return;
+		if (machine.usbTablet.isActive()) {
+			const screen = machine.getScreenSize();
+			const x = this.lastMouseX ?? Math.floor(screen.width / 2);
+			const y = this.lastMouseY ?? Math.floor(screen.height / 2);
+			machine.usbTablet.setAbsolutePosition(x, y, screen.width, screen.height, buttons, n);
+		} else if (machine.vmmouse.isAbsoluteActive()) {
+			machine.vmmouse.pushRelativePacket(0, 0, buttons, -n);
+		} else if (!machine.memory.pushPs2WheelPacket(-n, buttons)) {
+			return;
+		}
+		machine.cpu.halted = false;
 	}
 
 	private applyMouseDelta(dx: number, dy: number, buttons: number): void {

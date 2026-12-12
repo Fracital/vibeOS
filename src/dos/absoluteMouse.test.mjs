@@ -490,3 +490,31 @@ test('3. Live snapshot compatibility: every available Windows .vds.br snapshot l
 	assert.ok(local.length >= 6, `expected at least 6 local Windows snapshots, found ${local.length}`);
 	assert.equal(testedCount, local.length, 'every local Windows snapshot must be tested');
 });
+
+test('4. PS/2 IntelliMouse: the 200, 100, 80 rate knock switches to ID 3 and 4-byte packets with the wheel', async () => {
+	const { DosMemory } = await import('./memory.ts');
+	const m = new DosMemory({ memoryMb: 16 });
+	const aux = (b) => m['handlePs2AuxByte'](b);
+	const take = () => m.kbdQueue.splice(0).map((e) => e.byte);
+	m.enablePs2AuxMouse();
+	take();
+	aux(0xf2);
+	assert.deepEqual(take(), [0xfa, 0x00], 'a plain PS/2 mouse until the knock');
+	assert.equal(m.pushPs2WheelPacket(-1, 0), false, 'no wheel byte for a 3-byte mouse');
+	for (const rate of [200, 100, 80]) {
+		aux(0xf3);
+		aux(rate);
+	}
+	take();
+	aux(0xf2);
+	assert.deepEqual(take(), [0xfa, 0x03]);
+	assert.equal(m.pushPs2WheelPacket(-2, 0), true);
+	assert.deepEqual(take(), [0x08, 0, 0, 0xfe], 'scroll up two notches: Z = -2');
+	m.pushPs2MousePacket(1, 0, 0);
+	assert.equal(take().length % 4, 0, 'motion packets carry the fourth byte too');
+	const restored = new DosMemory({ memoryMb: 16 });
+	restored.importState(m.exportState());
+	assert.equal(restored.isPs2WheelMouse(), true, 'the wheel protocol survives a snapshot');
+	aux(0xff);
+	assert.equal(m.isPs2WheelMouse(), false, 'reset returns to a standard mouse');
+});
