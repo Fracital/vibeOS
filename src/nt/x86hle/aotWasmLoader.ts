@@ -753,6 +753,17 @@ export class AotWasmLoader {
 		let pending = this.partsCache.get(normSha);
 		if (!pending) {
 			pending = (async () => {
+				// part list an app bundle seeded into CacheStorage: a worker session never sees the
+				// page's provideWasmParts, and modules built after the last upload have no shard
+				const seeded = this.useCacheStorage ? await readBytesFromCacheStorage(`${this.baseUrl}/bundle-parts/${normSha}.json`) : null;
+				if (seeded) {
+					try {
+						const parsed = JSON.parse(new TextDecoder().decode(seeded)) as { parts?: AotPartEntry[] };
+						if (parsed.parts && parsed.parts.length > 0) return parsed.parts;
+					} catch {
+						// a damaged entry falls through to the shard lookup
+					}
+				}
 				const shard = await this.fetchShard(normSha.slice(0, 2));
 				const hit = shard?.modules?.[normSha];
 				if (hit && hit.parts && hit.parts.length > 0) return hit.parts;
