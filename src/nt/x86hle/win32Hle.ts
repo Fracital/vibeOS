@@ -5480,7 +5480,8 @@ export class Win32HleSubsystem {
 		}
 		if (dll === 'atlthunk.dll') {
 			if (fn === 'AtlThunk_AllocateData') {
-				const ptr = this.mem.heapAlloc(16, true);
+				// 24 bytes hold the x64 thunk below; the x86 one uses 13
+				const ptr = this.mem.heapAlloc(32, true);
 				this.returnStdcall(cpu, ptr, 0);
 				return;
 			}
@@ -5488,7 +5489,18 @@ export class Win32HleSubsystem {
 				const thunk = this.readArg(cpu, 0) >>> 0;
 				const proc = this.readArg(cpu, 1) >>> 0;
 				const firstContext = this.readArg(cpu, 2) >>> 0;
-				if (thunk >= 0x1000 && thunk + 16 <= this.mem.byteLength) {
+				if (this.isX64Cpu(cpu) && thunk >= 0x1000 && thunk + 24 <= this.mem.byteLength) {
+					// x64 window procedures take hwnd in rcx, so the thunk replaces rcx instead of
+					// the first stack slot: mov rcx, firstContext ; mov rax, proc ; jmp rax
+					this.mem.writeU8(thunk + 0, 0x48);
+					this.mem.writeU8(thunk + 1, 0xb9);
+					this.mem.writeU64(thunk + 2, BigInt(firstContext));
+					this.mem.writeU8(thunk + 10, 0x48);
+					this.mem.writeU8(thunk + 11, 0xb8);
+					this.mem.writeU64(thunk + 12, BigInt(proc));
+					this.mem.writeU8(thunk + 20, 0xff);
+					this.mem.writeU8(thunk + 21, 0xe0);
+				} else if (thunk >= 0x1000 && thunk + 16 <= this.mem.byteLength) {
 					// mov dword ptr [esp+4], firstContext ; jmp rel32 proc
 					this.mem.writeU8(thunk + 0, 0xc7);
 					this.mem.writeU8(thunk + 1, 0x44);

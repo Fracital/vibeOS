@@ -322,6 +322,11 @@ export class X64HleCpu {
 		const savedRip = this.engine.rip;
 		const savedRsp = this.engine.getReg64(REG_RSP);
 		const savedHalted = this.engine.halted;
+		// a host-initiated callback can run while the guest is parked on an HLE thunk (GetMessage
+		// waiting for input): the thunk re-reads its arguments from rcx, rdx, r8 and r9 when it
+		// resumes, so the callee's use of the volatile registers must not leak back
+		const savedRegs = new BigUint64Array(this.engine.regs);
+		const savedRflags = this.engine.rflags;
 
 		// Align stack to 16 bytes, reserve shadow space (32 bytes) + stack args.
 		const stackArgs = Math.max(0, args.length - 4);
@@ -366,6 +371,8 @@ export class X64HleCpu {
 		}
 
 		const retVal = this.engine.getReg32(REG_RAX);
+		this.engine.regs.set(savedRegs);
+		this.engine.rflags = savedRflags;
 		this.engine.setReg64(REG_RSP, savedRsp);
 		this.engine.rip = savedRip;
 		this.engine.halted = savedHalted;
