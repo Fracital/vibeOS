@@ -312,6 +312,8 @@ pub struct Vm {
 	pub lwjgl: Option<crate::lwjgl::Shared>,
 	pub audio: Option<crate::al::SharedAudio>,
 	pub prof: Option<Box<Prof>>,
+	// fetches the bytes of a lazily registered guest file (st.vfs_lazy) by guest path
+	pub file_provider: Option<Box<dyn FnMut(&str) -> Option<Vec<u8>>>>,
 	pub gc_threshold: usize,
 	// compiled-code scratch: helper results, a pending throw, and the slot index of the frame base
 	pub jit_ret: u64,
@@ -424,6 +426,7 @@ impl Vm {
 			lwjgl: None,
 			audio: None,
 			prof: None,
+			file_provider: None,
 			gc_threshold: 1 << 20,
 			jit_ret: 0,
 			jit_throw: None,

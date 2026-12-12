@@ -93,8 +93,9 @@ try {
 		out.world = await measure(page, worldFrames, 'world', 1800000);
 		if (shotDir) await page.screenshot(`${shotDir}/mc-world-${engine}.png`);
 	}
+	out.final = JSON.parse(await page.eval(stats()));
 	out.errors = page.errors.slice(0, 10);
-	out.console = page.console.filter((l) => /Rust JVM|vibeDOS JVM|Minecraft/.test(l)).slice(-20);
+	out.console = page.console.filter((l) => /Rust JVM|vibeDOS JVM|Minecraft|mcAssets|[Ss]ound/.test(l)).slice(-25);
 	await page.close();
 } catch (err) {
 	out.error = String(err?.message ?? err);

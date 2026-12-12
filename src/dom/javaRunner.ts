@@ -14,6 +14,7 @@ import {
 } from '../nt/java/javaWorker';
 import { JavaNetHost, type JavaNetFetch, type JavaNetLocalTarget, type JavaNetMessage } from '../nt/java/javaNet';
 import { JavaAudioOutput } from './javaAudioOutput';
+import { fetchMinecraftObject, loadMinecraftAssets, type AssetSet } from './mcAssets';
 import { getRelayUrl } from './relayEndpoints';
 import type { DesktopAPI, DesktopWindow } from './types';
 
@@ -62,6 +63,12 @@ function pushSabEvent(sab: Int32Array | null, kind: number, a: number, b: number
 	Atomics.store(sab, 3, (w + 1) & 0x7fffffff);
 }
 
+interface AssetRequestMsg {
+	type: 'assetRequest';
+	hash: string;
+	sab: SharedArrayBuffer;
+}
+
 // what the window last measured, kept on globalThis.__vibeosJavaStats for probes
 interface JavaRunStats {
 	engine: 'rust' | 'ts';
@@ -69,6 +76,9 @@ interface JavaRunStats {
 	ms: number;
 	startedAt: number;
 	firstFrameMs: number;
+	// audio sample count, and how many of every 64th sample were non-zero
+	audioSamples: number;
+	audioNonZero: number;
 	fallback?: string;
 }
 
@@ -84,7 +94,7 @@ function preferredJavaEngine(): 'rust' | 'ts' {
 }
 
 interface WorkerOutMsg {
-	type: 'status' | 'title' | 'grab' | 'frame' | 'error' | 'audio' | 'exit';
+	type: 'status' | 'title' | 'grab' | 'frame' | 'error' | 'audio' | 'exit' | 'assetRequest';
 	samples?: Float32Array;
 	text?: string;
 	title?: string;
@@ -215,7 +225,7 @@ function createJavaWindow(
 			// first frame hands the window to the TS JVM with the same boot message
 			let engine: 'rust' | 'ts' = isMinecraft && !bootConfig.launch?.server && preferredJavaEngine() === 'rust' ? 'rust' : 'ts';
 			let worker: Worker;
-			const stats: JavaRunStats = { engine, frameCount: 0, ms: 0, startedAt: performance.now(), firstFrameMs: 0 };
+			const stats: JavaRunStats = { engine, frameCount: 0, ms: 0, startedAt: performance.now(), firstFrameMs: 0, audioSamples: 0, audioNonZero: 0 };
 			(globalThis as { __vibeosJavaStats?: JavaRunStats }).__vibeosJavaStats = stats;
 			const onWorkerMessage = (ev: MessageEvent<WorkerOutMsg | JavaNetMessage>): void => {
 				const msg = ev.data;
@@ -224,8 +234,16 @@ function createJavaWindow(
 					netHost?.handle(msg);
 					return;
 				}
+				if (msg.type === 'assetRequest') {
+					void answerAssetRequest(msg as unknown as AssetRequestMsg);
+					return;
+				}
 				if (msg.type === 'audio') {
-					if (msg.samples) audioOut?.push(msg.samples);
+					if (msg.samples) {
+						stats.audioSamples += msg.samples.length;
+						for (let i = 0; i < msg.samples.length; i += 64) if (msg.samples[i] !== 0) stats.audioNonZero++;
+						audioOut?.push(msg.samples);
+					}
 					return;
 				}
 				if (msg.type === 'exit') {
@@ -397,6 +415,41 @@ function createJavaWindow(
 				netShared: netHost?.sab ?? null,
 				audioSampleRate: audioOut?.sampleRate ?? 0,
 			};
+			// Mojang's sound assets, downloaded for the player while the JVM boots (src/dom/mcAssets.ts)
+			const assets: Promise<AssetSet | null> = isMinecraft
+				? loadMinecraftAssets((done, total) => {
+						if (!hasRenderedFrame && done % 50 === 0) overlay.textContent = `Downloading game sounds (${done} / ${total})...`;
+					}).catch((err) => {
+						console.warn('[vibeDOS JVM] game assets unavailable:', err);
+						return null;
+					})
+				: Promise.resolve(null);
+			const sendAssets = async (target: Worker): Promise<void> => {
+				const set = await assets;
+				if (!set || target !== worker) return;
+				// copies: the same bytes go to the TS JVM again if the Rust JVM falls back
+				const eager = [...set.eager].map(([hash, bytes]) => ({ hash, bytes: bytes.slice() }));
+				target.postMessage(
+					{ type: 'assets', indexId: set.indexId, index: set.index.slice(), objects: set.objects, eager },
+					eager.map((e) => e.bytes.buffer)
+				);
+			};
+			// a guest read of a lazily registered object (music): fetch it and hand it over through the
+			// worker's shared buffer, [0] state (1 done, 2 failed), [1] length, bytes from offset 8
+			const answerAssetRequest = async (req: AssetRequestMsg): Promise<void> => {
+				const ctl = new Int32Array(req.sab, 0, 2);
+				try {
+					const bytes = await fetchMinecraftObject(req.hash);
+					if (bytes.length > req.sab.byteLength - 8) throw new Error('object larger than the transfer buffer');
+					new Uint8Array(req.sab, 8, bytes.length).set(bytes);
+					Atomics.store(ctl, 1, bytes.length);
+					Atomics.store(ctl, 0, 1);
+				} catch (err) {
+					console.warn('[vibeDOS JVM] asset request failed:', err);
+					Atomics.store(ctl, 0, 2);
+				}
+				Atomics.notify(ctl, 0);
+			};
 			const spawn = (): void => {
 				worker =
 					engine === 'rust'
@@ -405,6 +458,7 @@ function createJavaWindow(
 				worker.onmessage = onWorkerMessage;
 				worker.onerror = onWorkerError;
 				worker.postMessage(bootMsg);
+				void sendAssets(worker);
 			};
 			const fallBackToTs = (why: string): void => {
 				console.warn(`[vibeDOS JVM] Rust JVM failed (${why}); starting the TS JVM`);

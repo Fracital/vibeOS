@@ -56,3 +56,33 @@ export const SAB_KEY_CODES: readonly string[] = [
 	'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
 	'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Delete',
 ];
+
+// Mojang's assets for the guest's .minecraft\assets (src/dom/mcAssets.ts): the index, every
+// object by size, and the bytes of the small ones; the rest arrive through assetRequest
+export interface JavaWorkerAssetsMsg {
+	type: 'assets';
+	indexId: string;
+	index: Uint8Array;
+	objects: Array<{ name: string; hash: string; size: number }>;
+	eager: Array<{ hash: string; bytes: Uint8Array }>;
+}
+
+export const GUEST_ASSETS_DIR = 'C:\\Users\\Player\\.minecraft\\assets';
+export const guestObjectPath = (hash: string): string => `${GUEST_ASSETS_DIR}\\objects\\${hash.slice(0, 2)}\\${hash}`;
+
+// resolves with the assets message, or null after timeoutMs (the game then runs without sound)
+export function waitForAssets(timeoutMs: number): Promise<JavaWorkerAssetsMsg | null> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(() => {
+			self.removeEventListener('message', onMsg);
+			resolve(null);
+		}, timeoutMs);
+		const onMsg = (ev: MessageEvent): void => {
+			if (ev.data?.type !== 'assets') return;
+			clearTimeout(timer);
+			self.removeEventListener('message', onMsg);
+			resolve(ev.data as JavaWorkerAssetsMsg);
+		};
+		self.addEventListener('message', onMsg);
+	});
+}

@@ -9,8 +9,10 @@ export class JavaVm {
   attachLwjgl(gl: any, width: number, height: number, on_frame: Function): void;
   enableAudio(rate: number): void;
   setProperty(key: string, value: string): void;
+  addLazyFile(path: string, size: number): void;
   setAudioSink(rate: number, sink: Function): void;
   closeRequested(): boolean;
+  setFileProvider(provider: Function): void;
   instructionsExecuted(): number;
   constructor();
   addJar(bytes: Uint8Array, name: string): void;
@@ -28,6 +30,7 @@ export interface InitOutput {
   readonly javavm_addClass: (a: number, b: number, c: number) => [number, number, number, number];
   readonly javavm_addFile: (a: number, b: number, c: number, d: number, e: number) => void;
   readonly javavm_addJar: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+  readonly javavm_addLazyFile: (a: number, b: number, c: number, d: number) => void;
   readonly javavm_attachLwjgl: (a: number, b: any, c: number, d: number, e: any) => void;
   readonly javavm_closeRequested: (a: number) => number;
   readonly javavm_enableAudio: (a: number, b: number) => void;
@@ -35,6 +38,7 @@ export interface InitOutput {
   readonly javavm_new: () => number;
   readonly javavm_runMain: (a: number, b: number, c: number, d: number, e: number) => [number, number];
   readonly javavm_setAudioSink: (a: number, b: number, c: any) => void;
+  readonly javavm_setFileProvider: (a: number, b: any) => void;
   readonly javavm_setLog: (a: number, b: any) => void;
   readonly javavm_setProperty: (a: number, b: number, c: number, d: number, e: number) => void;
   readonly javavm_takeAudio: (a: number) => [number, number];

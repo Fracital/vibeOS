@@ -117,6 +117,32 @@ impl JavaVm {
 		vm.st.vfs_files.insert(path.to_string(), bytes);
 	}
 
+	// a guest file known by size only; provider(path) returns its bytes on first read
+	#[wasm_bindgen(js_name = addLazyFile)]
+	pub fn add_lazy_file(&mut self, path: &str, size: u32) {
+		let vm = self.vm();
+		let mut dir = path.to_string();
+		while let Some(i) = dir.rfind('\\') {
+			dir.truncate(i);
+			if dir.is_empty() || !vm.st.vfs_dirs.insert(dir.clone()) {
+				break;
+			}
+		}
+		vm.st.vfs_lazy.insert(path.to_string(), size as usize);
+	}
+
+	#[wasm_bindgen(js_name = setFileProvider)]
+	pub fn set_file_provider(&mut self, provider: js_sys::Function) {
+		let vm = self.vm();
+		vm.file_provider = Some(Box::new(move |path| {
+			let r = provider.call1(&JsValue::NULL, &JsValue::from_str(path)).ok()?;
+			if r.is_undefined() || r.is_null() {
+				return None;
+			}
+			Some(js_sys::Uint8Array::new(&r).to_vec())
+		}));
+	}
+
 	// LWJGL over WebGL2. onFrame(frameCount, drawCalls, vertices) runs after each Display.update
 	// and returns an Int32Array of input records [kind, a, b, c, d]: 1 key (LWJGL code, state,
 	// char), 2 mouse move (x, y, dx, dy), 3 button (button, state), 4 wheel (delta),

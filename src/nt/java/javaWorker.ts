@@ -13,6 +13,9 @@ import {
 	SAB_HEADER_INTS,
 	SAB_KEY_CODES,
 	SAB_RING_CAPACITY,
+	GUEST_ASSETS_DIR,
+	guestObjectPath,
+	waitForAssets,
 	type JavaWorkerBootMsg,
 	type MinecraftLaunchProfile,
 } from './javaWorkerProtocol';
@@ -194,6 +197,7 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 	if (!msg || msg.type !== 'boot') return;
 
 	const workerScope = self as unknown as Worker;
+	const assetsReady = msg.mode === 'minecraft' ? waitForAssets(180000) : Promise.resolve(null);
 	const sab = msg.sharedInput ? new Int32Array(msg.sharedInput) : null;
 	const width = Math.max(1, msg.width || 854);
 	const height = Math.max(1, msg.height || 480);
@@ -318,6 +322,14 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 		vm.attachLwjgl(bridge);
 		attachNet(vm, msg, workerScope);
 		seedGuestFiles(vm, launch);
+		// Mojang's sounds and languages; this JVM gets the small objects only (no music yet)
+		const assets = await assetsReady;
+		if (assets) {
+			vm.virtualFiles.set(`${GUEST_ASSETS_DIR}\\indexes\\${assets.indexId}.json`, assets.index);
+			for (const e of assets.eager) vm.virtualFiles.set(guestObjectPath(e.hash), e.bytes);
+			for (const e of assets.eager) vm.virtualDirs.add(guestObjectPath(e.hash).replace(/\\[^\\]+$/, ''));
+			vm.virtualDirs.add(`${GUEST_ASSETS_DIR}\\indexes`);
+		}
 
 		if (snapGzBytes) {
 			try {

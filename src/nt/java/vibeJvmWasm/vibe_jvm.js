@@ -251,6 +251,15 @@ export class JavaVm {
         wasm.javavm_setProperty(this.__wbg_ptr, ptr0, len0, ptr1, len1);
     }
     /**
+     * @param {string} path
+     * @param {number} size
+     */
+    addLazyFile(path, size) {
+        const ptr0 = passStringToWasm0(path, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.javavm_addLazyFile(this.__wbg_ptr, ptr0, len0, size);
+    }
+    /**
      * @param {number} rate
      * @param {Function} sink
      */
@@ -263,6 +272,12 @@ export class JavaVm {
     closeRequested() {
         const ret = wasm.javavm_closeRequested(this.__wbg_ptr);
         return ret !== 0;
+    }
+    /**
+     * @param {Function} provider
+     */
+    setFileProvider(provider) {
+        wasm.javavm_setFileProvider(this.__wbg_ptr, provider);
     }
     /**
      * @returns {number}
@@ -547,6 +562,10 @@ function __wbg_get_imports() {
         const ret = arg0.length;
         return ret;
     };
+    imports.wbg.__wbg_length_69bca3cb64fc8748 = function(arg0) {
+        const ret = arg0.length;
+        return ret;
+    };
     imports.wbg.__wbg_lineWidth_c4652f5d479deb87 = function(arg0, arg1) {
         arg0.lineWidth(arg1);
     };
@@ -555,6 +574,10 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbg_maxTextureSize_c669e32613a0ae4a = function(arg0) {
         const ret = arg0.maxTextureSize();
+        return ret;
+    };
+    imports.wbg.__wbg_new_5a79be3ab53b8aa5 = function(arg0) {
+        const ret = new Uint8Array(arg0);
         return ret;
     };
     imports.wbg.__wbg_new_from_slice_924249b74d07c449 = function(arg0, arg1) {
@@ -574,6 +597,9 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbg_present_59ce5d8afa6dd3c3 = function(arg0, arg1, arg2) {
         arg0.present(arg1, arg2);
+    };
+    imports.wbg.__wbg_prototypesetcall_2a6620b6922694b2 = function(arg0, arg1, arg2) {
+        Uint8Array.prototype.set.call(getArrayU8FromWasm0(arg0, arg1), arg2);
     };
     imports.wbg.__wbg_prototypesetcall_7a07d51bea4eb1e7 = function(arg0, arg1, arg2) {
         Int32Array.prototype.set.call(getArrayI32FromWasm0(arg0, arg1), arg2);

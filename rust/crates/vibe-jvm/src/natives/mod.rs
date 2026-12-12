@@ -51,6 +51,8 @@ pub struct NativeState {
 	// the in-memory C:\ the guest sees
 	pub vfs_files: BTreeMap<String, Vec<u8>>,
 	pub vfs_dirs: std::collections::BTreeSet<String>,
+	// files known by size whose bytes vm.file_provider fetches on first read
+	pub vfs_lazy: BTreeMap<String, usize>,
 	pub zstreams: FxHashMap<i64, io::ZStream>,
 	pub next_zstream: i64,
 	pub start_nanos: u64,

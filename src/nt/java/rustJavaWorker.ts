@@ -12,8 +12,14 @@ import {
 	SAB_HEADER_INTS,
 	SAB_KEY_CODES,
 	SAB_RING_CAPACITY,
+	GUEST_ASSETS_DIR,
+	guestObjectPath,
+	waitForAssets,
 	type JavaWorkerBootMsg,
 } from './javaWorkerProtocol';
+
+// the largest 1.12 asset object (music/game/end/end.ogg) is 9.9 MB
+const ASSET_TRANSFER_BYTES = 16 * 1024 * 1024;
 
 const JAVA8_RT_JAR_URL = 'https://pages.eli.gift/vibedos/java8/lib/rt.jar';
 const MINECRAFT_1122_MANIFEST_URL = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/manifest.json';
@@ -87,6 +93,8 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 	const height = Math.max(1, msg.height || 480);
 	const t0 = performance.now();
 	let frames = 0;
+	// listen from the start: the runner sends the assets as soon as they are downloaded
+	const assetsReady = msg.mode === 'minecraft' ? waitForAssets(180000) : Promise.resolve(null);
 	try {
 		post({ type: 'status', text: 'Loading the Rust JVM...' });
 		await init({ module_or_path: new URL('./vibeJvmWasm/vibe_jvm_bg.wasm', import.meta.url) });
@@ -129,6 +137,34 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 			const launch = msg.launch;
 			vm.setProperty('user.name', launch?.username ?? 'Player');
 			for (const f of launch?.files ?? []) vm.addFile(`${GUEST_MC_DIR}\\${f.name.replace(/\//g, '\\')}`, f.data);
+			post({ type: 'status', text: 'Waiting for the game sounds...' });
+			const assets = await assetsReady;
+			if (assets) {
+				vm.addFile(`${GUEST_ASSETS_DIR}\\indexes\\${assets.indexId}.json`, assets.index);
+				const have = new Set<string>();
+				for (const e of assets.eager) {
+					vm.addFile(guestObjectPath(e.hash), e.bytes);
+					have.add(e.hash);
+				}
+				const byPath = new Map<string, string>();
+				for (const o of assets.objects) {
+					if (have.has(o.hash)) continue;
+					const path = guestObjectPath(o.hash);
+					vm.addLazyFile(path, o.size);
+					byPath.set(path, o.hash);
+				}
+				// music and records: block this worker until the runner has fetched the object
+				const sab = new SharedArrayBuffer(ASSET_TRANSFER_BYTES + 8);
+				const ctl = new Int32Array(sab, 0, 2);
+				vm.setFileProvider((path: string) => {
+					const hash = byPath.get(path);
+					if (!hash) return undefined;
+					Atomics.store(ctl, 0, 0);
+					post({ type: 'assetRequest', hash, sab });
+					if (Atomics.wait(ctl, 0, 0, 120000) === 'timed-out' || Atomics.load(ctl, 0) !== 1) return undefined;
+					return new Uint8Array(sab, 8, Atomics.load(ctl, 1)).slice();
+				});
+			}
 			mainClass = manifest.mainClass ?? 'net.minecraft.client.main.Main';
 			args = [
 				'--username', launch?.username ?? 'Player',

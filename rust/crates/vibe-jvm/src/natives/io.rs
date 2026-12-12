@@ -234,6 +234,38 @@ fn norm_vfs_path(vm: &mut Vm, f: Value) -> String {
 	if s.is_empty() { "C:\\".into() } else { s.to_string() }
 }
 
+// a file the host registered by size only; its bytes come from vm.file_provider on first read
+struct LazyFile {
+	path: String,
+}
+
+// the bytes of a lazy file, fetched once and then kept as a normal VFS file
+fn materialize(vm: &mut Vm, path: &str) -> Option<Vec<u8>> {
+	if let Some(b) = vm.st.vfs_files.get(path) {
+		return Some(b.clone());
+	}
+	vm.st.vfs_lazy.get(path)?;
+	let mut p = vm.file_provider.take()?;
+	let bytes = p(path);
+	vm.file_provider = Some(p);
+	let bytes = bytes?;
+	vm.st.vfs_lazy.remove(path);
+	vm.st.vfs_files.insert(path.to_string(), bytes.clone());
+	Some(bytes)
+}
+
+// turn a stream opened on a lazy file into a normal byte stream before reading it
+fn fis_ready(vm: &mut Vm, r: Ref) -> JResult<()> {
+	let Some(path) = vm.native_any::<LazyFile>(r).map(|l| l.path.clone()) else { return Ok(()) };
+	match materialize(vm, &path) {
+		Some(b) => {
+			vm.set_native(r, NativeData::Bytes { bytes: Arc::from(b), pos: 0 });
+			Ok(())
+		}
+		None => Err(vm.throwable("java/io/IOException", Some(&format!("{path}: download failed")))),
+	}
+}
+
 struct ImageGraphics {
 	image: Ref,
 	color: i32,
@@ -443,7 +475,7 @@ pub(super) fn register(vm: &mut Vm) {
 		let p = norm_vfs_path(vm, arg(a, 1));
 		Ok(Value::Int(if vm.st.vfs_dirs.contains(&p) {
 			0x05
-		} else if vm.st.vfs_files.contains_key(&p) {
+		} else if vm.st.vfs_files.contains_key(&p) || vm.st.vfs_lazy.contains_key(&p) {
 			0x03
 		} else {
 			0
@@ -451,7 +483,7 @@ pub(super) fn register(vm: &mut Vm) {
 	});
 	reg(vm, fs, "checkAccess", "(Ljava/io/File;I)Z", |vm, a| {
 		let p = norm_vfs_path(vm, arg(a, 1));
-		Ok(int(vm.st.vfs_dirs.contains(&p) || vm.st.vfs_files.contains_key(&p)))
+		Ok(int(vm.st.vfs_dirs.contains(&p) || vm.st.vfs_files.contains_key(&p) || vm.st.vfs_lazy.contains_key(&p)))
 	});
 	reg(vm, fs, "createDirectory", "(Ljava/io/File;)Z", |vm, a| {
 		let p = norm_vfs_path(vm, arg(a, 1));
@@ -463,7 +495,7 @@ pub(super) fn register(vm: &mut Vm) {
 	});
 	reg(vm, fs, "getLength", "(Ljava/io/File;)J", |vm, a| {
 		let p = norm_vfs_path(vm, arg(a, 1));
-		Ok(Value::Long(vm.st.vfs_files.get(&p).map(|f| f.len() as i64).unwrap_or(0)))
+		Ok(Value::Long(vm.st.vfs_files.get(&p).map(|f| f.len() as i64).or_else(|| vm.st.vfs_lazy.get(&p).map(|n| *n as i64)).unwrap_or(0)))
 	});
 	reg(vm, fs, "list", "(Ljava/io/File;)[Ljava/lang/String;", |vm, a| {
 		let dir = norm_vfs_path(vm, arg(a, 1));
@@ -478,6 +510,7 @@ pub(super) fn register(vm: &mut Vm) {
 		};
 		vm.st.vfs_dirs.iter().for_each(&mut push);
 		vm.st.vfs_files.keys().for_each(&mut push);
+		vm.st.vfs_lazy.keys().for_each(&mut push);
 		let mut items = Vec::new();
 		for c in children {
 			items.push(Some(vm.new_string(&c)?));
@@ -524,7 +557,7 @@ pub(super) fn register(vm: &mut Vm) {
 	});
 	reg(vm, fs, "getLastModifiedTime", "(Ljava/io/File;)J", |vm, a| {
 		let p = norm_vfs_path(vm, arg(a, 1));
-		let exists = vm.st.vfs_files.contains_key(&p) || vm.st.vfs_dirs.contains(&p);
+		let exists = vm.st.vfs_files.contains_key(&p) || vm.st.vfs_dirs.contains(&p) || vm.st.vfs_lazy.contains_key(&p);
 		Ok(Value::Long(if exists { super::now_millis_pub() } else { 0 }))
 	});
 	reg(vm, fs, "setLastModifiedTime", "(Ljava/io/File;J)Z", |_, _| Ok(int(true)));
@@ -539,7 +572,10 @@ pub(super) fn register(vm: &mut Vm) {
 	reg(vm, raf, "open0", "(Ljava/lang/String;I)V", |vm, a| {
 		let p = vm.extract_string(arg(a, 1)).replace('/', "\\").trim_end_matches('\\').to_string();
 		let writable = arg(a, 2).i() & 2 != 0;
-		let existing = vm.st.vfs_files.get(&p).cloned();
+		let existing = match vm.st.vfs_files.get(&p).cloned() {
+			Some(b) => Some(b),
+			None => materialize(vm, &p),
+		};
 		if existing.is_none() && !writable {
 			return Err(vm.throwable("java/io/FileNotFoundException", Some(&format!("{p} (The system cannot find the file specified)"))));
 		}
@@ -636,13 +672,19 @@ pub(super) fn register(vm: &mut Vm) {
 	reg(vm, fis, "initIDs", "()V", |_, _| Ok(Value::Void));
 	reg(vm, fis, "open0", "(Ljava/lang/String;)V", |vm, a| {
 		let p = vm.extract_string(arg(a, 1)).replace('/', "\\");
-		let Some(d) = vm.st.vfs_files.get(&p).cloned() else {
-			return Err(vm.throwable("java/io/FileNotFoundException", Some(&format!("{p} (The system cannot find the file specified)"))));
-		};
-		vm.set_native(a[0].r().unwrap(), NativeData::Bytes { bytes: Arc::from(d), pos: 0 });
-		Ok(Value::Void)
+		if let Some(d) = vm.st.vfs_files.get(&p).cloned() {
+			vm.set_native(a[0].r().unwrap(), NativeData::Bytes { bytes: Arc::from(d), pos: 0 });
+			return Ok(Value::Void);
+		}
+		// opening (resource validation) costs nothing; the download waits for the first read
+		if vm.st.vfs_lazy.contains_key(&p) {
+			vm.set_native(a[0].r().unwrap(), NativeData::Any(Box::new(LazyFile { path: p })));
+			return Ok(Value::Void);
+		}
+		Err(vm.throwable("java/io/FileNotFoundException", Some(&format!("{p} (The system cannot find the file specified)"))))
 	});
 	reg(vm, fis, "read0", "()I", |vm, a| {
+		fis_ready(vm, a[0].r().unwrap())?;
 		if let Some(NativeData::Bytes { bytes, pos }) = vm.native_mut(a[0].r().unwrap()) {
 			if *pos < bytes.len() {
 				*pos += 1;
@@ -651,14 +693,21 @@ pub(super) fn register(vm: &mut Vm) {
 		}
 		Ok(Value::Int(-1))
 	});
-	reg(vm, fis, "readBytes", "([BII)I", |vm, a| bytes_stream_read(vm, a));
+	reg(vm, fis, "readBytes", "([BII)I", |vm, a| {
+		fis_ready(vm, a[0].r().unwrap())?;
+		bytes_stream_read(vm, a)
+	});
 	reg(vm, fis, "available0", "()I", |vm, a| {
+		if let Some(l) = vm.native_any::<LazyFile>(a[0].r().unwrap()) {
+			return Ok(Value::Int(vm.st.vfs_lazy.get(&l.path).map(|n| *n as i32).unwrap_or(0)));
+		}
 		Ok(Value::Int(match vm.native(a[0].r().unwrap()) {
 			Some(NativeData::Bytes { bytes, pos }) => bytes.len().saturating_sub(*pos) as i32,
 			_ => 0,
 		}))
 	});
 	reg(vm, fis, "skip0", "(J)J", |vm, a| {
+		fis_ready(vm, a[0].r().unwrap())?;
 		let want = arg(a, 1).j().max(0) as usize;
 		if let Some(NativeData::Bytes { bytes, pos }) = vm.native_mut(a[0].r().unwrap()) {
 			let n = want.min(bytes.len().saturating_sub(*pos));
