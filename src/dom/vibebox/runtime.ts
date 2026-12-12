@@ -1897,10 +1897,20 @@ export function launchVmRuntime(
 			fsVmName.className = 'vibebox-mini-vm-name';
 			fsVmName.textContent = cleanVmDisplayName(vm.name);
 
+			// Seamless mode cuts the guest's desktop wallpaper out around its windows and taskbar.
+			// Windows 1.x and 2.x tile their windows over the whole screen with no wallpaper and
+			// no taskbar, and DOS, Linux and the rest show one full-screen display: keying those
+			// took the largest flat color (a white window interior) as the wallpaper and left
+			// scattered clock marks and the bottom icon strip floating over the host desktop.
+			// They show the whole guest screen instead.
+			const seamlessKeyable =
+				(vm.osFamily === 'win31' || vm.osFamily === 'win95' || vm.osFamily === 'win98' ||
+					vm.osFamily === 'win2k' || vm.osFamily === 'win7') &&
+				!/win101|win203|windows ?1\.0|windows ?2\.0/i.test(`${vm.id} ${vm.name}`);
 			const seamlessCompositor = new SeamlessCompositor({
 				tolerance: 30,
 				taskbarHeightPx: 36,
-				mode: 'mask',
+				mode: seamlessKeyable ? 'mask' : 'full',
 				useFloodFill: true,
 			});
 
