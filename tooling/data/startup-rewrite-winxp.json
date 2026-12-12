@@ -35,6 +35,15 @@
 			"why": "the default 1 first reads a legacy PnP ID from the mouse, which the emulated PS/2 mouse does not send, and then leaves the wheel off; 2 goes straight to the 200/100/80 IntelliMouse sequence that memory.ts answers with device ID 3"
 		},
 		{
+			"op": "reg-set",
+			"hive": "SOFTWARE",
+			"key": "Policies\\Microsoft\\Windows\\DeviceInstall\\Settings",
+			"value": "SuppressNewHWUI",
+			"type": "dword",
+			"data": 1,
+			"why": "Turn off Found New Hardware balloons (SP2 and later policy); the wizards for devices whose server-side install fails still open and are answered during capture"
+		},
+		{
 			"op": "service-start",
 			"service": "W32Time",
 			"start": 4,
