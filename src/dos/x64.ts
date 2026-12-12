@@ -3,7 +3,7 @@
 // RDMSR/WRMSR, and PAE/4-level paging cleanly.
 
 import { X64WasmJit } from './x64WasmJit.ts';
-import { vexExecute, type VexHost } from './vexExec.ts';
+import { vexExecute, legacyExecute, type VexHost } from './vexExec.ts';
 
 export const MASK64 = 0xFFFFFFFFFFFFFFFFn;
 export const SIGN64 = 0x8000000000000000n;
@@ -2547,6 +2547,7 @@ export class X64Engine {
 				this.setFlag(FLAG_CF, ovf);
 				this.setFlag(FLAG_OF, ovf);
 			} else {
+			legacyUsable: (mmx: boolean) => (e.cr0 & 4n) === 0n && (mmx || (e.cr4 & CR4_OSFXSR) !== 0n),
 				const bits = BigInt(sz * 8);
 				const a = signExtend(this.getReg(REG_RAX, sz, p.hasRex), sz);
 				const b = signExtend(val, sz);
@@ -4779,8 +4780,29 @@ export class X64Engine {
 			const v = sz === 8 ? sDv.getBigUint64((imm & 1) * 8, true) : BigInt(sDv.getUint32((imm & 3) * 4, true));
 			this.writeRm(m, sz, v, p);
 			return;
+	// legacy SSE forms whose lanes live in the shared VEX executor (vexExec.ts)
+	private execLegacySse(map: number, op: number, p: DecodedPrefixes): void {
+		this.vexPrefixes = p;
+		const pfx = p.rep === 0xF3 ? 2 : p.rep === 0xF2 ? 3 : p.p66 ? 1 : 0;
+		const rex = (p.rexW ? 8 : 0) | (p.rexR ? 4 : 0) | (p.rexX ? 2 : 0) | (p.rexB ? 1 : 0);
+		legacyExecute(this.vexHost ??= this.makeVexHost(), map, op, pfx, rex);
+	}
+
 		}
 		if (op3 === 0x20 || op3 === 0x21 || op3 === 0x22) {
+		// SHA (0F 38 C8..CD) and AES-NI (66 0F 38 DB..DF)
+		if ((op3 >= 0xC8 && op3 <= 0xCD) || (op3 >= 0xDB && op3 <= 0xDF)) {
+			this.execLegacySse(2, op3, p);
+			return;
+		}
+		if (op3 === 0xF6) {
+			this.execAdx(p);
+			return;
+		}
+		if (op3 === 0x82) {
+			this.execInvpcid(p);
+			return;
+		}
 			const dDv = new DataView(new ArrayBuffer(16));
 			dDv.setBigUint64(0, this.getXmmU64(m.reg, 0), true); dDv.setBigUint64(8, this.getXmmU64(m.reg, 1), true);
 			if (op3 === 0x20) dDv.setUint8(imm & 15, Number(this.readRm(m, 1, p)) & 0xFF);
@@ -4939,7 +4961,42 @@ export class X64Engine {
 				return;
 			}
 			case 8: this.cr8 = v & 0xFn; return;
+	// ADCX (66) / ADOX (F3) r32/r64, r/m: only CF or only OF takes part and changes
+	private execAdx(p: DecodedPrefixes): void {
+		if (p.rep === 0xF2 || (p.rep === 0 && !p.p66)) throw new X64Fault(VEC_UD);
+		const sz = p.rexW ? 8 : 4;
+		const m = this.decodeModRm(p);
+		const flag = p.rep === 0xF3 ? FLAG_OF : FLAG_CF;
+		const s = this.getReg(m.reg, sz, p.hasRex) + this.readRm(m, sz, p) + (this.getFlag(flag) ? 1n : 0n);
+		this.setReg(m.reg, sz, s & sizeMask(sz), p.hasRex);
+		this.setFlag(flag, (s >> BigInt(sz * 8)) !== 0n);
+	}
+
+	// INVPCID (66 0F 38 82): CPL 0 only; the type comes from a 64-bit register
+	private execInvpcid(p: DecodedPrefixes): void {
+		if (!p.p66 || p.rep !== 0) throw new X64Fault(VEC_UD);
+		const m = this.decodeModRm(p);
+		if (!m.isMem) throw new X64Fault(VEC_UD);
+		if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+		const type = this.regs[m.reg];
+		const addr = this.resolveAddr(m, p);
+		const desc = this.readV64(addr, 'read', this.cpl, m.isStack);
+		const lin = this.readV64((addr + 8n) & MASK64, 'read', this.cpl, m.isStack);
+		const pcidOn = (this.cr4 & (1n << 17n)) !== 0n;
+		if (type > 3n || (desc >> 12n) !== 0n) throw new X64Fault(VEC_GP, 0);
+		if (type <= 1n && !pcidOn && (desc & 0xFFFn) !== 0n) throw new X64Fault(VEC_GP, 0);
+		if (type === 0n && !isCanonicalAddress(lin)) throw new X64Fault(VEC_GP, 0);
+		if (type === 0n) this.mmu.invlpg(lin);
+		else this.mmu.flushTlb(type === 2n);
+		this.jit.flushTlb();
+	}
+
 			default: throw new X64Fault(VEC_UD);
+		}
+		// MPSADBW, PCLMULQDQ, PCMPxSTRx, SHA1RNDS4, AESKEYGENASSIST
+		if (op3 === 0x42 || op3 === 0x44 || (op3 >= 0x60 && op3 <= 0x63) || op3 === 0xCC || op3 === 0xDF) {
+			this.execLegacySse(3, op3, p);
+			return;
 		}
 	}
 
