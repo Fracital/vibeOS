@@ -11,7 +11,14 @@ registerHooks({
 	},
 });
 
-const { RegistryHive } = await import('./hivePatch.ts');
+const {
+	RegistryHive,
+	suppressDriverPopupsInSystemHive,
+	suppressDriverPopupsInSoftwareHive,
+	DRIVER_POPUP_SOFTWARE_DWORDS,
+} = await import('./hivePatch.ts');
+const { HiveWriter, checkHive, baseBlockChecksum } = await import('./hiveWrite.ts');
+const { BootHive, hiveDword, suppressBootHiveDriverPopups, findBootDrivers } = await import('./ntBootHive.ts');
 const { parseRegfHive } = await import('../nt/regfParser.ts');
 
 // minimal regf: ROOT\Services\Foo with Start (REG_DWORD 2) and Run with two REG_SZ values
@@ -126,4 +133,135 @@ test('deleteValue drops one value from the list and leaves the others readable',
 		run.values.map((v) => [v.name, v.value.data]),
 		[['Keep', 'a.exe']],
 	);
+});
+
+// minimal SYSTEM hive with Select\Current=1, ControlSet001\Services\{serenum,sermouse,inport,i8042prt}
+function buildSystemDriverHive() {
+	const bytes = new Uint8Array(0x1000 + 0x2000);
+	const dv = new DataView(bytes.buffer);
+	const ascii = (o, s) => {
+		for (let i = 0; i < s.length; i++) bytes[o + i] = s.charCodeAt(i);
+	};
+	ascii(0, 'regf');
+	dv.setUint32(4, 5, true);
+	dv.setUint32(8, 5, true);
+	dv.setUint32(0x14, 1, true);
+	dv.setUint32(0x18, 5, true);
+	dv.setUint32(0x20, 1, true);
+	dv.setUint32(0x28, 0x2000, true);
+	ascii(0x1000, 'hbin');
+	dv.setUint32(0x1008, 0x2000, true);
+	let next = 0x20;
+	const cell = (size) => {
+		const at = next;
+		const len = Math.ceil((size + 4) / 8) * 8;
+		dv.setInt32(0x1000 + at, -len, true);
+		next += len;
+		return at;
+	};
+	// minimal sk cell so HiveWriter can clone security descriptors when creating keys
+	const sk = cell(0x14);
+	const skp = 0x1000 + sk + 4;
+	ascii(skp, 'sk');
+	dv.setUint32(skp + 4, sk, true);
+	dv.setUint32(skp + 8, sk, true);
+	dv.setUint32(skp + 0x0c, 1, true);
+	dv.setUint32(skp + 0x10, 0, true);
+
+	const nk = (name, parent) => {
+		const c = cell(0x4c + name.length);
+		const p = 0x1000 + c + 4;
+		ascii(p, 'nk');
+		dv.setUint16(p + 2, 0x20, true);
+		dv.setUint32(p + 0x10, parent, true);
+		dv.setUint32(p + 0x1c, 0xffffffff, true);
+		dv.setUint32(p + 0x28, 0xffffffff, true);
+		dv.setUint32(p + 0x2c, sk, true);
+		dv.setUint32(p + 0x30, 0xffffffff, true);
+		dv.setUint16(p + 0x48, name.length, true);
+		ascii(p + 0x4c, name);
+		return c;
+	};
+	const setSubkeys = (key, kids) => {
+		const lf = cell(4 + kids.length * 8);
+		const p = 0x1000 + lf + 4;
+		ascii(p, 'lf');
+		dv.setUint16(p + 2, kids.length, true);
+		kids.forEach((k, i) => dv.setUint32(p + 4 + i * 8, k, true));
+		dv.setUint32(0x1000 + key + 4 + 0x14, kids.length, true);
+		dv.setUint32(0x1000 + key + 4 + 0x1c, lf, true);
+	};
+	const vkDword = (name, value) => {
+		const c = cell(0x14 + name.length);
+		const p = 0x1000 + c + 4;
+		ascii(p, 'vk');
+		dv.setUint16(p + 2, name.length, true);
+		dv.setUint32(p + 4, (0x80000000 | 4) >>> 0, true);
+		dv.setUint32(p + 8, value >>> 0, true);
+		dv.setUint32(p + 0x0c, 4, true);
+		dv.setUint16(p + 0x10, 1, true);
+		ascii(p + 0x14, name);
+		return c;
+	};
+	const setValues = (key, vals) => {
+		const list = cell(vals.length * 4);
+		vals.forEach((v, i) => dv.setUint32(0x1000 + list + 4 + i * 4, v, true));
+		dv.setUint32(0x1000 + key + 4 + 0x24, vals.length, true);
+		dv.setUint32(0x1000 + key + 4 + 0x28, list, true);
+	};
+	const root = nk('ROOT', 0);
+	dv.setUint32(0x24, root, true);
+	const cs1 = nk('ControlSet001', root);
+	const sel = nk('Select', root);
+	setSubkeys(root, [cs1, sel]);
+	setValues(sel, [vkDword('Current', 1), vkDword('Default', 1)]);
+	const services = nk('Services', cs1);
+	setSubkeys(cs1, [services]);
+	const i8042 = nk('i8042prt', services);
+	const inport = nk('inport', services);
+	const serenum = nk('serenum', services);
+	const sermouse = nk('sermouse', services);
+	setSubkeys(services, [i8042, inport, serenum, sermouse]);
+	setValues(i8042, [vkDword('Start', 1)]);
+	setValues(inport, [vkDword('Start', 0)]);
+	setValues(serenum, [vkDword('Start', 3)]);
+	setValues(sermouse, [vkDword('Start', 1)]);
+	// mark remaining hbin space as one free cell so HiveWriter can allocate
+	dv.setInt32(0x1000 + next, 0x2000 - next, true);
+	dv.setUint32(0x1fc, baseBlockChecksum(bytes), true);
+	return bytes;
+}
+
+test('suppressDriverPopupsInSystemHive and suppressBootHiveDriverPopups disable serenum, sermouse and inport', () => {
+	const sysBytes = buildSystemDriverHive();
+	const hive = new RegistryHive(sysBytes.slice());
+	const disabled = suppressDriverPopupsInSystemHive(hive);
+	assert.deepEqual(disabled.sort(), ['inport', 'serenum', 'sermouse']);
+	assert.equal(hive.getDword('ControlSet001\\Services\\serenum', 'Start'), 4);
+	assert.equal(hive.getDword('ControlSet001\\Services\\sermouse', 'Start'), 4);
+	assert.equal(hive.getDword('ControlSet001\\Services\\inport', 'Start'), 4);
+	assert.equal(hive.getDword('ControlSet001\\Services\\i8042prt', 'Start'), 1);
+
+	const bootHive = new BootHive(sysBytes.slice());
+	const cs = bootHive.subkey(bootHive.rootCell, 'ControlSet001');
+	const bootDisabled = suppressBootHiveDriverPopups(bootHive, cs);
+	assert.deepEqual(bootDisabled.sort(), ['inport', 'serenum', 'sermouse']);
+	const svcs = bootHive.subkey(cs, 'Services');
+	assert.equal(hiveDword(bootHive.value(bootHive.subkey(svcs, 'inport'), 'Start')), 4);
+	assert.equal(hiveDword(bootHive.value(bootHive.subkey(svcs, 'serenum'), 'Start')), 4);
+	assert.equal(hiveDword(bootHive.value(bootHive.subkey(svcs, 'sermouse'), 'Start')), 4);
+	assert.deepEqual(findBootDrivers(bootHive, cs, null), [], 'disabled Start=0 inport must not load as boot driver');
+});
+
+test('suppressDriverPopupsInSoftwareHive writes SuppressNewHWUI, DontSearchFloppies and DontPromptForWindowsUpdate', () => {
+	const bytes = buildSystemDriverHive();
+	const hive = new RegistryHive(bytes);
+	const writer = new HiveWriter(hive);
+	const count = suppressDriverPopupsInSoftwareHive(hive, writer);
+	assert.equal(count, DRIVER_POPUP_SOFTWARE_DWORDS.length);
+	assert.equal(hive.getDword('Policies\\Microsoft\\Windows\\DeviceInstall\\Settings', 'SuppressNewHWUI'), 1);
+	assert.equal(hive.getDword('Policies\\Microsoft\\Windows\\DriverSearching', 'DontSearchFloppies'), 1);
+	assert.equal(hive.getDword('Policies\\Microsoft\\Windows\\DriverSearching', 'DontPromptForWindowsUpdate'), 1);
+	assert.equal(hive.getDword('Microsoft\\Windows\\CurrentVersion\\DriverSearching', 'SearchOrderConfig'), 0);
+	assert.deepEqual(checkHive(hive), []);
 });

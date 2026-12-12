@@ -594,6 +594,18 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 	} else {
 		machine.vmmDev.reset();
 	}
+	// Strip VBoxVmmDev (80EE:CAFE) from PCI config space on restore unless explicitly enabled
+	// or Guest Additions already negotiated with it, so Windows never raises "Found New Hardware".
+	if (!machine.enableVmmDev) {
+		const info = machine.vmmDev.getGuestInfo();
+		const active =
+			machine.vmmDev.getGuestFilterMask() !== 0 ||
+			info.interfaceVersion !== 0 ||
+			info.additionsMajor !== 0;
+		if (!active) {
+			machine.pci.removeVmmDev();
+		}
+	}
 
 	if (meta.hyperv) {
 		machine.hyperv.importState(meta.hyperv);

@@ -137,6 +137,9 @@ export interface VibeDosOptions {
 	// attach Microsoft Serial Mouse PnP device on COM1 (default true for DOS/Win16/9x;
 	// disabled automatically on NT-family / modern guests that use PS/2, VMMouse, or USB tablet)
 	serialMouseEnabled?: boolean;
+	// expose VirtualBox VMMDev (0x80EE:0xCAFE) on PCI 00:05.0 (default false: Windows has no
+	// inbox driver and raises "Found New Hardware: Base System Device" when present)
+	enableVmmDev?: boolean;
 }
 
 export type VibeDosMachineOptions = VibeDosOptions;
@@ -171,6 +174,7 @@ export class VibeDosMachine {
 	readonly vmmouse: VmMouse;
 	readonly usbTablet: UsbHidTablet;
 	readonly vmmDev: VBoxVmmDev;
+	readonly enableVmmDev: boolean;
 	readonly dma: DualDmaController;
 	readonly audio: AudioHardware;
 	readonly apic: LocalApic;
@@ -243,6 +247,7 @@ export class VibeDosMachine {
 		this.usbTablet = new UsbHidTablet();
 		this.usbTablet.attachToMemory(this.memory);
 
+		this.enableVmmDev = options?.enableVmmDev === true;
 		this.vmmDev = new VBoxVmmDev();
 		this.vmmDev.attachToMemory(this.memory);
 
@@ -269,6 +274,7 @@ export class VibeDosMachine {
 			vmmDevIrq: this.vmmDev.irq,
 			onVmmDevBar0Relocate: (newBase) => this.vmmDev.relocateIoBase(this.memory, newBase),
 			onVmmDevBar1Relocate: (newBase) => this.vmmDev.relocateMmioBase(this.memory, newBase),
+			enableVmmDev: this.enableVmmDev,
 		});
 		this.pci.attachToMemory(this.memory);
 		// Enable PIIX3 (00:01.1) Primary & Secondary IDE decode bits (reg 0x40/0x42 bit 15)
@@ -280,7 +286,7 @@ export class VibeDosMachine {
 		this.serialMouse = new SerialMouse(0x3F8, 4, options?.serialMouseEnabled ?? true);
 		this.serialMouse.attachToMemory(this.memory);
 
-		this.inPortMouse = new InPortMouse();
+		this.inPortMouse = new InPortMouse(0x23C, 5, options?.serialMouseEnabled ?? true);
 		this.inPortMouse.attachToMemory(this.memory);
 
 		this.dma = new DualDmaController();
@@ -616,6 +622,7 @@ export class VibeDosMachine {
 				if (!this.serialMouseExplicit) {
 					const isNtOrModern = this.bootProbe.loader === 'ntldr' || this.bootProbe.loader === 'bootmgr';
 					this.serialMouse.setMouseAttached(!isNtOrModern);
+					this.inPortMouse.setMouseAttached(!isNtOrModern);
 				}
 			}
 		}

@@ -781,7 +781,7 @@ test('Dynamic VBE mode 0x0161, real-mode ROM table C000:0200, INT 10h AX=4F15h E
 });
 
 test('VirtualBox VMMDev (0x80EE:0xCAFE): PCI discovery, display resize IRQ, AcknowledgeEvents, and GetDisplayChangeRequest2', () => {
-	const machine = new VibeDosMachine({ memoryMb: 8 });
+	const machine = new VibeDosMachine({ memoryMb: 8, enableVmmDev: true });
 	const mem = machine.memory;
 
 	// 1. Verify PCI 00:05.0 vendor/device ID, BAR0 (I/O), BAR1 (MMIO), and IRQ 9

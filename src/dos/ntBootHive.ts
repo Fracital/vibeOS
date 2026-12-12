@@ -210,6 +210,37 @@ export function selectControlSet(hive: BootHive): number {
 	return cs;
 }
 
+// Legacy serial/InPort/bus mouse enumerators and Windows Update services disabled in the
+// in-memory SYSTEM hive at boot so NT never probes COM1/0x23C or prompts for missing drivers.
+export const BOOT_HIVE_DISABLED_DRIVER_SERVICES = [
+	'serenum',
+	'sermouse',
+	'inport',
+	'busmouse',
+	'wuauserv',
+] as const;
+
+export function setBootHiveDword(hive: BootHive, nk: number, valueName: string, value: number): boolean {
+	if (nk < 0) return false;
+	const v = hive.value(nk, valueName);
+	if (!v || v.type !== REG_DWORD || v.data.byteLength < 4) return false;
+	new DataView(hive.bytes.buffer, hive.bytes.byteOffset).setUint32(v.dataOffset, value >>> 0, true);
+	return true;
+}
+
+export function suppressBootHiveDriverPopups(hive: BootHive, controlSet: number): string[] {
+	const services = hive.subkey(controlSet, 'Services');
+	if (services < 0) return [];
+	const disabled: string[] = [];
+	for (const name of BOOT_HIVE_DISABLED_DRIVER_SERVICES) {
+		const svc = hive.subkey(services, name);
+		if (svc >= 0 && setBootHiveDword(hive, svc, 'Start', 4)) {
+			disabled.push(name);
+		}
+	}
+	return disabled;
+}
+
 export function findNlsFileNames(hive: BootHive, controlSet: number): NlsFileNames {
 	const codePage = hive.path(controlSet, 'Control', 'NLS', 'CodePage');
 	const language = hive.path(controlSet, 'Control', 'NLS', 'Language');

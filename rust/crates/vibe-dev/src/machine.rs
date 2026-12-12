@@ -1056,10 +1056,12 @@ impl Machine {
 			acpi_pm.import(&meta["acpiPm"]);
 		}
 		let mut serial_mouse = SerialMouse::default();
+		let serial_explicit = meta["serialMouse"].is_object() && meta["serialMouse"]["mouseAttached"].is_boolean();
 		if meta["serialMouse"].is_object() {
 			serial_mouse.import(&meta["serialMouse"]);
 		}
 		let mut inport_mouse = InPortMouse::default();
+		let inport_explicit = meta["inPortMouse"].is_object() && meta["inPortMouse"]["mouseAttached"].is_boolean();
 		if meta["inPortMouse"].is_object() {
 			inport_mouse.import(&meta["inPortMouse"]);
 		}
@@ -1070,6 +1072,24 @@ impl Machine {
 		let mut vmm_dev = VBoxVmmDev::default();
 		if meta["vmmDev"].is_object() {
 			vmm_dev.import(&meta["vmmDev"]);
+		}
+		// Strip VBoxVmmDev (80EE:CAFE) from PCI config space unless Guest Additions already
+		// negotiated with it, so Windows never raises "Found New Hardware: Base System Device".
+		let vmmdev_active = vmm_dev.guest_filter_mask != 0 || vmm_dev.guest_interface_version != 0 || vmm_dev.additions_major != 0;
+		if !vmmdev_active {
+			pci.remove_vmmdev();
+		}
+		// Disable legacy COM1 Serial Mouse ('M' PnP) and InPort Bus Mouse (0x23C signature) on
+		// NT/modern Windows guests unless explicitly attached or already actively listening.
+		let is_nt_or_modern = (cpu.sys.cr0 & 0x8000_0001 == 0x8000_0001)
+			&& (chip.aux_reporting() || (lapic.svr & 0x100 != 0) || (acpi_pm.pm1_cnt & 1 != 0) || (cpu.sys.cr4 & 0x20 != 0) || cpu.mode == Mode::Bits64);
+		if is_nt_or_modern {
+			if !serial_explicit && !serial_mouse.is_listening() {
+				serial_mouse.set_mouse_attached(false);
+			}
+			if !inport_explicit && !inport_mouse.is_listening() {
+				inport_mouse.set_mouse_attached(false);
+			}
 		}
 		// Sync relocated PCI BARs for USB UHCI (1:2 BAR4) and VBoxVmmDev (5:0 BAR0/BAR1)
 		for dev in &pci.devices {
@@ -1113,7 +1133,9 @@ impl Machine {
 			wake: false,
 			powered_off: false,
 		};
-		hw.serial_mouse.attach_bda(&mut hw.ram);
+		if hw.serial_mouse.is_mouse_attached() {
+			hw.serial_mouse.attach_bda(&mut hw.ram);
+		}
 		// repairSnapshotInterruptState: a BSP halted with IF set and every AP idle is between
 		// interrupts, so stale in-service bits would block lower IRQs forever
 		let aps_idle = meta["apCpus"].as_array().map(|a| a.iter().all(|c| flag(c, "halted") || flag(c, "terminated"))).unwrap_or(true);
@@ -1503,6 +1525,12 @@ impl Machine {
 		self.mouse_engine.host_dom_cursor_active()
 	}
 
+	/// Enables or disables legacy COM1 Serial Mouse ('M' PnP) and InPort Bus Mouse (0x23C).
+	pub fn set_legacy_mice_attached(&mut self, attached: bool) {
+		self.board.hw.serial_mouse.set_mouse_attached(attached);
+		self.board.hw.inport_mouse.set_mouse_attached(attached);
+	}
+
 	/// Returns the single active mouse transport selected by priority.
 	pub fn mouse_transport(&self) -> MouseTransport {
 		let hw = &self.board.hw;
@@ -1716,5 +1744,76 @@ mod tests {
 		assert_eq!(m2.board.hw.svga.hw_cursor.y, 240);
 		assert_eq!(m2.board.hw.hpet.export()["genConf"], 1);
 		assert_eq!(m2.board.hw.acpi_pm.export()["pm1En"], 0x0100);
+	}
+
+	#[test]
+	fn nt_restore_strips_vmmdev_pci_and_disables_legacy_mice() {
+		use base64::Engine;
+		let ram_size = 0x20_0000usize;
+		let ram = vec![0u8; ram_size];
+		let vram = vec![0u8; 16 << 20];
+		let planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+		let mut vmm_cfg = [0u8; 256];
+		vmm_cfg[0..2].copy_from_slice(&0x80EEu16.to_le_bytes());
+		vmm_cfg[2..4].copy_from_slice(&0xCAFEu16.to_le_bytes());
+		vmm_cfg[0x0A] = 0x80;
+		vmm_cfg[0x0B] = 0x08;
+		let mut vga_cfg = [0u8; 256];
+		vga_cfg[0..2].copy_from_slice(&0x1234u16.to_le_bytes());
+		vga_cfg[2..4].copy_from_slice(&0x1111u16.to_le_bytes());
+		let seed_meta = serde_json::json!({
+			"version": 1,
+			"cpu": {
+				"regs": [0, 0, 0, 0, 0x7C00u32, 0, 0, 0],
+				"eip": 0x7C00u32,
+				"eflags": 0x202u32,
+				"mmu": { "cr0": 0x8000_0011u32, "cr2": 0, "cr3": 0x1000, "cr4": 0x20 },
+				"gdtr": { "base": 0, "limit": 0xFFFF },
+				"idtr": { "base": 0, "limit": 0x3FF },
+				"ldtr": { "selector": 0, "base": 0, "limit": 0, "access": 0 },
+				"tr": { "selector": 0, "base": 0, "limit": 0, "access": 0, "type": 0 },
+				"sregs": [0, 0, 0, 0, 0, 0],
+				"segCache": [],
+				"dr": [0, 0, 0, 0, 0, 0, 0, 0],
+				"msrs": [],
+				"halted": false,
+				"irqInhibit": false,
+				"apicId": 0,
+				"cpuCount": 1,
+				"cycles": 100,
+				"cpl": 0,
+			},
+			"memory": { "ramSize": ram_size, "a20Enabled": true },
+			"vga": {},
+			"svga": { "lfbBase": 0xE000_0000u32, "mmioBase": 0xFEBF_1000u32, "currentVbeMode": 0x118 },
+			"pci": {
+				"configAddress": 0,
+				"devices": [
+					{ "bus": 0, "slot": 2, "func": 0, "config": base64::engine::general_purpose::STANDARD.encode(vga_cfg), "probingBars": [] },
+					{ "bus": 0, "slot": 5, "func": 0, "config": base64::engine::general_purpose::STANDARD.encode(vmm_cfg), "probingBars": [] },
+				]
+			},
+			"bios": {},
+		});
+		let seed_vds = snapshot::serialize(&seed_meta, &ram, &vram, &planes).unwrap();
+		let mut m = Machine::restore(&seed_vds, MachineConfig::default()).unwrap();
+
+		// VBoxVmmDev (80EE:CAFE) is stripped from PCI config space when Guest Additions are inactive
+		assert!(m.board.hw.pci.device(2, 0).is_some(), "VGA must remain on PCI bus");
+		assert!(m.board.hw.pci.device(5, 0).is_none(), "VBoxVmmDev 80EE:CAFE must be stripped");
+
+		// Legacy COM1 Serial Mouse and InPort Mouse are disabled for NT/modern guests
+		assert!(!m.board.hw.serial_mouse.is_mouse_attached());
+		assert!(!m.board.hw.inport_mouse.is_mouse_attached());
+		// COM1 MSR = 0, DTR/RTS rise does not enqueue 'M', loopback still works
+		assert_eq!(m.board.hw.io_read(0x3FE, 1), 0x00);
+		m.board.hw.io_write(0x3FC, 1, 0x0B);
+		assert_eq!(m.board.hw.io_read(0x3FD, 1) & 1, 0);
+		m.board.hw.io_write(0x3FC, 1, 0x10);
+		m.board.hw.io_write(0x3F8, 1, 0xA5);
+		assert_eq!(m.board.hw.io_read(0x3F8, 1), 0xA5);
+		// InPort ID port returns 0xFF instead of 0xDE/0x12
+		assert_eq!(m.board.hw.io_read(0x23E, 1), 0xFF);
+		assert_eq!(m.board.hw.io_read(0x23E, 1), 0xFF);
 	}
 }

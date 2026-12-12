@@ -565,4 +565,9 @@ test('10. SerialMouse with serialMouseEnabled=false suppresses COM1 PnP identifi
 	vm.memory.out8(0x3F8, 0xA5);
 	assert.equal(vm.memory.in8(0x3FD) & 0x01, 1);
 	assert.equal(vm.memory.in8(0x3F8), 0xA5);
+
+	// InPort Bus Mouse (0x23C..0x23F) is also detached (no 0xDE/0x12 ID signature)
+	assert.equal(vm.inPortMouse.isMouseAttached(), false);
+	assert.equal(vm.memory.in8(0x23E), 0xFF);
+	assert.equal(vm.memory.in8(0x23E), 0xFF);
 });

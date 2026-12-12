@@ -8,7 +8,7 @@
 
 import { probeBootDisk, type BootDiskProbe } from './bootDiskProbe';
 import { FatVolume } from './fatPatch';
-import { BootHive, findBootDrivers, findNlsFileNames, selectControlSet } from './ntBootHive';
+import { BootHive, findBootDrivers, findNlsFileNames, selectControlSet, suppressBootHiveDriverPopups } from './ntBootHive';
 import { bootNtKernelDirect, peOsVersion, type NtDirectBootResult, type NtLoaderFile } from './ntDirectBoot';
 import { readBiosDisks } from './ntDetect';
 import { NtfsBootReader } from './ntfsBootReader';
@@ -174,6 +174,7 @@ export function ntDirectBootFromDisk(machine: VibeDosMachine, options: NtDirectB
 		const hive = new BootHive(hiveBytes);
 		if (hive.isDirty) return fail('SYSTEM hive needs SYSTEM.LOG replayed');
 		const controlSet = selectControlSet(hive);
+		suppressBootHiveDriverPopups(hive, controlSet);
 		const nlsNames = findNlsFileNames(hive, controlSet);
 		if (!nlsNames.ansi || !nlsNames.oem || !nlsNames.caseTable) return fail('SYSTEM hive names no NLS tables');
 		const bootFs = part.fs === 'fat' ? 'Fastfat' : 'Ntfs';

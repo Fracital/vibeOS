@@ -91,6 +91,7 @@ pub struct SerialMouse {
 	thre_pending: bool,
 	last_buttons: u8,
 	init_epoch: u32,
+	pub mouse_attached: bool,
 	frac: SubpixelDelta,
 }
 
@@ -102,7 +103,19 @@ impl Default for SerialMouse {
 
 impl SerialMouse {
 	pub fn new(base_port: u16, irq: u8) -> SerialMouse {
-		SerialMouse { base_port, irq, rx: VecDeque::new(), dll: 0x60, dlm: 0, ier: 0, lcr: 0x02, mcr: 0, scr: 0, thre_pending: false, last_buttons: 0, init_epoch: 0, frac: SubpixelDelta::default() }
+		SerialMouse { base_port, irq, rx: VecDeque::new(), dll: 0x60, dlm: 0, ier: 0, lcr: 0x02, mcr: 0, scr: 0, thre_pending: false, last_buttons: 0, init_epoch: 0, mouse_attached: true, frac: SubpixelDelta::default() }
+	}
+
+	pub fn set_mouse_attached(&mut self, attached: bool) {
+		self.mouse_attached = attached;
+		if !attached {
+			self.rx.clear();
+			self.frac.reset();
+		}
+	}
+
+	pub fn is_mouse_attached(&self) -> bool {
+		self.mouse_attached
 	}
 
 	/// The BDA side of attachToMemory: the COM port base and a serial count of at least one
@@ -133,7 +146,7 @@ impl SerialMouse {
 	}
 
 	pub fn is_listening(&self) -> bool {
-		self.ier & 1 != 0
+		self.mouse_attached && (self.ier & 1 != 0)
 	}
 
 	pub fn has_pending_packet(&self) -> bool {
@@ -176,6 +189,9 @@ impl SerialMouse {
 	/// Host motion as 3-byte Microsoft packets (buttons bit 0 left, bit 1 right), split into
 	/// small steps so the guest driver never applies its acceleration.
 	pub fn on_pointer_move(&mut self, ctx: &mut DevCtx, dx: f64, dy: f64, buttons: u8, max_step: f64) {
+		if !self.mouse_attached {
+			return;
+		}
 		let prev = self.last_buttons;
 		let btn = buttons & 3;
 		let (ix, iy) = self.frac.add(dx, dy);
@@ -233,7 +249,7 @@ impl SerialMouse {
 					let m = self.mcr;
 					return if m & 2 != 0 { 0x10 } else { 0 } | if m & 1 != 0 { 0x20 } else { 0 } | if m & 4 != 0 { 0x40 } else { 0 } | if m & 8 != 0 { 0x80 } else { 0 };
 				}
-				0x30
+				if self.mouse_attached { 0x30 } else { 0x00 }
 			}
 			_ => self.scr,
 		}
@@ -279,7 +295,7 @@ impl SerialMouse {
 				let now = self.mcr & 3 == 3;
 				let rts_rose = prev & 2 == 0 && self.mcr & 2 != 0;
 				// the mouse answers 'M' when DTR/RTS power it up, which is how drivers find it
-				if (!was && now) || rts_rose {
+				if self.mouse_attached && ((!was && now) || rts_rose) {
 					self.rx.clear();
 					self.frac.reset();
 					self.init_epoch += 1;
@@ -303,6 +319,7 @@ impl SerialMouse {
 			"scr": self.scr,
 			"threIntPending": self.thre_pending,
 			"lastButtons": self.last_buttons & 3,
+			"mouseAttached": self.mouse_attached,
 		})
 	}
 
@@ -316,6 +333,9 @@ impl SerialMouse {
 		self.scr = num(s, "scr") as u8;
 		self.thre_pending = flag(s, "threIntPending");
 		self.last_buttons = num(s, "lastButtons") as u8 & 3;
+		if let Some(attached) = s["mouseAttached"].as_bool() {
+			self.mouse_attached = attached;
+		}
 		self.frac.reset();
 		self.init_epoch += 1;
 	}
@@ -368,6 +388,7 @@ pub struct InPortMouse {
 	latched_status: u8,
 	latched_dx: u8,
 	latched_dy: u8,
+	pub mouse_attached: bool,
 	frac: SubpixelDelta,
 }
 
@@ -379,16 +400,28 @@ impl Default for InPortMouse {
 
 impl InPortMouse {
 	pub fn new(base_port: u16, irq: u8) -> InPortMouse {
-		InPortMouse { base_port, irq, addr: 0, mode: 0, id_toggle: false, accum_dx: 0.0, accum_dy: 0.0, buttons: 0, last_latched_buttons: 0, latched_status: 0, latched_dx: 0, latched_dy: 0, frac: SubpixelDelta::default() }
+		InPortMouse { base_port, irq, addr: 0, mode: 0, id_toggle: false, accum_dx: 0.0, accum_dy: 0.0, buttons: 0, last_latched_buttons: 0, latched_status: 0, latched_dx: 0, latched_dy: 0, mouse_attached: true, frac: SubpixelDelta::default() }
+	}
+
+	pub fn set_mouse_attached(&mut self, attached: bool) {
+		self.mouse_attached = attached;
+		if !attached {
+			self.reset();
+		}
+	}
+
+	pub fn is_mouse_attached(&self) -> bool {
+		self.mouse_attached
 	}
 
 	pub fn reset(&mut self) {
-		let (b, i) = (self.base_port, self.irq);
+		let (b, i, attached) = (self.base_port, self.irq, self.mouse_attached);
 		*self = InPortMouse::new(b, i);
+		self.mouse_attached = attached;
 	}
 
 	pub fn is_listening(&self) -> bool {
-		self.mode & 0x19 != 0
+		self.mouse_attached && (self.mode & 0x19 != 0)
 	}
 
 	pub fn reset_fraction(&mut self) {
@@ -403,6 +436,9 @@ impl InPortMouse {
 	/// InPortMouse.tick: re-raises IRQ 5 while motion or button changes remain unlatched.
 	/// `pic_master_isr` is memory.picMaster.isr: no new IRQ while the previous ISR runs.
 	pub fn tick_with_isr(&mut self, ctx: &mut DevCtx, pic_master_isr: u8) {
+		if !self.mouse_attached {
+			return;
+		}
 		if self.mode & 0x20 != 0 || self.mode & 0x19 == 0 {
 			return;
 		}
@@ -416,6 +452,9 @@ impl InPortMouse {
 	}
 
 	pub fn on_pointer_move(&mut self, ctx: &mut DevCtx, dx: f64, dy: f64, buttons: u8) {
+		if !self.mouse_attached {
+			return;
+		}
 		let btn = buttons & 7;
 		let (ix, iy) = self.frac.add(dx, dy);
 		self.accum_dx = clamp_step(self.accum_dx + ix, MAX_INPORT_ACCUM);
@@ -436,6 +475,9 @@ impl InPortMouse {
 	}
 
 	pub fn in8(&mut self, port: u16) -> u8 {
+		if !self.mouse_attached {
+			return 0xFF;
+		}
 		match port.wrapping_sub(self.base_port) & 3 {
 			0 => self.addr,
 			1 => match self.addr & 7 {
@@ -455,6 +497,9 @@ impl InPortMouse {
 	}
 
 	pub fn out8(&mut self, ctx: &mut DevCtx, port: u16, v: u8) {
+		if !self.mouse_attached {
+			return;
+		}
 		let reg = port.wrapping_sub(self.base_port) & 3;
 		if reg == 0 {
 			if v & 0x80 != 0 {
@@ -502,6 +547,7 @@ impl InPortMouse {
 			"latchedStatus": self.latched_status,
 			"latchedDx": self.latched_dx,
 			"latchedDy": self.latched_dy,
+			"mouseAttached": self.mouse_attached,
 		})
 	}
 
@@ -516,6 +562,9 @@ impl InPortMouse {
 		self.latched_status = num(s, "latchedStatus") as u8;
 		self.latched_dx = num(s, "latchedDx") as u8;
 		self.latched_dy = num(s, "latchedDy") as u8;
+		if let Some(attached) = s["mouseAttached"].as_bool() {
+			self.mouse_attached = attached;
+		}
 		self.frac.reset();
 	}
 }

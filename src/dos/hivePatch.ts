@@ -202,3 +202,72 @@ export class RegistryHive {
 		return `ControlSet${String(cur).padStart(3, '0')}`;
 	}
 }
+
+// Legacy mouse/serial PnP enumerators and Windows Update services that trigger
+// "Found New Hardware", "Insert Disk", or driver-search timeouts with no guest drivers.
+export const DRIVER_POPUP_DISABLED_SERVICES = [
+	'serenum',
+	'sermouse',
+	'inport',
+	'busmouse',
+	'wuauserv',
+] as const;
+
+// SOFTWARE hive REG_DWORD policy settings that suppress Found New Hardware Wizard,
+// newdev.dll prompts, floppy/CD/Windows Update driver searches, and tray balloons.
+export const DRIVER_POPUP_SOFTWARE_DWORDS: ReadonlyArray<{
+	key: string;
+	value: string;
+	data: number;
+}> = [
+	{ key: 'Policies\\Microsoft\\Windows\\DeviceInstall\\Settings', value: 'SuppressNewHWUI', data: 1 },
+	{ key: 'Policies\\Microsoft\\Windows\\DeviceInstall\\Settings', value: 'SuppressNewHWUINotification', data: 1 },
+	{ key: 'Policies\\Microsoft\\Windows\\DeviceInstall\\Settings', value: 'DisableSendGenericDriverNotFoundToWER', data: 1 },
+	{ key: 'Policies\\Microsoft\\Windows\\DriverSearching', value: 'DontSearchFloppies', data: 1 },
+	{ key: 'Policies\\Microsoft\\Windows\\DriverSearching', value: 'DontSearchCDs', data: 1 },
+	{ key: 'Policies\\Microsoft\\Windows\\DriverSearching', value: 'DontSearchWindowsUpdate', data: 1 },
+	{ key: 'Policies\\Microsoft\\Windows\\DriverSearching', value: 'DontPromptForWindowsUpdate', data: 1 },
+	{ key: 'Policies\\Microsoft\\Windows\\DriverSearching', value: 'SearchOrderConfig', data: 0 },
+	{ key: 'Microsoft\\Windows\\CurrentVersion\\DriverSearching', value: 'SearchOrderConfig', data: 0 },
+	{ key: 'Microsoft\\Windows\\CurrentVersion\\DriverSearching', value: 'DontSearchWindowsUpdate', data: 1 },
+	{ key: 'Microsoft\\Windows\\CurrentVersion\\DriverSearching', value: 'DontPromptForWindowsUpdate', data: 1 },
+	{ key: 'Microsoft\\Windows\\CurrentVersion\\Device Metadata', value: 'PreventDeviceMetadataFromNetwork', data: 1 },
+];
+
+export interface HiveDwordWriter {
+	ensureKey(path: string): number;
+	setDword(key: number, name: string, v: number): void;
+}
+
+// Disable serenum, sermouse, inport, busmouse and wuauserv (Start = 4) in place in a SYSTEM hive.
+export function suppressDriverPopupsInSystemHive(
+	hive: RegistryHive,
+	controlSet = hive.currentControlSet(),
+): string[] {
+	const disabled: string[] = [];
+	for (const svc of DRIVER_POPUP_DISABLED_SERVICES) {
+		if (hive.setDword(`${controlSet}\\Services\\${svc}`, 'Start', 4) !== null) {
+			disabled.push(svc);
+		}
+	}
+	return disabled;
+}
+
+// Patch SOFTWARE hive policy values to suppress Found New Hardware / driver-search popups.
+// Pass a HiveWriter to create missing policy keys and values; omit it for in-place updates only.
+export function suppressDriverPopupsInSoftwareHive(
+	hive: RegistryHive,
+	writer?: HiveDwordWriter,
+): number {
+	let applied = 0;
+	for (const entry of DRIVER_POPUP_SOFTWARE_DWORDS) {
+		if (writer) {
+			const key = writer.ensureKey(entry.key);
+			writer.setDword(key, entry.value, entry.data);
+			applied++;
+		} else if (hive.setDword(entry.key, entry.value, entry.data) !== null) {
+			applied++;
+		}
+	}
+	return applied;
+}

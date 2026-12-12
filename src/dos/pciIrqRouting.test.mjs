@@ -23,7 +23,7 @@ function entryFor(entries, slot) {
 }
 
 test('$PIR table routes each PCI device to a link wired to its interrupt line', () => {
-	const bus = new PciBus({ nicIrq: 10, ahciMmioBase: 0xFEB00000, ahciIrq: 11 });
+	const bus = new PciBus({ nicIrq: 10, ahciMmioBase: 0xFEB00000, ahciIrq: 11, enableVmmDev: true });
 	const r = bus.buildIrqRouting();
 	const t = r.table;
 	assert.equal(String.fromCharCode(...t.subarray(0, 4)), '$PIR');
@@ -65,4 +65,18 @@ test('the machine ROM carries $PIR and the PIIX3 PIRQ registers match it', () =>
 	vm.memory.out32(0xCF8, 0x80000860);
 	const pirq = vm.memory.in32(0xCFC);
 	assert.notEqual(pirq & 0xFF, 0x80);
+});
+
+test('VBoxVmmDev (80EE:CAFE) is hidden from PCI by default to avoid Found New Hardware popups', () => {
+	const bus = new PciBus();
+	assert.equal(bus.getDevice(0, 5, 0), null, 'slot 5 must be absent by default');
+
+	const vm = new VibeDosMachine({ memoryMb: 8 });
+	vm.memory.out32(0xCF8, 0x80002800); // Bus 0, Slot 5, Func 0, reg 0x00
+	assert.equal(vm.memory.in32(0xCFC), 0xFFFFFFFF, 'PCI 00:05.0 must read all-ones by default');
+
+	const optInBus = new PciBus({ enableVmmDev: true });
+	assert.notEqual(optInBus.getDevice(0, 5, 0), null, 'slot 5 is present when enableVmmDev is true');
+	assert.notEqual(optInBus.removeVmmDev(), null);
+	assert.equal(optInBus.getDevice(0, 5, 0), null);
 });

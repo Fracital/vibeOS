@@ -1513,6 +1513,7 @@ export class VibeDosDedicatedWorker {
 						bridge.isShared ? bridge.videoBytes : undefined
 					);
 					machine.serialMouse.setMouseAttached(serialMouseEnabled);
+					machine.inPortMouse.setMouseAttached(serialMouseEnabled);
 					this.bootTurboEnded = true;
 					if (msg.vmAotBytes) this.attachVmAot(machine, msg.vmAotBytes);
 					// a restored machine is past boot: its frames go out, and the page's own

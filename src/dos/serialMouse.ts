@@ -296,6 +296,7 @@ export class SerialMouse implements IoPortHandler {
 		scr: number;
 		threIntPending: boolean;
 		lastButtons: number;
+		mouseAttached: boolean;
 	} {
 		return {
 			rxQueue: this.rxQueue.slice(),
@@ -307,10 +308,11 @@ export class SerialMouse implements IoPortHandler {
 			scr: this.scr & 0xFF,
 			threIntPending: this.threIntPending,
 			lastButtons: this.lastButtons & 0x03,
+			mouseAttached: this.mouseAttached,
 		};
 	}
 
-	importState(state: ReturnType<SerialMouse['exportState']>): void {
+	importState(state: Omit<ReturnType<SerialMouse['exportState']>, 'mouseAttached'> & { mouseAttached?: boolean }): void {
 		this.rxQueue.length = 0;
 		for (const b of state.rxQueue) this.rxQueue.push(b & 0xFF);
 		this.dll = state.dll & 0xFF;
@@ -321,6 +323,9 @@ export class SerialMouse implements IoPortHandler {
 		this.scr = state.scr & 0xFF;
 		this.threIntPending = Boolean(state.threIntPending);
 		this.lastButtons = state.lastButtons & 0x03;
+		if (typeof state.mouseAttached === 'boolean') {
+			this.mouseAttached = state.mouseAttached;
+		}
 		this.frac.reset();
 		this.initEpoch++;
 	}
@@ -343,11 +348,24 @@ export class InPortMouse implements IoPortHandler {
 	private latchedStatus = 0;
 	private latchedDx = 0;
 	private latchedDy = 0;
+	private mouseAttached: boolean;
 	private readonly frac = new SubpixelDeltaAccumulator();
 
-	constructor(basePort = 0x23C, irq = 5) {
+	constructor(basePort = 0x23C, irq = 5, mouseAttached = true) {
 		this.basePort = basePort & 0xFFFF;
 		this.irq = irq;
+		this.mouseAttached = mouseAttached;
+	}
+
+	setMouseAttached(attached: boolean): void {
+		this.mouseAttached = attached;
+		if (!attached) {
+			this.reset();
+		}
+	}
+
+	isMouseAttached(): boolean {
+		return this.mouseAttached;
 	}
 
 	attachToMemory(memory: DosMemory): void {
@@ -370,7 +388,7 @@ export class InPortMouse implements IoPortHandler {
 	}
 
 	isListening(): boolean {
-		return (this.modeReg & 0x19) !== 0;
+		return this.mouseAttached && (this.modeReg & 0x19) !== 0;
 	}
 
 	resetFraction(): void {
@@ -396,7 +414,7 @@ export class InPortMouse implements IoPortHandler {
 	}
 
 	tick(): void {
-		if (!this.memory) return;
+		if (!this.mouseAttached || !this.memory) return;
 		if ((this.modeReg & 0x20) !== 0) return; // HOLD active: ISR is currently reading latched data
 		if ((this.modeReg & 0x19) === 0) return; // Interrupts disabled
 		if (this.accumDx === 0 && this.accumDy === 0 && this.buttons === this.lastLatchedButtons) {
@@ -409,6 +427,7 @@ export class InPortMouse implements IoPortHandler {
 	}
 
 	onPointerMove(dx: number, dy: number, buttons: number): void {
+		if (!this.mouseAttached) return;
 		const btn = buttons & 0x07;
 		const { dx: ix, dy: iy } = this.frac.add(dx, dy);
 		this.accumDx = clampStep(this.accumDx + ix, MAX_INPORT_ACCUM);
@@ -433,6 +452,7 @@ export class InPortMouse implements IoPortHandler {
 	}
 
 	in8(port: number): number {
+		if (!this.mouseAttached) return 0xFF;
 		const reg = (port - this.basePort) & 0x03;
 		switch (reg) {
 			case 0:
@@ -464,6 +484,7 @@ export class InPortMouse implements IoPortHandler {
 	}
 
 	out8(port: number, value: number): void {
+		if (!this.mouseAttached) return;
 		const v = value & 0xFF;
 		const reg = (port - this.basePort) & 0x03;
 		if (reg === 0) {
@@ -518,6 +539,7 @@ export class InPortMouse implements IoPortHandler {
 		latchedStatus: number;
 		latchedDx: number;
 		latchedDy: number;
+		mouseAttached: boolean;
 	} {
 		return {
 			addrReg: this.addrReg & 0x07,
@@ -530,10 +552,11 @@ export class InPortMouse implements IoPortHandler {
 			latchedStatus: this.latchedStatus & 0xFF,
 			latchedDx: this.latchedDx & 0xFF,
 			latchedDy: this.latchedDy & 0xFF,
+			mouseAttached: this.mouseAttached,
 		};
 	}
 
-	importState(state: ReturnType<InPortMouse['exportState']>): void {
+	importState(state: Omit<ReturnType<InPortMouse['exportState']>, 'mouseAttached'> & { mouseAttached?: boolean }): void {
 		this.addrReg = state.addrReg & 0x07;
 		this.modeReg = state.modeReg & 0xFF;
 		this.idToggle = Boolean(state.idToggle);
@@ -544,6 +567,9 @@ export class InPortMouse implements IoPortHandler {
 		this.latchedStatus = state.latchedStatus & 0xFF;
 		this.latchedDx = state.latchedDx & 0xFF;
 		this.latchedDy = state.latchedDy & 0xFF;
+		if (typeof state.mouseAttached === 'boolean') {
+			this.mouseAttached = state.mouseAttached;
+		}
 		this.frac.reset();
 	}
 }

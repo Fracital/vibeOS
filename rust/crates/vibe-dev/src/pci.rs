@@ -105,6 +105,12 @@ impl PciDevice {
 		let b = self.bar(off)?;
 		Some(self.u32_at(off as usize) & b.mask)
 	}
+
+	pub fn vendor_device(&self) -> (u16, u16) {
+		let vendor = u16::from_le_bytes([self.config[0], self.config[1]]);
+		let device = u16::from_le_bytes([self.config[2], self.config[3]]);
+		(vendor, device)
+	}
 }
 
 pub struct PciBus {
@@ -166,6 +172,14 @@ impl PciBus {
 
 	pub fn device(&self, slot: u8, func: u8) -> Option<&PciDevice> {
 		self.devices.iter().find(|d| d.bus == 0 && d.slot == slot && d.func == func)
+	}
+
+	/// Removes VirtualBox VMMDev (0x80EE:0xCAFE) from PCI config space so Windows guests
+	/// without Guest Additions never raise "Found New Hardware: Base System Device" popups.
+	pub fn remove_vmmdev(&mut self) -> bool {
+		let before = self.devices.len();
+		self.devices.retain(|d| d.vendor_device() != (crate::vbox_vmmdev::VENDOR_ID, crate::vbox_vmmdev::DEVICE_ID));
+		self.devices.len() != before
 	}
 
 	fn target(&mut self, port: u16) -> Option<(usize, u8)> {

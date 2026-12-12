@@ -269,6 +269,9 @@ export interface PciBusOptions {
 	vmmDevIrq?: number;
 	onVmmDevBar0Relocate?: (newBase: number) => void;
 	onVmmDevBar1Relocate?: (newBase: number) => void;
+	/** Expose VirtualBox VMMDev (0x80EE:0xCAFE) on PCI 00:05.0. Disabled by default because
+	 *  Windows has no inbox driver and raises "Found New Hardware: Base System Device" popups. */
+	enableVmmDev?: boolean;
 }
 
 export interface PciIrqRouting {
@@ -478,41 +481,45 @@ export class PciBus implements IoPortHandler {
 		}
 
 		// 00:05.0: VirtualBox VMMDev (0x80EE:0xCAFE, BAR0 I/O 32B, BAR1 MMIO 4 KiB, IRQ 9)
-		const vmmDevIoBase = (options?.vmmDevIoBase ?? VBOX_VMMDEV_IO_BASE) & 0xFFE0;
-		const vmmDevMmioBase = (options?.vmmDevMmioBase ?? VBOX_VMMDEV_MMIO_BASE) >>> 0;
-		this.addDevice(new PciDevice({
-			bus: 0,
-			slot: 5,
-			func: 0,
-			vendorId: VBOX_VMMDEV_VENDOR_ID,
-			deviceId: VBOX_VMMDEV_DEVICE_ID,
-			revisionId: 0x00,
-			classCode: 0x08,
-			subclass: 0x80,
-			progIf: 0x00,
-			headerType: 0x00,
-			command: 0x0007, // IO + Memory + Bus Master
-			status: 0x0200,
-			interruptLine: options?.vmmDevIrq ?? VBOX_VMMDEV_DEFAULT_IRQ,
-			interruptPin: 1,
-			bars: [
-				{
-					index: 0,
-					base: vmmDevIoBase,
-					size: VBOX_VMMDEV_IO_SIZE,
-					isIo: true,
-					onRelocate: options?.onVmmDevBar0Relocate,
-				},
-				{
-					index: 1,
-					base: vmmDevMmioBase,
-					size: VBOX_VMMDEV_MMIO_SIZE,
-					isIo: false,
-					prefetchable: false,
-					onRelocate: options?.onVmmDevBar1Relocate,
-				},
-			],
-		}));
+		// Opt-in only: Windows has no inbox driver for 80EE:CAFE (class 08:80) and launches
+		// "Found New Hardware: Base System Device" / driver-install popups when present.
+		if (options?.enableVmmDev) {
+			const vmmDevIoBase = (options?.vmmDevIoBase ?? VBOX_VMMDEV_IO_BASE) & 0xFFE0;
+			const vmmDevMmioBase = (options?.vmmDevMmioBase ?? VBOX_VMMDEV_MMIO_BASE) >>> 0;
+			this.addDevice(new PciDevice({
+				bus: 0,
+				slot: 5,
+				func: 0,
+				vendorId: VBOX_VMMDEV_VENDOR_ID,
+				deviceId: VBOX_VMMDEV_DEVICE_ID,
+				revisionId: 0x00,
+				classCode: 0x08,
+				subclass: 0x80,
+				progIf: 0x00,
+				headerType: 0x00,
+				command: 0x0007, // IO + Memory + Bus Master
+				status: 0x0200,
+				interruptLine: options?.vmmDevIrq ?? VBOX_VMMDEV_DEFAULT_IRQ,
+				interruptPin: 1,
+				bars: [
+					{
+						index: 0,
+						base: vmmDevIoBase,
+						size: VBOX_VMMDEV_IO_SIZE,
+						isIo: true,
+						onRelocate: options?.onVmmDevBar0Relocate,
+					},
+					{
+						index: 1,
+						base: vmmDevMmioBase,
+						size: VBOX_VMMDEV_MMIO_SIZE,
+						isIo: false,
+						prefetchable: false,
+						onRelocate: options?.onVmmDevBar1Relocate,
+					},
+				],
+			}));
+		}
 	}
 
 	attachToMemory(memory: DosMemory): void {
@@ -554,6 +561,18 @@ export class PciBus implements IoPortHandler {
 		const device = this.devices.get(key) ?? null;
 		this.devices.delete(key);
 		return device;
+	}
+
+	removeVmmDev(): PciDevice | null {
+		for (const [key, dev] of this.devices) {
+			const vendor = dev.config[0] | (dev.config[1] << 8);
+			const device = dev.config[2] | (dev.config[3] << 8);
+			if (vendor === VBOX_VMMDEV_VENDOR_ID && device === VBOX_VMMDEV_DEVICE_ID) {
+				this.devices.delete(key);
+				return dev;
+			}
+		}
+		return null;
 	}
 
 	// PCI IRQ routing table ($PIR, PCI IRQ Routing Table Specification 1.0) for the devices'
