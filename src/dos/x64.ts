@@ -4842,7 +4842,7 @@ export class X64Engine {
 
 	private execXsave(addr: bigint, isStack: boolean, compacted: boolean): void {
 		const reqMask = (BigInt(this.getReg32(REG_RDX)) << 32n) | BigInt(this.getReg32(REG_RAX));
-		const activeMask = reqMask & this.xcr0 & 3n;
+		const activeMask = reqMask & this.xcr0 & 7n;
 		if ((activeMask & 1n) !== 0n) {
 			this.writeV16(addr, this.fpuControlWord, this.cpl, isStack);
 			this.writeV16(addr + 2n, this.fpuStatusWord, this.cpl, isStack);
@@ -4856,6 +4856,10 @@ export class X64Engine {
 				this.writeV64(addr + off + 8n, this.xmmView.getBigUint64(i * 16 + 8, true), this.cpl, isStack);
 			}
 		}
+		if ((activeMask & 4n) !== 0n) {
+			// YMM_Hi128 at 576 in both the standard and the compacted format (it follows the legacy area)
+			for (let i = 0; i < 256; i++) this.writeV8(addr + 576n + BigInt(i), this.ymmHi[this.ymmHiBase + (i >> 4) * this.ymmHiStride + (i & 15)], this.cpl, isStack);
+		}
 		this.writeV64(addr + 512n, activeMask, this.cpl, isStack);
 		this.writeV64(addr + 520n, compacted ? ((1n << 63n) | activeMask) : 0n, this.cpl, isStack);
 	}
@@ -4863,7 +4867,7 @@ export class X64Engine {
 	private execXrstor(addr: bigint, isStack: boolean): void {
 		const reqMask = (BigInt(this.getReg32(REG_RDX)) << 32n) | BigInt(this.getReg32(REG_RAX));
 		const xstateBv = this.readV64(addr + 512n, 'read', this.cpl, isStack);
-		const activeMask = reqMask & this.xcr0 & 3n;
+		const activeMask = reqMask & this.xcr0 & 7n;
 		if ((activeMask & 1n) !== 0n) {
 			if ((xstateBv & 1n) !== 0n) {
 				this.fpuControlWord = this.readV16(addr, 'read', this.cpl, isStack);
@@ -4883,6 +4887,12 @@ export class X64Engine {
 				}
 			} else {
 				this.xmm.fill(0);
+			}
+		}
+		if ((activeMask & 4n) !== 0n) {
+			const load = (xstateBv & 4n) !== 0n;
+			for (let i = 0; i < 256; i++) {
+				this.ymmHi[this.ymmHiBase + (i >> 4) * this.ymmHiStride + (i & 15)] = load ? this.readV8(addr + 576n + BigInt(i), 'read', this.cpl, isStack) : 0;
 			}
 		}
 	}
