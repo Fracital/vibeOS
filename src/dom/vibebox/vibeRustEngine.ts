@@ -257,6 +257,7 @@ export class VibeRustSession implements VmSession {
 	private lastWindows: GuestWindowInfo[] = [];
 	// the first frame reports its size even when it matches the 720x400 default
 	private sized = false;
+	private pendingGuestResize: { width: number; height: number } | null = null;
 
 	constructor(config: VmConfig) {
 		this.vmId = config.id;
@@ -372,6 +373,9 @@ export class VibeRustSession implements VmSession {
 		this.send({ type: 'restore', vds: stateBuf }, [stateBuf]);
 		await restored;
 		if (gen !== this.generation || this.destroyed) return;
+		if (this.pendingGuestResize) {
+			this.send({ type: 'displayResize', width: this.pendingGuestResize.width, height: this.pendingGuestResize.height });
+		}
 		this.startedAt = Date.now();
 		this.running = true;
 		this.paused = false;
@@ -397,6 +401,9 @@ export class VibeRustSession implements VmSession {
 		);
 		if (this.splashReleaseListener) fb.setSplashReleaseListener(this.splashReleaseListener);
 		if (this.splashHoldKind !== null && !forceCold) fb.setSplashHold(this.splashHoldKind);
+		if (this.pendingGuestResize) {
+			fb.requestGuestResize(this.pendingGuestResize.width, this.pendingGuestResize.height);
+		}
 		this.fb = fb;
 		await fb.start(this.container!, this.callbacks, forceCold ? { ...options, cold: true } : options);
 		// the runtime looks VMs up here; keep this wrapper, which forwards to the TS session
@@ -889,9 +896,16 @@ export class VibeRustSession implements VmSession {
 	// the host size the guest's EDID and dynamic VBE modes report (vibe_request_display_resize), as
 	// the TS engine's request-display-resize
 	requestGuestResize(width: number, height: number): void {
-		if (this.fb) return this.fb.requestGuestResize?.(width, height);
 		const aligned = alignGuestDisplaySize(width, height);
-		if (aligned) this.send({ type: 'displayResize', width: aligned.width, height: aligned.height });
+		if (!aligned) return;
+		this.pendingGuestResize = aligned;
+		if (this.fb) {
+			this.fb.requestGuestResize?.(aligned.width, aligned.height);
+			return;
+		}
+		if (this.worker) {
+			this.send({ type: 'displayResize', width: aligned.width, height: aligned.height });
+		}
 	}
 
 	// nearest keeps guest pixels square; linear and crt both smooth (the 2D canvas has no CRT pass)

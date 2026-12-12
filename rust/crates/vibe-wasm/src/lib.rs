@@ -819,18 +819,21 @@ pub unsafe extern "C" fn vibe_input_state3(h: *mut Host) -> u32 {
 	(m.board.hw.chip.pic[0].isr as u32) | ((((m.cpu.rflags >> 9) & 1) as u32) << 8)
 }
 
-/// Sets the host display size the guest's EDID and dynamic VBE modes (0x160, 0x161) report, as
-/// the TS engine's requestDisplayResize; returns (w << 16) | h as aligned. vibe-dev has no VMMDev
-/// yet, so a guest learns the size only when it next reads the EDID or the VBE mode list.
+/// Sets the host display size the guest's EDID, dynamic VBE modes (0x160, 0x161), and VMMDev
+/// report, matching the TS engine's requestDisplayResize; returns (w << 16) | h as aligned.
 ///
 /// # Safety
 /// `h` from vibe_create_machine.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_request_display_resize(h: *mut Host, width: u32, height: u32) -> u32 {
 	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
+	let aligned_w = ((width + 4) / 8 * 8).clamp(640, 2560);
+	let aligned_h = ((height + 1) / 2 * 2).clamp(480, 1600);
 	let hw = &mut m.board.hw;
-	let (w, hh) = hw.svga.set_preferred_display_size(width, height);
+	let (w, hh) = hw.svga.set_preferred_display_size(aligned_w, aligned_h);
 	hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
+	let bpp = if hw.svga.is_enabled() && hw.svga.bpp >= 16 { hw.svga.bpp } else { 32 };
+	hw.vmm_dev.set_display_change_request(&mut hw.irq, w, hh, bpp, 0);
 	(w << 16) | hh
 }
 

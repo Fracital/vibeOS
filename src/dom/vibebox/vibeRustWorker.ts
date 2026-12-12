@@ -158,6 +158,17 @@ let splashHoldKind: WindowsBootSplashKind | null = null;
 let splashHoldSinceMs = 0;
 let splashLastSampleMs = 0;
 let splashDesktopSamples = 0;
+let restoredMachine = false;
+let pendingDisplayResize: { width: number; height: number } | null = null;
+
+function flushPendingDisplayResize(): void {
+	if (!pendingDisplayResize || !x || !h || !restoredMachine) return;
+	if (splashHoldKind !== null) return;
+	const { width, height } = pendingDisplayResize;
+	pendingDisplayResize = null;
+	x.vibe_request_display_resize(h, width, height);
+	x.vibe_display_invalidate(h);
+}
 
 // guest RAM as a view of the module's memory, rebuilt when memory grows (the old buffer detaches or,
 // for shared memory, stays at the old length)
@@ -397,6 +408,7 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	reportFetches();
 	if (rc !== 0) throw new Error(str(x!.vibe_last_error(h), x!.vibe_last_error_len(h)) || 'restore failed');
 	ramView = null;
+	restoredMachine = true;
 	pointer.reset();
 	lastValidCursorSet = cursorEraSet;
 	lastValidCursorName = 'arrow';
@@ -405,6 +417,7 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	splashHoldSinceMs = 0;
 	splashLastSampleMs = 0;
 	splashDesktopSamples = 0;
+	flushPendingDisplayResize();
 	// Zero-stall first frame: publish the restored framebuffer and cursor state immediately on tick 0
 	// instead of waiting for the 'run' round-trip and first execution slice.
 	x!.vibe_display_invalidate(h);
@@ -429,6 +442,7 @@ function setSplashHold(kind: WindowsBootSplashKind | null): void {
 	splashLastSampleMs = 0;
 	splashDesktopSamples = 0;
 	if (wasHeld && kind === null && x && h) {
+		flushPendingDisplayResize();
 		x.vibe_display_invalidate(h);
 		inflight = false;
 	}
@@ -467,6 +481,7 @@ function sampleSplashHold(ex: CoreExports, now: number): VibeDosSplashReleaseRea
 		splashHoldSinceMs = 0;
 		splashLastSampleMs = 0;
 		splashDesktopSamples = 0;
+		flushPendingDisplayResize();
 	}
 	return reason;
 }
@@ -709,7 +724,10 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				}
 				break;
 			case 'displayResize':
-				if (x && h) x.vibe_request_display_resize(h, msg.width, msg.height);
+				if (Number.isFinite(msg.width) && Number.isFinite(msg.height) && msg.width > 0 && msg.height > 0) {
+					pendingDisplayResize = { width: msg.width, height: msg.height };
+					flushPendingDisplayResize();
+				}
 				break;
 			case 'mouseProtocol':
 				if (x && h) x.vibe_mouse_protocol(h, msg.id);

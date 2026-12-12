@@ -403,6 +403,9 @@ impl Svga {
 	pub fn sync_dynamic_vbe_rom_modes(&self, ram: &mut [u8]) {
 		let (width, height) = self.preferred_display_size();
 		let base = 0xC0000 + 0x0200;
+		if ram.len() < base + 64 * 16 {
+			return;
+		}
 		for i in 0..64 {
 			let phys = base + i * 16;
 			let mode = u16::from_le_bytes([ram[phys], ram[phys + 1]]);
@@ -914,8 +917,7 @@ impl Svga {
 			self.current_vbe_mode = num(v, "currentVbeMode") as u16;
 		}
 		if v["preferredWidth"].is_number() && v["preferredHeight"].is_number() {
-			self.preferred_width = num(v, "preferredWidth") as u32;
-			self.preferred_height = num(v, "preferredHeight") as u32;
+			self.set_preferred_display_size(num(v, "preferredWidth") as u32, num(v, "preferredHeight") as u32);
 		}
 		if v["hwCursor"].is_object() {
 			let hc = &v["hwCursor"];
@@ -1112,5 +1114,27 @@ mod tests {
 		s.io_write(DISPI_INDEX_PORT, 2, DISPI_INDEX_LEGACY_MODE as u32);
 		s.io_write(DISPI_DATA_PORT, 2, 0x13);
 		assert_eq!(s.take_legacy_mode(), Some(0x13));
+	}
+
+	#[test]
+	fn preferred_display_hd_and_import_rebuilds_edid() {
+		let mut s = Svga::new(16 << 20);
+		assert_eq!(s.set_preferred_display_size(1920, 1080), (1920, 1080));
+		let e = s.edid();
+		assert_eq!(e[56] as u32 | ((e[58] as u32 >> 4) << 8), 1920);
+		assert_eq!(e[59] as u32 | ((e[61] as u32 >> 4) << 8), 1080);
+
+		let exported = s.export_state();
+		let mut s2 = Svga::new(16 << 20);
+		s2.import_state(&exported);
+		let e2 = s2.edid();
+		assert_eq!(e2[56] as u32 | ((e2[58] as u32 >> 4) << 8), 1920);
+		assert_eq!(e2[59] as u32 | ((e2[61] as u32 >> 4) << 8), 1080);
+
+		for (i, v) in [(4u32, 0u32), (1, 2560), (2, 1600), (3, 32), (4, 0x41)] {
+			s2.io_write(DISPI_INDEX_PORT, 2, i);
+			s2.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		assert_eq!((s2.xres, s2.yres, s2.bpp), (2560, 1600, 32));
 	}
 }

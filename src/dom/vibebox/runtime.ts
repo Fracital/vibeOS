@@ -1318,6 +1318,8 @@ export function launchVmRuntime(
 				if (!osBootSplash || !osBootSplash.isVisible()) return;
 				osBootSplash.hideImmediate();
 				showStatus(session.isPaused() ? 'Paused' : 'Running');
+				lastGuestResizeW = 0;
+				lastGuestResizeH = 0;
 				applyDisplayScale();
 				focusVmDisplay();
 			};
@@ -1733,6 +1735,8 @@ export function launchVmRuntime(
 					hideRestoreOverlay();
 					splashPhase = 'hidden';
 					biosOverlay.hidden = true;
+					lastGuestResizeW = 0;
+					lastGuestResizeH = 0;
 					applyDisplayScale();
 					focusVmDisplay();
 					return;
@@ -1748,6 +1752,8 @@ export function launchVmRuntime(
 					}
 					splashPhase = 'hidden';
 					biosOverlay.hidden = true;
+					lastGuestResizeW = 0;
+					lastGuestResizeH = 0;
 					applyDisplayScale();
 					focusVmDisplay();
 				}, BLINK_DURATION_MS);
@@ -1759,6 +1765,8 @@ export function launchVmRuntime(
 					hideRestoreOverlay();
 					splashPhase = 'hidden';
 					biosOverlay.hidden = true;
+					lastGuestResizeW = 0;
+					lastGuestResizeH = 0;
 					applyDisplayScale();
 					focusVmDisplay();
 					return;
@@ -2234,8 +2242,13 @@ export function launchVmRuntime(
 				// session sends itself (setSeamlessMode and its window resize listener); the
 				// viewport size here could still be the windowed one and fight that request
 				if (!autoResizeGuest || scaledMode || seamlessMode) return;
-				if (!emulatorReady || vpW < 320 || vpH < 200) return;
-				const aligned = alignGuestDisplaySize(vpW, vpH);
+				// Wait until the boot splash and pre-boot cover are dismissed so we do not
+				// latch lastGuestResizeW/H before the guest desktop is ready to receive it.
+				if (!emulatorReady || osBootSplash?.isVisible() || preBootCoverActive || splashPhase !== 'hidden') return;
+				const roundedW = Math.round(vpW);
+				const roundedH = Math.round(vpH);
+				if (roundedW < 320 || roundedH < 200) return;
+				const aligned = alignGuestDisplaySize(roundedW, roundedH);
 				if (!aligned) return;
 				const targetW = aligned.width;
 				const targetH = aligned.height;
@@ -2268,8 +2281,8 @@ export function launchVmRuntime(
 					showStatus('Guest is still starting...');
 					return;
 				}
-				const vpW = viewport.clientWidth;
-				const vpH = viewport.clientHeight;
+				const vpW = Math.round(viewport.clientWidth);
+				const vpH = Math.round(viewport.clientHeight);
 				const aligned = alignGuestDisplaySize(vpW, vpH);
 				if (!aligned) {
 					showStatus('Viewport too small to resize guest');
@@ -2277,6 +2290,7 @@ export function launchVmRuntime(
 				}
 				if (scaledMode) scaledMode = false;
 				autoResizeGuest = true;
+				userResizedWindow = true;
 				if (guestResizeHintTimer) {
 					window.clearTimeout(guestResizeHintTimer);
 					guestResizeHintTimer = 0;
@@ -2413,9 +2427,12 @@ export function launchVmRuntime(
 					}
 				}
 				if (useCanvasDisplay) {
-					// Downscaling high-res fixed-mode guests (like 1024x768 Windows 3.1) with nearest-neighbor
-					// drops 1px window borders and bitmap font strokes; smooth downsampling keeps them crisp.
-					canvasScreen.style.imageRendering = appliedCanvasScale < 0.99 ? 'auto' : 'pixelated';
+					// Use nearest-neighbor only at exact integer physical pixel scales (1:1, 2x, etc.);
+					// fractional downscales and upscales use smooth filtering so text and borders stay crisp.
+					const dpr = window.devicePixelRatio || 1;
+					const physScale = appliedCanvasScale * dpr;
+					const isExactIntegerScale = physScale >= 0.99 && Math.abs(physScale - Math.round(physScale)) <= 0.01;
+					canvasScreen.style.imageRendering = isExactIntegerScale ? 'pixelated' : 'auto';
 					session.setScale(
 						fillWindow ? 'fill' : fitToWindow ? 'fit' : 'fixed',
 						Math.max(0.25, appliedCanvasScale)
@@ -5256,6 +5273,8 @@ export function launchVmRuntime(
 											syncPauseOverlay();
 											updateWindowTitle();
 											userResizedWindow = false;
+											lastGuestResizeW = 0;
+											lastGuestResizeH = 0;
 											applyDisplayScale();
 											focusVmDisplay();
 										}
