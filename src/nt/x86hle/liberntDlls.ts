@@ -5281,10 +5281,6 @@ export class LiberNtDllPack {
 				returnStdcall(cpu, 1, 4);
 				return true;
 
-			case 'ImmSetCompositionWindow':
-				returnStdcall(cpu, 1, 2);
-				return true;
-
 			default:
 				return false;
 		}
