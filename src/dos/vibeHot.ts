@@ -326,6 +326,121 @@ export interface VibeHotExports {
 	) => number;
 	hot_scm_plan_boot_waves?: () => number;
 	hot_boot_pipeline_run?: (eraCode: number) => number;
+	// vibe-win DWM exact, DWM API, and Explorer shell exports (shell_dwm)
+	hot_dwm_blur_3pass_dirty?: (
+		srcPtr: number,
+		dstPtr: number,
+		width: number,
+		height: number,
+		dirtyX: number,
+		dirtyY: number,
+		dirtyW: number,
+		dirtyH: number,
+		sigma: number,
+	) => number;
+	hot_dwm_render_frame?: (
+		style: number,
+		backdropPtr: number,
+		outPtr: number,
+		surfaceW: number,
+		surfaceH: number,
+		winX: number,
+		winY: number,
+		winW: number,
+		winH: number,
+		flags: number,
+		btnStates: number,
+		titleWidth: number,
+		dirtyX: number,
+		dirtyY: number,
+		dirtyW: number,
+		dirtyH: number,
+		outMetricsPtr: number,
+	) => number;
+	hot_dwm_api_create?: (edition: number, width: number, height: number) => number;
+	hot_dwm_api_destroy?: (handle: number) => void;
+	hot_dwm_api_register_window?: (
+		handle: number,
+		hwnd: bigint,
+		x: number,
+		y: number,
+		w: number,
+		h: number,
+		zOrder: number,
+	) => number;
+	hot_dwm_api_enable_composition?: (handle: number, action: number) => number;
+	hot_dwm_is_composition_enabled?: (handle: number) => number;
+	hot_dwm_extend_frame?: (
+		handle: number,
+		hwnd: bigint,
+		left: number,
+		right: number,
+		top: number,
+		bottom: number,
+	) => number;
+	hot_dwm_set_attr?: (
+		handle: number,
+		hwnd: bigint,
+		attr: number,
+		valKind: number,
+		valU32: number,
+	) => number;
+	hot_dwm_get_attr?: (
+		handle: number,
+		hwnd: bigint,
+		attr: number,
+		outBuf: number,
+	) => number;
+	hot_dwm_def_window_proc?: (
+		handle: number,
+		hwnd: bigint,
+		msg: number,
+		wparam: number,
+		lparam: number,
+		outLresult: number,
+	) => number;
+	hot_explorer_create?: (edition: number, screenW: number, screenH: number, dpi: number) => number;
+	hot_explorer_destroy?: (handle: number) => void;
+	hot_explorer_shellhook?: (
+		handle: number,
+		event: number,
+		hwnd: bigint,
+		titlePtr: number,
+		titleLen: number,
+	) => number;
+	hot_explorer_taskbar_hittest?: (
+		handle: number,
+		x: number,
+		y: number,
+		outBuf: number,
+	) => number;
+	hot_explorer_notify_icon?: (
+		handle: number,
+		message: number,
+		ownerHwnd: bigint,
+		uid: number,
+		flags: number,
+		callbackMsg: number,
+		iconHandle: bigint,
+		tipPtr: number,
+		tipLen: number,
+		infoTitlePtr: number,
+		infoTitleLen: number,
+		infoTextPtr: number,
+		infoTextLen: number,
+		outBuf: number,
+	) => number;
+	hot_explorer_appbar_msg?: (
+		handle: number,
+		message: number,
+		hwnd: bigint,
+		callbackMsg: number,
+		edge: number,
+		lparam: number,
+		rectInOut: number,
+		workAreaOut: number,
+	) => number;
+	hot_explorer_start_toggle?: (handle: number, outBuf: number) => number;
 }
 
 let cachedExports: VibeHotExports | null = null;

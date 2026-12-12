@@ -1210,3 +1210,613 @@ export function hotBootPipelineRun(eraCode: number): HotBootReport | null {
 	if (json === null) return null;
 	return JSON.parse(json) as HotBootReport;
 }
+
+// ---------------------------------------------------------------------------
+// vibe-win DWM exact, DWM API, and Explorer shell bridges (shell_dwm)
+// ---------------------------------------------------------------------------
+
+export const HOT_DWM_EXACT_STYLE = {
+	AeroGlass7: 0,
+	Acrylic10: 1,
+	Mica11: 2,
+	Classic: 3,
+} as const;
+
+export const HOT_DWM_BUTTON_STATE = {
+	Normal: 0,
+	Hover: 1,
+	Pressed: 2,
+	Disabled: 3,
+} as const;
+
+export const HOT_DWM_API_EDITION = {
+	Vista: 0,
+	Windows7: 1,
+	Windows81: 2,
+	Windows10: 3,
+	Windows11: 4,
+} as const;
+
+export const HOT_DWM_ATTR_KIND = {
+	Bool: 0,
+	U32: 1,
+	Color: 2,
+} as const;
+
+export const HOT_EXPLORER_EDITION = {
+	Win31Progman: 0,
+	Win95: 1,
+	Win98: 2,
+	WinMe: 3,
+	WinNt4: 4,
+	Win2000: 5,
+	WinXpLuna: 6,
+	Win7: 7,
+	Win81: 8,
+	Win10: 9,
+	Win11: 10,
+} as const;
+
+export const HOT_TRAY_HIT_TARGET = {
+	None: 0,
+	StartButton: 1,
+	TaskButton: 2,
+	NotifyIcon: 3,
+	Clock: 4,
+	ShowDesktop: 5,
+	TrayBackground: 6,
+} as const;
+
+export interface HotRect {
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+}
+
+export interface HotLtrbRect {
+	left: number;
+	top: number;
+	right: number;
+	bottom: number;
+}
+
+export interface HotDwmFrameMetrics {
+	cornerRadiusTop: number;
+	cornerRadiusBottom: number;
+	borderLeft: number;
+	borderRight: number;
+	borderBottom: number;
+	titlebarHeight: number;
+	clientRect: HotRect;
+	minBtn: HotRect;
+	maxBtn: HotRect;
+	closeBtn: HotRect;
+}
+
+export interface HotDwmRenderFrameOptions {
+	style: number;
+	surfaceWidth: number;
+	surfaceHeight: number;
+	bounds: HotRect;
+	active?: boolean;
+	maximized?: boolean;
+	darkMode?: boolean;
+	hasMinimize?: boolean;
+	hasMaximize?: boolean;
+	minState?: number;
+	maxState?: number;
+	closeState?: number;
+	titleWidth?: number;
+	dirty?: HotRect | null;
+}
+
+/**
+ * Runs 3-pass sliding-window separable box blur (`vibe_win::dwm_exact::aero_blur::box_blur_3pass_dirty`)
+ * over `dirty` in `src` (RGBA32) and writes blurred pixels into `dst`.
+ * Falls back to a copy of the dirty rect (returns `false`) when WASM is not loaded.
+ */
+export function hotDwmBlur3PassDirty(
+	src: Uint8Array,
+	dst: Uint8Array,
+	width: number,
+	height: number,
+	dirty: HotRect,
+	sigma = 5.0,
+): boolean {
+	const ex = getVibeHotExports();
+	const byteLen = (width >>> 0) * (height >>> 0) * 4;
+	if (
+		!ex ||
+		!ex.hot_dwm_blur_3pass_dirty ||
+		byteLen === 0 ||
+		src.byteLength < byteLen ||
+		dst.byteLength < byteLen
+	) {
+		return false;
+	}
+
+	const srcPtr = ex.hot_alloc(byteLen) >>> 0;
+	const dstPtr = ex.hot_alloc(byteLen) >>> 0;
+	try {
+		new Uint8Array(ex.memory.buffer, srcPtr, byteLen).set(src.subarray(0, byteLen));
+		new Uint8Array(ex.memory.buffer, dstPtr, byteLen).set(dst.subarray(0, byteLen));
+		const rc =
+			ex.hot_dwm_blur_3pass_dirty(
+				srcPtr,
+				dstPtr,
+				width >>> 0,
+				height >>> 0,
+				dirty.x | 0,
+				dirty.y | 0,
+				dirty.w | 0,
+				dirty.h | 0,
+				sigma,
+			) | 0;
+		if (rc !== 0) return false;
+		dst.set(new Uint8Array(ex.memory.buffer, dstPtr, byteLen), 0);
+		return true;
+	} finally {
+		ex.hot_free(dstPtr, byteLen);
+		ex.hot_free(srcPtr, byteLen);
+	}
+}
+
+/**
+ * Renders a 1:1 Aero 7 / Acrylic 10 / Mica 11 / Classic window frame via
+ * `vibe_win::dwm_exact::udwm_frame::render_window_frame` into `out`.
+ * Returns the computed `HotDwmFrameMetrics`, or `null` if WASM is not loaded.
+ */
+export function hotDwmRenderFrame(
+	backdrop: Uint8Array,
+	out: Uint8Array,
+	opts: HotDwmRenderFrameOptions,
+): HotDwmFrameMetrics | null {
+	const ex = getVibeHotExports();
+	const byteLen = (opts.surfaceWidth >>> 0) * (opts.surfaceHeight >>> 0) * 4;
+	if (
+		!ex ||
+		!ex.hot_dwm_render_frame ||
+		byteLen === 0 ||
+		backdrop.byteLength < byteLen ||
+		out.byteLength < byteLen
+	) {
+		return null;
+	}
+
+	const flags =
+		((opts.active ?? true) ? 1 << 0 : 0) |
+		(opts.maximized ? 1 << 1 : 0) |
+		(opts.darkMode ? 1 << 2 : 0) |
+		((opts.hasMinimize ?? true) ? 1 << 3 : 0) |
+		((opts.hasMaximize ?? true) ? 1 << 4 : 0);
+	const btnStates =
+		((opts.minState ?? 0) & 3) |
+		(((opts.maxState ?? 0) & 3) << 2) |
+		(((opts.closeState ?? 0) & 3) << 4);
+	const dirty = opts.dirty ?? null;
+
+	const bgPtr = ex.hot_alloc(byteLen) >>> 0;
+	const outPtr = ex.hot_alloc(byteLen) >>> 0;
+	const metricsPtr = ex.hot_alloc_u32(22) >>> 0;
+	try {
+		new Uint8Array(ex.memory.buffer, bgPtr, byteLen).set(backdrop.subarray(0, byteLen));
+		new Uint8Array(ex.memory.buffer, outPtr, byteLen).set(out.subarray(0, byteLen));
+		const rc =
+			ex.hot_dwm_render_frame(
+				opts.style >>> 0,
+				bgPtr,
+				outPtr,
+				opts.surfaceWidth >>> 0,
+				opts.surfaceHeight >>> 0,
+				opts.bounds.x | 0,
+				opts.bounds.y | 0,
+				opts.bounds.w | 0,
+				opts.bounds.h | 0,
+				flags >>> 0,
+				btnStates >>> 0,
+				(opts.titleWidth ?? 140) >>> 0,
+				dirty ? dirty.x | 0 : 0,
+				dirty ? dirty.y | 0 : 0,
+				dirty ? dirty.w | 0 : 0,
+				dirty ? dirty.h | 0 : 0,
+				metricsPtr,
+			) | 0;
+		if (rc !== 0) return null;
+		out.set(new Uint8Array(ex.memory.buffer, outPtr, byteLen), 0);
+		const m = new Int32Array(ex.memory.buffer, metricsPtr, 22);
+		return {
+			cornerRadiusTop: m[0],
+			cornerRadiusBottom: m[1],
+			borderLeft: m[2],
+			borderRight: m[3],
+			borderBottom: m[4],
+			titlebarHeight: m[5],
+			clientRect: { x: m[6], y: m[7], w: m[8], h: m[9] },
+			minBtn: { x: m[10], y: m[11], w: m[12], h: m[13] },
+			maxBtn: { x: m[14], y: m[15], w: m[16], h: m[17] },
+			closeBtn: { x: m[18], y: m[19], w: m[20], h: m[21] },
+		};
+	} finally {
+		ex.hot_free_u32(metricsPtr, 22);
+		ex.hot_free(outPtr, byteLen);
+		ex.hot_free(bgPtr, byteLen);
+	}
+}
+
+export type HotDwmAttrValue =
+	| { kind: 'bool'; value: boolean }
+	| { kind: 'u32'; value: number }
+	| { kind: 'rect'; value: HotLtrbRect }
+	| { kind: 'color'; value: number };
+
+export interface HotDwmAttrResult {
+	hr: number;
+	attr: HotDwmAttrValue | null;
+}
+
+export interface HotDwmDefWindowProcResult {
+	handled: boolean;
+	lresult: number;
+}
+
+/**
+ * Stateful `vibe_win::dwm_api::CDesktopManager` handle over WASM.
+ * Returns `null` from `create()` when WASM is not yet loaded.
+ */
+export class HotDwmDesktopManager {
+	private handle: number;
+
+	private constructor(handle: number) {
+		this.handle = handle;
+	}
+
+	static create(
+		edition: number = HOT_DWM_API_EDITION.Windows7,
+		width = 1920,
+		height = 1080,
+	): HotDwmDesktopManager | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_dwm_api_create) return null;
+		const handle = ex.hot_dwm_api_create(edition >>> 0, width | 0, height | 0) >>> 0;
+		if (handle === 0) return null;
+		return new HotDwmDesktopManager(handle);
+	}
+
+	registerWindow(
+		hwnd: number | bigint,
+		x: number,
+		y: number,
+		w: number,
+		h: number,
+		zOrder = 0,
+	): boolean {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_dwm_api_register_window || this.handle === 0) return false;
+		return (
+			(ex.hot_dwm_api_register_window(
+				this.handle,
+				BigInt(hwnd),
+				x | 0,
+				y | 0,
+				w | 0,
+				h | 0,
+				zOrder | 0,
+			) |
+				0) ===
+			0
+		);
+	}
+
+	enableComposition(action: number): number | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_dwm_api_enable_composition || this.handle === 0) return null;
+		return ex.hot_dwm_api_enable_composition(this.handle, action >>> 0) | 0;
+	}
+
+	isCompositionEnabled(): boolean | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_dwm_is_composition_enabled || this.handle === 0) return null;
+		const rc = ex.hot_dwm_is_composition_enabled(this.handle) | 0;
+		return rc < 0 ? null : rc !== 0;
+	}
+
+	extendFrameIntoClientArea(
+		hwnd: number | bigint,
+		left: number,
+		right: number,
+		top: number,
+		bottom: number,
+	): number | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_dwm_extend_frame || this.handle === 0) return null;
+		return (
+			ex.hot_dwm_extend_frame(
+				this.handle,
+				BigInt(hwnd),
+				left | 0,
+				right | 0,
+				top | 0,
+				bottom | 0,
+			) | 0
+		);
+	}
+
+	setWindowAttribute(
+		hwnd: number | bigint,
+		attr: number,
+		value: number | boolean,
+		kind: number = typeof value === 'boolean' ? HOT_DWM_ATTR_KIND.Bool : HOT_DWM_ATTR_KIND.U32,
+	): number | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_dwm_set_attr || this.handle === 0) return null;
+		const rawVal = typeof value === 'boolean' ? (value ? 1 : 0) : value >>> 0;
+		return ex.hot_dwm_set_attr(this.handle, BigInt(hwnd), attr >>> 0, kind >>> 0, rawVal) | 0;
+	}
+
+	getWindowAttribute(hwnd: number | bigint, attr: number): HotDwmAttrResult | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_dwm_get_attr || this.handle === 0) return null;
+		const outPtr = ex.hot_alloc_u32(5) >>> 0;
+		try {
+			const hr = ex.hot_dwm_get_attr(this.handle, BigInt(hwnd), attr >>> 0, outPtr) | 0;
+			if (hr < 0) return { hr, attr: null };
+			const out = new Int32Array(ex.memory.buffer, outPtr, 5);
+			const kind = out[0];
+			if (kind === 0) {
+				return { hr, attr: { kind: 'bool', value: out[1] !== 0 } };
+			}
+			if (kind === 1) {
+				return { hr, attr: { kind: 'u32', value: out[1] >>> 0 } };
+			}
+			if (kind === 2) {
+				return {
+					hr,
+					attr: {
+						kind: 'rect',
+						value: { left: out[1], top: out[2], right: out[3], bottom: out[4] },
+					},
+				};
+			}
+			return { hr, attr: { kind: 'color', value: out[1] >>> 0 } };
+		} finally {
+			ex.hot_free_u32(outPtr, 5);
+		}
+	}
+
+	defWindowProc(
+		hwnd: number | bigint,
+		msg: number,
+		wparam: number,
+		lparam: number,
+	): HotDwmDefWindowProcResult | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_dwm_def_window_proc || this.handle === 0) return null;
+		const lresPtr = ex.hot_alloc_u32(1) >>> 0;
+		try {
+			const handled =
+				(ex.hot_dwm_def_window_proc(
+					this.handle,
+					BigInt(hwnd),
+					msg >>> 0,
+					wparam >>> 0,
+					lparam | 0,
+					lresPtr,
+				) |
+					0) !==
+				0;
+			const lresult = new Int32Array(ex.memory.buffer, lresPtr, 1)[0];
+			return { handled, lresult };
+		} finally {
+			ex.hot_free_u32(lresPtr, 1);
+		}
+	}
+
+	destroy(): void {
+		const ex = getVibeHotExports();
+		if (ex && ex.hot_dwm_api_destroy && this.handle !== 0) {
+			ex.hot_dwm_api_destroy(this.handle);
+		}
+		this.handle = 0;
+	}
+}
+
+export interface HotTrayHitResult {
+	kind: number;
+	hwnd: bigint;
+	uid: number;
+}
+
+export interface HotNotifyIconInput {
+	message: number;
+	ownerHwnd: number | bigint;
+	uid: number;
+	flags: number;
+	callbackMessage?: number;
+	iconHandle?: number | bigint;
+	tip?: string;
+	infoTitle?: string;
+	infoText?: string;
+}
+
+export interface HotNotifyIconResult {
+	handled: boolean;
+	dirtyRectAdded: boolean;
+	iconCount: number;
+	suppressedBalloons: number;
+}
+
+export interface HotAppBarResult {
+	result: number;
+	rect: HotLtrbRect;
+	workArea: HotLtrbRect;
+}
+
+export interface HotStartToggleResult {
+	isOpen: boolean;
+	popupRect: HotLtrbRect;
+	animationFramesElided: number;
+}
+
+/**
+ * Stateful Explorer shell session backed by `vibe_win::explorer_hot` & `vibe_win::explorer_classic`.
+ * Returns `null` from `create()` when WASM is not yet loaded.
+ */
+export class HotExplorerShell {
+	private handle: number;
+
+	private constructor(handle: number) {
+		this.handle = handle;
+	}
+
+	static create(
+		edition: number = HOT_EXPLORER_EDITION.Win10,
+		screenWidth = 1920,
+		screenHeight = 1080,
+		dpi = 96,
+	): HotExplorerShell | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_explorer_create) return null;
+		const handle =
+			ex.hot_explorer_create(edition >>> 0, screenWidth | 0, screenHeight | 0, dpi >>> 0) >>>
+			0;
+		if (handle === 0) return null;
+		return new HotExplorerShell(handle);
+	}
+
+	shellhook(event: number, hwnd: number | bigint, title?: string): boolean | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_explorer_shellhook || this.handle === 0) return null;
+		const titleBytes = title ? textEncoder.encode(title) : new Uint8Array(0);
+		const rc = withScratchBytes(ex, titleBytes, (ptr, len) =>
+			ex.hot_explorer_shellhook!(this.handle, event >>> 0, BigInt(hwnd), ptr, len) | 0,
+		);
+		return rc < 0 ? null : rc !== 0;
+	}
+
+	taskbarHitTest(x: number, y: number): HotTrayHitResult | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_explorer_taskbar_hittest || this.handle === 0) return null;
+		const outPtr = ex.hot_alloc_u32(4) >>> 0;
+		try {
+			const kind = ex.hot_explorer_taskbar_hittest(this.handle, x | 0, y | 0, outPtr) | 0;
+			if (kind < 0) return null;
+			const out = new Uint32Array(ex.memory.buffer, outPtr, 4);
+			const hwnd = (BigInt(out[2]) << 32n) | BigInt(out[1]);
+			return { kind: out[0], hwnd, uid: out[3] };
+		} finally {
+			ex.hot_free_u32(outPtr, 4);
+		}
+	}
+
+	notifyIcon(input: HotNotifyIconInput): HotNotifyIconResult | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_explorer_notify_icon || this.handle === 0) return null;
+		const tipBytes = textEncoder.encode(input.tip ?? '');
+		const titleBytes = textEncoder.encode(input.infoTitle ?? '');
+		const textBytes = textEncoder.encode(input.infoText ?? '');
+		const outPtr = ex.hot_alloc_u32(4) >>> 0;
+		try {
+			const rc = withScratchBytes(ex, tipBytes, (tipPtr, tipLen) =>
+				withScratchBytes(ex, titleBytes, (itPtr, itLen) =>
+					withScratchBytes(ex, textBytes, (ixPtr, ixLen) =>
+						ex.hot_explorer_notify_icon!(
+							this.handle,
+							input.message >>> 0,
+							BigInt(input.ownerHwnd),
+							input.uid >>> 0,
+							input.flags >>> 0,
+							(input.callbackMessage ?? 0) >>> 0,
+							BigInt(input.iconHandle ?? 0),
+							tipPtr,
+							tipLen,
+							itPtr,
+							itLen,
+							ixPtr,
+							ixLen,
+							outPtr,
+						) | 0,
+					),
+				),
+			);
+			if (rc < 0) return null;
+			const out = new Int32Array(ex.memory.buffer, outPtr, 4);
+			return {
+				handled: out[0] !== 0,
+				dirtyRectAdded: out[1] !== 0,
+				iconCount: out[2],
+				suppressedBalloons: out[3],
+			};
+		} finally {
+			ex.hot_free_u32(outPtr, 4);
+		}
+	}
+
+	appBarMessage(
+		message: number,
+		hwnd: number | bigint = 0,
+		edge = 3,
+		rect: HotLtrbRect = { left: 0, top: 0, right: 0, bottom: 0 },
+		callbackMessage = 0,
+		lparam = 0,
+	): HotAppBarResult | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_explorer_appbar_msg || this.handle === 0) return null;
+		const rcPtr = ex.hot_alloc_u32(4) >>> 0;
+		const workPtr = ex.hot_alloc_u32(4) >>> 0;
+		try {
+			const inView = new Int32Array(ex.memory.buffer, rcPtr, 4);
+			inView[0] = rect.left | 0;
+			inView[1] = rect.top | 0;
+			inView[2] = rect.right | 0;
+			inView[3] = rect.bottom | 0;
+			const result =
+				ex.hot_explorer_appbar_msg(
+					this.handle,
+					message >>> 0,
+					BigInt(hwnd),
+					callbackMessage >>> 0,
+					edge >>> 0,
+					lparam | 0,
+					rcPtr,
+					workPtr,
+				) | 0;
+			const outRc = new Int32Array(ex.memory.buffer, rcPtr, 4);
+			const outWork = new Int32Array(ex.memory.buffer, workPtr, 4);
+			return {
+				result,
+				rect: { left: outRc[0], top: outRc[1], right: outRc[2], bottom: outRc[3] },
+				workArea: { left: outWork[0], top: outWork[1], right: outWork[2], bottom: outWork[3] },
+			};
+		} finally {
+			ex.hot_free_u32(workPtr, 4);
+			ex.hot_free_u32(rcPtr, 4);
+		}
+	}
+
+	startToggle(): HotStartToggleResult | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_explorer_start_toggle || this.handle === 0) return null;
+		const outPtr = ex.hot_alloc_u32(6) >>> 0;
+		try {
+			const rc = ex.hot_explorer_start_toggle(this.handle, outPtr) | 0;
+			if (rc < 0) return null;
+			const out = new Int32Array(ex.memory.buffer, outPtr, 6);
+			return {
+				isOpen: out[0] !== 0,
+				popupRect: { left: out[1], top: out[2], right: out[3], bottom: out[4] },
+				animationFramesElided: out[5],
+			};
+		} finally {
+			ex.hot_free_u32(outPtr, 6);
+		}
+	}
+
+	destroy(): void {
+		const ex = getVibeHotExports();
+		if (ex && ex.hot_explorer_destroy && this.handle !== 0) {
+			ex.hot_explorer_destroy(this.handle);
+		}
+		this.handle = 0;
+	}
+}

@@ -27,8 +27,91 @@ export const IMAGE_SCN_MEM_EXECUTE = 0x20000000;
 export const IMAGE_SCN_MEM_DISCARDABLE = 0x02000000;
 
 export const STATUS_SUCCESS = 0n;
+export const S_OK_64 = 0n;
+export const E_INVALIDARG_64 = 0x80070057n;
 export const DEFAULT_QPC_FREQUENCY_HZ = 10_000_000n;
 export const DEFAULT_QPC_STEP_TICKS = 100n;
+
+// dwmapi.dll DWMWINDOWATTRIBUTE constants and defaults
+export const DWMWA64_NCRENDERING_ENABLED = 1;
+export const DWMWA64_NCRENDERING_POLICY = 2;
+export const DWMWA64_TRANSITIONS_FORCEDISABLED = 3;
+export const DWMWA64_EXTENDED_FRAME_BOUNDS = 9;
+export const DWMWA64_CLOAKED = 14;
+export const DWMWA64_USE_IMMERSIVE_DARK_MODE = 20;
+export const DWMWA64_WINDOW_CORNER_PREFERENCE = 33;
+export const DWM64_DEFAULT_COLORIZATION_COLOR = 0xFF0078D7;
+
+const DWM64_MAX_ATTR_BYTES = 256;
+const DWM64_ATTR_CACHE_LIMIT = 512;
+
+// shell32.dll Shell_NotifyIcon constants and x64 NOTIFYICONDATA field offsets
+export const NIM64_ADD = 0x00000000;
+export const NIM64_MODIFY = 0x00000001;
+export const NIM64_DELETE = 0x00000002;
+export const NIM64_SETFOCUS = 0x00000003;
+export const NIM64_SETVERSION = 0x00000004;
+
+export const NIF64_MESSAGE = 0x00000001;
+export const NIF64_ICON = 0x00000002;
+export const NIF64_TIP = 0x00000004;
+export const NIF64_STATE = 0x00000008;
+export const NIF64_INFO = 0x00000010;
+export const NIF64_GUID = 0x00000020;
+export const NIF64_REALTIME = 0x00000040;
+export const NIF64_SHOWTIP = 0x00000080;
+
+const NIF64_BALLOON_MASK = NIF64_INFO | NIF64_REALTIME;
+
+export const NID64_CBSIZE = 0x00;
+export const NID64_HWND = 0x08;
+export const NID64_UID = 0x10;
+export const NID64_UFLAGS = 0x14;
+
+export const NID64_W_V2_SIZE = 0x3B8;
+export const NID64_W_SZINFO = 0x130;
+export const NID64_W_SZINFO_LEN = 512;
+export const NID64_W_SZINFOTITLE = 0x334;
+export const NID64_W_SZINFOTITLE_LEN = 128;
+export const NID64_W_DWINFOFLAGS = 0x3B4;
+
+export const NID64_A_V2_SIZE = 0x1F8;
+export const NID64_A_SZINFO = 0xB0;
+export const NID64_A_SZINFO_LEN = 256;
+export const NID64_A_SZINFOTITLE = 0x1B4;
+export const NID64_A_SZINFOTITLE_LEN = 64;
+export const NID64_A_DWINFOFLAGS = 0x1F4;
+
+// shell32.dll SHAppBarMessage messages, states, edges, and x64 APPBARDATA offsets
+export const ABM64_NEW = 0x00000000;
+export const ABM64_REMOVE = 0x00000001;
+export const ABM64_QUERYPOS = 0x00000002;
+export const ABM64_SETPOS = 0x00000003;
+export const ABM64_GETSTATE = 0x00000004;
+export const ABM64_GETTASKBARPOS = 0x00000005;
+export const ABM64_ACTIVATE = 0x00000006;
+export const ABM64_GETAUTOHIDEBAR = 0x00000007;
+export const ABM64_SETAUTOHIDEBAR = 0x00000008;
+export const ABM64_WINDOWPOSCHANGED = 0x00000009;
+export const ABM64_SETSTATE = 0x0000000A;
+export const ABM64_GETAUTOHIDEBAREX = 0x0000000B;
+export const ABM64_SETAUTOHIDEBAREX = 0x0000000C;
+
+export const ABS64_AUTOHIDE = 0x00000001;
+export const ABS64_ALWAYSONTOP = 0x00000002;
+
+export const ABE64_LEFT = 0;
+export const ABE64_TOP = 1;
+export const ABE64_RIGHT = 2;
+export const ABE64_BOTTOM = 3;
+
+export const ABD64_CBSIZE = 0x00;
+export const ABD64_HWND = 0x08;
+export const ABD64_UCALLBACKMESSAGE = 0x10;
+export const ABD64_UEDGE = 0x14;
+export const ABD64_RC = 0x18;
+export const ABD64_LPARAM = 0x28;
+export const ABD64_SIZE = 0x30;
 
 export const TRAP_OPCODE_UD2 = new Uint8Array([0x0F, 0x0B]);
 export const TRAP_OPCODE_INT3_NOP = new Uint8Array([0xCC, 0x90]);
@@ -66,6 +149,9 @@ export const KNOWN_WIN11_MODULES = [
 	'kernel32.dll',
 	'kernelbase.dll',
 	'ntdll.dll',
+	'dwmapi.dll',
+	'shell32.dll',
+	'user32.dll',
 ] as const;
 
 export interface GuestPhysMemory64 {
@@ -675,6 +761,9 @@ export interface GuestKernelHle64Options {
 	readonly maxBootSleepMs?: number;
 	readonly maxDebugLogEntries?: number;
 	readonly registerDefaultWin11Traps?: boolean;
+	readonly dwmCompositionEnabled?: boolean;
+	readonly dwmColorizationColor?: number;
+	readonly dwmOpaqueBlend?: boolean;
 }
 
 export interface DebugPrintRecord64 {
@@ -694,12 +783,24 @@ export class GuestKernelHle64 {
 	readonly qpcStepTicks: bigint;
 	readonly maxBootSleepMs: number;
 	readonly maxDebugLogEntries: number;
+	readonly dwmCompositionEnabled: boolean;
+	readonly dwmColorizationColor: number;
+	readonly dwmOpaqueBlend: boolean;
+
+	readonly shellHookWindows = new Set<bigint>();
+	taskmanWindow = 0n;
+	progmanWindow = 0n;
 
 	private qpcCounter: bigint;
 	private activeTrapCount = 0;
+	private balloonsBlocked = 0;
+	private appBarState = BigInt(ABS64_ALWAYSONTOP);
+	private appBarEdge = ABE64_BOTTOM;
+	private appBarRect: [number, number, number, number] = [0, 728, 1024, 768];
 	private readonly specs = new Map<string, Hle64TrapSpec>();
 	private readonly trapsByVa = new Map<bigint, InstalledTrap64>();
 	private readonly debugLog: DebugPrintRecord64[] = [];
+	private readonly dwmAttrs = new Map<string, Uint8Array>();
 
 	constructor(phys: GuestPhysMemory64, options: GuestKernelHle64Options = {}) {
 		this.phys = phys;
@@ -713,6 +814,9 @@ export class GuestKernelHle64 {
 		this.qpcStepTicks = options.qpcStepTicks ?? DEFAULT_QPC_STEP_TICKS;
 		this.maxBootSleepMs = options.maxBootSleepMs ?? 5000;
 		this.maxDebugLogEntries = options.maxDebugLogEntries ?? 256;
+		this.dwmCompositionEnabled = options.dwmCompositionEnabled ?? false;
+		this.dwmColorizationColor = (options.dwmColorizationColor ?? DWM64_DEFAULT_COLORIZATION_COLOR) >>> 0;
+		this.dwmOpaqueBlend = options.dwmOpaqueBlend ?? true;
 
 		if (options.registerDefaultWin11Traps !== false) {
 			this.registerDefaultWin11Traps();
@@ -736,16 +840,36 @@ export class GuestKernelHle64 {
 		return this.activeTrapCount > 0;
 	}
 
+	getBalloonsBlocked(): number {
+		return this.balloonsBlocked;
+	}
+
 	onReset(): void {
 		this.trapsByVa.clear();
 		this.activeTrapCount = 0;
 		this.debugLog.length = 0;
+		this.dwmAttrs.clear();
+		this.shellHookWindows.clear();
+		this.taskmanWindow = 0n;
+		this.progmanWindow = 0n;
+		this.balloonsBlocked = 0;
+		this.appBarState = BigInt(ABS64_ALWAYSONTOP);
+		this.appBarEdge = ABE64_BOTTOM;
+		this.appBarRect = [0, 728, 1024, 768];
 	}
 
 	onRestore(): void {
 		this.trapsByVa.clear();
 		this.activeTrapCount = 0;
 		this.debugLog.length = 0;
+		this.dwmAttrs.clear();
+		this.shellHookWindows.clear();
+		this.taskmanWindow = 0n;
+		this.progmanWindow = 0n;
+		this.balloonsBlocked = 0;
+		this.appBarState = BigInt(ABS64_ALWAYSONTOP);
+		this.appBarEdge = ABE64_BOTTOM;
+		this.appBarRect = [0, 728, 1024, 768];
 	}
 
 	getDebugLog(): readonly DebugPrintRecord64[] {
@@ -901,6 +1025,313 @@ export class GuestKernelHle64 {
 			moduleName: 'ntdll.dll',
 			exportName: 'NtDelayExecution',
 			handler: ntDelayExecutionHandler,
+			userMode: true,
+		});
+
+		// dwmapi.dll 64-bit user-mode fast paths
+		const dwmIsCompositionEnabledHandler: Hle64Handler = (ctx) => {
+			const pfEnabled = ctx.readArg(0);
+			if (pfEnabled === null || pfEnabled === 0n) {
+				return { kind: 'return', value: E_INVALIDARG_64 };
+			}
+			if (!ctx.mem.writeU32(pfEnabled, this.dwmCompositionEnabled ? 1 : 0, { write: true })) {
+				return { kind: 'decline' };
+			}
+			ctx.recordSavedUs(20);
+			return { kind: 'return', value: S_OK_64 };
+		};
+
+		const dwmExtendFrameHandler: Hle64Handler = (ctx) => {
+			const hwnd = ctx.readArg(0) ?? 0n;
+			const pMarInset = ctx.readArg(1) ?? 0n;
+			if (hwnd === 0n || pMarInset === 0n) {
+				return { kind: 'return', value: E_INVALIDARG_64 };
+			}
+			ctx.recordSavedUs(50);
+			return { kind: 'return', value: S_OK_64 };
+		};
+
+		const dwmEnableBlurBehindHandler: Hle64Handler = (ctx) => {
+			const hwnd = ctx.readArg(0) ?? 0n;
+			const pBlurBehind = ctx.readArg(1) ?? 0n;
+			if (hwnd === 0n || pBlurBehind === 0n) {
+				return { kind: 'return', value: E_INVALIDARG_64 };
+			}
+			ctx.recordSavedUs(100);
+			return { kind: 'return', value: S_OK_64 };
+		};
+
+		const dwmSetWindowAttributeHandler: Hle64Handler = (ctx) => {
+			const hwnd = ctx.readArg(0) ?? 0n;
+			const dwAttribute = ctx.readArg32(1) ?? 0;
+			const pvAttribute = ctx.readArg(2) ?? 0n;
+			const cbAttribute = ctx.readArg32(3) ?? 0;
+			if (hwnd === 0n || pvAttribute === 0n || cbAttribute === 0 || cbAttribute > DWM64_MAX_ATTR_BYTES) {
+				return { kind: 'return', value: E_INVALIDARG_64 };
+			}
+			const raw = ctx.mem.readBytes(pvAttribute, cbAttribute);
+			if (raw === null) {
+				return { kind: 'decline' };
+			}
+			if (this.dwmAttrs.size >= DWM64_ATTR_CACHE_LIMIT) {
+				this.dwmAttrs.clear();
+			}
+			this.dwmAttrs.set(`${hwnd.toString(16)}:${dwAttribute >>> 0}`, raw);
+			ctx.recordSavedUs(30);
+			return { kind: 'return', value: S_OK_64 };
+		};
+
+		const dwmGetWindowAttributeHandler: Hle64Handler = (ctx) => {
+			const hwnd = ctx.readArg(0) ?? 0n;
+			const dwAttribute = ctx.readArg32(1) ?? 0;
+			const pvAttribute = ctx.readArg(2) ?? 0n;
+			const cbAttribute = ctx.readArg32(3) ?? 0;
+			if (hwnd === 0n || pvAttribute === 0n || cbAttribute === 0 || cbAttribute > DWM64_MAX_ATTR_BYTES) {
+				return { kind: 'return', value: E_INVALIDARG_64 };
+			}
+			const cached = this.dwmAttrs.get(`${hwnd.toString(16)}:${dwAttribute >>> 0}`);
+			let out: Uint8Array;
+			if (cached !== undefined && cached.length === cbAttribute) {
+				out = cached;
+			} else {
+				out = new Uint8Array(cbAttribute);
+				if (dwAttribute === DWMWA64_NCRENDERING_ENABLED && cbAttribute >= 4) {
+					new DataView(out.buffer).setUint32(0, this.dwmCompositionEnabled ? 1 : 0, true);
+				}
+			}
+			if (!ctx.mem.writeBytes(pvAttribute, out, { write: true })) {
+				return { kind: 'decline' };
+			}
+			ctx.recordSavedUs(30);
+			return { kind: 'return', value: S_OK_64 };
+		};
+
+		const dwmDefWindowProcHandler: Hle64Handler = (ctx) => {
+			ctx.recordSavedUs(10);
+			return { kind: 'return', value: 0n };
+		};
+
+		const dwmGetColorizationColorHandler: Hle64Handler = (ctx) => {
+			const pcrColorization = ctx.readArg(0) ?? 0n;
+			const pfOpaqueBlend = ctx.readArg(1) ?? 0n;
+			if (pcrColorization === 0n || pfOpaqueBlend === 0n) {
+				return { kind: 'return', value: E_INVALIDARG_64 };
+			}
+			if (
+				!ctx.mem.writeU32(pcrColorization, this.dwmColorizationColor, { write: true }) ||
+				!ctx.mem.writeU32(pfOpaqueBlend, this.dwmOpaqueBlend ? 1 : 0, { write: true })
+			) {
+				return { kind: 'decline' };
+			}
+			ctx.recordSavedUs(20);
+			return { kind: 'return', value: S_OK_64 };
+		};
+
+		const dwmFlushHandler: Hle64Handler = (ctx) => {
+			ctx.recordSavedUs(16_000);
+			return { kind: 'return', value: S_OK_64 };
+		};
+
+		for (const [exportName, handler] of [
+			['DwmIsCompositionEnabled', dwmIsCompositionEnabledHandler],
+			['DwmExtendFrameIntoClientArea', dwmExtendFrameHandler],
+			['DwmEnableBlurBehindWindow', dwmEnableBlurBehindHandler],
+			['DwmGetWindowAttribute', dwmGetWindowAttributeHandler],
+			['DwmSetWindowAttribute', dwmSetWindowAttributeHandler],
+			['DwmDefWindowProc', dwmDefWindowProcHandler],
+			['DwmGetColorizationColor', dwmGetColorizationColorHandler],
+			['DwmFlush', dwmFlushHandler],
+		] as const) {
+			this.registerSpec({
+				moduleName: 'dwmapi.dll',
+				exportName,
+				handler,
+				userMode: true,
+			});
+		}
+
+		// shell32.dll 64-bit user-mode handlers: Shell_NotifyIconW/A and SHAppBarMessage
+		const makeShellNotifyIconHandler = (wide: boolean): Hle64Handler => (ctx) => {
+			const dwMessage = ctx.readArg32(0);
+			const lpData = ctx.readArg(1);
+			if (dwMessage === null || lpData === null || lpData === 0n) {
+				return { kind: 'decline' };
+			}
+			const cbSize = ctx.mem.readU32((lpData + BigInt(NID64_CBSIZE)) & MASK64);
+			if (cbSize === null || cbSize < 0x20) {
+				return { kind: 'decline' };
+			}
+			const uFlags = ctx.mem.readU32((lpData + BigInt(NID64_UFLAGS)) & MASK64);
+			if (uFlags === null || (uFlags & NIF64_BALLOON_MASK) === 0) {
+				return { kind: 'decline' };
+			}
+
+			const newFlags = (uFlags & ~NIF64_BALLOON_MASK) >>> 0;
+			if (dwMessage === NIM64_MODIFY && newFlags === 0) {
+				this.balloonsBlocked += 1;
+				ctx.recordSavedUs(500);
+				return { kind: 'return', value: 1n };
+			}
+
+			const hasV2 = wide ? cbSize >= NID64_W_V2_SIZE : cbSize >= NID64_A_V2_SIZE;
+			const szInfoOff = wide ? NID64_W_SZINFO : NID64_A_SZINFO;
+			const szInfoLen = wide ? NID64_W_SZINFO_LEN : NID64_A_SZINFO_LEN;
+			const szTitleOff = wide ? NID64_W_SZINFOTITLE : NID64_A_SZINFOTITLE;
+			const szTitleLen = wide ? NID64_W_SZINFOTITLE_LEN : NID64_A_SZINFOTITLE_LEN;
+			const dwInfoFlagsOff = wide ? NID64_W_DWINFOFLAGS : NID64_A_DWINFOFLAGS;
+
+			if (!ctx.mem.writeU32((lpData + BigInt(NID64_UFLAGS)) & MASK64, newFlags, { write: true })) {
+				return { kind: 'decline' };
+			}
+			if (hasV2) {
+				ctx.mem.writeBytes((lpData + BigInt(szInfoOff)) & MASK64, new Uint8Array(szInfoLen), { write: true });
+				ctx.mem.writeBytes((lpData + BigInt(szTitleOff)) & MASK64, new Uint8Array(szTitleLen), { write: true });
+				ctx.mem.writeU32((lpData + BigInt(dwInfoFlagsOff)) & MASK64, 0, { write: true });
+			}
+			this.balloonsBlocked += 1;
+			return { kind: 'decline' };
+		};
+
+		const shAppBarMessageHandler: Hle64Handler = (ctx) => {
+			const dwMessage = ctx.readArg32(0);
+			const pData = ctx.readArg(1);
+			if (dwMessage === null) {
+				return { kind: 'decline' };
+			}
+			if (pData === null || pData === 0n) {
+				return { kind: 'return', value: 0n };
+			}
+
+			switch (dwMessage) {
+				case ABM64_GETSTATE:
+					ctx.recordSavedUs(50);
+					return { kind: 'return', value: this.appBarState };
+
+				case ABM64_GETAUTOHIDEBAR:
+				case ABM64_GETAUTOHIDEBAREX:
+					ctx.recordSavedUs(50);
+					return { kind: 'return', value: 0n };
+
+				case ABM64_GETTASKBARPOS: {
+					const buf = new Uint8Array(20);
+					const dv = new DataView(buf.buffer);
+					dv.setUint32(0, this.appBarEdge >>> 0, true);
+					dv.setInt32(4, this.appBarRect[0], true);
+					dv.setInt32(8, this.appBarRect[1], true);
+					dv.setInt32(12, this.appBarRect[2], true);
+					dv.setInt32(16, this.appBarRect[3], true);
+					if (!ctx.mem.writeBytes((pData + BigInt(ABD64_UEDGE)) & MASK64, buf, { write: true })) {
+						return { kind: 'decline' };
+					}
+					ctx.recordSavedUs(80);
+					return { kind: 'return', value: 1n };
+				}
+
+				case ABM64_SETSTATE: {
+					const cbSize = ctx.mem.readU32((pData + BigInt(ABD64_CBSIZE)) & MASK64);
+					if (cbSize !== null && cbSize >= ABD64_SIZE) {
+						const lp = ctx.mem.readU64((pData + BigInt(ABD64_LPARAM)) & MASK64);
+						if (lp !== null) {
+							this.appBarState = lp & BigInt(ABS64_AUTOHIDE | ABS64_ALWAYSONTOP);
+						}
+					}
+					ctx.recordSavedUs(50);
+					return { kind: 'return', value: 1n };
+				}
+
+				case ABM64_SETPOS: {
+					const edge = ctx.mem.readU32((pData + BigInt(ABD64_UEDGE)) & MASK64);
+					const rcBytes = ctx.mem.readBytes((pData + BigInt(ABD64_RC)) & MASK64, 16);
+					if (edge !== null && edge <= ABE64_BOTTOM) {
+						this.appBarEdge = edge;
+					}
+					if (rcBytes !== null) {
+						const dv = new DataView(rcBytes.buffer, rcBytes.byteOffset, 16);
+						const left = dv.getInt32(0, true);
+						const top = dv.getInt32(4, true);
+						const right = dv.getInt32(8, true);
+						const bottom = dv.getInt32(12, true);
+						if (right > left && bottom > top) {
+							this.appBarRect = [left, top, right, bottom];
+						}
+					}
+					ctx.recordSavedUs(80);
+					return { kind: 'return', value: 1n };
+				}
+
+				case ABM64_NEW:
+				case ABM64_REMOVE:
+				case ABM64_QUERYPOS:
+				case ABM64_ACTIVATE:
+				case ABM64_SETAUTOHIDEBAR:
+				case ABM64_WINDOWPOSCHANGED:
+				case ABM64_SETAUTOHIDEBAREX:
+					ctx.recordSavedUs(50);
+					return { kind: 'return', value: 1n };
+
+				default:
+					return { kind: 'decline' };
+			}
+		};
+
+		this.registerSpec({
+			moduleName: 'shell32.dll',
+			exportName: 'Shell_NotifyIconW',
+			handler: makeShellNotifyIconHandler(true),
+			userMode: true,
+		});
+		this.registerSpec({
+			moduleName: 'shell32.dll',
+			exportName: 'Shell_NotifyIconA',
+			handler: makeShellNotifyIconHandler(false),
+			userMode: true,
+		});
+		this.registerSpec({
+			moduleName: 'shell32.dll',
+			exportName: 'SHAppBarMessage',
+			handler: shAppBarMessageHandler,
+			userMode: true,
+		});
+
+		// user32.dll 64-bit explorer shell window registration handlers
+		const registerShellHookWindowHandler: Hle64Handler = (ctx) => {
+			const hwnd = ctx.readArg(0) ?? 0n;
+			if (hwnd === 0n) {
+				return { kind: 'return', value: 0n };
+			}
+			this.shellHookWindows.add(hwnd);
+			ctx.recordSavedUs(40);
+			return { kind: 'return', value: 1n };
+		};
+
+		const setTaskmanWindowHandler: Hle64Handler = (ctx) => {
+			this.taskmanWindow = ctx.readArg(0) ?? 0n;
+			ctx.recordSavedUs(40);
+			return { kind: 'return', value: 1n };
+		};
+
+		const setProgmanWindowHandler: Hle64Handler = (ctx) => {
+			this.progmanWindow = ctx.readArg(0) ?? 0n;
+			ctx.recordSavedUs(40);
+			return { kind: 'return', value: 1n };
+		};
+
+		this.registerSpec({
+			moduleName: 'user32.dll',
+			exportName: 'RegisterShellHookWindow',
+			handler: registerShellHookWindowHandler,
+			userMode: true,
+		});
+		this.registerSpec({
+			moduleName: 'user32.dll',
+			exportName: 'SetTaskmanWindow',
+			handler: setTaskmanWindowHandler,
+			userMode: true,
+		});
+		this.registerSpec({
+			moduleName: 'user32.dll',
+			exportName: 'SetProgmanWindow',
+			handler: setProgmanWindowHandler,
 			userMode: true,
 		});
 	}

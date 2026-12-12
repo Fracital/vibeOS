@@ -2,7 +2,25 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+	ABD64_CBSIZE,
+	ABD64_LPARAM,
+	ABD64_RC,
+	ABD64_SIZE,
+	ABD64_UEDGE,
+	ABE64_TOP,
+	ABM64_GETAUTOHIDEBAR,
+	ABM64_GETSTATE,
+	ABM64_GETTASKBARPOS,
+	ABM64_NEW,
+	ABM64_SETPOS,
+	ABM64_SETSTATE,
+	ABS64_ALWAYSONTOP,
+	ABS64_AUTOHIDE,
 	DEFAULT_QPC_FREQUENCY_HZ,
+	DWM64_DEFAULT_COLORIZATION_COLOR,
+	DWMWA64_NCRENDERING_ENABLED,
+	DWMWA64_USE_IMMERSIVE_DARK_MODE,
+	E_INVALIDARG_64,
 	FlatGuestRam64,
 	GuestKernelHle64,
 	GuestPageWalker64,
@@ -11,10 +29,23 @@ import {
 	IMAGE_NT_SIGNATURE,
 	IMAGE_SCN_MEM_EXECUTE,
 	MockCpu64,
+	NID64_CBSIZE,
+	NID64_UFLAGS,
+	NID64_W_DWINFOFLAGS,
+	NID64_W_SZINFO,
+	NID64_W_SZINFOTITLE,
+	NID64_W_V2_SIZE,
+	NIF64_ICON,
+	NIF64_INFO,
+	NIF64_REALTIME,
+	NIF64_TIP,
+	NIM64_ADD,
+	NIM64_MODIFY,
 	PAGE_SIZE_1G,
 	PAGE_SIZE_2M,
 	PAGE_SIZE_4K,
 	REG64,
+	S_OK_64,
 	STATUS_SUCCESS,
 	TRAP_OPCODE_INT3_NOP,
 	TRAP_OPCODE_UD2,
@@ -520,5 +551,209 @@ describe('GuestKernelHle64 trap bridge and Win11 boot accelerators', () => {
 			walker.readBytes(ntosBase + 0x1010n, 2),
 			new Uint8Array([0x48, 0x89]),
 		);
+	});
+
+	it('dispatches 64-bit dwmapi.dll, shell32.dll, and user32.dll explorer HLE handlers at CPL 3', () => {
+		const ram = new FlatGuestRam64(0x400000);
+		const pt = new PageTableBuilder64(ram, 0x1000n);
+		const cr3 = pt.cr3;
+
+		const stackBase = 0x0000000000100000n;
+		const dataBase = 0x0000000000200000n;
+		pt.map4K(stackBase, 0x80000n);
+		pt.map4K(dataBase, 0x81000n);
+		pt.map4K(dataBase + 0x1000n, 0x82000n);
+
+		const mapImage = (vaBase, paBase) => {
+			for (let i = 0; i < 4; i++) {
+				pt.map4K(vaBase + BigInt(i * 0x1000), paBase + BigInt(i * 0x1000));
+			}
+		};
+
+		const dwmBase = 0x00007FF910000000n;
+		const shellBase = 0x00007FF911000000n;
+		const userBase = 0x00007FF912000000n;
+		mapImage(dwmBase, 0x100000n);
+		mapImage(shellBase, 0x110000n);
+		mapImage(userBase, 0x120000n);
+
+		const walker = new GuestPageWalker64(ram, cr3);
+		writeSyntheticPe64(walker, dwmBase, 'dwmapi.dll', [
+			{ name: 'DwmIsCompositionEnabled', rva: 0x1000 },
+			{ name: 'DwmExtendFrameIntoClientArea', rva: 0x1040 },
+			{ name: 'DwmEnableBlurBehindWindow', rva: 0x1080 },
+			{ name: 'DwmGetWindowAttribute', rva: 0x10C0 },
+			{ name: 'DwmSetWindowAttribute', rva: 0x1100 },
+			{ name: 'DwmDefWindowProc', rva: 0x1140 },
+			{ name: 'DwmGetColorizationColor', rva: 0x1180 },
+			{ name: 'DwmFlush', rva: 0x11C0 },
+		]);
+		writeSyntheticPe64(walker, shellBase, 'shell32.dll', [
+			{ name: 'Shell_NotifyIconW', rva: 0x1000 },
+			{ name: 'Shell_NotifyIconA', rva: 0x1040 },
+			{ name: 'SHAppBarMessage', rva: 0x1080 },
+		]);
+		writeSyntheticPe64(walker, userBase, 'user32.dll', [
+			{ name: 'RegisterShellHookWindow', rva: 0x1000 },
+			{ name: 'SetTaskmanWindow', rva: 0x1040 },
+			{ name: 'SetProgmanWindow', rva: 0x1080 },
+		]);
+
+		const hle = new GuestKernelHle64(ram);
+		assert.equal(hle.installModuleTraps('dwmapi.dll', dwmBase, cr3).length, 8);
+		assert.equal(hle.installModuleTraps('shell32.dll', shellBase, cr3).length, 3);
+		assert.equal(hle.installModuleTraps('user32.dll', userBase, cr3).length, 3);
+
+		const cpu = new MockCpu64();
+		cpu.cr3 = cr3;
+		cpu.cpl = 3;
+		const rsp = stackBase + 0x800n;
+		const retRip = 0x00007FF700012345n;
+
+		// 1. DwmIsCompositionEnabled
+		const enabledVa = dataBase + 0x10n;
+		assert.equal(walker.writeU32(enabledVa, 1), true);
+		setupCall(cpu, walker, dwmBase + 0x1000n, retRip, rsp, [enabledVa]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), S_OK_64);
+		assert.equal(walker.readU32(enabledVa), 0);
+
+		setupCall(cpu, walker, dwmBase + 0x1000n, retRip, rsp, [0n]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), E_INVALIDARG_64);
+
+		// 2. DwmExtendFrameIntoClientArea & DwmEnableBlurBehindWindow
+		setupCall(cpu, walker, dwmBase + 0x1040n, retRip, rsp, [0x10001n, dataBase + 0x20n]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), S_OK_64);
+
+		setupCall(cpu, walker, dwmBase + 0x1080n, retRip, rsp, [0x10001n, dataBase + 0x40n]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), S_OK_64);
+
+		// 3. DwmSetWindowAttribute -> DwmGetWindowAttribute round-trip
+		const inAttrVa = dataBase + 0x60n;
+		const outAttrVa = dataBase + 0x70n;
+		assert.equal(walker.writeU32(inAttrVa, 1), true);
+		setupCall(cpu, walker, dwmBase + 0x1100n, retRip, rsp, [0x20002n, BigInt(DWMWA64_USE_IMMERSIVE_DARK_MODE), inAttrVa, 4n]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), S_OK_64);
+
+		setupCall(cpu, walker, dwmBase + 0x10C0n, retRip, rsp, [0x20002n, BigInt(DWMWA64_USE_IMMERSIVE_DARK_MODE), outAttrVa, 4n]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), S_OK_64);
+		assert.equal(walker.readU32(outAttrVa), 1);
+
+		assert.equal(walker.writeU32(outAttrVa, 0xCAFEBABE), true);
+		setupCall(cpu, walker, dwmBase + 0x10C0n, retRip, rsp, [0x20002n, BigInt(DWMWA64_NCRENDERING_ENABLED), outAttrVa, 4n]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(walker.readU32(outAttrVa), 0);
+
+		// 4. DwmDefWindowProc -> FALSE (0n)
+		setupCall(cpu, walker, dwmBase + 0x1140n, retRip, rsp, [0x20002n, 0x84n, 0n, 0n, dataBase + 0x80n]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), 0n);
+
+		// 5. DwmGetColorizationColor & DwmFlush
+		const colorVa = dataBase + 0x90n;
+		const opaqueVa = dataBase + 0x94n;
+		setupCall(cpu, walker, dwmBase + 0x1180n, retRip, rsp, [colorVa, opaqueVa]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), S_OK_64);
+		assert.equal(walker.readU32(colorVa), DWM64_DEFAULT_COLORIZATION_COLOR);
+		assert.equal(walker.readU32(opaqueVa), 1);
+
+		setupCall(cpu, walker, dwmBase + 0x11C0n, retRip, rsp, []);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), S_OK_64);
+
+		// 6. Shell_NotifyIconW: pure balloon NIM_MODIFY short-circuits; mixed NIF_ICON | NIF_INFO strips in-place and declines
+		const nidPureVa = dataBase + 0x400n;
+		assert.equal(walker.writeU32(nidPureVa + BigInt(NID64_CBSIZE), NID64_W_V2_SIZE), true);
+		assert.equal(walker.writeU32(nidPureVa + BigInt(NID64_UFLAGS), NIF64_INFO | NIF64_REALTIME), true);
+		setupCall(cpu, walker, shellBase + 0x1000n, retRip, rsp, [BigInt(NIM64_MODIFY), nidPureVa]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), 1n);
+		assert.equal(hle.getBalloonsBlocked(), 1);
+
+		const nidMixedVa = dataBase + 0x1000n;
+		assert.equal(walker.writeU32(nidMixedVa + BigInt(NID64_CBSIZE), NID64_W_V2_SIZE), true);
+		assert.equal(walker.writeU32(nidMixedVa + BigInt(NID64_UFLAGS), NIF64_ICON | NIF64_TIP | NIF64_INFO), true);
+		assert.equal(walker.writeU32(nidMixedVa + BigInt(NID64_W_SZINFO), 0x00410042), true);
+		assert.equal(walker.writeU32(nidMixedVa + BigInt(NID64_W_SZINFOTITLE), 0x00430044), true);
+		assert.equal(walker.writeU32(nidMixedVa + BigInt(NID64_W_DWINFOFLAGS), 1), true);
+		setupCall(cpu, walker, shellBase + 0x1000n, retRip, rsp, [BigInt(NIM64_ADD), nidMixedVa]);
+		assert.equal(hle.handleTrap(cpu), false); // declines after stripping in-place
+		assert.equal(walker.readU32(nidMixedVa + BigInt(NID64_UFLAGS)), NIF64_ICON | NIF64_TIP);
+		assert.equal(walker.readU32(nidMixedVa + BigInt(NID64_W_SZINFO)), 0);
+		assert.equal(walker.readU32(nidMixedVa + BigInt(NID64_W_SZINFOTITLE)), 0);
+		assert.equal(walker.readU32(nidMixedVa + BigInt(NID64_W_DWINFOFLAGS)), 0);
+		assert.equal(hle.getBalloonsBlocked(), 2);
+
+		// 7. SHAppBarMessage with x64 APPBARDATA layout
+		const abdVa = dataBase + 0x200n;
+		assert.equal(walker.writeU32(abdVa + BigInt(ABD64_CBSIZE), ABD64_SIZE), true);
+		setupCall(cpu, walker, shellBase + 0x1080n, retRip, rsp, [BigInt(ABM64_GETSTATE), abdVa]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), BigInt(ABS64_ALWAYSONTOP));
+
+		assert.equal(walker.writeU64(abdVa + BigInt(ABD64_LPARAM), BigInt(ABS64_AUTOHIDE | ABS64_ALWAYSONTOP)), true);
+		setupCall(cpu, walker, shellBase + 0x1080n, retRip, rsp, [BigInt(ABM64_SETSTATE), abdVa]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), 1n);
+
+		setupCall(cpu, walker, shellBase + 0x1080n, retRip, rsp, [BigInt(ABM64_GETSTATE), abdVa]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), BigInt(ABS64_AUTOHIDE | ABS64_ALWAYSONTOP));
+
+		assert.equal(walker.writeU32(abdVa + BigInt(ABD64_UEDGE), ABE64_TOP), true);
+		assert.equal(walker.writeU32(abdVa + BigInt(ABD64_RC + 0), 0), true);
+		assert.equal(walker.writeU32(abdVa + BigInt(ABD64_RC + 4), 0), true);
+		assert.equal(walker.writeU32(abdVa + BigInt(ABD64_RC + 8), 1920), true);
+		assert.equal(walker.writeU32(abdVa + BigInt(ABD64_RC + 12), 48), true);
+		setupCall(cpu, walker, shellBase + 0x1080n, retRip, rsp, [BigInt(ABM64_SETPOS), abdVa]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), 1n);
+
+		const abdOutVa = dataBase + 0x280n;
+		assert.equal(walker.writeU32(abdOutVa + BigInt(ABD64_CBSIZE), ABD64_SIZE), true);
+		setupCall(cpu, walker, shellBase + 0x1080n, retRip, rsp, [BigInt(ABM64_GETTASKBARPOS), abdOutVa]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), 1n);
+		assert.equal(walker.readU32(abdOutVa + BigInt(ABD64_UEDGE)), ABE64_TOP);
+		assert.equal(walker.readU32(abdOutVa + BigInt(ABD64_RC + 8)), 1920);
+		assert.equal(walker.readU32(abdOutVa + BigInt(ABD64_RC + 12)), 48);
+
+		setupCall(cpu, walker, shellBase + 0x1080n, retRip, rsp, [BigInt(ABM64_GETAUTOHIDEBAR), abdVa]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), 0n);
+
+		setupCall(cpu, walker, shellBase + 0x1080n, retRip, rsp, [BigInt(ABM64_NEW), abdVa]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), 1n);
+
+		// 8. user32.dll RegisterShellHookWindow, SetTaskmanWindow, SetProgmanWindow
+		setupCall(cpu, walker, userBase + 0x1000n, retRip, rsp, [0x50001n]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), 1n);
+		assert.equal(hle.shellHookWindows.has(0x50001n), true);
+
+		setupCall(cpu, walker, userBase + 0x1040n, retRip, rsp, [0x50002n]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), 1n);
+		assert.equal(hle.taskmanWindow, 0x50002n);
+
+		setupCall(cpu, walker, userBase + 0x1080n, retRip, rsp, [0x50003n]);
+		assert.equal(hle.handleTrap(cpu), true);
+		assert.equal(cpu.getReg(REG64.RAX), 1n);
+		assert.equal(hle.progmanWindow, 0x50003n);
+
+		const telemetry = hle.getTelemetry();
+		assert.equal(telemetry.perTrap['dwmapi.dll!DwmFlush'].hits, 1);
+		assert.equal(telemetry.perTrap['dwmapi.dll!DwmFlush'].savedUs, 16_000);
+		assert.equal(telemetry.perTrap['shell32.dll!Shell_NotifyIconW'].hits, 1);
+		assert.equal(telemetry.perTrap['shell32.dll!Shell_NotifyIconW'].declines, 1);
+		assert.equal(telemetry.perTrap['shell32.dll!SHAppBarMessage'].hits, 7);
+		assert.equal(hle.detachAll(), 14);
 	});
 });

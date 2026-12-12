@@ -457,12 +457,162 @@ test('msimg32 GradientFill, AlphaBlend and TransparentBlt track telemetry and su
 	assert.equal(explorer.telemetry.msimgTransparentBltCalls, 2);
 });
 
-test('installForModules discovers and arms shell32, user32 and msimg32 PE exports', () => {
+test('dwmapi.dll 32-bit HLE handlers provide 1:1 Win32 semantics and telemetry', () => {
+	const { ram, explorer, callTrap, installExport } = makeHarness();
+	const isCompVa = 0x21000;
+	const extendVa = 0x21100;
+	const blurVa = 0x21200;
+	const setAttrVa = 0x21300;
+	const getAttrVa = 0x21400;
+	const defProcVa = 0x21500;
+	const colorVa = 0x21600;
+	const flushVa = 0x21700;
+
+	installExport('dwmapi.dll', 'DwmIsCompositionEnabled', isCompVa);
+	installExport('dwmapi.dll', 'DwmExtendFrameIntoClientArea', extendVa);
+	installExport('dwmapi.dll', 'DwmEnableBlurBehindWindow', blurVa);
+	installExport('dwmapi.dll', 'DwmSetWindowAttribute', setAttrVa);
+	installExport('dwmapi.dll', 'DwmGetWindowAttribute', getAttrVa);
+	installExport('dwmapi.dll', 'DwmDefWindowProc', defProcVa);
+	installExport('dwmapi.dll', 'DwmGetColorizationColor', colorVa);
+	installExport('dwmapi.dll', 'DwmFlush', flushVa);
+
+	// 1. DwmIsCompositionEnabled writes FALSE (0) and returns S_OK; NULL returns E_INVALIDARG
+	const enabledPtr = 0x5a000;
+	w32(ram, enabledPtr, 1);
+	const rComp = callTrap(isCompVa, [enabledPtr]);
+	assert.equal(rComp.returned, true);
+	assert.equal(rComp.eax, exp.S_OK);
+	assert.equal(rComp.esp, 0x40000 + 8);
+	assert.equal(r32(ram, enabledPtr), 0);
+	assert.equal(callTrap(isCompVa, [0]).eax, exp.E_INVALIDARG);
+
+	// 2. DwmExtendFrameIntoClientArea & DwmEnableBlurBehindWindow
+	const marginsPtr = 0x5a020;
+	assert.equal(callTrap(extendVa, [0x1010, marginsPtr]).eax, exp.S_OK);
+	assert.equal(callTrap(extendVa, [0, marginsPtr]).eax, exp.E_INVALIDARG);
+	assert.equal(callTrap(blurVa, [0x1010, marginsPtr]).eax, exp.S_OK);
+	assert.equal(callTrap(blurVa, [0x1010, 0]).eax, exp.E_INVALIDARG);
+
+	// 3. DwmSetWindowAttribute -> DwmGetWindowAttribute round-trip
+	const inAttrPtr = 0x5a040;
+	const outAttrPtr = 0x5a060;
+	w32(ram, inAttrPtr, 1);
+	assert.equal(callTrap(setAttrVa, [0x2020, exp.DWMWA_USE_IMMERSIVE_DARK_MODE, inAttrPtr, 4]).eax, exp.S_OK);
+	w32(ram, outAttrPtr, 0);
+	const rGet = callTrap(getAttrVa, [0x2020, exp.DWMWA_USE_IMMERSIVE_DARK_MODE, outAttrPtr, 4]);
+	assert.equal(rGet.returned, true);
+	assert.equal(rGet.eax, exp.S_OK);
+	assert.equal(rGet.esp, 0x40000 + 20);
+	assert.equal(r32(ram, outAttrPtr), 1);
+
+	// Uncached DWMWA_NCRENDERING_ENABLED returns FALSE (0)
+	w32(ram, outAttrPtr, 0xdeadbeef);
+	assert.equal(callTrap(getAttrVa, [0x2020, exp.DWMWA_NCRENDERING_ENABLED, outAttrPtr, 4]).eax, exp.S_OK);
+	assert.equal(r32(ram, outAttrPtr), 0);
+
+	// 4. DwmDefWindowProc returns FALSE (0) and pops 5 args
+	const lresPtr = 0x5a080;
+	const rDef = callTrap(defProcVa, [0x2020, 0x0084, 0, 0, lresPtr]);
+	assert.equal(rDef.returned, true);
+	assert.equal(rDef.eax, 0);
+	assert.equal(rDef.esp, 0x40000 + 24);
+
+	// 5. DwmGetColorizationColor writes accent color and opaque flag
+	const crPtr = 0x5a0a0;
+	const opqPtr = 0x5a0a4;
+	const rCol = callTrap(colorVa, [crPtr, opqPtr]);
+	assert.equal(rCol.returned, true);
+	assert.equal(rCol.eax, exp.S_OK);
+	assert.equal(r32(ram, crPtr), exp.DWM_DEFAULT_COLORIZATION_COLOR);
+	assert.equal(r32(ram, opqPtr), 1);
+	assert.equal(callTrap(colorVa, [crPtr, 0]).eax, exp.E_INVALIDARG);
+
+	// 6. DwmFlush (0 args) returns S_OK immediately
+	const rFlush = callTrap(flushVa, []);
+	assert.equal(rFlush.returned, true);
+	assert.equal(rFlush.eax, exp.S_OK);
+	assert.equal(rFlush.esp, 0x40000 + 4);
+
+	assert.equal(explorer.telemetry.dwmCompositionQueries, 1);
+	assert.equal(explorer.telemetry.dwmFrameExtends, 1);
+	assert.equal(explorer.telemetry.dwmBlurBehindCalls, 1);
+	assert.equal(explorer.telemetry.dwmWindowAttrSets, 1);
+	assert.equal(explorer.telemetry.dwmWindowAttrGets, 2);
+	assert.equal(explorer.telemetry.dwmDefWindowProcCalls, 1);
+	assert.equal(explorer.telemetry.dwmColorizationQueries, 1);
+	assert.equal(explorer.telemetry.dwmFlushes, 1);
+});
+
+test('SHAppBarMessage and user32 shell registration handlers maintain 1:1 taskbar state', () => {
+	const { ram, explorer, callTrap, installExport } = makeHarness();
+	const appBarVa = 0x22000;
+	const hookVa = 0x22100;
+	const taskmanVa = 0x22200;
+	const progmanVa = 0x22300;
+
+	installExport('shell32.dll', 'SHAppBarMessage', appBarVa);
+	installExport('user32.dll', 'RegisterShellHookWindow', hookVa);
+	installExport('user32.dll', 'SetTaskmanWindow', taskmanVa);
+	installExport('user32.dll', 'SetProgmanWindow', progmanVa);
+
+	const abd = 0x5b000;
+	w32(ram, abd + exp.ABD32_CBSIZE, exp.ABD32_SIZE);
+	w32(ram, abd + exp.ABD32_HWND, 0x7777);
+
+	// Default taskbar state is ABS_ALWAYSONTOP
+	const rState1 = callTrap(appBarVa, [exp.ABM_GETSTATE, abd]);
+	assert.equal(rState1.returned, true);
+	assert.equal(rState1.eax, exp.ABS_ALWAYSONTOP);
+
+	// ABM_SETSTATE updates state
+	w32(ram, abd + exp.ABD32_LPARAM, exp.ABS_AUTOHIDE | exp.ABS_ALWAYSONTOP);
+	assert.equal(callTrap(appBarVa, [exp.ABM_SETSTATE, abd]).eax, 1);
+	assert.equal(callTrap(appBarVa, [exp.ABM_GETSTATE, abd]).eax, exp.ABS_AUTOHIDE | exp.ABS_ALWAYSONTOP);
+
+	// ABM_SETPOS updates edge and rect, ABM_GETTASKBARPOS reads them back
+	w32(ram, abd + exp.ABD32_UEDGE, exp.ABE_TOP);
+	w32(ram, abd + exp.ABD32_RC + 0, 0);
+	w32(ram, abd + exp.ABD32_RC + 4, 0);
+	w32(ram, abd + exp.ABD32_RC + 8, 1280);
+	w32(ram, abd + exp.ABD32_RC + 12, 40);
+	assert.equal(callTrap(appBarVa, [exp.ABM_SETPOS, abd]).eax, 1);
+
+	const abdOut = 0x5b100;
+	w32(ram, abdOut + exp.ABD32_CBSIZE, exp.ABD32_SIZE);
+	assert.equal(callTrap(appBarVa, [exp.ABM_GETTASKBARPOS, abdOut]).eax, 1);
+	assert.equal(r32(ram, abdOut + exp.ABD32_UEDGE), exp.ABE_TOP);
+	assert.equal(r32(ram, abdOut + exp.ABD32_RC + 8), 1280);
+	assert.equal(r32(ram, abdOut + exp.ABD32_RC + 12), 40);
+
+	// ABM_GETAUTOHIDEBAR returns 0 (NULL) and ABM_NEW returns 1 (TRUE)
+	assert.equal(callTrap(appBarVa, [exp.ABM_GETAUTOHIDEBAR, abd]).eax, 0);
+	assert.equal(callTrap(appBarVa, [exp.ABM_NEW, abd]).eax, 1);
+	assert.equal(callTrap(appBarVa, [exp.ABM_GETSTATE, 0]).eax, 0);
+	assert.equal(explorer.telemetry.shAppBarCalls, 8);
+
+	// RegisterShellHookWindow, SetTaskmanWindow, SetProgmanWindow
+	assert.equal(callTrap(hookVa, [0x4001]).eax, 1);
+	assert.equal(callTrap(hookVa, [0]).eax, 0);
+	assert.equal(explorer.shellHookWindows.has(0x4001), true);
+	assert.equal(explorer.telemetry.shellHookRegistrations, 1);
+
+	assert.equal(callTrap(taskmanVa, [0x4002]).eax, 1);
+	assert.equal(explorer.taskmanWindow, 0x4002);
+	assert.equal(explorer.telemetry.taskmanWindowSets, 1);
+
+	assert.equal(callTrap(progmanVa, [0x4003]).eax, 1);
+	assert.equal(explorer.progmanWindow, 0x4003);
+	assert.equal(explorer.telemetry.progmanWindowSets, 1);
+});
+
+test('installForModules discovers and arms shell32, user32, dwmapi and msimg32 PE exports', () => {
 	const { ram, explorer, space } = makeHarness();
 
 	const shellImg = buildPe32('shell32.dll', {
 		Shell_NotifyIconW: { rva: 0x1000, bytes: HOTPATCH_PROLOGUE },
 		Shell_NotifyIconA: { rva: 0x1040, bytes: HOTPATCH_PROLOGUE },
+		SHAppBarMessage: { rva: 0x1080, bytes: HOTPATCH_PROLOGUE },
 	});
 	const userImg = buildPe32('user32.dll', {
 		SendMessageTimeoutW: { rva: 0x1000, bytes: HOTPATCH_PROLOGUE },
@@ -471,6 +621,19 @@ test('installForModules discovers and arms shell32, user32 and msimg32 PE export
 		AnimateWindow: { rva: 0x10c0, bytes: HOTPATCH_PROLOGUE },
 		SystemParametersInfoW: { rva: 0x1100, bytes: HOTPATCH_PROLOGUE },
 		SetLayeredWindowAttributes: { rva: 0x1140, bytes: SYSCALL_STUB },
+		RegisterShellHookWindow: { rva: 0x1180, bytes: HOTPATCH_PROLOGUE },
+		SetTaskmanWindow: { rva: 0x11c0, bytes: HOTPATCH_PROLOGUE },
+		SetProgmanWindow: { rva: 0x1200, bytes: HOTPATCH_PROLOGUE },
+	});
+	const dwmImg = buildPe32('dwmapi.dll', {
+		DwmIsCompositionEnabled: { rva: 0x1000, bytes: HOTPATCH_PROLOGUE },
+		DwmExtendFrameIntoClientArea: { rva: 0x1040, bytes: HOTPATCH_PROLOGUE },
+		DwmEnableBlurBehindWindow: { rva: 0x1080, bytes: HOTPATCH_PROLOGUE },
+		DwmGetWindowAttribute: { rva: 0x10c0, bytes: HOTPATCH_PROLOGUE },
+		DwmSetWindowAttribute: { rva: 0x1100, bytes: HOTPATCH_PROLOGUE },
+		DwmDefWindowProc: { rva: 0x1140, bytes: HOTPATCH_PROLOGUE },
+		DwmGetColorizationColor: { rva: 0x1180, bytes: HOTPATCH_PROLOGUE },
+		DwmFlush: { rva: 0x11c0, bytes: HOTPATCH_PROLOGUE },
 	});
 	const msimgImg = buildPe32('msimg32.dll', {
 		GradientFill: { rva: 0x1000, bytes: HOTPATCH_PROLOGUE },
@@ -480,22 +643,25 @@ test('installForModules discovers and arms shell32, user32 and msimg32 PE export
 
 	const shellBase = 0x70000n;
 	const userBase = 0x80000n;
-	const msimgBase = 0x90000n;
+	const dwmBase = 0x90000n;
+	const msimgBase = 0xa0000n;
 	ram.set(shellImg, Number(shellBase));
 	ram.set(userImg, Number(userBase));
+	ram.set(dwmImg, Number(dwmBase));
 	ram.set(msimgImg, Number(msimgBase));
 
 	const mods = [
 		pe.loadModuleAt(space, shellBase, 'shell32.dll'),
 		pe.loadModuleAt(space, userBase, 'user32.dll'),
+		pe.loadModuleAt(space, dwmBase, 'dwmapi.dll'),
 		pe.loadModuleAt(space, msimgBase, 'msimg32.dll'),
 	];
 	assert.ok(mods.every((m) => m !== null));
 
 	const res = explorer.installForModules(space, mods);
 	assert.equal(res.pending.length, 0);
-	assert.equal(res.installed.length, 11);
-	assert.match(explorer.summary(), /explorer traps=11/);
+	assert.equal(res.installed.length, 23);
+	assert.match(explorer.summary(), /explorer traps=23/);
 
 	explorer.dropTraps();
 	assert.match(explorer.summary(), /explorer traps=0/);

@@ -14,6 +14,12 @@
 //    - user32.dll!AnimateWindow: skips slow software fade/slide loops and returns TRUE immediately.
 //    - user32.dll!SystemParametersInfoW / SystemParametersInfoA: forces fast-UI animation queries to FALSE.
 //    - user32.dll!SetLayeredWindowAttributes: snaps intermediate LWA_ALPHA fade values (1..254) to 255.
+//    - user32.dll!RegisterShellHookWindow / SetTaskmanWindow / SetProgmanWindow: tracks shell handles
+//      and returns TRUE immediately.
+//    - shell32.dll!SHAppBarMessage: handles taskbar/appbar state and geometry queries with 1:1 Win32 semantics.
+//    - dwmapi.dll!DwmIsCompositionEnabled / DwmExtendFrameIntoClientArea / DwmEnableBlurBehindWindow /
+//      DwmGetWindowAttribute / DwmSetWindowAttribute / DwmDefWindowProc / DwmGetColorizationColor / DwmFlush:
+//      fast-path 1:1 DWM stubs that bypass slow software composition and vsync stalls.
 //    - msimg32.dll!GradientFill / AlphaBlend / TransparentBlt: fast-path no-op skips, telemetry counters,
 //      and optional host blit accelerator callbacks.
 
@@ -99,6 +105,54 @@ export const TTM_TRACKACTIVATE = 0x0411;
 export const LWA_COLORKEY = 0x01;
 export const LWA_ALPHA = 0x02;
 
+// Common Win32 HRESULTs for dwmapi.dll
+export const S_OK = 0x00000000;
+export const E_INVALIDARG = 0x80070057;
+
+// dwmapi.dll DWMWINDOWATTRIBUTE values and default colorization
+export const DWMWA_NCRENDERING_ENABLED = 1;
+export const DWMWA_NCRENDERING_POLICY = 2;
+export const DWMWA_TRANSITIONS_FORCEDISABLED = 3;
+export const DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+export const DWMWA_CLOAKED = 14;
+export const DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+export const DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+export const DWM_DEFAULT_COLORIZATION_COLOR = 0xff0078d7;
+
+const DWM_MAX_ATTR_BYTES = 256;
+const DWM_ATTR_CACHE_LIMIT = 512;
+
+// shell32.dll SHAppBarMessage messages, states, edges, and x86 APPBARDATA offsets
+export const ABM_NEW = 0x00000000;
+export const ABM_REMOVE = 0x00000001;
+export const ABM_QUERYPOS = 0x00000002;
+export const ABM_SETPOS = 0x00000003;
+export const ABM_GETSTATE = 0x00000004;
+export const ABM_GETTASKBARPOS = 0x00000005;
+export const ABM_ACTIVATE = 0x00000006;
+export const ABM_GETAUTOHIDEBAR = 0x00000007;
+export const ABM_SETAUTOHIDEBAR = 0x00000008;
+export const ABM_WINDOWPOSCHANGED = 0x00000009;
+export const ABM_SETSTATE = 0x0000000a;
+export const ABM_GETAUTOHIDEBAREX = 0x0000000b;
+export const ABM_SETAUTOHIDEBAREX = 0x0000000c;
+
+export const ABS_AUTOHIDE = 0x00000001;
+export const ABS_ALWAYSONTOP = 0x00000002;
+
+export const ABE_LEFT = 0;
+export const ABE_TOP = 1;
+export const ABE_RIGHT = 2;
+export const ABE_BOTTOM = 3;
+
+export const ABD32_CBSIZE = 0x00;
+export const ABD32_HWND = 0x04;
+export const ABD32_UCALLBACKMESSAGE = 0x08;
+export const ABD32_UEDGE = 0x0c;
+export const ABD32_RC = 0x10;
+export const ABD32_LPARAM = 0x20;
+export const ABD32_SIZE = 0x24;
+
 // SystemParametersInfo fast-UI query actions forced to FALSE (0)
 export const SPI_GETMENUANIMATION = 0x1002;
 export const SPI_GETCOMBOBOXANIMATION = 0x1004;
@@ -130,21 +184,40 @@ export interface ExplorerHleTelemetry {
 	msimgGradientFillCalls: number;
 	msimgAlphaBlendCalls: number;
 	msimgTransparentBltCalls: number;
+	dwmCompositionQueries: number;
+	dwmFrameExtends: number;
+	dwmBlurBehindCalls: number;
+	dwmWindowAttrGets: number;
+	dwmWindowAttrSets: number;
+	dwmDefWindowProcCalls: number;
+	dwmColorizationQueries: number;
+	dwmFlushes: number;
+	shAppBarCalls: number;
+	shellHookRegistrations: number;
+	taskmanWindowSets: number;
+	progmanWindowSets: number;
 }
 
 export interface ExplorerHlePatchesOptions {
 	enabled?: boolean;
 	killBalloons?: boolean;
 	fastExplorer?: boolean;
+	dwmCompositionEnabled?: boolean;
+	dwmColorizationColor?: number;
+	dwmOpaqueBlend?: boolean;
 	log?: (msg: string) => void;
 	onGradientFill?: (ctx: GuestHleCallContext) => boolean;
 	onAlphaBlend?: (ctx: GuestHleCallContext) => boolean;
 	onTransparentBlt?: (ctx: GuestHleCallContext) => boolean;
 }
 
-const SHELL32_EXPORTS: ReadonlyArray<readonly [string, number]> = [
+const SHELL32_BALLOON_EXPORTS: ReadonlyArray<readonly [string, number]> = [
 	['Shell_NotifyIconW', 2],
 	['Shell_NotifyIconA', 2],
+];
+
+const SHELL32_SPEED_EXPORTS: ReadonlyArray<readonly [string, number]> = [
+	['SHAppBarMessage', 2],
 ];
 
 const USER32_BALLOON_EXPORTS: ReadonlyArray<readonly [string, number]> = [
@@ -161,6 +234,20 @@ const USER32_SPEED_EXPORTS: ReadonlyArray<readonly [string, number]> = [
 	['SystemParametersInfoW', 4],
 	['SystemParametersInfoA', 4],
 	['SetLayeredWindowAttributes', 4],
+	['RegisterShellHookWindow', 1],
+	['SetTaskmanWindow', 1],
+	['SetProgmanWindow', 1],
+];
+
+const DWMAPI_EXPORTS: ReadonlyArray<readonly [string, number]> = [
+	['DwmIsCompositionEnabled', 1],
+	['DwmExtendFrameIntoClientArea', 2],
+	['DwmEnableBlurBehindWindow', 2],
+	['DwmGetWindowAttribute', 4],
+	['DwmSetWindowAttribute', 4],
+	['DwmDefWindowProc', 5],
+	['DwmGetColorizationColor', 2],
+	['DwmFlush', 0],
 ];
 
 const MSIMG32_EXPORTS: ReadonlyArray<readonly [string, number]> = [
@@ -263,11 +350,30 @@ export class ExplorerHlePatches {
 		msimgGradientFillCalls: 0,
 		msimgAlphaBlendCalls: 0,
 		msimgTransparentBltCalls: 0,
+		dwmCompositionQueries: 0,
+		dwmFrameExtends: 0,
+		dwmBlurBehindCalls: 0,
+		dwmWindowAttrGets: 0,
+		dwmWindowAttrSets: 0,
+		dwmDefWindowProcCalls: 0,
+		dwmColorizationQueries: 0,
+		dwmFlushes: 0,
+		shAppBarCalls: 0,
+		shellHookRegistrations: 0,
+		taskmanWindowSets: 0,
+		progmanWindowSets: 0,
 	};
+
+	readonly shellHookWindows = new Set<number>();
+	taskmanWindow = 0;
+	progmanWindow = 0;
 
 	private enabled: boolean;
 	private readonly killBalloons: boolean;
 	private readonly fastExplorer: boolean;
+	private readonly dwmCompositionEnabled: boolean;
+	private readonly dwmColorizationColor: number;
+	private readonly dwmOpaqueBlend: boolean;
 	private readonly log: ((msg: string) => void) | null;
 	private readonly onGradientFill: ((ctx: GuestHleCallContext) => boolean) | null;
 	private readonly onAlphaBlend: ((ctx: GuestHleCallContext) => boolean) | null;
@@ -276,6 +382,10 @@ export class ExplorerHlePatches {
 	private readonly mine = new Set<GuestHleTrap>();
 	private readonly armedModules = new Map<string, Set<string>>();
 	private readonly walked = new Map<string, number>();
+	private readonly dwmAttrs = new Map<string, Uint8Array>();
+	private appBarState = ABS_ALWAYSONTOP;
+	private appBarEdge = ABE_BOTTOM;
+	private appBarRect: [number, number, number, number] = [0, 728, 1024, 768];
 	private gate: 'unknown' | 'on' | 'off' = 'unknown';
 	private gateMisses = 0;
 	private since = POLL_PENDING;
@@ -288,6 +398,9 @@ export class ExplorerHlePatches {
 		this.enabled = options?.enabled ?? true;
 		this.killBalloons = options?.killBalloons ?? true;
 		this.fastExplorer = options?.fastExplorer ?? true;
+		this.dwmCompositionEnabled = options?.dwmCompositionEnabled ?? false;
+		this.dwmColorizationColor = (options?.dwmColorizationColor ?? DWM_DEFAULT_COLORIZATION_COLOR) >>> 0;
+		this.dwmOpaqueBlend = options?.dwmOpaqueBlend ?? true;
 		this.log = options?.log ?? null;
 		this.onGradientFill = options?.onGradientFill ?? null;
 		this.onAlphaBlend = options?.onAlphaBlend ?? null;
@@ -308,6 +421,13 @@ export class ExplorerHlePatches {
 		this.mine.clear();
 		this.armedModules.clear();
 		this.walked.clear();
+		this.dwmAttrs.clear();
+		this.shellHookWindows.clear();
+		this.taskmanWindow = 0;
+		this.progmanWindow = 0;
+		this.appBarState = ABS_ALWAYSONTOP;
+		this.appBarEdge = ABE_BOTTOM;
+		this.appBarRect = [0, 728, 1024, 768];
 		this.gate = 'unknown';
 		this.gateMisses = 0;
 		this.since = POLL_PENDING;
@@ -323,7 +443,16 @@ export class ExplorerHlePatches {
 	summary(): string {
 		const active = [...this.mine].filter((t) => t.active).length;
 		const t = this.telemetry;
-		return `explorer traps=${active} balloons=${t.balloonsBlocked} anim=${t.animateWindowSkipped} spi=${t.spiAnimationsDisabled} fade=${t.layeredFadeSnapped}`;
+		const dwmTotal =
+			t.dwmCompositionQueries +
+			t.dwmFrameExtends +
+			t.dwmBlurBehindCalls +
+			t.dwmWindowAttrGets +
+			t.dwmWindowAttrSets +
+			t.dwmDefWindowProcCalls +
+			t.dwmColorizationQueries +
+			t.dwmFlushes;
+		return `explorer traps=${active} balloons=${t.balloonsBlocked} anim=${t.animateWindowSkipped} spi=${t.spiAnimationsDisabled} fade=${t.layeredFadeSnapped} dwm=${dwmTotal} appbar=${t.shAppBarCalls}`;
 	}
 
 	// ---------------------------------------------------------------------------------------------
@@ -388,13 +517,19 @@ export class ExplorerHlePatches {
 
 	private wantedExportsFor(moduleName: string): ReadonlyArray<readonly [string, number]> {
 		const lower = moduleName.toLowerCase();
-		if (lower === 'shell32.dll') return this.killBalloons ? SHELL32_EXPORTS : [];
+		if (lower === 'shell32.dll') {
+			const list: Array<readonly [string, number]> = [];
+			if (this.killBalloons) list.push(...SHELL32_BALLOON_EXPORTS);
+			if (this.fastExplorer) list.push(...SHELL32_SPEED_EXPORTS);
+			return list;
+		}
 		if (lower === 'user32.dll') {
 			const list: Array<readonly [string, number]> = [];
 			if (this.killBalloons) list.push(...USER32_BALLOON_EXPORTS);
 			if (this.fastExplorer) list.push(...USER32_SPEED_EXPORTS);
 			return list;
 		}
+		if (lower === 'dwmapi.dll') return this.fastExplorer ? DWMAPI_EXPORTS : [];
 		if (lower === 'msimg32.dll') return this.fastExplorer ? MSIMG32_EXPORTS : [];
 		return [];
 	}
@@ -469,6 +604,7 @@ export class ExplorerHlePatches {
 		if (mod === 'shell32.dll') {
 			if (exportName === 'Shell_NotifyIconW') return base(2, (ctx) => this.handleShellNotifyIcon(ctx, true));
 			if (exportName === 'Shell_NotifyIconA') return base(2, (ctx) => this.handleShellNotifyIcon(ctx, false));
+			if (exportName === 'SHAppBarMessage') return base(2, (ctx) => this.handleSHAppBarMessage(ctx));
 			return null;
 		}
 		if (mod === 'user32.dll') {
@@ -492,6 +628,34 @@ export class ExplorerHlePatches {
 					return base(4, (ctx) => this.handleSystemParametersInfo(ctx));
 				case 'SetLayeredWindowAttributes':
 					return base(4, (ctx) => this.handleSetLayeredWindowAttributes(ctx));
+				case 'RegisterShellHookWindow':
+					return base(1, (ctx) => this.handleRegisterShellHookWindow(ctx));
+				case 'SetTaskmanWindow':
+					return base(1, (ctx) => this.handleSetTaskmanWindow(ctx));
+				case 'SetProgmanWindow':
+					return base(1, (ctx) => this.handleSetProgmanWindow(ctx));
+				default:
+					return null;
+			}
+		}
+		if (mod === 'dwmapi.dll') {
+			switch (exportName) {
+				case 'DwmIsCompositionEnabled':
+					return base(1, (ctx) => this.handleDwmIsCompositionEnabled(ctx));
+				case 'DwmExtendFrameIntoClientArea':
+					return base(2, (ctx) => this.handleDwmExtendFrameIntoClientArea(ctx));
+				case 'DwmEnableBlurBehindWindow':
+					return base(2, (ctx) => this.handleDwmEnableBlurBehindWindow(ctx));
+				case 'DwmGetWindowAttribute':
+					return base(4, (ctx) => this.handleDwmGetWindowAttribute(ctx));
+				case 'DwmSetWindowAttribute':
+					return base(4, (ctx) => this.handleDwmSetWindowAttribute(ctx));
+				case 'DwmDefWindowProc':
+					return base(5, (ctx) => this.handleDwmDefWindowProc(ctx));
+				case 'DwmGetColorizationColor':
+					return base(2, (ctx) => this.handleDwmGetColorizationColor(ctx));
+				case 'DwmFlush':
+					return base(0, (ctx) => this.handleDwmFlush(ctx));
 				default:
 					return null;
 			}
@@ -705,5 +869,231 @@ export class ExplorerHlePatches {
 			return 'return';
 		}
 		return 'decline';
+	}
+
+	// ---------------------------------------------------------------------------------------------
+	// Explorer shell32 / user32 shell-hook and appbar handlers
+
+	private handleSHAppBarMessage(ctx: GuestHleCallContext): GuestHleResult {
+		if (!this.fastExplorer) return 'decline';
+		const dwMessage = ctx.argU32(0);
+		const pData = ctx.argU32(1);
+		if (pData === 0) {
+			this.telemetry.shAppBarCalls++;
+			ctx.ret(0);
+			return 'return';
+		}
+
+		switch (dwMessage) {
+			case ABM_GETSTATE:
+				this.telemetry.shAppBarCalls++;
+				ctx.ret(this.appBarState >>> 0);
+				return 'return';
+
+			case ABM_GETAUTOHIDEBAR:
+			case ABM_GETAUTOHIDEBAREX:
+				this.telemetry.shAppBarCalls++;
+				ctx.ret(0);
+				return 'return';
+
+			case ABM_GETTASKBARPOS:
+				ctx.probe((pData + ABD32_UEDGE) >>> 0, 20, true);
+				ctx.writeU32((pData + ABD32_UEDGE) >>> 0, this.appBarEdge >>> 0);
+				ctx.writeU32((pData + ABD32_RC + 0) >>> 0, this.appBarRect[0] >>> 0);
+				ctx.writeU32((pData + ABD32_RC + 4) >>> 0, this.appBarRect[1] >>> 0);
+				ctx.writeU32((pData + ABD32_RC + 8) >>> 0, this.appBarRect[2] >>> 0);
+				ctx.writeU32((pData + ABD32_RC + 12) >>> 0, this.appBarRect[3] >>> 0);
+				this.telemetry.shAppBarCalls++;
+				ctx.ret(1);
+				return 'return';
+
+			case ABM_SETSTATE: {
+				const cbSize = ctx.readU32((pData + ABD32_CBSIZE) >>> 0);
+				if (cbSize >= ABD32_SIZE) {
+					this.appBarState = ctx.readU32((pData + ABD32_LPARAM) >>> 0) & (ABS_AUTOHIDE | ABS_ALWAYSONTOP);
+				}
+				this.telemetry.shAppBarCalls++;
+				ctx.ret(1);
+				return 'return';
+			}
+
+			case ABM_SETPOS: {
+				const edge = ctx.readU32((pData + ABD32_UEDGE) >>> 0);
+				const left = ctx.readU32((pData + ABD32_RC + 0) >>> 0) | 0;
+				const top = ctx.readU32((pData + ABD32_RC + 4) >>> 0) | 0;
+				const right = ctx.readU32((pData + ABD32_RC + 8) >>> 0) | 0;
+				const bottom = ctx.readU32((pData + ABD32_RC + 12) >>> 0) | 0;
+				if (edge <= ABE_BOTTOM) this.appBarEdge = edge;
+				if (right > left && bottom > top) {
+					this.appBarRect = [left, top, right, bottom];
+				}
+				this.telemetry.shAppBarCalls++;
+				ctx.ret(1);
+				return 'return';
+			}
+
+			case ABM_NEW:
+			case ABM_REMOVE:
+			case ABM_QUERYPOS:
+			case ABM_ACTIVATE:
+			case ABM_SETAUTOHIDEBAR:
+			case ABM_WINDOWPOSCHANGED:
+			case ABM_SETAUTOHIDEBAREX:
+				this.telemetry.shAppBarCalls++;
+				ctx.ret(1);
+				return 'return';
+
+			default:
+				return 'decline';
+		}
+	}
+
+	private handleRegisterShellHookWindow(ctx: GuestHleCallContext): GuestHleResult {
+		if (!this.fastExplorer) return 'decline';
+		const hwnd = ctx.argU32(0);
+		if (hwnd === 0) {
+			ctx.ret(0);
+			return 'return';
+		}
+		this.shellHookWindows.add(hwnd);
+		this.telemetry.shellHookRegistrations++;
+		ctx.ret(1);
+		return 'return';
+	}
+
+	private handleSetTaskmanWindow(ctx: GuestHleCallContext): GuestHleResult {
+		if (!this.fastExplorer) return 'decline';
+		this.taskmanWindow = ctx.argU32(0);
+		this.telemetry.taskmanWindowSets++;
+		ctx.ret(1);
+		return 'return';
+	}
+
+	private handleSetProgmanWindow(ctx: GuestHleCallContext): GuestHleResult {
+		if (!this.fastExplorer) return 'decline';
+		this.progmanWindow = ctx.argU32(0);
+		this.telemetry.progmanWindowSets++;
+		ctx.ret(1);
+		return 'return';
+	}
+
+	// ---------------------------------------------------------------------------------------------
+	// dwmapi.dll fast-path handlers
+
+	private handleDwmIsCompositionEnabled(ctx: GuestHleCallContext): GuestHleResult {
+		if (!this.fastExplorer) return 'decline';
+		const pfEnabled = ctx.argU32(0);
+		if (pfEnabled === 0) {
+			ctx.ret(E_INVALIDARG);
+			return 'return';
+		}
+		ctx.probe(pfEnabled, 4, true);
+		ctx.writeU32(pfEnabled, this.dwmCompositionEnabled ? 1 : 0);
+		this.telemetry.dwmCompositionQueries++;
+		ctx.ret(S_OK);
+		return 'return';
+	}
+
+	private handleDwmExtendFrameIntoClientArea(ctx: GuestHleCallContext): GuestHleResult {
+		if (!this.fastExplorer) return 'decline';
+		const hwnd = ctx.argU32(0);
+		const pMarInset = ctx.argU32(1);
+		if (hwnd === 0 || pMarInset === 0) {
+			ctx.ret(E_INVALIDARG);
+			return 'return';
+		}
+		this.telemetry.dwmFrameExtends++;
+		ctx.ret(S_OK);
+		return 'return';
+	}
+
+	private handleDwmEnableBlurBehindWindow(ctx: GuestHleCallContext): GuestHleResult {
+		if (!this.fastExplorer) return 'decline';
+		const hwnd = ctx.argU32(0);
+		const pBlurBehind = ctx.argU32(1);
+		if (hwnd === 0 || pBlurBehind === 0) {
+			ctx.ret(E_INVALIDARG);
+			return 'return';
+		}
+		this.telemetry.dwmBlurBehindCalls++;
+		ctx.ret(S_OK);
+		return 'return';
+	}
+
+	private handleDwmSetWindowAttribute(ctx: GuestHleCallContext): GuestHleResult {
+		if (!this.fastExplorer) return 'decline';
+		const hwnd = ctx.argU32(0);
+		const dwAttribute = ctx.argU32(1);
+		const pvAttribute = ctx.argU32(2);
+		const cbAttribute = ctx.argU32(3);
+		if (hwnd === 0 || pvAttribute === 0 || cbAttribute === 0 || cbAttribute > DWM_MAX_ATTR_BYTES) {
+			ctx.ret(E_INVALIDARG);
+			return 'return';
+		}
+		const raw = ctx.readBytes(pvAttribute, cbAttribute);
+		if (this.dwmAttrs.size >= DWM_ATTR_CACHE_LIMIT) {
+			this.dwmAttrs.clear();
+		}
+		this.dwmAttrs.set(`${hwnd >>> 0}:${dwAttribute >>> 0}`, raw);
+		this.telemetry.dwmWindowAttrSets++;
+		ctx.ret(S_OK);
+		return 'return';
+	}
+
+	private handleDwmGetWindowAttribute(ctx: GuestHleCallContext): GuestHleResult {
+		if (!this.fastExplorer) return 'decline';
+		const hwnd = ctx.argU32(0);
+		const dwAttribute = ctx.argU32(1);
+		const pvAttribute = ctx.argU32(2);
+		const cbAttribute = ctx.argU32(3);
+		if (hwnd === 0 || pvAttribute === 0 || cbAttribute === 0 || cbAttribute > DWM_MAX_ATTR_BYTES) {
+			ctx.ret(E_INVALIDARG);
+			return 'return';
+		}
+		const cached = this.dwmAttrs.get(`${hwnd >>> 0}:${dwAttribute >>> 0}`);
+		if (cached !== undefined && cached.length === cbAttribute) {
+			ctx.writeBytes(pvAttribute, cached);
+		} else if (dwAttribute === DWMWA_NCRENDERING_ENABLED && cbAttribute >= 4) {
+			ctx.probe(pvAttribute, cbAttribute, true);
+			ctx.fillBytes(pvAttribute, 0, cbAttribute);
+			ctx.writeU32(pvAttribute, this.dwmCompositionEnabled ? 1 : 0);
+		} else {
+			ctx.probe(pvAttribute, cbAttribute, true);
+			ctx.fillBytes(pvAttribute, 0, cbAttribute);
+		}
+		this.telemetry.dwmWindowAttrGets++;
+		ctx.ret(S_OK);
+		return 'return';
+	}
+
+	private handleDwmDefWindowProc(ctx: GuestHleCallContext): GuestHleResult {
+		if (!this.fastExplorer) return 'decline';
+		this.telemetry.dwmDefWindowProcCalls++;
+		ctx.ret(0);
+		return 'return';
+	}
+
+	private handleDwmGetColorizationColor(ctx: GuestHleCallContext): GuestHleResult {
+		if (!this.fastExplorer) return 'decline';
+		const pcrColorization = ctx.argU32(0);
+		const pfOpaqueBlend = ctx.argU32(1);
+		if (pcrColorization === 0 || pfOpaqueBlend === 0) {
+			ctx.ret(E_INVALIDARG);
+			return 'return';
+		}
+		ctx.probe(pcrColorization, 4, true);
+		ctx.probe(pfOpaqueBlend, 4, true);
+		ctx.writeU32(pcrColorization, this.dwmColorizationColor);
+		ctx.writeU32(pfOpaqueBlend, this.dwmOpaqueBlend ? 1 : 0);
+		this.telemetry.dwmColorizationQueries++;
+		ctx.ret(S_OK);
+		return 'return';
+	}
+
+	private handleDwmFlush(ctx: GuestHleCallContext): GuestHleResult {
+		if (!this.fastExplorer) return 'decline';
+		this.telemetry.dwmFlushes++;
+		ctx.ret(S_OK);
+		return 'return';
 	}
 }
