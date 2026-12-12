@@ -73,6 +73,7 @@ fn real_main() -> i32 {
 		return 2;
 	};
 	let rest: Vec<&str> = args[1..].iter().map(|s| s.as_str()).collect();
+	let t0_ms = vibe_jvm::clock::millis_f64();
 	let t0 = Instant::now();
 	let mut vm = Vm::new(cp, opts);
 	if std::env::var_os("VIBE_JVM_PROF").is_some() {
@@ -135,14 +136,14 @@ fn real_main() -> i32 {
 	if stats {
 		if let Some(b) = &bridge {
 			let b = b.borrow();
-			let since = b.first_frame_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+			let since = b.first_frame_at.map(|t| (vibe_jvm::clock::nanos() - t) as f64 / 1e9).unwrap_or(0.0);
 			let fps = if b.frame_count > 1 && since > 0.0 { (b.frame_count - 1) as f64 / since } else { 0.0 };
 			eprintln!(
 				"[vibe-jvm] lwjgl frames={} draws={} verts={} first_frame={:.1}ms fps_after_first={:.1}",
 				b.frame_count,
 				b.draw_calls,
 				b.vertices_submitted,
-				b.first_frame_at.map(|t| (t - t0).as_secs_f64() * 1e3).unwrap_or(0.0),
+				b.first_frame_at.map(|t| t as f64 / 1e6 - t0_ms).unwrap_or(0.0),
 				fps
 			);
 		}

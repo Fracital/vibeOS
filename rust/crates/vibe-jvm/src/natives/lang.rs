@@ -501,7 +501,7 @@ fn register_system(vm: &mut Vm) {
 		jstr(vm, &n)
 	});
 	reg(vm, s, "currentTimeMillis", "()J", |_, _| Ok(Value::Long(now_millis())));
-	reg(vm, s, "nanoTime", "()J", |vm, _| Ok(Value::Long(vm.st.start_instant.map(|t| t.elapsed().as_nanos() as i64).unwrap_or(0))));
+	reg(vm, s, "nanoTime", "()J", |vm, _| Ok(Value::Long((crate::clock::nanos() - vm.st.start_nanos) as i64)));
 	reg(vm, s, "identityHashCode", "(Ljava/lang/Object;)I", |vm, a| Ok(Value::Int(arg(a, 0).r().map(|r| vm.heap.get(r).id as i32).unwrap_or(0))));
 	reg(vm, s, "arraycopy", "(Ljava/lang/Object;ILjava/lang/Object;II)V", |vm, a| arraycopy(vm, a));
 	reg(vm, s, "getProperty", "*", |vm, a| {

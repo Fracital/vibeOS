@@ -1491,9 +1491,9 @@ impl Vm {
 		let f = self.natives[n.0 as usize].clone();
 		self.native_depth += 1;
 		if self.prof.is_some() {
-			let t = std::time::Instant::now();
+			let t = crate::clock::nanos();
 			let r = f(self, args);
-			let dt = t.elapsed().as_nanos() as u64;
+			let dt = crate::clock::nanos() - t;
 			if let Some(p) = self.prof.as_mut() {
 				let e = p.natives.entry(n.0).or_default();
 				e.0 += 1;
@@ -1509,6 +1509,7 @@ impl Vm {
 
 	pub fn enable_profiler(&mut self) {
 		self.prof = Some(Box::default());
+		#[cfg(not(target_arch = "wasm32"))]
 		std::thread::spawn(|| loop {
 			std::thread::sleep(std::time::Duration::from_micros(500));
 			PROF_TICK.store(true, std::sync::atomic::Ordering::Relaxed);

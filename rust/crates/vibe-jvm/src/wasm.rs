@@ -13,6 +13,8 @@ use crate::vm::{Vm, VmOptions};
 extern "C" {
 	#[wasm_bindgen(js_namespace = Date, js_name = now)]
 	fn date_now() -> f64;
+	#[wasm_bindgen(js_namespace = performance, js_name = now)]
+	pub fn perf_now() -> f64;
 }
 
 pub fn now_millis() -> i64 {

@@ -202,8 +202,9 @@ pub struct Bridge {
 	pub frame_limit: u64,
 	// log every bridged call made while rendering this frame (1-based); 0 = off
 	pub trace_frame: u64,
-	pub first_frame_at: Option<std::time::Instant>,
-	start: std::time::Instant,
+	// clock::nanos() at the first Display.update
+	pub first_frame_at: Option<u64>,
+	start: u64,
 }
 
 impl Bridge {
@@ -288,12 +289,12 @@ impl Bridge {
 			frame_limit: 0,
 			trace_frame: 0,
 			first_frame_at: None,
-			start: std::time::Instant::now(),
+			start: crate::clock::nanos(),
 		}
 	}
 
 	fn nanos(&self) -> i64 {
-		self.start.elapsed().as_nanos() as i64
+		(crate::clock::nanos() - self.start) as i64
 	}
 
 	fn unit(&self) -> usize {
@@ -669,7 +670,7 @@ fn register(vm: &mut Vm, br: Shared) {
 				b.gl.present(w, h);
 				b.frame_count += 1;
 				if b.first_frame_at.is_none() {
-					b.first_frame_at = Some(std::time::Instant::now());
+					b.first_frame_at = Some(crate::clock::nanos());
 				}
 				if b.frame_limit > 0 && b.frame_count >= b.frame_limit {
 					return Err(crate::vm::Throw::Fatal(format!("frame limit {} reached", b.frame_limit)));
@@ -1680,7 +1681,7 @@ fn register_input_sys_al(vm: &mut Vm, br: &Shared) {
 
 	let sys = "org/lwjgl/Sys";
 	reg!(sys, "getTimerResolution", |b, vm, a| Ok(Value::Long(1000)));
-	reg!(sys, "getTime", |b, vm, a| Ok(Value::Long(b.start.elapsed().as_millis() as i64)));
+	reg!(sys, "getTime", |b, vm, a| Ok(Value::Long(((crate::clock::nanos() - b.start) / 1_000_000) as i64)));
 	reg!(sys, "getVersion", |b, vm, a| {
 		drop(b);
 		Ok(vm.new_string("2.9.4-vibeDOS")?.into())
@@ -1694,7 +1695,7 @@ fn register_input_sys_al(vm: &mut Vm, br: &Shared) {
 		reg!(imp, "getJNIVersion", |b, vm, a| Ok(Value::Int(24)));
 		reg!(imp, "getPointerSize", |b, vm, a| Ok(Value::Int(8)));
 		reg!(imp, "getTimerResolution", |b, vm, a| Ok(Value::Long(1000)));
-		reg!(imp, "getTime", |b, vm, a| Ok(Value::Long(b.start.elapsed().as_millis() as i64)));
+		reg!(imp, "getTime", |b, vm, a| Ok(Value::Long(((crate::clock::nanos() - b.start) / 1_000_000) as i64)));
 		reg!(imp, "setDebug", |b, vm, a| Ok(v));
 	}
 

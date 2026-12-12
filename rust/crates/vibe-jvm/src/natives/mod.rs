@@ -53,7 +53,7 @@ pub struct NativeState {
 	pub vfs_dirs: std::collections::BTreeSet<String>,
 	pub zstreams: FxHashMap<i64, io::ZStream>,
 	pub next_zstream: i64,
-	pub start_instant: Option<std::time::Instant>,
+	pub start_nanos: u64,
 	pub rng_state: u64,
 }
 
@@ -96,7 +96,7 @@ pub fn register_core(vm: &mut Vm) {
 	vm.st.next_unsafe_addr = 0x10000;
 	vm.st.next_field_offset = 16;
 	vm.st.next_zstream = 1;
-	vm.st.start_instant = Some(std::time::Instant::now());
+	vm.st.start_nanos = crate::clock::nanos();
 	vm.st.rng_state = 0x9e37_79b9_7f4a_7c15;
 	lang::register(vm);
 	unsafe_mem::register(vm);
