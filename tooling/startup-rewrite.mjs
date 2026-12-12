@@ -10,6 +10,9 @@
 //     { "op": "service-start", "service": "sppsvc", "start": 4, "why": "..." },
 //     { "op": "reg-dword", "hive": "SOFTWARE", "key": "Microsoft\\...", "value": "X", "data": 0, "why": "..." },
 //     { "op": "reg-delete-value", "hive": "SOFTWARE", "key": "...\\Run", "value": "X", "why": "..." },
+//     "hive" may also be "NTUSER:\\Documents and Settings\\user\\NTUSER.DAT" (a profile's HKCU)
+//     { "op": "exe-exit-at-entry", "path": "\\...\\welcome.exe", "why": "..." }
+//       patches the exe's entry point to call kernel32!ExitProcess(0), same file length
 //     { "op": "stub-dll", "path": "\\Windows\\System32\\x.dll", "defaultRet": 0, "exports": { "Name": { "ret": 0, "argBytes": 8 } }, "why": "..." } ] }
 //
 // Ops that allocate hive cells (src/dos/hiveWrite.ts), for the boot accelerator plans
@@ -48,6 +51,7 @@ const { RegistryHive } = await import('../src/dos/hivePatch.ts');
 const { buildStubDll } = await import('../src/dos/stubDllBuilder.ts');
 const { HiveWriter, REG_DWORD, REG_SZ, REG_EXPAND_SZ, checkHive } = await import('../src/dos/hiveWrite.ts');
 const { buildBootHelperDll } = await import('../src/dos/bootHelperDll.ts');
+const { parsePeImage, rvaToFileOffset } = await import('../src/nt/pe.ts');
 
 const SECTOR = 512;
 const HIVES = new Set(['SYSTEM', 'SOFTWARE', 'DEFAULT']);
@@ -80,6 +84,50 @@ function writeFileRanges(disk, vol, file, bytes, ranges) {
 	return written;
 }
 
+// A copy of a 32-bit exe whose entry point calls kernel32!ExitProcess(0) through its own IAT,
+// for startup programs that only show a welcome window and that the plan cannot delete (the
+// disk tooling writes sectors of existing files, it cannot remove a Startup shortcut). The IAT
+// slot is found from FirstThunk, because Borland linkers leave OriginalFirstThunk at 0.
+function exitAtEntryPatch(src) {
+	const pe = parsePeImage(src);
+	const view = new DataView(src.buffer, src.byteOffset, src.byteLength);
+	if (pe.machine !== 0x14c) throw new Error('not a 32-bit x86 image');
+	const lfanew = view.getUint32(0x3c, true);
+	const opt = lfanew + 24;
+	const importRva = view.getUint32(opt + 104, true);
+	const off = (rva) => rvaToFileOffset(rva, pe.sections);
+	let iatVa = 0;
+	for (let d = off(importRva); d !== null && d + 20 <= src.length && iatVa === 0; d += 20) {
+		const oft = view.getUint32(d, true);
+		const nameRva = view.getUint32(d + 12, true);
+		const ft = view.getUint32(d + 16, true);
+		if (nameRva === 0 && ft === 0) break;
+		const nameOff = off(nameRva);
+		if (nameOff === null) continue;
+		let dll = '';
+		for (let i = nameOff; src[i] && dll.length < 64; i++) dll += String.fromCharCode(src[i]);
+		if (dll.toLowerCase() !== 'kernel32.dll') continue;
+		const names = off(oft || ft);
+		for (let i = 0; names !== null && names + i * 4 + 4 <= src.length; i++) {
+			const thunk = view.getUint32(names + i * 4, true);
+			if (thunk === 0) break;
+			if (thunk & 0x80000000) continue;
+			const hn = off(thunk);
+			if (hn === null) continue;
+			let fn = '';
+			for (let j = hn + 2; src[j] && fn.length < 64; j++) fn += String.fromCharCode(src[j]);
+			if (fn === 'ExitProcess') { iatVa = (Number(pe.imageBase) + ft + i * 4) >>> 0; break; }
+		}
+	}
+	if (!iatVa) throw new Error('no kernel32!ExitProcess import');
+	const entryOff = off(pe.entryPointRva);
+	if (entryOff === null) throw new Error('entry point outside the file');
+	const code = [0x6a, 0x00, 0xff, 0x15, iatVa & 0xff, (iatVa >>> 8) & 0xff, (iatVa >>> 16) & 0xff, iatVa >>> 24];
+	const bytes = src.slice();
+	bytes.set(code, entryOff);
+	return { bytes, offset: entryOff, length: code.length, iatVa };
+}
+
 function controlSets(hive) {
 	return hive
 		.subkeys(hive.rootCell)
@@ -94,8 +142,12 @@ export function applyStartupPlan(disk, plan, { log = () => {} } = {}) {
 	const openHive = (name) => {
 		const key = name.toUpperCase();
 		if (hives.has(key)) return hives.get(key);
-		if (!HIVES.has(key)) throw new Error(`unknown hive ${name}`);
-		const path = `${root}\\System32\\config\\${key}`;
+		// "NTUSER:\Documents and Settings\user\NTUSER.DAT": a profile's own hive, for HKCU-only
+		// settings such as the Welcome tips NT 4.0 keeps per user; it must not be loaded, so the
+		// plan runs at cold boot before the user logs on
+		const userPath = /^NTUSER:/.test(key) ? name.slice(name.indexOf(':') + 1) : null;
+		if (!userPath && !HIVES.has(key)) throw new Error(`unknown hive ${name}`);
+		const path = userPath ?? `${root}\\System32\\config\\${key}`;
 		const file = ntfs.ntfsLookup(vol, path);
 		if (!file) throw new Error(`missing ${path}`);
 		const bytes = ntfs.ntfsReadFile(vol, read, file);
@@ -213,6 +265,15 @@ export function applyStartupPlan(disk, plan, { log = () => {} } = {}) {
 				const { hive } = openHive(edit.hive);
 				res.applied = hive.deleteValue(edit.key, edit.value);
 				res.detail = res.applied ? 'removed' : 'value not found';
+			} else if (edit.op === 'exe-exit-at-entry') {
+				const file = ntfs.ntfsLookup(vol, edit.path);
+				if (!file) throw new Error(`missing ${edit.path}`);
+				const bytes = ntfs.ntfsReadFile(vol, read, file);
+				if (!bytes) throw new Error(`cannot read ${edit.path} (resident or compressed)`);
+				const patch = exitAtEntryPatch(bytes);
+				const n = writeFileRanges(disk, vol, file, patch.bytes, [{ offset: patch.offset, length: patch.length }]);
+				res.applied = true;
+				res.detail = `entry at file offset 0x${patch.offset.toString(16)} -> push 0; call [0x${patch.iatVa.toString(16)}] (kernel32!ExitProcess), ${n} sector`;
 			} else if (edit.op === 'stub-dll') {
 				const file = ntfs.ntfsLookup(vol, edit.path);
 				if (!file) throw new Error(`missing ${edit.path}`);

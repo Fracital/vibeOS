@@ -1,0 +1,47 @@
+{
+	"os": "win2k",
+	"edits": [
+		{
+			"op": "reg-set",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+			"value": "DefaultPassword",
+			"type": "sz",
+			"data": "",
+			"why": "the image already has AutoAdminLogon=1 for user, but Winlogon only logs on automatically when DefaultPassword exists; the account's password is blank, so this removes the Ctrl+Alt+Del and Enter presses the old capture needed"
+		},
+		{
+			"op": "reg-delete-value",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows\\CurrentVersion\\Run",
+			"value": "Synchronization Manager",
+			"why": "mobsync.exe /logon synchronizes offline files at every logon; the image has none and nothing else in Run"
+		},
+		{
+			"op": "exe-exit-at-entry",
+			"path": "\\Documents and Settings\\user\\My Documents\\v86welcome.exe",
+			"why": "the image author's Startup shortcut v86welcome.lnk opens a \"v86: welcome\" window at every logon; the tooling cannot delete the shortcut, so the program it starts exits at once"
+		},
+		{
+			"op": "service-start",
+			"service": "Messenger",
+			"start": 4,
+			"why": "the Messenger service shows net send messages as popup dialogs"
+		},
+		{
+			"op": "service-start",
+			"service": "wuauserv",
+			"start": 4,
+			"why": "Automatic Updates (SP4) has no network path to Microsoft from the guest; skipped where the service is absent"
+		},
+		{
+			"op": "reg-set",
+			"hive": "SYSTEM",
+			"key": "CurrentControlSet\\Services\\i8042prt\\Parameters",
+			"value": "EnableWheelDetection",
+			"type": "dword",
+			"data": 2,
+			"why": "the default 1 first reads a legacy PnP ID from the mouse, which the emulated PS/2 mouse does not send, and then leaves the wheel off; 2 goes straight to the 200/100/80 IntelliMouse sequence that memory.ts answers with device ID 3"
+		}
+	]
+}
