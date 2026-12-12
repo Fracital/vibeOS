@@ -21,6 +21,7 @@ import './coverageAtl';
 import './coverageForwards';
 import './coverageWin9xThunks';
 import './coverageX64Unwind';
+import './coverageShellOrdinals';
 
 export { listCoverage, lookupCoverage, runCoverage, setCoverageEnabled } from './apiCoverageCore';
 export type { CoverageHost } from './apiCoverageCore';
