@@ -1,0 +1,191 @@
+{
+	"arrow": {
+		"resource": 100,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"ibeam": {
+		"resource": 101,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"wait": {
+		"resource": 102,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"cross": {
+		"resource": 103,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"uparrow": {
+		"resource": 104,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"sizenwse": {
+		"resource": 105,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"sizenesw": {
+		"resource": 106,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"sizewe": {
+		"resource": 107,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"sizens": {
+		"resource": 108,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"sizeall": {
+		"resource": 109,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"no": {
+		"resource": 110,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"appstarting": {
+		"resource": 111,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"help": {
+		"resource": 112,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"nwpen": {
+		"resource": 113,
+		"width": 32,
+		"height": 32,
+		"hotX": 5,
+		"hotY": 5
+	},
+	"hand": {
+		"resource": 114,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"icon": {
+		"resource": 115,
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"rdrvert": {
+		"resource": 32652,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 15
+	},
+	"rdrhorz": {
+		"resource": 32653,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 15
+	},
+	"rdr2dim": {
+		"resource": 32654,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 15
+	},
+	"rdrnorth": {
+		"resource": 32655,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 15
+	},
+	"rdrsouth": {
+		"resource": 32656,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 15
+	},
+	"rdrwest": {
+		"resource": 32657,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 15
+	},
+	"rdreast": {
+		"resource": 32658,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 15
+	},
+	"rdrnorthwest": {
+		"resource": 32659,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 15
+	},
+	"rdrnortheast": {
+		"resource": 32660,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 15
+	},
+	"rdrsouthwest": {
+		"resource": 32661,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 15
+	},
+	"rdrsoutheast": {
+		"resource": 32662,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 15
+	}
+}

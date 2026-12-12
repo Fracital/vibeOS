@@ -69,6 +69,8 @@ const GUESTS = {
 	win10: { url: 'https://pages.eli.gift/vibedos/tiny10-x86.img', size: 4_294_967_296, memoryMb: 1536 },
 	win11: { url: 'https://pages.eli.gift/vibedos/tiny11-x64.img', size: 21_474_836_480, memoryMb: 2048 },
 	winxp: { url: 'https://pages.eli.gift/vibedos/images/xp.img', size: 2_684_215_296, memoryMb: 256 },
+	winnt4: { url: 'https://pages.eli.gift/vibedos/images/winnt4.img', size: 523_837_440, memoryMb: 256 },
+	win2k: { url: 'https://pages.eli.gift/vibedos/images/win2k.img', size: 2_147_483_648, memoryMb: 256 },
 };
 
 // [guest, partition index (largest first is not assumed), guest path, local name]
@@ -82,6 +84,8 @@ const GUEST_FILES = [
 	['winxp', 0, '/WINDOWS/system32/user32.dll', 'winxp/user32.dll'],
 	['win7', 1, '/Windows/Cursors/aero_arrow.cur', 'win7/aero_arrow.cur'],
 	['win7', 1, '/Windows/Cursors/aero_link.cur', 'win7/aero_link.cur'],
+	['winnt4', 0, '/WINNT/system32/user32.dll', 'winnt4/user32.dll'],
+	['win2k', 0, '/WINNT/system32/user32.dll', 'win2k/user32.dll'],
 ];
 
 // ---------------------------------------------------------------- disk access
@@ -195,6 +199,8 @@ async function openPartitions(osKey) {
 // Tiny 10 is CompactOS: the unnamed $DATA stream is sparse and the bytes live in the
 // WofCompressedData stream, chunked per FILE_PROVIDER_EXTERNAL_INFO_V1.Algorithm.
 async function readGuestFile(fs, path) {
+	// the NT 4.0 disk is FAT16, which has no MFT records or WOF streams
+	if (typeof fs.resolveRecord !== 'function') return fs.readFile(path);
 	const rec = await fs.resolveRecord(path);
 	const data = rec.attributes.find((a) => a.type === 0x80 && a.name === '');
 	const wof = rec.attributes.find((a) => a.type === 0x80 && a.name === 'WofCompressedData');
@@ -918,7 +924,54 @@ const XP_SYSTEM_CURSORS = [
 	'sizeall', 'no', 'appstarting', 'help', 'nwpen', 'hand', 'icon', 'autorun',
 ];
 
+// NT 4.0 and 2000 have their own user32.dll images: NT 4.0 ships groups 100 to 114 (no hand,
+// so the icon cursor is 114, and no autorun cursor) with the hot spots of the original 32x32
+// art (arrow at 0, 0), 2000 groups 100 to 115 drawn around (10, 10) like XP, plus the OCR_RDR*
+// wheel panning cursors as groups 32652 to 32662, which win32k loads as system cursors under
+// those ids
+const RDR_CURSORS = [
+	'rdrvert', 'rdrhorz', 'rdr2dim', 'rdrnorth', 'rdrsouth', 'rdrwest', 'rdreast',
+	'rdrnorthwest', 'rdrnortheast', 'rdrsouthwest', 'rdrsoutheast',
+];
+const ERA_CURSOR_SETS = [
+	{
+		os: 'winnt4',
+		dir: 'cursors-nt4',
+		groups: [...XP_SYSTEM_CURSORS.slice(0, 14).map((name, i) => [name, 100 + i]), ['icon', 114]],
+	},
+	{
+		os: 'win2k',
+		dir: 'cursors-win2k',
+		groups: [
+			...XP_SYSTEM_CURSORS.slice(0, 16).map((name, i) => [name, 100 + i]),
+			...RDR_CURSORS.map((name, i) => [name, 32652 + i]),
+		],
+	},
+];
+
+function writeEraCursors() {
+	for (const set of ERA_CURSOR_SETS) {
+		const res = join(work, 'files', `${set.os}/user32.dll.x/.rsrc`);
+		if (!existsSync(res)) {
+			console.log(`${set.dir}: skipped, run files --os ${set.os} first`);
+			continue;
+		}
+		mkdirSync(join(outDir, set.dir), { recursive: true });
+		const manifest = {};
+		for (const [name, groupId] of set.groups) {
+			const grp = readFileSync(join(res, `GROUP_CURSOR/${groupId}`));
+			const cur = decodeDibCursor(new Uint8Array(readFileSync(join(res, `CURSOR/${grp.readUInt16LE(6 + 12)}`))));
+			writeFileSync(join(outDir, set.dir, `${name}.png`), encodeRgbaPng(cur));
+			manifest[name] = { resource: groupId, width: cur.width, height: cur.height, hotX: cur.hotX, hotY: cur.hotY };
+		}
+		writeFileSync(join(outDir, set.dir, 'cursors.json'), JSON.stringify(manifest, null, '\t') + '\n');
+		console.log(`${set.dir}: ${set.groups.length} system cursors`);
+	}
+}
+
 function commandCursors() {
+	writeEraCursors();
+	if (!existsSync(join(work, 'files', 'winxp/user32.dll.x/.rsrc'))) return;
 	// Tiny 7 C:\Windows\Cursors: the Aero arrow and link select the host draws for Windows 7 to 11
 	for (const [file, out] of [
 		['win7/aero_arrow.cur', 'cursor-aero-arrow.png'],

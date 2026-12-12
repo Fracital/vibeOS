@@ -1,0 +1,107 @@
+{
+	"arrow": {
+		"resource": 100,
+		"width": 32,
+		"height": 32,
+		"hotX": 0,
+		"hotY": 0
+	},
+	"ibeam": {
+		"resource": 101,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 16
+	},
+	"wait": {
+		"resource": 102,
+		"width": 32,
+		"height": 32,
+		"hotX": 16,
+		"hotY": 16
+	},
+	"cross": {
+		"resource": 103,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 16
+	},
+	"uparrow": {
+		"resource": 104,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 6
+	},
+	"sizenwse": {
+		"resource": 105,
+		"width": 32,
+		"height": 32,
+		"hotX": 16,
+		"hotY": 16
+	},
+	"sizenesw": {
+		"resource": 106,
+		"width": 32,
+		"height": 32,
+		"hotX": 16,
+		"hotY": 16
+	},
+	"sizewe": {
+		"resource": 107,
+		"width": 32,
+		"height": 32,
+		"hotX": 16,
+		"hotY": 16
+	},
+	"sizens": {
+		"resource": 108,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 16
+	},
+	"sizeall": {
+		"resource": 109,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 16
+	},
+	"no": {
+		"resource": 110,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 15
+	},
+	"appstarting": {
+		"resource": 111,
+		"width": 32,
+		"height": 32,
+		"hotX": 0,
+		"hotY": 0
+	},
+	"help": {
+		"resource": 112,
+		"width": 32,
+		"height": 32,
+		"hotX": 6,
+		"hotY": 9
+	},
+	"nwpen": {
+		"resource": 113,
+		"width": 32,
+		"height": 32,
+		"hotX": 5,
+		"hotY": 5
+	},
+	"icon": {
+		"resource": 114,
+		"width": 32,
+		"height": 32,
+		"hotX": 8,
+		"hotY": 8
+	}
+}
