@@ -3254,6 +3254,17 @@ export class X64Engine {
 				this.pushSized(p.p66 ? 2 : 8, BigInt(op === 0xA0 ? this.fs : this.gs));
 				return;
 			}
+			case 0xA1:
+			case 0xA9: {
+				// POP FS / POP GS: RSP moves only once the selector has loaded
+				const sz = p.p66 ? 2 : 8;
+				const rsp = this.regs[REG_RSP];
+				const sel = this.readV16(rsp, 'read', this.cpl, true);
+				if (sz === 8) this.readV64(rsp, 'read', this.cpl, true);
+				this.loadDataSreg(op === 0xA1 ? 4 : 5, sel);
+				this.regs[REG_RSP] = (rsp + BigInt(sz)) & MASK64;
+				return;
+			}
 			case 0x33: {
 				// RDPMC: CPL 0, or any CPL with CR4.PCE; the counters read as zero
 				if (this.cpl !== 0 && (this.cr4 & (1n << 8n)) === 0n) throw new X64Fault(VEC_GP, 0);
