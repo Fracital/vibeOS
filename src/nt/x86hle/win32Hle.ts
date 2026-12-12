@@ -15,8 +15,11 @@ import {
 	type NtFsStat,
 	type RegValue,
 } from '../types';
-import { GuestMemory, PEB_ADDR, TEB_ADDR } from './memory';
+import { GuestMemory, HLE_THUNK_BASE, HLE_THUNK_LIMIT, PEB_ADDR, TEB_ADDR } from './memory';
 import { HleImportRegistry } from './peLoader';
+import { findPeIconGroupResource, type PeIconGroupResource } from './peIconExtractor';
+import { wantsRealImportDll } from './importPrefetch';
+import { getLoadedPeStubRegistry } from '../peStubPack';
 import { X86Cpu } from './cpu';
 import {
 	BLACK_PEN,
@@ -58,7 +61,7 @@ import { Win32ThreadManager } from './threading';
 import { Win32NetEngine, type WinNetTransport } from './winNet';
 import { Win32GraphicsEngine } from './winGraphics';
 import { DirectDrawRuntime } from './directDraw';
-import { LiberNtDllPack, type LiberNtSystemProvider, type LiveWin32ProcessInfo } from './liberntDlls';
+import { LiberNtDllPack, setAdvapiKeyResolver, type LiberNtSystemProvider, type LiveWin32ProcessInfo } from './liberntDlls';
 import { ModernWin32DllPack, resolveApiSetDll } from './modernWin32Dlls';
 import { GuestFileReadCache } from './fileReadCache';
 import { DirectVfs, type DirectFile, type DirectVfsEntry, ERROR_ALREADY_EXISTS } from './directVfs';
@@ -536,6 +539,55 @@ const RT_DIALOG = 5;
 const RT_STRING = 6;
 const RT_ACCELERATOR = 9;
 
+// color tables GetDIBits writes for palettized formats (RGBQUAD as 0x00RRGGBB): black and
+// white for 1 bpp, the 16 VGA colors for 4 bpp, the 20 static system colors padded with a
+// 6x6x6 cube for 8 bpp, as a 96 DPI display driver hands them back
+const VGA16_PALETTE = [
+	0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0,
+	0x808080, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
+];
+let dibitsPalette8: number[] | null = null;
+function getDibitsPalette(bpp: number): number[] {
+	if (bpp === 1) return [0x000000, 0xffffff];
+	if (bpp === 4) return VGA16_PALETTE;
+	if (bpp !== 8) return [];
+	if (dibitsPalette8) return dibitsPalette8;
+	const pal = [0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0, 0xc0dcc0, 0xa6caf0];
+	const steps = [0, 0x33, 0x66, 0x99, 0xcc, 0xff];
+	for (const r of steps) for (const g of steps) for (const b of steps) if (pal.length < 246) pal.push((r << 16) | (g << 8) | b);
+	while (pal.length < 246) pal.push(0);
+	pal.push(0xfffbf0, 0xa0a0a4, 0x808080, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff);
+	dibitsPalette8 = pal;
+	return pal;
+}
+
+function nearestPaletteIndex(palette: number[], r: number, g: number, b: number): number {
+	let best = 0;
+	let bestD = Infinity;
+	for (let i = 0; i < palette.length; i++) {
+		const c = palette[i];
+		const dr = ((c >> 16) & 0xff) - r;
+		const dg = ((c >> 8) & 0xff) - g;
+		const db = (c & 0xff) - b;
+		const d = dr * dr + dg * dg + db * db;
+		if (d < bestD) {
+			bestD = d;
+			best = i;
+			if (d === 0) break;
+		}
+	}
+	return best;
+}
+
+// a control class registered with a wndproc in guest code (a real comctl32.dll mapped
+// into the process, or an app's own copy) belongs to that code: the HLE control
+// emulation would otherwise swallow its LVM_*, TB_* and RB_* messages before the real
+// control saw them, so a real CDefView never got its columns or items
+function isGuestCodeWndProc(wndProc: number): boolean {
+	const addr = wndProc >>> 0;
+	return addr !== 0 && (addr < HLE_THUNK_BASE || addr >= HLE_THUNK_LIMIT);
+}
+
 const STANDARD_WIN32_CONTROL_CLASSES = new Set([
 	'button',
 	'edit',
@@ -854,6 +906,8 @@ export interface Win32ModuleLookup {
 	getModuleFileName?(hModule: number): string | null;
 	findResource?(hModule: number, type: number | string, name: number | string): Win32ResourceLookupResult | null;
 	loadString?(hModule: number, id: number): string | null;
+	// true once the module's en-US .mui satellite is mapped (its strings then answer loadString)
+	hasMuiSatellite?(hModule: number): boolean;
 	loadMessage?(hModule: number, messageId: number): string | null;
 }
 
@@ -1594,6 +1648,21 @@ export class Win32HleSubsystem {
 		this.mem.writeU32(lpInfo + 32, sz >>> 0);
 	}
 
+	// relative names resolve against the process current directory, as in every Win32 file
+	// API; the object manager's own default base is the profile directory
+	private winToPosix(winPath: string): string {
+		return this.kernel.objectManager.windowsToPosix(winPath, this.kernel.objectManager.windowsToPosix(this.currentDir));
+	}
+
+	// an empty name is no path: Windows fails it with ERROR_PATH_NOT_FOUND instead of
+	// treating it as the current directory (WinRAR probes "" with FindFirstFile at startup
+	// and opens whatever name comes back as an archive)
+	private failEmptyPath(cpu: X86Cpu, result: number, argCount: number): true {
+		this.mem.setLastError(3);
+		this.returnStdcall(cpu, result >>> 0, argCount);
+		return true;
+	}
+
 	// FindFirstFile pattern split into the directory and a matcher for its entries
 	private findPattern(winPath: string): { dirPosix: string; match: (name: string) => boolean } | null {
 		const normWin = winPath.replace(/\//g, '\\');
@@ -1601,9 +1670,9 @@ export class Win32HleSubsystem {
 		const lastSlash = normWin.lastIndexOf('\\');
 		const dirWin = lastSlash >= 0 ? normWin.slice(0, lastSlash + 1) : this.currentDir.endsWith('\\') ? this.currentDir : `${this.currentDir}\\`;
 		const pattern = lastSlash >= 0 ? normWin.slice(lastSlash + 1) : normWin;
-		if (pattern === '*' || pattern === '*.*') return { dirPosix: this.kernel.objectManager.windowsToPosix(dirWin), match: () => true };
+		if (pattern === '*' || pattern === '*.*') return { dirPosix: this.winToPosix(dirWin), match: () => true };
 		const re = new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
-		return { dirPosix: this.kernel.objectManager.windowsToPosix(dirWin), match: (name) => re.test(name) };
+		return { dirPosix: this.winToPosix(dirWin), match: (name) => re.test(name) };
 	}
 
 	// FindFirstFile answered from the direct VFS caches; null when a cache misses
@@ -1615,7 +1684,7 @@ export class Win32HleSubsystem {
 			return (entries ?? []).filter((e) => pat.match(e.name));
 		}
 		const normWin = winPath.replace(/\//g, '\\');
-		const st = this.directVfs.statSync(this.kernel.objectManager.windowsToPosix(normWin));
+		const st = this.directVfs.statSync(this.winToPosix(normWin));
 		// a miss may still match another spelling, which only the async resolve finds
 		if (!st) return null;
 		const name = normWin.split('\\').filter(Boolean).pop() ?? normWin;
@@ -1626,7 +1695,7 @@ export class Win32HleSubsystem {
 		const pat = this.findPattern(winPath);
 		if (pat) return ((await this.directVfs.list(pat.dirPosix)) ?? []).filter((e) => pat.match(e.name));
 		const normWin = winPath.replace(/\//g, '\\');
-		const found = await this.directVfs.resolve(this.kernel.objectManager.windowsToPosix(normWin));
+		const found = await this.directVfs.resolve(this.winToPosix(normWin));
 		if (!found) return [];
 		const name = found.posixPath.slice(found.posixPath.lastIndexOf('/') + 1) || normWin;
 		return [{ name, isDirectory: found.stat.isDirectory, size: found.stat.size, mtimeMs: found.stat.mtimeMs ?? 0 }];
@@ -1726,6 +1795,7 @@ export class Win32HleSubsystem {
 	private nextContextMenuId = 1;
 	private activeDialogResult: number | null = null;
 	private activeDialogHwnd = 0;
+	private registeredShellHwnd = 0;
 	interactiveMode = false;
 	waitingForMessage = false;
 	waitingForConsoleInput = false;
@@ -1792,6 +1862,8 @@ export class Win32HleSubsystem {
 	private nextFileMapping = 0x0007_0010;
 	private readonly iocpPorts = new Map<number, Array<{ bytes: number; key: number; overlapped: number }>>();
 	private nextIocpHandle = 0x0008_0010;
+	// file or socket handle -> the completion port and key CreateIoCompletionPort bound it to
+	private readonly iocpBindings = new Map<number, { port: number; key: number }>();
 	private readonly findHandles = new Map<
 		number,
 		{ entries: Array<{ name: string; isDirectory: boolean; size: number; mtimeMs: number }>; index: number }
@@ -1898,6 +1970,7 @@ export class Win32HleSubsystem {
 		this.imports = imports;
 		this.callbacks = options.callbacks ?? {};
 		this.moduleLookup = options.moduleLookup;
+		setAdvapiKeyResolver(kernel, (hkey) => this.regHandles.get(hkey)?.keyPath ?? null);
 		this.mainModuleBase = (options.imageBase ?? 0x0040_0000) >>> 0;
 		this.compatProfile = options.compatProfile ?? 'winxp';
 		this.screenWidth = Math.max(320, Math.round(options.screenWidth ?? 1024));
@@ -1960,6 +2033,37 @@ export class Win32HleSubsystem {
 			mainTid: this.tid,
 		});
 		this.net = new Win32NetEngine(options.netTransport);
+		// WSAAsyncSelect messages, kernel events under WSAEventSelect and OVERLAPPED, completion
+		// ports, and parking a cooperative thread in a blocking recv instead of the whole process
+		this.net.setHostHooks({
+			postMessage: (hwnd, message, wParam, lParam) => {
+				this.messageQueue.push({
+					hwnd,
+					message,
+					wParam,
+					lParam,
+					time: (Date.now() - this.startTimeMs) >>> 0,
+					ptX: this.cursorX,
+					ptY: this.cursorY,
+				});
+			},
+			setEvent: (h) => this.threads.setEvent(h),
+			resetEvent: (h) => this.threads.resetEvent(h),
+			pollEvent: async (h) => (await this.threads.waitForSingleObject(h, 0, this.threads.getCurrentTid())) === 0,
+			postCompletion: (socket, bytes, overlapped) => {
+				const bind = this.iocpBindings.get(socket >>> 0);
+				const q = bind ? this.iocpPorts.get(bind.port) : undefined;
+				if (!bind || !q) return false;
+				q.push({ bytes, key: bind.key, overlapped });
+				return true;
+			},
+			yieldThread: () => {
+				if (!this.inCooperativeThread) return false;
+				this.yieldCooperativeThread = true;
+				return true;
+			},
+			threadId: () => this.threads.getCurrentTid(),
+		});
 		this.graphics = new Win32GraphicsEngine(imports, {
 			onPresent: (frame) => {
 				const dc = this.gdi.getDc(frame.hwnd);
@@ -2189,6 +2293,13 @@ export class Win32HleSubsystem {
 
 	getWindow(hwnd: number): GuestWindow | undefined {
 		return this.windows.get(hwnd >>> 0);
+	}
+
+	// WNDCLASS style of the window's class (CS_DBLCLKS and friends), 0 when unknown
+	getClassStyle(hwnd: number): number {
+		const win = this.windows.get(hwnd);
+		if (!win) return 0;
+		return (this.windowClasses.get(win.className.toLowerCase())?.style ?? 0) >>> 0;
 	}
 
 	getAllWindows(): GuestWindow[] {
@@ -2855,6 +2966,143 @@ export class Win32HleSubsystem {
 		}
 
 		return { colorBmp, maskBmp, hasAlpha, width, height };
+	}
+
+	// explorer.exe started from inside an explorer.exe process that runs the real shell DLLs
+	// (the ReactOS desktop opening My Computer: shell32 runs `explorer.exe "%1"` for every
+	// folder) opens the folder window in this process, as the second explorer.exe would by
+	// handing the folder to the desktop's process: shell32's ILCreateFromPathW parses the
+	// argument (a path or ::{CLSID}) and browseui's SHOpenNewFrame (ordinal 103) starts the
+	// browser thread with its CabinetWClass window. False when this process has no real
+	// shell32 and browseui, so the host launches the command as before.
+	private async openExplorerFrameInProcess(file: string, parameters: string): Promise<boolean> {
+		const base = file.replace(/^.*[\\/]/, '').toLowerCase();
+		if (base !== 'explorer.exe' && base !== 'explorer') return false;
+		const lookup = this.moduleLookup;
+		const shell32 = lookup?.findModule?.('shell32.dll');
+		const browseui = lookup?.findModule?.('browseui.dll');
+		if (!lookup?.getProcAddress || !shell32 || !browseui || !this.callbacks.onInvokeStdcall) return false;
+		const ilCreate = lookup.getProcAddress(shell32, 'ILCreateFromPathW') ?? 0;
+		const openFrame = lookup.getProcAddress(browseui, 103) ?? 0;
+		if (ilCreate === 0 || openFrame === 0) return false;
+		let flags = 0;
+		const parts = parameters
+			.split(',')
+			.map((p) => p.trim().replace(/^"|"$/g, ''))
+			.filter((p) => {
+				if (/^\/e$/i.test(p)) flags |= 0x0008; // SH_EXPLORER_CMDLINE_FLAG_E: with the folder tree
+				else if (/^\/n$/i.test(p)) flags |= 0x0001; // SH_EXPLORER_CMDLINE_FLAG_NEWWND
+				return p.length > 0 && !p.startsWith('/');
+			});
+		const target = parts[0] ?? '';
+		let pidl = 0;
+		if (target) {
+			const str = this.mem.heapAlloc((target.length + 1) * 2, true);
+			if (str === 0) return false;
+			this.writeStr(str, target, true, target.length + 1);
+			pidl = (await this.callbacks.onInvokeStdcall(ilCreate, [str])) >>> 0;
+			this.mem.heapFree(str);
+			if (pidl === 0) return false;
+		}
+		// a null pidl opens My Documents, which explorer.exe with no folder shows
+		const hr = (await this.callbacks.onInvokeStdcall(openFrame, [pidl, 0, 0, flags])) >>> 0;
+		return hr < 0x8000_0000;
+	}
+
+	// MoveWindow and SetWindowPos tell a guest wndproc WM_WINDOWPOSCHANGED with the new
+	// WINDOWPOS before the WM_SIZE this HLE sends itself: comctl32's listview and header
+	// take their new size only from WM_WINDOWPOSCHANGED, so without it the real desktop
+	// listview kept its 0x0 creation size and laid every icon out in a new column
+	private async sendWindowPosChanged(win: GuestWindow, moved: boolean, sized: boolean, swpFlags: number): Promise<void> {
+		const invoke = this.callbacks.onInvokeWndProc;
+		if ((!moved && !sized) || !invoke || !isGuestCodeWndProc(win.wndProc)) return;
+		const wp = this.mem.heapAlloc(28, true);
+		if (wp === 0) return;
+		try {
+			const nc = this.getWindowNonClientInsets(win);
+			let flags = swpFlags & ~0x0003;
+			if (!moved) flags |= 0x0002; // SWP_NOMOVE
+			if (!sized) flags |= 0x0001; // SWP_NOSIZE
+			this.mem.writeU32(wp, win.hwnd);
+			this.mem.writeU32(wp + 8, win.x >>> 0);
+			this.mem.writeU32(wp + 12, win.y >>> 0);
+			this.mem.writeU32(wp + 16, (win.width + nc.left + nc.right) >>> 0);
+			this.mem.writeU32(wp + 20, (win.height + nc.top + nc.bottom) >>> 0);
+			this.mem.writeU32(wp + 24, flags >>> 0);
+			await invoke(win.wndProc, win.hwnd, 0x0047 /* WM_WINDOWPOSCHANGED */, 0, wp);
+		} finally {
+			this.mem.heapFree(wp);
+		}
+	}
+
+	// SetWindowLong(GWL_STYLE / GWL_EXSTYLE) brackets the change with WM_STYLECHANGING and
+	// WM_STYLECHANGED carrying a STYLESTRUCT, as user32 does; controls cache their style from
+	// these (comctl32's listview keeps LVS_ALIGNLEFT and the view mode in its own copy, so a
+	// silent change left the desktop icons in a row along the top). Only a window whose
+	// wndproc is guest code is told; the HLE's own controls read win.style directly.
+	private async sendStyleChange(win: GuestWindow, nIndex: number, oldStyle: number, newStyle: number): Promise<number> {
+		const invoke = this.callbacks.onInvokeWndProc;
+		if (oldStyle === newStyle || !invoke || !isGuestCodeWndProc(win.wndProc)) return newStyle;
+		const ss = this.mem.heapAlloc(8, true);
+		if (ss === 0) return newStyle;
+		try {
+			this.mem.writeU32(ss, oldStyle);
+			this.mem.writeU32(ss + 4, newStyle);
+			await invoke(win.wndProc, win.hwnd, 0x007c /* WM_STYLECHANGING */, nIndex >>> 0, ss);
+			const applied = this.mem.readU32(ss + 4) >>> 0;
+			this.mem.writeU32(ss, oldStyle);
+			this.mem.writeU32(ss + 4, applied);
+			if (nIndex === -16) win.style = applied;
+			else win.exStyle = applied;
+			await invoke(win.wndProc, win.hwnd, 0x007d /* WM_STYLECHANGED */, nIndex >>> 0, ss);
+			return applied;
+		} finally {
+			this.mem.heapFree(ss);
+		}
+	}
+
+	private readonly guestModuleFiles = new Map<string, Promise<Uint8Array | null>>();
+
+	// a module named by an icon location (C:\Windows\system32\shell32.dll), read once
+	// through the object manager the way LoadImage(LR_LOADFROMFILE) resolves paths
+	private readGuestModuleFile(winPath: string): Promise<Uint8Array | null> {
+		const key = winPath.toLowerCase();
+		let pending = this.guestModuleFiles.get(key);
+		if (!pending) {
+			pending = (async (): Promise<Uint8Array | null> => {
+				try {
+					const cwdPosix = this.kernel.objectManager.windowsToPosix(this.currentDir);
+					let full = winPath;
+					if (!/^[a-z]:|^\\/i.test(full) && !full.includes('\\')) full = `C:\\Windows\\System32\\${full}`;
+					const res = await this.kernel.NtCreateFile(full, NtAccessMask.GENERIC_READ, mapCreateFileDisposition(3), false, cwdPosix);
+					if (!ntSuccess(res.status)) return null;
+					const posix = this.kernel.objectManager.handles.get<{ posixPath?: string }>(res.handle)?.object.posixPath;
+					this.kernel.NtClose(res.handle);
+					return posix ? await this.kernel.fs.readFileBytes(posix) : null;
+				} catch {
+					return null;
+				}
+			})();
+			this.guestModuleFiles.set(key, pending);
+		}
+		return pending;
+	}
+
+	private attachIconGroupImage(hIcon: number, images: PeIconGroupResource['images'], size: number): void {
+		let best: PeIconGroupResource['images'][number] | null = null;
+		let bestScore = -Infinity;
+		for (const img of images) {
+			const score = (img.width === size && img.height === size ? 1000 : 0) - Math.abs(img.width - size) * 8 - Math.abs(img.height - size) * 8 + img.bitCount * 4;
+			if (score > bestScore) {
+				bestScore = score;
+				best = img;
+			}
+		}
+		if (!best) return;
+		const decoded = this.decodeIconResourceData(best.data);
+		if (!decoded) return;
+		this.iconImages.set(hIcon >>> 0, decoded);
+		this.iconBitmaps.set(hIcon >>> 0, decoded.colorBmp);
 	}
 
 	private attachResourceIconImage(
@@ -3683,6 +3931,63 @@ export class Win32HleSubsystem {
 		return dlgHwnd;
 	}
 
+	// windows inside destroyWindowWithMessages: a WM_DESTROY or WM_NCDESTROY handler that calls
+	// DestroyWindow on the same window again must not resend the messages
+	private readonly destroyingHwnds = new Set<number>();
+
+	// DestroyWindow as USER does it: the window is hidden, WM_DESTROY goes to it and then down
+	// through its children (each child list read after the parent's handler ran, because handlers
+	// destroy children themselves), then WM_NCDESTROY goes bottom-up and each window is freed once
+	// its WM_NCDESTROY returns. The window stays valid inside both handlers. MFC's
+	// CWnd::OnNcDestroy unhooks a view from its document there; without it
+	// CDocument::OnCloseDocument walked a stale view list and called through a NULL frame.
+	private async destroyWindowWithMessages(hwnd: number): Promise<boolean> {
+		const root = this.windows.get(hwnd);
+		if (!root) return false;
+		if (this.destroyingHwnds.has(hwnd)) return true;
+		const invoke = this.callbacks.onInvokeWndProc;
+		if (!invoke) return this.destroyWindowTree(hwnd);
+		const send = async (h: number, msg: number): Promise<void> => {
+			const w = this.windows.get(h);
+			if (w && w.wndProc !== 0) await invoke(w.wndProc, h, msg, 0, 0);
+		};
+		const childrenOf = (h: number): number[] => {
+			const out: number[] = [];
+			for (const w of this.windows.values()) if (w.parentHwnd === h) out.push(w.hwnd);
+			return out;
+		};
+		if (root.visible) {
+			root.visible = false;
+			root.style &= ~WS_VISIBLE;
+			this.emitWindowTree();
+		}
+		const marked: number[] = [];
+		const sendDestroy = async (h: number): Promise<void> => {
+			if (this.destroyingHwnds.has(h) || !this.windows.has(h)) return;
+			this.destroyingHwnds.add(h);
+			marked.push(h);
+			await send(h, WM_DESTROY);
+			for (const c of childrenOf(h)) await sendDestroy(c);
+		};
+		const free = async (h: number): Promise<void> => {
+			for (const c of childrenOf(h)) await free(c);
+			if (!this.windows.has(h)) return;
+			await send(h, 0x0082 /* WM_NCDESTROY */);
+			this.windows.delete(h);
+			if (this.captureHwnd === h) this.captureHwnd = 0;
+			if (this.focusHwnd === h) this.focusHwnd = 0;
+			if (this.activeHwnd === h) this.activeHwnd = 0;
+		};
+		try {
+			await sendDestroy(hwnd);
+			await free(hwnd);
+		} finally {
+			for (const h of marked) this.destroyingHwnds.delete(h);
+		}
+		this.emitWindowTree();
+		return true;
+	}
+
 	private destroyWindowTree(hwnd: number): boolean {
 		if (!this.windows.has(hwnd)) return false;
 		const toDelete = new Set<number>([hwnd]);
@@ -4454,6 +4759,33 @@ export class Win32HleSubsystem {
 	// win32ApiCatalog knows the arity. Otherwise the call fails like a missing feature: EAX 0 and
 	// ERROR_CALL_NOT_IMPLEMENTED, popping nothing, which EBP-framed 32-bit callers and every x64 or
 	// cdecl caller survive.
+	// URLDownloadToFile(pCaller, szURL, szFileName, dwReserved, lpfnCB): one GET through the network
+	// engine's transport (the Wisp relay in a browser), written to the guest path. It used to fail
+	// every call with INET_E_DOWNLOAD_FAILURE
+	private async urlDownloadToFile(cpu: X86Cpu, wide: boolean): Promise<void> {
+		const urlPtr = this.readArg(cpu, 1);
+		const pathPtr = this.readArg(cpu, 2);
+		if (urlPtr === 0 || pathPtr === 0) {
+			this.returnStdcall(cpu, 0x8007_0057, 5); // E_INVALIDARG
+			return;
+		}
+		const url = this.readStr(urlPtr, wide);
+		const path = this.readStr(pathPtr, wide);
+		let hr = 0x800c_0008; // INET_E_DOWNLOAD_FAILURE
+		try {
+			const res = await this.net.getTransport().fetch(url, { method: 'GET' });
+			if (res.status >= 200 && res.status < 300) {
+				await this.kernel.fs.writeFileBytes(this.kernel.objectManager.windowsToPosix(path), res.body);
+				hr = 0;
+			} else if (res.status === 404 || res.status === 410) {
+				hr = 0x800c_0005; // INET_E_RESOURCE_NOT_FOUND
+			}
+		} catch {
+			// a transport failure stays INET_E_DOWNLOAD_FAILURE
+		}
+		this.returnStdcall(cpu, hr >>> 0, 5);
+	}
+
 	private unresolvedImport(cpu: X86Cpu, dll: string, fn: string, cdecl = false): void {
 		if (!cdecl && this.tryCatalogFallback(cpu, dll, fn)) return;
 		const behavior: Win32FallbackBehavior = { argCount: 0, returnValue: 0, lastError: 120, category: cdecl ? 'cdecl-unknown' : 'arity-unknown' };
@@ -4864,14 +5196,18 @@ export class Win32HleSubsystem {
 				return this.tryReadFileSync(cpu);
 			case 'GetFileAttributesA':
 			case 'GetFileAttributesW': {
-				const st = this.directVfs.statSync(this.kernel.objectManager.windowsToPosix(this.readStr(this.readArg(cpu, 0), fn === 'GetFileAttributesW')));
+				const winPath = this.readStr(this.readArg(cpu, 0), fn === 'GetFileAttributesW');
+				if (winPath === '') return this.failEmptyPath(cpu, INVALID_HANDLE_U32, 1);
+				const st = this.directVfs.statSync(this.winToPosix(winPath));
 				if (!st) return false;
 				this.returnStdcall(cpu, st.isDirectory ? 0x10 : 0x80, 1);
 				return true;
 			}
 			case 'GetFileAttributesExA':
 			case 'GetFileAttributesExW': {
-				const st = this.directVfs.statSync(this.kernel.objectManager.windowsToPosix(this.readStr(this.readArg(cpu, 0), fn === 'GetFileAttributesExW')));
+				const winPath = this.readStr(this.readArg(cpu, 0), fn === 'GetFileAttributesExW');
+				if (winPath === '') return this.failEmptyPath(cpu, 0, 3);
+				const st = this.directVfs.statSync(this.winToPosix(winPath));
 				if (!st) return false;
 				this.writeFileAttributeData(this.readArg(cpu, 2), st);
 				this.returnStdcall(cpu, 1, 3);
@@ -4879,7 +5215,9 @@ export class Win32HleSubsystem {
 			}
 			case 'FindFirstFileA':
 			case 'FindFirstFileW': {
-				const entries = this.findFirstCached(this.readStr(this.readArg(cpu, 0), fn === 'FindFirstFileW'));
+				const winPath = this.readStr(this.readArg(cpu, 0), fn === 'FindFirstFileW');
+				if (winPath === '') return this.failEmptyPath(cpu, INVALID_HANDLE_U32, 2);
+				const entries = this.findFirstCached(winPath);
 				if (!entries) return false;
 				this.finishFindFirst(cpu, entries, this.readArg(cpu, 1), fn === 'FindFirstFileW');
 				return true;
@@ -5459,7 +5797,8 @@ export class Win32HleSubsystem {
 		}
 		if (dll === 'atlthunk.dll') {
 			if (fn === 'AtlThunk_AllocateData') {
-				const ptr = this.mem.heapAlloc(16, true);
+				// 24 bytes hold the x64 thunk below; the x86 one uses 13
+				const ptr = this.mem.heapAlloc(32, true);
 				this.returnStdcall(cpu, ptr, 0);
 				return;
 			}
@@ -5467,7 +5806,18 @@ export class Win32HleSubsystem {
 				const thunk = this.readArg(cpu, 0) >>> 0;
 				const proc = this.readArg(cpu, 1) >>> 0;
 				const firstContext = this.readArg(cpu, 2) >>> 0;
-				if (thunk >= 0x1000 && thunk + 16 <= this.mem.byteLength) {
+				if (this.isX64Cpu(cpu) && thunk >= 0x1000 && thunk + 24 <= this.mem.byteLength) {
+					// x64 window procedures take hwnd in rcx, so the thunk replaces rcx instead of
+					// the first stack slot: mov rcx, firstContext ; mov rax, proc ; jmp rax
+					this.mem.writeU8(thunk + 0, 0x48);
+					this.mem.writeU8(thunk + 1, 0xb9);
+					this.mem.writeU64(thunk + 2, BigInt(firstContext));
+					this.mem.writeU8(thunk + 10, 0x48);
+					this.mem.writeU8(thunk + 11, 0xb8);
+					this.mem.writeU64(thunk + 12, BigInt(proc));
+					this.mem.writeU8(thunk + 20, 0xff);
+					this.mem.writeU8(thunk + 21, 0xe0);
+				} else if (thunk >= 0x1000 && thunk + 16 <= this.mem.byteLength) {
 					// mov dword ptr [esp+4], firstContext ; jmp rel32 proc
 					this.mem.writeU8(thunk + 0, 0xc7);
 					this.mem.writeU8(thunk + 1, 0x44);
@@ -5552,6 +5902,10 @@ export class Win32HleSubsystem {
 			dll === 'msvcp140.dll' ||
 			isCrtDll(dll)
 		) {
+			if (dll === 'urlmon.dll' && (fn === 'URLDownloadToFileA' || fn === 'URLDownloadToFileW')) {
+				await this.urlDownloadToFile(cpu, fn === 'URLDownloadToFileW');
+				return;
+			}
 			if (this.modernDlls.dispatch(cpu, dll, fn)) return;
 			if (dll === 'userenv.dll' && this.tryDispatchUserEnv(cpu, fn)) return;
 			if (isCrtDll(dll)) {
@@ -5679,8 +6033,10 @@ export class Win32HleSubsystem {
 					this.mem,
 					this.boundReadArg,
 					this.boundReturnStdcall,
-					(addr) => {
-						void this.dispatch(cpu, addr);
+					// awaited by WinHTTP status callbacks (callGuestStdcallAsync), so a callback that
+					// chains WinHttpReceiveResponse or WinHttpReadData finishes before it returns
+					async (addr) => {
+						await this.dispatch(cpu, addr);
 					},
 				)
 			) {
@@ -7293,7 +7649,11 @@ export class Win32HleSubsystem {
 			case 'GetFileAttributesW': {
 				const lpFileName = this.readArg(cpu, 0);
 				const path = this.readStr(lpFileName, fn === 'GetFileAttributesW');
-				const found = await this.directVfs.resolve(this.kernel.objectManager.windowsToPosix(path));
+				if (path === '') {
+					this.failEmptyPath(cpu, INVALID_HANDLE_U32, 1);
+					return;
+				}
+				const found = await this.directVfs.resolve(this.winToPosix(path));
 				if (found) {
 					this.returnStdcall(cpu, found.stat.isDirectory ? 0x10 : 0x80, 1);
 					return;
@@ -7309,7 +7669,11 @@ export class Win32HleSubsystem {
 				const lpFileName = this.readArg(cpu, 0);
 				const lpFileInfo = this.readArg(cpu, 2);
 				const path = this.readStr(lpFileName, isWide);
-				const found = await this.directVfs.resolve(this.kernel.objectManager.windowsToPosix(path));
+				if (path === '') {
+					this.failEmptyPath(cpu, 0, 3);
+					return;
+				}
+				const found = await this.directVfs.resolve(this.winToPosix(path));
 				if (found) {
 					this.writeFileAttributeData(lpFileInfo, found.stat);
 					this.returnStdcall(cpu, 1, 3);
@@ -7326,8 +7690,8 @@ export class Win32HleSubsystem {
 				const srcPath = this.readStr(this.readArg(cpu, 0), isWide);
 				const dstPath = this.readStr(this.readArg(cpu, 1), isWide);
 				const failIfExists = this.readArg(cpu, 2) !== 0;
-				const srcPosix = this.kernel.objectManager.windowsToPosix(srcPath);
-				const dstPosix = this.kernel.objectManager.windowsToPosix(dstPath);
+				const srcPosix = this.winToPosix(srcPath);
+				const dstPosix = this.winToPosix(dstPath);
 				try {
 					if (failIfExists && (await this.kernel.fs.exists(dstPosix))) {
 						this.mem.setLastError(80); // ERROR_FILE_EXISTS
@@ -7356,8 +7720,8 @@ export class Win32HleSubsystem {
 				const argCount = fn.endsWith('ExA') || fn.endsWith('ExW') ? 3 : 2;
 				const srcPath = this.readStr(this.readArg(cpu, 0), isWide);
 				const dstPath = this.readStr(this.readArg(cpu, 1), isWide);
-				const srcPosix = this.kernel.objectManager.windowsToPosix(srcPath);
-				const dstPosix = this.kernel.objectManager.windowsToPosix(dstPath);
+				const srcPosix = this.winToPosix(srcPath);
+				const dstPosix = this.winToPosix(dstPath);
 				try {
 					if (await this.kernel.fs.exists(srcPosix)) {
 						const bytes = await this.kernel.fs.readFileBytes(srcPosix);
@@ -7381,8 +7745,8 @@ export class Win32HleSubsystem {
 				const isWide = fn === 'ReplaceFileW';
 				const dstPath = this.readStr(this.readArg(cpu, 0), isWide);
 				const srcPath = this.readStr(this.readArg(cpu, 1), isWide);
-				const dstPosix = this.kernel.objectManager.windowsToPosix(dstPath);
-				const srcPosix = this.kernel.objectManager.windowsToPosix(srcPath);
+				const dstPosix = this.winToPosix(dstPath);
+				const srcPosix = this.winToPosix(srcPath);
 				try {
 					if (await this.kernel.fs.exists(srcPosix)) {
 						const bytes = await this.kernel.fs.readFileBytes(srcPosix);
@@ -7460,7 +7824,7 @@ export class Win32HleSubsystem {
 			case 'DeleteFileW': {
 				const lpFileName = this.readArg(cpu, 0);
 				const path = this.readStr(lpFileName, fn === 'DeleteFileW');
-				const posix = this.kernel.objectManager.windowsToPosix(path);
+				const posix = this.winToPosix(path);
 				try {
 					if (await this.kernel.fs.exists(posix)) {
 						await this.kernel.fs.rm(posix);
@@ -7484,7 +7848,7 @@ export class Win32HleSubsystem {
 					return;
 				}
 				const path = this.readStr(lpPathName, fn === 'CreateDirectoryW');
-				const posix = this.kernel.objectManager.windowsToPosix(path);
+				const posix = this.winToPosix(path);
 				try {
 					if (await this.kernel.fs.exists(posix)) {
 						this.mem.setLastError(183); // ERROR_ALREADY_EXISTS
@@ -7510,7 +7874,7 @@ export class Win32HleSubsystem {
 					return;
 				}
 				const path = this.readStr(lpPathName, fn === 'RemoveDirectoryW');
-				const posix = this.kernel.objectManager.windowsToPosix(path);
+				const posix = this.winToPosix(path);
 				try {
 					if (await this.kernel.fs.exists(posix)) {
 						await this.kernel.fs.rm(posix);
@@ -8370,8 +8734,9 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(lpBuf + 12, availPhys);
 					this.mem.writeU32(lpBuf + 16, totalPage);
 					this.mem.writeU32(lpBuf + 20, availPage);
-					this.mem.writeU32(lpBuf + 24, 0x7ffe_0000); // dwTotalVirtual
-					this.mem.writeU32(lpBuf + 28, 0x6ffe_0000); // dwAvailVirtual
+					// the guest's real address space, see GuestMemory.availableVirtualBytes
+					this.mem.writeU32(lpBuf + 24, Math.min(0x7ffe_0000, this.mem.maxBytes) >>> 0); // dwTotalVirtual
+					this.mem.writeU32(lpBuf + 28, Math.min(0x7ffe_0000, this.mem.availableVirtualBytes()) >>> 0); // dwAvailVirtual
 				}
 				this.returnStdcall(cpu, 0, 1);
 				return;
@@ -8395,8 +8760,9 @@ export class Win32HleSubsystem {
 				this.mem.writeU64(lpBuf + 16, availPhys);
 				this.mem.writeU64(lpBuf + 24, totalPage);
 				this.mem.writeU64(lpBuf + 32, availPage);
-				this.mem.writeU64(lpBuf + 40, 0x7ffe_0000n); // ullTotalVirtual
-				this.mem.writeU64(lpBuf + 48, 0x6ffe_0000n); // ullAvailVirtual
+				// the guest's real address space, see GuestMemory.availableVirtualBytes
+				this.mem.writeU64(lpBuf + 40, BigInt(Math.min(0x7ffe_0000, this.mem.maxBytes))); // ullTotalVirtual
+				this.mem.writeU64(lpBuf + 48, BigInt(Math.min(0x7ffe_0000, this.mem.availableVirtualBytes()))); // ullAvailVirtual
 				this.mem.writeU64(lpBuf + 56, 0n); // ullAvailExtendedVirtual
 				this.returnStdcall(cpu, 1, 1);
 				return;
@@ -9305,6 +9671,14 @@ export class Win32HleSubsystem {
 			}
 
 			case 'SleepEx': {
+				// an alertable sleep runs queued Winsock completion routines and returns WAIT_IO_COMPLETION
+				if (this.readArg(cpu, 1) !== 0 && this.net.pendingCompletionRoutines > 0) {
+					this.net.runCompletionRoutines(cpu, (addr) => {
+						void this.dispatch(cpu, addr);
+					});
+					this.returnStdcall(cpu, 0xc0, 2);
+					return;
+				}
 				this.returnStdcall(cpu, 0, 2);
 				return;
 			}
@@ -11088,14 +11462,18 @@ export class Win32HleSubsystem {
 			}
 
 			case 'CreateIoCompletionPort': {
+				const fileHandle = this.readArg(cpu, 0) >>> 0;
 				const existingPort = this.readArg(cpu, 1) >>> 0;
+				const completionKey = this.readArg(cpu, 2) >>> 0;
 				if (existingPort !== 0 && this.iocpPorts.has(existingPort)) {
+					if (fileHandle !== 0xffff_ffff && fileHandle !== 0) this.iocpBindings.set(fileHandle, { port: existingPort, key: completionKey });
 					this.returnStdcall(cpu, existingPort, 4);
 					return;
 				}
 				const handle = this.nextIocpHandle;
 				this.nextIocpHandle += 4;
 				this.iocpPorts.set(handle, []);
+				if (fileHandle !== 0xffff_ffff && fileHandle !== 0) this.iocpBindings.set(fileHandle, { port: handle, key: completionKey });
 				this.returnStdcall(cpu, handle, 4);
 				return;
 			}
@@ -11326,6 +11704,10 @@ export class Win32HleSubsystem {
 				// one directory listing through the direct VFS; FindNextFile walks the copy
 				const isWide = fn === 'FindFirstFileW';
 				const winPath = this.readStr(this.readArg(cpu, 0), isWide);
+				if (winPath === '') {
+					this.failEmptyPath(cpu, INVALID_HANDLE_U32, 2);
+					return;
+				}
 				let entries: DirectVfsEntry[] = [];
 				try {
 					entries = await this.findFirstEntries(winPath);
@@ -11449,7 +11831,8 @@ export class Win32HleSubsystem {
 				} else if (file && cmdStr) {
 					parameters = cmdStr;
 				}
-				if (file && this.callbacks.onShellExecute?.({ verb: 'open', file, parameters, directory: cwdStr, showCmd: 1 })) {
+				const inProcess = file ? await this.openExplorerFrameInProcess(file, parameters) : false;
+				if (inProcess || (file && this.callbacks.onShellExecute?.({ verb: 'open', file, parameters, directory: cwdStr, showCmd: 1 }))) {
 					if (lpProcInfo !== 0) {
 						this.mem.writeU32(lpProcInfo + 0, 0x5000); // hProcess
 						this.mem.writeU32(lpProcInfo + 4, 0x5004); // hThread
@@ -11681,6 +12064,15 @@ export class Win32HleSubsystem {
 		}
 		const norm = nameLower.endsWith('.dll') || nameLower.endsWith('.ocx') ? nameLower : `${nameLower}.dll`;
 		const baseName = norm.slice(Math.max(norm.lastIndexOf('\\'), norm.lastIndexOf('/')) + 1);
+		// a DLL no file, HLE pack or system stub list knows does not exist: LoadLibrary fails
+		// with ERROR_MOD_NOT_FOUND, as on Windows. ReactOS explorer probes rshell.dll and
+		// falls back to browseui's start menu and shell32's desktop only on NULL; a
+		// pseudo-module made every GetProcAddress on it a stub that returned 0
+		const stubs = getLoadedPeStubRegistry();
+		if (this.moduleLookup?.loadModule && stubs && wantsRealImportDll(baseName) && !stubs.getEntry(baseName)) {
+			this.mem.setLastError(126);
+			return 0;
+		}
 		if (
 			baseName.startsWith('libgcc_s') ||
 			nameLower.endsWith('.qts') ||
@@ -11995,7 +12387,7 @@ export class Win32HleSubsystem {
 					menuName: lpszMenuName ? this.readResIdOrName(lpszMenuName, isWide) : 0,
 					cbClsExtra,
 					cbWndExtra,
-					isStandardControl: STANDARD_WIN32_CONTROL_CLASSES.has(key),
+					isStandardControl: STANDARD_WIN32_CONTROL_CLASSES.has(key) && !isGuestCodeWndProc(wndProc),
 				});
 				let atom = this.classNameToAtom.get(key);
 				if (atom === undefined) {
@@ -12033,7 +12425,7 @@ export class Win32HleSubsystem {
 					menuName: lpszMenuName ? this.readResIdOrName(lpszMenuName, isWide) : 0,
 					cbClsExtra,
 					cbWndExtra,
-					isStandardControl: STANDARD_WIN32_CONTROL_CLASSES.has(key),
+					isStandardControl: STANDARD_WIN32_CONTROL_CLASSES.has(key) && !isGuestCodeWndProc(wndProc),
 				});
 				let atom = this.classNameToAtom.get(key);
 				if (atom === undefined) {
@@ -12073,7 +12465,10 @@ export class Win32HleSubsystem {
 				const exStyle = this.readArg(cpu, 0);
 				const lpClassName = this.readArg(cpu, 1) >>> 0;
 				const lpWindowName = this.readArg(cpu, 2);
-				const style = this.readArg(cpu, 3);
+				const rawStyle = this.readArg(cpu, 3);
+				// an overlapped window (neither WS_POPUP nor WS_CHILD) always gets a caption and a
+				// border; Atomic FTP Server passes WS_VISIBLE | WS_SYSMENU alone
+				const style = (rawStyle & (WS_POPUP | WS_CHILD)) === 0 ? (rawStyle | WS_CAPTION) >>> 0 : rawStyle;
 				const rawX = this.readArg(cpu, 4) | 0;
 				const rawY = this.readArg(cpu, 5) | 0;
 				const rawW = this.readArg(cpu, 6) | 0;
@@ -12091,11 +12486,15 @@ export class Win32HleSubsystem {
 				const cls = this.windowClasses.get(className.toLowerCase());
 
 				const CW_USEDEFAULT = -2147483648;
+				const isChild = (style & WS_CHILD) !== 0;
+				// for a top-level window, x = CW_USEDEFAULT makes y the show command rather than a
+				// coordinate, and cx = CW_USEDEFAULT has the system pick cy as well: Notepad on
+				// Windows 9x and NT 4 passes y = 0 and cy = 0 with both
 				const x = rawX === CW_USEDEFAULT ? 64 : rawX;
-				const y = rawY === CW_USEDEFAULT ? 64 : rawY;
+				const y = rawY === CW_USEDEFAULT || (rawX === CW_USEDEFAULT && !isChild) ? 64 : rawY;
+				const defaultCy = rawW === CW_USEDEFAULT && !isChild;
 				const hasExplicitSize =
 					rawW !== CW_USEDEFAULT && rawW >= 0 && rawW <= 4096 && rawH !== CW_USEDEFAULT && rawH >= 0 && rawH <= 4096;
-				const isChild = (style & WS_CHILD) !== 0;
 				const hMenu = isChild
 					? 0
 					: (hMenuOrId !== 0
@@ -12104,8 +12503,14 @@ export class Win32HleSubsystem {
 
 				const defaultW = !isChild && hWndParent === 0 ? 540 : 0;
 				const defaultH = !isChild && hWndParent === 0 ? 380 : 0;
-				const outerW = rawW === CW_USEDEFAULT || rawW < 0 || rawW > 4096 ? defaultW : rawW;
-				const outerH = rawH === CW_USEDEFAULT || rawH < 0 || rawH > 4096 ? defaultH : rawH;
+				const askedW = rawW === CW_USEDEFAULT || rawW < 0 || rawW > 4096 ? defaultW : rawW;
+				const askedH = defaultCy || rawH === CW_USEDEFAULT || rawH < 0 || rawH > 4096 ? defaultH : rawH;
+				// overlapped and sizable top-level windows are held to the minimum tracking size
+				// (SM_CXMINTRACK by SM_CYMINTRACK), so a requested height of 0 still leaves the caption
+				const minTrack = !isChild && hWndParent === 0 && ((style & WS_POPUP) === 0 || (style & WS_THICKFRAME) !== 0);
+				const trackNcm = WIN32_NC_METRICS[this.compatProfile];
+				const outerW = minTrack ? Math.max(askedW, 112) : askedW;
+				const outerH = minTrack ? Math.max(askedH, trackNcm.captionHeight + 1 + 2 * (trackNcm.borderWidth + trackNcm.dlgFrame)) : askedH;
 				const nc = this.computeNonClientInsets(style, hMenu !== 0, isChild || hWndParent !== 0);
 				const ncW = nc.left + nc.right;
 				const ncH = nc.top + nc.bottom;
@@ -12260,7 +12665,7 @@ export class Win32HleSubsystem {
 
 			case 'DestroyWindow': {
 				const hwnd = this.readArg(cpu, 0);
-				const existed = this.destroyWindowTree(hwnd);
+				const existed = await this.destroyWindowWithMessages(hwnd);
 				this.returnStdcall(cpu, existed ? 1 : 0, 1);
 				return;
 			}
@@ -12485,16 +12890,18 @@ export class Win32HleSubsystem {
 									fn.endsWith('W') ? 'DefWindowProcW' : 'DefWindowProcA',
 								).thunkAddr;
 					win.wndProc = dwNewLong;
-				} else if (nIndex === -16) { // GWL_STYLE
-					prev = win.style;
-					win.style = dwNewLong;
-					win.visible = (dwNewLong & WS_VISIBLE) !== 0;
-					win.enabled = (dwNewLong & 0x0800_0000) === 0;
-					if (prev !== dwNewLong) this.emitWindowTree();
-				} else if (nIndex === -20) { // GWL_EXSTYLE
-					prev = win.exStyle;
-					win.exStyle = dwNewLong;
-					if (prev !== dwNewLong) this.windowTreeVersion++;
+				} else if (nIndex === -16 || nIndex === -20) { // GWL_STYLE / GWL_EXSTYLE
+					prev = nIndex === -16 ? win.style : win.exStyle;
+					const next = await this.sendStyleChange(win, nIndex, prev >>> 0, dwNewLong >>> 0);
+					if (nIndex === -16) {
+						win.style = next;
+						win.visible = (next & WS_VISIBLE) !== 0;
+						win.enabled = (next & 0x0800_0000) === 0;
+						if (prev !== next) this.emitWindowTree();
+					} else {
+						win.exStyle = next;
+						if (prev !== next) this.windowTreeVersion++;
+					}
 				} else if (nIndex === -21) { // GWL_USERDATA
 					prev = win.userData;
 					win.userData = dwNewLong;
@@ -12898,6 +13305,11 @@ export class Win32HleSubsystem {
 				if (win) {
 					ret = await this.handleStandardControlMessage(win, msg, wParam, lParam, isWide);
 				}
+				if (ret === null && msg === WM_CLOSE) {
+					// DefWindowProc(WM_CLOSE) is DestroyWindow, with its WM_DESTROY/WM_NCDESTROY
+					await this.destroyWindowWithMessages(hwnd);
+					ret = 0;
+				}
 				if (ret === null) {
 					ret = this.defaultWindowProc(hwnd, msg, wParam, lParam, isWide);
 				}
@@ -13112,6 +13524,15 @@ export class Win32HleSubsystem {
 					if (message === WM_KEYDOWN) {
 						const hwnd = this.readPtr(cpu, lpMsg + 0);
 						const vk = isX64 ? this.readPtr(cpu, lpMsg + 16) : this.mem.readU32(lpMsg + 8);
+						// the host posts the WM_CHAR it decoded from the browser key (case, layout and
+						// shift applied) right behind the WM_KEYDOWN; a second one made from the VK
+						// doubled every character typed into a guest-code edit (Win95 WordPad's
+						// riched32 got "HHeElLlLoO")
+						const next = this.messageQueue[0];
+						if (next && next.hwnd === hwnd && (next.message === WM_CHAR || next.message === 0x0106 /* WM_SYSCHAR */)) {
+							this.returnStdcall(cpu, 1, 1);
+							return;
+						}
 						if ((vk >= 0x20 && vk <= 0x7e) || vk === 0x08 || vk === 0x0d || vk === 0x1b) {
 							this.messageQueue.unshift({
 								hwnd,
@@ -13225,11 +13646,17 @@ export class Win32HleSubsystem {
 				}
 				win.needsPaint = false;
 				const hdc = this.gdi.createWindowDc(hwnd, win.surface);
-				let fErase = 1;
-				if (win.needsErase !== false && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
+				// fErase tells the window it must still erase: only when an erase was pending and
+				// WM_ERASEBKGND returned 0. It was 1 for every paint with nothing pending, so a
+				// transparent listview filled its class brush (white) over the desktop wallpaper
+				let fErase = 0;
+				if (win.needsErase !== false) {
 					win.needsErase = false;
-					const erased = await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_ERASEBKGND, hdc, 0);
-					fErase = erased !== 0 ? 0 : 1;
+					fErase = 1;
+					if (win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
+						const erased = await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_ERASEBKGND, hdc, 0);
+						fErase = erased !== 0 ? 0 : 1;
+					}
 				}
 				if (lpPaint !== 0) {
 					if (this.isX64Cpu(cpu)) {
@@ -13665,8 +14092,10 @@ export class Win32HleSubsystem {
 					const w = win.parentHwnd === 0 && rawW > ncW ? rawW - ncW : rawW;
 					const h = win.parentHwnd === 0 && rawH > ncH ? rawH - ncH : rawH;
 					const sizeChanged = w !== win.width || h !== win.height;
+					const moved = x !== win.x || y !== win.y;
 					win.hasExplicitSize = true;
 					this.resizeWindowSurface(win, x, y, w, h);
+					await this.sendWindowPosChanged(win, moved, sizeChanged, 0x0014 /* SWP_NOZORDER | SWP_NOACTIVATE */);
 					if (sizeChanged && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
 						const lParam = ((h & 0xffff) << 16) | (w & 0xffff);
 						await this.callbacks.onInvokeWndProc(win.wndProc, win.hwnd, WM_SIZE, 0, lParam >>> 0);
@@ -13721,7 +14150,9 @@ export class Win32HleSubsystem {
 						win.visible = false;
 						win.style &= ~WS_VISIBLE;
 					}
+					const moved = nx !== win.x || ny !== win.y;
 					this.resizeWindowSurface(win, nx, ny, nw, nh);
+					await this.sendWindowPosChanged(win, moved, sizeChanged, uFlags >>> 0);
 					if (win.visible !== wasVisible && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
 						await this.callbacks.onInvokeWndProc(win.wndProc, win.hwnd, 0x0018 /* WM_SHOWWINDOW */, win.visible ? 1 : 0, 0);
 					}
@@ -13885,7 +14316,7 @@ export class Win32HleSubsystem {
 						str = this.extractStringFromResourceBlock(res.data, uID & 0x0f);
 					}
 				}
-				if (str === null && this.moduleLookup?.findResource?.(hInstance, 'MUI', 1)) {
+				if (str === null && this.moduleLookup?.findResource?.(hInstance, 'MUI', 1) && !this.moduleLookup.hasMuiSatellite?.(hInstance)) {
 					// Modern Windows Vista/7/10/11 binaries split RT_STRING into sidecar .mui files.
 					// Synthesize a clean fallback string so MUI-split inbox apps (regedit, calc, etc.)
 					// do not abort initialization when the .mui sidecar is absent.
@@ -14673,6 +15104,22 @@ export class Win32HleSubsystem {
 				else if (idx === 45 || idx === 46) val = 2; // SM_CXEDGE / SM_CYEDGE
 				else if (idx === 49 || idx === 50) val = 16; // SM_CXSMICON / SM_CYSMICON
 				else if (idx === 80) val = 1; // SM_CMONITORS
+				// the rest of a fresh 96 DPI profile's metrics; comctl32's listview spaces large
+				// icons by SM_CXICONSPACING - SM_CXICON, so a 0 here put every desktop and folder
+				// item 32 px left of the previous one, all off screen
+				else if (idx === 38 || idx === 39) val = 75; // SM_CXICONSPACING / SM_CYICONSPACING
+				else if (idx === 19 || idx === 75 || idx === 81) val = 1; // SM_MOUSEPRESENT / SM_MOUSEWHEELPRESENT / SM_SAMEDISPLAYFORMAT
+				else if (idx === 43) val = 3; // SM_CMOUSEBUTTONS
+				else if (idx === 28 || idx === 34) val = 112; // SM_CXMIN / SM_CXMINTRACK
+				else if (idx === 29 || idx === 35) val = ncm.captionHeight + 1 + 2 * (ncm.borderWidth + ncm.dlgFrame); // SM_CYMIN / SM_CYMINTRACK
+				else if (idx === 36 || idx === 37 || idx === 68 || idx === 69) val = 4; // SM_CXDOUBLECLK / SM_CYDOUBLECLK / SM_CXDRAG / SM_CYDRAG
+				else if (idx === 47 || idx === 57) val = 160; // SM_CXMINSPACING / SM_CXMINIMIZED
+				else if (idx === 48 || idx === 58) val = ncm.captionHeight + 6; // SM_CYMINSPACING / SM_CYMINIMIZED
+				else if (idx === 56) val = 8; // SM_ARRANGE: ARW_HIDE
+				else if (idx === 71 || idx === 72) val = 13; // SM_CXMENUCHECK / SM_CYMENUCHECK
+				else if (idx === 83 || idx === 84) val = 1; // SM_CXFOCUSBORDER / SM_CYFOCUSBORDER
+				else if (idx === 59 || idx === 61) val = this.screenWidth + 2 * (ncm.borderWidth + ncm.dlgFrame); // SM_CXMAXTRACK / SM_CXMAXIMIZED
+				else if (idx === 60 || idx === 62) val = this.screenHeight + 2 * (ncm.borderWidth + ncm.dlgFrame); // SM_CYMAXTRACK / SM_CYMAXIMIZED
 				this.returnStdcall(cpu, val, argCount);
 				return;
 			}
@@ -15566,6 +16013,38 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			// explorer.exe looks for an already running shell (Progman, Shell_TrayWnd) before it creates its own
+			case 'FindWindowExA':
+			case 'FindWindowExW': {
+				const isWide = fn === 'FindWindowExW';
+				const rawParent = this.readArg(cpu, 0);
+				const childAfter = this.readArg(cpu, 1);
+				const lpClass = this.readArg(cpu, 2);
+				const lpTitle = this.readArg(cpu, 3);
+				// HWND_MESSAGE (-3) has no message-only windows here, so it finds nothing
+				if (rawParent === 0xffff_fffd) {
+					this.returnStdcall(cpu, 0, 4);
+					return;
+				}
+				const wantClass = lpClass > 0xffff ? this.readStr(lpClass, isWide).toLowerCase() : null;
+				const wantTitle = lpTitle !== 0 ? this.readStr(lpTitle, isWide).toLowerCase() : null;
+				let passedAfter = childAfter === 0;
+				let found = 0;
+				for (const w of this.windows.values()) {
+					if (w.parentHwnd !== rawParent) continue;
+					if (!passedAfter) {
+						if (w.hwnd === childAfter) passedAfter = true;
+						continue;
+					}
+					if (wantClass !== null && w.className.toLowerCase() !== wantClass) continue;
+					if (wantTitle !== null && w.text.toLowerCase() !== wantTitle) continue;
+					found = w.hwnd;
+					break;
+				}
+				this.returnStdcall(cpu, found, 4);
+				return;
+			}
+
 			case 'BeginDeferWindowPos': {
 				this.returnStdcall(cpu, 0x000b_0001, 1);
 				return;
@@ -15603,7 +16082,9 @@ export class Win32HleSubsystem {
 						win.visible = false;
 						win.style &= ~WS_VISIBLE;
 					}
+					const moved = nx !== win.x || ny !== win.y;
 					this.resizeWindowSurface(win, nx, ny, nw, nh);
+					await this.sendWindowPosChanged(win, moved, sizeChanged, uFlags >>> 0);
 					if (win.visible !== wasVisible && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
 						await this.callbacks.onInvokeWndProc(win.wndProc, win.hwnd, 0x0018 /* WM_SHOWWINDOW */, win.visible ? 1 : 0, 0);
 					}
@@ -15851,7 +16332,18 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetShellWindow': {
-				this.returnStdcall(cpu, 0, 0);
+				this.returnStdcall(cpu, this.registeredShellHwnd, 0);
+				return;
+			}
+
+			// explorer.exe registers its desktop (Progman) window; GetShellWindow reports it back
+			case 'SetShellWindow':
+			case 'SetShellWindowEx': {
+				const argc = fn === 'SetShellWindowEx' ? 2 : 1;
+				const hwnd = this.readArg(cpu, 0);
+				const ok = hwnd === 0 || this.windows.has(hwnd);
+				if (ok) this.registeredShellHwnd = hwnd;
+				this.returnStdcall(cpu, ok ? 1 : 0, argc);
 				return;
 			}
 
@@ -16926,14 +17418,19 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, 0, 2);
 					return;
 				}
+				// parentHwnd also holds the owner of a popup; only a WS_CHILD has a parent window.
+				// A top-level window's GA_PARENT is the desktop: UIRibbon's IUIFramework::Initialize
+				// compares it with GetDesktopWindow() and fails with ERROR_INVALID_WINDOW_HANDLE
+				// otherwise, which left Win7 WordPad unable to create its frame.
+				const isChild = (w: GuestWindow): boolean => (w.style & 0x4000_0000) /* WS_CHILD */ !== 0 && w.parentHwnd !== 0;
 				if (gaFlags === 1 /* GA_PARENT */) {
-					this.returnStdcall(cpu, win.parentHwnd >>> 0, 2);
+					this.returnStdcall(cpu, isChild(win) ? win.parentHwnd >>> 0 : 0x0001_0000, 2);
 					return;
 				}
-				// GA_ROOT (2) or GA_ROOTOWNER (3)
+				// GA_ROOT (2) climbs parents only, GA_ROOTOWNER (3) owners as well
 				let cur = win;
 				let guard = 0;
-				while (cur.parentHwnd !== 0 && guard++ < 64) {
+				while (cur.parentHwnd !== 0 && (gaFlags !== 2 || isChild(cur)) && guard++ < 64) {
 					const parent = this.windows.get(cur.parentHwnd);
 					if (!parent) break;
 					cur = parent;
@@ -17546,6 +18043,9 @@ export class Win32HleSubsystem {
 		isWide: boolean,
 	): Promise<number | null> {
 		if (msg === 0x0081 /* WM_NCCREATE */ || msg === 0x0001 /* WM_CREATE */ || msg === 0x0082 /* WM_NCDESTROY */ || msg === 0x0002 /* WM_DESTROY */) {
+			return null;
+		}
+		if (!win.isStandardControl && isGuestCodeWndProc(win.wndProc) && STANDARD_WIN32_CONTROL_CLASSES.has(win.className.toLowerCase())) {
 			return null;
 		}
 		if (msg === 0x0030 /* WM_SETFONT */) {
@@ -18690,6 +19190,9 @@ export class Win32HleSubsystem {
 		if (cls === 'msctls_statusbar32') {
 			if (!win.statusParts) win.statusParts = [];
 			if (msg === WM_SIZE) {
+				// CCS_NORESIZE: the owner places the bar itself (MFC's CStatusBar does, through
+				// RepositionBars), so WM_SIZE must not snap it to the parent's bottom edge
+				if ((win.style & 0x0004) !== 0) return 0;
 				const parent = this.windows.get(win.parentHwnd);
 				if (parent) {
 					const sbH = Math.max(18, win.height || 20);
@@ -18757,6 +19260,18 @@ export class Win32HleSubsystem {
 			}
 			if (msg === 0x0406 /* SB_GETPARTS */) {
 				return Math.max(1, win.statusParts.length);
+			}
+			if (msg === 0x0407 /* SB_GETBORDERS */) {
+				// horizontal border 0, vertical border 2, gap between parts 2 (comctl32's defaults).
+				// MFC's CStatusBar::CalcFixedLayout adds rgBorders[1] * 2 to the font height; left
+				// unanswered it summed stack garbage, the bar took the whole client area and
+				// RecalcLayout left WordPad's view 2 px tall
+				if (lParam !== 0) {
+					this.mem.writeU32(lParam + 0, 0);
+					this.mem.writeU32(lParam + 4, 2);
+					this.mem.writeU32(lParam + 8, 2);
+				}
+				return 1;
 			}
 		}
 
@@ -19665,6 +20180,10 @@ export class Win32HleSubsystem {
 			win.framebuffer = nextSurface.rgba;
 			win.dirty = true;
 			win.needsPaint = true;
+			// the area a resize exposes is invalid with erase, as USER marks it: a transparent
+			// listview (the real desktop's FolderView) only repaints the wallpaper behind its
+			// icons through the WM_ERASEBKGND this BeginPaint then sends
+			win.needsErase = true;
 			this.gdi.rebindWindowSurface(win.hwnd, nextSurface);
 		}
 	}
@@ -21999,11 +22518,21 @@ export class Win32HleSubsystem {
 				const surf = obj.surface;
 				const w = surf.width;
 				const h = surf.height;
+				// the caller's BITMAPINFO names the format it wants; 1, 4 and 8 bpp rows are a
+				// fraction of a 32 bpp row, so writing 32 bpp into comctl32's 1 bpp image list
+				// mask buffer ran 32 times past it and wiped the listview's item arrays
+				const reqBpp = this.mem.readU16(lpbmi + 14);
+				const bpp = reqBpp === 1 || reqBpp === 4 || reqBpp === 8 || reqBpp === 16 || reqBpp === 24 ? reqBpp : 32;
+				const reqWidth = this.mem.readI32(lpbmi + 4);
+				const dstW = lpvBits !== 0 && reqWidth > 0 ? reqWidth : w;
+				const stride = ((dstW * bpp + 31) >>> 5) << 2;
+				const palette = getDibitsPalette(bpp);
+				if (palette.length > 0) {
+					const hdrSize = Math.max(40, this.mem.readU32(lpbmi + 0));
+					for (let i = 0; i < palette.length; i++) this.mem.writeU32((lpbmi + hdrSize + i * 4) >>> 0, palette[i] >>> 0);
+				}
 				if (lpvBits === 0) {
 					const existingSize = this.mem.readU32(lpbmi + 0);
-					const existingBpp = this.mem.readU16(lpbmi + 14);
-					const bpp = existingBpp === 24 || existingBpp === 32 ? existingBpp : 32;
-					const stride = bpp === 24 ? ((w * 3 + 3) & ~3) : w * 4;
 					if (existingSize < 40) this.mem.writeU32(lpbmi + 0, 40);
 					this.mem.writeU32(lpbmi + 4, w >>> 0);
 					this.mem.writeU32(lpbmi + 8, h >>> 0);
@@ -22016,32 +22545,37 @@ export class Win32HleSubsystem {
 				}
 				const biHeight = this.mem.readI32(lpbmi + 8);
 				const topDown = biHeight < 0;
-				const reqBpp = this.mem.readU16(lpbmi + 14);
-				const bpp = reqBpp === 24 ? 24 : 32;
-				const stride = bpp === 24 ? ((w * 3 + 3) & ~3) : w * 4;
 				const count = Math.min(cLines, Math.max(0, h - start));
 				const rowBuf = new Uint8Array(stride);
+				const copyW = Math.min(dstW, w);
 				for (let i = 0; i < count; i++) {
 					const srcY = topDown ? start + i : h - 1 - (start + i);
 					if (srcY < 0 || srcY >= h) continue;
 					const srcRowOff = srcY * w * 4;
-					if (bpp === 24) {
-						rowBuf.fill(0);
-						for (let x = 0; x < w; x++) {
-							const p = srcRowOff + x * 4;
-							const d = x * 3;
-							rowBuf[d] = surf.rgba[p + 2];
-							rowBuf[d + 1] = surf.rgba[p + 1];
-							rowBuf[d + 2] = surf.rgba[p];
-						}
-					} else {
-						for (let x = 0; x < w; x++) {
-							const p = srcRowOff + x * 4;
-							const d = x * 4;
-							rowBuf[d] = surf.rgba[p + 2];
-							rowBuf[d + 1] = surf.rgba[p + 1];
-							rowBuf[d + 2] = surf.rgba[p];
-							rowBuf[d + 3] = surf.rgba[p + 3];
+					rowBuf.fill(0);
+					for (let x = 0; x < copyW; x++) {
+						const p = srcRowOff + x * 4;
+						const r = surf.rgba[p];
+						const g = surf.rgba[p + 1];
+						const b = surf.rgba[p + 2];
+						if (bpp === 32) {
+							rowBuf[x * 4] = b;
+							rowBuf[x * 4 + 1] = g;
+							rowBuf[x * 4 + 2] = r;
+							rowBuf[x * 4 + 3] = surf.rgba[p + 3];
+						} else if (bpp === 24) {
+							rowBuf[x * 3] = b;
+							rowBuf[x * 3 + 1] = g;
+							rowBuf[x * 3 + 2] = r;
+						} else if (bpp === 16) {
+							const v = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+							rowBuf[x * 2] = v & 0xff;
+							rowBuf[x * 2 + 1] = v >> 8;
+						} else {
+							const idx = nearestPaletteIndex(palette, r, g, b);
+							if (bpp === 8) rowBuf[x] = idx;
+							else if (bpp === 4) rowBuf[x >> 1] |= (x & 1) === 0 ? idx << 4 : idx;
+							else if (idx !== 0) rowBuf[x >> 3] |= 0x80 >> (x & 7);
 						}
 					}
 					this.mem.writeBytes((lpvBits + i * stride) >>> 0, rowBuf);
@@ -25830,19 +26364,31 @@ export class Win32HleSubsystem {
 				const phiconLarge = this.readArg(cpu, 2);
 				const phiconSmall = this.readArg(cpu, 3);
 				const nIcons = this.readArg(cpu, 4) >>> 0;
-				if (nIconIndex === -1) {
-					this.returnStdcall(cpu, 16, 5);
+				if (nIconIndex === -1 && phiconLarge === 0 && phiconSmall === 0) {
+					const path = lpszFile !== 0 ? this.readStr(lpszFile, isWide) : '';
+					const bytes = path ? await this.readGuestModuleFile(path) : null;
+					const total = bytes ? findPeIconGroupResource(bytes, 0)?.count : undefined;
+					this.returnStdcall(cpu, total ?? 16, 5);
 					return;
 				}
 				const fileName = lpszFile !== 0 ? this.readStr(lpszFile, isWide) : '';
+				// the module's own icon resources give the handles their pixels, so a real
+				// shell32 or comctl32 image list (GetIconInfo, DrawIconEx) draws the icon the
+				// file carries instead of an empty square
+				const moduleBytes = fileName ? await this.readGuestModuleFile(fileName) : null;
 				const count = Math.min(nIcons, 16);
 				for (let i = 0; i < count; i++) {
 					const url = resolveWinXpShellIconUrl(fileName, nIconIndex + i);
+					const group = moduleBytes ? findPeIconGroupResource(moduleBytes, nIconIndex < 0 ? nIconIndex : nIconIndex + i) : null;
 					if (phiconLarge !== 0) {
-						this.mem.writeU32(phiconLarge + i * 4, this.allocateIconHandle(url));
+						const h = this.allocateIconHandle(url);
+						if (group) this.attachIconGroupImage(h, group.images, 32);
+						this.mem.writeU32(phiconLarge + i * 4, h);
 					}
 					if (phiconSmall !== 0) {
-						this.mem.writeU32(phiconSmall + i * 4, this.allocateIconHandle(url));
+						const h = this.allocateIconHandle(url);
+						if (group) this.attachIconGroupImage(h, group.images, 16);
+						this.mem.writeU32(phiconSmall + i * 4, h);
 					}
 				}
 				this.returnStdcall(cpu, count, 5);
@@ -26338,6 +26884,9 @@ export class Win32HleSubsystem {
 	}
 
 	private ensureShellDesktopAndTaskbar(): void {
+		// a real shell32.dll mapped into the process (the ReactOS shell) builds and paints its
+		// own desktop and taskbar; the stand-ins below are only for the HLE shell32
+		if (this.moduleLookup?.findModule?.('shell32.dll')) return;
 		const tray = [...this.windows.values()].find((w) => w.className.toLowerCase() === 'shell_traywnd');
 		if (!tray) return;
 
@@ -28735,6 +29284,14 @@ export class Win32HleSubsystem {
 					this.mem.writeU8(pInfo + 283, 0);
 				}
 				this.returnStdcall(cpu, 0, 1); // STATUS_SUCCESS
+				return;
+			}
+
+			// NT 4.0 explorer.exe asks this at startup to pick workstation or server shell defaults
+			case 'RtlGetNtProductType': {
+				const pType = this.readArg(cpu, 0);
+				if (pType !== 0) this.mem.writeU32(pType, WIN32_COMPAT_PROFILES[this.compatProfile].productType || 1);
+				this.returnStdcall(cpu, 1, 1);
 				return;
 			}
 
