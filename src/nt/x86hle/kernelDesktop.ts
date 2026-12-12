@@ -1,8 +1,13 @@
 import {
 	WIN32_COMPAT_PROFILES,
 	WINXP_ICON_BASE_URL,
+	resolveHostCursorEra,
 	type Win32CompatProfile,
 	type Win32CompatVersionInfo,
+	type Win32CursorChangeEvent,
+	type Win32HleSubsystem,
+	type Win32TrayIconEvent,
+	type Win32WallpaperChangeEvent,
 } from './win32Hle';
 import type { LiveWin32ProcessInfo } from './liberntDlls';
 import {
@@ -16,6 +21,11 @@ import {
 	type WallpaperCssProperties,
 	type WallpaperRegistryInput,
 } from './cssWallpaperLayer';
+import {
+	HostOffloadManager,
+	type CursorCssRule,
+	type HostCursorKind,
+} from './hostOffloadPack';
 import {
 	applyCustomWindowsTheme,
 	parseMsstylesPe,
@@ -2261,6 +2271,10 @@ export class KernelDesktopSession {
 
 	readonly dwm: DwmCompositor;
 	readonly wallpaperLayer: CssWallpaperLayer;
+	readonly hostOffload: HostOffloadManager;
+	private cursorStyleEl: HTMLStyleElement | null = null;
+	private boundWin32Unbind: (() => void) | null = null;
+	private readonly trayTooltips = new Map<string, string>();
 	private readonly winlogon: WinlogonSessionController;
 	private winlogonBootMetrics: WinlogonBootMetrics | null = null;
 	private ntBootDaemons!: NtBootDaemons;
@@ -2319,6 +2333,9 @@ export class KernelDesktopSession {
 			},
 		});
 		this.wallpaperLayer = new CssWallpaperLayer();
+		this.hostOffload = new HostOffloadManager({
+			era: resolveHostCursorEra(options.profile),
+		});
 
 		const initialWinlogonEra: WinlogonEra = options.winlogonEra ?? options.profile;
 		this.winlogon = createWinlogonController({
@@ -2873,6 +2890,7 @@ export class KernelDesktopSession {
 		this._profile = profile;
 		this._theme = getKernelOsTheme(profile);
 		this.dwm.setProfile(resolveDwmStyleProfile(profile));
+		this.hostOffload.setEra(resolveHostCursorEra(profile));
 		this.winlogon.setEra(profile);
 		this.ntBootDaemons = this.bootNtDaemons(profile);
 		this.startMenuOpen = false;
@@ -3190,6 +3208,12 @@ export class KernelDesktopSession {
 			entry.onClose?.();
 		}
 		this.dwm.setContainer(null);
+		if (this.boundWin32Unbind) {
+			this.boundWin32Unbind();
+			this.boundWin32Unbind = null;
+		}
+		this.trayTooltips.clear();
+		this.cursorStyleEl = null;
 		this.wallpaperLayer.dispose();
 		this.teardownNtDaemons();
 		this.winlogon.dispose();
@@ -3706,7 +3730,14 @@ export class KernelDesktopSession {
 		seamlessPillWrap.appendChild(seamlessPill);
 		this.seamlessPillWrapEl = seamlessPillWrap;
 
-		root.append(this.wallpaperLayer.element, surface, startMenu, ...overlays, seamlessPillWrap, taskbar);
+		const cursorStyle = document.createElement('style');
+		cursorStyle.setAttribute('data-role', 'host-cursor-offload');
+		cursorStyle.textContent = this.hostOffload.cursor.generateEraStylesheet();
+		this.cursorStyleEl = cursorStyle;
+		root.setAttribute('data-vibe-era', this.hostOffload.cursor.getEra());
+		root.setAttribute('data-vibe-cursor', this.hostOffload.cursor.getTelemetry().activeCursor);
+
+		root.append(this.wallpaperLayer.element, surface, startMenu, ...overlays, seamlessPillWrap, taskbar, cursorStyle);
 
 		this.container.innerHTML = '';
 		this.container.appendChild(root);
@@ -5372,6 +5403,77 @@ html, body {
 		return css;
 	}
 
+	/**
+	 * Applies a standard Win32 cursor ID (IDC_ARROW, IDC_IBEAM, IDC_WAIT, IDC_HAND,
+	 * IDC_SIZENWSE, etc.) or cursor kind through HostOffloadPack CSS cursor mapping.
+	 */
+	setCursor(kindOrIdc: HostCursorKind | number | string): CursorCssRule {
+		return this.hostOffload.cursor.setCursor(kindOrIdc, this.rootEl ?? undefined);
+	}
+
+	/**
+	 * Wires a live Win32HleSubsystem to this desktop's CssWallpaperLayer and HostOffloadManager.
+	 * Forwards SPI_SETDESKWALLPAPER, wallpaper registry changes, SetCursor, and Shell_NotifyIcon
+	 * tooltip updates cleanly to CSS/host offload with zero extra guest UI chrome.
+	 */
+	bindWin32Hle(hle: Win32HleSubsystem): () => void {
+		if (this.boundWin32Unbind) {
+			this.boundWin32Unbind();
+			this.boundWin32Unbind = null;
+		}
+		hle.hostOffload.setEra(this.hostOffload.cursor.getEra());
+
+		const onWallpaperChange = (ev: Win32WallpaperChangeEvent): void => {
+			if (this.disposed) return;
+			this.setWallpaperFromRegistry({
+				wallpaperPath: ev.wallpaperPath,
+				wallpaperStyle: ev.wallpaperStyle,
+				tileWallpaper: ev.tileWallpaper,
+				backgroundRgb: ev.backgroundColor,
+			});
+		};
+		const onCursorChange = (ev: Win32CursorChangeEvent): void => {
+			if (this.disposed) return;
+			this.setCursor(ev.idc);
+		};
+		const onTrayIconChange = (ev: Win32TrayIconEvent): void => {
+			if (this.disposed) return;
+			const key = `${ev.hwnd}:${ev.uID}`;
+			if (ev.action === 'delete') {
+				this.trayTooltips.delete(key);
+			} else if (ev.hasTip) {
+				this.trayTooltips.set(key, ev.tooltip);
+			}
+			this.hostOffload.ambient.recordSuppressedPoll('shell_notify_icon');
+			this.applyAmbientTrayTooltip();
+		};
+
+		hle.setCssWallpaperOffload(true, onWallpaperChange);
+		hle.setHostCursorTarget(this.rootEl, onCursorChange);
+		hle.setTrayIconChangeListener(onTrayIconChange);
+
+		const unbind = (): void => {
+			hle.setCssWallpaperOffload(false, undefined);
+			hle.setHostCursorTarget(null, undefined);
+			hle.setTrayIconChangeListener(null);
+			if (this.boundWin32Unbind === unbind) {
+				this.boundWin32Unbind = null;
+			}
+		};
+		this.boundWin32Unbind = unbind;
+		return unbind;
+	}
+
+	private applyAmbientTrayTooltip(): void {
+		if (!this.clockEl) return;
+		const tips = Array.from(this.trayTooltips.values()).filter((t) => t.length > 0);
+		if (tips.length > 0) {
+			this.clockEl.setAttribute('data-tray-tooltip', tips[tips.length - 1]);
+		} else {
+			this.clockEl.removeAttribute?.('data-tray-tooltip');
+		}
+	}
+
 	openFramedWindow(opts: {
 		title: string;
 		iconUrl?: string;
@@ -5912,9 +6014,13 @@ html, body {
 		if (!force && minuteKey === this.lastClockMinuteKey) {
 			return;
 		}
+		if (minuteKey !== this.lastClockMinuteKey) {
+			this.hostOffload.ambient.recordSuppressedPoll('tray_clock');
+		}
 		this.lastClockMinuteKey = minuteKey;
+		const ambientClock = this.hostOffload.ambient.formatTrayClock(now);
 		if (this.clockEl) {
-			const nextTime = formatTrayClock(now);
+			const nextTime = ambientClock.timeText;
 			if (this.clockEl.textContent !== nextTime) {
 				this.clockEl.textContent = nextTime;
 			}
@@ -5924,7 +6030,7 @@ html, body {
 			}
 		}
 		if (this.clockDateEl) {
-			const nextDate = formatTrayDate(now);
+			const nextDate = ambientClock.dateText;
 			if (this.clockDateEl.textContent !== nextDate) {
 				this.clockDateEl.textContent = nextDate;
 			}

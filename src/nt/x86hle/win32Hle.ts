@@ -86,6 +86,15 @@ import {
 	type WindowsWallpaperMode,
 } from './cssWallpaperLayer';
 import {
+	HostOffloadManager,
+	IDC_CURSOR,
+	type CursorCssRule,
+	type CursorDomTarget,
+	type HostCursorEra,
+	type ScrollableDomElement,
+	type ScrollOffloadOptions,
+} from './hostOffloadPack';
+import {
 	WindowStationManager,
 	UOI_FLAGS,
 	UOI_NAME,
@@ -1203,6 +1212,28 @@ export interface Win32WallpaperChangeEvent {
 	fWinIni: number;
 }
 
+export interface Win32CursorChangeEvent {
+	hCursor: number;
+	idc: number;
+	rule: CursorCssRule;
+}
+
+export interface Win32TrayIconEntry {
+	hwnd: number;
+	uID: number;
+	uFlags: number;
+	tooltip: string;
+}
+
+export interface Win32TrayIconEvent {
+	action: 'add' | 'modify' | 'delete' | 'focus' | 'version';
+	hwnd: number;
+	uID: number;
+	uFlags: number;
+	tooltip: string;
+	hasTip: boolean;
+}
+
 export interface Win32HleCallbacks {
 	onStdout?: (text: string) => void;
 	onStderr?: (text: string) => void;
@@ -1226,6 +1257,8 @@ export interface Win32HleCallbacks {
 	onShutdown?: (flags: number) => void;
 	onLockWorkStation?: () => void;
 	onWallpaperChange?: (event: Win32WallpaperChangeEvent) => void;
+	onCursorChange?: (event: Win32CursorChangeEvent) => void;
+	onTrayIconChange?: (event: Win32TrayIconEvent) => void;
 }
 
 export type Win32CompatProfile =
@@ -1239,6 +1272,27 @@ export type Win32CompatProfile =
 	| 'win81'
 	| 'win10'
 	| 'win11';
+
+export function resolveHostCursorEra(profile: Win32CompatProfile): HostCursorEra {
+	switch (profile) {
+		case 'win95':
+		case 'win98':
+		case 'winme':
+		case 'winnt4':
+		case 'win2k':
+			return 'classic';
+		case 'winxp':
+			return 'luna';
+		case 'win7':
+			return 'aero';
+		case 'win81':
+			return 'metro';
+		case 'win10':
+			return 'fluent';
+		case 'win11':
+			return 'mica';
+	}
+}
 
 // Default non-client metrics of each era at 96 DPI (the NONCLIENTMETRICS a fresh profile
 // gets): the classic "Windows Standard" scheme on 95 to 2000, Luna on XP, Aero on 7 and the
@@ -1926,10 +1980,16 @@ export class Win32HleSubsystem {
 	private shellTaskSwHwnd = 0;
 	private shellDesktopReadyKey = '';
 	private readonly shellPaintedBuffers = new WeakSet<Uint8ClampedArray>();
+	readonly hostOffload: HostOffloadManager;
 	private cssWallpaperOffload = false;
 	private suppressedDesktopPaints = 0;
 	private currentWallpaperPath = '';
 	private wallpaperChangeListener: ((event: Win32WallpaperChangeEvent) => void) | null = null;
+	private readonly cursorHandleToIdc = new Map<number, number>();
+	private cursorDomTarget: CursorDomTarget | null = null;
+	private cursorChangeListener: ((event: Win32CursorChangeEvent) => void) | null = null;
+	private trayIconChangeListener: ((event: Win32TrayIconEvent) => void) | null = null;
+	private readonly trayIcons = new Map<string, Win32TrayIconEntry>();
 	private activeDialogResult: number | null = null;
 	private activeDialogHwnd = 0;
 	private registeredShellHwnd = 0;
@@ -2125,6 +2185,9 @@ export class Win32HleSubsystem {
 		setAdvapiKeyResolver(kernel, (hkey) => this.regHandles.get(hkey)?.keyPath ?? null);
 		this.mainModuleBase = (options.imageBase ?? 0x0040_0000) >>> 0;
 		this.compatProfile = options.compatProfile ?? 'winxp';
+		this.hostOffload = new HostOffloadManager({
+			era: resolveHostCursorEra(this.compatProfile),
+		});
 		this.screenWidth = Math.max(320, Math.round(options.screenWidth ?? 1024));
 		this.screenHeight = Math.max(240, Math.round(options.screenHeight ?? 768));
 		this.cpuCount = Math.max(
@@ -4401,6 +4464,7 @@ export class Win32HleSubsystem {
 			if (!this.windows.has(h)) return;
 			await send(h, 0x0082 /* WM_NCDESTROY */);
 			this.windows.delete(h);
+			this.hostOffload.scroll.unregisterHwnd(h);
 			this.hwndDomBridge?.syncDestroy(h);
 			if (this.captureHwnd === h) this.captureHwnd = 0;
 			if (this.focusHwnd === h) this.focusHwnd = 0;
@@ -15172,9 +15236,18 @@ export class Win32HleSubsystem {
 			}
 
 			case 'LoadCursorA':
-			case 'LoadCursorW':
+			case 'LoadCursorW': {
+				const hInstance = this.readArg(cpu, 0);
+				const lpCursorName = this.readArg(cpu, 1) >>> 0;
+				if (hInstance === 0 && lpCursorName > 0 && lpCursorName < 0x10000) {
+					const handle = (0x0001_0000 | (lpCursorName & 0xffff)) >>> 0;
+					this.cursorHandleToIdc.set(handle, lpCursorName);
+					this.returnStdcall(cpu, handle, 2);
+					return;
+				}
 				this.returnStdcall(cpu, 0x0001_0001, 2);
 				return;
+			}
 
 			case 'LoadIconA':
 			case 'LoadIconW': {
@@ -15329,7 +15402,15 @@ export class Win32HleSubsystem {
 
 			case 'SetCursor': {
 				const prev = this.currentCursor;
-				this.currentCursor = this.readArg(cpu, 0);
+				const hCursor = this.readArg(cpu, 0) >>> 0;
+				this.currentCursor = hCursor;
+				const idc = this.resolveCursorIdc(hCursor);
+				const rule = this.hostOffload.cursor.setCursor(idc, this.cursorDomTarget ?? undefined);
+				const ev: Win32CursorChangeEvent = { hCursor, idc, rule };
+				this.cursorChangeListener?.(ev);
+				if (this.callbacks.onCursorChange && this.callbacks.onCursorChange !== this.cursorChangeListener) {
+					this.callbacks.onCursorChange(ev);
+				}
 				this.returnStdcall(cpu, prev, 1);
 				return;
 			}
@@ -16664,6 +16745,16 @@ export class Win32HleSubsystem {
 					sb.visible = sb.max > sb.min && (sb.page === 0 || sb.page <= sb.max - sb.min);
 					sb.enabled = true;
 				}
+				if (this.hostOffload.scroll.hasHwnd(win.hwnd)) {
+					this.hostOffload.scroll.setScrollInfo(win.hwnd, nBar, {
+						fMask,
+						nMin: sb.min,
+						nMax: sb.max,
+						nPage: sb.page,
+						nPos: sb.pos,
+						nTrackPos: sb.trackPos,
+					});
+				}
 				this.emitWindowTree();
 				this.returnStdcall(cpu, sb.pos >>> 0, 4);
 				return;
@@ -17328,6 +17419,26 @@ export class Win32HleSubsystem {
 				const prcUpdate = this.readArg(cpu, 6);
 				const flags = this.readArg(cpu, 7);
 				if (win) {
+					if (prcScroll === 0 && prcClip === 0 && this.hostOffload.scroll.hasHwnd(win.hwnd)) {
+						this.hostOffload.scroll.scrollWindowEx(win.hwnd, dx, dy);
+						if ((flags & 0x0001 /* SW_SCROLLCHILDREN */) !== 0) {
+							for (const child of this.windows.values()) {
+								if (child.parentHwnd === win.hwnd) {
+									child.x += dx;
+									child.y += dy;
+								}
+							}
+							this.emitWindowTree();
+						}
+						if (prcUpdate !== 0) {
+							this.mem.writeU32(prcUpdate + 0, 0);
+							this.mem.writeU32(prcUpdate + 4, 0);
+							this.mem.writeU32(prcUpdate + 8, 0);
+							this.mem.writeU32(prcUpdate + 12, 0);
+						}
+						this.returnStdcall(cpu, 2, 8); // SIMPLEREGION
+						return;
+					}
 					const sr =
 						prcScroll !== 0
 							? {
@@ -17986,6 +18097,14 @@ export class Win32HleSubsystem {
 				const lpsi = this.readArg(cpu, 2);
 				if (win && lpsi !== 0) {
 					const sb = this.getScrollBarState(win, nBar);
+					const hostSi = this.hostOffload.scroll.getScrollInfo(win.hwnd, nBar);
+					if (hostSi) {
+						sb.min = hostSi.nMin;
+						sb.max = hostSi.nMax;
+						sb.page = hostSi.nPage;
+						sb.pos = hostSi.nPos;
+						sb.trackPos = hostSi.nTrackPos;
+					}
 					const fMask = this.mem.readU32(lpsi + 4);
 					if (fMask === 0 || (fMask & 0x01 /* SIF_RANGE */) !== 0) {
 						this.mem.writeU32(lpsi + 8, sb.min >>> 0);
@@ -18055,6 +18174,11 @@ export class Win32HleSubsystem {
 				const lpRect = this.readArg(cpu, 3);
 				const lpClipRect = this.readArg(cpu, 4);
 				if (win) {
+					if (lpRect === 0 && lpClipRect === 0 && this.hostOffload.scroll.hasHwnd(win.hwnd)) {
+						this.hostOffload.scroll.scrollWindowEx(win.hwnd, dx, dy);
+						this.returnStdcall(cpu, 1, 5);
+						return;
+					}
 					const sr =
 						lpRect !== 0
 							? {
@@ -26047,13 +26171,18 @@ export class Win32HleSubsystem {
 				}
 
 				const rec = this.regHandles.get(hKey);
+				let wroteOk = false;
 				if (rec) {
 					const st = await this.kernel.NtSetValueKey(rec.ntHandle, valueName, regVal);
-					this.returnStdcall(cpu, ntSuccess(st) ? 0 : 87, 6);
+					wroteOk = ntSuccess(st);
+					this.returnStdcall(cpu, wroteOk ? 0 : 87, 6);
 				} else {
-					const ok = this.kernel.registry.setValue(keyPath, valueName, regVal);
-					if (ok) await this.kernel.registry.save(this.kernel.fs);
-					this.returnStdcall(cpu, ok ? 0 : 87, 6);
+					wroteOk = this.kernel.registry.setValue(keyPath, valueName, regVal);
+					if (wroteOk) await this.kernel.registry.save(this.kernel.fs);
+					this.returnStdcall(cpu, wroteOk ? 0 : 87, 6);
+				}
+				if (wroteOk && this.cssWallpaperOffload) {
+					this.maybeNotifyWallpaperRegistryUpdate(rec?.keyPath ?? keyPath, valueName, regVal);
 				}
 				return;
 			}
@@ -27361,6 +27490,51 @@ export class Win32HleSubsystem {
 
 			case 'Shell_NotifyIconA':
 			case 'Shell_NotifyIconW': {
+				const isWide = fn === 'Shell_NotifyIconW';
+				const dwMessage = this.readArg(cpu, 0) >>> 0;
+				const lpData = this.readArg(cpu, 1) >>> 0;
+				if (lpData !== 0) {
+					const hwnd = this.mem.readU32(lpData + 4) >>> 0;
+					const uID = this.mem.readU32(lpData + 8) >>> 0;
+					const uFlags = this.mem.readU32(lpData + 12) >>> 0;
+					const hasTip = (uFlags & 0x04 /* NIF_TIP */) !== 0;
+					const tooltip = hasTip ? this.readStr((lpData + 24) >>> 0, isWide, 128) : '';
+					const action: Win32TrayIconEvent['action'] =
+						dwMessage === 0
+							? 'add'
+							: dwMessage === 1
+								? 'modify'
+								: dwMessage === 2
+									? 'delete'
+									: dwMessage === 3
+										? 'focus'
+										: 'version';
+					const key = `${hwnd}:${uID}`;
+					if (action === 'delete') {
+						this.trayIcons.delete(key);
+					} else if (action === 'add' || action === 'modify') {
+						const prev = this.trayIcons.get(key);
+						this.trayIcons.set(key, {
+							hwnd,
+							uID,
+							uFlags,
+							tooltip: hasTip ? tooltip : (prev?.tooltip ?? ''),
+						});
+					}
+					this.hostOffload.ambient.recordSuppressedPoll('shell_notify_icon');
+					const ev: Win32TrayIconEvent = {
+						action,
+						hwnd,
+						uID,
+						uFlags,
+						tooltip,
+						hasTip,
+					};
+					this.trayIconChangeListener?.(ev);
+					if (this.callbacks.onTrayIconChange && this.callbacks.onTrayIconChange !== this.trayIconChangeListener) {
+						this.callbacks.onTrayIconChange(ev);
+					}
+				}
 				this.returnStdcall(cpu, 1, 2);
 				return;
 			}
@@ -27773,6 +27947,63 @@ export class Win32HleSubsystem {
 
 	getCurrentWallpaperPath(): string {
 		return this.currentWallpaperPath;
+	}
+
+	setHostCursorTarget(
+		target: CursorDomTarget | null,
+		onCursorChange?: (event: Win32CursorChangeEvent) => void,
+	): void {
+		this.cursorDomTarget = target;
+		if (onCursorChange !== undefined) {
+			this.cursorChangeListener = onCursorChange;
+		}
+	}
+
+	setTrayIconChangeListener(listener: ((event: Win32TrayIconEvent) => void) | null): void {
+		this.trayIconChangeListener = listener;
+	}
+
+	getTrayIcons(): readonly Win32TrayIconEntry[] {
+		return Array.from(this.trayIcons.values());
+	}
+
+	registerHostScrollableHwnd(
+		hwnd: number,
+		className: string,
+		element: ScrollableDomElement,
+		options?: ScrollOffloadOptions,
+	): boolean {
+		return this.hostOffload.scroll.registerScrollableHwnd(hwnd, className, element, options);
+	}
+
+	private resolveCursorIdc(hCursor: number): number {
+		const mapped = this.cursorHandleToIdc.get(hCursor >>> 0);
+		if (mapped !== undefined) return mapped;
+		if (hCursor >= 32512 && hCursor <= 32651) return hCursor;
+		if ((hCursor & 0xffff_0000) === 0x0001_0000) {
+			const low = hCursor & 0xffff;
+			if (low >= 32512 && low <= 32651) return low;
+		}
+		return IDC_CURSOR.ARROW;
+	}
+
+	private maybeNotifyWallpaperRegistryUpdate(
+		keyPath: string,
+		valueName: string,
+		regVal: RegValue,
+	): void {
+		const normKey = keyPath.replace(/\//g, '\\').toLowerCase();
+		const normVal = valueName.trim().toLowerCase();
+		if (normKey.endsWith('\\control panel\\desktop')) {
+			if (normVal === 'wallpaper' && typeof regVal.data === 'string') {
+				this.currentWallpaperPath = regVal.data;
+				this.emitCssWallpaperChange(this.currentWallpaperPath, 0);
+			} else if (normVal === 'wallpaperstyle' || normVal === 'tilewallpaper') {
+				this.emitCssWallpaperChange(this.currentWallpaperPath, 0);
+			}
+		} else if (normKey.endsWith('\\control panel\\colors') && normVal === 'background') {
+			this.emitCssWallpaperChange(this.currentWallpaperPath, 0);
+		}
 	}
 
 	private isDesktopWallpaperHwnd(hwnd: number): boolean {
