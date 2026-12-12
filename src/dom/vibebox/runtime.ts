@@ -64,6 +64,12 @@ import {
 	type GuestWindowInfo,
 	type SeamlessWindowRect,
 } from './seamlessMode';
+import {
+	computeClampedWindowBounds,
+	computeGuestAutoResizeTarget,
+	computeGuestCanvasFit,
+	getCrtDisplaySize,
+} from './windowSizing';
 
 export interface VmRuntimeCallbacks {
 	openSettings?: (vmId: string, category?: string, parent?: DesktopWindow) => void;
@@ -889,8 +895,8 @@ export function launchVmRuntime(
 			right,
 			bottom,
 			left,
-			width: Math.max(420, window.innerWidth - left - right),
-			height: Math.max(320, window.innerHeight - top - bottom),
+			width: Math.max(1, window.innerWidth - left - right),
+			height: Math.max(1, window.innerHeight - top - bottom),
 		};
 	};
 
@@ -899,31 +905,21 @@ export function launchVmRuntime(
 	// Actual inner chrome height: 30px titlebar + menubar + statusbar + 2px top/bottom borders.
 	// desktop.ts openWindow adds 20px to spec.height, so subtract 20 when passing height below.
 	const initChromeH = 30 + (vm.showMenubar ? 24 : 0) + (vm.showStatusbar ? 24 : 0) + 2;
-	const initMaxAvailW = Math.max(420, initWork.width - 32);
-	const initMaxAvailH = Math.max(320, initWork.height - 32);
-	const initGuestW = 640;
-	const initGuestH = 480;
-	const initFitScale = Math.min(
-		1,
-		Math.max(320, initMaxAvailW - initChromeW) / initGuestW,
-		Math.max(240, initMaxAvailH - initChromeH) / initGuestH
-	);
-	const defaultWinWidth = Math.max(420, Math.round(initGuestW * initFitScale) + initChromeW);
-	const defaultWinHeight = Math.max(320, Math.round(initGuestH * initFitScale) + initChromeH - 20);
-	// Center inside the desktop workarea with a +28px cascade when multiple VM windows are open.
-	const initOuterW = Math.min(defaultWinWidth, initWork.width);
-	const initOuterH = Math.min(defaultWinHeight + 20, initWork.height);
 	const cascadeOffset = (runtimeWindows.size % 6) * 28;
-	const maxInitX = initWork.left + Math.max(0, initWork.width - initOuterW);
-	const maxInitY = initWork.top + Math.max(0, initWork.height - initOuterH);
-	const initX = Math.max(
-		initWork.left,
-		Math.min(maxInitX, initWork.left + Math.round((initWork.width - initOuterW) / 2) + cascadeOffset)
-	);
-	const initY = Math.max(
-		initWork.top,
-		Math.min(maxInitY, initWork.top + Math.round((initWork.height - initOuterH) / 2) + cascadeOffset)
-	);
+	const initBounds = computeClampedWindowBounds({
+		guestWidth: 640,
+		guestHeight: 480,
+		chromeWidth: initChromeW,
+		chromeHeight: initChromeH,
+		workarea: initWork,
+		minWidth: 420,
+		minHeight: 320,
+		cascadeOffset,
+	});
+	const defaultWinWidth = initBounds.outerWidth;
+	const defaultWinHeight = Math.max(1, initBounds.outerHeight - 20);
+	const initX = initBounds.left;
+	const initY = initBounds.top;
 
 	const win = api.openWindow({
 		title: `${cleanVmDisplayName(vm.name)} [Running] - vibeBox`,
@@ -931,8 +927,8 @@ export function launchVmRuntime(
 		icon: 'apps/24/bash.png',
 		width: defaultWinWidth,
 		height: defaultWinHeight,
-		minWidth: 420,
-		minHeight: 320,
+		minWidth: Math.min(420, initWork.width),
+		minHeight: Math.max(1, Math.min(320, initWork.height) - 20),
 		position: 'center',
 		x: initX,
 		y: initY,
@@ -1232,7 +1228,7 @@ export function launchVmRuntime(
 				preBootCoverActive = false;
 				preBootCover.hidden = true;
 				if (!closed) {
-					applyDisplayScale();
+					syncWindowToGuest(true);
 					focusVmDisplay();
 				}
 			};
@@ -1326,7 +1322,7 @@ export function launchVmRuntime(
 				showStatus(session.isPaused() ? 'Paused' : 'Running');
 				lastGuestResizeW = 0;
 				lastGuestResizeH = 0;
-				applyDisplayScale();
+				syncWindowToGuest(true);
 				focusVmDisplay();
 			};
 
@@ -1743,7 +1739,7 @@ export function launchVmRuntime(
 					biosOverlay.hidden = true;
 					lastGuestResizeW = 0;
 					lastGuestResizeH = 0;
-					applyDisplayScale();
+					syncWindowToGuest(true);
 					focusVmDisplay();
 					return;
 				}
@@ -1760,7 +1756,7 @@ export function launchVmRuntime(
 					biosOverlay.hidden = true;
 					lastGuestResizeW = 0;
 					lastGuestResizeH = 0;
-					applyDisplayScale();
+					syncWindowToGuest(true);
 					focusVmDisplay();
 				}, BLINK_DURATION_MS);
 			};
@@ -1773,7 +1769,7 @@ export function launchVmRuntime(
 					biosOverlay.hidden = true;
 					lastGuestResizeW = 0;
 					lastGuestResizeH = 0;
-					applyDisplayScale();
+					syncWindowToGuest(true);
 					focusVmDisplay();
 					return;
 				}
@@ -2226,25 +2222,12 @@ export function launchVmRuntime(
 				syncPerfLed();
 			};
 
-			// Keep 720x400 and 640x400 DOS text/VGA modes at their native un-stretched aspect ratio.
-			// Only aspect-correct ultra-wide 200-line CGA modes (640x200 -> 640x400, 320x200 -> 640x400).
-			const getCrtDisplaySize = (nativeW: number, nativeH: number): { width: number; height: number } => {
-				const w = Math.max(320, Math.round(nativeW));
-				const h = Math.max(200, Math.round(nativeH));
-				if ((w === 640 || w === 320) && h === 200) {
-					return { width: 640, height: 400 };
-				}
-				if (w === 320 && h === 240) {
-					return { width: 640, height: 480 };
-				}
-				return { width: w, height: h };
-			};
-
 			// View Modes & Fit-to-Window scaling (works for both VGA canvas, text-mode div, and cross-site runner iframe)
 			let syncSeamlessCanvasRect = (): void => {};
 			let guestResizeHintTimer = 0;
 			let lastGuestResizeW = 0;
 			let lastGuestResizeH = 0;
+			let lastAdjustClamped = false;
 
 			let lastGuestResizeAt = 0;
 			const scheduleGuestResizeHint = (vpW: number, vpH: number, immediate = false): void => {
@@ -2254,10 +2237,7 @@ export function launchVmRuntime(
 				if (!autoResizeGuest || scaledMode || seamlessMode) return;
 				// Wait until the emulator is ready (and any pre-boot cover is gone) before sending resize hints.
 				if (!emulatorReady || osBootSplash?.isVisible() || preBootCoverActive || (!immediate && splashPhase !== 'hidden')) return;
-				const roundedW = Math.round(vpW);
-				const roundedH = Math.round(vpH);
-				if (roundedW < 320 || roundedH < 200) return;
-				const aligned = alignGuestDisplaySize(roundedW, roundedH);
+				const aligned = computeGuestAutoResizeTarget(vpW, vpH);
 				if (!aligned) return;
 				const targetW = aligned.width;
 				const targetH = aligned.height;
@@ -2292,7 +2272,7 @@ export function launchVmRuntime(
 				}
 				const vpW = Math.round(viewport.clientWidth);
 				const vpH = Math.round(viewport.clientHeight);
-				const aligned = alignGuestDisplaySize(vpW, vpH);
+				const aligned = computeGuestAutoResizeTarget(vpW, vpH);
 				if (!aligned) {
 					showStatus('Viewport too small to resize guest');
 					return;
@@ -2308,11 +2288,13 @@ export function launchVmRuntime(
 				lastGuestResizeH = aligned.height;
 				lastGuestResizeAt = performance.now();
 				session.requestGuestResize?.(aligned.width, aligned.height);
-				applyDisplayScale();
-				showStatus(`Fit guest display to ${aligned.width}x${aligned.height}`);
+				applyDisplayScale(true);
+				const native = session.getNativeDisplaySize();
+				const fit = computeGuestCanvasFit(vpW, vpH, native.width, native.height, 'fit');
+				showStatus(`Fit guest display to ${fit.cssWidth}x${fit.cssHeight} (target ${aligned.width}x${aligned.height})`);
 			};
 
-			const applyDisplayScale = (): void => {
+			const applyDisplayScale = (skipGuestResizeHint = false): void => {
 				// Only stretch to fill when Scaled Mode (Host+C) is explicitly toggled on.
 				// In all other modes (including maximized, fullscreen, or user-resized windows),
 				// preserve the exact guest aspect ratio so fixed-resolution guests never stretch.
@@ -2323,9 +2305,17 @@ export function launchVmRuntime(
 
 				const vpW = viewport.clientWidth;
 				const vpH = viewport.clientHeight;
-				// The containing vibeOS window size is definitive: whenever scaled mode is off
-				// and auto-resize is enabled, request the guest to match the viewport size.
-				if (vpW > 0 && vpH > 0 && !scaledMode && autoResizeGuest && !seamlessMode) {
+				// Send dynamic guest mode-set hints when the user resized/maximized the window,
+				// entered fullscreen, or the guest was clamped to fit inside the screen.
+				if (
+					!skipGuestResizeHint &&
+					vpW > 0 &&
+					vpH > 0 &&
+					!scaledMode &&
+					autoResizeGuest &&
+					!seamlessMode &&
+					(userResizedWindow || windowHandle.isMaximized() || fullscreenMode || lastAdjustClamped)
+				) {
 					scheduleGuestResizeHint(vpW, vpH);
 				}
 
@@ -2362,6 +2352,7 @@ export function launchVmRuntime(
 						screenEl.style.height = `${displayH}px`;
 					}
 					screenEl.style.transform = '';
+					canvasScreen.style.objectFit = crt.aspectCorrected ? 'fill' : 'contain';
 					syncSeamlessCanvasRect();
 					session.setScale('fit', appliedCanvasScale);
 					return;
@@ -2373,6 +2364,7 @@ export function launchVmRuntime(
 						screenEl.style.width = vpW > 0 ? `${vpW}px` : '100%';
 						screenEl.style.height = vpH > 0 ? `${vpH}px` : '100%';
 						screenEl.style.transform = '';
+						canvasScreen.style.objectFit = 'fill';
 						appliedCanvasScale = vpW > 0 ? Math.min(vpW / displayW, vpH / displayH) : 1;
 					} else if (vpW > 0 && vpH > 0) {
 						const textW = Math.max(textScreen.offsetWidth, textScreen.scrollWidth) > 64
@@ -2386,18 +2378,12 @@ export function launchVmRuntime(
 				} else if (fitToWindow || overflowsViewport) {
 					viewport.style.overflow = 'hidden';
 					if (useCanvasDisplay) {
-						// Keep crisp 1:1 native guest pixels when the viewport is larger than the guest;
-						// only downscale when the guest overflows the viewport (never upscale/blur on maximize).
-						if (vpW > 0 && vpH > 0) {
-							const fitFactor = Math.min(1, vpW / displayW, vpH / displayH);
-							appliedCanvasScale = fitFactor;
-							screenEl.style.width = `${Math.max(1, Math.round(displayW * fitFactor))}px`;
-							screenEl.style.height = `${Math.max(1, Math.round(displayH * fitFactor))}px`;
-						} else {
-							screenEl.style.width = `${displayW}px`;
-							screenEl.style.height = `${displayH}px`;
-						}
+						const fit = computeGuestCanvasFit(vpW, vpH, native.width, native.height, 'fit');
+						appliedCanvasScale = fit.scale;
+						screenEl.style.width = `${fit.cssWidth}px`;
+						screenEl.style.height = `${fit.cssHeight}px`;
 						screenEl.style.transform = '';
+						canvasScreen.style.objectFit = fit.objectFit;
 					} else if (vpW > 0 && vpH > 0) {
 						// Text-mode screen scales cleanly via CSS transform preserving aspect ratio
 						const textW = Math.max(textScreen.offsetWidth, textScreen.scrollWidth) > 64
@@ -2411,24 +2397,21 @@ export function launchVmRuntime(
 					}
 				} else {
 					const factor = Math.max(0.5, scalePercent / 100);
-					const allowScroll = scalePercent > 100;
-					viewport.style.overflow = allowScroll ? 'auto' : 'hidden';
+					const fit = computeGuestCanvasFit(vpW, vpH, native.width, native.height, 'fixed', factor);
+					viewport.style.overflow = fit.allowScroll ? 'auto' : 'hidden';
 					if (useCanvasDisplay) {
-						const fitFactor =
-							!allowScroll && vpW > 0 && vpH > 0
-								? Math.min(factor, vpW / displayW, vpH / displayH)
-								: factor;
-						appliedCanvasScale = fitFactor;
-						screenEl.style.width = `${Math.max(1, Math.round(displayW * fitFactor))}px`;
-						screenEl.style.height = `${Math.max(1, Math.round(displayH * fitFactor))}px`;
+						appliedCanvasScale = fit.scale;
+						screenEl.style.width = `${fit.cssWidth}px`;
+						screenEl.style.height = `${fit.cssHeight}px`;
 						screenEl.style.transform = '';
+						canvasScreen.style.objectFit = fit.objectFit;
 					} else {
 						const textW = Math.max(textScreen.offsetWidth, textScreen.scrollWidth) > 64
 							? Math.max(textScreen.offsetWidth, textScreen.scrollWidth)
 							: displayW;
 						const textH = textScreen.offsetHeight > 64 ? textScreen.offsetHeight : displayH;
 						const fitFactor =
-							!allowScroll && vpW > 0 && vpH > 0
+							!fit.allowScroll && vpW > 0 && vpH > 0
 								? Math.min(factor, vpW / textW, vpH / textH)
 								: factor;
 						screenEl.style.width = `${textW}px`;
@@ -2517,10 +2500,7 @@ export function launchVmRuntime(
 					}
 				}
 				const native = size ?? session.getNativeDisplaySize();
-				const crt = getCrtDisplaySize(native.width, native.height);
 				const factor = scaledMode || autoResizeGuest ? 1 : Math.max(0.5, scalePercent / 100);
-				const guestW = Math.round(crt.width * factor);
-				const guestH = Math.round(crt.height * factor);
 
 				const menuH = menubar.element.hidden ? 0 : menubar.element.offsetHeight || 24;
 				const statusH = statusBar.element.hidden ? 0 : statusBar.element.offsetHeight || 24;
@@ -2534,57 +2514,111 @@ export function launchVmRuntime(
 						? Math.max(0, winEl.offsetHeight - viewport.clientHeight)
 						: 30 + menuH + statusH + keybarH + 2;
 
-				// Preserve 1:1 pixel ratio when the guest fits inside the desktop workarea,
-				// or clamp proportionally to the available desktop workarea (below the top panel)
-				// without stretching or clipping off-screen.
 				const work = getDesktopWorkarea();
-				const workW = work.width;
-				const workH = work.height;
-				const maxAvailW = Math.max(420, workW - 24);
-				const maxAvailH = Math.max(320, workH - 24);
-				const maxGuestW = Math.max(320, maxAvailW - chromeW);
-				const maxGuestH = Math.max(240, maxAvailH - chromeH);
-				const fitScale = Math.min(1, maxGuestW / Math.max(1, guestW), maxGuestH / Math.max(1, guestH));
-				const fittedW = Math.round(guestW * fitScale);
-				const fittedH = Math.round(guestH * fitScale);
-				const targetW = Math.max(420, fittedW + chromeW);
-				const targetH = Math.max(320, fittedH + chromeH);
-
 				const parsedLeft = Number.parseFloat(winEl.style.left);
 				const parsedTop = Number.parseFloat(winEl.style.top);
-				const left = Number.isFinite(parsedLeft) ? parsedLeft : winEl.offsetLeft;
-				const top = Number.isFinite(parsedTop) ? parsedTop : winEl.offsetTop;
-				const clampWindowIntoWorkarea = (): void => {
-					const minLeft = work.left + 4;
-					const maxLeft = Math.max(minLeft, work.left + workW - targetW - 8);
-					const minTop = work.top + 4;
-					const maxTop = Math.max(minTop, work.top + workH - targetH - 4);
-					if (left < minLeft || left + targetW > work.left + workW) {
-						winEl.style.left = `${Math.min(Math.max(left, minLeft), maxLeft)}px`;
-					}
-					if (top < minTop || top + targetH > work.top + workH) {
-						winEl.style.top = `${Math.min(Math.max(top, minTop), maxTop)}px`;
-					}
-				};
+				const currentLeft = Number.isFinite(parsedLeft) ? parsedLeft : winEl.offsetLeft;
+				const currentTop = Number.isFinite(parsedTop) ? parsedTop : winEl.offsetTop;
 
-				if (winEl.offsetWidth === targetW && winEl.offsetHeight === targetH) {
-					clampWindowIntoWorkarea();
-					applyDisplayScale();
+				const bounds = computeClampedWindowBounds({
+					guestWidth: native.width,
+					guestHeight: native.height,
+					chromeWidth: chromeW,
+					chromeHeight: chromeH,
+					workarea: work,
+					scaleFactor: factor,
+					minWidth: 420,
+					minHeight: 320,
+					currentLeft,
+					currentTop,
+				});
+				lastAdjustClamped = bounds.clamped;
+
+				if (
+					winEl.offsetWidth === bounds.outerWidth &&
+					winEl.offsetHeight === bounds.outerHeight &&
+					Math.round(currentLeft) === bounds.left &&
+					Math.round(currentTop) === bounds.top
+				) {
+					applyDisplayScale(!bounds.clamped);
 					if (!isAuto) showStatus(`Adjusted window to ${native.width}x${native.height}`);
 					return;
 				}
 
 				adjustingWindowSize = true;
 				if (!isAuto) userResizedWindow = false;
-				winEl.style.width = `${targetW}px`;
-				winEl.style.height = `${targetH}px`;
+				winEl.style.width = `${bounds.outerWidth}px`;
+				winEl.style.height = `${bounds.outerHeight}px`;
+				winEl.style.left = `${bounds.left}px`;
+				winEl.style.top = `${bounds.top}px`;
 
-				// Keep window strictly inside the desktop workarea
-				clampWindowIntoWorkarea();
-
-				applyDisplayScale();
+				applyDisplayScale(!bounds.clamped);
 				lastObservedVpW = viewport.clientWidth;
 				lastObservedVpH = viewport.clientHeight;
+				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
+				adjustWindowRaf = window.requestAnimationFrame(() => {
+					adjustWindowRaf = 0;
+					adjustingWindowSize = false;
+					if (!closed) {
+						lastObservedVpW = viewport.clientWidth;
+						lastObservedVpH = viewport.clientHeight;
+						applyDisplayScale(!bounds.clamped);
+					}
+				});
+				if (!isAuto) showStatus(`Adjusted window to ${native.width}x${native.height}`);
+			};
+
+			const syncWindowToGuest = (isAuto = true): void => {
+				if (closed) return;
+				if (
+					!fullscreenMode &&
+					!seamlessMode &&
+					(!isAuto || (!windowHandle.isMaximized() && !userResizedWindow))
+				) {
+					adjustWindowSize(isAuto);
+				} else {
+					applyDisplayScale();
+				}
+			};
+
+			// Keep the VM window strictly inside the desktop workarea if the browser viewport shrinks.
+			const onHostWindowResize = (): void => {
+				if (closed || fullscreenMode || seamlessMode || windowHandle.isMaximized()) return;
+				const winEl = windowHandle.element;
+				if (isWindowInteractivelyMovingOrResizing(winEl)) return;
+				const work = getDesktopWorkarea();
+				const curW = winEl.offsetWidth;
+				const curH = winEl.offsetHeight;
+				const parsedLeft = Number.parseFloat(winEl.style.left);
+				const parsedTop = Number.parseFloat(winEl.style.top);
+				const curLeft = Number.isFinite(parsedLeft) ? parsedLeft : winEl.offsetLeft;
+				const curTop = Number.isFinite(parsedTop) ? parsedTop : winEl.offsetTop;
+				const overflows =
+					curW > work.width ||
+					curH > work.height ||
+					curLeft < work.left ||
+					curTop < work.top ||
+					curLeft + curW > work.left + work.width ||
+					curTop + curH > work.top + work.height;
+				if (!overflows) return;
+				if (!userResizedWindow) {
+					adjustWindowSize(true);
+					return;
+				}
+				const nextW = Math.min(curW, work.width);
+				const nextH = Math.min(curH, work.height);
+				const nextLeft = Math.round(
+					Math.min(work.left + Math.max(0, work.width - nextW), Math.max(work.left, curLeft))
+				);
+				const nextTop = Math.round(
+					Math.min(work.top + Math.max(0, work.height - nextH), Math.max(work.top, curTop))
+				);
+				adjustingWindowSize = true;
+				winEl.style.width = `${nextW}px`;
+				winEl.style.height = `${nextH}px`;
+				winEl.style.left = `${nextLeft}px`;
+				winEl.style.top = `${nextTop}px`;
+				applyDisplayScale();
 				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
 				adjustWindowRaf = window.requestAnimationFrame(() => {
 					adjustWindowRaf = 0;
@@ -2595,8 +2629,8 @@ export function launchVmRuntime(
 						applyDisplayScale();
 					}
 				});
-				if (!isAuto) showStatus(`Adjusted window to ${native.width}x${native.height}`);
 			};
+			window.addEventListener('resize', onHostWindowResize, { passive: true });
 
 			const applyChromeVisibility = (): void => {
 				const hideChrome = fullscreenMode || seamlessMode;
@@ -5365,7 +5399,7 @@ export function launchVmRuntime(
 											userResizedWindow = false;
 											lastGuestResizeW = 0;
 											lastGuestResizeH = 0;
-											applyDisplayScale();
+											syncWindowToGuest(true);
 											focusVmDisplay();
 										}
 									})
@@ -5390,7 +5424,7 @@ export function launchVmRuntime(
 							syncPauseOverlay();
 							syncLeds();
 							if (!osBootSplash?.isVisible() && !preBootCoverActive) {
-								applyDisplayScale();
+								syncWindowToGuest(true);
 							}
 							focusVmDisplay();
 							registerRunningVmDisk(vm, { session });
@@ -5466,7 +5500,7 @@ export function launchVmRuntime(
 							checkPreBootCoverReveal();
 							// Wait until splash/pre-boot cover is dismissed before updating display scale.
 							if (osBootSplash?.isVisible() || preBootCoverActive || splashPhase !== 'hidden') return;
-							applyDisplayScale();
+							syncWindowToGuest(true);
 						},
 						onStopped: () => {
 							if (closed) return;
@@ -5579,6 +5613,7 @@ export function launchVmRuntime(
 				window.removeEventListener('keydown', onWindowKeyDown, true);
 				window.removeEventListener('keyup', onWindowKeyUp, true);
 				window.removeEventListener('blur', onWindowBlur);
+				window.removeEventListener('resize', onHostWindowResize);
 				viewportResizeObserver.disconnect();
 				cursorStyleObserver.disconnect();
 				guestLayerObserver.disconnect();

@@ -3,6 +3,7 @@
 // render worker, and SharedArrayBuffer framebuffer/control/disk-sync rings, and bridges
 // control, telemetry, and streamed disk chunks over a MessagePort to the parent.
 import type { WispNetStats } from '../../dos/wispNet';
+import { computeGuestCanvasFit, getCrtDisplaySize } from './windowSizing';
 import {
 	CTRL_FRAME_SEQ,
 	CTRL_KEY_HEAD,
@@ -832,7 +833,10 @@ class VibeDosHostApp {
 		if (this.onCanvasPointerLeave) canvas.addEventListener('pointerleave', this.onCanvasPointerLeave);
 		if (this.onCanvasPointerMove) canvas.addEventListener('pointermove', this.onCanvasPointerMove);
 		if (this.onCanvasPointerDown) canvas.addEventListener('pointerdown', this.onCanvasPointerDown);
-		if (this.onCanvasPointerUp) canvas.addEventListener('pointerup', this.onCanvasPointerUp);
+		if (this.onCanvasPointerUp) {
+			canvas.addEventListener('pointerup', this.onCanvasPointerUp);
+			canvas.addEventListener('pointercancel', this.onCanvasPointerUp);
+		}
 		if (this.onCanvasContextMenu) canvas.addEventListener('contextmenu', this.onCanvasContextMenu);
 	}
 
@@ -1241,6 +1245,15 @@ class VibeDosHostApp {
 				this.postToWorker(
 					{ type: 'disk-chunk-prefetch', chunkIndex: msg.chunkIndex, data: msg.data },
 					[msg.data.buffer]
+				);
+				return;
+			}
+
+			case 'mic-pcm': {
+				if (!this.worker || !(msg.samples instanceof Int16Array) || msg.samples.length === 0) return;
+				this.postToWorker(
+					{ type: 'mic-pcm', samples: msg.samples, sampleRate: msg.sampleRate },
+					[msg.samples.buffer]
 				);
 				return;
 			}
@@ -2136,6 +2149,11 @@ class VibeDosHostApp {
 				return;
 			}
 
+			case 'mic-demand': {
+				this.postToParent({ type: 'mic-demand', active: msg.active });
+				return;
+			}
+
 			case 'mouse-status': {
 				this.guestMouseActive = msg.active;
 				this.guestRawCapture = Boolean(msg.rawCapture);
@@ -2605,7 +2623,9 @@ class VibeDosHostApp {
 			const geom = computeSeamlessDisplayGeometry(vpW, vpH, this.nativeWidth, this.nativeHeight);
 			return geom.isDynamicMatch ? 'fill' : 'contain';
 		}
-		return this.scaleMode === 'fill' ? 'fill' : 'contain';
+		if (this.scaleMode === 'fill') return 'fill';
+		const crt = getCrtDisplaySize(this.nativeWidth, this.nativeHeight);
+		return crt.aspectCorrected ? 'fill' : 'contain';
 	}
 
 	private applyViewportFit(): void {
@@ -2616,17 +2636,9 @@ class VibeDosHostApp {
 		const vpH = this.container.clientHeight || window.innerHeight || 400;
 		const rawW = Math.max(1, this.nativeWidth);
 		const rawH = Math.max(1, this.nativeHeight);
-		// Aspect-correct 200-line CGA/EGA modes (640x200 / 320x200 -> 640x400) and 320x240 -> 640x480
-		// so retro desktops never squash vertically.
-		let w = rawW;
-		let h = rawH;
-		if ((rawW === 640 || rawW === 320) && rawH === 200) {
-			w = 640;
-			h = 400;
-		} else if (rawW === 320 && rawH === 240) {
-			w = 640;
-			h = 480;
-		}
+		const crt = getCrtDisplaySize(rawW, rawH);
+		const w = crt.width;
+		const h = crt.height;
 
 		const applyCrispRendering = (appliedScale: number): void => {
 			if (this.shaderMode !== 'nearest') {
@@ -2643,6 +2655,8 @@ class VibeDosHostApp {
 			this.container.style.overflow = 'hidden';
 			this.container.style.alignItems = 'center';
 			this.container.style.justifyContent = 'center';
+			this.canvas.style.maxWidth = '100%';
+			this.canvas.style.maxHeight = '100%';
 			const geom = computeSeamlessDisplayGeometry(vpW, vpH, w, h);
 			if (geom.isDynamicMatch) {
 				this.canvas.style.objectFit = 'fill';
@@ -2653,57 +2667,44 @@ class VibeDosHostApp {
 			} else {
 				// Fixed-resolution guest (e.g. Windows 1.x/2.x/3.x or non-resized 640x480/800x600):
 				// preserve native aspect ratio centered inside the container without stretching.
-				this.canvas.style.objectFit = 'contain';
+				this.canvas.style.objectFit = crt.aspectCorrected ? 'fill' : 'contain';
 				this.canvas.style.aspectRatio = `${w} / ${h}`;
 				this.canvas.style.width = `${geom.renderedRect.width}px`;
 				this.canvas.style.height = `${geom.renderedRect.height}px`;
 				applyCrispRendering(geom.renderedRect.width / Math.max(1, rawW));
 			}
+			this.canvasRectCache = null;
 			this.renderVirtualCursorOverlay();
 			return;
 		}
 
+		const fit = computeGuestCanvasFit(vpW, vpH, rawW, rawH, this.scaleMode, this.fixedScale);
 		if (this.scaleMode === 'fill') {
 			this.container.style.overflow = 'hidden';
 			this.container.style.alignItems = 'center';
 			this.container.style.justifyContent = 'center';
 			this.canvas.style.objectFit = 'fill';
 			this.canvas.style.aspectRatio = '';
+			this.canvas.style.maxWidth = '100%';
+			this.canvas.style.maxHeight = '100%';
 			this.canvas.style.width = '100%';
 			this.canvas.style.height = '100%';
-			applyCrispRendering(Math.min(vpW / Math.max(1, rawW), vpH / Math.max(1, rawH)));
+			applyCrispRendering(fit.scale);
+			this.canvasRectCache = null;
 			this.renderVirtualCursorOverlay();
 			return;
 		}
 
-		this.canvas.style.objectFit = 'contain';
-		this.canvas.style.aspectRatio = `${w} / ${h}`;
-
-		if (this.scaleMode === 'fit') {
-			this.container.style.overflow = 'hidden';
-			this.container.style.alignItems = 'center';
-			this.container.style.justifyContent = 'center';
-			// Keep crisp 1:1 native guest pixels when the window is larger than the guest;
-			// only downscale if the guest exceeds the viewport. Never magnify/blur on maximize.
-			const factor = Math.min(1, vpW / w, vpH / h);
-			const cssW = Math.max(1, Math.min(vpW, Math.round(w * factor)));
-			const cssH = Math.max(1, Math.min(vpH, Math.round(h * factor)));
-			this.canvas.style.width = `${cssW}px`;
-			this.canvas.style.height = `${cssH}px`;
-			applyCrispRendering(cssW / Math.max(1, rawW));
-		} else {
-			const factor = Math.max(0.5, this.fixedScale || 1);
-			const allowScroll = factor > 1;
-			this.container.style.overflow = allowScroll ? 'auto' : 'hidden';
-			this.container.style.alignItems = allowScroll ? 'safe center' : 'center';
-			this.container.style.justifyContent = allowScroll ? 'safe center' : 'center';
-			const fitFactor = factor <= 1 ? Math.min(factor, vpW / w, vpH / h) : factor;
-			const cssW = Math.max(1, Math.round(w * fitFactor));
-			const cssH = Math.max(1, Math.round(h * fitFactor));
-			this.canvas.style.width = `${cssW}px`;
-			this.canvas.style.height = `${cssH}px`;
-			applyCrispRendering(cssW / Math.max(1, rawW));
-		}
+		this.canvas.style.objectFit = fit.objectFit;
+		this.canvas.style.aspectRatio = `${fit.crtWidth} / ${fit.crtHeight}`;
+		this.canvas.style.maxWidth = fit.allowScroll ? '' : '100%';
+		this.canvas.style.maxHeight = fit.allowScroll ? '' : '100%';
+		this.container.style.overflow = fit.allowScroll ? 'auto' : 'hidden';
+		this.container.style.alignItems = fit.allowScroll ? 'safe center' : 'center';
+		this.container.style.justifyContent = fit.allowScroll ? 'safe center' : 'center';
+		this.canvas.style.width = `${fit.cssWidth}px`;
+		this.canvas.style.height = `${fit.cssHeight}px`;
+		applyCrispRendering(fit.cssWidth / Math.max(1, rawW));
 		this.canvasRectCache = null;
 		this.renderVirtualCursorOverlay();
 	}
@@ -3293,6 +3294,10 @@ class VibeDosHostApp {
 	}
 
 	private attachDomListeners(): void {
+		this.container.addEventListener('scroll', () => {
+			this.canvasRectCache = null;
+		}, { passive: true });
+
 		const isInputActive = (): boolean => {
 			if (!this.running || this.paused || !this.worker) return false;
 			if (!this.keyboardEnabled) return false;
@@ -3560,9 +3565,24 @@ class VibeDosHostApp {
 				}
 				return;
 			}
+			// Keep pointermove and pointerup flowing while dragging guest scrollbars or windows near the canvas edge.
+			if (!this.isPointerLocked() && this.mouseIntegration) {
+				try {
+					this.canvas.setPointerCapture(event.pointerId);
+				} catch {
+					// Synthetic or non-capturable pointer event.
+				}
+			}
 			forwardMouse(event, 'down');
 		};
 		this.onCanvasPointerUp = (event: PointerEvent) => {
+			try {
+				if (this.canvas.hasPointerCapture(event.pointerId)) {
+					this.canvas.releasePointerCapture(event.pointerId);
+				}
+			} catch {
+				// Already released or synthetic event.
+			}
 			forwardMouse(event, 'up');
 		};
 		this.onCanvasContextMenu = (event: MouseEvent) => {
@@ -3575,7 +3595,23 @@ class VibeDosHostApp {
 			'wheel',
 			(event: WheelEvent) => {
 				if (!this.running || this.paused || !this.worker || !this.mouseEnabled) return;
-				if (!this.isPointerLocked() && !(this.mouseIntegration && this.pointerInsideVideo)) return;
+				if (!this.isPointerLocked()) {
+					if (!this.mouseIntegration) return;
+					if (!this.pointerInsideVideo) {
+						const rect = this.getCanvasRect();
+						if (rect.width <= 0 || rect.height <= 0) return;
+						const mapped = mapClientToGuestCoords(
+							event.clientX,
+							event.clientY,
+							rect,
+							this.nativeWidth,
+							this.nativeHeight,
+							this.getEffectiveFitMode()
+						);
+						if (!mapped.inside) return;
+						this.pointerInsideVideo = true;
+					}
+				}
 				event.preventDefault();
 				const unit = event.deltaMode === 1 ? 3 : event.deltaMode === 2 ? 1 : 100;
 				this.wheelRemainder += event.deltaY / unit;

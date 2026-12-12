@@ -657,10 +657,10 @@ class Element extends Node {
 	get scrollWidth() { const s = vn.scroll(this._id); return Math.round(s[6] ? s[2] : vn.rect(this._id)[2]); }
 	get scrollHeight() { const s = vn.scroll(this._id); return Math.round(s[6] ? s[3] : vn.rect(this._id)[3]); }
 	get scrollTop() { return vn.scroll(this._id)[1]; }
-	set scrollTop(v) { const s = vn.scroll(this._id); vn.setScroll(this._id, s[0], Number(v) || 0); }
+	set scrollTop(v) { const s = vn.scroll(this._id); vn.setScroll(this._id, s[0], Number(v) || 0); const n = vn.scroll(this._id); if (n[0] !== s[0] || n[1] !== s[1]) fire(this, new Event('scroll', { bubbles: false })); }
 	get scrollLeft() { return vn.scroll(this._id)[0]; }
-	set scrollLeft(v) { const s = vn.scroll(this._id); vn.setScroll(this._id, Number(v) || 0, s[1]); }
-	scrollTo(x, y) { if (typeof x === 'object' && x) { y = x.top ?? this.scrollTop; x = x.left ?? this.scrollLeft; } vn.setScroll(this._id, Number(x) || 0, Number(y) || 0); }
+	set scrollLeft(v) { const s = vn.scroll(this._id); vn.setScroll(this._id, Number(v) || 0, s[1]); const n = vn.scroll(this._id); if (n[0] !== s[0] || n[1] !== s[1]) fire(this, new Event('scroll', { bubbles: false })); }
+	scrollTo(x, y) { const s = vn.scroll(this._id); if (typeof x === 'object' && x) { y = x.top ?? s[1]; x = x.left ?? s[0]; } vn.setScroll(this._id, Number(x) || 0, Number(y) || 0); const n = vn.scroll(this._id); if (n[0] !== s[0] || n[1] !== s[1]) fire(this, new Event('scroll', { bubbles: false })); }
 	scroll(x, y) { this.scrollTo(x, y); }
 	scrollBy(x, y) { if (typeof x === 'object' && x) { y = x.top || 0; x = x.left || 0; } this.scrollTo(this.scrollLeft + (Number(x) || 0), this.scrollTop + (Number(y) || 0)); }
 	scrollIntoView() {
@@ -1472,11 +1472,11 @@ G.fetch = (input, init = {}) => {
 		const m = /^data:([^,]*?)(;base64)?,(.*)$/s.exec(url);
 		if (!m) return Promise.reject(new TypeError('bad data URL'));
 		const body = m[2] ? bytesFromB64(m[3]) : vn.utf8Encode(decodeURIComponent(m[3]));
-		return Promise.resolve(new Response(body, { headers: { 'content-type': m[1] || 'text/plain' }, url }));
+		return Promise.resolve(new Response(body, { headers: { 'content-type': m[1] || 'text/plain', 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'credentialless' }, url }));
 	}
 	if (url.startsWith('blob:')) {
 		const b = blobUrls.get(url);
-		return b ? Promise.resolve(new Response(b._b, { headers: { 'content-type': b.type }, url })) : Promise.reject(new TypeError('Failed to fetch'));
+		return b ? Promise.resolve(new Response(b._b, { headers: { 'content-type': b.type, 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'credentialless' }, url })) : Promise.reject(new TypeError('Failed to fetch'));
 	}
 	const abs = new URL(url, G.location.href);
 	// the page's own origin is the app root on disk
@@ -1501,6 +1501,8 @@ G.__vnFetchDone = (id, status, headers, body, error) => {
 	if (error != null) { p.reject(new TypeError('Failed to fetch: ' + error)); return; }
 	let h = {};
 	try { h = JSON.parse(headers); } catch {}
+	if (!h['cross-origin-opener-policy']) h['cross-origin-opener-policy'] = 'same-origin';
+	if (!h['cross-origin-embedder-policy']) h['cross-origin-embedder-policy'] = 'credentialless';
 	p.resolve(new Response(body || new Uint8Array(0), { status, headers: h, url: p.url }));
 };
 class XMLHttpRequest extends EventTarget {
@@ -1788,6 +1790,7 @@ Object.defineProperties(G, {
 	screenX: { value: 0, configurable: true, writable: true },
 	screenY: { value: 0, configurable: true, writable: true },
 	isSecureContext: { value: true, configurable: true },
+	crossOriginIsolated: { value: true, configurable: true },
 	origin: { value: ORIGIN, configurable: true },
 	closed: { value: false, configurable: true },
 	name: { value: '', configurable: true, writable: true },
@@ -1818,6 +1821,15 @@ G.navigator = {
 	serviceWorker: undefined,
 };
 G.alert = (m) => vn.print('alert', String(m));
+G.__vibeNativeHasHostApp = (cmd) => typeof vn.hasHostApp === 'function' ? Boolean(vn.hasHostApp(String(cmd || ''))) : false;
+G.__vibeNativeLaunchXfceApp = (cmd, args = [], env = {}) => {
+	if (typeof vn.launchXfceApp !== 'function') return { ok: false, error: 'host app bridge unavailable' };
+	try {
+		return JSON.parse(vn.launchXfceApp(String(cmd || ''), Array.isArray(args) ? args : [], env && typeof env === 'object' ? env : {}));
+	} catch (e) {
+		return { ok: false, error: String(e) };
+	}
+};
 G.confirm = (m) => { vn.print('confirm', String(m)); return true; };
 G.prompt = (m, d) => { vn.print('prompt', String(m)); return d ?? null; };
 G.open = () => null;

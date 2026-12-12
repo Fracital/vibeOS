@@ -1513,8 +1513,8 @@
 .vibebox-screen canvas:not(.vibebox-seamless-canvas):not(.vibebox-guest-window),
 .vibebox-canvas {
 	display: block;
-	width: 100% !important;
-	height: 100% !important;
+	width: 100%;
+	height: 100%;
 	max-width: 100%;
 	max-height: 100%;
 	object-fit: contain;
@@ -1525,16 +1525,16 @@
 }
 
 .vibebox-viewport.vibebox-scaled .vibebox-screen canvas:not(.vibebox-seamless-canvas):not(.vibebox-guest-window) {
-	width: 100% !important;
-	height: 100% !important;
+	width: 100%;
+	height: 100%;
 	max-width: 100%;
 	max-height: 100%;
 	object-fit: contain;
 }
 
 .vibebox-viewport.vibebox-stretch .vibebox-screen canvas:not(.vibebox-seamless-canvas):not(.vibebox-guest-window) {
-	width: 100% !important;
-	height: 100% !important;
+	width: 100%;
+	height: 100%;
 	max-width: 100%;
 	max-height: 100%;
 	object-fit: fill;
@@ -1549,12 +1549,12 @@
 
 /* Zero cursor-reversion spots inside VM viewport and screen container:
    every descendant inherits the guest cursor, and non-interactive overlays never catch pointer events. */
-.vibebox-viewport *,
-.vibebox-vm-viewport *,
-.vibebox-display *,
-.vibebox-screen *,
-#screen_container > *,
-#screen_container * {
+.vibebox-viewport *:not(canvas.vibebox-canvas),
+.vibebox-vm-viewport *:not(canvas.vibebox-canvas),
+.vibebox-display *:not(canvas.vibebox-canvas),
+.vibebox-screen *:not(canvas.vibebox-canvas),
+#screen_container > *:not(canvas.vibebox-canvas),
+#screen_container *:not(canvas.vibebox-canvas) {
 	cursor: inherit !important;
 }
 

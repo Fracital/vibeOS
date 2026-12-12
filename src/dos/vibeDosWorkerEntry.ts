@@ -531,10 +531,12 @@ export type VibeDosWorkerHostMessage =
 	| { type: 'vm-disk-info'; requestId: number }
 	| { type: 'vm-disk-read'; requestId: number; offset: number; length: number }
 	| { type: 'vm-disk-write'; requestId: number; offset: number; data: Uint8Array }
+	| { type: 'mic-pcm'; samples: Int16Array; sampleRate: number }
 	| VibeDosWorkerCommand;
 
 export type VibeDosWorkerOutMessage =
 	| { type: 'booted'; isShared: boolean; width: number; height: number; mode: number }
+	| { type: 'mic-demand'; active: boolean }
 	| { type: 'net-stats'; net: WispNetStats }
 	| { type: 'disk-read-chunk'; chunkIndex: number; prefetch?: number[] }
 	| {
@@ -741,6 +743,7 @@ export class VibeDosDedicatedWorker {
 	private cpuUserMicros = 0;
 	private cpuSysMicros = 0;
 	private lastFramePublishMs = 0;
+	private lastMicStepMs = 0;
 	private lastPublishedWidth = 0;
 	private lastPublishedHeight = 0;
 	private lastPublishedMode = -1;
@@ -782,6 +785,13 @@ export class VibeDosDedicatedWorker {
 
 			case 'disk-chunk-prefetch': {
 				this.remoteHdaDevice?.seedChunk(msg.chunkIndex, msg.data);
+				return;
+			}
+
+			case 'mic-pcm': {
+				if (this.machine && msg.samples instanceof Int16Array && msg.samples.length > 0) {
+					this.machine.audio.pushMicSamples(msg.samples, msg.sampleRate);
+				}
 				return;
 			}
 
@@ -1352,7 +1362,8 @@ export class VibeDosDedicatedWorker {
 				snapshotRaw = decompressVdsSnapshotBytes(msg.stateBytes);
 				snapshotMeta = inspectVdsSnapshotHeader(snapshotRaw);
 				if (!snapshotMeta.valid) snapshotMeta = null;
-			} catch {
+			} catch (err) {
+				console.warn('[vibedos] snapshot pre-decode failed:', err instanceof Error ? err.message : String(err));
 				snapshotRaw = null;
 				snapshotMeta = null;
 			}
@@ -1470,6 +1481,10 @@ export class VibeDosDedicatedWorker {
 			if (this.lastFdaBytes) {
 				machine.attachDiskImage(0x00, this.lastFdaBytes, false);
 			}
+			machine.audio.setOnMicDemandChange((active) => {
+				this.post({ type: 'mic-demand', active });
+			});
+			this.lastMicStepMs = 0;
 			if (this.lastHdbBytes && msg.bootDrive !== 0xE0) {
 				machine.attachDiskImage(0x81, this.lastHdbBytes, false);
 			}
@@ -1562,7 +1577,8 @@ export class VibeDosDedicatedWorker {
 					// a restored machine is past boot: its frames go out, and the page's own
 					// frame poll lifts a splash it may still show
 					this.setSplashHold(null);
-				} catch {
+				} catch (err) {
+					console.warn('[vibedos] snapshot restore failed, falling back to cold boot:', err instanceof Error ? err.message : String(err));
 					// Fall back cleanly to the cold-booted machine if snapshot decode, validation, or restore fails.
 					capturedInitialFrame = null;
 					machine.cpu.jit.aotCompileReachable(machine.cpu, { maxBlocks: 256, maxTimeMs: 24 });
@@ -2565,6 +2581,17 @@ export class VibeDosDedicatedWorker {
 
 			this.instructionCount += executed;
 			const tStep = performance.now();
+
+			if (this.machine.audio.isRecording()) {
+				const prevMs = this.lastMicStepMs > 0 ? this.lastMicStepMs : t0;
+				const elapsedSec = Math.max(0, Math.min(0.1, (tStep - prevMs) / 1000));
+				this.lastMicStepMs = tStep;
+				if (elapsedSec > 0) {
+					this.machine.audio.stepRecording(elapsedSec);
+				}
+			} else {
+				this.lastMicStepMs = 0;
+			}
 
 			this.maybePublishVideoFrame(tStep, false, halted, terminated, exitCode);
 			// nothing can point at the VM under the splash, and the status check scans guest RAM

@@ -5,6 +5,7 @@
 import { X64WasmJit } from './x64WasmJit.ts';
 import { vexExecute, legacyExecute, legacyClaims, type VexHost } from './vexExec.ts';
 import { X87MmxUnit, type X87MemAccess } from './x87Mmx.ts';
+import type { GuestCpu64, GuestKernelHle64, Reg64Id } from './guestKernelHle64.ts';
 
 export const MASK64 = 0xFFFFFFFFFFFFFFFFn;
 export const SIGN64 = 0x8000000000000000n;
@@ -1055,6 +1056,9 @@ export class X64Engine {
 	onCpuid: ((leaf: number, subleaf: number) => CpuidResult) | null;
 	onMsrRead: ((msrId: number) => bigint | null) | null;
 	onMsrWrite: ((msrId: number, value: bigint) => boolean) | null;
+	hle64: GuestKernelHle64 | null;
+	private currentInsnRip: bigint;
+	private readonly hle64Cpu: GuestCpu64;
 
 	// xmm: optional shared xmm register file, so a host engine that runs the 32-bit modes sees the
 	// same registers (it must exist before the JIT captures it)
@@ -1104,6 +1108,20 @@ export class X64Engine {
 		this.onCpuid = null;
 		this.onMsrRead = null;
 		this.onMsrWrite = null;
+		this.hle64 = null;
+		this.currentInsnRip = 0n;
+		this.hle64Cpu = {
+			getReg: (id: Reg64Id) => this.regs[id],
+			setReg: (id: Reg64Id, value: bigint) => {
+				this.regs[id] = value & MASK64;
+			},
+			getRip: () => this.rip,
+			setRip: (value: bigint) => {
+				this.rip = value & MASK64;
+			},
+			getCr3: () => this.cr3,
+			getCpl: () => this.cpl,
+		};
 
 		// Default to Long Mode active when constructed standalone; callers can configure CR0/EFER.
 		this.msr.efer = EFER_LME | EFER_LMA | EFER_SCE | EFER_NXE;
@@ -1717,6 +1735,18 @@ export class X64Engine {
 		this.halted = false;
 	}
 
+	private tryDispatchHle64Trap(): boolean {
+		const hle = this.hle64;
+		if (hle === null || !hle.isActive()) return false;
+		const postRip = this.rip;
+		this.rip = this.currentInsnRip;
+		if (hle.handleTrap(this.hle64Cpu)) {
+			return true;
+		}
+		this.rip = postRip;
+		return false;
+	}
+
 	step(): void {
 		if (this.halted) return;
 		if (
@@ -1728,6 +1758,7 @@ export class X64Engine {
 			this.syncMmu();
 		}
 		const startRip = this.rip;
+		this.currentInsnRip = startRip;
 		const tfBefore = (this.rflags & FLAG_TF) !== 0n;
 		try {
 			const { prefixes, opcode } = this.decodePrefixes();
@@ -2230,6 +2261,7 @@ export class X64Engine {
 			}
 			case 0xCC: {
 				// INT3
+				if (this.tryDispatchHle64Trap()) return;
 				this.deliverInterrupt(VEC_BP, undefined, true);
 				return;
 			}
@@ -3130,6 +3162,7 @@ export class X64Engine {
 			}
 			case 0x05: {
 				// SYSCALL
+				if (this.tryDispatchHle64Trap()) return;
 				if ((this.msr.efer & EFER_SCE) === 0n) throw new X64Fault(VEC_UD);
 				this.regs[REG_RCX] = this.rip;
 				this.regs[REG_R11] = this.rflags;
@@ -3175,7 +3208,11 @@ export class X64Engine {
 				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
 				return;
 			}
-			case 0x0B: throw new X64Fault(VEC_UD); // UD2
+			case 0x0B: {
+				// UD2
+				if (this.tryDispatchHle64Trap()) return;
+				throw new X64Fault(VEC_UD);
+			}
 			case 0x0D: // PREFETCHW / NOP
 			case 0x18: // PREFETCHNTA / PREFETCHT0 / PREFETCHT1 / PREFETCHT2
 			case 0x19:

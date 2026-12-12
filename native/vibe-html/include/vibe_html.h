@@ -74,6 +74,7 @@ int vibe_html_doc_render(uint8_t *px, int w, int h, int stride, float ox, float 
 // Input in device px of the page; GLFW button, action (1 press, 0 release, 2 repeat), key
 // codes and modifier bits (1 Shift, 2 Control, 4 Alt, 8 Super).
 void vibe_html_doc_mouse_move(double x, double y);
+void vibe_html_doc_mouse_leave(void);
 void vibe_html_doc_mouse_button(int button, int action, int mods);
 void vibe_html_doc_scroll(double dx, double dy);     // wheel clicks, positive dy = up
 void vibe_html_doc_key(int key, int scancode, int action, int mods);

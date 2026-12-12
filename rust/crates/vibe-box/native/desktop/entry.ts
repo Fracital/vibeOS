@@ -1,6 +1,6 @@
 // vibeOS desktop entry for vibeNative (vibebox native desktop): the same bootDesktop() that
-// src/pages/index.astro calls, in the lite variant (no wasm XFCE runtimes), without the page's
-// boot splash, which is not part of the desktop.
+// src/pages/index.astro calls, in the full native XFCE variant (with host Linux XFCE app
+// launching via __vibeNativeLaunchXfceApp), without the page's boot splash.
 import '../../../../../src/dom/page.css';
 import { bootDesktop } from '../../../../../src/dom/desktop';
 

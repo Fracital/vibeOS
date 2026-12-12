@@ -11,8 +11,11 @@ export type KnownCatalogOsId =
 	| 'freedos'
 	| 'msdos'
 	| 'win1'
+	| 'win2'
 	| 'win30'
 	| 'win31'
+	| 'winnt31'
+	| 'winnt351'
 	| 'win95'
 	| 'win98'
 	| 'winme'
@@ -23,6 +26,25 @@ export type KnownCatalogOsId =
 	| 'win81'
 	| 'win10'
 	| 'win11';
+
+export const ALL_WINDOWS_CATALOG_OS_IDS: readonly KnownCatalogOsId[] = [
+	'win1',
+	'win2',
+	'win30',
+	'win31',
+	'winnt31',
+	'winnt351',
+	'win95',
+	'win98',
+	'winme',
+	'winnt4',
+	'win2k',
+	'winxp',
+	'win7',
+	'win81',
+	'win10',
+	'win11',
+];
 
 export type CatalogOsId = KnownCatalogOsId | (string & {});
 
@@ -256,23 +278,36 @@ export interface ResolveCatalogAppOptions extends CatalogClientOptions {
 	allowFallback?: boolean;
 }
 
-const OS_FALLBACK_CHAINS: Readonly<Record<string, readonly string[]>> = {
-	freedos: ['msdos'],
-	msdos: ['freedos'],
-	win1: ['win30', 'win31'],
-	win30: ['win31', 'win1'],
-	win31: ['win30', 'win95'],
-	win95: ['win98', 'winme', 'win2k', 'winxp'],
-	win98: ['win95', 'winme', 'win2k', 'winxp'],
-	winme: ['win98', 'win95', 'win2k', 'winxp'],
-	winnt4: ['win2k', 'winxp', 'win7'],
-	win2k: ['winxp', 'winnt4', 'win7'],
-	winxp: ['win2k', 'win7', 'win10'],
-	win7: ['win81', 'win10', 'winxp', 'win2k'],
-	win81: ['win7', 'win10', 'winxp', 'win2k'],
-	win10: ['win11', 'win81', 'win7', 'winxp', 'win2k'],
-	win11: ['win10', 'win81', 'win7', 'winxp', 'win2k'],
+export const OS_FALLBACK_CHAINS: Readonly<Record<string, readonly string[]>> = {
+	freedos: ['msdos', 'drdos9'],
+	msdos: ['freedos', 'drdos9'],
+	drdos9: ['msdos', 'freedos'],
+	win1: ['win2', 'win30', 'win31', 'winnt31', 'winnt351', 'win95', 'win98', 'winme', 'winnt4', 'win2k', 'winxp', 'win7', 'win81', 'win10', 'win11'],
+	win101: ['win1', 'win2', 'win30', 'win31', 'winnt31', 'winnt351', 'win95', 'win98', 'winme', 'winnt4', 'win2k', 'winxp', 'win7', 'win81', 'win10', 'win11'],
+	win2: ['win30', 'win31', 'win1', 'winnt31', 'winnt351', 'win95', 'win98', 'winme', 'winnt4', 'win2k', 'winxp', 'win7', 'win81', 'win10', 'win11'],
+	win20: ['win2', 'win30', 'win31', 'win1', 'winnt31', 'winnt351', 'win95', 'win98', 'winme', 'winnt4', 'win2k', 'winxp', 'win7', 'win81', 'win10', 'win11'],
+	win30: ['win31', 'win2', 'win1', 'winnt31', 'winnt351', 'win95', 'win98', 'winme', 'winnt4', 'win2k', 'winxp', 'win7', 'win81', 'win10', 'win11'],
+	win31: ['win30', 'win2', 'win1', 'winnt31', 'winnt351', 'win95', 'win98', 'winme', 'winnt4', 'win2k', 'winxp', 'win7', 'win81', 'win10', 'win11'],
+	winnt31: ['winnt351', 'winnt4', 'win31', 'win30', 'win2k', 'win95', 'win98', 'winme', 'winxp', 'win7', 'win81', 'win10', 'win11', 'win2', 'win1'],
+	winnt351: ['winnt4', 'winnt31', 'win2k', 'win31', 'win30', 'win95', 'win98', 'winme', 'winxp', 'win7', 'win81', 'win10', 'win11', 'win2', 'win1'],
+	win95: ['win98', 'winme', 'win31', 'win30', 'winnt4', 'win2k', 'winxp', 'win7', 'win81', 'win10', 'win11', 'winnt351', 'winnt31', 'win2', 'win1'],
+	win98: ['win95', 'winme', 'win2k', 'winxp', 'winnt4', 'win31', 'win30', 'win7', 'win81', 'win10', 'win11', 'winnt351', 'winnt31', 'win2', 'win1'],
+	winme: ['win98', 'win95', 'win2k', 'winxp', 'winnt4', 'win7', 'win81', 'win10', 'win11', 'win31', 'win30', 'winnt351', 'winnt31', 'win2', 'win1'],
+	winnt4: ['win2k', 'winnt351', 'winxp', 'win98', 'win95', 'winme', 'win7', 'win81', 'win10', 'win11', 'winnt31', 'win31', 'win30', 'win2', 'win1'],
+	win2k: ['winxp', 'winnt4', 'win7', 'winme', 'win98', 'win95', 'win81', 'win10', 'win11', 'winnt351', 'winnt31', 'win31', 'win30', 'win2', 'win1'],
+	winxp: ['win2k', 'win7', 'win81', 'win10', 'win11', 'winme', 'win98', 'win95', 'winnt4', 'winnt351', 'winnt31', 'win31', 'win30', 'win2', 'win1'],
+	win7: ['win81', 'win10', 'win11', 'winxp', 'win2k', 'winnt4', 'winme', 'win98', 'win95', 'winnt351', 'winnt31', 'win31', 'win30', 'win2', 'win1'],
+	win81: ['win7', 'win10', 'win11', 'winxp', 'win2k', 'winnt4', 'winme', 'win98', 'win95', 'winnt351', 'winnt31', 'win31', 'win30', 'win2', 'win1'],
+	win10: ['win11', 'win81', 'win7', 'winxp', 'win2k', 'winnt4', 'winme', 'win98', 'win95', 'winnt351', 'winnt31', 'win31', 'win30', 'win2', 'win1'],
+	win11: ['win10', 'win81', 'win7', 'winxp', 'win2k', 'winnt4', 'winme', 'win98', 'win95', 'winnt351', 'winnt31', 'win31', 'win30', 'win2', 'win1'],
 };
+
+export function getOsFallbackChain(osId: CatalogOsId): readonly string[] {
+	const normalized = osId.trim().toLowerCase();
+	const explicit = OS_FALLBACK_CHAINS[normalized];
+	if (explicit) return explicit;
+	return ALL_WINDOWS_CATALOG_OS_IDS.filter((id) => id !== normalized);
+}
 
 const PACKAGE_DISPLAY_NAMES: Readonly<Record<CatalogPackageCategory, string>> = {
 	'fs-layout': 'Filesystem Layout',
@@ -363,8 +398,8 @@ export function clearWindowsCatalogCache(): void {
 
 export function inferOsFamily(osId: string): CatalogOsFamily {
 	const id = osId.toLowerCase();
-	if (id === 'freedos' || id === 'msdos') return 'dos';
-	if (id === 'win1' || id === 'win30' || id === 'win31') return 'win16';
+	if (id === 'freedos' || id === 'msdos' || id === 'drdos9') return 'dos';
+	if (id === 'win1' || id === 'win101' || id === 'win2' || id === 'win20' || id === 'win30' || id === 'win31') return 'win16';
 	if (id === 'win95' || id === 'win98' || id === 'winme') return 'win9x';
 	return 'winnt';
 }
@@ -1162,7 +1197,7 @@ function scoreBinaryMatch(
 	if (entryPath === query.exactLower) score += 20;
 	if (entry.arch === preferArch) score += 100;
 	// On 64-bit Windows editions, SysWOW64 holds the authentic 32-bit x86 binaries.
-	if (preferArch === 'x86' && entryPath.includes('syswow64/')) score += 15;
+	if (entry.arch === 'x86' && entryPath.includes('syswow64/')) score += 15;
 	if (entry.arch === 'x86' && preferArch !== 'x86') score += 5;
 	return score;
 }
@@ -1233,24 +1268,39 @@ export async function resolveCatalogAppForOs(
 		};
 	}
 
-	const fallbackEditions = new Set<string>(OS_FALLBACK_CHAINS[requestedOsId] ?? ['win10', 'win7', 'winxp', 'win2k']);
+	const fallbackEditions = new Set<string>(getOsFallbackChain(requestedOsId));
+	let availableEditions: Set<string> | null = null;
 	try {
 		const idx = await fetchWindowsCatalogIndex(options);
+		const editionKeys = Object.keys(idx.editions).map((k) => k.toLowerCase());
+		if (editionKeys.length > 0) {
+			availableEditions = new Set(editionKeys);
+		}
 		const matrixRow =
 			idx.compatibilityMatrix?.[query.withExeLower] ?? idx.compatibilityMatrix?.[query.baseNameLower];
 		if (matrixRow) {
 			for (const candidateOs of Object.keys(matrixRow)) {
-				if (candidateOs.toLowerCase() !== requestedOsId) {
-					fallbackEditions.add(candidateOs.toLowerCase());
+				const lower = candidateOs.toLowerCase();
+				if (lower !== requestedOsId) {
+					fallbackEditions.add(lower);
 				}
+			}
+		}
+		const requestedIsDos = inferOsFamily(requestedOsId) === 'dos';
+		for (const edKey of editionKeys) {
+			if (edKey === requestedOsId) continue;
+			if ((inferOsFamily(edKey) === 'dos') === requestedIsDos) {
+				fallbackEditions.add(edKey);
 			}
 		}
 	} catch {
 		// Index lookup is optional for fallback ordering.
 	}
 
+	let bestAnyArchFallback: { sourceOsId: string; entry: CatalogPeEntry } | null = null;
 	for (const candidateOs of fallbackEditions) {
 		if (candidateOs === requestedOsId) continue;
+		if (availableEditions && !availableEditions.has(candidateOs)) continue;
 		try {
 			const candidateCatalog = await fetchOsCatalog(candidateOs, options);
 			const match = findBestEntryInCatalog(candidateCatalog, query, preferArch);
@@ -1269,6 +1319,9 @@ export async function resolveCatalogAppForOs(
 					fallbackReason: reason,
 				};
 			}
+			if (match && !bestAnyArchFallback) {
+				bestAnyArchFallback = { sourceOsId: candidateOs, entry: match };
+			}
 		} catch {
 			// Skip editions that are not present on the catalog server.
 		}
@@ -1286,7 +1339,132 @@ export async function resolveCatalogAppForOs(
 		};
 	}
 
+	if (bestAnyArchFallback) {
+		const { sourceOsId, entry } = bestAnyArchFallback;
+		return {
+			requestedOsId,
+			sourceOsId,
+			appName: entry.name,
+			entry,
+			packageId: entry.packageId,
+			blobUrl: resolveCatalogBlobUrl(entry, options),
+			isFallback: true,
+			fallbackReason: `${requestedOsId} catalog does not ship ${query.withExeLower}; falling back to ${sourceOsId} (${entry.arch})`,
+		};
+	}
+
 	return null;
+}
+
+function isCatalogExecutableEntry(entry: CatalogPeEntry): boolean {
+	if (entry.isDll) return false;
+	const lower = (entry.name || entry.path).toLowerCase();
+	return lower.endsWith('.exe') || lower.endsWith('.com');
+}
+
+export async function listCatalogAppsForOs(
+	osId: CatalogOsId,
+	options: ResolveCatalogAppOptions = {},
+): Promise<ResolvedCatalogApp[]> {
+	const requestedOsId = osId.trim().toLowerCase();
+	const preferArch = options.preferArch ?? defaultArchForOs(requestedOsId);
+	const allowFallback = options.allowFallback ?? true;
+
+	const orderedEditions = new Set<string>([requestedOsId]);
+	let availableEditions: Set<string> | null = null;
+	if (allowFallback) {
+		for (const candidate of getOsFallbackChain(requestedOsId)) {
+			orderedEditions.add(candidate);
+		}
+		try {
+			const idx = await fetchWindowsCatalogIndex(options);
+			const editionKeys = Object.keys(idx.editions).map((k) => k.toLowerCase());
+			if (editionKeys.length > 0) {
+				availableEditions = new Set(editionKeys);
+			}
+			const requestedIsDos = inferOsFamily(requestedOsId) === 'dos';
+			for (const edKey of editionKeys) {
+				if ((inferOsFamily(edKey) === 'dos') === requestedIsDos) {
+					orderedEditions.add(edKey);
+				}
+			}
+		} catch {
+			// Index lookup is optional; fall back to probing orderedEditions directly.
+		}
+	}
+
+	interface AppCandidate {
+		sourceOsId: string;
+		entry: CatalogPeEntry;
+		tier: number;
+		orderIdx: number;
+		score: number;
+	}
+
+	const bestByApp = new Map<string, AppCandidate>();
+	let orderIdx = 0;
+
+	for (const candidateOs of orderedEditions) {
+		const isNative = candidateOs === requestedOsId;
+		if (!isNative && availableEditions && !availableEditions.has(candidateOs)) {
+			continue;
+		}
+		let catalog: OsCatalog;
+		try {
+			catalog = await fetchOsCatalog(candidateOs, options);
+		} catch {
+			continue;
+		}
+		const currentOrder = orderIdx++;
+		for (const entry of catalog.binaries) {
+			if (!isCatalogExecutableEntry(entry)) continue;
+			const key = entry.name.toLowerCase();
+			const query = normalizeAppQuery(entry.name);
+			const score = scoreBinaryMatch(entry, query, preferArch);
+			const exactArch = entry.arch === preferArch;
+			// Tier 0: native OS + preferred arch
+			// Tier 1: fallback OS + preferred arch
+			// Tier 2: native OS + any arch
+			// Tier 3: fallback OS + any arch
+			const tier = isNative ? (exactArch ? 0 : 2) : exactArch ? 1 : 3;
+			const prev = bestByApp.get(key);
+			const isBetter =
+				!prev ||
+				tier < prev.tier ||
+				(tier === prev.tier &&
+					(currentOrder < prev.orderIdx || (currentOrder === prev.orderIdx && score > prev.score)));
+			if (isBetter) {
+				bestByApp.set(key, {
+					sourceOsId: candidateOs,
+					entry,
+					tier,
+					orderIdx: currentOrder,
+					score,
+				});
+			}
+		}
+	}
+
+	const resolved: ResolvedCatalogApp[] = [];
+	for (const candidate of bestByApp.values()) {
+		const isFallback = candidate.sourceOsId !== requestedOsId;
+		resolved.push({
+			requestedOsId,
+			sourceOsId: candidate.sourceOsId,
+			appName: candidate.entry.name,
+			entry: candidate.entry,
+			packageId: candidate.entry.packageId,
+			blobUrl: resolveCatalogBlobUrl(candidate.entry, options),
+			isFallback,
+			...(isFallback
+				? {
+						fallbackReason: `${requestedOsId} catalog does not ship ${candidate.entry.name.toLowerCase()}; falling back to ${candidate.sourceOsId} (${candidate.entry.arch})`,
+					}
+				: {}),
+		});
+	}
+	resolved.sort((a, b) => a.appName.toLowerCase().localeCompare(b.appName.toLowerCase()));
+	return resolved;
 }
 
 export function identifyCatalogSoftwareInCatalog(

@@ -620,3 +620,53 @@ test('13. XP kernel sync survives active ClipCursor() sub-rect without dropping 
 	assert.equal(readI32(ram, addr), 249);
 	assert.equal(readI32(ram, addr + 4), 180);
 });
+
+test('14. Win2K kernel sync survives active ClipCursor() sub-rect and coordinate mapping locks 1:1 across letterbox/pillarbox/stretch', async () => {
+	const { computePaintedVideoRect, mapClientToGuestCoords } = await import('./mouseSync.ts');
+	const ram = new Uint8Array(0x200000);
+	const addr = 0x00120020;
+	const w = 1024;
+	const h = 768;
+	writeI32(ram, addr - 16, w);
+	writeI32(ram, addr - 12, h);
+	writeI32(ram, addr - 8, 0);
+	writeI32(ram, addr - 4, 0);
+	writeI32(ram, addr, 512);
+	writeI32(ram, addr + 4, 384);
+	writeI32(ram, addr + 24, 0xe0c08000 | 0);
+	writeI32(ram, addr + 28, 0xfefcf8f0 | 0);
+
+	const sync = new GuestKernelMouseSync({ scanIntervalMs: 0 });
+	const { machine } = fakeMachine(ram, w, h);
+	assert.equal(sync.apply(machine, 300, 200, 0), true);
+	assert.equal(sync.getTarget()?.kind, 'winnt-win32k');
+
+	// App calls ClipCursor({ left: 50, top: 50, right: 800, bottom: 600 }) on Win2K.
+	writeI32(ram, addr - 16, 800);
+	writeI32(ram, addr - 12, 600);
+	writeI32(ram, addr - 8, 50);
+	writeI32(ram, addr - 4, 50);
+	assert.equal(sync.apply(machine, 320, 240, 0), true);
+	assert.equal(sync.getTarget()?.addr, addr, 'Win2K target must remain active under ClipCursor()');
+	assert.equal(readI32(ram, addr), 319);
+	assert.equal(readI32(ram, addr + 4), 240);
+
+	// Verify 1:1 coordinate lock across letterboxed, pillarboxed, and stretched canvases.
+	const cases = [
+		{ name: 'pillarboxed 4:3 in 16:9', rect: { left: 100, top: 50, width: 1280, height: 720 }, w: 800, h: 600, fit: 'contain' },
+		{ name: 'letterboxed 16:9 in 4:3', rect: { left: 20, top: 40, width: 800, height: 600 }, w: 1280, h: 720, fit: 'contain' },
+		{ name: 'stretched 4:3 in 16:9', rect: { left: 0, top: 0, width: 1280, height: 720 }, w: 800, h: 600, fit: 'fill' },
+		{ name: 'EGA 640x350 in 1.5x DPR scaled rect', rect: { left: 10.5, top: 20.5, width: 960, height: 525 }, w: 640, h: 350, fit: 'contain' },
+	];
+	for (const c of cases) {
+		const painted = computePaintedVideoRect(c.rect, c.w, c.h, c.fit);
+		for (const [gx, gy] of [[0, 0], [Math.floor(c.w / 2), Math.floor(c.h / 2)], [c.w - 1, c.h - 1]]) {
+			const cx = painted.left + ((gx + 0.5) / c.w) * painted.width;
+			const cy = painted.top + ((gy + 0.5) / c.h) * painted.height;
+			const mapped = mapClientToGuestCoords(cx, cy, c.rect, c.w, c.h, c.fit);
+			assert.equal(mapped.inside, true, `${c.name} (${gx},${gy}) must be inside`);
+			assert.equal(mapped.x, gx, `${c.name} X mismatch`);
+			assert.equal(mapped.y, gy, `${c.name} Y mismatch`);
+		}
+	}
+});

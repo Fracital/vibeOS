@@ -149,7 +149,18 @@ fn run(args: &[String]) -> Result<(), String> {
 		if s.extension().map(|e| e == "ts" || e == "tsx").unwrap_or(false) {
 			let stem = s.file_stem().unwrap().to_string_lossy().into_owned();
 			let out = bundle_dir().join(format!("{stem}.js"));
-			ensure_bundle(&s, &out, &[])?;
+			let is_desktop = s.ends_with("native/desktop/entry.ts");
+			let extra: Vec<String> = if is_desktop {
+				vec![
+					"--define".into(),
+					"__VIBEOS_NATIVE__=true".into(),
+					"--define".into(),
+					"import.meta.env.PUBLIC_VIBEOS_VARIANT=\"full\"".into(),
+				]
+			} else {
+				Vec::new()
+			};
+			ensure_bundle(&s, &out, &extra)?;
 			let sheet = out.with_extension("css");
 			if std::fs::metadata(&sheet).map(|m| m.len() > 0).unwrap_or(false) {
 				css.push(format!("file://{}", sheet.display()));

@@ -650,6 +650,32 @@ impl Hle64Cpu for MockCpu64 {
     }
 }
 
+impl Hle64Cpu for vibe_cpu::Cpu {
+    fn get_reg(&self, reg: Reg64) -> u64 {
+        self.gpr[reg as usize]
+    }
+
+    fn set_reg(&mut self, reg: Reg64, value: u64) {
+        self.gpr[reg as usize] = value;
+    }
+
+    fn get_rip(&self) -> u64 {
+        self.rip
+    }
+
+    fn set_rip(&mut self, value: u64) {
+        self.rip = value;
+    }
+
+    fn get_cr3(&self) -> u64 {
+        self.sys.cr3
+    }
+
+    fn get_cpl(&self) -> u8 {
+        self.sys.cpl
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hle64Action {
     Return(u64),
@@ -803,6 +829,8 @@ pub fn trap_key(module_name: &str, export_name: &str) -> String {
     format!("{}!{}", normalize_module_name(module_name), export_name)
 }
 
+pub type Hle64Bridge = Hle64TrapTable;
+
 pub struct Hle64TrapTable {
     pub trap_opcode: Vec<u8>,
     pub qpc_frequency_hz: u64,
@@ -810,6 +838,7 @@ pub struct Hle64TrapTable {
     pub max_boot_sleep_ms: u64,
     pub max_debug_log_entries: usize,
     qpc_counter: u64,
+    active_trap_count: usize,
     specs: HashMap<String, (Win11TrapKind, bool)>,
     traps_by_va: HashMap<u64, Hle64TrapEntry>,
     debug_log: VecDeque<DebugPrintRecord64>,
@@ -830,6 +859,7 @@ impl Hle64TrapTable {
             max_boot_sleep_ms: 5000,
             max_debug_log_entries: 256,
             qpc_counter: 1000,
+            active_trap_count: 0,
             specs: HashMap::new(),
             traps_by_va: HashMap::new(),
             debug_log: VecDeque::new(),
@@ -921,6 +951,17 @@ impl Hle64TrapTable {
         );
     }
 
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.active_trap_count > 0
+    }
+
+    pub fn clear_without_restore(&mut self) {
+        self.traps_by_va.clear();
+        self.active_trap_count = 0;
+        self.debug_log.clear();
+    }
+
     pub fn debug_log(&self) -> &VecDeque<DebugPrintRecord64> {
         &self.debug_log
     }
@@ -982,6 +1023,7 @@ impl Hle64TrapTable {
                 active: true,
             },
         );
+        self.active_trap_count += 1;
         true
     }
 
@@ -1036,6 +1078,7 @@ impl Hle64TrapTable {
             phys.write_phys_bytes(entry.pa, &entry.original_bytes);
             phys.note_code_write(entry.pa, entry.original_bytes.len());
             entry.active = false;
+            self.active_trap_count = self.active_trap_count.saturating_sub(1);
         }
         true
     }
@@ -1063,6 +1106,13 @@ impl Hle64TrapTable {
             && rip == t.va.wrapping_add(t.trap_bytes.len() as u64)
         {
             return Some(prev);
+        }
+        let prev_int3 = rip.wrapping_sub(1);
+        if let Some(t) = self.traps_by_va.get(&prev_int3)
+            && t.active
+            && t.trap_bytes.first() == Some(&0xCC)
+        {
+            return Some(prev_int3);
         }
         None
     }
@@ -1585,5 +1635,58 @@ mod tests {
             read_va_bytes(&ram, pt.cr3, ntos + 0x1010, 2, TranslateOptions64::default()).unwrap(),
             vec![0x48, 0x83]
         );
+    }
+
+    #[test]
+    fn vibe_cpu_hle64_bridge_dispatch() {
+        let mut ram = FlatRam64::new(0x10_0000);
+        let mut pt = PtBuilder::new(0x1_0000);
+        let code_va = 0xFFFF_F800_0100_0000u64;
+        let stack_va = 0xFFFF_F800_0200_0000u64;
+        let data_va = 0xFFFF_F800_0300_0000u64;
+        pt.map_4k(&mut ram, code_va, 0x4_0000, PTE_PRESENT | PTE_WRITABLE);
+        pt.map_4k(&mut ram, stack_va, 0x5_0000, PTE_PRESENT | PTE_WRITABLE);
+        pt.map_4k(&mut ram, data_va, 0x6_0000, PTE_PRESENT | PTE_WRITABLE);
+
+        let mut bridge = Hle64Bridge::new().with_opcode(&TRAP_OPCODE_INT3_NOP);
+        assert!(!bridge.is_active());
+
+        let trap_va = code_va + 0x100;
+        assert!(bridge.install_trap_at_va(
+            &mut ram,
+            trap_va,
+            pt.cr3,
+            "ntoskrnl.exe",
+            "KeQueryPerformanceCounter",
+            Win11TrapKind::KeQueryPerformanceCounter,
+            false,
+        ));
+        assert!(bridge.is_active());
+
+        let mut cpu = vibe_cpu::Cpu::new(vibe_cpu::Mode::Bits64);
+        cpu.sys.cr3 = pt.cr3;
+        cpu.sys.cpl = 0;
+        let rsp = stack_va + 0x800;
+        let ret_rip = code_va + 0x500;
+        assert!(write_va_u64(
+            &mut ram,
+            pt.cr3,
+            rsp,
+            ret_rip,
+            TranslateOptions64::default(),
+        ));
+        cpu.gpr[Reg64::Rsp as usize] = rsp;
+        cpu.gpr[Reg64::Rcx as usize] = data_va + 0x40;
+        cpu.rip = trap_va;
+
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.rip, ret_rip);
+        assert_eq!(cpu.gpr[Reg64::Rsp as usize], rsp + 8);
+        assert_eq!(cpu.gpr[Reg64::Rax as usize], 1100);
+        assert_eq!(read_va_u64(&ram, pt.cr3, data_va + 0x40), Some(DEFAULT_QPC_FREQUENCY_HZ));
+        assert_eq!(bridge.telemetry().total_hits, 1);
+
+        assert!(bridge.uninstall_trap(&mut ram, trap_va));
+        assert!(!bridge.is_active());
     }
 }

@@ -67,7 +67,9 @@ export function inspectVdsSnapshotHeader(raw: ArrayBuffer | Uint8Array): VdsSnap
 		};
 	}
 	try {
-		const metaText = new TextDecoder().decode(bytes.subarray(12, 12 + metaLen));
+		const isResizable = Boolean((bytes.buffer as { resizable?: boolean }).resizable);
+		const metaView = isResizable ? bytes.slice(12, 12 + metaLen) : bytes.subarray(12, 12 + metaLen);
+		const metaText = new TextDecoder().decode(metaView);
 		const meta = JSON.parse(metaText) as {
 			memory?: { ramSize?: number };
 			machine?: { cpuCount?: number };

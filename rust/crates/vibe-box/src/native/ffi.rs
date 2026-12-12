@@ -70,6 +70,7 @@ unsafe extern "C" {
 	pub fn vibe_html_doc_wants_frame() -> c_int;
 	pub fn vibe_html_doc_render(px: *mut u8, w: c_int, h: c_int, stride: c_int, ox: c_float, oy: c_float) -> c_int;
 	pub fn vibe_html_doc_mouse_move(x: f64, y: f64);
+	pub fn vibe_html_doc_mouse_leave();
 	pub fn vibe_html_doc_mouse_button(button: c_int, action: c_int, mods: c_int);
 	pub fn vibe_html_doc_scroll(dx: f64, dy: f64);
 	pub fn vibe_html_doc_key(key: c_int, scancode: c_int, action: c_int, mods: c_int);

@@ -662,6 +662,35 @@ static float lh_scrollbar_width(void *user, lxb_dom_node_t *node, float default_
     return w;
 }
 
+static float lh_scrollbar_min_thumb(void *user, lxb_dom_node_t *node, int vertical, float default_min)
+{
+    Engine *g = user;
+    if (!node) return default_min;
+    const HtmlElem e = dom_node_elem(g->dom, node);
+    if (!e) return default_min;
+    CssComputed thumb;
+    if (!cascade_pseudo_computed(g->dom, e, CSS_PE_SCROLLBAR_THUMB, &thumb)) return default_min;
+    const CssLength *len = vertical ? &thumb.min_height : &thumb.min_width;
+    if (len->kind == CSS_LEN_VALUE && len->pct == 0.0f && len->px > 0.0f) return len->px;
+    return default_min;
+}
+
+static CssColor scrollbar_part_color(const CssComputed *part, CssColor fallback)
+{
+    CssColor c = paint_resolve_color(part->background_color, part);
+    if (c.a > 0) return c;
+    for (int i = 0; i < (int) part->bg_layer_count; i++) {
+        const CssImage *img = &part->bg_layers[i].image;
+        if (img->kind == CSS_IMAGE_GRADIENT && img->gradient.stop_count > 0) {
+            const int mid = img->gradient.stop_count / 2;
+            CssColor gc = paint_resolve_color(img->gradient.stops[mid].color, part);
+            if (gc.a > 0) return gc;
+        }
+        if (img->kind != CSS_IMAGE_NONE) return fallback;
+    }
+    return c;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Paint hooks                                                                */
 /* ------------------------------------------------------------------------- */
@@ -685,13 +714,13 @@ static int paint_scrollbar_style_hook(void *user, const Box *box, PaintScrollbar
     paint_scrollbar_defaults(st);
     if (nb && bar.width.kind == CSS_LEN_VALUE) st->width = bar.width.px;
     if (nt) {
-        st->track_color = paint_resolve_color(track.background_color, &track);
+        st->track_color = scrollbar_part_color(&track, st->track_color);
         st->track_radius = resolve_radius(&track.border_radius[0], st->width);
         st->track_shadow = track.box_shadow;
         st->track_shadow_count = track.box_shadow_count;
     }
     if (nh) {
-        st->thumb_color = paint_resolve_color(thumb.background_color, &thumb);
+        st->thumb_color = scrollbar_part_color(&thumb, st->thumb_color);
         st->thumb_radius = resolve_radius(&thumb.border_radius[0], st->width);
         st->thumb_shadow = thumb.box_shadow;
         st->thumb_shadow_count = thumb.box_shadow_count;
@@ -1677,12 +1706,14 @@ static int eh_elem_rect(void *user, HtmlElem e, HtmlRect *out)
 static int eh_scroll_info(void *user, Box *box, EvScrollInfo *out)
 {
     Engine *g = user;
+    engine_flush_layout(g);
     return g->ev_base.scroll_info(g->ev_base.user, box, out);
 }
 
 static int eh_scrollbar(void *user, Box *box, int vertical, float x, float y, EvScrollbar *out)
 {
     Engine *g = user;
+    engine_flush_layout(g);
     return g->ev_base.scrollbar(g->ev_base.user, box, vertical, x, y, out);
 }
 
@@ -2525,6 +2556,7 @@ static Engine *engine_create(const char *ui_dir, const char *page, const int wid
     g->lctx.image_error = lh_image_error;
     g->lctx.video_size = lh_video_size;
     g->lctx.scrollbar_width = lh_scrollbar_width;
+    g->lctx.scrollbar_min_thumb_for = lh_scrollbar_min_thumb;
     g->lctx.widget_size = lh_widget_size;
     g->lctx.base_url = g->page;
     g->lctx.relaxed_boundaries = 1;
@@ -3077,6 +3109,13 @@ void html_ui_backend_mouse_move(const double x, const double y)
     events_mouse_move(&g->events, g->mouse_x, g->mouse_y);
     if (g->widgets) widgets_pointer_moved(g->widgets, g->mouse_x, g->mouse_y);
     sel_drag_to(g, g->mouse_x, g->mouse_y);
+}
+
+void html_ui_backend_mouse_leave(void)
+{
+    Engine *g = g_engine;
+    if (!g) return;
+    events_mouse_leave(&g->events);
 }
 
 void html_ui_backend_mouse_button(const int glfw_button, const int glfw_action, const int mods)

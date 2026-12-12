@@ -89,6 +89,9 @@ typedef struct LayoutCtx {
     /* Width of the custom scrollbar for a scroll container (the
      * ::-webkit-scrollbar width).  NULL: scrollbar_default_w. */
     float (*scrollbar_width)(void *user, lxb_dom_node_t *node, float default_w);
+    /* Minimum thumb length for a scroll container (::-webkit-scrollbar-thumb
+     * min-height / min-width).  NULL: scrollbar_min_thumb. */
+    float (*scrollbar_min_thumb_for)(void *user, lxb_dom_node_t *node, int vertical, float default_min);
     /* Form-control intrinsic CONTENT-box size (<input>, <select>) from the
      * author font; the engine binds widgets_intrinsic_size().  Return 0 to
      * fall back to the ua_* constants below.  May be NULL. */

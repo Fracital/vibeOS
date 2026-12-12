@@ -56,6 +56,7 @@ import {
 	splitMouseDelta,
 } from './mouseSync';
 import { GuestKernelHle } from './guestKernelHle';
+import { GuestKernelHle64, type GuestPhysMemory64, type Hle64Telemetry } from './guestKernelHle64';
 import { detectGuestKernelMouse } from './guestMouseSync';
 import { probeBootDisk, type BootDiskProbe } from './bootDiskProbe';
 import { ntDirectBootFromDisk, type NtDirectBootOutcome } from './ntDirectBootDisk';
@@ -194,6 +195,7 @@ export class VibeDosMachine {
 	readonly bios: PcBios;
 	readonly dos: DosKernel;
 	readonly guestKernelHle: GuestKernelHle;
+	readonly guestKernelHle64: GuestKernelHle64;
 
 	// Optional SMP AP worker hook: when true, real Web Worker threads execute APs 1..externalApWorkerCount.
 	externalApWorkers = false;
@@ -465,6 +467,36 @@ export class VibeDosMachine {
 		this.dos = new DosKernel(this.memory, this.bios);
 		this.bios.attachDosExtenders(this.dosExtenders);
 		this.guestKernelHle = new GuestKernelHle(this.memory, { enabled: options?.guestKernelHle ?? false, win32k: { lfb: this.svga } });
+		const phys64: GuestPhysMemory64 = {
+			size: this.memory.ramSize,
+			readPhysBytes: (pa: bigint, out: Uint8Array): boolean => {
+				const start = Number(pa);
+				if (pa < 0n || !Number.isSafeInteger(start) || start + out.length > this.memory.ramSize) {
+					return false;
+				}
+				out.set(this.memory.ram.subarray(start, start + out.length));
+				return true;
+			},
+			writePhysBytes: (pa: bigint, data: Uint8Array): boolean => {
+				const start = Number(pa);
+				if (pa < 0n || !Number.isSafeInteger(start) || start + data.length > this.memory.ramSize) {
+					return false;
+				}
+				this.memory.ram.set(data, start);
+				return true;
+			},
+			noteCodeWrite: (_pa: bigint, _len: number): void => {
+				this.cpu.x64.jit.clearCache();
+				for (const ap of this.apCpus) {
+					ap.x64.jit.clearCache();
+				}
+			},
+		};
+		this.guestKernelHle64 = new GuestKernelHle64(phys64);
+		this.cpu.x64.hle64 = this.guestKernelHle64;
+		for (const ap of this.apCpus) {
+			ap.x64.hle64 = this.guestKernelHle64;
+		}
 
 		if (options?.hdaBytes) {
 			this.attachHda(options.hdaBytes);
@@ -693,6 +725,7 @@ export class VibeDosMachine {
 		this.hltWarper.reset();
 		this.vmmDev.reset();
 		this.guestKernelHle.onReset();
+		this.guestKernelHle64.onReset();
 		this.guestTimeNs = 0;
 		this.rtcWarpAccumNs = 0;
 		for (let i = 0; i < this.apCpus.length; i++) {
@@ -1522,15 +1555,22 @@ export class VibeDosMachine {
 		this.rtcWarpAccumNs = meta.rtcWarpAccumNs ?? 0;
 	}
 
+	getHle64Stats(): Hle64Telemetry {
+		return this.guestKernelHle64.getTelemetry();
+	}
+
 	saveState(): Uint8Array {
 		// snapshots never carry HLE trap bytes, so they restore on machines without the layer
-		return this.guestKernelHle.withUnpatched(() => saveVibeDosSnapshot(this));
+		return this.guestKernelHle.withUnpatched(() =>
+			this.guestKernelHle64.withUnpatched(() => saveVibeDosSnapshot(this)),
+		);
 	}
 
 	restoreState(buf: Uint8Array): void {
 		this.resetRequested = false;
 		restoreVibeDosSnapshot(this, buf);
 		this.guestKernelHle.onRestore();
+		this.guestKernelHle64.onRestore();
 		// Older Win98/WinME snapshots were saved before INT 15h AH=C2h enabled 8042 aux/IRQ12,
 		// leaving VMOUSE.VXD hooked on IRQ12 while auxEnabled/auxReporting remained false.
 		if (

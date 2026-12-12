@@ -109,6 +109,8 @@ int layout_scrollbar(const LayoutTree *tree, const Box *b, int vertical, LayoutS
 {
     if (!b || !(b->flags & BOXF_SCROLL_CONTAINER)) return 0;
     float min_thumb = tree && tree->ctx ? tree->ctx->scrollbar_min_thumb : 0.0f;
+    if (tree && tree->ctx && tree->ctx->scrollbar_min_thumb_for && b->node)
+        min_thumb = tree->ctx->scrollbar_min_thumb_for(tree->ctx->user, b->node, vertical, min_thumb);
     memset(out, 0, sizeof(*out));
     if (vertical) {
         if (b->scrollbar_w <= 0) return 0;

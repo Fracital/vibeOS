@@ -14,6 +14,7 @@ import {
 	vibeBoxStore,
 } from './model';
 import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from './snapshotGuard';
+import { BrowserMicCapture } from './micCapture';
 import { createBootTrace, type VmBootTrace } from './vmBootTrace';
 import {
 	extentMapVersion,
@@ -988,6 +989,8 @@ export class VibeDosSession implements VmSession {
 	private mouseIntegration = true;
 	private pointerLocked = false;
 	private audioMuted = false;
+	private guestMicDemanded = false;
+	private readonly micCapture: BrowserMicCapture;
 	private cableConnected = false;
 	private startedAt: number | null = null;
 	private instructionCount = 0;
@@ -1035,6 +1038,26 @@ export class VibeDosSession implements VmSession {
 		this.processMeta = processMeta;
 		this.audioMuted = !config.audioEnabled;
 		this.cableConnected = Boolean(config.adapters[0]?.enabled && config.adapters[0]?.cableConnected);
+		this.micCapture = new BrowserMicCapture({
+			onPcm: (samples, sampleRate) => {
+				if (!this.port || this.paused || this.audioMuted || this.destroyed) return;
+				this.postToRunner({ type: 'mic-pcm', samples, sampleRate }, [samples.buffer]);
+			},
+		});
+	}
+
+	private syncMicCaptureState(): void {
+		const shouldRun =
+			this.guestMicDemanded &&
+			!this.paused &&
+			!this.audioMuted &&
+			!this.destroyed &&
+			this.port !== null;
+		if (shouldRun) {
+			void this.micCapture.start();
+		} else {
+			this.micCapture.stop();
+		}
 	}
 
 	getHostPid(): number | null {
@@ -1835,6 +1858,8 @@ export class VibeDosSession implements VmSession {
 	}
 
 	private teardownRunner(): void {
+		this.guestMicDemanded = false;
+		this.micCapture.stop();
 		this.uninstallParentKeyboardBridge();
 		this.uninstallSeamlessResizeListener();
 		this.lastSentGuestResize = null;
@@ -2318,6 +2343,12 @@ export class VibeDosSession implements VmSession {
 				return;
 			}
 
+			case 'mic-demand': {
+				this.guestMicDemanded = msg.active;
+				this.syncMicCaptureState();
+				return;
+			}
+
 			case 'focus-request': {
 				this.focused = true;
 				this.keyboardEnabled = true;
@@ -2398,6 +2429,7 @@ export class VibeDosSession implements VmSession {
 		if (!this.port || this.paused) return;
 		this.paused = true;
 		this.running = false;
+		this.syncMicCaptureState();
 		this.postToRunner({ type: 'pause' });
 		vibeBoxStore.setState(this.vmId, 'paused');
 	}
@@ -2406,12 +2438,15 @@ export class VibeDosSession implements VmSession {
 		if (!this.port || this.destroyed) return;
 		this.paused = false;
 		this.running = true;
+		this.syncMicCaptureState();
 		this.postToRunner({ type: 'resume' });
 		vibeBoxStore.setState(this.vmId, 'running');
 	}
 
 	reset(): void {
 		if (this.destroyed || !this.port) return;
+		this.guestMicDemanded = false;
+		this.syncMicCaptureState();
 		this.instructionCount = 0;
 		this.paused = false;
 		this.running = true;
@@ -2511,6 +2546,7 @@ export class VibeDosSession implements VmSession {
 
 	setAudioMuted(muted: boolean): void {
 		this.audioMuted = muted;
+		this.syncMicCaptureState();
 	}
 
 	setCableConnected(connected: boolean): void {

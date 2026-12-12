@@ -43,6 +43,7 @@ use crate::svga::Svga;
 use crate::usb_tablet::UsbTablet;
 use crate::vbox_vmmdev::VBoxVmmDev;
 use crate::vga::Vga;
+use crate::hle64::{GuestPhysMem64, Hle64Bridge, Hle64Telemetry};
 use crate::win32k_hle::{Win32kHle, CB_GUEST_HLE};
 
 pub use vibe_cpu::{CS, DS, ES, FS, GS, SS};
@@ -800,12 +801,54 @@ impl Bus for Hw {
 	}
 }
 
+impl GuestPhysMem64 for Hw {
+	fn size(&self) -> usize {
+		self.ram.len()
+	}
+
+	fn read_phys_bytes(&self, pa: u64, out: &mut [u8]) -> bool {
+		let Ok(start) = usize::try_from(pa) else {
+			return false;
+		};
+		let Some(end) = start.checked_add(out.len()) else {
+			return false;
+		};
+		if end > self.ram.len() {
+			return false;
+		}
+		out.copy_from_slice(&self.ram[start..end]);
+		true
+	}
+
+	fn write_phys_bytes(&mut self, pa: u64, data: &[u8]) -> bool {
+		let Ok(start) = usize::try_from(pa) else {
+			return false;
+		};
+		let Some(end) = start.checked_add(data.len()) else {
+			return false;
+		};
+		if end > self.ram.len() {
+			return false;
+		}
+		self.ram[start..end].copy_from_slice(data);
+		true
+	}
+
+	fn note_code_write(&mut self, pa: u64, len: usize) {
+		if len > 0 {
+			Hw::note_code_write(self, pa, len);
+		}
+	}
+}
+
 /// The CPU's view: hardware plus the BIOS reached through `FE 38 id` traps.
 pub struct Board {
 	pub hw: Hw,
 	pub bios: Bios,
 	/// win32k.sys entry points run as host code (`FE 38 C0`, see win32k_hle.rs)
 	pub win32k: Win32kHle,
+	/// 64-bit live in-VM HLE trap bridge (see hle64.rs)
+	pub hle64: Hle64Bridge,
 }
 
 impl Bus for Board {
@@ -914,6 +957,9 @@ impl Bus for Board {
 	fn callback(&mut self, cpu: &mut Cpu, id: u8) -> bool {
 		if id == CB_GUEST_HLE && self.win32k.enabled {
 			return self.win32k.callback(cpu, &mut self.hw);
+		}
+		if self.hle64.is_active() && cpu.mode == Mode::Bits64 && self.hle64.handle_trap(cpu, &mut self.hw) {
+			return true;
 		}
 		self.bios.callback(cpu, &mut self.hw, id)
 	}
@@ -1450,7 +1496,7 @@ impl Machine {
 		let now = Instant::now();
 		Ok(Machine {
 			cpu,
-			board: Board { hw, bios, win32k: Win32kHle::default() },
+			board: Board { hw, bios, win32k: Win32kHle::default(), hle64: Hle64Bridge::new() },
 			unimplemented: Vec::new(),
 			pit_time: now,
 			pit_frac: 0.0,
@@ -1685,6 +1731,13 @@ impl Machine {
 				let g = &self.cpu.gpr;
 				eprintln!("{} ax={:04X} bx={:04X} cx={:04X} dx={:04X} si={:04X} di={:04X} bp={:04X} sp={:04X} ds={:04X} es={:04X} ss={:04X} fl={:04X}", d, g[0] as u16, g[3] as u16, g[1] as u16, g[2] as u16, g[6] as u16, g[7] as u16, g[5] as u16, g[4] as u16, self.cpu.seg[DS].selector, self.cpu.seg[ES].selector, self.cpu.seg[SS].selector, self.cpu.rflags as u16);
 			}
+			if self.board.hle64.is_active()
+				&& self.cpu.mode == Mode::Bits64
+				&& self.board.hle64.handle_trap(&mut self.cpu, &mut self.board.hw)
+			{
+				done += 1;
+				continue;
+			}
 			if self.trace == 0 {
 				let max = n - done;
 				if let Some(k) = block(&mut self.cpu, &mut self.board, max) {
@@ -1886,6 +1939,10 @@ impl Machine {
 			self.board.hw.chip.push_scancode(b);
 		}
 		self.board.hw.service();
+	}
+
+	pub fn hle64_telemetry(&self) -> Hle64Telemetry {
+		self.board.hle64.telemetry()
 	}
 
 	/// True while win32k's mouse reader is trapped and the guest's PS/2 mouse reports, so

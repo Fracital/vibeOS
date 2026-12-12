@@ -458,16 +458,22 @@ export function getVibeHotExports(): VibeHotExports | null {
 
 interface ResizableArrayBuffer extends ArrayBuffer {
 	readonly maxByteLength: number;
+	readonly resizable?: boolean;
 	resize(newByteLength: number): void;
+	transferToFixedLength?(newByteLength?: number): ArrayBuffer;
 }
 
 interface ResizableArrayBufferConstructor {
 	new (byteLength: number, options?: { maxByteLength?: number }): ResizableArrayBuffer;
 }
 
+// Only use ResizableArrayBuffer when transferToFixedLength is also available: Blink's
+// TextDecoder.decode() throws TypeError on resizable ArrayBuffers, so we convert the
+// grown buffer back to a fixed-length ArrayBuffer in O(1) before returning it.
 const SUPPORTS_RESIZABLE_ARRAY_BUFFER =
 	typeof ArrayBuffer === 'function' &&
-	typeof (ArrayBuffer.prototype as Partial<ResizableArrayBuffer>).resize === 'function';
+	typeof (ArrayBuffer.prototype as Partial<ResizableArrayBuffer>).resize === 'function' &&
+	typeof (ArrayBuffer.prototype as Partial<ResizableArrayBuffer>).transferToFixedLength === 'function';
 
 function resetScratchPointers(): void {
 	gdiDstPtr = 0;
@@ -598,7 +604,8 @@ export function hotBrotliDecode(input: Uint8Array): Uint8Array | null {
 				if (status === 1) break;
 				if (status !== 0) return null;
 			}
-			return out;
+			const fixed = ab.transferToFixedLength!(total);
+			return new Uint8Array(fixed);
 		}
 
 		// Fallback for JS engines without ResizableArrayBuffer.

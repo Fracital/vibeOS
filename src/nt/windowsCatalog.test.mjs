@@ -17,11 +17,14 @@ const { NtRegistry } = await import('./registry.ts');
 const { RegValueType } = await import('./types.ts');
 const { isRegfHive, parseRegfHive, mountRegfHive, mountRegfHiveLazy, resolveStandardHiveMountPoint } = await import('./regfParser.ts');
 const {
+	ALL_WINDOWS_CATALOG_OS_IDS,
 	CatalogMetadataIndex,
 	clearWindowsCatalogCache,
 	encodeBytesBase64,
 	fetchWindowsCatalogIndex,
 	fetchOsCatalog,
+	getOsFallbackChain,
+	listCatalogAppsForOs,
 	resolveCatalogAppForOs,
 	identifyCatalogSoftware,
 } = await import('./windowsCatalog.ts');
@@ -1669,4 +1672,205 @@ test('Bidirectional sync keeps CatalogShadowFs overlay and mounted running VM di
 	unsub();
 	syncHandle.detach();
 	clearMountedVmDisks();
+});
+
+test('all Windows editions (win1 through win11) resolve the same unified catalog with native binaries preferred first', async () => {
+	clearWindowsCatalogCache();
+
+	const mkBin = (name, path, arch, sha256, fileVersion) => ({
+		name,
+		path,
+		arch,
+		sha256,
+		size: 1024,
+		fileVersion,
+		encoding: 'br',
+	});
+
+	const editionCatalogs = {
+		win1: {
+			osId: 'win1',
+			displayName: 'Windows 1.01',
+			family: 'win16',
+			hives: [],
+			binaries: [
+				mkBin('notepad.exe', 'WINDOWS/NOTEPAD.EXE', 'win16', 'sha-win1-notepad', '1.01'),
+				mkBin('reversi.exe', 'WINDOWS/REVERSI.EXE', 'win16', 'sha-win1-reversi', '1.01'),
+			],
+		},
+		win30: {
+			osId: 'win30',
+			displayName: 'Windows 3.0',
+			family: 'win16',
+			hives: [],
+			binaries: [
+				mkBin('notepad.exe', 'WINDOWS/NOTEPAD.EXE', 'win16', 'sha-win30-notepad', '3.0'),
+				mkBin('sol.exe', 'WINDOWS/SOL.EXE', 'win16', 'sha-win30-sol', '3.0'),
+			],
+		},
+		win31: {
+			osId: 'win31',
+			displayName: 'Windows 3.1',
+			family: 'win16',
+			hives: [],
+			binaries: [
+				mkBin('notepad.exe', 'WINDOWS/NOTEPAD.EXE', 'win16', 'sha-win31-notepad', '3.1'),
+				mkBin('winmine.exe', 'WINDOWS/WINMINE.EXE', 'win16', 'sha-win31-winmine', '3.1'),
+				mkBin('cardfile.exe', 'WINDOWS/CARDFILE.EXE', 'win16', 'sha-win31-cardfile', '3.1'),
+			],
+		},
+		win95: {
+			osId: 'win95',
+			displayName: 'Windows 95',
+			family: 'win9x',
+			hives: [],
+			binaries: [
+				mkBin('notepad.exe', 'WINDOWS/NOTEPAD.EXE', 'x86', 'sha-win95-notepad', '4.0.950'),
+				mkBin('wordpad.exe', 'Program Files/Accessories/WORDPAD.EXE', 'x86', 'sha-win95-wordpad', '4.0.950'),
+			],
+		},
+		win2k: {
+			osId: 'win2k',
+			displayName: 'Windows 2000',
+			family: 'winnt',
+			hives: [],
+			binaries: [
+				mkBin('notepad.exe', 'WINNT/system32/notepad.exe', 'x86', 'sha-win2k-notepad', '5.0.2195'),
+				mkBin('calc.exe', 'WINNT/system32/calc.exe', 'x86', 'sha-win2k-calc', '5.0.2195'),
+			],
+		},
+		winxp: {
+			osId: 'winxp',
+			displayName: 'Windows XP',
+			family: 'winnt',
+			hives: [],
+			binaries: [
+				mkBin('notepad.exe', 'WINDOWS/system32/notepad.exe', 'x86', 'sha-winxp-notepad', '5.1.2600'),
+				mkBin('pinball.exe', 'Program Files/Windows NT/Pinball/pinball.exe', 'x86', 'sha-winxp-pinball', '5.1.2600'),
+			],
+		},
+		win7: {
+			osId: 'win7',
+			displayName: 'Windows 7',
+			family: 'winnt',
+			hives: [],
+			binaries: [
+				mkBin('notepad.exe', 'Windows/System32/notepad.exe', 'x86', 'sha-win7-notepad', '6.1.7601'),
+				mkBin('snippingtool.exe', 'Windows/System32/SnippingTool.exe', 'x86', 'sha-win7-snip', '6.1.7601'),
+			],
+		},
+		win10: {
+			osId: 'win10',
+			displayName: 'Windows 10',
+			family: 'winnt',
+			hives: [],
+			binaries: [
+				mkBin('notepad.exe', 'Windows/SysWOW64/notepad.exe', 'x86', 'sha-win10-notepad-x86', '10.0.19045'),
+				mkBin('mspaint.exe', 'Windows/SysWOW64/mspaint.exe', 'x86', 'sha-win10-mspaint', '10.0.19045'),
+			],
+		},
+		win11: {
+			osId: 'win11',
+			displayName: 'Windows 11',
+			family: 'winnt',
+			hives: [],
+			binaries: [
+				mkBin('notepad.exe', 'Windows/System32/notepad.exe', 'x64', 'sha-win11-notepad-x64', '10.0.26100'),
+				mkBin('notepad.exe', 'Windows/SysWOW64/notepad.exe', 'x86', 'sha-win11-notepad-x86', '10.0.26100'),
+				mkBin('wt.exe', 'Windows/SysWOW64/wt.exe', 'x86', 'sha-win11-wt', '1.21'),
+			],
+		},
+	};
+
+	const indexEditions = {};
+	const mockRoutes = new Map();
+	for (const [osId, cat] of Object.entries(editionCatalogs)) {
+		indexEditions[osId] = {
+			osId,
+			displayName: cat.displayName,
+			family: cat.family,
+			catalogUrl: `${osId}/catalog.json.br`,
+		};
+		mockRoutes.set(
+			`https://mock.unified/${osId}/catalog.json.br`,
+			brotliCompressSync(enc.encode(JSON.stringify({ schemaVersion: 1, ...cat }))),
+		);
+	}
+	mockRoutes.set(
+		'https://mock.unified/index.json.br',
+		brotliCompressSync(enc.encode(JSON.stringify({ schemaVersion: 1, editions: indexEditions }))),
+	);
+
+	const fetchImpl = async (url) => {
+		const body = mockRoutes.get(url);
+		if (!body) return new Response(null, { status: 404 });
+		return new Response(body, { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+	};
+	const opts = { baseUrl: 'https://mock.unified', fetchImpl };
+
+	const testedEditions = ['win1', 'win30', 'win31', 'win95', 'win2k', 'winxp', 'win7', 'win10', 'win11'];
+	const expectedApps = [
+		'calc.exe',
+		'cardfile.exe',
+		'mspaint.exe',
+		'notepad.exe',
+		'pinball.exe',
+		'reversi.exe',
+		'snippingtool.exe',
+		'sol.exe',
+		'winmine.exe',
+		'wordpad.exe',
+		'wt.exe',
+	];
+
+	for (const edition of testedEditions) {
+		// Verify fallback chain covers all other Windows editions.
+		const chain = getOsFallbackChain(edition);
+		for (const other of ALL_WINDOWS_CATALOG_OS_IDS) {
+			if (other !== edition) {
+				assert.ok(chain.includes(other), `${edition} fallback chain must include ${other}`);
+			}
+		}
+
+		// Verify listCatalogAppsForOs returns the exact same unified app set for every edition.
+		const listed = await listCatalogAppsForOs(edition, opts);
+		assert.deepEqual(
+			listed.map((a) => a.appName.toLowerCase()),
+			expectedApps,
+			`${edition} must list the exact same unified app catalog`,
+		);
+
+		// Verify native notepad.exe is preferred first on every single edition.
+		const nativeNotepad = listed.find((a) => a.appName.toLowerCase() === 'notepad.exe');
+		assert.ok(nativeNotepad);
+		assert.equal(nativeNotepad.sourceOsId, edition, `${edition} must prefer its own native notepad.exe`);
+		assert.equal(nativeNotepad.isFallback, false);
+
+		// Verify resolveCatalogAppForOs resolves every app in the unified set on every edition.
+		for (const appName of expectedApps) {
+			const resolved = await resolveCatalogAppForOs(edition, appName, opts);
+			assert.ok(resolved, `${edition} must resolve ${appName}`);
+		}
+	}
+
+	// Verify era-proximity fallback behavior specifically for win30 vs win31 vs win11.
+	const win30Winmine = await resolveCatalogAppForOs('win30', 'winmine.exe', opts);
+	assert.equal(win30Winmine?.sourceOsId, 'win31');
+	assert.equal(win30Winmine?.isFallback, true);
+	assert.equal(win30Winmine?.entry.arch, 'win16');
+
+	const win30Wordpad = await resolveCatalogAppForOs('win30', 'wordpad.exe', opts);
+	assert.equal(win30Wordpad?.sourceOsId, 'win95');
+	assert.equal(win30Wordpad?.isFallback, true);
+	assert.equal(win30Wordpad?.entry.arch, 'x86');
+
+	const win31Sol = await resolveCatalogAppForOs('win31', 'sol.exe', opts);
+	assert.equal(win31Sol?.sourceOsId, 'win30');
+	assert.equal(win31Sol?.isFallback, true);
+	assert.equal(win31Sol?.entry.arch, 'win16');
+
+	const win11Cardfile = await resolveCatalogAppForOs('win11', 'cardfile.exe', opts);
+	assert.equal(win11Cardfile?.sourceOsId, 'win31');
+	assert.equal(win11Cardfile?.isFallback, true);
+	assert.equal(win11Cardfile?.entry.arch, 'win16');
 });

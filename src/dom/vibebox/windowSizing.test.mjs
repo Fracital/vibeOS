@@ -1,0 +1,150 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+	computeClampedWindowBounds,
+	computeGuestAutoResizeTarget,
+	computeGuestCanvasFit,
+	getCrtDisplaySize,
+} from './windowSizing.ts';
+
+test('small guest (640x480) on large screen (1920x1080) fits 1:1 inside workarea', () => {
+	const workarea = { left: 0, top: 26, width: 1920, height: 1054 };
+	const bounds = computeClampedWindowBounds({
+		guestWidth: 640,
+		guestHeight: 480,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea,
+	});
+
+	assert.equal(bounds.clamped, false);
+	assert.equal(bounds.fitScale, 1);
+	assert.equal(bounds.viewportWidth, 640);
+	assert.equal(bounds.viewportHeight, 480);
+	assert.equal(bounds.outerWidth, 642);
+	assert.equal(bounds.outerHeight, 560);
+	assert.ok(bounds.left >= workarea.left);
+	assert.ok(bounds.top >= workarea.top);
+	assert.ok(bounds.left + bounds.outerWidth <= workarea.left + workarea.width);
+	assert.ok(bounds.top + bounds.outerHeight <= workarea.top + workarea.height);
+});
+
+test('large guests (1920x1080 and 1280x1024) on smaller screens (1366x768, 1024x700) never exceed screen bounds and preserve aspect ratio', () => {
+	const cases = [
+		{
+			name: '1920x1080 on 1366x768',
+			guestW: 1920,
+			guestH: 1080,
+			workarea: { left: 0, top: 26, width: 1366, height: 742 },
+		},
+		{
+			name: '1280x1024 on 1024x700',
+			guestW: 1280,
+			guestH: 1024,
+			workarea: { left: 0, top: 26, width: 1024, height: 674 },
+		},
+		{
+			name: '1920x1080 on compact 800x600 with off-screen currentLeft/currentTop',
+			guestW: 1920,
+			guestH: 1080,
+			workarea: { left: 0, top: 26, width: 800, height: 574 },
+			currentLeft: 700,
+			currentTop: 500,
+		},
+		{
+			name: '800x600 on tiny 380x280 workarea',
+			guestW: 800,
+			guestH: 600,
+			workarea: { left: 0, top: 26, width: 380, height: 254 },
+		},
+	];
+
+	for (const c of cases) {
+		const bounds = computeClampedWindowBounds({
+			guestWidth: c.guestW,
+			guestHeight: c.guestH,
+			chromeWidth: 2,
+			chromeHeight: 80,
+			workarea: c.workarea,
+			currentLeft: c.currentLeft,
+			currentTop: c.currentTop,
+		});
+
+		assert.equal(bounds.clamped, true, `${c.name}: expected clamped`);
+		assert.ok(bounds.outerWidth <= c.workarea.width, `${c.name}: outerWidth ${bounds.outerWidth} > ${c.workarea.width}`);
+		assert.ok(bounds.outerHeight <= c.workarea.height, `${c.name}: outerHeight ${bounds.outerHeight} > ${c.workarea.height}`);
+		assert.ok(bounds.left >= c.workarea.left, `${c.name}: left ${bounds.left} < ${c.workarea.left}`);
+		assert.ok(bounds.top >= c.workarea.top, `${c.name}: top ${bounds.top} < ${c.workarea.top}`);
+		assert.ok(
+			bounds.left + bounds.outerWidth <= c.workarea.left + c.workarea.width,
+			`${c.name}: right edge overflow`
+		);
+		assert.ok(
+			bounds.top + bounds.outerHeight <= c.workarea.top + c.workarea.height,
+			`${c.name}: bottom edge overflow`
+		);
+
+		const expectedAspect = c.guestW / c.guestH;
+		const actualAspect = bounds.viewportWidth / bounds.viewportHeight;
+		assert.ok(
+			Math.abs(actualAspect - expectedAspect) < 0.02,
+			`${c.name}: aspect ratio drifted (${actualAspect.toFixed(4)} vs ${expectedAspect.toFixed(4)})`
+		);
+	}
+});
+
+test('window resize / maximize produces crisp, floor-aligned SVGA/VBE auto-resize targets', () => {
+	// Reject invalid or collapsed viewports
+	assert.equal(computeGuestAutoResizeTarget(0, 480), null);
+	assert.equal(computeGuestAutoResizeTarget(200, 150), null);
+	assert.equal(computeGuestAutoResizeTarget(Number.NaN, 600), null);
+
+	// Standard maximized viewport on 1366x768 (minus chrome)
+	const t1 = computeGuestAutoResizeTarget(1364, 663);
+	assert.deepEqual(t1, { width: 1360, height: 662 });
+	assert.equal(t1.width % 8, 0);
+	assert.equal(t1.height % 2, 0);
+	assert.ok(t1.width <= 1364 && t1.height <= 663);
+
+	// Exact 1080p maximized viewport
+	const t2 = computeGuestAutoResizeTarget(1920, 974);
+	assert.deepEqual(t2, { width: 1920, height: 974 });
+
+	// Clamps to valid SVGA/VBE lower and upper bounds
+	assert.deepEqual(computeGuestAutoResizeTarget(480, 360), { width: 640, height: 480 });
+	assert.deepEqual(computeGuestAutoResizeTarget(3840, 2160), { width: 2560, height: 1600 });
+});
+
+test('fixed-resolution guest inside arbitrary window fits with exact aspect ratio (downscale and upscale, zero stretching)', () => {
+	// Downscaling 1280x1024 inside 1000x600 viewport
+	const down = computeGuestCanvasFit(1000, 600, 1280, 1024, 'fit');
+	assert.equal(down.objectFit, 'contain');
+	assert.equal(down.cssWidth, 750);
+	assert.equal(down.cssHeight, 600);
+	assert.ok(down.cssWidth <= 1000 && down.cssHeight <= 600);
+	assert.ok(Math.abs(down.cssWidth / down.cssHeight - 1280 / 1024) < 0.01);
+
+	// Upscaling 640x480 inside 1400x900 maximized window (Fit Guest Display actually upsizes cleanly!)
+	const up = computeGuestCanvasFit(1400, 900, 640, 480, 'fit');
+	assert.equal(up.objectFit, 'contain');
+	assert.equal(up.cssWidth, 1200);
+	assert.equal(up.cssHeight, 900);
+	assert.ok(up.cssWidth <= 1400 && up.cssHeight <= 900);
+	assert.ok(Math.abs(up.cssWidth / up.cssHeight - 640 / 480) < 0.01);
+
+	// DOS 720x400 inside 1280x800 viewport preserves 720:400 (1.8) aspect ratio
+	const dos = computeGuestCanvasFit(1280, 800, 720, 400, 'fit');
+	assert.equal(dos.objectFit, 'contain');
+	assert.equal(dos.cssWidth, 1280);
+	assert.equal(dos.cssHeight, 711);
+	assert.ok(Math.abs(dos.cssWidth / dos.cssHeight - 720 / 400) < 0.01);
+
+	// CGA 640x200 CRT aspect correction expands to 640x400 aspect ratio
+	const cga = getCrtDisplaySize(640, 200);
+	assert.deepEqual(cga, { width: 640, height: 400, aspectCorrected: true });
+	const cgaFit = computeGuestCanvasFit(800, 600, 640, 200, 'fit');
+	assert.equal(cgaFit.objectFit, 'fill');
+	assert.equal(cgaFit.cssWidth, 800);
+	assert.equal(cgaFit.cssHeight, 500);
+});

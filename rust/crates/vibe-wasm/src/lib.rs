@@ -635,6 +635,66 @@ pub unsafe extern "C" fn vibe_set_host_dom_cursor_active(h: *mut Host, active: u
 	}
 }
 
+fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
+	let Some(m) = h.machine.as_mut() else { return 0 };
+	if h.width == 0 || h.height == 0 {
+		return m.mouse_move_abs(x, y, buttons) as u32;
+	}
+	let (screen_w, screen_h) = (h.width.max(1), h.height.max(1));
+	let tr = {
+		let hw = &mut m.board.hw;
+		let mut targets = vibe_dev::mouse::MouseTargets {
+			ram: &mut hw.ram,
+			irq: &mut hw.irq,
+			now_ns: hw.now_ns,
+			chip: &mut hw.chip,
+			svga: &mut hw.svga,
+			serial_mouse: &mut hw.serial_mouse,
+			inport_mouse: &mut hw.inport_mouse,
+			usb_tablet: &mut hw.usb_tablet,
+			vmm_dev: &mut hw.vmm_dev,
+			bios: &mut m.board.bios,
+			win32k: &mut m.board.win32k,
+			screen_w,
+			screen_h,
+		};
+		m.mouse_engine.router.move_abs(&mut targets, x, y, buttons)
+	};
+	m.board.hw.service();
+	m.cpu.sys.halted = false;
+	tr as u32
+}
+
+fn host_mouse_move_rel(h: &mut Host, dx: f64, dy: f64, buttons: u8) -> u32 {
+	let Some(m) = h.machine.as_mut() else { return 0 };
+	if h.width == 0 || h.height == 0 {
+		return m.mouse_move_rel(dx, dy, buttons) as u32;
+	}
+	let (screen_w, screen_h) = (h.width.max(1), h.height.max(1));
+	let tr = {
+		let hw = &mut m.board.hw;
+		let mut targets = vibe_dev::mouse::MouseTargets {
+			ram: &mut hw.ram,
+			irq: &mut hw.irq,
+			now_ns: hw.now_ns,
+			chip: &mut hw.chip,
+			svga: &mut hw.svga,
+			serial_mouse: &mut hw.serial_mouse,
+			inport_mouse: &mut hw.inport_mouse,
+			usb_tablet: &mut hw.usb_tablet,
+			vmm_dev: &mut hw.vmm_dev,
+			bios: &mut m.board.bios,
+			win32k: &mut m.board.win32k,
+			screen_w,
+			screen_h,
+		};
+		m.mouse_engine.router.move_rel(&mut targets, dx, dy, buttons)
+	};
+	m.board.hw.service();
+	m.cpu.sys.halted = false;
+	tr as u32
+}
+
 /// Unified absolute pointer move in guest pixels `(x, y)` with button mask `buttons` (bits 0..2).
 /// Returns the active `MouseTransport` code (0=None, 1=Win32kHle, 2=VBoxVmmDev, 3=VmMouse,
 /// 4=UsbTablet, 5=Ps2Aux, 6=SerialMouse, 7=InPortMouse, 8=Int33).
@@ -643,8 +703,8 @@ pub unsafe extern "C" fn vibe_set_host_dom_cursor_active(h: *mut Host, active: u
 /// `h` from vibe_create_machine.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_mouse_move_abs(h: *mut Host, x: f64, y: f64, buttons: u32) -> u32 {
-	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
-	m.mouse_move_abs(x, y, buttons as u8) as u32
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	host_mouse_move_abs(h, x, y, buttons as u8)
 }
 
 /// Unified relative mouse move `(dx, dy)` (right/down positive) with button mask `buttons`.
@@ -654,8 +714,8 @@ pub unsafe extern "C" fn vibe_mouse_move_abs(h: *mut Host, x: f64, y: f64, butto
 /// `h` from vibe_create_machine.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_mouse_move_rel(h: *mut Host, dx: f64, dy: f64, buttons: u32) -> u32 {
-	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
-	m.mouse_move_rel(dx, dy, buttons as u8) as u32
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	host_mouse_move_rel(h, dx, dy, buttons as u8)
 }
 
 /// Updates the Rust mouse router's tracked guest pointer position `(x, y)` without emitting a
@@ -677,8 +737,40 @@ pub unsafe extern "C" fn vibe_mouse_set_pos(h: *mut Host, x: f64, y: f64) {
 /// `h` from vibe_create_machine.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_mouse_button(h: *mut Host, buttons: u32) -> u32 {
-	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
-	m.mouse_button(buttons as u8) as u32
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	host_mouse_move_rel(h, 0.0, 0.0, buttons as u8)
+}
+
+fn host_mouse_wheel(h: &mut Host, notches: i32) -> u32 {
+	let Some(m) = h.machine.as_mut() else { return 0 };
+	if h.width == 0 || h.height == 0 {
+		return m.mouse_wheel(notches) as u32;
+	}
+	let (screen_w, screen_h) = (h.width.max(1), h.height.max(1));
+	let ok = {
+		let hw = &mut m.board.hw;
+		let mut targets = vibe_dev::mouse::MouseTargets {
+			ram: &mut hw.ram,
+			irq: &mut hw.irq,
+			now_ns: hw.now_ns,
+			chip: &mut hw.chip,
+			svga: &mut hw.svga,
+			serial_mouse: &mut hw.serial_mouse,
+			inport_mouse: &mut hw.inport_mouse,
+			usb_tablet: &mut hw.usb_tablet,
+			vmm_dev: &mut hw.vmm_dev,
+			bios: &mut m.board.bios,
+			win32k: &mut m.board.win32k,
+			screen_w,
+			screen_h,
+		};
+		m.mouse_engine.router.wheel(&mut targets, notches)
+	};
+	if ok {
+		m.board.hw.service();
+		m.cpu.sys.halted = false;
+	}
+	ok as u32
 }
 
 /// Unified mouse wheel notches (`notches` > 0 scrolls down toward the user).
@@ -688,8 +780,8 @@ pub unsafe extern "C" fn vibe_mouse_button(h: *mut Host, buttons: u32) -> u32 {
 /// `h` from vibe_create_machine.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_mouse_wheel(h: *mut Host, notches: i32) -> u32 {
-	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
-	m.mouse_wheel(notches) as u32
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	host_mouse_wheel(h, notches)
 }
 
 /// Returns the active `MouseTransport` code chosen by priority.
@@ -874,8 +966,8 @@ pub unsafe extern "C" fn vibe_request_display_resize(h: *mut Host, width: u32, h
 /// `h` from vibe_create_machine.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_send_wheel(h: *mut Host, notches: i32, _buttons: u32) -> u32 {
-	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
-	m.mouse_wheel(notches) as u32
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	host_mouse_wheel(h, notches)
 }
 
 /// The text screen as ASCII lines when the guest is in a text mode (empty otherwise); returns a

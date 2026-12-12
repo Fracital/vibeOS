@@ -12,6 +12,7 @@ void html_ui_backend_resize(int width, int height);
 void html_ui_backend_update(void);
 void html_ui_backend_render(UI *ui, int layers); // HTML_LAYER_PAGE | HTML_LAYER_TOP (html_ui.h)
 void html_ui_backend_mouse_move(double x, double y);
+void html_ui_backend_mouse_leave(void);
 void html_ui_backend_mouse_button(int glfw_button, int glfw_action, int mods);
 void html_ui_backend_scroll(double dx, double dy);
 void html_ui_backend_key(int glfw_key, int scancode, int glfw_action, int mods);

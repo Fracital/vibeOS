@@ -267,7 +267,10 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 	let txa = tx.clone();
 	app.connect_activate(move |app| {
 		let tx = txa.clone();
-		let win = gtk::ApplicationWindow::builder().application(app).decorated(true).title(&title).default_width(820).default_height(700).build();
+		let (init_mon_w, init_mon_h) = monitor_size_for_window(None);
+		let init_chrome_h = if html_ui { 38 } else { 96 };
+		let (init_w, init_h) = compute_clamped_window_size(800, 600, 0, init_chrome_h, init_mon_w, init_mon_h);
+		let win = gtk::ApplicationWindow::builder().application(app).decorated(true).title(&title).default_width(init_w).default_height(init_h).build();
 		win.add_css_class("vb-window");
 		let (header, _) = crate::theme::build_headerbar(&title);
 		win.set_titlebar(Some(&header));
@@ -282,6 +285,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		machine.append(Some("Quit"), Some("app.quit"));
 		menu.append_submenu(Some("Machine"), &machine);
 		let view = gio::Menu::new();
+		view.append(Some("Adjust Window Size"), Some("app.adjust-window-size"));
 		view.append(Some("Cycle Profile Overlay (F12)"), Some("app.perf"));
 		view.append(Some("Compact VirtualBox HUD"), Some("app.perf-compact"));
 		view.append(Some("Full Profile Viewer"), Some("app.perf-full"));
@@ -372,6 +376,25 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			action(app, "perf-compact", move || sm(OverlayMode::Compact));
 			let sm = set_overlay_mode.clone();
 			action(app, "perf-full", move || sm(OverlayMode::Full));
+			let (w_adj, sh_adj, bar_adj, st_adj, hdr_adj) = (win.clone(), shared.clone(), bar.clone(), status.clone(), header.clone());
+			action(app, "adjust-window-size", move || {
+				if w_adj.is_fullscreen() {
+					return;
+				}
+				if w_adj.is_maximized() {
+					w_adj.unmaximize();
+				}
+				let (gw, gh) = {
+					let s = sh_adj.lock().unwrap();
+					(s.w, s.h)
+				};
+				if gw > 0 && gh > 0 {
+					let chrome_h = measure_window_chrome_height(&hdr_adj, &bar_adj, &st_adj, html_ui);
+					let (mon_w, mon_h) = monitor_size_for_window(Some(&w_adj));
+					let (tw, th) = compute_clamped_window_size(gw, gh, 0, chrome_h, mon_w, mon_h);
+					w_adj.set_default_size(tw, th);
+				}
+			});
 			let w = win.clone();
 			action(app, "quit", move || w.close());
 		}
@@ -461,10 +484,12 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		// present the newest guest frame on every display frame
 		let last_gen = std::cell::Cell::new(0u64);
 		let last_profile_gen = std::cell::Cell::new(0u64);
+		let last_guest_size = std::cell::Cell::new((0u32, 0u32));
 		let shot_done = std::cell::Cell::new(false);
 		let opened = Instant::now();
 		{
 			let (sh, st, pf, w2, shot, app2) = (shared.clone(), status.clone(), perf_area.clone(), win.clone(), shot.clone(), app.clone());
+			let (bar2, hdr2) = (bar.clone(), header.clone());
 			let chrome: std::cell::RefCell<Option<crate::ui::HtmlChrome>> = std::cell::RefCell::new(None);
 			let chrome_failed = std::cell::Cell::new(false);
 			let (pg, vm_title) = (page_geom.clone(), vm_title.clone());
@@ -474,8 +499,13 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 					st.set_text(&format!("Error: {err}"));
 					eprintln!("vibebox: {err}");
 				}
+				let mut resized_guest: Option<(u32, u32)> = None;
 				if s.serial != last_gen.get() && s.w > 0 {
 					last_gen.set(s.serial);
+					if (s.w, s.h) != last_guest_size.get() {
+						last_guest_size.set((s.w, s.h));
+						resized_guest = Some((s.w, s.h));
+					}
 					let bytes: &[u8] = unsafe { std::slice::from_raw_parts(s.frame.as_ptr() as *const u8, s.frame.len() * 4) };
 					let mut chrome = chrome.borrow_mut();
 					if html_ui && chrome.is_none() && !chrome_failed.get() {
@@ -512,6 +542,14 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				}
 				let have_frame = s.w > 0;
 				drop(s);
+				if let Some((gw, gh)) = resized_guest {
+					if !w2.is_maximized() && !w2.is_fullscreen() {
+						let chrome_h = measure_window_chrome_height(&hdr2, &bar2, &st, html_ui);
+						let (mon_w, mon_h) = monitor_size_for_window(Some(&w2));
+						let (tw, th) = compute_clamped_window_size(gw, gh, 0, chrome_h, mon_w, mon_h);
+						w2.set_default_size(tw, th);
+					}
+				}
 				if let (Some(path), Some(secs)) = (&shot, close_after) {
 					if !shot_done.get() && have_frame && opened.elapsed().as_secs_f64() >= secs {
 						shot_done.set(true);
@@ -535,7 +573,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			let (t, other) = (tx.clone(), if start_engine == EngineKind::Rust { EngineKind::Legacy } else { EngineKind::Rust });
 			glib::timeout_add_local_once(Duration::from_secs_f64(secs), move || drop(t.send(Input::SwitchEngine(other))));
 		}
-		crate::theme::center_window_on_monitor(&win, 820, 700);
+		crate::theme::center_window_on_monitor(&win, init_w, init_h);
 		win.present();
 		picture.grab_focus();
 	});
@@ -658,4 +696,113 @@ pub fn launcher() -> Result<(), String> {
 	});
 	app.run_with_args::<&str>(&[]);
 	Ok(())
+}
+
+/// Computes a window size `(outer_w, outer_h)` that fits `guest_w x guest_h` plus window chrome
+/// strictly inside the monitor workarea `(mon_w, mon_h)` while preserving exact aspect ratio.
+pub(crate) fn compute_clamped_window_size(
+	guest_w: u32,
+	guest_h: u32,
+	chrome_w: i32,
+	chrome_h: i32,
+	mon_w: i32,
+	mon_h: i32,
+) -> (i32, i32) {
+	let mw = mon_w.max(1);
+	let mh = mon_h.max(1);
+	let cw = chrome_w.max(0);
+	let ch = chrome_h.max(0);
+	let gw = guest_w.max(1) as f64;
+	let gh = guest_h.max(1) as f64;
+
+	let max_w = ((mw as f64 * 0.94).floor() as i32).min(mw - 16).max(320.min(mw)).min(mw);
+	let max_h = ((mh as f64 * 0.92).floor() as i32).min(mh - 48).max(240.min(mh)).min(mh);
+
+	let avail_vp_w = (max_w - cw).max(1) as f64;
+	let avail_vp_h = (max_h - ch).max(1) as f64;
+	let scale = 1.0f64.min(avail_vp_w / gw).min(avail_vp_h / gh);
+
+	let vp_w = ((gw * scale).round() as i32).max(1).min(max_w - cw).max(1);
+	let vp_h = ((gh * scale).round() as i32).max(1).min(max_h - ch).max(1);
+
+	let win_w = (vp_w + cw).min(max_w).min(mw).max(1);
+	let win_h = (vp_h + ch).min(max_h).min(mh).max(1);
+	(win_w, win_h)
+}
+
+fn monitor_size_for_window(win: Option<&gtk::ApplicationWindow>) -> (i32, i32) {
+	let display = win
+		.map(|w| WidgetExt::display(w))
+		.or_else(gdk::Display::default);
+	let Some(display) = display else {
+		return (1280, 800);
+	};
+	let monitor = win
+		.and_then(|w| w.surface())
+		.and_then(|s| display.monitor_at_surface(&s))
+		.or_else(|| display.monitors().item(0).and_then(|o| o.downcast::<gdk::Monitor>().ok()));
+	let Some(mon) = monitor else {
+		return (1280, 800);
+	};
+	let geom = mon.geometry();
+	if geom.width() > 0 && geom.height() > 0 {
+		(geom.width(), geom.height())
+	} else {
+		(1280, 800)
+	}
+}
+
+fn measure_window_chrome_height(
+	header: &gtk::HeaderBar,
+	bar: &gtk::PopoverMenuBar,
+	status: &gtk::Label,
+	html_ui: bool,
+) -> i32 {
+	let hh = header.height();
+	let bh = if bar.is_visible() { bar.height() } else { 0 };
+	let sh = if status.is_visible() { status.height() + 6 } else { 0 };
+	let measured = hh + bh + sh;
+	if measured > 0 {
+		measured
+	} else if html_ui {
+		38
+	} else {
+		96
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn small_guest_fits_1to1_on_large_monitor() {
+		let (w, h) = compute_clamped_window_size(640, 480, 0, 96, 1920, 1080);
+		assert_eq!(w, 640);
+		assert_eq!(h, 576);
+	}
+
+	#[test]
+	fn large_guest_clamps_strictly_inside_smaller_monitor_preserving_aspect() {
+		let (w, h) = compute_clamped_window_size(1920, 1080, 0, 96, 1366, 768);
+		assert!(w <= 1366, "window width {w} exceeded monitor width 1366");
+		assert!(h <= 768, "window height {h} exceeded monitor height 768");
+		let vp_w = w as f64;
+		let vp_h = (h - 96) as f64;
+		let ratio = vp_w / vp_h;
+		let expected = 1920.0 / 1080.0;
+		assert!((ratio - expected).abs() < 0.02, "aspect ratio drifted: {ratio} vs {expected}");
+	}
+
+	#[test]
+	fn square_ish_guest_clamps_inside_compact_monitor() {
+		let (w, h) = compute_clamped_window_size(1280, 1024, 0, 96, 1024, 700);
+		assert!(w <= 1024);
+		assert!(h <= 700);
+		let vp_w = w as f64;
+		let vp_h = (h - 96) as f64;
+		let ratio = vp_w / vp_h;
+		let expected = 1280.0 / 1024.0;
+		assert!((ratio - expected).abs() < 0.02, "aspect ratio drifted: {ratio} vs {expected}");
+	}
 }

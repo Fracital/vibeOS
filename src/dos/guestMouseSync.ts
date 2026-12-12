@@ -246,12 +246,26 @@ function validateWin16UserAt(
 	return clipL >= 0 && clipT >= 0 && clipR <= w && clipB <= h && clipR > clipL && clipB > clipT;
 }
 
-function validateWinNtWin32kAt(ram: Uint8Array, addr: number, w: number, h: number, slack = 0): boolean {
+function validateWinNtWin32kAt(
+	ram: Uint8Array,
+	addr: number,
+	w: number,
+	h: number,
+	slack = 0,
+	strictClip = true,
+): boolean {
 	if (addr < 16 || (addr & 3) !== 0 || addr + 32 > ram.length) return false;
 	if (readI32(ram, addr + 24) !== WIN32K_BITMASK_LO) return false;
 	if (readI32(ram, addr + 28) !== WIN32K_BITMASK_HI) return false;
-	if (readI32(ram, addr - 16) !== w || readI32(ram, addr - 12) !== h) return false;
-	if (readI32(ram, addr - 8) !== 0 || readI32(ram, addr - 4) !== 0) return false;
+	const clipR = readI32(ram, addr - 16);
+	const clipB = readI32(ram, addr - 12);
+	const clipL = readI32(ram, addr - 8);
+	const clipT = readI32(ram, addr - 4);
+	if (strictClip) {
+		if (clipR !== w || clipB !== h || clipL !== 0 || clipT !== 0) return false;
+	} else {
+		if (clipL < 0 || clipT < 0 || clipR > w || clipB > h || clipR <= clipL || clipB <= clipT) return false;
+	}
 	const x = readI32(ram, addr);
 	const y = readI32(ram, addr + 4);
 	return x >= -slack && x <= w + slack && y >= -slack && y <= h + slack;
@@ -380,7 +394,7 @@ function validateNtFamilyAt(
 		case 'winnt4-user':
 			return validateWinNt4UserAt(ram, addr, w, h, slack);
 		case 'winnt-win32k':
-			return validateWinNtWin32kAt(ram, addr, w, h, slack);
+			return validateWinNtWin32kAt(ram, addr, w, h, slack, strictClip);
 		case 'winxp-win32k':
 			return validateWinXpWin32kAt(ram, addr, w, h, slack, strictClip);
 		default:

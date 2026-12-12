@@ -85,6 +85,8 @@ pub struct MouseRouter {
 	pub vmmouse_absolute: bool,
 	last_x: Option<f64>,
 	last_y: Option<f64>,
+	last_screen_w: u32,
+	last_screen_h: u32,
 	last_buttons: u8,
 	subpixel: SubpixelDelta,
 	active_transport: MouseTransport,
@@ -97,6 +99,8 @@ impl Default for MouseRouter {
 			vmmouse_absolute: false,
 			last_x: None,
 			last_y: None,
+			last_screen_w: 0,
+			last_screen_h: 0,
 			last_buttons: 0,
 			subpixel: SubpixelDelta::default(),
 			active_transport: MouseTransport::None,
@@ -108,6 +112,8 @@ impl MouseRouter {
 	pub fn reset(&mut self) {
 		self.last_x = None;
 		self.last_y = None;
+		self.last_screen_w = 0;
+		self.last_screen_h = 0;
 		self.last_buttons = 0;
 		self.subpixel.reset();
 		self.active_transport = MouseTransport::None;
@@ -193,10 +199,17 @@ impl MouseRouter {
 		let btn = buttons & 7;
 
 		let transport = self.select_transport(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k);
-		if transport != self.active_transport {
+		if transport != self.active_transport || (self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h)) {
 			self.subpixel.reset();
+			if self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h) {
+				// Re-home relative transports when the guest switches display resolution.
+				self.last_x = None;
+				self.last_y = None;
+			}
 			self.active_transport = transport;
 		}
+		self.last_screen_w = w;
+		self.last_screen_h = h;
 
 		match transport {
 			MouseTransport::Win32kHle => {
@@ -215,8 +228,18 @@ impl MouseRouter {
 				}
 			}
 			MouseTransport::VmMouse => {
-				if btn != self.last_buttons && t.chip.aux_reporting() {
-					t.chip.push_mouse(0, 0, btn);
+				if t.chip.aux_reporting() {
+					let (dx, dy) = match (self.last_x, self.last_y) {
+						(Some(lx), Some(ly)) => (tx - lx, ty - ly),
+						_ => {
+							t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, 0);
+							(tx, ty)
+						}
+					};
+					let (ix, iy) = self.subpixel.add(dx, dy);
+					if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
+						Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), btn, self.last_buttons);
+					}
 				}
 			}
 			MouseTransport::UsbTablet => {
@@ -227,9 +250,14 @@ impl MouseRouter {
 				let (dx, dy) = match (self.last_x, self.last_y) {
 					(Some(lx), Some(ly)) => (tx - lx, ty - ly),
 					_ => {
-						// Home into top-left corner once so subsequent deltas match host pixels.
-						t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, 0);
-						(tx, ty)
+						// Home into top-left corner once so subsequent deltas match host pixels,
+						// but never release held buttons during an active drag.
+						if btn == 0 && self.last_buttons == 0 {
+							t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, 0);
+							(tx, ty)
+						} else {
+							(0.0, 0.0)
+						}
 					}
 				};
 				let (ix, iy) = self.subpixel.add(dx, dy);
@@ -243,8 +271,12 @@ impl MouseRouter {
 					(Some(lx), Some(ly)) => (tx - lx, ty - ly),
 					_ => {
 						t.serial_mouse.reset_fraction();
-						t.serial_mouse.on_pointer_move(&mut ctx, -(w as f64 + 32.0), -(h as f64 + 32.0), 0, 127.0);
-						(tx, ty)
+						if btn == 0 && self.last_buttons == 0 {
+							t.serial_mouse.on_pointer_move(&mut ctx, -(w as f64 + 32.0), -(h as f64 + 32.0), 0, 127.0);
+							(tx, ty)
+						} else {
+							(0.0, 0.0)
+						}
 					}
 				};
 				let (ix, iy) = self.subpixel.add(dx, dy);
@@ -258,8 +290,12 @@ impl MouseRouter {
 					(Some(lx), Some(ly)) => (tx - lx, ty - ly),
 					_ => {
 						t.inport_mouse.reset_fraction();
-						t.inport_mouse.on_pointer_move(&mut ctx, -(w as f64 + 32.0), -(h as f64 + 32.0), 0);
-						(tx, ty)
+						if btn == 0 && self.last_buttons == 0 {
+							t.inport_mouse.on_pointer_move(&mut ctx, -(w as f64 + 32.0), -(h as f64 + 32.0), 0);
+							(tx, ty)
+						} else {
+							(0.0, 0.0)
+						}
 					}
 				};
 				let (ix, iy) = self.subpixel.add(dx, dy);
@@ -284,10 +320,17 @@ impl MouseRouter {
 		let h = t.screen_h.max(1);
 		let btn = buttons & 7;
 		let transport = self.select_transport(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k);
-		if transport != self.active_transport {
+		if transport != self.active_transport || (self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h)) {
 			self.subpixel.reset();
+			if self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h) {
+				// Re-home relative transports when the guest switches display resolution.
+				self.last_x = None;
+				self.last_y = None;
+			}
 			self.active_transport = transport;
 		}
+		self.last_screen_w = w;
+		self.last_screen_h = h;
 
 		let cur_x = self.last_x.unwrap_or((w / 2) as f64);
 		let cur_y = self.last_y.unwrap_or((h / 2) as f64);
@@ -310,8 +353,11 @@ impl MouseRouter {
 				}
 			}
 			MouseTransport::VmMouse => {
-				if btn != self.last_buttons && t.chip.aux_reporting() {
-					t.chip.push_mouse(0, 0, btn);
+				if t.chip.aux_reporting() {
+					let (ix, iy) = self.subpixel.add(dx, dy);
+					if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
+						t.chip.push_mouse(ix as i32, -(iy as i32), btn);
+					}
 				}
 			}
 			MouseTransport::UsbTablet => {
@@ -370,7 +416,7 @@ impl MouseRouter {
 				let y = self.last_y.unwrap_or((h / 2) as f64).round() as i32;
 				t.win32k.push_mouse(x, y, self.last_buttons, -n * 120, w, h);
 				if t.chip.kbd_queue_len().1 == 0 {
-					t.chip.push_mouse(0, 0, 0);
+					t.chip.push_mouse(0, 0, self.last_buttons);
 				}
 				true
 			}
@@ -1878,5 +1924,163 @@ mod tests {
 		svga.set_hw_cursor(true, 4, 4, 0, 0, Some(blue));
 		let h_raw_2 = svga.rect_hash(0, 0, 64, 64);
 		assert_ne!(h_raw_1, h_raw_2);
+	}
+
+	#[test]
+	fn ps2_move_abs_rehomes_on_resolution_change_and_keeps_full_vga_height() {
+		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+		chip.out8(0x64, 0xA8);
+		chip.out8(0x64, 0xD4);
+		chip.out8(0x60, 0xF4);
+		let _ = chip.in8(0x60);
+
+		let mut engine = MouseEngine::default();
+		// Initial move in 640x480 VGA graphics mode near the bottom (y=470, > 400).
+		{
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 640,
+				screen_h: 480,
+			};
+			engine.router.move_abs(&mut targets, 300.0, 470.0, 0);
+		}
+		assert_eq!(engine.router.last_pos(), Some((300, 470)), "VGA 640x480 must not clamp Y to 400");
+		while chip.kbd_queue_len().1 > 0 {
+			let _ = chip.in8(0x60);
+		}
+
+		// Resolution switches to 1024x768 -> move_abs must re-home to (0, 0) then walk to (10, 12).
+		{
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 1024,
+				screen_h: 768,
+			};
+			engine.router.move_abs(&mut targets, 10.0, 12.0, 0);
+		}
+		assert_eq!(engine.router.last_pos(), Some((10, 12)));
+		let mut min_dx = 0i32;
+		while chip.kbd_queue_len().1 >= 3 {
+			let b0 = chip.in8(0x60);
+			let b1 = chip.in8(0x60);
+			let _b2 = chip.in8(0x60);
+			let dx = if (b0 & 0x10) != 0 { (b1 as i32) - 256 } else { b1 as i32 };
+			min_dx = min_dx.min(dx);
+		}
+		assert!(min_dx <= -200, "resolution change must emit fast corner-homing step, saw min_dx={min_dx}");
+	}
+
+	#[test]
+	fn vmmdev_and_usb_tablet_coords_lock_1_to_1_across_all_windows_resolutions() {
+		let resolutions = [(640u32, 350u32), (640, 480), (800, 600), (1024, 768), (1280, 720), (1920, 1080)];
+		for (w, h) in resolutions {
+			for &(x, y) in &[(0u32, 0u32), (w / 2, h / 2), (w - 1, h - 1)] {
+				let vx = scale_to_vmmdev_coord(x as f64, w);
+				let vy = scale_to_vmmdev_coord(y as f64, h);
+				let back_x = ((vx as f64 * (w - 1) as f64) / 65535.0).round() as u32;
+				let back_y = ((vy as f64 * (h - 1) as f64) / 65535.0).round() as u32;
+				assert_eq!((back_x, back_y), (x, y), "VBoxVmmDev round-trip mismatch at {w}x{h} ({x},{y})");
+
+				let tx = crate::usb_tablet::scale_to_tablet_coord(x as f64, w as f64);
+				let ty = crate::usb_tablet::scale_to_tablet_coord(y as f64, h as f64);
+				// Windows HID normalization: raw * 65535 / 32767 -> floor(norm * size / 65536)
+				let norm_x = ((tx as u64 * 65535) / 32767) as u32;
+				let norm_y = ((ty as u64 * 65535) / 32767) as u32;
+				let win_x = ((norm_x as u64 * w as u64) / 65536) as u32;
+				let win_y = ((norm_y as u64 * h as u64) / 65536) as u32;
+				assert_eq!((win_x, win_y), (x, y), "USB Tablet round-trip mismatch at {w}x{h} ({x},{y})");
+			}
+		}
+	}
+
+	#[test]
+	fn scrollbar_drag_preserves_held_button_and_wheel_delivers_signed_z_deltas() {
+		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+		// Enable PS/2 AUX with IntelliMouse 4-byte wheel protocol (device_id = 3).
+		chip.set_aux_state(true, true, Some(true));
+		chip.set_aux_device_id(3);
+
+		let mut engine = MouseEngine::default();
+		engine.router.set_last_pos(790.0, 120.0);
+
+		// Press left button on a scrollbar thumb at (790, 120) and drag down to (790, 160).
+		for y in [120.0, 135.0, 160.0] {
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 800,
+				screen_h: 600,
+			};
+			engine.router.move_abs(&mut targets, 790.0, y, 1);
+		}
+		let mut drag_packets = 0usize;
+		while chip.kbd_queue_len().1 >= 4 {
+			let b0 = chip.in8(0x60);
+			let _b1 = chip.in8(0x60);
+			let _b2 = chip.in8(0x60);
+			let _b3 = chip.in8(0x60);
+			assert_eq!(b0 & 1, 1, "left button must remain held throughout scrollbar drag");
+			drag_packets += 1;
+		}
+		assert!(drag_packets >= 2, "expected drag micro-packets, got {drag_packets}");
+
+		// Scroll down 2 notches, then up 1 notch, and verify signed Z bytes in 4-byte IntelliMouse packets.
+		for notch in [2, -1] {
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 800,
+				screen_h: 600,
+			};
+			assert!(engine.router.wheel(&mut targets, notch));
+		}
+		let mut z_vals = Vec::new();
+		while chip.kbd_queue_len().1 >= 4 {
+			let b0 = chip.in8(0x60);
+			let _b1 = chip.in8(0x60);
+			let _b2 = chip.in8(0x60);
+			let b3 = chip.in8(0x60) as i8;
+			assert_eq!(b0 & 1, 1, "wheel packet must preserve held button mask");
+			z_vals.push(b3);
+		}
+		assert_eq!(z_vals, vec![2, -1], "PS/2 IntelliMouse wheel Z bytes must match signed notches");
 	}
 }

@@ -1,0 +1,1152 @@
+/* ==========================================================================
+   Pixel-Exact Windows Taskbar, 3-State Start Orb, Quick Launch, System Tray,
+   Clock & Show Desktop Aero Peek Pill across all Windows eras.
+
+   Targets the real DOM classes emitted by kernelDesktop.ts (.w32-kdesk*)
+   and htmlRenderer.ts (.w32-desktop / .w32-shell-taskbar / .w32-tb-*).
+   All transitions are strictly GPU-composited (transform, opacity only),
+   <= 100ms duration, 0ms delay, 0ms on :active, with CSS containment and
+   touch-action: manipulation.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   Shared Performance, Containment & Instant-Active Baseline
+   -------------------------------------------------------------------------- */
+
+.w32-kdesk .w32-kdesk-taskbar {
+	contain: layout style;
+	isolation: isolate;
+	touch-action: manipulation;
+}
+
+.w32-kdesk .w32-kdesk-startbtn,
+.w32-kdesk .w32-kdesk-qlbtn,
+.w32-kdesk .w32-kdesk-superbar-btn,
+.w32-kdesk .w32-kdesk-taskbtn,
+.w32-kdesk .w32-kdesk-tray-btn,
+.w32-kdesk .w32-kdesk-qs-pill,
+.w32-kdesk .w32-kdesk-win11-searchpill,
+.w32-kdesk .w32-kdesk-peek,
+.w32-desktop .w32-shell-start-btn,
+.w32-desktop .w32-tb-win11-btn,
+.w32-desktop .w32-tb-tray-btn,
+.w32-desktop .w32-tb-win7-peek {
+	touch-action: manipulation;
+}
+
+.w32-kdesk .w32-kdesk-startbtn:active,
+.w32-kdesk .w32-kdesk-startbtn:active::before,
+.w32-kdesk .w32-kdesk-startbtn:active::after,
+.w32-kdesk .w32-kdesk-qlbtn:active,
+.w32-kdesk .w32-kdesk-qlbtn:active::before,
+.w32-kdesk .w32-kdesk-superbar-btn:active,
+.w32-kdesk .w32-kdesk-superbar-btn:active::before,
+.w32-kdesk .w32-kdesk-taskbtn:active,
+.w32-kdesk .w32-kdesk-taskbtn:active::before,
+.w32-kdesk .w32-kdesk-taskbtn:active::after,
+.w32-kdesk .w32-kdesk-tray-btn:active,
+.w32-kdesk .w32-kdesk-tray-btn:active::before,
+.w32-kdesk .w32-kdesk-qs-pill:active,
+.w32-kdesk .w32-kdesk-qs-pill:active::before,
+.w32-kdesk .w32-kdesk-win11-searchpill:active,
+.w32-kdesk .w32-kdesk-win11-searchpill:active::before,
+.w32-kdesk .w32-kdesk-peek:active,
+.w32-kdesk .w32-kdesk-peek:active::before,
+.w32-desktop .w32-shell-start-btn:active,
+.w32-desktop .w32-shell-start-btn:active::before,
+.w32-desktop .w32-shell-start-btn:active::after,
+.w32-desktop .w32-tb-win11-btn:active,
+.w32-desktop .w32-tb-win11-btn:active::before,
+.w32-desktop .w32-tb-win7-peek:active,
+.w32-desktop .w32-tb-win7-peek:active::before {
+	transition-duration: 0ms;
+}
+
+/* ==========================================================================
+   1. Windows 7 Aero Superbar (40px height)
+   ========================================================================== */
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-taskbar {
+	height: 40px;
+	padding: 0;
+	gap: 4px;
+	overflow: visible;
+	background: transparent;
+	border-top: 1px solid rgba(0, 0, 0, 0.65);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.45),
+		0 -1px 6px rgba(0, 0, 0, 0.35);
+	color: #ffffff;
+	contain: layout style;
+	isolation: isolate;
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-taskbar::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
+	background:
+		linear-gradient(
+			to bottom,
+			rgba(255, 255, 255, 0.42) 0%,
+			rgba(196, 228, 255, 0.22) 48%,
+			rgba(14, 38, 66, 0.48) 50%,
+			rgba(10, 28, 52, 0.56) 100%
+		),
+		rgba(20, 54, 88, 0.58);
+	backdrop-filter: blur(14px) saturate(145%);
+	-webkit-backdrop-filter: blur(14px) saturate(145%);
+	transform: translateZ(0);
+}
+
+/* Windows 7 Iconic 3-State Glowing Start Orb (38x38, overflows top by 2px) */
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-startbtn--orb {
+	position: relative;
+	align-self: flex-start;
+	width: 38px;
+	height: 38px;
+	margin: -2px 6px 0 6px;
+	padding: 0;
+	border: none;
+	border-radius: 50%;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	overflow: visible;
+	isolation: isolate;
+	contain: layout style;
+	background-color: #082236;
+	background-image:
+		radial-gradient(
+			ellipse 84% 46% at 50% 14%,
+			rgba(255, 255, 255, 0.82) 0%,
+			rgba(216, 246, 255, 0.3) 56%,
+			transparent 62%
+		),
+		radial-gradient(
+			ellipse 74% 44% at 50% 94%,
+			rgba(72, 232, 255, 0.88) 0%,
+			rgba(24, 174, 232, 0.44) 52%,
+			transparent 76%
+		),
+		radial-gradient(
+			circle at 50% 52%,
+			#19668a 0%,
+			#0e3d59 54%,
+			#082236 86%,
+			#041320 100%
+		);
+	background-size: 100% 100%;
+	box-shadow:
+		inset 0 1px 1px rgba(255, 255, 255, 0.85),
+		inset 0 -2px 4px rgba(56, 214, 255, 0.6),
+		0 0 0 1px rgba(0, 0, 0, 0.72),
+		0 2px 5px rgba(0, 0, 0, 0.45);
+	transform: translate3d(0, 0, 0);
+	transition: transform 55ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-orb-img {
+	display: block;
+	position: relative;
+	z-index: 1;
+	width: 34px;
+	height: 34px;
+	border-radius: 50%;
+	pointer-events: none;
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-startbtn--orb::before,
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-startbtn--orb::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	border-radius: 50%;
+	pointer-events: none;
+	opacity: 0;
+	z-index: 2;
+	will-change: opacity;
+	transition: opacity 55ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* State 2: Hover luminous cyan bloom */
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-startbtn--orb::before {
+	background-image:
+		radial-gradient(
+			ellipse 86% 48% at 50% 14%,
+			rgba(255, 255, 255, 0.92) 0%,
+			rgba(220, 248, 255, 0.36) 58%,
+			transparent 64%
+		),
+		radial-gradient(
+			ellipse 82% 52% at 50% 92%,
+			rgba(128, 246, 255, 0.96) 0%,
+			rgba(36, 198, 255, 0.56) 56%,
+			transparent 80%
+		),
+		radial-gradient(
+			circle at 50% 50%,
+			rgba(96, 228, 255, 0.36) 0%,
+			rgba(18, 128, 184, 0.14) 68%,
+			transparent 100%
+		);
+	box-shadow:
+		0 0 11px rgba(72, 224, 255, 0.85),
+		0 0 4px rgba(182, 246, 255, 0.92),
+		inset 0 1px 1px rgba(255, 255, 255, 0.95);
+}
+
+/* State 3: Pressed / Open deep inner glow */
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-startbtn--orb::after {
+	background-image:
+		radial-gradient(
+			ellipse 76% 40% at 50% 18%,
+			rgba(210, 240, 255, 0.4) 0%,
+			transparent 62%
+		),
+		radial-gradient(
+			ellipse 78% 48% at 50% 92%,
+			rgba(46, 196, 245, 0.74) 0%,
+			rgba(10, 96, 148, 0.38) 58%,
+			transparent 82%
+		),
+		radial-gradient(
+			circle at 50% 50%,
+			rgba(4, 20, 36, 0.34) 0%,
+			rgba(2, 14, 28, 0.62) 100%
+		);
+	box-shadow:
+		inset 0 2px 5px rgba(0, 12, 24, 0.82),
+		inset 0 -2px 5px rgba(64, 212, 255, 0.6),
+		0 0 6px rgba(48, 196, 245, 0.55);
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-startbtn--orb:hover::before {
+	opacity: 1;
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-startbtn--orb:active,
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-startbtn--orb.is-open {
+	transform: translate3d(0, 1px, 0) scale(0.97);
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-startbtn--orb:active::after,
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-startbtn--orb.is-open::after {
+	opacity: 1;
+}
+
+/* Windows 7 Superbar Pinned & Running App Glass Tiles (60x38) */
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-quicklaunch,
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-superbar {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 0 2px;
+	border: none;
+	height: 100%;
+	contain: layout style;
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-qlbtn,
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-superbar-btn {
+	position: relative;
+	width: 60px;
+	height: 38px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	background: transparent;
+	isolation: isolate;
+	overflow: hidden;
+	contain: layout style paint;
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-superbar-btn::before {
+	background: linear-gradient(
+		to bottom,
+		rgba(255, 255, 255, 0.42) 0%,
+		rgba(182, 224, 255, 0.24) 48%,
+		rgba(64, 148, 212, 0.22) 50%,
+		rgba(162, 220, 255, 0.3) 100%
+	);
+	border: 1px solid rgba(255, 255, 255, 0.55);
+	box-shadow:
+		0 0 0 1px rgba(0, 0, 0, 0.45),
+		inset 0 1px 0 rgba(255, 255, 255, 0.65);
+	transition: opacity 55ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-tasks {
+	gap: 3px;
+	height: 100%;
+	padding: 0 2px;
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-taskbtn {
+	position: relative;
+	min-width: 60px;
+	height: 38px;
+	padding: 0 8px;
+	border: 1px solid rgba(255, 255, 255, 0.42);
+	border-radius: 3px;
+	background: linear-gradient(
+		to bottom,
+		rgba(255, 255, 255, 0.32) 0%,
+		rgba(206, 232, 255, 0.16) 48%,
+		rgba(28, 64, 102, 0.24) 50%,
+		rgba(128, 196, 245, 0.2) 100%
+	);
+	color: #ffffff;
+	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+	box-shadow:
+		0 0 0 1px rgba(0, 0, 0, 0.5),
+		inset 0 1px 0 rgba(255, 255, 255, 0.52);
+	isolation: isolate;
+	contain: layout style;
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-taskbtn::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	z-index: -1;
+	background: linear-gradient(
+		to bottom,
+		rgba(255, 255, 255, 0.48) 0%,
+		rgba(190, 232, 255, 0.28) 48%,
+		rgba(72, 168, 236, 0.26) 50%,
+		rgba(176, 232, 255, 0.34) 100%
+	);
+	opacity: 0;
+	pointer-events: none;
+	will-change: opacity;
+	transition: opacity 55ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-taskbtn:hover::before {
+	opacity: 1;
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-taskbtn.is-active {
+	border-color: rgba(255, 255, 255, 0.72);
+	background: linear-gradient(
+		to bottom,
+		rgba(255, 255, 255, 0.56) 0%,
+		rgba(186, 230, 255, 0.38) 48%,
+		rgba(76, 162, 232, 0.36) 50%,
+		rgba(156, 220, 255, 0.44) 100%
+	);
+	box-shadow:
+		0 0 0 1px rgba(0, 0, 0, 0.55),
+		inset 0 1px 0 rgba(255, 255, 255, 0.85),
+		inset 0 0 6px rgba(164, 228, 255, 0.45);
+}
+
+/* Stacked multi-window right-edge glass tab lip */
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-taskbtn.is-grouped,
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-taskbtn[data-window-count]:not([data-window-count="1"]) {
+	margin-right: 4px;
+	overflow: visible;
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-taskbtn.is-grouped::after,
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-taskbtn[data-window-count]:not([data-window-count="1"])::after {
+	content: '';
+	position: absolute;
+	top: -1px;
+	bottom: -1px;
+	right: -5px;
+	width: 4px;
+	border-top: 1px solid rgba(255, 255, 255, 0.42);
+	border-right: 1px solid rgba(255, 255, 255, 0.48);
+	border-bottom: 1px solid rgba(255, 255, 255, 0.34);
+	border-radius: 0 3px 3px 0;
+	background: linear-gradient(
+		to bottom,
+		rgba(255, 255, 255, 0.28) 0%,
+		rgba(180, 220, 255, 0.14) 50%,
+		rgba(20, 52, 86, 0.32) 100%
+	);
+	box-shadow: 1px 0 0 rgba(0, 0, 0, 0.5);
+	pointer-events: none;
+}
+
+/* Windows 7 System Tray, Overflow Chevron, 2-Line Segoe UI 12px Clock */
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-tray {
+	height: 100%;
+	border: none;
+	padding: 0 6px;
+	gap: 4px;
+	color: #ffffff;
+	background: transparent;
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-tray-chevron {
+	width: 16px;
+	height: 16px;
+	opacity: 0.92;
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-clock-stack {
+	font-family: 'Segoe UI', Tahoma, sans-serif;
+	font-size: 12px;
+	line-height: 1.2;
+	padding: 0 6px;
+	color: #ffffff;
+	text-shadow:
+		0 1px 2px rgba(0, 0, 0, 0.85),
+		0 0 4px rgba(0, 0, 0, 0.45);
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-clock {
+	font-size: 12px;
+	font-weight: 400;
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-clock-date {
+	font-size: 11px;
+	opacity: 0.96;
+}
+
+/* Windows 7 15px Show Desktop Aero Peek Glass Pill */
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-peek--aero7,
+.w32-desktop[data-w32-os="win7"] .w32-tb-win7-peek {
+	position: relative;
+	width: 15px;
+	height: 100%;
+	margin: 0;
+	padding: 0;
+	border: none;
+	border-left: 1px solid rgba(0, 0, 0, 0.55);
+	background: linear-gradient(
+		to bottom,
+		rgba(255, 255, 255, 0.34) 0%,
+		rgba(200, 232, 255, 0.16) 48%,
+		rgba(16, 40, 68, 0.24) 50%,
+		rgba(255, 255, 255, 0.18) 100%
+	);
+	box-shadow:
+		inset 1px 0 0 rgba(255, 255, 255, 0.42),
+		inset 0 1px 0 rgba(255, 255, 255, 0.5),
+		inset -1px 0 0 rgba(255, 255, 255, 0.22);
+	isolation: isolate;
+	contain: layout style paint;
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-peek--aero7::before,
+.w32-desktop[data-w32-os="win7"] .w32-tb-win7-peek::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	background: linear-gradient(
+		to bottom,
+		rgba(255, 255, 255, 0.62) 0%,
+		rgba(182, 232, 255, 0.38) 48%,
+		rgba(104, 194, 248, 0.32) 50%,
+		rgba(210, 242, 255, 0.42) 100%
+	);
+	opacity: 0;
+	pointer-events: none;
+	will-change: opacity;
+	transition: opacity 55ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.w32-kdesk.w32-kdesk--aero7 .w32-kdesk-peek--aero7:hover::before,
+.w32-desktop[data-w32-os="win7"] .w32-tb-win7-peek:hover::before {
+	opacity: 1;
+}
+
+/* htmlRenderer Win7 Taskbar & Orb parity */
+
+.w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar {
+	height: 40px;
+	border-top: 1px solid rgba(0, 0, 0, 0.65);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.45),
+		0 -1px 6px rgba(0, 0, 0, 0.35);
+	contain: layout style;
+}
+
+.w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar::before {
+	background:
+		linear-gradient(
+			to bottom,
+			rgba(255, 255, 255, 0.42) 0%,
+			rgba(196, 228, 255, 0.22) 48%,
+			rgba(14, 38, 66, 0.48) 50%,
+			rgba(10, 28, 52, 0.56) 100%
+		),
+		rgba(20, 54, 88, 0.58);
+	backdrop-filter: blur(14px) saturate(145%);
+	-webkit-backdrop-filter: blur(14px) saturate(145%);
+}
+
+/* ==========================================================================
+   2. Windows XP Luna Taskbar (30px height)
+   ========================================================================== */
+
+.w32-kdesk.w32-kdesk--lunaXp .w32-kdesk-taskbar,
+.w32-desktop[data-w32-os="winxp"] .w32-window.w32-shell-taskbar {
+	height: 30px;
+	padding: 0;
+	gap: 4px;
+	background: linear-gradient(
+		to bottom,
+		#3168d5 0%,
+		#4993e6 12%,
+		#2157d7 52%,
+		#1941a5 100%
+	);
+	border-top: 1px solid #4993e6;
+	box-shadow: inset 0 1px 0 rgba(175, 218, 255, 0.5);
+	color: #ffffff;
+	contain: layout style;
+}
+
+/* Iconic Curved Green XP Start Button */
+
+.w32-kdesk.w32-kdesk--lunaXp .w32-kdesk-startbtn {
+	position: relative;
+	height: 100%;
+	padding: 0 16px 0 10px;
+	border: none;
+	border-right: 1px solid #1d5717;
+	border-radius: 0 11px 11px 0;
+	background: linear-gradient(
+		to bottom,
+		#388e2f 0%,
+		#5db852 14%,
+		#388e2f 54%,
+		#2c7a24 100%
+	);
+	color: #ffffff;
+	font-family: 'Franklin Gothic Medium', Tahoma, sans-serif;
+	font-size: 13px;
+	font-weight: 700;
+	font-style: italic;
+	letter-spacing: 0.25px;
+	text-shadow: 1px 1px 1px rgba(0, 0, 0, 0.6);
+	box-shadow:
+		inset 0 1px 1px rgba(255, 255, 255, 0.65),
+		inset 0 -2px 2px rgba(16, 64, 16, 0.45),
+		1px 0 3px rgba(0, 0, 0, 0.4);
+	overflow: hidden;
+	isolation: isolate;
+	contain: layout style paint;
+}
+
+.w32-kdesk.w32-kdesk--lunaXp .w32-kdesk-startbtn::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	background: linear-gradient(
+		to bottom,
+		rgba(255, 255, 255, 0.26) 0%,
+		rgba(255, 255, 255, 0.08) 52%,
+		rgba(255, 255, 255, 0.14) 100%
+	);
+	opacity: 0;
+	pointer-events: none;
+	will-change: opacity;
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.w32-kdesk.w32-kdesk--lunaXp .w32-kdesk-startbtn:hover::before {
+	opacity: 1;
+}
+
+.w32-kdesk.w32-kdesk--lunaXp .w32-kdesk-startbtn:active,
+.w32-kdesk.w32-kdesk--lunaXp .w32-kdesk-startbtn.is-open {
+	transform: translate3d(0, 1px, 0);
+}
+
+.w32-kdesk.w32-kdesk--lunaXp .w32-kdesk-startbtn:active::before,
+.w32-kdesk.w32-kdesk--lunaXp .w32-kdesk-startbtn.is-open::before {
+	background: rgba(0, 0, 0, 0.18);
+	opacity: 1;
+}
+
+/* XP Etched Quick Launch Vertical Gripper Dots */
+
+.w32-kdesk.w32-kdesk--lunaXp .w32-kdesk-quicklaunch {
+	position: relative;
+	padding: 0 6px 0 11px;
+	border: none;
+	gap: 2px;
+}
+
+.w32-kdesk.w32-kdesk--lunaXp .w32-kdesk-quicklaunch::before {
+	content: '';
+	position: absolute;
+	left: 3px;
+	top: 5px;
+	bottom: 5px;
+	width: 4px;
+	background-image:
+		radial-gradient(circle, rgba(10, 38, 110, 0.78) 1px, transparent 1.2px),
+		radial-gradient(circle, rgba(164, 214, 255, 0.72) 1px, transparent 1.2px);
+	background-size: 4px 4px;
+	background-position: 0 0, 1px 1px;
+	pointer-events: none;
+}
+
+/* XP Rounded Blue Task Buttons */
+
+.w32-kdesk.w32-kdesk--lunaXp .w32-kdesk-taskbtn {
+	height: 24px;
+	border: 1px solid #1b4bb8;
+	border-radius: 3px;
+	background: linear-gradient(
+		to bottom,
+		#5597f8 0%,
+		#3c81f3 18%,
+		#2f6ee2 86%,
+		#245ac4 100%
+	);
+	color: #ffffff;
+	text-shadow: 0 1px 1px rgba(0, 28, 84, 0.55);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+.w32-kdesk.w32-kdesk--lunaXp .w32-kdesk-taskbtn.is-active {
+	border-color: #10327a;
+	background: linear-gradient(
+		to bottom,
+		#153d9a 0%,
+		#1b4bb8 30%,
+		#2358c8 100%
+	);
+	box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.52);
+}
+
+/* XP Bright Sky-Blue System Tray */
+
+.w32-kdesk.w32-kdesk--lunaXp .w32-kdesk-tray,
+.w32-desktop[data-w32-os="winxp"] .w32-tb-tray {
+	height: 100%;
+	padding: 0 10px;
+	border: none;
+	border-left: 1px solid #095bc9;
+	background: linear-gradient(
+		to bottom,
+		#1290e8 0%,
+		#1290e8 20%,
+		#0d75d4 100%
+	);
+	color: #ffffff;
+	box-shadow:
+		inset 1px 0 0 #34a8f8,
+		inset 0 1px 0 rgba(160, 224, 255, 0.55);
+}
+
+/* ==========================================================================
+   3. Windows 95 / 98 / ME / 2000 / NT4 Classic Taskbar (28px height)
+   ========================================================================== */
+
+.w32-kdesk.w32-kdesk--classic95 .w32-kdesk-taskbar,
+.w32-kdesk.w32-kdesk--classic98 .w32-kdesk-taskbar,
+.w32-kdesk.w32-kdesk--classic2k .w32-kdesk-taskbar {
+	height: 28px;
+	padding: 2px 3px 2px 2px;
+	gap: 3px;
+	background: #c0c0c0;
+	border-top: 1px solid #dfdfdf;
+	box-shadow: inset 0 1px 0 #ffffff;
+	color: #000000;
+	contain: layout style;
+}
+
+.w32-kdesk.w32-kdesk--classic2k .w32-kdesk-taskbar,
+.w32-kdesk.w32-kdesk--win2k .w32-kdesk-taskbar,
+.w32-kdesk.w32-kdesk--winme .w32-kdesk-taskbar {
+	background: #d4d0c8;
+}
+
+/* Classic EDGE_RAISED Start Button */
+
+.w32-kdesk.w32-kdesk--classic95 .w32-kdesk-startbtn,
+.w32-kdesk.w32-kdesk--classic98 .w32-kdesk-startbtn,
+.w32-kdesk.w32-kdesk--classic2k .w32-kdesk-startbtn {
+	height: 22px;
+	padding: 0 6px 0 4px;
+	background: #c0c0c0;
+	color: #000000;
+	font-weight: 700;
+	border-top: 1px solid #ffffff;
+	border-left: 1px solid #ffffff;
+	border-right: 1px solid #000000;
+	border-bottom: 1px solid #000000;
+	box-shadow:
+		inset 1px 1px 0 #dfdfdf,
+		inset -1px -1px 0 #808080;
+}
+
+.w32-kdesk.w32-kdesk--classic2k .w32-kdesk-startbtn,
+.w32-kdesk.w32-kdesk--win2k .w32-kdesk-startbtn,
+.w32-kdesk.w32-kdesk--winme .w32-kdesk-startbtn {
+	background: #d4d0c8;
+}
+
+.w32-kdesk.w32-kdesk--classic95 .w32-kdesk-startbtn:active,
+.w32-kdesk.w32-kdesk--classic95 .w32-kdesk-startbtn.is-open,
+.w32-kdesk.w32-kdesk--classic98 .w32-kdesk-startbtn:active,
+.w32-kdesk.w32-kdesk--classic98 .w32-kdesk-startbtn.is-open,
+.w32-kdesk.w32-kdesk--classic2k .w32-kdesk-startbtn:active,
+.w32-kdesk.w32-kdesk--classic2k .w32-kdesk-startbtn.is-open {
+	border-top: 1px solid #000000;
+	border-left: 1px solid #000000;
+	border-right: 1px solid #ffffff;
+	border-bottom: 1px solid #ffffff;
+	box-shadow:
+		inset 1px 1px 0 #808080,
+		inset -1px -1px 0 #dfdfdf;
+	transform: translate3d(1px, 1px, 0);
+}
+
+/* Classic 3px Raised Quick Launch Gripper Bar */
+
+.w32-kdesk.w32-kdesk--classic95 .w32-kdesk-quicklaunch,
+.w32-kdesk.w32-kdesk--classic98 .w32-kdesk-quicklaunch,
+.w32-kdesk.w32-kdesk--classic2k .w32-kdesk-quicklaunch {
+	position: relative;
+	padding: 0 4px 0 9px;
+	border-left: 1px solid #808080;
+	border-right: 1px solid #ffffff;
+	gap: 1px;
+}
+
+.w32-kdesk.w32-kdesk--classic95 .w32-kdesk-quicklaunch::before,
+.w32-kdesk.w32-kdesk--classic98 .w32-kdesk-quicklaunch::before,
+.w32-kdesk.w32-kdesk--classic2k .w32-kdesk-quicklaunch::before {
+	content: '';
+	position: absolute;
+	left: 3px;
+	top: 2px;
+	width: 3px;
+	height: 18px;
+	border-top: 1px solid #ffffff;
+	border-left: 1px solid #ffffff;
+	border-right: 1px solid #808080;
+	border-bottom: 1px solid #808080;
+	background: inherit;
+	pointer-events: none;
+}
+
+/* Classic Task Buttons & 2px Checkerboard Dither Sunken Active Button */
+
+.w32-kdesk.w32-kdesk--classic95 .w32-kdesk-taskbtn,
+.w32-kdesk.w32-kdesk--classic98 .w32-kdesk-taskbtn,
+.w32-kdesk.w32-kdesk--classic2k .w32-kdesk-taskbtn {
+	height: 22px;
+	padding: 0 5px;
+	background: #c0c0c0;
+	color: #000000;
+	border-top: 1px solid #ffffff;
+	border-left: 1px solid #ffffff;
+	border-right: 1px solid #000000;
+	border-bottom: 1px solid #000000;
+	box-shadow:
+		inset 1px 1px 0 #dfdfdf,
+		inset -1px -1px 0 #808080;
+}
+
+.w32-kdesk.w32-kdesk--classic2k .w32-kdesk-taskbtn,
+.w32-kdesk.w32-kdesk--win2k .w32-kdesk-taskbtn,
+.w32-kdesk.w32-kdesk--winme .w32-kdesk-taskbtn {
+	background: #d4d0c8;
+}
+
+.w32-kdesk.w32-kdesk--classic95 .w32-kdesk-taskbtn.is-active,
+.w32-kdesk.w32-kdesk--classic98 .w32-kdesk-taskbtn.is-active,
+.w32-kdesk.w32-kdesk--classic2k .w32-kdesk-taskbtn.is-active {
+	font-weight: 700;
+	border-top: 1px solid #000000;
+	border-left: 1px solid #000000;
+	border-right: 1px solid #ffffff;
+	border-bottom: 1px solid #ffffff;
+	box-shadow:
+		inset 1px 1px 0 #808080,
+		inset -1px -1px 0 #dfdfdf;
+	background-color: #dfdfdf;
+	background-image: conic-gradient(
+		#ffffff 90deg,
+		#dfdfdf 90deg 180deg,
+		#ffffff 180deg 270deg,
+		#dfdfdf 270deg
+	);
+	background-size: 2px 2px;
+}
+
+/* Classic EDGE_SUNKEN Tray Well */
+
+.w32-kdesk.w32-kdesk--classic95 .w32-kdesk-tray,
+.w32-kdesk.w32-kdesk--classic98 .w32-kdesk-tray,
+.w32-kdesk.w32-kdesk--classic2k .w32-kdesk-tray {
+	height: 22px;
+	padding: 0 7px;
+	border-top: 1px solid #808080;
+	border-left: 1px solid #808080;
+	border-right: 1px solid #ffffff;
+	border-bottom: 1px solid #ffffff;
+	box-shadow: none;
+	color: #000000;
+}
+
+/* ==========================================================================
+   4. Windows 10 Fluent Acrylic Taskbar (40px height)
+   ========================================================================== */
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-taskbar {
+	height: 40px;
+	padding: 0;
+	gap: 0;
+	background: transparent;
+	border-top: 1px solid rgba(255, 255, 255, 0.08);
+	box-shadow: none;
+	color: #ffffff;
+	contain: layout style;
+	isolation: isolate;
+}
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-taskbar::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
+	background: rgba(16, 16, 16, 0.85);
+	backdrop-filter: blur(16px) saturate(135%);
+	-webkit-backdrop-filter: blur(16px) saturate(135%);
+	transform: translateZ(0);
+}
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-startbtn--fluent10 {
+	width: 48px;
+	height: 40px;
+	border-radius: 0;
+}
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-superbar-btn {
+	width: 44px;
+	height: 40px;
+	border-radius: 0;
+}
+
+/* Win 10 3px Bottom Accent Indicator Expanding to Full Width on Active App */
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-taskbtn {
+	position: relative;
+	height: 40px;
+	min-width: 48px;
+	border: none;
+	border-radius: 0;
+	background: rgba(255, 255, 255, 0.06);
+	color: #ffffff;
+	isolation: isolate;
+	overflow: hidden;
+	contain: layout style paint;
+}
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-taskbtn::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	background: rgba(255, 255, 255, 0.12);
+	opacity: 0;
+	pointer-events: none;
+	will-change: opacity;
+	transition: opacity 55ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-taskbtn:hover::before {
+	opacity: 1;
+}
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-taskbtn::after {
+	content: '';
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 3px;
+	background: #76b9ed;
+	transform: scaleX(0.76);
+	transform-origin: center bottom;
+	pointer-events: none;
+	will-change: transform;
+	transition: transform 60ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-taskbtn.is-active {
+	background: rgba(255, 255, 255, 0.16);
+}
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-taskbtn.is-active::after {
+	background: #0078d7;
+	transform: scaleX(1);
+}
+
+/* Win 10 Tray, Action Center Icon & 5px Show Desktop Sliver */
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-tray {
+	height: 100%;
+	border: none;
+	padding: 0 4px;
+	gap: 2px;
+	color: #ffffff;
+}
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-tray-btn {
+	min-width: 36px;
+	height: 40px;
+	padding: 0 8px;
+}
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-peek--sliver {
+	width: 5px;
+	height: 100%;
+	border-left: 1px solid rgba(255, 255, 255, 0.24);
+	background: transparent;
+}
+
+.w32-kdesk.w32-kdesk--fluent10 .w32-kdesk-peek--sliver::before {
+	background: rgba(255, 255, 255, 0.22);
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ==========================================================================
+   5. Windows 11 Centered Mica Taskbar (48px height)
+   ========================================================================== */
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-taskbar {
+	height: 48px;
+	padding: 0 4px 0 12px;
+	gap: 6px;
+	background: transparent;
+	border-top: 1px solid rgba(255, 255, 255, 0.12);
+	box-shadow: none;
+	color: #ffffff;
+	contain: layout style;
+	isolation: isolate;
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-taskbar::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
+	background: rgba(32, 32, 32, 0.78);
+	backdrop-filter: blur(20px) saturate(145%);
+	-webkit-backdrop-filter: blur(20px) saturate(145%);
+	transform: translateZ(0);
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-win11-center {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	contain: layout style;
+}
+
+/* Win 11 40x40 Rounded (4px) App Tiles */
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-startbtn--mica11,
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-superbar-btn {
+	width: 40px;
+	height: 40px;
+	border-radius: 4px;
+	border: 1px solid transparent;
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-startbtn--mica11::before,
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-superbar-btn::before {
+	border-radius: 4px;
+	background: rgba(255, 255, 255, 0.09);
+	transition: opacity 55ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-taskbtn {
+	--kdesk-win11-pill-inactive: 6px;
+	--kdesk-win11-pill-active: 16px;
+	position: relative;
+	min-width: 40px;
+	height: 40px;
+	padding: 0 10px;
+	border: 1px solid transparent;
+	border-radius: 4px;
+	background: rgba(255, 255, 255, 0.05);
+	color: #ffffff;
+	isolation: isolate;
+	overflow: hidden;
+	contain: layout style paint;
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-taskbtn::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	border-radius: 4px;
+	z-index: -1;
+	background: rgba(255, 255, 255, 0.1);
+	opacity: 0;
+	pointer-events: none;
+	will-change: opacity;
+	transition: opacity 55ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-taskbtn:hover::before {
+	opacity: 1;
+}
+
+/* 6px muted pill (16px * 0.375) expanding to 16px #60cdff / #0067c0 accent pill */
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-taskbtn::after {
+	content: '';
+	position: absolute;
+	left: 50%;
+	bottom: 2px;
+	width: 16px;
+	height: 3px;
+	margin-left: -8px;
+	border-radius: 999px;
+	background: rgba(255, 255, 255, 0.54);
+	transform: scaleX(0.375);
+	transform-origin: center center;
+	pointer-events: none;
+	will-change: transform, opacity;
+	transition:
+		transform 60ms cubic-bezier(0.2, 0, 0, 1),
+		opacity 60ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-taskbtn.is-active {
+	background: rgba(255, 255, 255, 0.12);
+	border-color: rgba(255, 255, 255, 0.08);
+	box-shadow: none;
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-taskbtn.is-active::after {
+	background: #60cdff;
+	transform: scaleX(1);
+}
+
+/* Light Mica accent pill (#0067c0) for htmlRenderer Win11 light taskbar */
+.w32-desktop[data-w32-os="win11"] .w32-tb-win11-btn {
+	width: 40px;
+	height: 40px;
+	border-radius: 4px;
+}
+
+.w32-desktop[data-w32-os="win11"] .w32-tb-win11-btn.is-running::after,
+.w32-desktop[data-w32-os="win11"] .w32-tb-win11-btn.is-active::after {
+	content: '';
+	position: absolute;
+	left: 50%;
+	bottom: 2px;
+	width: 16px;
+	height: 3px;
+	margin-left: -8px;
+	border-radius: 999px;
+	background: rgba(0, 0, 0, 0.42);
+	transform: scaleX(0.375);
+	transform-origin: center center;
+	pointer-events: none;
+	will-change: transform, opacity;
+	transition:
+		transform 60ms cubic-bezier(0.2, 0, 0, 1),
+		opacity 60ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.w32-desktop[data-w32-os="win11"] .w32-tb-win11-btn.is-active::after {
+	background: #0067c0;
+	transform: scaleX(1);
+}
+
+/* Win 11 Quick Settings Pill (Wi-Fi / Volume / Battery grouped) & Stacked Date/Time Pill */
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-tray {
+	flex: 1 1 0;
+	justify-content: flex-end;
+	height: 100%;
+	border: none;
+	padding: 0 4px;
+	gap: 4px;
+	color: #ffffff;
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-qs-pill {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 36px;
+	padding: 0 10px;
+	border: 1px solid transparent;
+	border-radius: 4px;
+	background: transparent;
+	color: #ffffff;
+	isolation: isolate;
+	overflow: hidden;
+	contain: layout style paint;
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-qs-pill::before {
+	border-radius: 4px;
+	background: rgba(255, 255, 255, 0.1);
+	transition: opacity 55ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-clock-stack {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	justify-content: center;
+	height: 36px;
+	padding: 0 8px;
+	border-radius: 4px;
+	font-family: 'Segoe UI Variable', 'Segoe UI', Tahoma, sans-serif;
+	font-size: 12px;
+	line-height: 1.2;
+	color: #ffffff;
+	isolation: isolate;
+	contain: layout style paint;
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-clock-stack::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	z-index: -1;
+	background: rgba(255, 255, 255, 0.1);
+	opacity: 0;
+	pointer-events: none;
+	will-change: opacity;
+	transition: opacity 55ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-clock-stack:hover::before {
+	opacity: 1;
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-clock {
+	font-size: 12px;
+	font-weight: 400;
+}
+
+.w32-kdesk.w32-kdesk--mica11 .w32-kdesk-clock-date {
+	font-size: 11px;
+	opacity: 0.92;
+}

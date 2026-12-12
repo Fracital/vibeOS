@@ -1,5 +1,7 @@
 /* Scoped Windows 95/98/ME/NT4/2000/XP/7/8.1/10/11 kernel-less desktop chrome */
 @import './hwndDomBridge.css';
+@import './dwmAeroExact.css';
+@import './taskbarOrbTrayExact.css';
 
 .w32-kdesk {
 	position: relative;

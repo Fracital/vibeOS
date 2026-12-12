@@ -1,0 +1,250 @@
+// Pure window sizing, screen clamping, and guest canvas fitting math for vibeBox.
+// Shared between the VM runtime window, the isolated vibeDOS host page, and unit tests.
+
+export interface DesktopWorkarea {
+	left: number;
+	top: number;
+	width: number;
+	height: number;
+}
+
+export interface CrtDisplaySize {
+	width: number;
+	height: number;
+	aspectCorrected: boolean;
+}
+
+export interface ClampedWindowBoundsParams {
+	guestWidth: number;
+	guestHeight: number;
+	chromeWidth: number;
+	chromeHeight: number;
+	workarea: DesktopWorkarea;
+	scaleFactor?: number;
+	margin?: number;
+	minWidth?: number;
+	minHeight?: number;
+	currentLeft?: number;
+	currentTop?: number;
+	cascadeOffset?: number;
+}
+
+export interface ClampedWindowBounds {
+	outerWidth: number;
+	outerHeight: number;
+	viewportWidth: number;
+	viewportHeight: number;
+	left: number;
+	top: number;
+	fitScale: number;
+	clamped: boolean;
+}
+
+export interface GuestAutoResizeLimits {
+	minWidth?: number;
+	minHeight?: number;
+	maxWidth?: number;
+	maxHeight?: number;
+}
+
+export interface GuestDisplaySize {
+	width: number;
+	height: number;
+}
+
+export type GuestCanvasFitMode = 'fit' | 'fixed' | 'fill';
+
+export interface GuestCanvasFit {
+	cssWidth: number;
+	cssHeight: number;
+	scale: number;
+	objectFit: 'contain' | 'fill';
+	allowScroll: boolean;
+	crtWidth: number;
+	crtHeight: number;
+}
+
+export const AUTO_RESIZE_MIN_WIDTH = 640;
+export const AUTO_RESIZE_MIN_HEIGHT = 480;
+export const AUTO_RESIZE_MAX_WIDTH = 2560;
+export const AUTO_RESIZE_MAX_HEIGHT = 1600;
+
+/**
+ * Aspect-corrects legacy 200-line CGA/EGA modes (640x200 / 320x200 -> 640x400)
+ * and 320x240 -> 640x480 so retro desktops never squash vertically, while keeping
+ * standard VGA/SVGA modes (720x400, 640x480, 800x600, 1024x768, etc.) 1:1.
+ */
+export function getCrtDisplaySize(nativeW: number, nativeH: number): CrtDisplaySize {
+	const w = Math.max(1, Math.round(Number.isFinite(nativeW) ? nativeW : 640));
+	const h = Math.max(1, Math.round(Number.isFinite(nativeH) ? nativeH : 480));
+	if ((w === 640 || w === 320) && h === 200) {
+		return { width: 640, height: 400, aspectCorrected: true };
+	}
+	if (w === 320 && h === 240) {
+		return { width: 640, height: 480, aspectCorrected: false };
+	}
+	return { width: w, height: h, aspectCorrected: false };
+}
+
+/**
+ * Computes outer window size and position for a guest display + window chrome,
+ * strictly clamped inside the desktop workarea while preserving the guest's
+ * exact aspect ratio when downscaling is needed.
+ */
+export function computeClampedWindowBounds(params: ClampedWindowBoundsParams): ClampedWindowBounds {
+	const workLeft = Number.isFinite(params.workarea.left) ? Math.round(params.workarea.left) : 0;
+	const workTop = Number.isFinite(params.workarea.top) ? Math.round(params.workarea.top) : 0;
+	const workW = Math.max(1, Math.floor(Number.isFinite(params.workarea.width) ? params.workarea.width : 1024));
+	const workH = Math.max(1, Math.floor(Number.isFinite(params.workarea.height) ? params.workarea.height : 768));
+
+	const chromeW = Math.max(0, Math.round(Number.isFinite(params.chromeWidth) ? params.chromeWidth : 0));
+	const chromeH = Math.max(0, Math.round(Number.isFinite(params.chromeHeight) ? params.chromeHeight : 0));
+	const scaleFactor = Number.isFinite(params.scaleFactor) && (params.scaleFactor ?? 0) > 0 ? params.scaleFactor! : 1;
+	const margin = Number.isFinite(params.margin) && (params.margin ?? -1) >= 0 ? Math.round(params.margin!) : 12;
+
+	const crt = getCrtDisplaySize(params.guestWidth, params.guestHeight);
+	const desiredGuestW = Math.max(1, Math.round(crt.width * scaleFactor));
+	const desiredGuestH = Math.max(1, Math.round(crt.height * scaleFactor));
+
+	// Leave a small breathing margin when the workarea has room, but never exceed workW x workH.
+	const marginTotalW = workW > 480 ? Math.min(margin * 2, workW - 420) : 0;
+	const marginTotalH = workH > 360 ? Math.min(margin * 2, workH - 320) : 0;
+	const maxOuterW = Math.max(1, workW - marginTotalW);
+	const maxOuterH = Math.max(1, workH - marginTotalH);
+
+	const maxGuestW = Math.max(1, maxOuterW - chromeW);
+	const maxGuestH = Math.max(1, maxOuterH - chromeH);
+
+	const fitScale = Math.min(1, maxGuestW / desiredGuestW, maxGuestH / desiredGuestH);
+	const viewportWidth = Math.max(1, Math.min(maxGuestW, Math.round(desiredGuestW * fitScale)));
+	const viewportHeight = Math.max(1, Math.min(maxGuestH, Math.round(desiredGuestH * fitScale)));
+
+	const reqMinW = Number.isFinite(params.minWidth) ? Math.max(1, Math.round(params.minWidth!)) : 320;
+	const reqMinH = Number.isFinite(params.minHeight) ? Math.max(1, Math.round(params.minHeight!)) : 240;
+	const effMinW = Math.min(workW, maxOuterW, reqMinW);
+	const effMinH = Math.min(workH, maxOuterH, reqMinH);
+
+	const outerWidth = Math.min(workW, maxOuterW, Math.max(effMinW, viewportWidth + chromeW));
+	const outerHeight = Math.min(workH, maxOuterH, Math.max(effMinH, viewportHeight + chromeH));
+
+	const cascade = Number.isFinite(params.cascadeOffset) ? Math.round(params.cascadeOffset!) : 0;
+	const centeredLeft = workLeft + Math.round((workW - outerWidth) / 2) + cascade;
+	const centeredTop = workTop + Math.round((workH - outerHeight) / 2) + cascade;
+
+	const rawLeft =
+		typeof params.currentLeft === 'number' && Number.isFinite(params.currentLeft)
+			? params.currentLeft
+			: centeredLeft;
+	const rawTop =
+		typeof params.currentTop === 'number' && Number.isFinite(params.currentTop)
+			? params.currentTop
+			: centeredTop;
+
+	const maxLeft = workLeft + Math.max(0, workW - outerWidth);
+	const maxTop = workTop + Math.max(0, workH - outerHeight);
+	const left = Math.round(Math.min(maxLeft, Math.max(workLeft, rawLeft)));
+	const top = Math.round(Math.min(maxTop, Math.max(workTop, rawTop)));
+
+	return {
+		outerWidth,
+		outerHeight,
+		viewportWidth,
+		viewportHeight,
+		left,
+		top,
+		fitScale,
+		clamped: fitScale < 1,
+	};
+}
+
+/**
+ * Computes a clean, hardware-aligned SVGA/VBE guest resolution for an inner viewport.
+ * Floor-aligns width to a multiple of 8 and height to a multiple of 2 so the guest
+ * never overflows the viewport, clamped to valid SVGA/VBE limits (default 640x480..2560x1600).
+ */
+export function computeGuestAutoResizeTarget(
+	viewportWidth: number,
+	viewportHeight: number,
+	limits?: GuestAutoResizeLimits
+): GuestDisplaySize | null {
+	if (
+		!Number.isFinite(viewportWidth) ||
+		!Number.isFinite(viewportHeight) ||
+		viewportWidth < 320 ||
+		viewportHeight < 200
+	) {
+		return null;
+	}
+	const minW = Math.max(320, Math.floor((limits?.minWidth ?? AUTO_RESIZE_MIN_WIDTH) / 8) * 8);
+	const minH = Math.max(200, Math.floor((limits?.minHeight ?? AUTO_RESIZE_MIN_HEIGHT) / 2) * 2);
+	const maxW = Math.max(minW, Math.floor((limits?.maxWidth ?? AUTO_RESIZE_MAX_WIDTH) / 8) * 8);
+	const maxH = Math.max(minH, Math.floor((limits?.maxHeight ?? AUTO_RESIZE_MAX_HEIGHT) / 2) * 2);
+
+	const flooredW = Math.floor(viewportWidth / 8) * 8;
+	const flooredH = Math.floor(viewportHeight / 2) * 2;
+	const width = Math.max(minW, Math.min(maxW, flooredW));
+	const height = Math.max(minH, Math.min(maxH, flooredH));
+	return { width, height };
+}
+
+/**
+ * Computes the CSS display box and object-fit for a guest canvas inside a viewport.
+ * In 'fit' mode, scales uniformly (both downscaling and upscaling) to fit the viewport
+ * while preserving the exact guest aspect ratio (never stretches, never overflows).
+ */
+export function computeGuestCanvasFit(
+	viewportWidth: number,
+	viewportHeight: number,
+	nativeWidth: number,
+	nativeHeight: number,
+	mode: GuestCanvasFitMode,
+	fixedScale = 1
+): GuestCanvasFit {
+	const crt = getCrtDisplaySize(nativeWidth, nativeHeight);
+	const vpW = Math.max(1, Math.round(Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : crt.width));
+	const vpH = Math.max(1, Math.round(Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : crt.height));
+
+	if (mode === 'fill') {
+		return {
+			cssWidth: vpW,
+			cssHeight: vpH,
+			scale: Math.min(vpW / crt.width, vpH / crt.height),
+			objectFit: 'fill',
+			allowScroll: false,
+			crtWidth: crt.width,
+			crtHeight: crt.height,
+		};
+	}
+
+	const objectFit: 'contain' | 'fill' = crt.aspectCorrected ? 'fill' : 'contain';
+
+	if (mode === 'fit') {
+		const scale = Math.min(vpW / crt.width, vpH / crt.height);
+		const cssWidth = Math.max(1, Math.min(vpW, Math.round(crt.width * scale)));
+		const cssHeight = Math.max(1, Math.min(vpH, Math.round(crt.height * scale)));
+		return {
+			cssWidth,
+			cssHeight,
+			scale,
+			objectFit,
+			allowScroll: false,
+			crtWidth: crt.width,
+			crtHeight: crt.height,
+		};
+	}
+
+	const factor = Math.max(0.5, Number.isFinite(fixedScale) && fixedScale > 0 ? fixedScale : 1);
+	const allowScroll = factor > 1;
+	const scale = allowScroll ? factor : Math.min(factor, vpW / crt.width, vpH / crt.height);
+	const cssWidth = Math.max(1, Math.round(crt.width * scale));
+	const cssHeight = Math.max(1, Math.round(crt.height * scale));
+	return {
+		cssWidth,
+		cssHeight,
+		scale,
+		objectFit,
+		allowScroll,
+		crtWidth: crt.width,
+		crtHeight: crt.height,
+	};
+}

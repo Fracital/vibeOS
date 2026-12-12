@@ -18,6 +18,7 @@ import {
 	loadPrefixHivesIntoRegistry,
 	provisionWindowsPrefix,
 } from '../nt/prefixManager';
+import { getOsFallbackChain } from '../nt/windowsCatalog';
 import {
 	fetchPortableAppIndex,
 	fetchPortableAppManifest,
@@ -402,23 +403,37 @@ function catalogFallbackProfilesFor(
 	let ordered: Win32CompatProfile[];
 	switch (targetProfile) {
 		case 'win11':
-			ordered = ['win10', 'win7', 'winxp', 'win2k'];
+			ordered = ['win10', 'win81', 'win7', 'winxp', 'win2k', 'winnt4', 'winme', 'win98', 'win95'];
 			break;
 		case 'win10':
-			ordered = ['win11', 'win7', 'winxp', 'win2k'];
+			ordered = ['win11', 'win81', 'win7', 'winxp', 'win2k', 'winnt4', 'winme', 'win98', 'win95'];
 			break;
 		case 'win81':
-			ordered = ['win10', 'win7', 'win11', 'winxp', 'win2k'];
+			ordered = ['win7', 'win10', 'win11', 'winxp', 'win2k', 'winnt4', 'winme', 'win98', 'win95'];
 			break;
 		case 'win7':
-			ordered = ['win10', 'win11', 'winxp', 'win2k'];
+			ordered = ['win81', 'win10', 'win11', 'winxp', 'win2k', 'winnt4', 'winme', 'win98', 'win95'];
+			break;
+		case 'winxp':
+			ordered = ['win2k', 'win7', 'win81', 'win10', 'win11', 'winme', 'win98', 'win95', 'winnt4'];
 			break;
 		case 'win2k':
+			ordered = ['winxp', 'winnt4', 'win7', 'winme', 'win98', 'win95', 'win81', 'win10', 'win11'];
+			break;
 		case 'winnt4':
-			ordered = ['win2k', 'winxp'];
+			ordered = ['win2k', 'winxp', 'win98', 'win95', 'winme', 'win7', 'win81', 'win10', 'win11'];
+			break;
+		case 'winme':
+			ordered = ['win98', 'win95', 'win2k', 'winxp', 'winnt4', 'win7', 'win81', 'win10', 'win11'];
+			break;
+		case 'win98':
+			ordered = ['win95', 'winme', 'win2k', 'winxp', 'winnt4', 'win7', 'win81', 'win10', 'win11'];
+			break;
+		case 'win95':
+			ordered = ['win98', 'winme', 'winnt4', 'win2k', 'winxp', 'win7', 'win81', 'win10', 'win11'];
 			break;
 		default:
-			ordered = [defaultFallback, defaultFallback === 'win2k' ? 'winxp' : 'win2k'];
+			ordered = [defaultFallback, 'win2k', 'winxp', 'win7', 'win10', 'win11', 'win81', 'winnt4', 'winme', 'win98', 'win95'];
 			break;
 	}
 	const seen = new Set<Win32CompatProfile>([targetProfile]);
@@ -1247,6 +1262,14 @@ export function launchWin32Command(
 
 	const rawBase = basenameOf(target).toLowerCase();
 	const base = rawBase.replace(/\.exe$/i, '');
+
+	if (base === 'catalog') {
+		openPortableAppCatalog(api, {
+			compatProfile: effectiveProfile,
+			preferredOsId: effectiveProfile,
+		});
+		return true;
+	}
 
 	// Recognize Explorer Control Panel shell CLSIDs (e.g. from control.exe ShellExecuteExW).
 	if (base === 'explorer') {
@@ -7290,7 +7313,6 @@ interface RealProgmanDesktopConfig {
 
 function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): readonly ProgmanGroupDef[] {
 	const isNt = edition === 'winnt31' || edition === 'winnt351';
-	const isWin30OrEarlier = edition === 'win101' || edition === 'win20' || edition === 'win30';
 	const w31 = (role: WindowsEraIconRole): string => getWindowsEraIcon('win31', role);
 	const appendUnique = (target: ProgmanAppItem[], items: readonly ProgmanAppItem[]): void => {
 		const seen = new Set(target.map((it) => it.command.toLowerCase()));
@@ -7341,9 +7363,8 @@ function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): reado
 	const gamesItems: ProgmanAppItem[] = [
 		{ label: 'Solitaire', command: 'sol.exe', icon: w31('solitaire') },
 		{ label: 'Minesweeper', command: 'winmine.exe', icon: w31('minesweeper') },
-		...(isWin30OrEarlier
-			? [{ label: 'Reversi', command: 'freecell.exe', icon: w31('hearts') }]
-			: [{ label: 'Hearts', command: 'mshearts.exe', icon: w31('hearts') }]),
+		{ label: 'Hearts', command: 'mshearts.exe', icon: w31('hearts') },
+		{ label: 'FreeCell', command: 'freecell.exe', icon: w31('solitaire') },
 		{
 			label: 'SkiFree',
 			command: 'skifree',
@@ -7364,12 +7385,12 @@ function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): reado
 
 	const startupItems: ProgmanAppItem[] = [
 		{ label: 'Clock', command: 'clock.exe', win31Applet: 'clock', icon: w31('clock') },
-		...(isNt
-			? [
-					{ label: 'Command Prompt', command: 'cmd.exe', icon: w31('terminal') },
-					{ label: 'Task Manager', command: 'taskmgr.exe', icon: w31('taskmgr') },
-				]
-			: [{ label: 'MS-DOS Prompt', command: 'cmd.exe', icon: w31('terminal') }]),
+		{
+			label: isNt ? 'Command Prompt' : 'MS-DOS Prompt',
+			command: 'cmd.exe',
+			icon: w31('terminal'),
+		},
+		{ label: 'Task Manager', command: 'taskmgr.exe', icon: w31('taskmgr') },
 	];
 
 	return [
@@ -8116,6 +8137,7 @@ export function openRealProgmanDesktop(
 ): DesktopWindow {
 	const cfg = REAL_PROGMAN_DESKTOP_CONFIGS[edition];
 	const profile = cfg.compatProfile;
+	const editionOsId = edition === 'win101' ? 'win1' : edition === 'win20' ? 'win2' : edition;
 	const w31 = (role: WindowsEraIconRole): string => getWindowsEraIcon('win31', role);
 	return api.openWindow({
 		title: cfg.title,
@@ -8187,7 +8209,7 @@ export function openRealProgmanDesktop(
 				}
 				if (cmdLower === 'catalog' || cmdLower === 'catalog.exe') {
 					withWin32SessionDesktopApi(sessionApi, 'win31', () => {
-						openPortableAppCatalog(sessionApi, { compatProfile: profile });
+						openPortableAppCatalog(sessionApi, { compatProfile: profile, preferredOsId: editionOsId });
 					});
 					return;
 				}
@@ -8234,14 +8256,14 @@ export function openRealProgmanDesktop(
 				}
 				if (item.win31Applet === 'catalog') {
 					withWin32SessionDesktopApi(sessionApi, 'win31', () => {
-						openPortableAppCatalog(sessionApi, { compatProfile: profile });
+						openPortableAppCatalog(sessionApi, { compatProfile: profile, preferredOsId: editionOsId });
 					});
 					return;
 				}
 				if (item.portableAppId) {
 					withWin32SessionDesktopApi(sessionApi, 'win31', () => {
 						openPortableVapp(sessionApi, item.portableAppId!, {
-							osId: item.portableOsId ?? 'win31',
+							osId: item.portableOsId ?? editionOsId,
 							versionId: item.portableVersionId,
 							compatProfile: profile,
 							title: item.label,
@@ -11067,8 +11089,23 @@ export async function getPortableAppPreviewMetadata(
 
 export function openPortableAppCatalog(
 	api: DesktopAPI,
-	options?: { compatProfile?: Win32CompatProfile; initialFolder?: string },
+	options?: { compatProfile?: Win32CompatProfile; initialFolder?: string; preferredOsId?: string },
 ): DesktopWindow {
+	const activeOsId = (options?.preferredOsId ?? options?.compatProfile)?.trim().toLowerCase();
+	const osRankMap = new Map<string, number>();
+	if (activeOsId) {
+		osRankMap.set(activeOsId, 0);
+		const chain = getOsFallbackChain(activeOsId);
+		for (let i = 0; i < chain.length; i++) {
+			if (!osRankMap.has(chain[i])) {
+				osRankMap.set(chain[i], i + 1);
+			}
+		}
+	}
+	const rankForItem = (item: PortableStartMenuItem): number => {
+		if (osRankMap.size === 0) return 0;
+		return osRankMap.get(item.osId.toLowerCase()) ?? osRankMap.size + 1;
+	};
 	return api.openWindow({
 		title: 'Portable Windows Catalog (103 Apps)',
 		appId: 'portable-windows-catalog',
@@ -11243,6 +11280,16 @@ export function openPortableAppCatalog(
 						activeFolder.path.length > 0
 							? `${activeFolder.path.join(' > ')} (${items.length})`
 							: `All Portable Apps (${items.length})`;
+				}
+				if (osRankMap.size > 0) {
+					items = [...items].sort((a, b) => {
+						const ra = rankForItem(a);
+						const rb = rankForItem(b);
+						if (ra !== rb) return ra - rb;
+						const byName = a.displayName.localeCompare(b.displayName);
+						if (byName !== 0) return byName;
+						return a.versionLabel.localeCompare(b.versionLabel);
+					});
 				}
 
 				mainPane.replaceChildren();

@@ -970,7 +970,10 @@ void events_mouse_move(EventSystem *es, float x, float y)
         if (alive(es, es->capture)) es->widgets.mouse_move(es->widgets.user, es->capture, x, y, (int)es->buttons);
         else es->capture = 0;
     }
-    if (es->bar_elem) scrollbar_drag(es);
+    if (es->bar_elem) {
+        scrollbar_drag(es);
+        return;
+    }
     update_hover(es);
     /* inline onmousemove on the hovered element and its ancestors (the shader graph canvas's pan / drag);
      * key = the held buttons as MouseEvent.buttons (bit 0 left, 1 right, 2 middle) */
@@ -1071,12 +1074,15 @@ static HtmlElem common_ancestor(EventSystem *es, HtmlElem a, HtmlElem b)
 /* Scrollbars: thumb drag, track paging                                       */
 /* ------------------------------------------------------------------------- */
 
-static void scroll_axis_to(EventSystem *es, Box *box, const EvScrollInfo *si, int vertical, float to)
+static void scroll_axis_to(EventSystem *es, HtmlElem elem, Box *box, const EvScrollInfo *si, int vertical, float to)
 {
     const float max = vertical ? si->scroll_h - si->client_h : si->scroll_w - si->client_w;
     to = to < 0.0f ? 0.0f : to > max ? (max > 0.0f ? max : 0.0f) : to;
     const float x = vertical ? si->scroll_x : to, y = vertical ? to : si->scroll_y;
-    if (x != si->scroll_x || y != si->scroll_y) es->host.set_scroll(es->host.user, box, x, y);
+    if (x != si->scroll_x || y != si->scroll_y) {
+        es->host.set_scroll(es->host.user, box, x, y);
+        if (elem && alive(es, elem)) fire_ex(es, elem, "scroll", 0, 0, 0);
+    }
 }
 
 /* A left press on a scrollbar of the target or a scrolling ancestor (Chrome hit-tests the bar
@@ -1103,7 +1109,7 @@ static int scrollbar_press(EventSystem *es, HtmlElem target)
                 const float client = vertical ? si.client_h : si.client_w;
                 const float page = fmaxf(client * EV_SCROLL_PAGE_FRACTION, 1.0f);
                 const float at = vertical ? si.scroll_y : si.scroll_x;
-                scroll_axis_to(es, box, &si, vertical, sb.pos < sb.thumb_pos ? at - page : at + page);
+                scroll_axis_to(es, chain[i], box, &si, vertical, sb.pos < sb.thumb_pos ? at - page : at + page);
             }
             return 1;
         }
@@ -1126,7 +1132,7 @@ static void scrollbar_drag(EventSystem *es)
     const float room = sb.track_len - sb.thumb_len;
     const float range = v ? si.scroll_h - si.client_h : si.scroll_w - si.client_w;
     if (room <= 0.0f || range <= 0.0f) return;
-    scroll_axis_to(es, box, &si, v, (sb.pos - es->bar_grab) / room * range);
+    scroll_axis_to(es, es->bar_elem, box, &si, v, (sb.pos - es->bar_grab) / room * range);
 }
 
 int events_scrollbar_dragging(const EventSystem *es) { return es->bar_elem != 0; }
@@ -1176,7 +1182,12 @@ static void mouse_release(EventSystem *es, int button, int mods)
     es->mods = mods;
     HtmlElem target = es->capture ? es->capture : hit_elem(es, es->mouse_x, es->mouse_y);
     if (target && !alive(es, target)) target = 0;
-    if (button == EV_BUTTON_LEFT) es->bar_elem = 0;
+    if (button == EV_BUTTON_LEFT && es->bar_elem) {
+        es->bar_elem = 0;
+        update_hover(es);
+        restyle(es);
+        return;
+    }
     if (es->widgets.mouse_up) es->widgets.mouse_up(es->widgets.user, target, es->mouse_x, es->mouse_y, button);
     if (es->buttons == 0) es->capture = 0;
     if (!(target && is_disabled(es, target))) fire_ex(es, target, "mouseup", 0, button, 1);
@@ -1237,6 +1248,7 @@ int events_scroll(EventSystem *es, float dx, float dy, float x, float y)
         if (si.can_x && px != 0.0f) nx = clampf(si.scroll_x + px, 0.0f, fmaxf(0.0f, si.scroll_w - si.client_w));
         if (nx != si.scroll_x || ny != si.scroll_y) {
             es->host.set_scroll(es->host.user, box, nx, ny);
+            if (alive(es, chain[i])) fire_ex(es, chain[i], "scroll", 0, 0, 0);
             update_hover(es);
             return 1;
         }

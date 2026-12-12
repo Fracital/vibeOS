@@ -696,6 +696,7 @@ export class GuestKernelHle64 {
 	readonly maxDebugLogEntries: number;
 
 	private qpcCounter: bigint;
+	private activeTrapCount = 0;
 	private readonly specs = new Map<string, Hle64TrapSpec>();
 	private readonly trapsByVa = new Map<bigint, InstalledTrap64>();
 	private readonly debugLog: DebugPrintRecord64[] = [];
@@ -729,6 +730,22 @@ export class GuestKernelHle64 {
 
 	getSpec(moduleName: string, exportName: string): Hle64TrapSpec | undefined {
 		return this.specs.get(GuestKernelHle64.trapKey(moduleName, exportName));
+	}
+
+	isActive(): boolean {
+		return this.activeTrapCount > 0;
+	}
+
+	onReset(): void {
+		this.trapsByVa.clear();
+		this.activeTrapCount = 0;
+		this.debugLog.length = 0;
+	}
+
+	onRestore(): void {
+		this.trapsByVa.clear();
+		this.activeTrapCount = 0;
+		this.debugLog.length = 0;
 	}
 
 	getDebugLog(): readonly DebugPrintRecord64[] {
@@ -935,6 +952,7 @@ export class GuestKernelHle64 {
 			active: true,
 		};
 		this.trapsByVa.set(targetVa, installed);
+		this.activeTrapCount += 1;
 		return installed;
 	}
 
@@ -969,6 +987,7 @@ export class GuestKernelHle64 {
 			this.phys.writePhysBytes(trap.pa, trap.originalBytes);
 			this.phys.noteCodeWrite?.(trap.pa, trap.originalBytes.length);
 			trap.active = false;
+			this.activeTrapCount = Math.max(0, this.activeTrapCount - 1);
 		}
 		this.trapsByVa.delete(targetVa);
 		return true;
@@ -991,6 +1010,7 @@ export class GuestKernelHle64 {
 				this.phys.writePhysBytes(trap.pa, trap.originalBytes);
 				this.phys.noteCodeWrite?.(trap.pa, trap.originalBytes.length);
 				trap.active = false;
+				this.activeTrapCount = Math.max(0, this.activeTrapCount - 1);
 				activeTraps.push(trap);
 			}
 		}
@@ -1001,6 +1021,7 @@ export class GuestKernelHle64 {
 				this.phys.writePhysBytes(trap.pa, trap.trapBytes);
 				this.phys.noteCodeWrite?.(trap.pa, trap.trapBytes.length);
 				trap.active = true;
+				this.activeTrapCount += 1;
 			}
 		}
 	}
@@ -1011,10 +1032,14 @@ export class GuestKernelHle64 {
 		if (direct && direct.active) {
 			return direct;
 		}
-		// INT3 / post-trap RIP may point right after the trap opcode.
+		// INT3 / post-trap RIP may point right after the trap opcode (or 1 byte after 0xCC).
 		const afterTrap = this.trapsByVa.get((addr - BigInt(this.trapOpcode.length)) & MASK64);
 		if (afterTrap && afterTrap.active && addr === ((afterTrap.va + BigInt(afterTrap.trapBytes.length)) & MASK64)) {
 			return afterTrap;
+		}
+		const afterInt3 = this.trapsByVa.get((addr - 1n) & MASK64);
+		if (afterInt3 && afterInt3.active && afterInt3.trapBytes[0] === 0xCC) {
+			return afterInt3;
 		}
 		return null;
 	}

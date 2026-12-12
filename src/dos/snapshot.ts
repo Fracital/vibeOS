@@ -416,7 +416,9 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 	}
 
 	const decoder = new TextDecoder();
-	const meta = JSON.parse(decoder.decode(buf.subarray(12, 12 + metaJsonLen)));
+	const isResizable = Boolean((buf.buffer as { resizable?: boolean }).resizable);
+	const metaSlice = isResizable ? buf.slice(12, 12 + metaJsonLen) : buf.subarray(12, 12 + metaJsonLen);
+	const meta = JSON.parse(decoder.decode(metaSlice));
 
 	if (meta.memory && typeof meta.memory.ramSize === 'number' && meta.memory.ramSize > machine.memory.ramSize) {
 		throw new Error(

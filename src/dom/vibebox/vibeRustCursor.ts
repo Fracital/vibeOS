@@ -152,16 +152,22 @@ export class RustCursor {
 		return this.known && this.current !== null;
 	}
 
+	private setElementCursor(el: HTMLElement, value: string): void {
+		// Use inline !important so stylesheet rules like `.vibebox-screen * { cursor: inherit !important }`
+		// cannot override the guest cursor or `cursor: none` on the VM canvas.
+		el.style.setProperty('cursor', value, 'important');
+	}
+
 	private apply(): void {
 		const el = this.target();
 		if (!el) return;
 		if (this.hidden && this.known) {
-			el.style.cursor = 'none';
+			this.setElementCursor(el, 'none');
 			return;
 		}
 		const bmp = this.current ?? this.fallback;
 		if (!bmp) {
-			el.style.cursor = 'default';
+			this.setElementCursor(el, 'default');
 			return;
 		}
 		const effScale = Math.min(
@@ -176,7 +182,7 @@ export class RustCursor {
 		const key = `${w}x${h}|${hx},${hy}|${bmp.url}`;
 		const hit = this.css.get(key);
 		if (hit !== undefined) {
-			el.style.cursor = hit ?? 'default';
+			this.setElementCursor(el, hit ?? 'default');
 			return;
 		}
 		// Fast synchronous path for 1:1 data URL bitmaps (e.g. Win16 decoded cursors) so cursor
@@ -185,7 +191,7 @@ export class RustCursor {
 			const value = `url("${bmp.url}") ${hx} ${hy}, default`;
 			if (this.css.size > 64) this.css.clear();
 			this.css.set(key, value);
-			el.style.cursor = value;
+			this.setElementCursor(el, value);
 			return;
 		}
 		const seq = this.seq;

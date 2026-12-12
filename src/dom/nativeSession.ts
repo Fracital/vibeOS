@@ -587,6 +587,7 @@ export const nativeSessionApps = {
 
 interface RunningSession {
 	iframe: HTMLIFrameElement;
+	hostBacked?: boolean;
 	ready: Promise<VibeosSessionApi>;
 	timer: number;
 	dead: boolean;
@@ -846,11 +847,89 @@ const teardown = (session: RunningSession) => {
 	nativeHost?.nativeSessionEnded();
 };
 
+type VibeNativeLaunchResult = { ok: boolean; pid?: number; error?: string };
+type VibeNativeHostGlobals = typeof globalThis & {
+	__vibeNativeLaunchXfceApp?: (cmd: string, args?: string[], env?: Record<string, string>) => VibeNativeLaunchResult;
+	__vibeNativeHasHostApp?: (cmd: string) => boolean;
+};
+
+const vibeNativeHost = (): VibeNativeHostGlobals | null => {
+	const g = globalThis as VibeNativeHostGlobals;
+	return typeof g.__vibeNativeLaunchXfceApp === 'function' ? g : null;
+};
+
+const createHostNativeSession = (host: VibeNativeHostGlobals): VibeosSessionApi => {
+	let nextPid = 10000;
+	const procs = new Map<number, SessionProcess>();
+	const exitListeners = new Set<(exit: SessionExit) => void>();
+	const recordProc = (pid: number, argv: string[], runtime: 'js' | 'wasm', isHost: boolean, ppid = 1): void => {
+		const cmd = argv[0] ?? 'app';
+		const name = cmd.slice(cmd.lastIndexOf('/') + 1);
+		procs.set(pid, { pid, ppid, pgid: pid, sid: 1, name, program: name, argv: [...argv], display: true, runtime, host: isHost });
+	};
+	const spawnHost = (argv: string[], env?: Record<string, string>): { pid: number } => {
+		const cmd = argv[0] ?? '';
+		const res = host.__vibeNativeLaunchXfceApp!(cmd, argv.slice(1), env);
+		if (!res || !res.ok) {
+			throw new Error(res?.error || `Failed to launch native host app: ${cmd}`);
+		}
+		const pid = typeof res.pid === 'number' && res.pid > 0 ? res.pid : nextPid++;
+		recordProc(pid, argv, 'js', true);
+		return { pid };
+	};
+	const unsupported = (op: string) => Promise.reject(new Error(`vibeNative host session does not support ${op}`));
+	const api: VibeosSessionApi = {
+		ready: Promise.resolve(null as never),
+		pty: { spawn: () => unsupported('pty.spawn') },
+		spawnMerged: () => unsupported('spawnMerged'),
+		spawnStream: () => unsupported('spawnStream'),
+		spawn: (argv, options) => spawnHost(argv, options?.env),
+		windowIcon: async () => null,
+		spawnCapture: async () => ({ stdout: new Uint8Array(0), stderr: new Uint8Array(0), status: 0 }),
+		fs: async () => null,
+		procAvailable: () => false,
+		readProc: () => null,
+		programKind: (argv0) => (host.__vibeNativeHasHostApp?.(argv0) ? 'native' : null),
+		processes: () => [...procs.values()],
+		registerPageProcess: async (spec) => {
+			const pid = nextPid++;
+			recordProc(pid, spec.argv, spec.runtime, false, spec.ppid ?? 1);
+			return pid;
+		},
+		unregisterPageProcess: async (pid) => procs.delete(pid),
+		kill: (pid) => (procs.delete(pid) ? 0 : -1),
+		killAcknowledged: async (pid) => (procs.delete(pid) ? 0 : -1),
+		setPriority: async () => 0,
+		getPriority: async () => 0,
+		onExit: (cb) => {
+			exitListeners.add(cb);
+			return () => exitListeners.delete(cb);
+		},
+		xfconfQuery: async () => ({ code: 0, stdout: '', stderr: '' }),
+		services: { nativePorts: [{ id: 'session' }] },
+		replacesNative: (argv0) => Boolean(host.__vibeNativeHasHostApp?.(argv0)),
+		launchNative: async (argv, env) => {
+			const res = host.__vibeNativeLaunchXfceApp!(argv[0] ?? '', argv.slice(1), env);
+			if (!res || !res.ok) return false;
+			const pid = typeof res.pid === 'number' && res.pid > 0 ? res.pid : nextPid++;
+			recordProc(pid, argv, 'js', true);
+			return true;
+		},
+		disposeNative: async () => {
+			procs.clear();
+			exitListeners.clear();
+		},
+	};
+	api.ready = Promise.resolve(api);
+	return api;
+};
+
 // the running session, started on the first call. Rejects with a message
 // for the user when the session cannot start or died while starting.
 const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Promise<VibeosSessionApi> => {
 	if (api) nativeDesktop = api;
-	if (current != null && !current.dead && current.iframe.isConnected) return current.ready;
+	if (current != null && !current.dead && (current.hostBacked || current.iframe.isConnected)) return current.ready;
+	const hostBridge = vibeNativeHost();
 	const iframe = document.createElement('iframe');
 	iframe.className = 'vo-native-gtk-wm-frame vo-native-session-frame';
 	iframe.title = 'vibeOS native session';
@@ -865,6 +944,7 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 	setGtkWmIdentity(iframe, (owner) => identify(iframe, owner));
 	const session: RunningSession = {
 		iframe,
+		hostBacked: Boolean(hostBridge),
 		ready: Promise.resolve(null as never),
 		timer: 0,
 		dead: false,
@@ -875,6 +955,33 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 	session.ready = (async () => {
 		performance.mark('native-session:start');
 		if (!globalThis.crossOriginIsolated) throw new Error(isolationMessage);
+		if (hostBridge) {
+			let staged = false;
+			try {
+				await lookUpBase();
+				primeRootfsLight(nativeSessionBase);
+				staged = await readManifest(controller.signal);
+				if (!staged && nativeSessionBase !== fixedBase) {
+					nativeSessionBase = fixedBase;
+					primeRootfsLight(nativeSessionBase);
+					staged = await readManifest(controller.signal);
+				}
+			} catch (error) {
+				console.warn('vibeOS session: manifest check failed', error);
+			}
+			const ready = createHostNativeSession(hostBridge);
+			performance.mark('native-session:ready');
+			readyApi = ready;
+			session.helpers = true;
+			for (const listener of readyListeners) {
+				try {
+					listener(ready);
+				} catch (error) {
+					console.warn('vibeOS session: a ready listener failed', error);
+				}
+			}
+			return ready;
+		}
 		const pageQuery = new URLSearchParams(location.search);
 		const wantPorts =
 			pageQuery.has('native-all') ||
@@ -1108,6 +1215,13 @@ export const startNativeShell = (api: DesktopAPI, appsReady?: Promise<void>): Pr
 			stopShell(run, 'ended');
 		});
 		try {
+			if (vibeNativeHost()) {
+				if (appsReady) await appsReady;
+				// Reveal the desktop panel and refresh the Applications menu with
+				// the installed XFCE entries while keeping the host session alive.
+				publishShellState('ended');
+				return;
+			}
 			const wasmShell = ['xfdesktop', 'xfce4-panel'].filter(
 				(program) => !(session.services.nativePorts?.some((port) => port.id === 'session') || session.replacesNative?.(program))
 			);
@@ -1140,7 +1254,7 @@ export const onNativeSessionReady = (listener: (session: VibeosSessionApi) => vo
 	return () => readyListeners.delete(listener);
 };
 export const runningNativeSession = (): VibeosSessionApi | null =>
-	current != null && !current.dead && current.iframe.isConnected ? readyApi : null;
+	current != null && !current.dead && (current.hostBacked || current.iframe.isConnected) ? readyApi : null;
 
 // A page program is registered once per actual window lifetime, also if
 // the shared session becomes ready after the window was opened.

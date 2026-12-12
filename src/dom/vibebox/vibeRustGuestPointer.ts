@@ -23,6 +23,8 @@ export interface RustPointerCore {
 	halted(): boolean;
 	wake(): void;
 	mouseDelta(dx: number, dy: number, buttons: number): void;
+	mouseAbs?(x: number, y: number, buttons: number): void;
+	setPos?(x: number, y: number): void;
 	wheel(notches: number, buttons: number): boolean;
 }
 
@@ -88,13 +90,22 @@ export class RustGuestPointer {
 		const ty = Math.max(0, Math.min(height - 1, Math.round(y)));
 		const mask = buttons & 7;
 		if (this.sync.apply(this.machine, tx, ty, mask)) {
+			// Keep Rust's router position aligned to the exact target after the 1-count nudge.
+			this.core.setPos?.(tx, ty);
 			this.lastX = tx;
 			this.lastY = ty;
 			this.lastButtons = mask;
 			return;
 		}
-		// no guest kernel cursor known (DOS programs, an OS the sync does not cover): relative PS/2
-		// motion, homed into the top left corner first so later deltas start from a known point
+		// No guest kernel cursor known yet (DOS programs, boot screens, or an OS without kernel sync):
+		// delegate to Rust's MouseRouter::move_abs so corner-homing and unaccelerated micro-steps apply.
+		if (this.core.mouseAbs) {
+			this.core.mouseAbs(tx, ty, mask);
+			this.lastX = tx;
+			this.lastY = ty;
+			this.lastButtons = mask;
+			return;
+		}
 		if (this.lastX === null || this.lastY === null) {
 			this.core.mouseDelta(-(width + 32), -(height + 32), 0);
 			this.lastX = 0;

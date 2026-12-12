@@ -288,7 +288,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		launcher.after(leave);
 	}
 	const applicationMenu = create('nav', 'vo-application-menu');
+	applicationMenu.setAttribute('role', 'menu');
 	applicationMenu.setAttribute('aria-label', 'Applications');
+	applicationMenu.tabIndex = -1;
 	applicationMenu.hidden = true;
 	root.append(wallpaper, windowsLayer, panel, applicationMenu);
 	// The boot screen in the full build's page (src/pages/index.astro) covers the
@@ -2304,6 +2306,70 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 
 	// the XFCE applications menu of the applications folder
 	const readApplications = (): AppEntry[] => menuAppEntries();
+	const menuItemsOf = (container: HTMLElement): HTMLButtonElement[] =>
+		[...container.querySelectorAll<HTMLButtonElement>(':scope > .vo-menu-entry > .vo-menu-item')];
+	const clearSelectionIn = (container: HTMLElement): void => {
+		for(const selected of container.querySelectorAll<HTMLElement>('.vo-menu-item.vo-selected, .vo-menu-item[aria-selected="true"]')){
+			selected.classList.remove('vo-selected');
+			selected.removeAttribute('aria-selected');
+		}
+	};
+	const collapseSubmenusIn = (container: HTMLElement, exceptRow?: HTMLElement | null): void => {
+		for(const sibling of container.children){
+			if(sibling === exceptRow || !(sibling instanceof HTMLElement))continue;
+			for(const expanded of sibling.querySelectorAll<HTMLElement>('.vo-expanded')){
+				expanded.classList.remove('vo-expanded');
+				expanded.querySelector(':scope > .vo-menu-item')?.setAttribute('aria-expanded', 'false');
+			}
+			sibling.classList.remove('vo-expanded');
+			sibling.querySelector(':scope > .vo-menu-item')?.setAttribute('aria-expanded', 'false');
+			clearSelectionIn(sibling);
+		}
+	};
+	const positionSubmenu = (submenu: HTMLElement): void => {
+		submenu.style.left = '';
+		submenu.style.right = '';
+		submenu.style.top = '';
+		const rect = submenu.getBoundingClientRect();
+		if(rect.width === 0 && rect.height === 0)return;
+		if(rect.right > window.innerWidth - 4){
+			submenu.style.left = 'auto';
+			submenu.style.right = '100%';
+		}
+		if(rect.bottom > window.innerHeight - 4){
+			const overflow = rect.bottom - (window.innerHeight - 4);
+			submenu.style.top = `${-5 - overflow}px`;
+		}
+	};
+	const expandMenuRow = (row: HTMLElement): void => {
+		const container = row.parentElement;
+		if(container)collapseSubmenusIn(container, row);
+		const submenu = row.querySelector<HTMLElement>(':scope > .vo-submenu');
+		if(!submenu)return;
+		row.classList.add('vo-expanded');
+		row.querySelector(':scope > .vo-menu-item')?.setAttribute('aria-expanded', 'true');
+		positionSubmenu(submenu);
+	};
+	const selectMenuItem = (
+		item: HTMLButtonElement,
+		options?: {focus?: boolean; keyboard?: boolean; openSubmenu?: boolean},
+	): void => {
+		applicationMenu.classList.toggle('vo-keyboard-nav', Boolean(options?.keyboard));
+		const row = item.closest<HTMLElement>('.vo-menu-entry');
+		const container = row?.parentElement;
+		if(container){
+			for(const sibling of menuItemsOf(container)){
+				if(sibling === item)continue;
+				sibling.classList.remove('vo-selected');
+				sibling.removeAttribute('aria-selected');
+			}
+			collapseSubmenusIn(container, row);
+		}
+		item.classList.add('vo-selected');
+		item.setAttribute('aria-selected', 'true');
+		if(row && options?.openSubmenu)expandMenuRow(row);
+		if(options?.focus)item.focus({preventScroll: true});
+	};
 	const buildRow = (entry: AppEntry): HTMLElement => {
 		if(entry.separator){
 			const separator = create('div', 'vo-menu-separator');
@@ -2313,6 +2379,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const row = create('div', 'vo-menu-entry');
 		const item = create('button', 'vo-menu-item');
 		item.type = 'button';
+		item.setAttribute('role', 'menuitem');
 		if(entry.desktopId)item.dataset.desktopId = entry.desktopId;
 		if(entry.description)item.title = entry.description;
 		const picture = create('img');
@@ -2334,37 +2401,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			submenu.setAttribute('role', 'menu');
 			for(const child of entry.children)submenu.append(buildRow(child));
 			row.append(submenu);
-			const collapseSiblings = () => {
-				const siblings = row.parentElement?.children;
-				if(!siblings)return;
-				for(const sibling of siblings){
-					if(sibling === row)continue;
-					for(const expanded of sibling.querySelectorAll<HTMLElement>('.vo-expanded')){
-						expanded.classList.remove('vo-expanded');
-						expanded.querySelector(':scope > button')?.setAttribute('aria-expanded', 'false');
-					}
-					if(sibling instanceof HTMLElement){
-						sibling.classList.remove('vo-expanded');
-						sibling.querySelector(':scope > button')?.setAttribute('aria-expanded', 'false');
-					}
-				}
-			};
 			item.addEventListener('click', (event) => {
 				event.stopPropagation();
-				const wasOpen = row.classList.contains('vo-expanded');
-				collapseSiblings();
-				row.classList.toggle('vo-expanded', !wasOpen);
-				item.setAttribute('aria-expanded', String(!wasOpen));
+				selectMenuItem(item, {openSubmenu: true});
 			});
 			row.addEventListener('pointerenter', () => {
-				const siblings = row.parentElement?.children;
-				if(!siblings)return;
-				const hadOpen = [...siblings].some((sibling) => sibling.classList.contains('vo-expanded'));
-				if(hadOpen){
-					collapseSiblings();
-					row.classList.add('vo-expanded');
-					item.setAttribute('aria-expanded', 'true');
-				}
+				selectMenuItem(item, {openSubmenu: true});
 			});
 		} else {
 			item.addEventListener('click', (event) => {
@@ -2372,9 +2414,103 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				setMenu(false);
 				entry.action?.();
 			});
+			row.addEventListener('pointerenter', () => {
+				selectMenuItem(item);
+			});
 		}
 		return row;
 	};
+	applicationMenu.addEventListener('pointermove', () => {
+		applicationMenu.classList.remove('vo-keyboard-nav');
+	});
+	applicationMenu.addEventListener('pointerleave', () => {
+		if(applicationMenu.classList.contains('vo-keyboard-nav'))return;
+		for(const selected of applicationMenu.querySelectorAll<HTMLElement>('.vo-menu-item.vo-selected')){
+			const row = selected.closest<HTMLElement>('.vo-menu-entry');
+			if(row?.classList.contains('vo-expanded'))continue;
+			selected.classList.remove('vo-selected');
+			selected.removeAttribute('aria-selected');
+		}
+	});
+	applicationMenu.addEventListener('keydown', (event) => {
+		if(applicationMenu.hidden)return;
+		const active =
+			(document.activeElement instanceof HTMLButtonElement && document.activeElement.classList.contains('vo-menu-item')
+				? document.activeElement
+				: applicationMenu.querySelector<HTMLButtonElement>('.vo-menu-item.vo-selected')) ?? null;
+		const activeRow = active?.closest<HTMLElement>('.vo-menu-entry') ?? null;
+		const container = activeRow?.parentElement ?? applicationMenu;
+		const items = menuItemsOf(container);
+		if(!items.length)return;
+		const index = active ? items.indexOf(active) : -1;
+		switch(event.key){
+			case 'ArrowDown': {
+				event.preventDefault();
+				event.stopPropagation();
+				const next = items[(index + 1 + items.length) % items.length];
+				selectMenuItem(next, {focus: true, keyboard: true});
+				return;
+			}
+			case 'ArrowUp': {
+				event.preventDefault();
+				event.stopPropagation();
+				const prev = items[index <= 0 ? items.length - 1 : index - 1];
+				selectMenuItem(prev, {focus: true, keyboard: true});
+				return;
+			}
+			case 'Home': {
+				event.preventDefault();
+				event.stopPropagation();
+				selectMenuItem(items[0], {focus: true, keyboard: true});
+				return;
+			}
+			case 'End': {
+				event.preventDefault();
+				event.stopPropagation();
+				selectMenuItem(items[items.length - 1], {focus: true, keyboard: true});
+				return;
+			}
+			case 'ArrowRight': {
+				if(!activeRow)return;
+				const submenu = activeRow.querySelector<HTMLElement>(':scope > .vo-submenu');
+				if(!submenu)return;
+				event.preventDefault();
+				event.stopPropagation();
+				expandMenuRow(activeRow);
+				const firstChild = menuItemsOf(submenu)[0];
+				if(firstChild)selectMenuItem(firstChild, {focus: true, keyboard: true});
+				return;
+			}
+			case 'ArrowLeft': {
+				if(!container.classList.contains('vo-submenu'))return;
+				const parentRow = container.closest<HTMLElement>('.vo-menu-entry');
+				const parentItem = parentRow?.querySelector<HTMLButtonElement>(':scope > .vo-menu-item');
+				if(!parentRow || !parentItem)return;
+				event.preventDefault();
+				event.stopPropagation();
+				parentRow.classList.remove('vo-expanded');
+				parentItem.setAttribute('aria-expanded', 'false');
+				clearSelectionIn(container);
+				selectMenuItem(parentItem, {focus: true, keyboard: true});
+				return;
+			}
+			case 'Enter':
+			case ' ': {
+				if(!active)return;
+				event.preventDefault();
+				event.stopPropagation();
+				const submenu = activeRow?.querySelector<HTMLElement>(':scope > .vo-submenu');
+				if(activeRow && submenu){
+					expandMenuRow(activeRow);
+					const firstChild = menuItemsOf(submenu)[0];
+					if(firstChild)selectMenuItem(firstChild, {focus: true, keyboard: true});
+				}else{
+					active.click();
+				}
+				return;
+			}
+		}
+	});
 	let applicationMenuDirty = true;
 	let applicationMenuTimer = 0;
 	const applyLauncherButtonSettings = () => {
@@ -2458,7 +2594,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const x = rect.x + launcher.offsetLeft;
 		const y = rect.y + launcher.offsetTop;
 		const edge = owner?.dataset.edge;
-		const width = applicationMenu.offsetWidth || 160;
+		const width = applicationMenu.offsetWidth || 190;
 		if(edge === 'left'){
 			applicationMenu.style.left = (x + launcher.offsetWidth) + 'px';
 			applicationMenu.style.top = y + 'px';
@@ -2476,15 +2612,17 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	};
 	const setMenu = (open: boolean) => {
 		if(open && applicationMenuDirty)renderApplicationMenu();
+		applicationMenu.classList.remove('vo-keyboard-nav');
+		clearSelectionIn(applicationMenu);
+		collapseSubmenusIn(applicationMenu);
 		applicationMenu.hidden = !open;
 		document.body.classList.toggle('vo-desktop-menu-open', open);
-		if(open)placeApplicationMenu();
+		if(open){
+			placeApplicationMenu();
+			applicationMenu.focus({preventScroll: true});
+		}
 		launcher.classList.toggle('vo-open', open);
 		launcher.setAttribute('aria-expanded', String(open));
-		if(!open)for(const row of applicationMenu.querySelectorAll<HTMLElement>('.vo-expanded')){
-			row.classList.remove('vo-expanded');
-			row.querySelector(':scope > button')?.setAttribute('aria-expanded', 'false');
-		}
 	};
 	window.addEventListener('blur', () => {
 		dismissMenus();
@@ -2520,7 +2658,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		applications: () => readApplications(),
 		openApplications: () => {
 			setMenu(true);
-			applicationMenu.querySelector<HTMLButtonElement>('.vo-menu-item')?.focus({preventScroll: true});
+			const first = menuItemsOf(applicationMenu)[0];
+			if(first)selectMenuItem(first, {focus: true, keyboard: true});
 		},
 		listWindows: () => [...windowHandles.values()],
 		createLauncher: () => {

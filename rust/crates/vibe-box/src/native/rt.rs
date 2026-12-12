@@ -1071,9 +1071,10 @@ host!(h_fetch, |s, a, rv| {
 
 fn do_fetch(id: u32, root: &Path, url: &str, method: &str, headers: &str, body: Option<Vec<u8>>) -> FetchResult {
 	if let Some(p) = resolve_local(root, url) {
+		let coop_coep = "\"cross-origin-opener-policy\":\"same-origin\",\"cross-origin-embedder-policy\":\"credentialless\",\"cross-origin-resource-policy\":\"cross-origin\"";
 		return match std::fs::read(&p) {
-			Ok(b) => FetchResult { id, status: 200, headers: format!("{{\"content-type\":\"{}\"}}", mime(&p)), body: Some(b), error: None },
-			Err(_) => FetchResult { id, status: 404, headers: "{}".into(), body: Some(Vec::new()), error: None },
+			Ok(b) => FetchResult { id, status: 200, headers: format!("{{\"content-type\":\"{}\",{coop_coep}}}", mime(&p)), body: Some(b), error: None },
+			Err(_) => FetchResult { id, status: 404, headers: format!("{{{coop_coep}}}"), body: Some(Vec::new()), error: None },
 		};
 	}
 	if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -1144,6 +1145,87 @@ fn mime(p: &Path) -> &'static str {
 		_ => "application/octet-stream",
 	}
 }
+
+fn resolve_host_bin(cmd: &str) -> Option<PathBuf> {
+	let trimmed = cmd.trim();
+	if trimmed.is_empty() || trimmed.contains('\0') {
+		return None;
+	}
+	let name = Path::new(trimmed).file_name()?.to_str()?;
+	if name.is_empty() || name == "." || name == ".." {
+		return None;
+	}
+	if trimmed.starts_with('/') {
+		let p = PathBuf::from(trimmed);
+		if p.is_file() {
+			return Some(p);
+		}
+	}
+	let path_var = std::env::var_os("PATH").unwrap_or_else(|| std::ffi::OsString::from("/usr/local/bin:/usr/bin:/bin"));
+	for dir in std::env::split_paths(&path_var) {
+		let cand = dir.join(name);
+		if cand.is_file() {
+			return Some(cand);
+		}
+	}
+	None
+}
+
+host!(h_has_host_app, |s, a, rv| {
+	let cmd = arg_str(s, &a, 0);
+	rv.set_bool(resolve_host_bin(&cmd).is_some());
+});
+
+// (cmd, argsArray?, envObject?) -> JSON string {"ok":true,"pid":N} or {"ok":false,"error":"..."}
+host!(h_launch_xfce_app, |s, a, rv| {
+	let cmd = arg_str(s, &a, 0);
+	let Some(bin) = resolve_host_bin(&cmd) else {
+		let msg = format!("host app not found: {cmd}");
+		ret_str(s, rv, &format!("{{\"ok\":false,\"error\":{:?}}}", msg));
+		return;
+	};
+	let mut proc = std::process::Command::new(&bin);
+	if let Ok(arr) = v8::Local::<v8::Array>::try_from(a.get(1)) {
+		for idx in 0..arr.length() {
+			if let Some(v) = arr.get_index(s, idx) {
+				if !v.is_null_or_undefined() {
+					proc.arg(v.to_rust_string_lossy(s));
+				}
+			}
+		}
+	}
+	if let Ok(obj) = v8::Local::<v8::Object>::try_from(a.get(2)) {
+		if let Some(keys) = obj.get_own_property_names(s, v8::GetPropertyNamesArgs::default()) {
+			for idx in 0..keys.length() {
+				if let Some(k) = keys.get_index(s, idx) {
+					let ks = k.to_rust_string_lossy(s);
+					// Preserve host XDG_DATA_DIRS so real Linux XFCE binaries resolve host schemas and icons
+					if ks.is_empty() || ks == "XDG_DATA_DIRS" {
+						continue;
+					}
+					if let Some(v) = obj.get(s, k) {
+						if !v.is_null_or_undefined() {
+							proc.env(ks, v.to_rust_string_lossy(s));
+						}
+					}
+				}
+			}
+		}
+	}
+	proc.stdin(std::process::Stdio::null())
+		.stdout(std::process::Stdio::null())
+		.stderr(std::process::Stdio::null());
+	match proc.spawn() {
+		Ok(child) => {
+			let pid = child.id();
+			ret_str(s, rv, &format!("{{\"ok\":true,\"pid\":{pid}}}"));
+		}
+		Err(e) => {
+			let msg = format!("failed to launch {}: {e}", bin.display());
+			ret_str(s, rv, &format!("{{\"ok\":false,\"error\":{:?}}}", msg));
+		}
+	}
+});
 
 macro_rules! install_hosts {
 	($s:expr, $obj:expr, $($name:literal => $f:ident),* $(,)?) => {
@@ -1243,6 +1325,8 @@ fn install(cs: &mut v8::PinScope, host: v8::Local<v8::Object>) {
 		"readFile" => h_read_file,
 		"fetch" => h_fetch,
 		"inflate" => h_inflate,
+		"hasHostApp" => h_has_host_app,
+		"launchXfceApp" => h_launch_xfce_app,
 	);
 }
 
@@ -1751,7 +1835,7 @@ fn deliver_input(r: &Rt, i: Input, pending_input: &mut Option<Instant>) -> bool 
 			with_doc(r.doc, || unsafe { ffi::vibe_html_doc_mouse_button(button as c_int, down as c_int, mods.bits()) });
 		}
 		Input::MouseLeave => {
-			with_doc(r.doc, || unsafe { ffi::vibe_html_doc_mouse_move(-1e6, -1e6) });
+			with_doc(r.doc, || unsafe { ffi::vibe_html_doc_mouse_leave() });
 		}
 		Input::Wheel { dx, dy } => {
 			pending_input.get_or_insert_with(Instant::now);
@@ -2032,5 +2116,95 @@ fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64, pending_caches: &mut Vec<Pe
 			Err(RecvTimeoutError::Timeout) => {}
 			Err(RecvTimeoutError::Disconnected) => return cache_writer,
 		}
+	}
+}
+
+#[cfg(test)]
+mod scrollbar_tests {
+	use std::sync::{Arc, Mutex};
+	use std::time::{Duration, Instant};
+
+	use crate::native::{AppEvent, AppSpec, Input, Mods, spawn};
+
+	#[test]
+	fn vibe_html_scrollbar_drag_track_wheel_and_mouse_leave() {
+		let html = r#"<!doctype html><html><head><style>
+			html, body { margin: 0; padding: 0; width: 200px; height: 200px; overflow: hidden; }
+			#box { width: 200px; height: 200px; overflow-y: auto; }
+			#box::-webkit-scrollbar { width: 13px; background: #e4e4e4; }
+			#box::-webkit-scrollbar-track { background: linear-gradient(90deg, #ddd, #f4f4f4); }
+			#box::-webkit-scrollbar-thumb { background: linear-gradient(90deg, #a1a1a1, #777); min-height: 24px; }
+			#inner { height: 2000px; }
+		</style></head><body><div id="box"><div id="inner"></div></div></body></html>"#;
+
+		let events: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+		let ev_sink = events.clone();
+		let mut spec = AppSpec::new("scrollbar-test", std::env::temp_dir(), html.to_string());
+		spec.width = 200;
+		spec.height = 200;
+		spec.on_event = Some(Arc::new(move |e| {
+			if let AppEvent::Emit { name, json } = e {
+				ev_sink.lock().unwrap().push((name, json));
+			}
+		}));
+		let app = spawn(spec).expect("spawn native app");
+
+		let wait_for = |key: &str| -> String {
+			let deadline = Instant::now() + Duration::from_secs(5);
+			loop {
+				if let Some(val) = events.lock().unwrap().iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()) {
+					return val;
+				}
+				assert!(Instant::now() < deadline, "timed out waiting for emit {key}");
+				std::thread::sleep(Duration::from_millis(10));
+			}
+		};
+
+		// Register scroll listener and report initial state.
+		app.send(Input::Eval(
+			"globalThis.__scrollEvents = 0; const b = document.getElementById('box'); b.addEventListener('scroll', () => { globalThis.__scrollEvents++; }); vibeNative.emit('ready', String(b.scrollTop));".into(),
+		));
+		assert_eq!(wait_for("ready"), "0");
+
+		// 1. Wheel scroll down over the box: scrollTop increases and fires 'scroll'.
+		app.send(Input::MouseMove { x: 50.0, y: 50.0 });
+		app.send(Input::Wheel { dx: 0.0, dy: 53.0 });
+		app.send(Input::Eval("vibeNative.emit('after-wheel', document.getElementById('box').scrollTop + ',' + globalThis.__scrollEvents);".into()));
+		let after_wheel = wait_for("after-wheel");
+		let parts: Vec<f64> = after_wheel.split(',').map(|s| s.parse().unwrap()).collect();
+		assert!(parts[0] > 0.0, "wheel did not scroll down: {after_wheel}");
+		assert!(parts[1] >= 1.0, "wheel did not fire scroll event: {after_wheel}");
+
+		// Reset to top for thumb drag test.
+		app.send(Input::Eval("(() => { const b = document.getElementById('box'); b.scrollTop = 0; globalThis.__scrollEvents = 0; vibeNative.emit('reset', String(b.scrollTop)); })();".into()));
+		assert_eq!(wait_for("reset"), "0");
+
+		// 2. Thumb drag: 200px track, 2000px content -> proportional thumb is 20px, min-height is 24px.
+		// Click at y=22 (inside the 24px min-height thumb, outside a 20px un-clamped thumb) and drag down 88px.
+		app.send(Input::MouseMove { x: 193.0, y: 22.0 });
+		app.send(Input::MouseButton { button: 0, down: true, mods: Mods::default() });
+		app.send(Input::MouseMove { x: 193.0, y: 110.0 });
+		app.send(Input::Eval("vibeNative.emit('after-drag', document.getElementById('box').scrollTop + ',' + globalThis.__scrollEvents);".into()));
+		let after_drag = wait_for("after-drag");
+		let drag_parts: Vec<f64> = after_drag.split(',').map(|s| s.parse().unwrap()).collect();
+		assert!(drag_parts[0] > 800.0 && drag_parts[0] < 1000.0, "thumb drag did not move 1:1 (expected ~900, got {after_drag})");
+		assert!(drag_parts[1] >= 1.0, "thumb drag did not fire scroll event: {after_drag}");
+
+		// 3. MouseLeave during active drag must NOT slam scrollTop to 0.
+		app.send(Input::MouseLeave);
+		app.send(Input::Eval("vibeNative.emit('after-leave', String(document.getElementById('box').scrollTop));".into()));
+		let after_leave: f64 = wait_for("after-leave").parse().unwrap();
+		assert!((after_leave - drag_parts[0]).abs() < 1.0, "MouseLeave corrupted active drag: before={} after={}", drag_parts[0], after_leave);
+
+		// Release button and click track below thumb to page down.
+		app.send(Input::MouseButton { button: 0, down: false, mods: Mods::default() });
+		app.send(Input::MouseMove { x: 193.0, y: 190.0 });
+		app.send(Input::MouseButton { button: 0, down: true, mods: Mods::default() });
+		app.send(Input::MouseButton { button: 0, down: false, mods: Mods::default() });
+		app.send(Input::Eval("vibeNative.emit('after-page', String(document.getElementById('box').scrollTop));".into()));
+		let after_page: f64 = wait_for("after-page").parse().unwrap();
+		assert!(after_page > after_leave + 100.0, "track click did not page down: before={after_leave} after={after_page}");
+
+		app.quit();
 	}
 }

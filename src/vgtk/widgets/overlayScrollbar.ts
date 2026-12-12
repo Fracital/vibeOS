@@ -104,7 +104,7 @@ export class OverlayScrollbar {
 			const m=this.metrics(node,axis);
 			minimum=Math.max(m.minimum,minimum+m.edge);
 		}
-		return Math.ceil(minimum);
+		return Math.ceil(minimum>0?minimum:8);
 	}
 	sync(enabled:boolean):void{
 		const viewport=this.viewport;
@@ -134,19 +134,21 @@ export class OverlayScrollbar {
 			availableCross=Math.max(0,availableCross-other.edge);
 		}
 		const main=this.metrics(this.slider,axis),other=this.metrics(this.slider,perpendicular);
+		const minCross=other.minimum>0?other.minimum:8;
+		const minMain=main.minimum>0?main.minimum:24;
 		// gtk_range_compute_slider_position truncates the page fraction and
 		// adjustment offset to integers, then clamps to the trough allocation.
-		const thumb=Math.min(length,Math.max(main.minimum,Math.floor(length*page/total)));
+		const thumb=Math.min(length,Math.max(minMain,Math.floor(length*page/total)));
 		this.travel=Math.max(0,length-thumb);
 		const value=this.value();
 		const pos=Math.max(0,Math.min(this.travel,Math.trunc(this.travel*value/this.range)));
 		const along=this.metrics(trough,axis).leadingPadding+pos;
-		const across=this.metrics(trough,perpendicular).leadingPadding+Math.floor((availableCross-other.minimum)/2);
+		const across=this.metrics(trough,perpendicular).leadingPadding+Math.floor((availableCross-minCross)/2);
 		// Use content-box sizing, so the CSS minimum continues to refer to
 		// content; subtract all margin/border/padding from the GTK allocation.
 		this.slider.style.boxSizing='content-box';
 		this.slider.style[axis]=px(Math.max(0,thumb-main.edge));
-		this.slider.style[perpendicular]=px(Math.max(0,other.minimum-other.edge));
+		this.slider.style[perpendicular]=px(Math.max(0,minCross-other.edge));
 		Object.assign(this.slider.style,this.vertical?{left:px(across),top:px(along)}:{left:px(along),top:px(across)});
 		if(value!==this.last){if(this.last!==-1)this.reveal();this.last=value;}
 	}

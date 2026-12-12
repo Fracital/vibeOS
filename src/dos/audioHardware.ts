@@ -197,6 +197,15 @@ export interface SoundBlaster16State {
 	outRight?: number;
 	gate?: number;
 	streaming?: boolean;
+	adcActive?: boolean;
+	adc16Active?: boolean;
+	adcAutoInit?: boolean;
+	adcExitAutoInit?: boolean;
+	adcSigned?: boolean;
+	adcStereo?: boolean;
+	adcBlockSize?: number;
+	adcRemaining?: number;
+	adcSampleAccum?: number;
 }
 
 export interface AudioHardwareState {
@@ -705,7 +714,11 @@ export interface SoundBlaster16Options {
 	dma16?: number;
 	opl3?: Opl3Synth;
 	onIrq?: (irq: number, is16Bit: boolean) => void;
+	onMicDemandChange?: (active: boolean) => void;
 }
+
+const MIC_RING_CAP = 65536;
+const MIC_RING_MASK = MIC_RING_CAP - 1;
 
 export class SoundBlaster16 {
 	readonly basePort: number;
@@ -714,6 +727,8 @@ export class SoundBlaster16 {
 	dma16: number;
 	readonly opl3: Opl3Synth;
 	private readonly onIrq?: (irq: number, is16Bit: boolean) => void;
+	private onMicDemandChange: ((active: boolean) => void) | null = null;
+	private lastMicDemand = false;
 
 	// CT1745 Mixer state
 	private mixerAddr = 0;
@@ -760,6 +775,26 @@ export class SoundBlaster16 {
 	private readonly hotSb16State = new Float32Array(HOT_SB16_STATE_LEN);
 	private streaming = false;
 
+	// DMA ADC / recording state
+	adcActive = false;
+	adc16Active = false;
+	adcAutoInit = false;
+	adcExitAutoInit = false;
+	adcSigned = false;
+	adcStereo = false;
+	adcBlockSize = 0x800;
+	adcRemaining = 0;
+	private adcSampleAccum = 0;
+	private readonly adcFrameBuf = new Uint8Array(4);
+
+	// Host microphone PCM input ring buffer (mono Int16) + linear resampler state
+	private readonly micRing = new Int16Array(MIC_RING_CAP);
+	private micHead = 0;
+	private micTail = 0;
+	private micCount = 0;
+	private micFrac = 0;
+	private micSampleRate = 48000;
+
 	private attachedMemory: DosMemory | null = null;
 	private readonly portHandler: IoPortHandler;
 
@@ -770,6 +805,7 @@ export class SoundBlaster16 {
 		this.dma16 = options?.dma16 ?? 5;
 		this.opl3 = options?.opl3 ?? new Opl3Synth();
 		this.onIrq = options?.onIrq;
+		this.onMicDemandChange = options?.onMicDemandChange ?? null;
 
 		this.portHandler = {
 			in8: (port: number) => this.in8(port),
@@ -820,6 +856,15 @@ export class SoundBlaster16 {
 			outRight: this.outRight,
 			gate: this.gate,
 			streaming: this.streaming,
+			adcActive: this.adcActive,
+			adc16Active: this.adc16Active,
+			adcAutoInit: this.adcAutoInit,
+			adcExitAutoInit: this.adcExitAutoInit,
+			adcSigned: this.adcSigned,
+			adcStereo: this.adcStereo,
+			adcBlockSize: this.adcBlockSize,
+			adcRemaining: this.adcRemaining,
+			adcSampleAccum: this.adcSampleAccum,
 		};
 	}
 
@@ -864,6 +909,16 @@ export class SoundBlaster16 {
 		this.outRight = state.outRight ?? this.currentRight;
 		this.gate = state.gate ?? (this.speakerOn && (this.dmaActive || this.dma16Active) ? 1 : 0);
 		this.streaming = state.streaming ?? (this.dmaActive || this.dma16Active);
+		this.adcActive = Boolean(state.adcActive);
+		this.adc16Active = Boolean(state.adc16Active);
+		this.adcAutoInit = Boolean(state.adcAutoInit);
+		this.adcExitAutoInit = Boolean(state.adcExitAutoInit);
+		this.adcSigned = Boolean(state.adcSigned);
+		this.adcStereo = Boolean(state.adcStereo);
+		this.adcBlockSize = state.adcBlockSize ?? 0x800;
+		this.adcRemaining = state.adcRemaining ?? 0;
+		this.adcSampleAccum = state.adcSampleAccum ?? 0;
+		this.notifyMicDemand();
 	}
 
 	attachToMemory(memory: DosMemory): void {
@@ -883,6 +938,8 @@ export class SoundBlaster16 {
 		this.mixerAddr = 0;
 		// Default SB16 volumes: full (0xF8 in 5-bit SB16 regs, 0xCC in SB Pro regs)
 		this.mixerRegs[0x04] = 0xCC; // Voice
+		this.mixerRegs[0x0A] = 0x06; // SBPro Mic level
+		this.mixerRegs[0x0C] = 0x00; // SBPro Input filter/source (Mic)
 		this.mixerRegs[0x22] = 0xCC; // Master
 		this.mixerRegs[0x26] = 0xCC; // FM
 		this.mixerRegs[0x30] = 0xF8; // Master L
@@ -891,6 +948,12 @@ export class SoundBlaster16 {
 		this.mixerRegs[0x33] = 0xF8; // Voice R
 		this.mixerRegs[0x34] = 0xF8; // FM L
 		this.mixerRegs[0x35] = 0xF8; // FM R
+		this.mixerRegs[0x3A] = 0xF8; // SB16 Mic volume
+		this.mixerRegs[0x3D] = 0x01; // SB16 Input Switch L (Mic enabled)
+		this.mixerRegs[0x3E] = 0x01; // SB16 Input Switch R (Mic enabled)
+		this.mixerRegs[0x3F] = 0x00; // SB16 Input Gain L (1x)
+		this.mixerRegs[0x40] = 0x00; // SB16 Input Gain R (1x)
+		this.mixerRegs[0x43] = 0x01; // SB16 Mic AGC enabled
 		this.syncIrqDmaMixerRegs();
 	}
 
@@ -933,7 +996,104 @@ export class SoundBlaster16 {
 		this.currentRight = 0;
 		this.directDacLevel = 0;
 		this.streaming = false;
+		this.adcActive = false;
+		this.adc16Active = false;
+		this.adcAutoInit = false;
+		this.adcExitAutoInit = false;
+		this.adcSigned = false;
+		this.adcStereo = false;
+		this.adcRemaining = 0;
+		this.adcSampleAccum = 0;
 		this.irqStatus = 0;
+		this.notifyMicDemand();
+	}
+
+	setOnMicDemandChange(cb: ((active: boolean) => void) | null): void {
+		this.onMicDemandChange = cb;
+	}
+
+	isRecording(): boolean {
+		if (!this.adcActive) return false;
+		const paused = this.adc16Active ? this.dmaPaused16 : this.dmaPaused8;
+		return !paused;
+	}
+
+	private notifyMicDemand(): void {
+		const active = this.isRecording();
+		if (active === this.lastMicDemand) return;
+		this.lastMicDemand = active;
+		if (this.onMicDemandChange) {
+			this.onMicDemandChange(active);
+		}
+	}
+
+	pushMicSamples(samples: Int16Array, sampleRate = 48000): void {
+		if (samples.length === 0) return;
+		if (Number.isFinite(sampleRate) && sampleRate > 0) {
+			this.micSampleRate = Math.max(4000, Math.min(192000, Math.round(sampleRate)));
+		}
+		for (let i = 0; i < samples.length; i++) {
+			if (this.micCount >= MIC_RING_CAP) {
+				this.micHead = (this.micHead + 1) & MIC_RING_MASK;
+				this.micCount--;
+				this.micFrac = 0;
+			}
+			this.micRing[this.micTail] = samples[i];
+			this.micTail = (this.micTail + 1) & MIC_RING_MASK;
+			this.micCount++;
+		}
+	}
+
+	clearMicBuffer(): void {
+		this.micHead = 0;
+		this.micTail = 0;
+		this.micCount = 0;
+		this.micFrac = 0;
+	}
+
+	getMicInputGain(): [number, number] {
+		const micVol = ((this.mixerRegs[0x3A] >> 3) & 0x1F) / 31;
+		const enL = (this.mixerRegs[0x3D] & 0x01) !== 0;
+		const enR = (this.mixerRegs[0x3E] & 0x01) !== 0;
+		const gainL = enL ? micVol * (1 << ((this.mixerRegs[0x3F] >> 6) & 0x03)) : 0;
+		const gainR = enR ? micVol * (1 << ((this.mixerRegs[0x40] >> 6) & 0x03)) : 0;
+		return [gainL, gainR];
+	}
+
+	private pullResampledMicSample(): number {
+		if (this.micCount === 0) return 0;
+		const s0 = this.micRing[this.micHead];
+		const s1 = this.micCount > 1 ? this.micRing[(this.micHead + 1) & MIC_RING_MASK] : s0;
+		const sample = s0 + (s1 - s0) * this.micFrac;
+		const stepF = this.micSampleRate / Math.max(1, this.inputSampleRate);
+		this.micFrac += stepF;
+		const step = Math.floor(this.micFrac);
+		this.micFrac -= step;
+		if (step >= this.micCount) {
+			this.micHead = this.micTail;
+			this.micCount = 0;
+			this.micFrac = 0;
+		} else if (step > 0) {
+			this.micHead = (this.micHead + step) & MIC_RING_MASK;
+			this.micCount -= step;
+		}
+		return sample;
+	}
+
+	private encode8BitSample(sample: number, signed: boolean): number {
+		const clamped = Math.max(-32768, Math.min(32767, Math.round(sample)));
+		if (signed) {
+			return (clamped >> 8) & 0xFF;
+		}
+		return Math.max(0, Math.min(255, (clamped >> 8) + 128)) & 0xFF;
+	}
+
+	private encode16BitSample(sample: number, signed: boolean): number {
+		const clamped = Math.max(-32768, Math.min(32767, Math.round(sample)));
+		if (signed) {
+			return clamped & 0xFFFF;
+		}
+		return (clamped + 32768) & 0xFFFF;
 	}
 
 	getMasterVolume(): [number, number] {
@@ -1062,12 +1222,29 @@ export class SoundBlaster16 {
 		if (r === 0x04) {
 			this.mixerRegs[0x32] = (v & 0xF0) | ((v & 0x10) >> 1);
 			this.mixerRegs[0x33] = ((v & 0x0F) << 4) | ((v & 0x01) << 3);
+		} else if (r === 0x0A) {
+			const lvl = v & 0x07;
+			this.mixerRegs[0x3A] = (lvl << 5) | (lvl !== 0 ? 0x18 : 0);
+		} else if (r === 0x0C) {
+			const src = (v >> 1) & 0x03;
+			if (src === 1) {
+				this.mixerRegs[0x3D] = 0x04;
+				this.mixerRegs[0x3E] = 0x02;
+			} else if (src === 3) {
+				this.mixerRegs[0x3D] = 0x10;
+				this.mixerRegs[0x3E] = 0x08;
+			} else {
+				this.mixerRegs[0x3D] = 0x01;
+				this.mixerRegs[0x3E] = 0x01;
+			}
 		} else if (r === 0x22) {
 			this.mixerRegs[0x30] = (v & 0xF0) | ((v & 0x10) >> 1);
 			this.mixerRegs[0x31] = ((v & 0x0F) << 4) | ((v & 0x01) << 3);
 		} else if (r === 0x26) {
 			this.mixerRegs[0x34] = (v & 0xF0) | ((v & 0x10) >> 1);
 			this.mixerRegs[0x35] = ((v & 0x0F) << 4) | ((v & 0x01) << 3);
+		} else if (r === 0x3A) {
+			this.mixerRegs[0x0A] = (v >> 5) & 0x07;
 		} else if (r === 0x80) {
 			if (v & 0x01) this.irq = 2;
 			else if (v & 0x02) this.irq = 5;
@@ -1113,7 +1290,8 @@ export class SoundBlaster16 {
 				this.expectedParams = 1;
 				this.paramBuf.length = 0;
 				return;
-			case 0x14: // Single-cycle 8-bit DMA
+			case 0x14: // Single-cycle 8-bit DMA DAC
+			case 0x24: // Single-cycle 8-bit DMA ADC
 			case 0x41: // Set output sample rate
 			case 0x42: // Set input sample rate
 			case 0x48: // Set DMA block size
@@ -1132,20 +1310,36 @@ export class SoundBlaster16 {
 		// SB16 16-bit DMA commands (0xB0..0xBF) and 8-bit DMA commands (0xC0..0xCF)
 		if ((cmd >= 0xB0 && cmd <= 0xBF) || (cmd >= 0xC0 && cmd <= 0xCF)) {
 			const is16 = cmd < 0xC0;
+			const isAdc = (cmd & 0x08) !== 0;
 			const autoInit = (cmd & 0x04) !== 0;
 			const mode = params[0] & 0xFF;
 			const len = ((params[2] << 8) | params[1]) + 1;
-			this.dma16Active = is16;
-			this.dmaActive = true;
-			this.dmaAutoInit = autoInit;
-			this.dmaExitAutoInit = false;
-			if (is16) this.dmaPaused16 = false;
-			else this.dmaPaused8 = false;
-			this.dmaStereo = (mode & 0x20) !== 0;
-			this.dmaSigned = (mode & 0x10) !== 0;
-			this.dmaBlockSize = len;
-			this.dmaRemaining = len;
-			this.speakerOn = true;
+			if (isAdc) {
+				this.adc16Active = is16;
+				this.adcActive = true;
+				this.adcAutoInit = autoInit;
+				this.adcExitAutoInit = false;
+				if (is16) this.dmaPaused16 = false;
+				else this.dmaPaused8 = false;
+				this.adcStereo = (mode & 0x20) !== 0;
+				this.adcSigned = (mode & 0x10) !== 0;
+				this.adcBlockSize = len;
+				this.adcRemaining = len;
+				this.adcSampleAccum = 0;
+				this.notifyMicDemand();
+			} else {
+				this.dma16Active = is16;
+				this.dmaActive = true;
+				this.dmaAutoInit = autoInit;
+				this.dmaExitAutoInit = false;
+				if (is16) this.dmaPaused16 = false;
+				else this.dmaPaused8 = false;
+				this.dmaStereo = (mode & 0x20) !== 0;
+				this.dmaSigned = (mode & 0x10) !== 0;
+				this.dmaBlockSize = len;
+				this.dmaRemaining = len;
+				this.speakerOn = true;
+			}
 			return;
 		}
 
@@ -1177,6 +1371,55 @@ export class SoundBlaster16 {
 				this.dmaSigned = false;
 				this.dmaRemaining = this.dmaBlockSize;
 				break;
+			case 0x20: { // Direct 8-bit ADC
+				const raw = this.pullResampledMicSample();
+				const [gainL, gainR] = this.getMicInputGain();
+				const gain = Math.max(gainL, gainR);
+				this.pushRead(this.encode8BitSample(raw * gain, false));
+				break;
+			}
+			case 0x24: { // Single-cycle 8-bit DMA ADC
+				const len = ((params[1] << 8) | params[0]) + 1;
+				this.adc16Active = false;
+				this.adcActive = true;
+				this.adcAutoInit = false;
+				this.adcExitAutoInit = false;
+				this.dmaPaused8 = false;
+				this.adcStereo = false;
+				this.adcSigned = false;
+				this.adcBlockSize = len;
+				this.adcRemaining = len;
+				this.adcSampleAccum = 0;
+				this.notifyMicDemand();
+				break;
+			}
+			case 0x2C: // Auto-init 8-bit DMA ADC
+			case 0x98: // High-speed auto-init 8-bit DMA ADC
+				this.adc16Active = false;
+				this.adcActive = true;
+				this.adcAutoInit = true;
+				this.adcExitAutoInit = false;
+				this.dmaPaused8 = false;
+				this.adcStereo = false;
+				this.adcSigned = false;
+				this.adcBlockSize = this.dmaBlockSize;
+				this.adcRemaining = this.dmaBlockSize;
+				this.adcSampleAccum = 0;
+				this.notifyMicDemand();
+				break;
+			case 0x99: // High-speed single-cycle 8-bit DMA ADC
+				this.adc16Active = false;
+				this.adcActive = true;
+				this.adcAutoInit = false;
+				this.adcExitAutoInit = false;
+				this.dmaPaused8 = false;
+				this.adcStereo = false;
+				this.adcSigned = false;
+				this.adcBlockSize = this.dmaBlockSize;
+				this.adcRemaining = this.dmaBlockSize;
+				this.adcSampleAccum = 0;
+				this.notifyMicDemand();
+				break;
 			case 0x91: // High-speed single-cycle 8-bit DMA
 				this.dma16Active = false;
 				this.dmaActive = true;
@@ -1187,9 +1430,11 @@ export class SoundBlaster16 {
 				this.dmaSigned = false;
 				this.dmaRemaining = this.dmaBlockSize;
 				break;
-			case 0x40: { // Set time constant
+			case 0x40: { // Set time constant (applies to both output and input sample rates)
 				const tc = params[0] & 0xFF;
-				this.sampleRate = Math.max(4000, Math.min(48000, Math.round(1000000 / Math.max(1, 256 - tc))));
+				const rate = Math.max(4000, Math.min(48000, Math.round(1000000 / Math.max(1, 256 - tc))));
+				this.sampleRate = rate;
+				this.inputSampleRate = rate;
 				break;
 			}
 			case 0x41: { // Set output sample rate (big-endian)
@@ -1210,6 +1455,7 @@ export class SoundBlaster16 {
 				break;
 			case 0xD0:
 				this.dmaPaused8 = true;
+				this.notifyMicDemand();
 				break;
 			case 0xD1:
 				this.speakerOn = true;
@@ -1219,21 +1465,26 @@ export class SoundBlaster16 {
 				break;
 			case 0xD4:
 				this.dmaPaused8 = false;
+				this.notifyMicDemand();
 				break;
 			case 0xD5:
 				this.dmaPaused16 = true;
+				this.notifyMicDemand();
 				break;
 			case 0xD6:
 				this.dmaPaused16 = false;
+				this.notifyMicDemand();
 				break;
 			case 0xD8:
 				this.pushRead(this.speakerOn ? 0xFF : 0x00);
 				break;
 			case 0xD9:
 				if (this.dma16Active) this.dmaExitAutoInit = true;
+				if (this.adcActive && this.adc16Active) this.adcExitAutoInit = true;
 				break;
 			case 0xDA:
 				if (!this.dma16Active) this.dmaExitAutoInit = true;
+				if (this.adcActive && !this.adc16Active) this.adcExitAutoInit = true;
 				break;
 			case 0xE0: // DSP Identification
 				this.pushRead(~params[0] & 0xFF);
@@ -1274,6 +1525,82 @@ export class SoundBlaster16 {
 		return (u16 - 32768) / 32768;
 	}
 
+	// Advances SB16 ADC DMA recording by elapsedSec, writing resampled PCM from the mic ring
+	// into guest RAM via ISA DMA and raising the SB16 IRQ at block completion.
+	stepRecording(
+		elapsedSec: number,
+		dma?: DualDmaController | null,
+		mem?: DosMemory | null,
+	): void {
+		if (!this.adcActive || elapsedSec <= 0) return;
+		const targetMem = mem ?? this.attachedMemory;
+		const paused = this.adc16Active ? this.dmaPaused16 : this.dmaPaused8;
+		if (paused || dma == null || targetMem == null) return;
+		const rate = Math.max(1, this.inputSampleRate);
+		this.adcSampleAccum += rate * elapsedSec;
+		while (this.adcSampleAccum >= 1 && this.adcActive) {
+			this.adcSampleAccum -= 1;
+			this.pushAdcFrame(dma, targetMem);
+		}
+	}
+
+	private pushAdcFrame(dma: DualDmaController, mem: DosMemory): void {
+		const ch = this.adc16Active ? this.dma16 : this.dma8;
+		if (dma.isChannelMasked(ch)) {
+			return;
+		}
+		const sampleCount = this.adcStereo ? 2 : 1;
+		const raw = this.pullResampledMicSample();
+		const [gainL, gainR] = this.getMicInputGain();
+		const buf = this.adcFrameBuf;
+		let byteLen = 0;
+
+		if (this.adc16Active) {
+			if (this.adcStereo) {
+				const l = this.encode16BitSample(raw * gainL, this.adcSigned);
+				const r = this.encode16BitSample(raw * gainR, this.adcSigned);
+				buf[0] = l & 0xFF;
+				buf[1] = (l >> 8) & 0xFF;
+				buf[2] = r & 0xFF;
+				buf[3] = (r >> 8) & 0xFF;
+				byteLen = 4;
+			} else {
+				const mono = this.encode16BitSample(raw * Math.max(gainL, gainR), this.adcSigned);
+				buf[0] = mono & 0xFF;
+				buf[1] = (mono >> 8) & 0xFF;
+				byteLen = 2;
+			}
+		} else {
+			if (this.adcStereo) {
+				buf[0] = this.encode8BitSample(raw * gainL, this.adcSigned);
+				buf[1] = this.encode8BitSample(raw * gainR, this.adcSigned);
+				byteLen = 2;
+			} else {
+				buf[0] = this.encode8BitSample(raw * Math.max(gainL, gainR), this.adcSigned);
+				byteLen = 1;
+			}
+		}
+
+		const written = dma.writeChannelBytes(ch, buf.subarray(0, byteLen), mem);
+		if (written === 0) {
+			return;
+		}
+
+		this.adcRemaining -= sampleCount;
+		if (this.adcRemaining <= 0) {
+			const is16 = this.adc16Active;
+			this.triggerIrq(is16, mem);
+			if (this.adcAutoInit && !this.adcExitAutoInit) {
+				this.adcRemaining = this.adcBlockSize;
+			} else {
+				this.adcActive = false;
+				this.adcExitAutoInit = false;
+				this.adcRemaining = 0;
+				this.notifyMicDemand();
+			}
+		}
+	}
+
 	// Pulls DMA audio samples from DualDmaController + DosMemory and mixes into stereo PCM.
 	renderStereo(
 		out: Float32Array,
@@ -1284,6 +1611,9 @@ export class SoundBlaster16 {
 	): void {
 		if (numFrames <= 0) return;
 		const targetMem = mem ?? this.attachedMemory;
+		if (this.adcActive) {
+			this.stepRecording(numFrames / Math.max(1, outputSampleRate), dma, targetMem);
+		}
 		const pausedNow = this.dma16Active ? this.dmaPaused16 : this.dmaPaused8;
 		const canDmaNow = this.dmaActive && !pausedNow && dma != null && targetMem != null;
 		const gateSettled = this.speakerOn ? this.gate >= 1 : this.gate <= 0;
@@ -2016,6 +2346,22 @@ export class AudioHardware {
 		else this.mpu401.reset();
 		if (state.speaker) this.speaker.importState(state.speaker);
 		else this.speaker.reset();
+	}
+
+	pushMicSamples(samples: Int16Array, sampleRate = 48000): void {
+		this.sb16.pushMicSamples(samples, sampleRate);
+	}
+
+	isRecording(): boolean {
+		return this.sb16.isRecording();
+	}
+
+	setOnMicDemandChange(cb: ((active: boolean) => void) | null): void {
+		this.sb16.setOnMicDemandChange(cb);
+	}
+
+	stepRecording(elapsedSec: number): void {
+		this.sb16.stepRecording(elapsedSec, this.dma, this.memory);
 	}
 
 	// Mixes SB16 DMA/DAC + OPL3 FM Synth + PC Speaker into an interleaved stereo Float32Array.

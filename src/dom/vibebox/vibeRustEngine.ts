@@ -58,6 +58,8 @@ export const RUST_FALLBACK_PRESETS: ReadonlyMap<string, string> = new Map<string
 	// do not open within 10 s, as on XP whose input win32k takes from the TS engine's traps
 	['vibedos-win2k', 'Windows 2000 resumes on vibe-dev, but the Start menu and My Computer do not open (win32k input from the TypeScript engine\'s traps)'],
 	['vibedos-win2k-smp', 'the two-processor Windows 2000 needs an application processor, and vibe-dev runs only the boot processor'],
+	['vibedos-tiny81', '2048 MB guest RAM exceeds wasm32 isize::MAX (2 GiB - 1), causing Vec capacity overflow in vibe-core.wasm'],
+	['vibedos-tiny11', '2048 MB guest RAM exceeds wasm32 isize::MAX (2 GiB - 1), causing Vec capacity overflow in vibe-core.wasm'],
 ]);
 
 // why this VM starts on the TypeScript engine, or null when the Rust engine runs it
@@ -590,18 +592,19 @@ export class VibeRustSession implements VmSession {
 		// cursor sits exactly under the host one. Under Pointer Lock motion stays relative.
 		// .vibebox-canvas uses object-fit: contain, so coordinates must map against the painted
 		// video sub-rect rather than the full letterboxed/pillarboxed canvas bounding box.
+		const fitMode = (): 'contain' | 'fill' => this.getEffectiveFitMode();
 		const guestXY = (ev: MouseEvent): { x: number; y: number; inside: boolean } | null => {
 			if (!this.canvas) return null;
 			const rect = this.canvas.getBoundingClientRect();
 			if (rect.width <= 0 || rect.height <= 0 || this.width <= 0 || this.height <= 0) return null;
-			return mapClientToGuestCoords(ev.clientX, ev.clientY, rect, this.width, this.height, 'contain');
+			return mapClientToGuestCoords(ev.clientX, ev.clientY, rect, this.width, this.height, fitMode());
 		};
 		const live = (): boolean => this.mouseEnabled && Boolean(this.worker) && this.running && !this.paused;
 		const sendLockedMove = (ev: MouseEvent): void => {
 			if (!live() || !this.canvas || document.pointerLockElement !== this.canvas) return;
 			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
 			const rect = this.canvas.getBoundingClientRect();
-			const painted = computePaintedVideoRect(rect, this.width, this.height, 'contain');
+			const painted = computePaintedVideoRect(rect, this.width, this.height, fitMode());
 			const sx = painted.width > 0 ? this.width / painted.width : 1;
 			const sy = painted.height > 0 ? this.height / painted.height : 1;
 			const dx = ev.movementX * sx;
@@ -618,16 +621,30 @@ export class VibeRustSession implements VmSession {
 			if (!p.inside && this.buttons === 0) return;
 			this.send({ type: 'pointer', x: p.x, y: p.y, buttons: this.buttons });
 		};
+		const pointerButtonBit = (button: number): number => (button === 0 ? 1 : button === 2 ? 2 : button === 1 ? 4 : 0);
 		const onButtons = (ev: PointerEvent): void => {
 			if (!live()) return;
-			// PointerEvent.buttons has the PS/2 bit order already: 1 left, 2 right, 4 middle
-			this.buttons = ev.buttons & 7;
-			// keep receiving moves while a button is held outside the canvas (window drags)
+			// PointerEvent.buttons has the PS/2 bit order already: 1 left, 2 right, 4 middle.
+			// Explicitly fold in ev.button on down/up so synthetic/touch/scrollbar clicks never lose button state.
+			let nextButtons = typeof ev.buttons === 'number' ? ev.buttons & 7 : this.buttons;
+			if (ev.type === 'pointerdown') {
+				nextButtons |= pointerButtonBit(ev.button);
+			} else if (ev.type === 'pointerup') {
+				nextButtons &= ~pointerButtonBit(ev.button);
+			}
+			this.buttons = nextButtons;
+			// keep receiving moves while a button is held outside the canvas (window/scrollbar drags)
 			if (ev.type === 'pointerdown' && document.pointerLockElement !== this.canvas) {
 				try {
 					canvas.setPointerCapture?.(ev.pointerId);
 				} catch {
 					// Ignore synthetic or non-capturable pointer events so the click is still delivered.
+				}
+			} else if (ev.type === 'pointerup' && document.pointerLockElement !== this.canvas) {
+				try {
+					if (canvas.hasPointerCapture?.(ev.pointerId)) canvas.releasePointerCapture?.(ev.pointerId);
+				} catch {
+					// Ignore release errors on synthetic events.
 				}
 			}
 			const p = document.pointerLockElement === this.canvas ? null : guestXY(ev);
@@ -677,6 +694,14 @@ export class VibeRustSession implements VmSession {
 		});
 	}
 
+	private getEffectiveFitMode(): 'contain' | 'fill' {
+		const canvas = this.canvas;
+		if (!canvas) return 'contain';
+		if (canvas.closest('.vibebox-stretch')) return 'fill';
+		if (typeof getComputedStyle === 'function' && getComputedStyle(canvas).objectFit === 'fill') return 'fill';
+		return 'contain';
+	}
+
 	private placeOverlay(): void {
 		const canvas = this.canvas;
 		const overlay = this.overlay;
@@ -687,7 +712,7 @@ export class VibeRustSession implements VmSession {
 			{ left: 0, top: 0, width: boxW, height: boxH },
 			this.width,
 			this.height,
-			'contain'
+			this.getEffectiveFitMode()
 		);
 		overlay.style.left = `${canvas.offsetLeft + painted.left}px`;
 		overlay.style.top = `${canvas.offsetTop + painted.top}px`;

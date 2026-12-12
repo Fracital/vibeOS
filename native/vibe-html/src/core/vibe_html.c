@@ -166,6 +166,7 @@ int vibe_html_doc_render(uint8_t *px, const int w, const int h, const int stride
 }
 
 void vibe_html_doc_mouse_move(const double x, const double y) { html_ui_backend_mouse_move(x, y); }
+void vibe_html_doc_mouse_leave(void) { html_ui_backend_mouse_leave(); }
 void vibe_html_doc_mouse_button(const int button, const int action, const int mods) { html_ui_backend_mouse_button(button, action, mods); }
 void vibe_html_doc_scroll(const double dx, const double dy) { html_ui_backend_scroll(dx, dy); }
 void vibe_html_doc_key(const int key, const int scancode, const int action, const int mods) { html_ui_backend_key(key, scancode, action, mods); }

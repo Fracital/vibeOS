@@ -715,6 +715,9 @@ impl Opl3 {
 	}
 }
 
+const MIC_RING_CAP: usize = 65536;
+const MIC_RING_MASK: usize = MIC_RING_CAP - 1;
+
 #[derive(Clone, Debug)]
 pub struct Sb16 {
 	pub base_port: u16,
@@ -754,6 +757,21 @@ pub struct Sb16 {
 	out_right: f64,
 	gate: f64,
 	streaming: bool,
+	pub adc_active: bool,
+	pub adc16_active: bool,
+	pub adc_auto_init: bool,
+	pub adc_exit_auto_init: bool,
+	pub adc_signed: bool,
+	pub adc_stereo: bool,
+	pub adc_block_size: i64,
+	pub adc_remaining: i64,
+	adc_sample_accum: f64,
+	mic_ring: Vec<i16>,
+	mic_head: usize,
+	mic_tail: usize,
+	mic_count: usize,
+	mic_frac: f64,
+	mic_sample_rate: f64,
 }
 
 impl Default for Sb16 {
@@ -802,6 +820,21 @@ impl Sb16 {
 			out_right: 0.0,
 			gate: 0.0,
 			streaming: false,
+			adc_active: false,
+			adc16_active: false,
+			adc_auto_init: false,
+			adc_exit_auto_init: false,
+			adc_signed: false,
+			adc_stereo: false,
+			adc_block_size: 0x800,
+			adc_remaining: 0,
+			adc_sample_accum: 0.0,
+			mic_ring: vec![0; MIC_RING_CAP],
+			mic_head: 0,
+			mic_tail: 0,
+			mic_count: 0,
+			mic_frac: 0.0,
+			mic_sample_rate: 48000.0,
 		};
 		s.reset_mixer();
 		s.reset_dsp();
@@ -813,11 +846,19 @@ impl Sb16 {
 		self.mixer_addr = 0;
 		// SB Pro 4-bit volumes at 0xCC and SB16 5-bit volumes at 0xF8: full scale
 		self.mixer_regs[0x04] = 0xCC;
+		self.mixer_regs[0x0A] = 0x06; // SBPro Mic level
+		self.mixer_regs[0x0C] = 0x00; // SBPro Input filter/source (Mic)
 		self.mixer_regs[0x22] = 0xCC;
 		self.mixer_regs[0x26] = 0xCC;
 		for r in 0x30..=0x35 {
 			self.mixer_regs[r] = 0xF8;
 		}
+		self.mixer_regs[0x3A] = 0xF8; // SB16 Mic volume
+		self.mixer_regs[0x3D] = 0x01; // SB16 Input Switch L (Mic enabled)
+		self.mixer_regs[0x3E] = 0x01; // SB16 Input Switch R (Mic enabled)
+		self.mixer_regs[0x3F] = 0x00; // SB16 Input Gain L (1x)
+		self.mixer_regs[0x40] = 0x00; // SB16 Input Gain R (1x)
+		self.mixer_regs[0x43] = 0x01; // SB16 Mic AGC enabled
 		self.sync_irq_dma_mixer_regs();
 	}
 
@@ -863,7 +904,102 @@ impl Sb16 {
 		self.current_left = 0.0;
 		self.current_right = 0.0;
 		self.direct_dac_level = 0.0;
+		self.streaming = false;
+		self.adc_active = false;
+		self.adc16_active = false;
+		self.adc_auto_init = false;
+		self.adc_exit_auto_init = false;
+		self.adc_signed = false;
+		self.adc_stereo = false;
+		self.adc_remaining = 0;
+		self.adc_sample_accum = 0.0;
 		self.irq_status = 0;
+	}
+
+	pub fn is_recording(&self) -> bool {
+		if !self.adc_active {
+			return false;
+		}
+		let paused = if self.adc16_active { self.dma_paused16 } else { self.dma_paused8 };
+		!paused
+	}
+
+	pub fn push_mic_pcm(&mut self, samples: &[i16], sample_rate: u32) {
+		if samples.is_empty() {
+			return;
+		}
+		if sample_rate > 0 {
+			self.mic_sample_rate = (sample_rate as f64).clamp(4000.0, 192000.0);
+		}
+		if self.mic_ring.len() != MIC_RING_CAP {
+			self.mic_ring.resize(MIC_RING_CAP, 0);
+		}
+		for &s in samples {
+			if self.mic_count >= MIC_RING_CAP {
+				self.mic_head = (self.mic_head + 1) & MIC_RING_MASK;
+				self.mic_count -= 1;
+				self.mic_frac = 0.0;
+			}
+			self.mic_ring[self.mic_tail] = s;
+			self.mic_tail = (self.mic_tail + 1) & MIC_RING_MASK;
+			self.mic_count += 1;
+		}
+	}
+
+	pub fn clear_mic_buffer(&mut self) {
+		self.mic_head = 0;
+		self.mic_tail = 0;
+		self.mic_count = 0;
+		self.mic_frac = 0.0;
+	}
+
+	pub fn mic_input_gain(&self) -> (f64, f64) {
+		let mic_vol = ((self.mixer_regs[0x3A] >> 3) & 0x1F) as f64 / 31.0;
+		let en_l = (self.mixer_regs[0x3D] & 0x01) != 0;
+		let en_r = (self.mixer_regs[0x3E] & 0x01) != 0;
+		let gain_l = if en_l { mic_vol * (1u32 << ((self.mixer_regs[0x3F] >> 6) & 0x03)) as f64 } else { 0.0 };
+		let gain_r = if en_r { mic_vol * (1u32 << ((self.mixer_regs[0x40] >> 6) & 0x03)) as f64 } else { 0.0 };
+		(gain_l, gain_r)
+	}
+
+	fn pull_resampled_mic_sample(&mut self) -> f64 {
+		if self.mic_count == 0 {
+			return 0.0;
+		}
+		let s0 = self.mic_ring[self.mic_head] as f64;
+		let s1 = if self.mic_count > 1 { self.mic_ring[(self.mic_head + 1) & MIC_RING_MASK] as f64 } else { s0 };
+		let sample = s0 + (s1 - s0) * self.mic_frac;
+		let step_f = self.mic_sample_rate / self.input_sample_rate.max(1.0);
+		self.mic_frac += step_f;
+		let step = self.mic_frac.floor() as usize;
+		self.mic_frac -= step as f64;
+		if step >= self.mic_count {
+			self.mic_head = self.mic_tail;
+			self.mic_count = 0;
+			self.mic_frac = 0.0;
+		} else if step > 0 {
+			self.mic_head = (self.mic_head + step) & MIC_RING_MASK;
+			self.mic_count -= step;
+		}
+		sample
+	}
+
+	fn encode8(sample: f64, signed: bool) -> u8 {
+		let clamped = sample.round().clamp(-32768.0, 32767.0) as i32;
+		if signed {
+			(clamped >> 8) as i8 as u8
+		} else {
+			((clamped >> 8) + 128).clamp(0, 255) as u8
+		}
+	}
+
+	fn encode16(sample: f64, signed: bool) -> u16 {
+		let clamped = sample.round().clamp(-32768.0, 32767.0) as i32;
+		if signed {
+			(clamped as i16) as u16
+		} else {
+			(clamped + 32768).clamp(0, 65535) as u16
+		}
 	}
 
 	fn vol(&self, r: usize) -> f64 {
@@ -954,8 +1090,30 @@ impl Sb16 {
 		};
 		match r {
 			0x04 => mirror(&mut self.mixer_regs, 0x32),
+			0x0A => {
+				let lvl = v & 0x07;
+				self.mixer_regs[0x3A] = (lvl << 5) | if lvl != 0 { 0x18 } else { 0 };
+			}
+			0x0C => {
+				let src = (v >> 1) & 0x03;
+				match src {
+					1 => {
+						self.mixer_regs[0x3D] = 0x04;
+						self.mixer_regs[0x3E] = 0x02;
+					}
+					3 => {
+						self.mixer_regs[0x3D] = 0x10;
+						self.mixer_regs[0x3E] = 0x08;
+					}
+					_ => {
+						self.mixer_regs[0x3D] = 0x01;
+						self.mixer_regs[0x3E] = 0x01;
+					}
+				}
+			}
 			0x22 => mirror(&mut self.mixer_regs, 0x30),
 			0x26 => mirror(&mut self.mixer_regs, 0x34),
+			0x3A => self.mixer_regs[0x0A] = (v >> 5) & 0x07,
 			0x80 => {
 				if v & 1 != 0 {
 					self.irq = 2;
@@ -1001,7 +1159,7 @@ impl Sb16 {
 		let need = match v {
 			0xB0..=0xCF => 3,
 			0x10 | 0x40 | 0xE0 | 0xE4 => 1,
-			0x14 | 0x41 | 0x42 | 0x48 | 0x80 => 2,
+			0x14 | 0x24 | 0x41 | 0x42 | 0x48 | 0x80 => 2,
 			_ => 0,
 		};
 		if need == 0 {
@@ -1019,21 +1177,39 @@ impl Sb16 {
 		let p2 = *p.get(2).unwrap_or(&0) as i64;
 		if (0xB0..=0xCF).contains(&cmd) {
 			let is16 = cmd < 0xC0;
+			let is_adc = cmd & 0x08 != 0;
 			let len = ((p2 << 8) | p1) + 1;
-			self.dma16_active = is16;
-			self.dma_active = true;
-			self.dma_auto_init = cmd & 4 != 0;
-			self.dma_exit_auto_init = false;
-			if is16 {
-				self.dma_paused16 = false;
+			if is_adc {
+				self.adc16_active = is16;
+				self.adc_active = true;
+				self.adc_auto_init = cmd & 4 != 0;
+				self.adc_exit_auto_init = false;
+				if is16 {
+					self.dma_paused16 = false;
+				} else {
+					self.dma_paused8 = false;
+				}
+				self.adc_stereo = p0 & 0x20 != 0;
+				self.adc_signed = p0 & 0x10 != 0;
+				self.adc_block_size = len;
+				self.adc_remaining = len;
+				self.adc_sample_accum = 0.0;
 			} else {
-				self.dma_paused8 = false;
+				self.dma16_active = is16;
+				self.dma_active = true;
+				self.dma_auto_init = cmd & 4 != 0;
+				self.dma_exit_auto_init = false;
+				if is16 {
+					self.dma_paused16 = false;
+				} else {
+					self.dma_paused8 = false;
+				}
+				self.dma_stereo = p0 & 0x20 != 0;
+				self.dma_signed = p0 & 0x10 != 0;
+				self.dma_block_size = len;
+				self.dma_remaining = len;
+				self.speaker_on = true;
 			}
-			self.dma_stereo = p0 & 0x20 != 0;
-			self.dma_signed = p0 & 0x10 != 0;
-			self.dma_block_size = len;
-			self.dma_remaining = len;
-			self.speaker_on = true;
 			return;
 		}
 		match cmd {
@@ -1044,13 +1220,41 @@ impl Sb16 {
 				self.dma_block_size = len;
 				self.dma_remaining = len;
 			}
-			0x1C => {
+			0x1C | 0x90 => {
 				self.start_8bit(true);
 				self.dma_remaining = self.dma_block_size;
 			}
+			0x91 => {
+				self.start_8bit(false);
+				self.dma_remaining = self.dma_block_size;
+			}
+			0x20 => {
+				let raw = self.pull_resampled_mic_sample();
+				let (gl, gr) = self.mic_input_gain();
+				let g = gl.max(gr);
+				self.read_queue.push_back(Self::encode8(raw * g, false));
+			}
+			0x24 => {
+				let len = ((p1 << 8) | p0) + 1;
+				self.start_8bit_adc(false);
+				self.adc_block_size = len;
+				self.adc_remaining = len;
+			}
+			0x2C | 0x98 => {
+				self.start_8bit_adc(true);
+				self.adc_block_size = self.dma_block_size;
+				self.adc_remaining = self.dma_block_size;
+			}
+			0x99 => {
+				self.start_8bit_adc(false);
+				self.adc_block_size = self.dma_block_size;
+				self.adc_remaining = self.dma_block_size;
+			}
 			0x40 => {
 				let tc = p0 as f64;
-				self.sample_rate = (1_000_000.0 / (256.0 - tc).max(1.0)).round().clamp(4000.0, 48000.0);
+				let rate = (1_000_000.0 / (256.0 - tc).max(1.0)).round().clamp(4000.0, 48000.0);
+				self.sample_rate = rate;
+				self.input_sample_rate = rate;
 			}
 			0x41 => self.sample_rate = (((p0 << 8) | p1) as f64).clamp(4000.0, 48000.0),
 			0x42 => self.input_sample_rate = (((p0 << 8) | p1) as f64).clamp(4000.0, 48000.0),
@@ -1067,10 +1271,16 @@ impl Sb16 {
 				if self.dma16_active {
 					self.dma_exit_auto_init = true;
 				}
+				if self.adc_active && self.adc16_active {
+					self.adc_exit_auto_init = true;
+				}
 			}
 			0xDA => {
 				if !self.dma16_active {
 					self.dma_exit_auto_init = true;
+				}
+				if self.adc_active && !self.adc16_active {
+					self.adc_exit_auto_init = true;
 				}
 			}
 			0xE0 => self.read_queue.push_back(!(p0 as u8)),
@@ -1096,6 +1306,17 @@ impl Sb16 {
 		self.dma_signed = false;
 	}
 
+	fn start_8bit_adc(&mut self, auto_init: bool) {
+		self.adc16_active = false;
+		self.adc_active = true;
+		self.adc_auto_init = auto_init;
+		self.adc_exit_auto_init = false;
+		self.dma_paused8 = false;
+		self.adc_stereo = false;
+		self.adc_signed = false;
+		self.adc_sample_accum = 0.0;
+	}
+
 	fn decode8(&self, b: u8) -> f64 {
 		if self.dma_signed { (b as i8) as f64 / 128.0 } else { (b as f64 - 128.0) / 128.0 }
 	}
@@ -1105,9 +1326,80 @@ impl Sb16 {
 		if self.dma_signed { (u as i16) as f64 / 32768.0 } else { (u as f64 - 32768.0) / 32768.0 }
 	}
 
+	/// Advances SB16 ADC DMA recording by `elapsed_sec`, writing resampled PCM from the mic ring
+	/// into guest RAM via ISA DMA and raising the SB16 IRQ at block completion.
+	pub fn step_recording(&mut self, elapsed_sec: f64, mut dma: Option<&mut DualDma>, mem: &mut PhysMem, irq: &mut IrqSink) {
+		if !self.adc_active || elapsed_sec <= 0.0 {
+			return;
+		}
+		let paused = if self.adc16_active { self.dma_paused16 } else { self.dma_paused8 };
+		if paused || dma.is_none() {
+			return;
+		}
+		let rate = self.input_sample_rate.max(1.0);
+		self.adc_sample_accum += rate * elapsed_sec;
+		while self.adc_sample_accum >= 1.0 && self.adc_active {
+			self.adc_sample_accum -= 1.0;
+			self.push_adc_frame(dma.as_deref_mut().unwrap(), mem, irq);
+		}
+	}
+
+	fn push_adc_frame(&mut self, dma: &mut DualDma, mem: &mut PhysMem, irq: &mut IrqSink) {
+		let ch = if self.adc16_active { self.dma16 } else { self.dma8 } as usize;
+		if dma.is_masked(ch) {
+			return;
+		}
+		let samples = if self.adc_stereo { 2 } else { 1 };
+		let raw = self.pull_resampled_mic_sample();
+		let (gl, gr) = self.mic_input_gain();
+		let mut buf = [0u8; 4];
+		let len = if self.adc16_active {
+			if self.adc_stereo {
+				let l = Self::encode16(raw * gl, self.adc_signed);
+				let r = Self::encode16(raw * gr, self.adc_signed);
+				buf[0] = l as u8;
+				buf[1] = (l >> 8) as u8;
+				buf[2] = r as u8;
+				buf[3] = (r >> 8) as u8;
+				4
+			} else {
+				let m = Self::encode16(raw * gl.max(gr), self.adc_signed);
+				buf[0] = m as u8;
+				buf[1] = (m >> 8) as u8;
+				2
+			}
+		} else if self.adc_stereo {
+			buf[0] = Self::encode8(raw * gl, self.adc_signed);
+			buf[1] = Self::encode8(raw * gr, self.adc_signed);
+			2
+		} else {
+			buf[0] = Self::encode8(raw * gl.max(gr), self.adc_signed);
+			1
+		};
+
+		if dma.write_channel_bytes(ch, &buf[..len], mem) == 0 {
+			return;
+		}
+		self.adc_remaining -= samples as i64;
+		if self.adc_remaining <= 0 {
+			let is16 = self.adc16_active;
+			self.trigger_irq(is16, irq);
+			if self.adc_auto_init && !self.adc_exit_auto_init {
+				self.adc_remaining = self.adc_block_size;
+			} else {
+				self.adc_active = false;
+				self.adc_exit_auto_init = false;
+				self.adc_remaining = 0;
+			}
+		}
+	}
+
 	/// Pulls DMA samples at the DSP rate and mixes them into `out`. `dma` None is the TS
 	/// case of an AudioHardware attached without a DMA controller: no playback.
-	pub fn render_stereo(&mut self, out: &mut [f32], frames: usize, out_rate: f64, mut dma: Option<&mut DualDma>, mem: &PhysMem, irq: &mut IrqSink) {
+	pub fn render_stereo(&mut self, out: &mut [f32], frames: usize, out_rate: f64, mut dma: Option<&mut DualDma>, mem: &mut PhysMem, irq: &mut IrqSink) {
+		if self.adc_active && frames > 0 {
+			self.step_recording(frames as f64 / out_rate.max(1.0), dma.as_deref_mut(), mem, irq);
+		}
 		let (ml, mr) = self.master_volume();
 		let (vl, vr) = self.voice_volume();
 		let gain_l = ml * vl;
@@ -1288,6 +1580,15 @@ impl Sb16 {
 		let default_gate = if self.speaker_on && (self.dma_active || self.dma16_active) { 1.0 } else { 0.0 };
 		self.gate = f64_of(v, "gate", default_gate);
 		self.streaming = if v["streaming"].is_boolean() { flag(v, "streaming") } else { self.dma_active || self.dma16_active };
+		self.adc_active = flag(v, "adcActive");
+		self.adc16_active = flag(v, "adc16Active");
+		self.adc_auto_init = flag(v, "adcAutoInit");
+		self.adc_exit_auto_init = flag(v, "adcExitAutoInit");
+		self.adc_signed = flag(v, "adcSigned");
+		self.adc_stereo = flag(v, "adcStereo");
+		self.adc_block_size = v["adcBlockSize"].as_i64().unwrap_or(0x800);
+		self.adc_remaining = v["adcRemaining"].as_i64().unwrap_or(0);
+		self.adc_sample_accum = f64_of(v, "adcSampleAccum", 0.0);
 	}
 }
 
@@ -1734,6 +2035,14 @@ impl AudioHardware {
 		self.rtc.reset();
 	}
 
+	pub fn push_mic_pcm(&mut self, samples: &[i16], sample_rate: u32) {
+		self.sb16.push_mic_pcm(samples, sample_rate);
+	}
+
+	pub fn is_recording(&self) -> bool {
+		self.sb16.is_recording()
+	}
+
 	/// mixAudioSamples: SB16 DMA or direct DAC, OPL3 FM and the PC speaker as interleaved
 	/// stereo clamped to [-1, 1]. `speaker` is (port 0x61 as read through the chipset, PIT
 	/// channel 2 reload), the two values syncFromMemory reads; None leaves the speaker as is
@@ -1743,7 +2052,7 @@ impl AudioHardware {
 		if frames == 0 {
 			return out;
 		}
-		self.sb16.render_stereo(&mut out, frames, rate, ctx.dma.as_deref_mut(), &ctx.mem, ctx.irq);
+		self.sb16.render_stereo(&mut out, frames, rate, ctx.dma.as_deref_mut(), &mut ctx.mem, ctx.irq);
 		let (ml, mr) = self.sb16.master_volume();
 		let (fl, fr) = self.sb16.fm_volume();
 		self.opl3.render_stereo(&mut out, frames, rate, ml * fl, mr * fr);
@@ -1849,5 +2158,149 @@ impl Device for AudioHardware {
 
 	fn import_state(&mut self, v: &Value) {
 		self.import(v);
+	}
+}
+
+#[cfg(test)]
+mod sb16_adc_tests {
+	use super::*;
+
+	fn program_dma8_write(dma: &mut DualDma, addr: u32, len: u16, auto_init: bool) {
+		dma.out8(0x0A, 0x05); // mask ch1
+		dma.out8(0x0C, 0x00); // clear flip-flop
+		dma.out8(0x0B, (if auto_init { 0x54 } else { 0x44 }) | 1); // write to RAM, ch1
+		dma.out8(0x02, (addr & 0xFF) as u8);
+		dma.out8(0x02, ((addr >> 8) & 0xFF) as u8);
+		dma.out8(0x83, ((addr >> 16) & 0xFF) as u8);
+		let cnt = len.saturating_sub(1);
+		dma.out8(0x03, (cnt & 0xFF) as u8);
+		dma.out8(0x03, ((cnt >> 8) & 0xFF) as u8);
+		dma.out8(0x0A, 0x01); // unmask ch1
+	}
+
+	fn program_dma16_write(dma: &mut DualDma, addr: u32, words: u16, auto_init: bool) {
+		dma.out8(0xD4, 0x05); // mask ch5 (ch1 on slave)
+		dma.out8(0xD8, 0x00); // clear flip-flop
+		dma.out8(0xD6, (if auto_init { 0x54 } else { 0x44 }) | 1); // write to RAM, ch5
+		let word_addr = (addr >> 1) & 0xFFFF;
+		dma.out8(0xC4, (word_addr & 0xFF) as u8);
+		dma.out8(0xC4, ((word_addr >> 8) & 0xFF) as u8);
+		dma.out8(0x8B, ((addr >> 16) & 0xFE) as u8);
+		let cnt = words.saturating_sub(1);
+		dma.out8(0xC6, (cnt & 0xFF) as u8);
+		dma.out8(0xC6, ((cnt >> 8) & 0xFF) as u8);
+		dma.out8(0xD4, 0x01); // unmask ch5
+	}
+
+	#[test]
+	fn sb16_direct_adc_0x20_returns_mic_samples_and_silence() {
+		let mut sb = Sb16::default();
+		let mut opl = Opl3::new(0.0);
+		let mut irq = IrqSink::default();
+
+		// Empty ring returns 0x80 silence
+		sb.out8(0x22C, 0x20, &mut opl, 0.0, &mut irq);
+		assert_eq!(sb.in8(0x22A, &mut opl, 0.0), 0x80);
+
+		// Push samples at matching 22050 Hz
+		sb.push_mic_pcm(&[16384, -16384], 22050);
+		sb.out8(0x22C, 0x20, &mut opl, 0.0, &mut irq);
+		let s0 = sb.in8(0x22A, &mut opl, 0.0);
+		sb.out8(0x22C, 0x20, &mut opl, 0.0, &mut irq);
+		let s1 = sb.in8(0x22A, &mut opl, 0.0);
+		assert!((s0 as i32 - 192).abs() <= 2, "expected ~192, got {}", s0);
+		assert!((s1 as i32 - 64).abs() <= 2, "expected ~64, got {}", s1);
+	}
+
+	#[test]
+	fn sb16_single_cycle_8bit_dma_adc_0x24_resamples_and_raises_irq() {
+		let mut sb = Sb16::default();
+		let mut opl = Opl3::new(0.0);
+		let mut dma = DualDma::new();
+		let mut ram = vec![0u8; 0x40000];
+		let mut irq = IrqSink::default();
+
+		// Set input rate via time constant 0x40 (11025 Hz: tc = 165 -> ~10989 Hz)
+		sb.out8(0x22C, 0x40, &mut opl, 0.0, &mut irq);
+		sb.out8(0x22C, 165, &mut opl, 0.0, &mut irq);
+		assert!((sb.input_sample_rate - 10989.0).abs() <= 10.0);
+
+		// Push 48 kHz constant positive signal
+		let mic = vec![20000i16; 4800];
+		sb.push_mic_pcm(&mic, 48000);
+
+		let dst = 0x10000u32;
+		let count = 64u16;
+		program_dma8_write(&mut dma, dst, count, false);
+
+		// Command 0x24: single-cycle 8-bit DMA ADC, count - 1
+		sb.out8(0x22C, 0x24, &mut opl, 0.0, &mut irq);
+		sb.out8(0x22C, ((count - 1) & 0xFF) as u8, &mut opl, 0.0, &mut irq);
+		sb.out8(0x22C, (((count - 1) >> 8) & 0xFF) as u8, &mut opl, 0.0, &mut irq);
+		assert!(sb.is_recording());
+
+		{
+			let mut mem = PhysMem { ram: &mut ram };
+			sb.step_recording(0.02, Some(&mut dma), &mut mem, &mut irq);
+		}
+		assert!(!sb.is_recording());
+		assert_eq!(sb.irq_status() & 1, 1);
+		assert!(!irq.events.is_empty());
+		let expected = ((20000i32 >> 8) + 128) as u8;
+		for i in 0..count as usize {
+			assert!((ram[dst as usize + i] as i32 - expected as i32).abs() <= 2);
+		}
+	}
+
+	#[test]
+	fn sb16_8bit_and_16bit_dma_adc_0xc8_and_0xb8_write_pcm_and_fire_irq() {
+		let mut sb = Sb16::default();
+		let mut opl = Opl3::new(0.0);
+		let mut dma = DualDma::new();
+		let mut ram = vec![0u8; 0x40000];
+		let mut irq = IrqSink::default();
+
+		// Set input sample rate to 22050 Hz via 0x42
+		sb.out8(0x22C, 0x42, &mut opl, 0.0, &mut irq);
+		sb.out8(0x22C, (22050 >> 8) as u8, &mut opl, 0.0, &mut irq);
+		sb.out8(0x22C, (22050 & 0xFF) as u8, &mut opl, 0.0, &mut irq);
+
+		// 1) 0xC8 single-cycle 8-bit signed mono ADC
+		let mic = vec![-12800i16; 2048];
+		sb.push_mic_pcm(&mic, 22050);
+		let dst8 = 0x12000u32;
+		program_dma8_write(&mut dma, dst8, 32, false);
+		sb.out8(0x22C, 0xC8, &mut opl, 0.0, &mut irq);
+		sb.out8(0x22C, 0x10, &mut opl, 0.0, &mut irq); // signed mono
+		sb.out8(0x22C, 31, &mut opl, 0.0, &mut irq);
+		sb.out8(0x22C, 0, &mut opl, 0.0, &mut irq);
+		{
+			let mut mem = PhysMem { ram: &mut ram };
+			sb.step_recording(0.01, Some(&mut dma), &mut mem, &mut irq);
+		}
+		assert_eq!(sb.irq_status() & 1, 1);
+		assert_eq!(ram[dst8 as usize] as i8, -50);
+
+		// Ack 8-bit IRQ
+		let _ = sb.in8(0x22E, &mut opl, 0.0);
+		assert_eq!(sb.irq_status() & 1, 0);
+
+		// 2) 0xB8 single-cycle 16-bit signed mono ADC on DMA channel 5
+		sb.clear_mic_buffer();
+		let mic16 = vec![12345i16; 2048];
+		sb.push_mic_pcm(&mic16, 22050);
+		let dst16 = 0x20000u32;
+		program_dma16_write(&mut dma, dst16, 32, false);
+		sb.out8(0x22C, 0xB8, &mut opl, 0.0, &mut irq);
+		sb.out8(0x22C, 0x10, &mut opl, 0.0, &mut irq); // signed mono
+		sb.out8(0x22C, 31, &mut opl, 0.0, &mut irq);
+		sb.out8(0x22C, 0, &mut opl, 0.0, &mut irq);
+		{
+			let mut mem = PhysMem { ram: &mut ram };
+			sb.step_recording(0.01, Some(&mut dma), &mut mem, &mut irq);
+		}
+		assert_eq!(sb.irq_status() & 2, 2);
+		let sample = i16::from_le_bytes([ram[dst16 as usize], ram[dst16 as usize + 1]]);
+		assert!((sample - 12345).abs() <= 2, "expected ~12345, got {}", sample);
 	}
 }

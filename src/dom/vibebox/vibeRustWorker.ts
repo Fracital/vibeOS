@@ -194,6 +194,12 @@ const pointer = new RustGuestPointer({
 		if (x!.vibe_mouse_move_rel) x!.vibe_mouse_move_rel(h, dx, dy, buttons & 7);
 		else x!.vibe_send_mouse(h, dx | 0, dy | 0, buttons & 7);
 	},
+	mouseAbs: (ax, ay, buttons) => {
+		if (x!.vibe_mouse_move_abs) x!.vibe_mouse_move_abs(h, ax, ay, buttons & 7);
+	},
+	setPos: (px, py) => {
+		x!.vibe_mouse_set_pos?.(h, px, py);
+	},
 	wheel: (notches, buttons) => (x!.vibe_mouse_wheel ? x!.vibe_mouse_wheel(h, notches) !== 0 : x!.vibe_send_wheel(h, notches, buttons) !== 0),
 });
 
@@ -699,14 +705,16 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				break;
 			case 'pointer':
 				if (x && h) {
-					// Route absolute hardware transports (Win32kHle=1, VBoxVmmDev=2, VmMouse=3, UsbTablet=4)
-					// and non-PS/2 transports (SerialMouse=6 for Win1/2, InPortMouse=7, Int33=8) directly
-					// through Rust's unified MouseEngine so there is never double-injection or dropped input.
+					// Only route true hardware absolute transports (Win32kHle=1, VBoxVmmDev=2, UsbTablet=4,
+					// Int33=8) directly to Rust's MouseRouter::move_abs. Relative transports (Ps2Aux=5,
+					// SerialMouse=6, InPortMouse=7) go through RustGuestPointer so GuestKernelMouseSync
+					// writes exact guest kernel coordinates (Win 1.x/2.x/3.x/NT/2k/XP) and falls back
+					// cleanly to unaccelerated move_abs when no kernel cursor target exists.
 					const tr = x.vibe_mouse_transport?.(h) ?? 0;
-					if (x.vibe_mouse_move_abs && tr !== 5) {
+					const isAbsoluteTransport = tr === 1 || tr === 2 || tr === 4 || tr === 8;
+					if (x.vibe_mouse_move_abs && isAbsoluteTransport) {
 						x.vibe_mouse_move_abs(h, msg.x, msg.y, msg.buttons & 7);
 					} else {
-						x.vibe_mouse_set_pos?.(h, msg.x, msg.y);
 						pointer.pointer(msg.x, msg.y, msg.buttons);
 					}
 				}
