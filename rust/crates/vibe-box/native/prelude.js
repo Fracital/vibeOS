@@ -1822,6 +1822,11 @@ G.navigator = {
 };
 G.alert = (m) => vn.print('alert', String(m));
 G.__vibeNativeHasHostApp = (cmd) => typeof vn.hasHostApp === 'function' ? Boolean(vn.hasHostApp(String(cmd || ''))) : false;
+G.__vibeNativeWasmHotReload = (filename) => {
+	const name = String(filename || '');
+	vn.print('hmr', 'wasm hot reload: ' + name);
+	dispatch(G, new CustomEvent('vibenative:wasm-hot-reload', { detail: { filename: name, url: '/vibedos-wasm/' + name } }));
+};
 G.__vibeNativeLaunchXfceApp = (cmd, args = [], env = {}) => {
 	if (typeof vn.launchXfceApp !== 'function') return { ok: false, error: 'host app bridge unavailable' };
 	try {

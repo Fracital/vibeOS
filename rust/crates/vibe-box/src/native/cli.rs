@@ -26,13 +26,24 @@ fn mtime(p: &Path) -> Option<std::time::SystemTime> {
 /// Bundles `entry` into `out` (and out.css) with native/bundle.mjs when it is missing or older
 /// than one of its inputs.
 pub fn ensure_bundle(entry: &Path, out: &Path, extra: &[String]) -> Result<(), String> {
-	let inputs = out.with_extension("inputs.txt");
-	let stale = match mtime(out) {
-		None => true,
-		Some(b) => std::fs::read_to_string(&inputs).map(|s| s.lines().filter(|l| !l.is_empty()).any(|l| mtime(Path::new(l)).map(|m| m > b).unwrap_or(true))).unwrap_or(true),
-	};
-	if !stale {
-		return Ok(());
+	ensure_bundle_inner(entry, out, extra, false)
+}
+
+/// Unconditionally re-bundles `entry` into `out` (and out.css) with native/bundle.mjs.
+pub fn ensure_bundle_force(entry: &Path, out: &Path, extra: &[String]) -> Result<(), String> {
+	ensure_bundle_inner(entry, out, extra, true)
+}
+
+fn ensure_bundle_inner(entry: &Path, out: &Path, extra: &[String], force: bool) -> Result<(), String> {
+	if !force {
+		let inputs = out.with_extension("inputs.txt");
+		let stale = match mtime(out) {
+			None => true,
+			Some(b) => std::fs::read_to_string(&inputs).map(|s| s.lines().filter(|l| !l.is_empty()).any(|l| mtime(Path::new(l)).map(|m| m > b).unwrap_or(true))).unwrap_or(true),
+		};
+		if !stale {
+			return Ok(());
+		}
 	}
 	let script = crate::repo_root().join("rust/crates/vibe-box/native/bundle.mjs");
 	let o = std::process::Command::new("node").arg(&script).arg(entry).arg(out).args(extra).current_dir(crate::repo_root()).output().map_err(|e| format!("cannot run node: {e}"))?;
@@ -106,6 +117,7 @@ fn run(args: &[String]) -> Result<(), String> {
 	let mut window = false;
 	let mut body = String::new();
 	let mut bench = false;
+	let mut hot = false;
 	let mut i = 0;
 	while i < args.len() {
 		let a = args[i].as_str();
@@ -138,12 +150,16 @@ fn run(args: &[String]) -> Result<(), String> {
 			"--window" => window = true,
 			"--headless" => window = false,
 			"--bench" => bench = true,
+			"--hot" => hot = true,
 			s if !s.starts_with("--") && script.is_none() => script = Some(PathBuf::from(s)),
 			s => return Err(format!("unknown option {s}")),
 		}
 		i += 1;
 	}
 	let mut scripts = Vec::new();
+	let mut hmr_entry: Option<PathBuf> = None;
+	let mut hmr_out: Option<PathBuf> = None;
+	let mut hmr_extra: Vec<String> = Vec::new();
 	if let Some(s) = &script {
 		let s = std::fs::canonicalize(s).map_err(|e| format!("{}: {e}", s.display()))?;
 		if s.extension().map(|e| e == "ts" || e == "tsx").unwrap_or(false) {
@@ -165,11 +181,16 @@ fn run(args: &[String]) -> Result<(), String> {
 			if std::fs::metadata(&sheet).map(|m| m.len() > 0).unwrap_or(false) {
 				css.push(format!("file://{}", sheet.display()));
 			}
+			hmr_entry = Some(s);
+			hmr_out = Some(out.clone());
+			hmr_extra = extra;
 			scripts.push(out);
 		} else {
+			hmr_out = Some(s.clone());
 			scripts.push(s);
 		}
 	}
+	let hmr = hot.then(|| super::hmr::HmrConfig::new(crate::repo_root(), hmr_entry, hmr_out, hmr_extra));
 	// stylesheets outside the root (the bundle's collected CSS) go inline: the document can only
 	// reach files under its root
 	let mut links: Vec<String> = Vec::new();
@@ -207,7 +228,7 @@ fn run(args: &[String]) -> Result<(), String> {
 		s
 	};
 	if window {
-		return super::window_run(AppSpec { scripts, width: w, height: h, ..AppSpec::new("native", root, html) });
+		return super::window_run(AppSpec { scripts, width: w, height: h, hmr, ..AppSpec::new("native", root, html) });
 	}
 	let (ftx, frx) = mpsc::channel::<String>();
 	let ftx = Mutex::new(ftx);
@@ -225,6 +246,7 @@ fn run(args: &[String]) -> Result<(), String> {
 	spec.scripts = scripts;
 	spec.width = w;
 	spec.height = h;
+	spec.hmr = hmr;
 	spec.on_event = Some(sink);
 	let app = spawn(spec)?;
 	// the first frame

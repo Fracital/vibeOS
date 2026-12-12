@@ -101,6 +101,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 	};
 	let mut tools = Tools::new(&o);
 	let mut hot = (o.hot && o.engine == EngineKind::Legacy).then(HotWatch::new);
+	let mut rust_hot = (o.hot && o.engine == EngineKind::Rust).then(|| crate::hot_rust::RustHotWatch::new(&crate::repo_root()));
 	let frame = Duration::from_secs_f64(1.0 / 60.0);
 	let mut paused = false;
 	let mut px = Vec::new();
@@ -151,6 +152,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 							e = next;
 							o.engine = kind;
 							hot = (o.hot && o.engine == EngineKind::Legacy).then(HotWatch::new);
+							rust_hot = (o.hot && o.engine == EngineKind::Rust).then(|| crate::hot_rust::RustHotWatch::new(&crate::repo_root()));
 							println!(
 								"[window] switched {from} -> {} in {:.0} ms ({})",
 								e.name(),
@@ -232,6 +234,13 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 		if let Some(h) = &mut hot {
 			if h.changed() {
 				e = h.reload(e, &o);
+			}
+		}
+		if let Some(rh) = &mut rust_hot {
+			if rh.changed() {
+				if let Err(err) = crate::hot_rust::hot_reload_live(e.as_mut(), &o.raw_args, &crate::repo_root()) {
+					eprintln!("[hot-rust] {err}\n[hot-rust] keeping the running VM alive");
+				}
 			}
 		}
 		let spent = start.elapsed();

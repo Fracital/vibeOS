@@ -135,11 +135,40 @@ legacy engine). Options:
 - `--screenshot-diff DIR`: compare every `--png` with `DIR/<same name>` (the first run saves it).
 - `--perf`: FPS, MIPS, render time and RSS once a second, the V8 heap for the legacy engine.
 
-### Hot reload
+### CLI-first dev, testing, and live kernel HMR
 
-`vibebox run --engine=legacy --hot <preset>` (headless) or with `--window` watches every file
-in the legacy bundle (src/dos and legacy/engine.ts, about 50 files, polled every 300 ms). On a
-change it saves the running machine, rebuilds the bundle, starts a fresh V8 isolate on it and
-restores the machine there, so the guest keeps running with the edited code: 340 ms save,
-350 ms bundle and 280 ms restore on Windows XP. A bundle or load error keeps the old engine
-running and prints the error. The Rust engine has no hot reload yet; rebuild with cargo.
+Drive all future development, testing, and live kernel iteration through `/home/dev/.local/bin/vibebox`
+(symlinked as `vibeos`):
+
+```
+vibebox test [all|rust|win|kernel|jit|dev|hot|ts|ui]  # run Rust, TS, and UI test suites from the CLI
+vibebox hmr <preset> [--window] [--engine=rust|legacy] [--wasm]  # live kernel hot reload
+vibebox watch [--wasm] [--hot] [--core] [--once]      # watch rust/crates/ and rebuild WASM on save
+vibeos --hot                                          # vibeNative desktop with live CSS/JS/WASM HMR
+```
+
+Every layer of vibeOS supports live hot updating without losing guest state:
+
+1. **Rust engine & kernel (`vibebox run --hot <preset>` / `vibebox hmr <preset>`)**:
+   Polls `rust/crates/{vibe-dev,vibe-cpu,vibe-jit,vibe-win,vibe-kernel,vibe-hot,vibe-box}/src/**`
+   every 300 ms (both headless and `--window`). On a change it saves the live Rust machine state
+   to `~/.cache/vibebox/hot/live-<pid>.vds`, runs `cargo build -p vibe-box` with
+   `CARGO_TARGET_DIR=/home/dev/.cache/vibeos-cargo-target`, and atomically swaps into the new
+   binary via `exec()` with `--restore-hot <path>` so the guest resumes from the exact live
+   snapshot. A compile error prints diagnostics and keeps the running VM alive.
+2. **Legacy TS engine (`vibebox run --engine=legacy --hot <preset>`)**:
+   Watches `src/dos/` and `legacy/engine.ts` every 300 ms, saves the running machine, rebuilds the
+   bundle, starts a fresh V8 isolate, and restores the machine (about 340 ms save, 350 ms bundle,
+   280 ms restore on Windows XP). A bundle or load error keeps the old engine running.
+3. **vibeNative desktop (`vibeos --hot` / `vibebox desktop --hot`)**:
+   Watches `src/dom/`, `src/nt/`, `src/vgtk/`, `rust/crates/vibe-box/native/`, and
+   `public/vibedos-wasm/*.wasm` every 300 ms. CSS-only edits hot-inject into `vibe-html` without
+   restarting V8; WASM edits invoke `globalThis.__vibeNativeWasmHotReload(filename)` in place;
+   JS/TS edits re-bundle via rolldown and reload the runtime while keeping the GTK window open.
+4. **Web browser (`npm run dev` + `vibebox watch --wasm`)**:
+   `tooling/vite-kernel-hmr.mjs` (wired into `astro.config.mjs`) watches `public/vibedos-wasm/*.wasm`,
+   `src/dos/**/*.ts`, and `src/nt/**/*.ts`. When `vibe-hot.wasm` rebuilds, `src/dos/kernelHmr.ts`
+   and `src/dos/vibeHot.ts` (`reloadVibeHot`) hot-swap the `WebAssembly.Instance` in place with
+   zero page reload. When `vibe-core.wasm` or `src/dos/` changes, `KernelHmrController` runs an
+   in-memory VDS1 save, worker reload, and restore on active VM sessions while CSS updates pass
+   through standard Vite CSS HMR.

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -1816,10 +1817,82 @@ fn render(r: &Rt, force: bool) -> bool {
 	true
 }
 
-fn deliver_input(r: &Rt, i: Input, pending_input: &mut Option<Instant>) -> bool {
+enum InputAction {
+	Continue,
+	Quit,
+	Reload { bundle_path: PathBuf, css: Option<String> },
+}
+
+fn call_hmr_reload(r: &Rt, bundle_path: &Path) -> bool {
+	let Some(f) = get_fn(r, "__vibeNativeHmrReload") else {
+		return false;
+	};
+	let path_str = bundle_path.display().to_string();
+	let handled = with_js(r, |s| {
+		let f = v8::Local::new(s, &f);
+		let arg = v8::String::new(s, &path_str).unwrap();
+		let recv = v8::undefined(s).into();
+		f.call(s, recv, &[arg.into()]).map(|v| v.boolean_value(s)).unwrap_or(false)
+	})
+	.unwrap_or(false);
+	microtasks(r);
+	handled
+}
+
+fn call_wasm_hot_reload(r: &Rt, filename: &str) {
+	let Some(f) = get_fn(r, "__vibeNativeWasmHotReload") else {
+		return;
+	};
+	with_js(r, |s| {
+		let f = v8::Local::new(s, &f);
+		let arg = v8::String::new(s, filename).unwrap();
+		let recv = v8::undefined(s).into();
+		let _ = f.call(s, recv, &[arg.into()]);
+	});
+	microtasks(r);
+}
+
+fn call_css_hot_reload(r: &Rt, paths: &[String]) {
+	let Some(f) = get_fn(r, "__vibeNativeCssHotReload") else {
+		return;
+	};
+	with_js(r, |s| {
+		let f = v8::Local::new(s, &f);
+		let els: Vec<v8::Local<v8::Value>> = paths.iter().filter_map(|p| v8::String::new(s, p).map(Into::into)).collect();
+		let arr = v8::Array::new_with_elements(s, &els);
+		let recv = v8::undefined(s).into();
+		let _ = f.call(s, recv, &[arr.into()]);
+	});
+	microtasks(r);
+}
+
+fn replace_inline_style(html: &str, css: &str) -> String {
+	let escaped = if css.contains("</style") { css.replace("</style", "<\\/style") } else { css.to_string() };
+	if let (Some(start), Some(end)) = (html.find("<style>"), html.find("</style>")) {
+		if end >= start + 7 {
+			let mut out = String::with_capacity(html.len() + escaped.len());
+			out.push_str(&html[..start + 7]);
+			out.push_str(&escaped);
+			out.push_str(&html[end..]);
+			return out;
+		}
+	}
+	if let Some(head_end) = html.find("</head>") {
+		let mut out = String::with_capacity(html.len() + escaped.len() + 16);
+		out.push_str(&html[..head_end]);
+		out.push_str("<style>");
+		out.push_str(&escaped);
+		out.push_str("</style>");
+		out.push_str(&html[head_end..]);
+		return out;
+	}
+	html.to_string()
+}
+
+fn deliver_input(r: &Rt, i: Input, pending_input: &mut Option<Instant>) -> InputAction {
 	let dpr = r.dpr as f64;
 	match i {
-		Input::Quit => return false,
+		Input::Quit => return InputAction::Quit,
 		// a surface write or a finished image download: draw on the next frame
 		Input::Wake => r.view_dirty.set(true),
 		Input::MouseMove { x, y } => {
@@ -1895,6 +1968,32 @@ fn deliver_input(r: &Rt, i: Input, pending_input: &mut Option<Instant>) -> bool 
 				eprintln!("[{}] {e}", r.shared.name);
 			}
 		}
+		Input::HmrCss { css, paths } => {
+			let c_css = c(&css);
+			let ok = with_doc(r.doc, || unsafe { ffi::html_ui_backend_set_custom_css(c_css.as_ptr()) });
+			r.view_dirty.set(true);
+			if ok == 0 {
+				eprintln!("[hmr] vibe-html CSS inject failed for {}", paths.join(", "));
+			}
+			call_css_hot_reload(r, &paths);
+		}
+		Input::HmrWasm { files } => {
+			for filename in &files {
+				call_wasm_hot_reload(r, filename);
+			}
+			r.view_dirty.set(true);
+		}
+		Input::HmrReload { bundle_path, css } => {
+			if let Some(ref css_text) = css {
+				let c_css = c(css_text);
+				let _ = with_doc(r.doc, || unsafe { ffi::html_ui_backend_set_custom_css(c_css.as_ptr()) });
+			}
+			if call_hmr_reload(r, &bundle_path) {
+				r.view_dirty.set(true);
+			} else {
+				return InputAction::Reload { bundle_path, css };
+			}
+		}
 		Input::FetchDone(f) => {
 			call_global(r, &r.js_fetch, |s| {
 				let body: v8::Local<v8::Value> = match f.body {
@@ -1914,134 +2013,171 @@ fn deliver_input(r: &Rt, i: Input, pending_input: &mut Option<Instant>) -> bool 
 			});
 		}
 	}
-	true
+	InputAction::Continue
 }
 
 struct SendDoc(*mut ffi::VibeHtmlDoc);
 unsafe impl Send for SendDoc {}
 
-pub(super) fn run(spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -> Result<(), String> {
-	let t_boot = Instant::now();
-	let root = std::fs::canonicalize(&spec.root).unwrap_or(spec.root.clone());
-	let dir = c(&root.to_string_lossy());
-	let html = c(&spec.html);
-	let (doc_w, doc_h, doc_dpr) = (spec.width as c_int, spec.height as c_int, spec.dpr);
-	let doc_name = spec.name.clone();
-	// Parse HTML/CSS in vibe-html and pre-read JS bundles + V8 code caches in parallel with
-	// V8 isolate/context initialization so cold startup overlaps all three.
-	let doc_thread = std::thread::spawn(move || -> Result<SendDoc, String> {
-		let d = with_doc(std::ptr::null_mut(), || {
-			unsafe { ffi::vibe_html_set_event_hook(Some(event_hook), std::ptr::null_mut()) };
-			unsafe { ffi::vibe_html_set_remote_fetcher(Some(remote_fetch)) };
-			unsafe { ffi::vibe_html_doc_open_html(dir.as_ptr(), html.as_ptr(), doc_w, doc_h, doc_dpr) }
-		});
-		if d.is_null() {
-			return Err(format!("vibe-html cannot open the document of {doc_name}"));
-		}
-		Ok(SendDoc(d))
-	});
-	let script_paths = spec.scripts.clone();
-	let scripts_thread = std::thread::spawn(move || -> Result<Vec<(PathBuf, String, Option<Vec<u8>>)>, String> {
-		let mut out = Vec::with_capacity(script_paths.len());
-		for p in script_paths {
-			let code = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-			let cache = crate::legacy::read_code_cache(&p, code.len());
-			out.push((p, code, cache));
-		}
-		Ok(out)
-	});
-	init_v8();
-	let mut isolate = v8::Isolate::new(v8::CreateParams::default());
-	isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
-	let context = {
-		v8::scope!(let hs, &mut isolate);
-		let context = v8::Context::new(hs, Default::default());
-		let cs = &mut v8::ContextScope::new(hs, context);
-		let global = context.global(cs);
-		let host = v8::Object::new(cs);
-		install(cs, host);
-		let k = v8::String::new(cs, "__vn").unwrap();
-		global.set(cs, k.into(), host.into());
-		v8::Global::new(cs, context)
-	};
-	let doc = doc_thread.join().map_err(|_| "vibe-html doc open thread panicked".to_string())??.0;
-	let setup_ms = t_boot.elapsed().as_secs_f64() * 1e3;
-	let iso_ptr: *mut v8::Isolate = &mut *isolate;
-	let safe_name: String = spec.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-	let r = Rc::new(Rt {
-		doc,
-		iso: iso_ptr,
-		ctx: context,
-		js_event: RefCell::new(None),
-		js_tick: RefCell::new(None),
-		js_raf: RefCell::new(None),
-		js_fetch: RefCell::new(None),
-		js_message: RefCell::new(None),
-		js_state: RefCell::new(None),
-		shared: shared.clone(),
-		root: root.clone(),
-		fonts: crate::repo_root().join("public"),
-		dpr: spec.dpr,
-		canvases: RefCell::new(HashMap::new()),
-		images: RefCell::new(HashMap::new()),
-		next_image: Cell::new(0),
-		key: RefCell::new(KeyCtx::default()),
-		keydown_prevented: Cell::new(false),
-		fetch_id: Cell::new(0),
-		raf_wanted: Cell::new(false),
-		storage_path: spec.storage_dir.clone().unwrap_or_else(|| storage_dir().join(&safe_name)).join("localStorage.json"),
-		cursor: RefCell::new(String::new()),
-		view_dirty: Cell::new(true),
-		viewport: Cell::new((spec.width, spec.height)),
-		screen: Cell::new((spec.width, spec.height)),
-		screen_explicit: Cell::new(false),
-	});
-	RT.with(|s| *s.borrow_mut() = Some(r.clone()));
-	let result = (|| -> Result<(), String> {
-		let t0 = Instant::now();
-		// VIBENATIVE_PRELUDE=path loads the prelude from disk (edit without a rebuild)
-		let prelude = std::env::var_os("VIBENATIVE_PRELUDE").and_then(|p| std::fs::read_to_string(p).ok());
-		run_source(&r, "vibenative:prelude.js", prelude.as_deref().unwrap_or(PRELUDE), false)?;
-		*r.js_event.borrow_mut() = get_fn(&r, "__vnEvent");
-		*r.js_tick.borrow_mut() = get_fn(&r, "__vnTick");
-		*r.js_raf.borrow_mut() = get_fn(&r, "__vnRaf");
-		*r.js_fetch.borrow_mut() = get_fn(&r, "__vnFetchDone");
-		*r.js_message.borrow_mut() = get_fn(&r, "__vnMessage");
-		*r.js_state.borrow_mut() = get_fn(&r, "__vnState");
-		let prelude_ms = t0.elapsed().as_secs_f64() * 1e3;
-		let loaded_scripts = scripts_thread.join().map_err(|_| "script preload thread panicked".to_string())??;
-		let mut pending_caches = Vec::new();
-		for (p, code, cache) in loaded_scripts {
-			let module = p.extension().map(|e| e == "mjs").unwrap_or(false);
-			// an uncaught exception at load is reported and the app keeps running, as in a browser
-			match run_source_cached(&r, &p.display().to_string(), &code, module, Some(&p), cache) {
-				Ok(Some(pc)) => pending_caches.push(pc),
-				Ok(None) => {}
-				Err(e) => eprintln!("[{}] {e}", spec.name),
-			}
-		}
-		call_global(&r, &r.js_state, |s| vec![v8::String::new(s, "loaded").unwrap().into()]);
-		if std::env::var_os("VIBENATIVE_VERBOSE").is_some() {
-			eprintln!("[{}] setup {setup_ms:.1} ms, prelude {prelude_ms:.1} ms, scripts {:.1} ms", spec.name, t0.elapsed().as_secs_f64() * 1e3 - prelude_ms);
-		}
-		let cache_writer = event_loop(&r, &rx, spec.refresh_hz.max(1.0), &mut pending_caches);
-		pending_caches.clear();
-		if let Some(h) = cache_writer {
-			let _ = h.join();
-		}
-		Ok(())
-	})();
-	// globals and the document go before the isolate
-	RT.with(|s| s.borrow_mut().take());
-	let canvases = std::mem::take(&mut *r.canvases.borrow_mut());
-	drop(canvases);
-	drop(r);
-	with_doc(doc, || unsafe { ffi::vibe_html_doc_close(doc) });
-	drop(isolate);
-	result
+enum LoopExit {
+	Quit,
+	Reload { bundle_path: PathBuf, css: Option<String> },
 }
 
-fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64, pending_caches: &mut Vec<PendingCodeCache>) -> Option<std::thread::JoinHandle<()>> {
+pub(super) fn run(mut spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -> Result<(), String> {
+	let hmr_stop = Arc::new(AtomicBool::new(false));
+	let hot_mode = spec.hmr.is_some();
+	let hmr_thread = spec.hmr.take().map(|cfg| super::hmr::spawn_watcher(cfg, shared.tx.clone(), hmr_stop.clone()));
+	let mut reload_count = 0u32;
+	let final_result = loop {
+		let t_boot = Instant::now();
+		let root = std::fs::canonicalize(&spec.root).unwrap_or(spec.root.clone());
+		let dir = c(&root.to_string_lossy());
+		let html = c(&spec.html);
+		let (doc_w, doc_h, doc_dpr) = (spec.width as c_int, spec.height as c_int, spec.dpr);
+		let doc_name = spec.name.clone();
+		// Parse HTML/CSS in vibe-html and pre-read JS bundles + V8 code caches in parallel with
+		// V8 isolate/context initialization so cold startup overlaps all three.
+		let doc_thread = std::thread::spawn(move || -> Result<SendDoc, String> {
+			let d = with_doc(std::ptr::null_mut(), || {
+				unsafe { ffi::vibe_html_set_event_hook(Some(event_hook), std::ptr::null_mut()) };
+				unsafe { ffi::vibe_html_set_remote_fetcher(Some(remote_fetch)) };
+				unsafe { ffi::vibe_html_doc_open_html(dir.as_ptr(), html.as_ptr(), doc_w, doc_h, doc_dpr) }
+			});
+			if d.is_null() {
+				return Err(format!("vibe-html cannot open the document of {doc_name}"));
+			}
+			Ok(SendDoc(d))
+		});
+		let script_paths = spec.scripts.clone();
+		let scripts_thread = std::thread::spawn(move || -> Result<Vec<(PathBuf, String, Option<Vec<u8>>)>, String> {
+			let mut out = Vec::with_capacity(script_paths.len());
+			for p in script_paths {
+				let code = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+				let cache = crate::legacy::read_code_cache(&p, code.len());
+				out.push((p, code, cache));
+			}
+			Ok(out)
+		});
+		init_v8();
+		let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+		isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+		let context = {
+			v8::scope!(let hs, &mut isolate);
+			let context = v8::Context::new(hs, Default::default());
+			let cs = &mut v8::ContextScope::new(hs, context);
+			let global = context.global(cs);
+			let host = v8::Object::new(cs);
+			install(cs, host);
+			let k = v8::String::new(cs, "__vn").unwrap();
+			global.set(cs, k.into(), host.into());
+			v8::Global::new(cs, context)
+		};
+		let doc = match doc_thread.join().map_err(|_| "vibe-html doc open thread panicked".to_string()).and_then(|r| r) {
+			Ok(d) => d.0,
+			Err(e) => break Err(e),
+		};
+		let setup_ms = t_boot.elapsed().as_secs_f64() * 1e3;
+		let iso_ptr: *mut v8::Isolate = &mut *isolate;
+		let safe_name: String = spec.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+		let r = Rc::new(Rt {
+			doc,
+			iso: iso_ptr,
+			ctx: context,
+			js_event: RefCell::new(None),
+			js_tick: RefCell::new(None),
+			js_raf: RefCell::new(None),
+			js_fetch: RefCell::new(None),
+			js_message: RefCell::new(None),
+			js_state: RefCell::new(None),
+			shared: shared.clone(),
+			root: root.clone(),
+			fonts: crate::repo_root().join("public"),
+			dpr: spec.dpr,
+			canvases: RefCell::new(HashMap::new()),
+			images: RefCell::new(HashMap::new()),
+			next_image: Cell::new(0),
+			key: RefCell::new(KeyCtx::default()),
+			keydown_prevented: Cell::new(false),
+			fetch_id: Cell::new(0),
+			raf_wanted: Cell::new(false),
+			storage_path: spec.storage_dir.clone().unwrap_or_else(|| storage_dir().join(&safe_name)).join("localStorage.json"),
+			cursor: RefCell::new(String::new()),
+			view_dirty: Cell::new(true),
+			viewport: Cell::new((spec.width, spec.height)),
+			screen: Cell::new((spec.width, spec.height)),
+			screen_explicit: Cell::new(false),
+		});
+		RT.with(|s| *s.borrow_mut() = Some(r.clone()));
+		let loop_res = (|| -> Result<LoopExit, String> {
+			let t0 = Instant::now();
+			// VIBENATIVE_PRELUDE=path or --hot mode loads prelude.js from disk (edit without a rebuild)
+			let prelude = std::env::var_os("VIBENATIVE_PRELUDE")
+				.and_then(|p| std::fs::read_to_string(p).ok())
+				.or_else(|| hot_mode.then(|| std::fs::read_to_string(crate::repo_root().join("rust/crates/vibe-box/native/prelude.js")).ok()).flatten());
+			run_source(&r, "vibenative:prelude.js", prelude.as_deref().unwrap_or(PRELUDE), false)?;
+			*r.js_event.borrow_mut() = get_fn(&r, "__vnEvent");
+			*r.js_tick.borrow_mut() = get_fn(&r, "__vnTick");
+			*r.js_raf.borrow_mut() = get_fn(&r, "__vnRaf");
+			*r.js_fetch.borrow_mut() = get_fn(&r, "__vnFetchDone");
+			*r.js_message.borrow_mut() = get_fn(&r, "__vnMessage");
+			*r.js_state.borrow_mut() = get_fn(&r, "__vnState");
+			let prelude_ms = t0.elapsed().as_secs_f64() * 1e3;
+			let loaded_scripts = scripts_thread.join().map_err(|_| "script preload thread panicked".to_string())??;
+			let mut pending_caches = Vec::new();
+			for (p, code, cache) in loaded_scripts {
+				let module = p.extension().map(|e| e == "mjs").unwrap_or(false);
+				// an uncaught exception at load is reported and the app keeps running, as in a browser
+				match run_source_cached(&r, &p.display().to_string(), &code, module, Some(&p), cache) {
+					Ok(Some(pc)) => pending_caches.push(pc),
+					Ok(None) => {}
+					Err(e) => eprintln!("[{}] {e}", spec.name),
+				}
+			}
+			call_global(&r, &r.js_state, |s| vec![v8::String::new(s, "loaded").unwrap().into()]);
+			if reload_count > 0 {
+				eprintln!("[hmr] runtime reloaded (#{reload_count}) in {:.1} ms", t_boot.elapsed().as_secs_f64() * 1e3);
+			} else if std::env::var_os("VIBENATIVE_VERBOSE").is_some() {
+				eprintln!("[{}] setup {setup_ms:.1} ms, prelude {prelude_ms:.1} ms, scripts {:.1} ms", spec.name, t0.elapsed().as_secs_f64() * 1e3 - prelude_ms);
+			}
+			let (cache_writer, exit) = event_loop(&r, &rx, spec.refresh_hz.max(1.0), &mut pending_caches);
+			pending_caches.clear();
+			if let Some(h) = cache_writer {
+				let _ = h.join();
+			}
+			Ok(exit)
+		})();
+		let (cur_w, cur_h) = r.viewport.get();
+		// globals and the document go before the isolate
+		RT.with(|s| s.borrow_mut().take());
+		let canvases = std::mem::take(&mut *r.canvases.borrow_mut());
+		drop(canvases);
+		drop(r);
+		with_doc(doc, || unsafe { ffi::vibe_html_doc_close(doc) });
+		drop(isolate);
+		match loop_res {
+			Ok(LoopExit::Quit) => break Ok(()),
+			Ok(LoopExit::Reload { bundle_path, css }) => {
+				reload_count += 1;
+				spec.width = cur_w;
+				spec.height = cur_h;
+				spec.scripts = vec![bundle_path];
+				if let Some(css_text) = css {
+					spec.html = replace_inline_style(&spec.html, &css_text);
+				}
+				continue;
+			}
+			Err(e) => break Err(e),
+		}
+	};
+	hmr_stop.store(true, Ordering::Relaxed);
+	if let Some(h) = hmr_thread {
+		let _ = h.join();
+	}
+	final_result
+}
+
+fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64, pending_caches: &mut Vec<PendingCodeCache>) -> (Option<std::thread::JoinHandle<()>>, LoopExit) {
 	let period = Duration::from_secs_f64(1.0 / hz);
 	let mut next_frame = Instant::now();
 	let mut pending_input: Option<Instant> = None;
@@ -2052,13 +2188,15 @@ fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64, pending_caches: &mut Vec<Pe
 		loop {
 			match rx.try_recv() {
 				Ok(i) => {
-					if !deliver_input(r, i, &mut pending_input) {
-						return cache_writer;
+					match deliver_input(r, i, &mut pending_input) {
+						InputAction::Continue => {}
+						InputAction::Quit => return (cache_writer, LoopExit::Quit),
+						InputAction::Reload { bundle_path, css } => return (cache_writer, LoopExit::Reload { bundle_path, css }),
 					}
 					microtasks(r);
 				}
 				Err(std::sync::mpsc::TryRecvError::Empty) => break,
-				Err(_) => return cache_writer,
+				Err(_) => return (cache_writer, LoopExit::Quit),
 			}
 		}
 		// timers
@@ -2108,13 +2246,15 @@ fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64, pending_caches: &mut Vec<Pe
 		}
 		match rx.recv_timeout(wait) {
 			Ok(i) => {
-				if !deliver_input(r, i, &mut pending_input) {
-					return cache_writer;
+				match deliver_input(r, i, &mut pending_input) {
+					InputAction::Continue => {}
+					InputAction::Quit => return (cache_writer, LoopExit::Quit),
+					InputAction::Reload { bundle_path, css } => return (cache_writer, LoopExit::Reload { bundle_path, css }),
 				}
 				microtasks(r);
 			}
 			Err(RecvTimeoutError::Timeout) => {}
-			Err(RecvTimeoutError::Disconnected) => return cache_writer,
+			Err(RecvTimeoutError::Disconnected) => return (cache_writer, LoopExit::Quit),
 		}
 	}
 }

@@ -20,6 +20,7 @@
 mod chunkdisk;
 mod devtools;
 mod engine;
+mod hot_rust;
 mod legacy;
 mod native;
 mod profile;
@@ -89,6 +90,10 @@ const USAGE: &str = "usage:
                            --size WxH, --ms N, --png PATH, --click X,Y, --headless)
   vibebox list
   vibebox run [options] <preset|snapshot.vds[.br]> [steps]
+  vibebox hmr <preset> [--window] [--engine=rust|legacy] [--wasm]
+                           shorthand for `vibebox run --hot` plus optional live WASM watcher
+  vibebox test [target]    run repo test suites (all, rust, win, kernel, jit, dev, hot, ts, ui)
+  vibebox watch [--wasm]   watch rust/crates/ and rebuild vibe-hot.wasm / vibe-core.wasm on save
   vibebox aot-compile [options] <preset|snapshot> [steps]   compile every block the steps
                            touch into the AOT cache (default steps: --run 20000000)
 
@@ -114,7 +119,8 @@ options:
   --trace-dll NAME         log every guest kernel HLE call whose DLL or function matches NAME (legacy)
   --diff                   run the rust and legacy engines in lockstep, report CPU and frame divergence
   --screenshot-diff DIR    compare each --png against DIR/<same name> and print the diff percentage
-  --hot                    hot reload: rebuild src/dos into V8 on change, keeping the machine (legacy)
+  --hot                    hot reload: rebuild Rust crates and re-exec live (rust), or rebuild src/dos into V8 (legacy)
+  --restore-hot PATH       resume from a temporary live VDS1 snapshot created by --hot and remove it
   --rewind                 checkpoint every 5 s (changed 4 KiB pages only); rewinds on a crash
   --perf                   print FPS, MIPS, frame time and RSS once a second
   --interp                 interpreter only, no vibe-jit (--no-jit), for differential runs
@@ -150,6 +156,8 @@ pub struct RunOpts {
 	pub diff: bool,
 	pub screenshot_diff: Option<PathBuf>,
 	pub hot: bool,
+	pub restore_hot: Option<PathBuf>,
+	pub raw_args: Vec<String>,
 	pub rewind: bool,
 	pub perf: bool,
 	pub jit: bool,
@@ -250,7 +258,7 @@ fn list() -> ExitCode {
 
 const STEP_FLAGS: &[&str] = &["--run", "--ms", "--frames", "--type", "--mouse", "--abs", "--settle", "--png", "--save"];
 
-fn parse_run(args: &[String]) -> Result<RunOpts, String> {
+pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	let mut o = RunOpts {
 		title: String::new(),
 		window_screenshot: None,
@@ -270,6 +278,8 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 		diff: false,
 		screenshot_diff: None,
 		hot: false,
+		restore_hot: None,
+		raw_args: Vec::new(),
 		rewind: false,
 		perf: false,
 		jit: true,
@@ -321,6 +331,7 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 			"--diff" => o.diff = true,
 			"--screenshot-diff" => o.screenshot_diff = Some(PathBuf::from(val()?)),
 			"--hot" => o.hot = true,
+			"--restore-hot" => o.restore_hot = Some(PathBuf::from(val()?)),
 			"--rewind" => o.rewind = true,
 			"--perf" => o.perf = true,
 			"--interp" | "--no-jit" => o.jit = false,
@@ -636,10 +647,16 @@ pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 	Ok(Box::new(l))
 }
 
-fn run(mut o: RunOpts) -> Result<(), String> {
+pub(crate) fn run(mut o: RunOpts) -> Result<(), String> {
 	let t0 = Instant::now();
 	let has_disk = !o.disks.is_empty() || o.vext.is_some();
-	let vds = if o.cold || o.snapshot.is_empty() {
+	let restored_from_hot = o.restore_hot.is_some();
+	let vds = if let Some(hot_path) = o.restore_hot.take() {
+		let bytes = std::fs::read(&hot_path).map_err(|e| format!("--restore-hot {}: {e}", hot_path.display()))?;
+		let _ = std::fs::remove_file(&hot_path);
+		println!("[hot-rust] restored live state from {} ({:.1} MB)", hot_path.display(), bytes.len() as f64 / 1e6);
+		Some(snapcache::SnapBytes::Owned(bytes))
+	} else if o.cold || o.snapshot.is_empty() {
 		None
 	} else {
 		match read_snapshot(&o.snapshot) {
@@ -670,6 +687,12 @@ fn run(mut o: RunOpts) -> Result<(), String> {
 	if o.hot && o.engine == EngineKind::Legacy {
 		run_steps(e.as_mut(), &o, &mut tools)?;
 		return devtools::hot_loop(e, &o, &mut tools);
+	}
+	if o.hot && o.engine == EngineKind::Rust {
+		if !restored_from_hot {
+			run_steps(e.as_mut(), &o, &mut tools)?;
+		}
+		return hot_rust::hot_loop(e, &o, &mut tools);
 	}
 	run_steps(e.as_mut(), &o, &mut tools)
 }
@@ -749,6 +772,9 @@ fn main() -> ExitCode {
 				ExitCode::FAILURE
 			}
 		},
+		Some("hmr") => hot_rust::cmd_hmr(&args[1..]),
+		Some("test") => hot_rust::cmd_test(&args[1..]),
+		Some("watch") => hot_rust::cmd_watch(&args[1..]),
 		Some(cmd @ ("run" | "aot-compile")) => {
 			let mut o = match parse_run(&args[1..]) {
 				Ok(o) => o,
@@ -757,6 +783,7 @@ fn main() -> ExitCode {
 					return ExitCode::from(2);
 				}
 			};
+			o.raw_args = args.clone();
 			if cmd == "aot-compile" {
 				o.aot_compile = true;
 				o.jit = true;

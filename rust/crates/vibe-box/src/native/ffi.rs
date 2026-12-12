@@ -82,6 +82,7 @@ unsafe extern "C" {
 	pub fn vibe_html_timings(out: *mut Timings);
 	pub fn vibe_html_set_clock(ms: f64);
 	pub fn vibe_html_set_hide_scrollbars(hide: c_int);
+	pub fn html_ui_backend_set_custom_css(css: *const c_char) -> c_int;
 
 	pub fn vhn_free(p: *mut c_void);
 	pub fn vhn_document() -> Node;

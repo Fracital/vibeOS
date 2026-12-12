@@ -152,7 +152,7 @@ impl Engine for RustEngine {
 	}
 
 	fn save(&mut self) -> Option<Vec<u8>> {
-		None
+		self.m.save().ok()
 	}
 
 	fn load(&mut self, _vds: &[u8]) -> Result<(), String> {

@@ -6,6 +6,7 @@
 mod canvas;
 mod cli;
 pub mod ffi;
+pub mod hmr;
 mod rt;
 mod text;
 pub mod window;
@@ -46,11 +47,13 @@ pub struct AppSpec {
 	/// Where localStorage persists (localStorage.json); default
 	/// $XDG_DATA_HOME/vibebox/native/<name>.
 	pub storage_dir: Option<PathBuf>,
+	/// Optional live HMR (`--hot`) watcher configuration.
+	pub hmr: Option<hmr::HmrConfig>,
 }
 
 impl AppSpec {
 	pub fn new(name: &str, root: PathBuf, html: String) -> AppSpec {
-		AppSpec { name: name.into(), root, html, scripts: Vec::new(), width: 1280, height: 800, dpr: 1.0, refresh_hz: 60.0, main_view: true, hosts: Vec::new(), on_event: None, storage_dir: None }
+		AppSpec { name: name.into(), root, html, scripts: Vec::new(), width: 1280, height: 800, dpr: 1.0, refresh_hz: 60.0, main_view: true, hosts: Vec::new(), on_event: None, storage_dir: None, hmr: None }
 	}
 }
 
@@ -101,6 +104,9 @@ pub enum Input {
 	FullscreenChanged(bool),
 	Message { name: String, json: String },
 	Eval(String),
+	HmrCss { css: String, paths: Vec<String> },
+	HmrWasm { files: Vec<String> },
+	HmrReload { bundle_path: PathBuf, css: Option<String> },
 	Wake,
 	Quit,
 	#[doc(hidden)]

@@ -4,6 +4,7 @@
 // and SB16/OPL3 audio resampling and mixing. Callers keep their TypeScript
 // implementation as fallback while the module is loading or if WebAssembly
 // instantiation fails.
+import { getKernelHmr } from './kernelHmr.ts';
 
 export interface VibeHotExports {
 	memory: WebAssembly.Memory;
@@ -713,6 +714,29 @@ export async function initVibeHotFromBytes(bytes: Uint8Array | ArrayBuffer): Pro
 		return null;
 	}
 }
+
+export async function reloadVibeHot(url = `/vibedos-wasm/vibe-hot.wasm?t=${Date.now()}`): Promise<VibeHotExports | null> {
+	if (disabled || typeof fetch !== 'function' || typeof WebAssembly === 'undefined') {
+		return null;
+	}
+	try {
+		const res = await fetch(url, { cache: 'no-store' });
+		if (!res.ok) return null;
+		const buf = await res.arrayBuffer();
+		const { instance } = await WebAssembly.instantiate(buf, {});
+		cachedExports = instance.exports as unknown as VibeHotExports;
+		loadPromise = Promise.resolve(cachedExports);
+		resetScratchPointers();
+		return cachedExports;
+	} catch {
+		return null;
+	}
+}
+
+getKernelHmr().registerWasmReloader('vibe-hot', async (event) => {
+	const next = await reloadVibeHot(event.url);
+	if (!next) throw new Error(`Failed to hot-reload vibe-hot.wasm from ${event.url}`);
+});
 
 export function ensureVibeHotLoaded(url = '/vibedos-wasm/vibe-hot.wasm'): Promise<VibeHotExports | null> {
 	if (disabled) return Promise.resolve(null);

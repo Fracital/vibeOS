@@ -2,6 +2,7 @@ import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
 import { buildCommits } from './tooling/build-commits.mjs';
+import { vibeKernelHmrPlugin } from './tooling/vite-kernel-hmr.mjs';
 
 // Build variants (docs/BUILD_VARIANTS.md). VIBEOS_VARIANT=full (the default)
 // builds dist/ with the native wasm XFCE runtimes staged in public/native/.
@@ -48,8 +49,8 @@ const entryOnlyModule = /(?:\/src\/pages\/index\.astro|\/src\/dom\/(?:desktop|ap
 // Separate-origin vibeDOS host page and emulator runtime stay out of the main
 // desktop chunk; vibeDosProtocol.ts is a tiny zero-dep leaf shared by both, and
 // brotliDecode lives in its own lazy chunk so desktop does not pull in vibedos-host.
-const vibeDosBrotliModule = /\/src\/dos\/(?:brotliDecode(?:\.ts|Vendor\.js)|vibeHot\.ts)$/;
-const vibeDosHostModule = /(?:\/src\/pages\/vibedos-host\.astro|\/src\/dom\/vibebox\/vibeDos(?:Host|GpuWorker)\.ts$|\/src\/dos\/(?!brotliDecode(?:\.ts|Vendor\.js)$|vibeHot\.ts$))/;
+const vibeDosBrotliModule = /\/src\/dos\/(?:brotliDecode(?:\.ts|Vendor\.js)|vibeHot\.ts|kernelHmr\.ts)$/;
+const vibeDosHostModule = /(?:\/src\/pages\/vibedos-host\.astro|\/src\/dom\/vibebox\/vibeDos(?:Host|GpuWorker)\.ts$|\/src\/dos\/(?!brotliDecode(?:\.ts|Vendor\.js)$|vibeHot\.ts$|kernelHmr\.ts$))/;
 const vibeDosProtocolModule = /\/src\/dom\/vibebox\/vibeDosProtocol\.ts$/;
 
 // only the two self-contained pixbuf modules may take the literal-pool path.
@@ -251,7 +252,7 @@ export default defineConfig({
 			// the site is never the embedded desktop (src/dom/embed.ts, docs/EMBED.md)
 			__VIBEOS_EMBED__: 'false',
 		},
-		plugins: [pixopsChunk, {
+		plugins: [pixopsChunk, vibeKernelHmrPlugin(), {
 			name: 'vibeos-cross-origin-isolation',
 			configureServer(server) {
 				server.middlewares.use((request, response, next) => {
