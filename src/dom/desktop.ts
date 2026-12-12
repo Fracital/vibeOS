@@ -2965,24 +2965,34 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			}
 		});
 	});
+	let lastClockMinuteKey = -1;
+	const clockDateLine = document.createElement('span');
+	clockDateLine.className = 'vo-clock-date';
+	const clockTimeLine = document.createElement('span');
+	clockTimeLine.className = 'vo-clock-time';
+	clock.replaceChildren(clockDateLine, clockTimeLine);
+	const weekdayFmt = new Intl.DateTimeFormat('en-GB', { weekday: 'long' });
+	const monthFmt = new Intl.DateTimeFormat('en-GB', { month: 'long' });
 	const refreshClock = () => {
 		const now = new Date();
+		const minuteKey =
+			(((now.getFullYear() * 12 + now.getMonth()) * 31 + now.getDate()) * 24 + now.getHours()) * 60 +
+			now.getMinutes();
+		if (minuteKey === lastClockMinuteKey) return;
+		lastClockMinuteKey = minuteKey;
 		// clock-digital.h: the date "%Y-%m-%d" over the time "%R", and the
 		// tooltip "%A %d %B %Y"
 		const two = (value: number) => String(value).padStart(2, '0');
 		const date = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
 		const time = `${two(now.getHours())}:${two(now.getMinutes())}`;
-		const dateLine = document.createElement('span');
-		dateLine.className = 'vo-clock-date';
-		dateLine.textContent = date;
-		const timeLine = document.createElement('span');
-		timeLine.className = 'vo-clock-time';
-		timeLine.textContent = time;
-		clock.replaceChildren(dateLine, timeLine);
+		if (clockDateLine.textContent !== date) clockDateLine.textContent = date;
+		if (clockTimeLine.textContent !== time) clockTimeLine.textContent = time;
 		clock.dateTime = now.toISOString();
-		const part = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', options).format(now);
-		clock.dataset.tooltip = `${part({ weekday: 'long' })} ${two(now.getDate())} ${part({ month: 'long' })} ${now.getFullYear()}`;
-		clock.title = clock.dataset.tooltip;
+		const tooltip = `${weekdayFmt.format(now)} ${two(now.getDate())} ${monthFmt.format(now)} ${now.getFullYear()}`;
+		if (clock.dataset.tooltip !== tooltip) {
+			clock.dataset.tooltip = tooltip;
+			clock.title = tooltip;
+		}
 	};
 	refreshClock();
 	window.setInterval(() => {

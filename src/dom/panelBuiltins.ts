@@ -337,75 +337,216 @@ export const createTasklistPlugin = (context: PanelPluginContext): PanelPluginIn
 		);
 		context.popup.show(entries, anchor);
 	};
+	interface TasklistButtonRec {
+		btn: HTMLButtonElement;
+		img: HTMLImageElement;
+		labelEl: HTMLSpanElement | null;
+		countEl: HTMLSpanElement | null;
+		members: DesktopWindow[];
+		windowId: string;
+		appId: string;
+		title: string;
+		icon: string;
+		iconSize: number;
+		tooltip: string;
+		active: boolean;
+		minimized: boolean;
+		count: string;
+		showLabel: boolean;
+	}
+	const buttonRecords = new Map<string, TasklistButtonRec>();
+	let handleEl: HTMLSpanElement | null = null;
+	let lastFlat: boolean | null = null;
+	let lastLabels: boolean | null = null;
+	const createTaskButton = (key: string): TasklistButtonRec => {
+		const btn = create('button', 'vo-tasklist-button');
+		btn.type = 'button';
+		const img = image('', '', panelIconSize(context.panel()));
+		btn.append(img);
+		const rec: TasklistButtonRec = {
+			btn,
+			img,
+			labelEl: null,
+			countEl: null,
+			members: [],
+			windowId: '',
+			appId: '',
+			title: '',
+			icon: '',
+			iconSize: panelIconSize(context.panel()),
+			tooltip: '',
+			active: false,
+			minimized: false,
+			count: '0',
+			showLabel: false,
+		};
+		btn.addEventListener('click', (event) => {
+			event.stopPropagation();
+			const members = rec.members;
+			if (!members.length) return;
+			if (members.length === 1) activate(members[0]);
+			else
+				context.popup.show(
+					members.map((member) => ({
+						label: windowTitle(member),
+						icon: windowIcon(member),
+						activate: () => activate(member),
+					})),
+					btn
+				);
+		});
+		btn.addEventListener('auxclick', (event) => {
+			if (event.button !== 1) return;
+			event.preventDefault();
+			const action = pluginProperty<number>(context.id, 'middle-click');
+			for (const member of rec.members) {
+				if (action === 1) member.close();
+				else if (action === 2 && !isMinimized(member)) member.minimize();
+			}
+		});
+		btn.addEventListener('contextmenu', (event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			const win = rec.members[0];
+			if (win) windowMenu(win, btn);
+		});
+		btn.addEventListener('pointerenter', () => {
+			const win = rec.members[0];
+			if (win) showWireframe(win);
+		});
+		btn.addEventListener('pointerleave', hideWireframe);
+		buttonRecords.set(key, rec);
+		return rec;
+	};
 	const update = (): void => {
 		const labels = flag('show-labels') && horizontalPlugins(context);
 		const tooltips = flag('show-tooltips');
-		element.classList.toggle('vo-tasklist-flat', flag('flat-buttons'));
-		element.classList.toggle('vo-tasklist-labels', labels);
-		const children: HTMLElement[] = [];
-		if (flag('show-handle')) {
-			const handle = create('span', 'vo-tasklist-handle');
-			handle.setAttribute('aria-hidden', 'true');
-			children.push(handle);
+		const flat = flag('flat-buttons');
+		if (lastFlat !== flat) {
+			lastFlat = flat;
+			element.classList.toggle('vo-tasklist-flat', flat);
+		}
+		if (lastLabels !== labels) {
+			lastLabels = labels;
+			element.classList.toggle('vo-tasklist-labels', labels);
+		}
+		const wantHandle = flag('show-handle');
+		if (wantHandle && !handleEl) {
+			handleEl = create('span', 'vo-tasklist-handle');
+			handleEl.setAttribute('aria-hidden', 'true');
+		} else if (!wantHandle && handleEl) {
+			handleEl.remove();
+			handleEl = null;
 		}
 		const windows = visibleWindows();
+		const grouping = flag('grouping');
 		const grouped = new Map<string, DesktopWindow[]>();
 		for (const win of windows) {
-			const key = flag('grouping') ? windowGroup(win) : (win.element.dataset.windowId ?? windowTitle(win));
-			grouped.set(key, [...(grouped.get(key) ?? []), win]);
+			const key = grouping ? windowGroup(win) : (win.element.dataset.windowId ?? windowTitle(win));
+			let list = grouped.get(key);
+			if (!list) {
+				list = [];
+				grouped.set(key, list);
+			}
+			list.push(win);
 		}
-		for (const members of grouped.values()) {
+		for (const [key, rec] of buttonRecords) {
+			if (!grouped.has(key)) {
+				rec.btn.remove();
+				buttonRecords.delete(key);
+			}
+		}
+		const iconSize = panelIconSize(context.panel());
+		const orderedNodes: HTMLElement[] = [];
+		if (handleEl) orderedNodes.push(handleEl);
+		for (const [key, members] of grouped) {
 			const win = members[0];
-			const button = create('button', 'vo-tasklist-button');
-			button.type = 'button';
-			button.dataset.windowId = win.element.dataset.windowId ?? '';
-			// the group (the application) and its window count, for tests and styling
-			button.dataset.appId = windowGroup(win);
-			button.dataset.count = String(members.length);
-			button.classList.toggle('vo-active', members.some(isActive));
-			button.classList.toggle('vo-minimized', members.every(isMinimized));
-			const title = members.length > 1 ? windowGroup(win) : windowTitle(win);
-			button.append(image(windowIcon(win), '', panelIconSize(context.panel())));
-			if (labels)
-				button.append(
-					create('span', 'vo-tasklist-label', members.every(isMinimized) ? '[' + title + ']' : title)
-				);
-			if (members.length > 1) button.append(create('span', 'vo-tasklist-count', String(members.length)));
-			if (tooltips) button.title = members.map(windowTitle).join('\n');
-			button.setAttribute('aria-label', title);
-			button.setAttribute('aria-pressed', String(members.some(isActive)));
-			button.addEventListener('click', (event) => {
-				event.stopPropagation();
-				if (members.length === 1) activate(win);
-				else
-					context.popup.show(
-						members.map((member) => ({
-							label: windowTitle(member),
-							icon: windowIcon(member),
-							activate: () => activate(member),
-						})),
-						button
-					);
-			});
-			button.addEventListener('auxclick', (event) => {
-				if (event.button !== 1) return;
-				event.preventDefault();
-				const action = pluginProperty<number>(context.id, 'middle-click');
-				for (const member of members) {
-					if (action === 1) member.close();
-					else if (action === 2 && !isMinimized(member)) member.minimize();
+			let rec = buttonRecords.get(key);
+			if (!rec) rec = createTaskButton(key);
+			rec.members = members;
+			const windowId = win.element.dataset.windowId ?? '';
+			const appId = windowGroup(win);
+			const countStr = String(members.length);
+			const active = members.some(isActive);
+			const minimized = members.every(isMinimized);
+			const title = members.length > 1 ? appId : windowTitle(win);
+			const labelText = minimized ? '[' + title + ']' : title;
+			const icon = windowIcon(win);
+			const tooltip = tooltips ? members.map(windowTitle).join('\n') : '';
+
+			if (rec.windowId !== windowId) {
+				rec.windowId = windowId;
+				rec.btn.dataset.windowId = windowId;
+			}
+			if (rec.appId !== appId) {
+				rec.appId = appId;
+				rec.btn.dataset.appId = appId;
+			}
+			if (rec.count !== countStr) {
+				rec.count = countStr;
+				rec.btn.dataset.count = countStr;
+			}
+			if (rec.active !== active) {
+				rec.active = active;
+				rec.btn.classList.toggle('vo-active', active);
+				rec.btn.setAttribute('aria-pressed', String(active));
+			}
+			if (rec.minimized !== minimized) {
+				rec.minimized = minimized;
+				rec.btn.classList.toggle('vo-minimized', minimized);
+			}
+			if (rec.icon !== icon) {
+				rec.icon = icon;
+				rec.img.src = icon;
+			}
+			if (rec.iconSize !== iconSize) {
+				rec.iconSize = iconSize;
+				rec.img.width = iconSize;
+				rec.img.height = iconSize;
+			}
+			if (labels) {
+				if (!rec.labelEl) {
+					rec.labelEl = create('span', 'vo-tasklist-label', labelText);
+					if (rec.countEl) rec.btn.insertBefore(rec.labelEl, rec.countEl);
+					else rec.btn.append(rec.labelEl);
+				} else if (rec.labelEl.textContent !== labelText) {
+					rec.labelEl.textContent = labelText;
 				}
-			});
-			button.addEventListener('contextmenu', (event) => {
-				event.preventDefault();
-				event.stopPropagation();
-				windowMenu(win, button);
-			});
-			button.addEventListener('pointerenter', () => showWireframe(win));
-			button.addEventListener('pointerleave', hideWireframe);
-			children.push(button);
+				rec.showLabel = true;
+			} else if (rec.labelEl) {
+				rec.labelEl.remove();
+				rec.labelEl = null;
+				rec.showLabel = false;
+			}
+			if (members.length > 1) {
+				if (!rec.countEl) {
+					rec.countEl = create('span', 'vo-tasklist-count', countStr);
+					rec.btn.append(rec.countEl);
+				} else if (rec.countEl.textContent !== countStr) {
+					rec.countEl.textContent = countStr;
+				}
+			} else if (rec.countEl) {
+				rec.countEl.remove();
+				rec.countEl = null;
+			}
+			if (rec.tooltip !== tooltip) {
+				rec.tooltip = tooltip;
+				if (tooltip) rec.btn.title = tooltip;
+				else rec.btn.removeAttribute('title');
+			}
+			if (rec.title !== title) {
+				rec.title = title;
+				rec.btn.setAttribute('aria-label', title);
+			}
+			orderedNodes.push(rec.btn);
 		}
-		element.replaceChildren(...children);
+		for (let i = 0; i < orderedNodes.length; i++) {
+			const node = orderedNodes[i];
+			const current = element.children[i];
+			if (current !== node) {
+				element.insertBefore(node, current ?? null);
+			}
+		}
 	};
 	element.addEventListener('wheel', (event) => {
 		if (!flag('window-scrolling')) return;

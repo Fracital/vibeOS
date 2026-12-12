@@ -18,6 +18,7 @@
 	background: transparent;
 	color: inherit;
 	cursor: var(--vo-cursor-default, default);
+	contain: layout style paint;
 }
 .vo-panel-show-desktop:hover,
 .vo-panel-show-desktop:focus-visible,
@@ -175,6 +176,7 @@
 	min-height: 0;
 	padding: 1px;
 	overflow: hidden;
+	contain: layout style paint;
 }
 .vo-panel:not([data-mode='horizontal']) .vo-tasklist {
 	flex-direction: column;
@@ -185,6 +187,7 @@
 	background: repeating-linear-gradient(to bottom, #919190 0 1px, transparent 1px 4px) center / 4px 9px no-repeat;
 }
 .vo-tasklist-button {
+	position: relative;
 	display: flex;
 	flex: 0 1 180px;
 	align-items: center;
@@ -199,6 +202,19 @@
 	font-size: var(--gtk-font-size, 12px);
 	text-align: left;
 	cursor: var(--vo-cursor-default, default);
+	isolation: isolate;
+	contain: layout style paint;
+}
+.vo-tasklist-button::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	border-radius: inherit;
+	background: rgb(255 255 255 / 14%);
+	opacity: 0;
+	pointer-events: none;
+	will-change: opacity;
 }
 .vo-panel:not([data-mode='horizontal']) .vo-tasklist-button {
 	flex: 0 0 calc(var(--vo-panel-icon-size) + 10px);
@@ -212,9 +228,9 @@
 	border-color: transparent;
 	background: transparent;
 }
-.vo-tasklist-button:hover,
-.vo-tasklist-button:focus-visible {
-	background: rgb(255 255 255 / 18%);
+.vo-tasklist-button:hover::before,
+.vo-tasklist-button:focus-visible::before {
+	opacity: 1;
 }
 .vo-tasklist-button.vo-active {
 	border-color: rgb(141 182 224 / 70%);

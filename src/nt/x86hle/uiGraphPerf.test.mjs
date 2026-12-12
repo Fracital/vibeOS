@@ -12,6 +12,7 @@ registerHooks({
 });
 
 const { Win32HtmlRenderer } = await import('./htmlRenderer.ts');
+const { createKernelDesktop } = await import('./kernelDesktop.ts');
 const { NtKernel } = await import('../ntoskrnl.ts');
 const { GuestMemory } = await import('./memory.ts');
 const { HleImportRegistry } = await import('./peLoader.ts');
@@ -350,4 +351,232 @@ test('Win32HleSubsystem caches window tree snapshots and invalidates on version 
 	hle.windowTreeVersion++;
 	const snap3 = hle.getWindowTreeSnapshot();
 	assert.notStrictEqual(snap3, snap1, 'version bump must invalidate snapshot cache');
+});
+
+test('60 FPS taskbar perf: 200 rapid clicks and hovers run with zero DOM rebuilds, zero forced reflows, and <16.6ms total', () => {
+	const perfCounters = {
+		createElement: 0,
+		rectReads: 0,
+		appendCalls: 0,
+		removeCalls: 0,
+	};
+
+	class PerfElement {
+		constructor(tag) {
+			this.tagName = tag.toUpperCase();
+			this.className = '';
+			this.style = {
+				setProperty(k, v) {
+					this[k] = String(v);
+				},
+				removeProperty(k) {
+					delete this[k];
+				},
+			};
+			this.dataset = {};
+			this.attributes = new Map();
+			this.children = [];
+			this.parentNode = null;
+			this.listeners = new Map();
+			this.hidden = false;
+			this.title = '';
+			this.type = '';
+			this.value = '';
+			this._textContent = '';
+			this._src = '';
+			this.classList = {
+				add: (...names) => {
+					const set = new Set(this.className.split(/\s+/).filter(Boolean));
+					for (const n of names) if (n) set.add(n);
+					this.className = [...set].join(' ');
+				},
+				remove: (...names) => {
+					const set = new Set(this.className.split(/\s+/).filter(Boolean));
+					for (const n of names) set.delete(n);
+					this.className = [...set].join(' ');
+				},
+				contains: (name) => this.className.split(/\s+/).filter(Boolean).includes(name),
+				toggle: (name, force) => {
+					const has = this.classList.contains(name);
+					const next = force === undefined ? !has : Boolean(force);
+					if (next) this.classList.add(name);
+					else this.classList.remove(name);
+					return next;
+				},
+			};
+		}
+		get childElementCount() {
+			return this.children.length;
+		}
+		get textContent() {
+			return this._textContent;
+		}
+		set textContent(v) {
+			this._textContent = String(v ?? '');
+		}
+		get src() {
+			return this._src;
+		}
+		set src(v) {
+			this._src = String(v ?? '');
+			this.attributes.set('src', this._src);
+		}
+		set innerHTML(v) {
+			if (v === '') {
+				for (const c of this.children) c.parentNode = null;
+				this.children = [];
+			}
+		}
+		appendChild(child) {
+			perfCounters.appendCalls++;
+			if (child.parentNode) child.remove();
+			child.parentNode = this;
+			this.children.push(child);
+			return child;
+		}
+		append(...nodes) {
+			for (const n of nodes) this.appendChild(n);
+		}
+		insertBefore(child, ref) {
+			perfCounters.appendCalls++;
+			if (child.parentNode) child.remove();
+			child.parentNode = this;
+			const idx = ref ? this.children.indexOf(ref) : -1;
+			if (idx >= 0) this.children.splice(idx, 0, child);
+			else this.children.push(child);
+			return child;
+		}
+		removeChild(child) {
+			perfCounters.removeCalls++;
+			const idx = this.children.indexOf(child);
+			if (idx >= 0) this.children.splice(idx, 1);
+			child.parentNode = null;
+			return child;
+		}
+		remove() {
+			if (this.parentNode) this.parentNode.removeChild(this);
+		}
+		setAttribute(k, v) {
+			this.attributes.set(k, String(v));
+		}
+		getAttribute(k) {
+			return this.attributes.get(k) ?? null;
+		}
+		addEventListener(type, fn) {
+			if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+			this.listeners.get(type).add(fn);
+		}
+		removeEventListener(type, fn) {
+			this.listeners.get(type)?.delete(fn);
+		}
+		dispatchEvent(type, ev = {}) {
+			const event = {
+				type,
+				target: this,
+				stopPropagation() {},
+				preventDefault() {},
+				...ev,
+			};
+			for (const fn of this.listeners.get(type) ?? []) fn(event);
+		}
+		contains(node) {
+			if (node === this) return true;
+			for (const c of this.children) if (c.contains(node)) return true;
+			return false;
+		}
+		closest() {
+			return null;
+		}
+		getBoundingClientRect() {
+			perfCounters.rectReads++;
+			return { left: 0, top: 0, right: 1280, bottom: 720, width: 1280, height: 720 };
+		}
+		querySelector(selector) {
+			return this.querySelectorAll(selector)[0] ?? null;
+		}
+		querySelectorAll(selector) {
+			const out = [];
+			const stack = [...this.children];
+			while (stack.length > 0) {
+				const node = stack.shift();
+				if (selector.startsWith('.')) {
+					if (node.classList.contains(selector.slice(1))) out.push(node);
+				} else if (selector.startsWith('[data-role=')) {
+					const role = selector.slice(12, -2);
+					if (node.dataset.role === role) out.push(node);
+				}
+				stack.unshift(...node.children);
+			}
+			return out;
+		}
+	}
+
+	const prevDoc = globalThis.document;
+	const prevWin = globalThis.window;
+	globalThis.document = {
+		createElement(tag) {
+			perfCounters.createElement++;
+			return new PerfElement(tag);
+		},
+		addEventListener() {},
+		removeEventListener() {},
+		body: new PerfElement('body'),
+	};
+	globalThis.window = {
+		addEventListener() {},
+		removeEventListener() {},
+	};
+
+	let session = null;
+	try {
+		const host = new PerfElement('div');
+		session = createKernelDesktop({ container: host, profile: 'win7' });
+		for (let i = 0; i < 4; i++) {
+			session.openFramedWindow({ title: `Window ${i + 1}`, width: 420, height: 300 });
+		}
+		const buttonsBefore = host.querySelectorAll('.w32-kdesk-taskbtn');
+		assert.equal(buttonsBefore.length, 4);
+		const startBtn = host.querySelector('[data-role="start-trigger"]');
+		const peekBtn = host.querySelector('[data-role="aero-peek"]');
+		assert.ok(startBtn && peekBtn, 'Start orb and Aero Peek sliver present');
+
+		// Reset counters after boot/setup and measure 200 rapid clicks + hovers
+		perfCounters.createElement = 0;
+		perfCounters.rectReads = 0;
+		perfCounters.appendCalls = 0;
+		perfCounters.removeCalls = 0;
+
+		const t0 = performance.now();
+		for (let i = 0; i < 200; i++) {
+			const btn = buttonsBefore[i % buttonsBefore.length];
+			btn.dispatchEvent('click');
+			if ((i & 3) === 0) {
+				peekBtn.dispatchEvent('mouseenter');
+				peekBtn.dispatchEvent('mouseleave');
+			}
+			if ((i & 7) === 0) {
+				startBtn.dispatchEvent('click');
+				startBtn.dispatchEvent('click');
+			}
+		}
+		const elapsedMs = performance.now() - t0;
+
+		const buttonsAfter = host.querySelectorAll('.w32-kdesk-taskbtn');
+		assert.equal(buttonsAfter.length, 4);
+		for (let i = 0; i < 4; i++) {
+			assert.strictEqual(buttonsAfter[i], buttonsBefore[i], `taskbar button ${i} must not be rebuilt`);
+		}
+		assert.equal(perfCounters.createElement, 0, '200 taskbar clicks/hovers must create zero DOM elements');
+		assert.equal(perfCounters.rectReads, 0, '200 taskbar clicks/hovers must trigger zero forced reflows');
+		assert.equal(perfCounters.appendCalls, 0, '200 taskbar clicks/hovers must do zero DOM appends');
+		assert.equal(perfCounters.removeCalls, 0, '200 taskbar clicks/hovers must do zero DOM removals');
+		assert.ok(
+			elapsedMs < 16.6,
+			`200 rapid taskbar clicks & hovers took ${elapsedMs.toFixed(2)}ms (budget <16.6ms)`
+		);
+	} finally {
+		session?.dispose();
+		globalThis.document = prevDoc;
+		globalThis.window = prevWin;
+	}
 });

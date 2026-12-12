@@ -2204,6 +2204,9 @@ export class KernelDesktopSession {
 			img: HTMLImageElement | null;
 			lbl: HTMLSpanElement;
 			task: KernelDesktopTaskItem;
+			active: boolean;
+			title: string;
+			iconUrl: string;
 		}
 	>();
 	private win11Wv2Host: WebView2HostAdapter | null = null;
@@ -2965,7 +2968,7 @@ export class KernelDesktopSession {
 	}
 
 	setAeroPeek(active: boolean): void {
-		if (this.disposed) return;
+		if (this.disposed || this.aeroPeekActive === active) return;
 		this.aeroPeekActive = active;
 		this.rootEl?.classList.toggle('is-aero-peek', active || this.desktopShown);
 	}
@@ -5860,88 +5863,110 @@ html, body {
 
 	private lastTasksSignature = '';
 
+	private handleFramedTaskFocus(hwnd: number): void {
+		const entry = this.framedWindows.get(hwnd);
+		if (!entry) return;
+		const s = entry.surface;
+		if (s.minimized) {
+			this.dwm.updateWindow(hwnd, { minimized: false, active: true });
+			this.dwm.focusWindow(hwnd);
+		} else if (s.active) {
+			this.dwm.updateWindow(hwnd, { minimized: true, active: false });
+		} else {
+			this.dwm.focusWindow(hwnd);
+		}
+		this.renderTasks();
+	}
+
 	private renderTasks(): void {
 		if (!this.tasksEl) return;
-		const merged: KernelDesktopTaskItem[] = [...this.manualTasks];
-		const seenPids = new Set<number>();
-		for (const t of merged) {
-			if (typeof t.pid === 'number') seenPids.add(t.pid);
+		const merged: KernelDesktopTaskItem[] = [];
+		let seenPids: Set<number> | null = null;
+		for (let i = 0; i < this.manualTasks.length; i++) {
+			const t = this.manualTasks[i];
+			merged.push(t);
+			if (typeof t.pid === 'number') {
+				if (!seenPids) seenPids = new Set<number>();
+				seenPids.add(t.pid);
+			}
 		}
 
+		const fallbackIcon = getWindowsEraIcon(this.profile, 'executable');
 		for (const [hwnd, entry] of this.framedWindows) {
 			const s = entry.surface;
 			merged.push({
 				id: `hwnd-${hwnd}`,
 				title: s.title,
-				iconUrl: s.iconUrl || getWindowsEraIcon(this.profile, 'executable'),
+				iconUrl: s.iconUrl || fallbackIcon,
 				active: s.active && !s.minimized,
 				hwnd,
-				onFocus: () => {
-					if (s.minimized) {
-						this.dwm.updateWindow(hwnd, { minimized: false, active: true });
-						this.dwm.focusWindow(hwnd);
-					} else if (s.active) {
-						this.dwm.updateWindow(hwnd, { minimized: true, active: false });
-					} else {
-						this.dwm.focusWindow(hwnd);
-					}
-					this.renderTasks();
-				},
-				onClose: () => {
-					this.closeFramedWindow(hwnd);
-				},
+				onFocus: () => this.handleFramedTaskFocus(hwnd),
+				onClose: () => this.closeFramedWindow(hwnd),
 			});
 		}
 
 		if (this.listProcesses) {
 			const procs = this.listProcesses();
-			for (const p of procs) {
-				if (!p.windowTitle || seenPids.has(p.pid)) continue;
+			for (let i = 0; i < procs.length; i++) {
+				const p = procs[i];
+				if (!p.windowTitle || seenPids?.has(p.pid)) continue;
+				if (!seenPids) seenPids = new Set<number>();
 				seenPids.add(p.pid);
 				merged.push({
 					id: `pid-${p.pid}`,
 					title: p.windowTitle,
-					iconUrl: getWindowsEraIcon(this.profile, 'executable'),
+					iconUrl: fallbackIcon,
 					pid: p.pid,
 					onFocus: this.onFocusProcess ? () => this.onFocusProcess?.(p.pid) : undefined,
 				});
 			}
 		}
 
-		const sig = merged
-			.map((t) => `${t.id}\x1f${t.title}\x1f${t.iconUrl ?? ''}\x1f${t.active ? '1' : '0'}`)
-			.join('\x1e');
+		let sig = '';
+		let allExisting = this.taskButtonMap.size === merged.length;
+		for (let i = 0; i < merged.length; i++) {
+			const t = merged[i];
+			if (i > 0) sig += '\x1e';
+			sig += `${t.id}\x1f${t.title}\x1f${t.iconUrl ?? ''}\x1f${t.active ? '1' : '0'}`;
+			if (allExisting && !this.taskButtonMap.has(t.id)) {
+				allExisting = false;
+			}
+		}
 		if (sig === this.lastTasksSignature && this.tasksEl.childElementCount === merged.length) {
 			return;
 		}
 		this.lastTasksSignature = sig;
 
 		// Reconcile taskbar buttons in place to avoid DOM thrashing and icon re-decoding on focus switches.
-		const nextIds = new Set<string>();
-		for (const task of merged) {
-			nextIds.add(task.id);
-		}
-		for (const [id, rec] of this.taskButtonMap) {
-			if (!nextIds.has(id)) {
-				if (rec.btn.parentNode === this.tasksEl) {
-					this.tasksEl.removeChild(rec.btn);
+		if (!allExisting && this.taskButtonMap.size > 0) {
+			const nextIds = new Set<string>();
+			for (let i = 0; i < merged.length; i++) {
+				nextIds.add(merged[i].id);
+			}
+			for (const [id, rec] of this.taskButtonMap) {
+				if (!nextIds.has(id)) {
+					if (rec.btn.parentNode === this.tasksEl) {
+						this.tasksEl.removeChild(rec.btn);
+					}
+					this.taskButtonMap.delete(id);
 				}
-				this.taskButtonMap.delete(id);
 			}
 		}
 
 		for (let i = 0; i < merged.length; i++) {
 			const task = merged[i];
+			const nextActive = Boolean(task.active);
+			const nextIconUrl = task.iconUrl ?? '';
 			let rec = this.taskButtonMap.get(task.id);
 			if (!rec) {
 				const btn = document.createElement('button');
 				btn.type = 'button';
-				btn.className = 'w32-kdesk-taskbtn';
+				btn.className = nextActive ? 'w32-kdesk-taskbtn is-active' : 'w32-kdesk-taskbtn';
 				btn.title = task.title;
 
 				let img: HTMLImageElement | null = null;
-				if (task.iconUrl) {
-					img = createIconImg(task.iconUrl, 'w32-kdesk-taskbtn-icon');
+				if (nextIconUrl) {
+					img = createIconImg(nextIconUrl, 'w32-kdesk-taskbtn-icon');
 					btn.appendChild(img);
 				}
 
@@ -5950,7 +5975,15 @@ html, body {
 				lbl.textContent = task.title;
 				btn.appendChild(lbl);
 
-				rec = { btn, img, lbl, task };
+				rec = {
+					btn,
+					img,
+					lbl,
+					task,
+					active: nextActive,
+					title: task.title,
+					iconUrl: nextIconUrl,
+				};
 				const record = rec;
 				btn.addEventListener('click', () => record.task.onFocus?.());
 				btn.addEventListener('contextmenu', (ev) => {
@@ -6002,22 +6035,31 @@ html, body {
 				this.tasksEl.appendChild(btn);
 			} else {
 				rec.task = task;
-				if (rec.btn.title !== task.title) rec.btn.title = task.title;
-				if (rec.lbl.textContent !== task.title) rec.lbl.textContent = task.title;
-				if (task.iconUrl) {
-					if (!rec.img) {
-						rec.img = createIconImg(task.iconUrl, 'w32-kdesk-taskbtn-icon');
-						rec.btn.insertBefore(rec.img, rec.lbl);
-					} else if (rec.img.getAttribute?.('src') !== task.iconUrl && rec.img.src !== task.iconUrl) {
-						rec.img.src = task.iconUrl;
+				if (rec.title !== task.title) {
+					rec.title = task.title;
+					rec.btn.title = task.title;
+					rec.lbl.textContent = task.title;
+				}
+				if (rec.iconUrl !== nextIconUrl) {
+					rec.iconUrl = nextIconUrl;
+					if (nextIconUrl) {
+						if (!rec.img) {
+							rec.img = createIconImg(nextIconUrl, 'w32-kdesk-taskbtn-icon');
+							rec.btn.insertBefore(rec.img, rec.lbl);
+						} else {
+							rec.img.src = nextIconUrl;
+						}
+					} else if (rec.img) {
+						rec.img.remove();
+						rec.img = null;
 					}
-				} else if (rec.img) {
-					rec.img.remove();
-					rec.img = null;
+				}
+				if (rec.active !== nextActive) {
+					rec.active = nextActive;
+					rec.btn.classList.toggle('is-active', nextActive);
 				}
 			}
 
-			rec.btn.classList.toggle('is-active', Boolean(task.active));
 			if (this.tasksEl.children && this.tasksEl.children[i] !== rec.btn) {
 				this.tasksEl.appendChild(rec.btn);
 			}

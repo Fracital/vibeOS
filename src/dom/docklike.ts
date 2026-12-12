@@ -92,7 +92,20 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 	let dragId: string | null = null;
 	let suppressNextClick = false;
 	let destroyed = false;
-	const buttons = new Map<string, HTMLButtonElement>();
+	interface DockButtonRecord {
+		btn: HTMLButtonElement;
+		img: HTMLImageElement;
+		countEl: HTMLSpanElement | null;
+		pinned: boolean;
+		running: boolean;
+		active: boolean;
+		minimized: boolean;
+		countStr: string;
+		icon: string;
+		title: string;
+		expanded: string;
+	}
+	const buttons = new Map<string, DockButtonRecord>();
 	host.classList.add('vo-docklike');
 	host.setAttribute('role', 'toolbar');
 	host.setAttribute('aria-label', 'Docklike Taskbar');
@@ -116,11 +129,17 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 	};
 	const hidePopup = (): void => {
 		clearTimer();
+		if (overlay.hidden && !popupGroup && !popupMode) return;
 		overlay.hidden = true;
 		overlay.replaceChildren();
 		popupGroup = null;
 		popupMode = null;
-		for (const button of buttons.values()) button.setAttribute('aria-expanded', 'false');
+		for (const rec of buttons.values()) {
+			if (rec.expanded !== 'false') {
+				rec.expanded = 'false';
+				rec.btn.setAttribute('aria-expanded', 'false');
+			}
+		}
 	};
 	const scheduleHide = (): void => {
 		clearTimer();
@@ -143,9 +162,9 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 		return [...present].sort((a, b) => (ranking.get(a) ?? Infinity) - (ranking.get(b) ?? Infinity));
 	};
 	const placePopup = (group: string): void => {
-		const button = buttons.get(group);
-		if (!button) return;
-		const rect = button.getBoundingClientRect();
+		const rec = buttons.get(group);
+		if (!rec) return;
+		const rect = rec.btn.getBoundingClientRect();
 		const width = overlay.getBoundingClientRect().width || 210;
 		const x = Math.max(2, Math.min(innerWidth - width - 3, rect.left + rect.width / 2 - width / 2));
 		overlay.style.left = x + 'px';
@@ -236,7 +255,13 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 			}
 		}
 		placePopup(id);
-		for (const [group, button] of buttons) button.setAttribute('aria-expanded', String(group === id));
+		for (const [group, rec] of buttons) {
+			const nextExpanded = String(group === id);
+			if (rec.expanded !== nextExpanded) {
+				rec.expanded = nextExpanded;
+				rec.btn.setAttribute('aria-expanded', nextExpanded);
+			}
+		}
 	};
 	const showPopup = (id: string, mode: 'preview' | 'context'): void => {
 		if (destroyed) return;
@@ -281,12 +306,13 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 		notify();
 	};
 	let lastRenderedOrder = '';
-	const createButton = (id: string): HTMLButtonElement => {
+	const createButton = (id: string): DockButtonRecord => {
 		const button = create('button', 'vo-docklike-item');
 		button.type = 'button';
 		button.draggable = true;
 		button.dataset.appId = id;
 		button.setAttribute('aria-haspopup', 'menu');
+		button.setAttribute('aria-expanded', 'false');
 		const img = create('img');
 		img.alt = '';
 		img.draggable = false;
@@ -368,67 +394,118 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 			))
 				node.classList.remove('vo-docklike-drop-target', 'vo-docklike-dragging');
 		});
-		return button;
+		return {
+			btn: button,
+			img,
+			countEl: null,
+			pinned: false,
+			running: false,
+			active: false,
+			minimized: false,
+			countStr: '',
+			icon: '',
+			title: '',
+			expanded: 'false',
+		};
 	};
 	const render = (): void => {
 		const ids = activeGroups();
 		const live = new Set(ids);
-		for (const [id, button] of buttons) {
+		for (const [id, rec] of buttons) {
 			if (live.has(id)) continue;
-			button.remove();
+			rec.btn.remove();
 			buttons.delete(id);
+		}
+		const pinnedSet = new Set(pinned);
+		const grouped = new Map<string, DockWindowHandle[]>();
+		for (const item of windows.values()) {
+			if (!item.element.isConnected) continue;
+			let list = grouped.get(item.appId);
+			if (!list) {
+				list = [];
+				grouped.set(item.appId, list);
+			}
+			list.push(item);
 		}
 		const nextOrder = ids.join('\0');
 		const orderChanged = nextOrder !== lastRenderedOrder;
 		lastRenderedOrder = nextOrder;
 		for (const id of ids) {
-			const instances = groupWindows(id);
+			const instances = grouped.get(id) ?? [];
+			if (instances.length > 1) {
+				instances.sort((a, b) => (lastFocus.get(b.id) ?? 0) - (lastFocus.get(a.id) ?? 0));
+			}
 			const launcher = launchers.get(id);
 			const representative = instances[0];
 			const name = launcher?.title ?? representative?.title ?? id;
 			const icon = representative?.icon ?? launcher?.icon ?? assetUrl('/tango/categories/24/applications-system.png');
-			let button = buttons.get(id);
+			let rec = buttons.get(id);
 			let created = false;
-			if (!button) {
-				button = createButton(id);
-				buttons.set(id, button);
+			if (!rec) {
+				rec = createButton(id);
+				buttons.set(id, rec);
 				created = true;
 			}
 			const title = name + (instances.length ? ' (' + instances.length + ' open)' : ' (pinned)');
-			if (button.title !== title) {
-				button.title = title;
-				button.setAttribute('aria-label', title);
+			if (rec.title !== title) {
+				rec.title = title;
+				rec.btn.title = title;
+				rec.btn.setAttribute('aria-label', title);
 			}
 			const expanded = String(popupGroup === id && !overlay.hidden);
-			if (button.getAttribute('aria-expanded') !== expanded) button.setAttribute('aria-expanded', expanded);
-			button.classList.toggle('vo-pinned', pinned.includes(id));
-			button.classList.toggle('vo-running', instances.length > 0);
-			button.classList.toggle('vo-active', instances.some((item) => item.isActive()));
-			button.classList.toggle('vo-minimized', instances.length > 0 && instances.every((item) => item.isMinimized()));
+			if (rec.expanded !== expanded) {
+				rec.expanded = expanded;
+				rec.btn.setAttribute('aria-expanded', expanded);
+			}
+			const isPinned = pinnedSet.has(id);
+			if (rec.pinned !== isPinned) {
+				rec.pinned = isPinned;
+				rec.btn.classList.toggle('vo-pinned', isPinned);
+			}
+			const isRunning = instances.length > 0;
+			if (rec.running !== isRunning) {
+				rec.running = isRunning;
+				rec.btn.classList.toggle('vo-running', isRunning);
+			}
+			const isActive = instances.some((item) => item.isActive());
+			if (rec.active !== isActive) {
+				rec.active = isActive;
+				rec.btn.classList.toggle('vo-active', isActive);
+			}
+			const isMinimized = instances.length > 0 && instances.every((item) => item.isMinimized());
+			if (rec.minimized !== isMinimized) {
+				rec.minimized = isMinimized;
+				rec.btn.classList.toggle('vo-minimized', isMinimized);
+			}
 			const countStr = String(Math.min(3, instances.length));
-			if (button.dataset.count !== countStr) button.dataset.count = countStr;
-			const img = button.querySelector('img');
-			if (img && img.getAttribute('src') !== icon) img.src = icon;
-			let countEl = button.querySelector<HTMLSpanElement>('.vo-docklike-count');
+			if (rec.countStr !== countStr) {
+				rec.countStr = countStr;
+				rec.btn.dataset.count = countStr;
+			}
+			if (rec.icon !== icon) {
+				rec.icon = icon;
+				rec.img.src = icon;
+			}
 			if (instances.length > 1) {
 				const text = String(instances.length);
-				if (!countEl) {
-					countEl = create('span', 'vo-docklike-count', text);
-					countEl.setAttribute('aria-hidden', 'true');
-					button.append(countEl);
-				} else if (countEl.textContent !== text) {
-					countEl.textContent = text;
+				if (!rec.countEl) {
+					rec.countEl = create('span', 'vo-docklike-count', text);
+					rec.countEl.setAttribute('aria-hidden', 'true');
+					rec.btn.append(rec.countEl);
+				} else if (rec.countEl.textContent !== text) {
+					rec.countEl.textContent = text;
 				}
-			} else if (countEl) {
-				countEl.remove();
+			} else if (rec.countEl) {
+				rec.countEl.remove();
+				rec.countEl = null;
 			}
-			if (created || orderChanged) host.append(button);
+			if (created || orderChanged) host.append(rec.btn);
 		}
-		if (popupGroup && !ids.includes(popupGroup)) hidePopup();
+		if (popupGroup && !live.has(popupGroup)) hidePopup();
 		else updatePopup();
 	};
 	const onDocumentDown = (event: PointerEvent): void => {
-		if (!(event.target instanceof Node)) return;
+		if (overlay.hidden || !(event.target instanceof Node)) return;
 		if (!overlay.contains(event.target) && !host.contains(event.target)) hidePopup();
 	};
 	const onEscape = (event: KeyboardEvent): void => {
@@ -446,6 +523,7 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 		else cycle(id, 0);
 	};
 	const onFocusChange = (event: FocusEvent): void => {
+		if (overlay.hidden) return;
 		if (event.relatedTarget instanceof Node && overlay.contains(event.relatedTarget)) return;
 		hidePopup();
 	};

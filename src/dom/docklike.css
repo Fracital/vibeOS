@@ -10,6 +10,7 @@
 	overflow-y: hidden;
 	scrollbar-width: none;
 	white-space: nowrap;
+	contain: layout style paint;
 }
 
 .vo-docklike::-webkit-scrollbar {
@@ -34,12 +35,26 @@
 	font-size: var(--gtk-font-size, 12px);
 	cursor: var(--vo-cursor-default, default);
 	touch-action: pan-x;
+	isolation: isolate;
+	contain: layout style paint;
 }
 
-.vo-docklike-item:hover,
-.vo-docklike-item:focus-visible {
+.vo-docklike-item::before {
+	content: '';
+	position: absolute;
+	inset: -1px;
+	z-index: -1;
+	border: 1px solid #4f6579;
+	border-radius: inherit;
 	background: #343f49;
-	border-color: #4f6579;
+	opacity: 0;
+	pointer-events: none;
+	will-change: opacity;
+}
+
+.vo-docklike-item:hover::before,
+.vo-docklike-item:focus-visible::before {
+	opacity: 1;
 }
 
 .vo-docklike-item.vo-active {

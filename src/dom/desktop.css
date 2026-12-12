@@ -79,6 +79,7 @@
 	display: flex;
 	justify-content: space-between;
 	align-items: stretch;
+	contain: layout style;
 }
 
 .vo-panel-tasks {
@@ -88,6 +89,7 @@
 	gap: 3px;
 	min-width: 0;
 	padding: 1px 4px;
+	contain: layout style paint;
 }
 
 .vo-task-entry {
@@ -103,6 +105,7 @@
 	background: #303030;
 	color: white;
 	font-size: 12px;
+	contain: layout style paint;
 }
 
 .vo-task-entry:hover {
@@ -136,12 +139,29 @@
 }
 
 .vo-applications {
+	position: relative;
 	width: 102px;
 	display: flex;
 	align-items: center;
 	gap: 4px;
 	padding: 0 3px;
 	text-align: left;
+	isolation: isolate;
+	contain: layout style paint;
+}
+
+.vo-applications::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	background: #287cd5;
+	box-shadow:
+		inset 0 0 0 1px #2d557f,
+		inset 0 0 0 2px #4890da;
+	opacity: 0;
+	pointer-events: none;
+	will-change: opacity;
 }
 
 .vo-leave {
@@ -156,11 +176,8 @@
 	flex: 0 0 15px;
 }
 
-.vo-applications:hover {
-	background: #287cd5;
-	box-shadow:
-		inset 0 0 0 1px #2d557f,
-		inset 0 0 0 2px #4890da;
+.vo-applications:hover::before {
+	opacity: 1;
 }
 
 .vo-applications.vo-open {
@@ -1046,6 +1063,7 @@ html > body > .vgtk-menu-surface:not(.vgtk-menubar-popup) > .g-menu {
 	height: 100%;
 	padding: 0 3px;
 	flex: 0 0 auto;
+	contain: layout style paint;
 }
 
 .vo-electron-tray-item {
@@ -1059,6 +1077,7 @@ html > body > .vgtk-menu-surface:not(.vgtk-menubar-popup) > .g-menu {
 	border-radius: 2px;
 	background: transparent;
 	cursor: default;
+	contain: layout style paint;
 }
 
 .vo-electron-tray-item:hover {

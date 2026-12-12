@@ -335,6 +335,7 @@ interface ChildCanvasRecord {
 interface ControlRenderCache {
 	lastPass: number;
 	initialized: boolean;
+	inShellTaskbar: boolean;
 	left: number;
 	top: number;
 	width: number;
@@ -1711,6 +1712,7 @@ const RENDERER_CSS = `
 .w32-window.w32-shell-taskbar {
 	z-index: 9000;
 	contain: layout style;
+	isolation: isolate;
 	transform: translateZ(0);
 }
 .w32-desktop[data-w32-os="winxp"] .w32-window.w32-shell-taskbar > .w32-client,
@@ -1803,6 +1805,7 @@ const RENDERER_CSS = `
 	text-transform: lowercase;
 	cursor: pointer;
 	z-index: 30;
+	contain: layout style paint;
 }
 .w32-desktop[data-w32-os="winxp"] .w32-window.w32-shell-taskbar .w32-shell-start-btn::before {
 	content: "";
@@ -1810,16 +1813,27 @@ const RENDERER_CSS = `
 	height: 17px;
 	flex: 0 0 17px;
 	background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M2.2 4.6C5.1 3.4 7.7 3.5 9.6 4.5L8.2 9.5C6.2 8.6 3.9 8.5 1 9.7Z' fill='%23ff5a2c'/%3E%3Cpath d='M11.1 5.1C13.3 6.2 15.8 6.2 18.6 4.9L17.2 9.9C14.5 11.2 12 11.2 9.7 10.1Z' fill='%2381d41a'/%3E%3Cpath d='M0.8 11.1C3.7 9.9 6.1 10 8 11L6.6 16C4.7 15.1 2.4 15.1-0.4 16.3Z' fill='%2329a9ff'/%3E%3Cpath d='M9.5 11.6C11.8 12.7 14.3 12.7 17 11.4L15.6 16.4C12.9 17.7 10.4 17.7 8.1 16.6Z' fill='%23ffd21f'/%3E%3C/svg%3E") center / contain no-repeat;
-	filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
 }
-.w32-desktop[data-w32-os="winxp"] .w32-window.w32-shell-taskbar .w32-shell-start-btn:hover:not(:disabled) {
-	background: linear-gradient(180deg, #64cc64 0%, #48b448 16%, #50c750 52%, #359435 88%, #2a7c2a 100%) !important;
-	box-shadow: inset 0 1px 0 rgba(215, 255, 215, 0.85), inset 0 -1px 2px rgba(10, 50, 10, 0.35), 1px 0 4px rgba(0, 0, 0, 0.35) !important;
+.w32-desktop[data-w32-os="winxp"] .w32-window.w32-shell-taskbar .w32-shell-start-btn::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	background: rgba(255, 255, 255, 0.16);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 90ms ease-out;
+	will-change: opacity;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-window.w32-shell-taskbar .w32-shell-start-btn:hover:not(:disabled)::after {
+	opacity: 1;
 }
 .w32-desktop[data-w32-os="winxp"] .w32-window.w32-shell-taskbar .w32-shell-start-btn:active:not(:disabled) {
-	background: linear-gradient(180deg, #2d7d2d 0%, #369236 55%, #2a742a 100%) !important;
-	box-shadow: inset 1px 2px 3px rgba(0, 35, 0, 0.5) !important;
-	padding: 1px 13px 0 9px !important;
+	transform: translate3d(1px, 1px, 0);
+}
+.w32-desktop[data-w32-os="winxp"] .w32-window.w32-shell-taskbar .w32-shell-start-btn:active:not(:disabled)::after {
+	background: rgba(0, 0, 0, 0.18);
+	opacity: 1;
 }
 .w32-desktop[data-w32-os="winxp"] .w32-tb-tray {
 	right: 0;
@@ -1852,11 +1866,20 @@ const RENDERER_CSS = `
 /* Windows 7 Aero Glass Taskbar & Start Orb */
 .w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar {
 	height: 40px;
+	background: transparent;
+	border-top: 1px solid rgba(255, 255, 255, 0.68);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.52), 0 -2px 10px rgba(0, 0, 0, 0.42);
+}
+.w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
 	background: linear-gradient(180deg, rgba(190, 224, 255, 0.44) 0%, rgba(74, 126, 178, 0.56) 4%, rgba(28, 66, 108, 0.68) 48%, rgba(14, 42, 78, 0.78) 52%, rgba(26, 68, 114, 0.74) 100%);
 	backdrop-filter: blur(14px) saturate(1.4);
 	-webkit-backdrop-filter: blur(14px) saturate(1.4);
-	border-top: 1px solid rgba(255, 255, 255, 0.68);
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.52), 0 -2px 10px rgba(0, 0, 0, 0.42);
+	transform: translateZ(0);
 }
 .w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar .w32-shell-start-btn {
 	left: 5px !important;
@@ -1874,21 +1897,39 @@ const RENDERER_CSS = `
 	overflow: hidden !important;
 	cursor: pointer;
 	z-index: 30;
-	transition: filter 120ms ease, transform 90ms ease;
+	contain: layout style paint;
+	transition: transform 90ms ease;
+}
+.w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar .w32-shell-start-btn::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: 50%;
+	background: radial-gradient(circle, rgba(135, 220, 255, 0.42) 0%, rgba(102, 204, 255, 0.14) 60%, transparent 100%);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 110ms ease-out;
+	will-change: opacity;
 }
 .w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar .w32-shell-start-btn:hover:not(:disabled) {
 	background: transparent url("/icons/windows-modern/brand/win7-orb.svg") center / 38px 38px no-repeat !important;
 	border: none !important;
 	box-shadow: none !important;
-	filter: brightness(1.16) drop-shadow(0 0 8px rgba(102, 204, 255, 0.92));
+}
+.w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar .w32-shell-start-btn:hover:not(:disabled)::after {
+	opacity: 1;
 }
 .w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar .w32-shell-start-btn:active:not(:disabled),
 .w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar .w32-shell-start-btn.is-open {
 	background: transparent url("/icons/windows-modern/brand/win7-orb.svg") center / 38px 38px no-repeat !important;
 	border: none !important;
 	box-shadow: none !important;
-	filter: brightness(0.92) drop-shadow(0 0 6px rgba(90, 185, 255, 0.72));
 	transform: scale(0.95);
+}
+.w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar .w32-shell-start-btn:active:not(:disabled)::after,
+.w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar .w32-shell-start-btn.is-open::after {
+	background: radial-gradient(circle, rgba(0, 32, 64, 0.25) 0%, rgba(90, 185, 255, 0.18) 65%, transparent 100%);
+	opacity: 1;
 }
 .w32-desktop[data-w32-os="win7"] .w32-tb-tray {
 	right: 0;
@@ -1912,35 +1953,54 @@ const RENDERER_CSS = `
 	background: linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(160, 210, 255, 0.12) 48%, rgba(255, 255, 255, 0.06) 52%, rgba(255, 255, 255, 0.16) 100%);
 	box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.22);
 	cursor: pointer;
+	contain: layout style paint;
 }
 .w32-tb-win7-peek:hover {
 	background: linear-gradient(180deg, rgba(255, 255, 255, 0.48) 0%, rgba(175, 224, 255, 0.28) 50%, rgba(255, 255, 255, 0.22) 100%);
 }
 .w32-desktop[data-w32-os="win7"] .w32-win7-orb-img {
-	transition: filter 120ms ease, transform 90ms ease;
+	transition: opacity 110ms ease, transform 90ms ease;
 }
 .w32-desktop[data-w32-os="win7"] .w32-custom-child:hover .w32-win7-orb-img {
-	filter: drop-shadow(0 0 8px rgba(102, 204, 255, 0.85));
+	transform: scale(1.03);
 }
 .w32-desktop[data-w32-os="win7"] .w32-custom-child:active .w32-win7-orb-img {
-	filter: brightness(0.92);
+	opacity: 0.88;
 	transform: scale(0.97);
 }
 /* Windows 8.1 Metro Taskbar */
 .w32-desktop[data-w32-os="win81"] .w32-window.w32-shell-taskbar {
-	background: rgba(24, 52, 84, 0.84);
-	backdrop-filter: blur(10px) saturate(1.25);
-	-webkit-backdrop-filter: blur(10px) saturate(1.25);
+	background: transparent;
 	border-top: 1px solid rgba(255, 255, 255, 0.22);
 	box-shadow: 0 -1px 6px rgba(0, 0, 0, 0.32);
 }
+.w32-desktop[data-w32-os="win81"] .w32-window.w32-shell-taskbar::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
+	background: rgba(24, 52, 84, 0.84);
+	backdrop-filter: blur(10px) saturate(1.25);
+	-webkit-backdrop-filter: blur(10px) saturate(1.25);
+	transform: translateZ(0);
+}
 /* Windows 10 Acrylic Taskbar & Start Button */
 .w32-desktop[data-w32-os="win10"] .w32-window.w32-shell-taskbar {
+	background: transparent;
+	border-top: 1px solid rgba(255, 255, 255, 0.1);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.w32-desktop[data-w32-os="win10"] .w32-window.w32-shell-taskbar::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
 	background: rgba(18, 18, 22, 0.88);
 	backdrop-filter: blur(14px) saturate(1.3);
 	-webkit-backdrop-filter: blur(14px) saturate(1.3);
-	border-top: 1px solid rgba(255, 255, 255, 0.1);
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+	transform: translateZ(0);
 }
 .w32-desktop[data-w32-os="win10"] .w32-window.w32-shell-taskbar .w32-shell-start-btn {
 	left: 0 !important;
@@ -1958,6 +2018,7 @@ const RENDERER_CSS = `
 	overflow: hidden !important;
 	cursor: pointer;
 	z-index: 30;
+	contain: layout style paint;
 }
 .w32-desktop[data-w32-os="win10"] .w32-window.w32-shell-taskbar .w32-shell-start-btn:hover:not(:disabled) {
 	background-color: rgba(255, 255, 255, 0.12) !important;
@@ -1965,11 +2026,20 @@ const RENDERER_CSS = `
 }
 /* Windows 11 Mica Taskbar */
 .w32-desktop[data-w32-os="win11"] .w32-window.w32-shell-taskbar {
+	background: transparent;
+	border-top: 1px solid rgba(0, 0, 0, 0.08);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+.w32-desktop[data-w32-os="win11"] .w32-window.w32-shell-taskbar::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
 	background: rgba(243, 246, 250, 0.86);
 	backdrop-filter: blur(16px) saturate(1.45);
 	-webkit-backdrop-filter: blur(16px) saturate(1.45);
-	border-top: 1px solid rgba(0, 0, 0, 0.08);
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+	transform: translateZ(0);
 }
 /* Interactive Taskbar Overlays (Search, Centered Icons, System Tray) */
 .w32-tb-overlay {
@@ -1980,6 +2050,7 @@ const RENDERER_CSS = `
 	display: flex;
 	align-items: center;
 	font-family: "Segoe UI Variable", "Segoe UI", Tahoma, sans-serif;
+	contain: layout style paint;
 }
 .w32-tb-win81-start {
 	pointer-events: auto;
@@ -1995,6 +2066,7 @@ const RENDERER_CSS = `
 	align-items: center;
 	justify-content: center;
 	cursor: pointer;
+	contain: layout style paint;
 }
 .w32-tb-win81-start:hover {
 	background: rgba(255, 255, 255, 0.16);
@@ -2013,6 +2085,7 @@ const RENDERER_CSS = `
 	background: rgba(255, 255, 255, 0.94);
 	border: 1px solid rgba(255, 255, 255, 0.4);
 	color: #202020;
+	contain: layout style paint;
 }
 .w32-tb-win10-search input {
 	flex: 1;
@@ -2033,8 +2106,10 @@ const RENDERER_CSS = `
 	display: flex;
 	align-items: center;
 	gap: 4px;
+	contain: layout style paint;
 }
 .w32-tb-win11-btn {
+	position: relative;
 	width: 38px;
 	height: 38px;
 	border: 0;
@@ -2045,10 +2120,25 @@ const RENDERER_CSS = `
 	justify-content: center;
 	cursor: pointer;
 	color: #1a1a1a;
-	transition: background-color 110ms ease, transform 90ms ease;
+	isolation: isolate;
+	overflow: hidden;
+	contain: layout style paint;
+	transition: transform 90ms ease;
 }
-.w32-tb-win11-btn:hover {
+.w32-tb-win11-btn::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	z-index: -1;
 	background: rgba(255, 255, 255, 0.7);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 90ms ease-out;
+	will-change: opacity;
+}
+.w32-tb-win11-btn:hover::before {
+	opacity: 1;
 }
 .w32-tb-win11-btn:active {
 	transform: scale(0.94);
@@ -2067,8 +2157,10 @@ const RENDERER_CSS = `
 	display: flex;
 	align-items: center;
 	gap: 2px;
+	contain: layout style paint;
 }
 .w32-tb-tray-btn {
+	position: relative;
 	height: calc(100% - 4px);
 	padding: 0 7px;
 	border: 0;
@@ -2081,15 +2173,30 @@ const RENDERER_CSS = `
 	font: inherit;
 	font-size: 11px;
 	cursor: pointer;
+	isolation: isolate;
+	overflow: hidden;
+	contain: layout style paint;
+}
+.w32-tb-tray-btn::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	z-index: -1;
+	background: rgba(255, 255, 255, 0.16);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 90ms ease-out;
+	will-change: opacity;
 }
 .w32-desktop[data-w32-os="win11"] .w32-tb-tray-btn {
 	color: #1a1a1a;
 }
-.w32-tb-tray-btn:hover {
-	background: rgba(255, 255, 255, 0.16);
-}
-.w32-desktop[data-w32-os="win11"] .w32-tb-tray-btn:hover {
+.w32-desktop[data-w32-os="win11"] .w32-tb-tray-btn::before {
 	background: rgba(255, 255, 255, 0.72);
+}
+.w32-tb-tray-btn:hover::before {
+	opacity: 1;
 }
 .w32-tb-tray-btn img {
 	width: 15px;
@@ -7031,11 +7138,15 @@ export class Win32HtmlRenderer {
 		const profile = this.osProfile;
 		if (!this.desktopShell || !profile) return;
 		this.shellTaskbarHwnd = snap.hwnd;
-		this.prewarmStartMenu();
-		if (profile !== 'winxp' && profile !== 'win7' && profile !== 'win81' && profile !== 'win10' && profile !== 'win11') return;
+		if (profile !== 'winxp' && profile !== 'win7' && profile !== 'win81' && profile !== 'win10' && profile !== 'win11') {
+			this.prewarmStartMenu();
+			return;
+		}
 		if (rec.root.dataset.shellOverlayAttached === profile) return;
+		this.prewarmStartMenu();
 		rec.root.dataset.shellOverlayAttached = profile;
 		rec.root.querySelector('.w32-tb-overlay')?.remove();
+		this.taskbarClockEls = this.taskbarClockEls.filter((entry) => entry.timeEl.isConnected);
 
 		const overlay = this.doc.createElement('div');
 		overlay.className = 'w32-tb-overlay';
@@ -8896,6 +9007,7 @@ export class Win32HtmlRenderer {
 					cache = {
 						lastPass: 0,
 						initialized: false,
+						inShellTaskbar: false,
 						left: 0,
 						top: 0,
 						width: 0,
@@ -9707,6 +9819,7 @@ export class Win32HtmlRenderer {
 			const idChanged = cache.controlId !== snap.controlId || cache.className !== snap.className;
 			const contentSame =
 				!idChanged &&
+				cache.inShellTaskbar === inShellTaskbar &&
 				cache.style === snap.style &&
 				cache.exStyle === snap.exStyle &&
 				cache.enabled === snap.enabled &&
@@ -9761,7 +9874,7 @@ export class Win32HtmlRenderer {
 					el.style.setProperty('display', effectiveVisible ? '' : 'none');
 					cache.effectiveVisible = effectiveVisible;
 				}
-				if (contentSame && !inShellTaskbar) {
+				if (contentSame && (!inShellTaskbar || cls !== 'button')) {
 					return;
 				}
 			}
@@ -9782,6 +9895,7 @@ export class Win32HtmlRenderer {
 				setDataIfChanged(el, 'w32Class', snap.className);
 			}
 			cache.initialized = true;
+			cache.inShellTaskbar = inShellTaskbar;
 			cache.left = left;
 			cache.top = top;
 			cache.width = width;
