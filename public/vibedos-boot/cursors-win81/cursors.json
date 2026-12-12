@@ -1,0 +1,155 @@
+{
+	"arrow": {
+		"source": "user32.dll GROUP_CURSOR 100",
+		"resource": 100,
+		"file": "arrow.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"ibeam": {
+		"source": "user32.dll GROUP_CURSOR 101",
+		"resource": 101,
+		"file": "ibeam.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 8,
+		"hotY": 9
+	},
+	"wait": {
+		"source": "user32.dll GROUP_CURSOR 102",
+		"resource": 102,
+		"file": "wait.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"cross": {
+		"source": "user32.dll GROUP_CURSOR 103",
+		"resource": 103,
+		"file": "cross.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 16,
+		"hotY": 16
+	},
+	"uparrow": {
+		"source": "user32.dll GROUP_CURSOR 104",
+		"resource": 104,
+		"file": "uparrow.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"sizenwse": {
+		"source": "user32.dll GROUP_CURSOR 105",
+		"resource": 105,
+		"file": "sizenwse.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"sizenesw": {
+		"source": "user32.dll GROUP_CURSOR 106",
+		"resource": 106,
+		"file": "sizenesw.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 11,
+		"hotY": 10
+	},
+	"sizewe": {
+		"source": "user32.dll GROUP_CURSOR 107",
+		"resource": 107,
+		"file": "sizewe.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"sizens": {
+		"source": "user32.dll GROUP_CURSOR 108",
+		"resource": 108,
+		"file": "sizens.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"sizeall": {
+		"source": "user32.dll GROUP_CURSOR 109",
+		"resource": 109,
+		"file": "sizeall.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"no": {
+		"source": "user32.dll GROUP_CURSOR 110",
+		"resource": 110,
+		"file": "no.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"appstarting": {
+		"source": "user32.dll GROUP_CURSOR 111",
+		"resource": 111,
+		"file": "appstarting.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"help": {
+		"source": "user32.dll GROUP_CURSOR 112",
+		"resource": 112,
+		"file": "help.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"nwpen": {
+		"source": "user32.dll GROUP_CURSOR 113",
+		"resource": 113,
+		"file": "nwpen.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 5,
+		"hotY": 5
+	},
+	"hand": {
+		"source": "user32.dll GROUP_CURSOR 114",
+		"resource": 114,
+		"file": "hand.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"icon": {
+		"source": "user32.dll GROUP_CURSOR 115",
+		"resource": 115,
+		"file": "icon.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"autorun": {
+		"source": "user32.dll GROUP_CURSOR 116",
+		"resource": 116,
+		"file": "autorun.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	}
+}

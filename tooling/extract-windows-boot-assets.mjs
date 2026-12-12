@@ -86,6 +86,18 @@ const GUEST_FILES = [
 	['win7', 1, '/Windows/Cursors/aero_link.cur', 'win7/aero_link.cur'],
 	['winnt4', 0, '/WINNT/system32/user32.dll', 'winnt4/user32.dll'],
 	['win2k', 0, '/WINNT/system32/user32.dll', 'win2k/user32.dll'],
+	['win7', 1, '/Windows/System32/user32.dll', 'win7/user32.dll'],
+	['win81', 0, '/Windows/System32/user32.dll', 'win81/user32.dll'],
+	['win10', 0, '/Windows/System32/user32.dll', 'win10/user32.dll'],
+	['win11', 0, '/Windows/System32/user32.dll', 'win11/user32.dll'],
+];
+
+// [guest, partition index, guest directory, local directory]: every .cur and .ani in it
+const GUEST_DIRS = [
+	['win7', 1, '/Windows/Cursors', 'win7/Cursors'],
+	['win81', 0, '/Windows/Cursors', 'win81/Cursors'],
+	['win10', 0, '/Windows/Cursors', 'win10/Cursors'],
+	['win11', 0, '/Windows/Cursors', 'win11/Cursors'],
 ];
 
 // ---------------------------------------------------------------- disk access
@@ -262,7 +274,23 @@ async function commandFiles() {
 	const byGuest = new Map();
 	const only = argOf('--os', '');
 	const match = argOf('--match', '');
-	for (const [osKey, part, path, local] of GUEST_FILES) {
+	const entries = [...GUEST_FILES];
+	for (const [osKey, part, dir, local] of GUEST_DIRS) {
+		if (only && osKey !== only) continue;
+		if (match && !dir.includes(match)) continue;
+		if (!byGuest.has(osKey)) byGuest.set(osKey, await openPartitions(osKey));
+		let names = [];
+		try {
+			names = await byGuest.get(osKey)[part].readdir(dir);
+		} catch {
+			// Tiny 8.1 and Tiny 10 removed C:\Windows\Cursors; user32.dll's cursors are all they have
+			console.log(`${osKey}:${dir} not on the disk`);
+		}
+		for (const name of names) {
+			if (/\.(cur|ani)$/i.test(name)) entries.push([osKey, part, `${dir}/${name}`, `${local}/${name.toLowerCase()}`]);
+		}
+	}
+	for (const [osKey, part, path, local] of entries) {
 		if (only && osKey !== only) continue;
 		if (match && !path.includes(match)) continue;
 		if (!byGuest.has(osKey)) byGuest.set(osKey, await openPartitions(osKey));
@@ -969,7 +997,115 @@ function writeEraCursors() {
 	}
 }
 
-function commandCursors() {
+// Windows 7 to 11. Every .cur and .ani in C:\Windows\Cursors becomes <name>.png at the 32x32
+// image win32k picks at 96 DPI (an .ani as a strip of its frames left to right) and an entry in
+// files.json. cursors.json maps each system cursor to the image it shows by default: the
+// "Windows Default" scheme file where the scheme names one, otherwise (Crosshair and IBeam are
+// blank in that scheme, and Tiny 8.1 and Tiny 10 ship no Cursors folder at all) user32.dll's own
+// CURSOR group, written as <system name>.png. Animated entries add frames, sequence (the frame of
+// each step) and rates (jiffies of 1/60 s per step) for vibeDosHost.ts to play.
+const MODERN_CURSOR_ERAS = ['win7', 'win81', 'win10', 'win11'];
+// user32.dll GROUP_CURSOR ids of the OCR_ system cursors, XP order, then pin and person (117 and
+// 118, Windows 10 and later)
+const USER32_SYSTEM_GROUPS = [...XP_SYSTEM_CURSORS.map((name, i) => [name, 100 + i]), ['pin', 117], ['person', 118]];
+const DEFAULT_SCHEME_FILES = {
+	arrow: 'aero_arrow.cur',
+	help: 'aero_helpsel.cur',
+	appstarting: 'aero_working.ani',
+	wait: 'aero_busy.ani',
+	nwpen: 'aero_pen.cur',
+	no: 'aero_unavail.cur',
+	sizens: 'aero_ns.cur',
+	sizewe: 'aero_ew.cur',
+	sizenwse: 'aero_nwse.cur',
+	sizenesw: 'aero_nesw.cur',
+	sizeall: 'aero_move.cur',
+	uparrow: 'aero_up.cur',
+	hand: 'aero_link.cur',
+	pin: 'aero_pin.cur',
+	person: 'aero_person.cur',
+};
+
+async function writeModernCursors() {
+	const { decodeCursorDib, decodeCursorFile, parseAniCursor } = await import(
+		join(repoRoot, 'src/dom/vibebox/windowsCursorFile.ts')
+	);
+	const strip = (frames) => {
+		const w = frames[0].width;
+		const h = frames[0].height;
+		const rgba = new Uint8Array(w * frames.length * h * 4);
+		frames.forEach((f, i) => {
+			for (let y = 0; y < h; y++) rgba.set(f.rgba.subarray(y * w * 4, (y + 1) * w * 4), (y * w * frames.length + i * w) * 4);
+		});
+		return { width: w * frames.length, height: h, rgba };
+	};
+	for (const os of MODERN_CURSOR_ERAS) {
+		const res = join(work, 'files', `${os}/user32.dll.x/.rsrc`);
+		if (!existsSync(res)) {
+			console.log(`cursors-${os}: skipped, run files --os ${os} first`);
+			continue;
+		}
+		const dir = join(outDir, `cursors-${os}`);
+		mkdirSync(dir, { recursive: true });
+		const files = {};
+		const cursorDir = join(work, 'files', `${os}/Cursors`);
+		for (const name of existsSync(cursorDir) ? readdirSync(cursorDir).sort() : []) {
+			const bytes = new Uint8Array(readFileSync(join(cursorDir, name)));
+			const base = name.replace(/\.(cur|ani)$/, '');
+			if (name.endsWith('.ani')) {
+				const ani = parseAniCursor(bytes);
+				const f0 = ani.frames[0];
+				writeFileSync(join(dir, `${base}.png`), encodeRgbaPng(strip(ani.frames)));
+				files[name] = {
+					file: `${base}.png`,
+					width: f0.width,
+					height: f0.height,
+					hotX: f0.hotX,
+					hotY: f0.hotY,
+					frames: ani.frames.length,
+					sequence: ani.sequence,
+					rates: ani.rates,
+				};
+			} else {
+				const cur = decodeCursorFile(bytes);
+				writeFileSync(join(dir, `${base}.png`), encodeRgbaPng(cur));
+				files[name] = { file: `${base}.png`, width: cur.width, height: cur.height, hotX: cur.hotX, hotY: cur.hotY };
+			}
+		}
+		const manifest = {};
+		for (const [name, groupId] of USER32_SYSTEM_GROUPS) {
+			const scheme = DEFAULT_SCHEME_FILES[name];
+			if (scheme && files[scheme]) {
+				manifest[name] = { source: `C:\\Windows\\Cursors\\${scheme}`, ...files[scheme] };
+				continue;
+			}
+			if (!existsSync(join(res, `GROUP_CURSOR/${groupId}`))) continue;
+			const grp = readFileSync(join(res, `GROUP_CURSOR/${groupId}`));
+			let id = grp.readUInt16LE(6 + 12);
+			for (let i = 0; i < grp.readUInt16LE(4); i++) {
+				if (grp.readUInt16LE(6 + i * 14) === 32) id = grp.readUInt16LE(6 + i * 14 + 12);
+			}
+			const raw = new Uint8Array(readFileSync(join(res, `CURSOR/${id}`)));
+			const cur = decodeCursorDib(raw, 4, raw[0] | (raw[1] << 8), raw[2] | (raw[3] << 8));
+			writeFileSync(join(dir, `${name}.png`), encodeRgbaPng(cur));
+			manifest[name] = {
+				source: `user32.dll GROUP_CURSOR ${groupId}`,
+				resource: groupId,
+				file: `${name}.png`,
+				width: cur.width,
+				height: cur.height,
+				hotX: cur.hotX,
+				hotY: cur.hotY,
+			};
+		}
+		writeFileSync(join(dir, 'cursors.json'), JSON.stringify(manifest, null, '\t') + '\n');
+		writeFileSync(join(dir, 'files.json'), JSON.stringify(files, null, '\t') + '\n');
+		console.log(`cursors-${os}: ${Object.keys(manifest).length} system cursors, ${Object.keys(files).length} files`);
+	}
+}
+
+async function commandCursors() {
+	await writeModernCursors();
 	writeEraCursors();
 	if (!existsSync(join(work, 'files', 'winxp/user32.dll.x/.rsrc'))) return;
 	// Tiny 7 C:\Windows\Cursors: the Aero arrow and link select the host draws for Windows 7 to 11
@@ -1001,7 +1137,7 @@ function commandCursors() {
 }
 
 if (command === 'files') await commandFiles();
-else if (command === 'cursors') commandCursors();
+else if (command === 'cursors') await commandCursors();
 else if (command === 'capture') await commandCapture();
 else if (command === 'build') commandBuild();
 else {

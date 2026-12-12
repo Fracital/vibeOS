@@ -17,6 +17,7 @@ import {
 } from './guestCursorState';
 import { GuestWindowSync, type GuestWindowEra, type GuestWindowInfo } from './guestWindowSync';
 import { GuestCursorSpriteTracker } from './guestCursorSprite';
+import { ModernGuestCursorState, modernCursorSetFromDiskUrl } from './guestCursorModern';
 import {
 	APIC_DELIVERY_FIXED,
 	APIC_DELIVERY_INIT,
@@ -607,8 +608,9 @@ export type VibeDosWorkerOutMessage =
 		id?: number;
 	}
 	// the XP guest's system cursor by name (public/vibedos-boot/cursors-xp), null for an
-	// application cursor or when win32k's cursor state is not found; hidden: its show count < 0
-	| { type: 'guest-cursor-shape'; name: string | null; hidden: boolean }
+	// application cursor or when win32k's cursor state is not found; hidden: its show count < 0;
+	// set: the folder suffix of another era's images (cursors-nt4, cursors-win2k), xp when absent
+	| { type: 'guest-cursor-shape'; name: string | null; hidden: boolean; set?: string }
 	// a Win16 or 9x guest's cursor read from guest memory (CURSORSHAPE behind USER's cursor
 	// handle): id is the handle, rgba null when no cursor handle is found
 	| {
@@ -703,6 +705,8 @@ export class VibeDosDedicatedWorker {
 	private guestWindowsWatch: { children: boolean; hideCursor: boolean; intervalMs: number } | null = null;
 	private guestWindowsAtMs = 0;
 	private guestWindowsKey = '';
+	// Windows 7 to 11: the cursor win32k shows, read from gpcurLogCurrent (see guestCursorModern.ts)
+	private readonly modernCursorState = new ModernGuestCursorState();
 	private hostDomCursorActive = true;
 	private lastGuestMouseActive = false;
 	private lastGuestMouseAbsolute = false;
@@ -1157,6 +1161,7 @@ export class VibeDosDedicatedWorker {
 					this.lastWin16CursorHandle = -1;
 					this.guestWindowSync.reset();
 					this.guestWindowsKey = '';
+					this.modernCursorState.reset();
 					this.machine.setHostDomCursorActive(this.hostDomCursorActive);
 					this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
 					this.lastGuestMouseActive = false;
@@ -1536,6 +1541,7 @@ export class VibeDosDedicatedWorker {
 			this.lastWin16CursorHandle = -1;
 			this.guestWindowSync.reset();
 			this.guestWindowsKey = '';
+			this.modernCursorState.reset();
 			machine.setHostDomCursorActive(this.hostDomCursorActive);
 			this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
 			this.lastGuestMouseActive = false;
@@ -1775,6 +1781,22 @@ export class VibeDosDedicatedWorker {
 		);
 	}
 
+	// Windows 7 to 11 drive a USB tablet, so no kernel mouse target exists; the cursor win32k
+	// shows is read from gpcurLogCurrent and drawn by the host from cursors-<set>
+	private reportModernCursorShape(machine: VibeDosMachine): void {
+		const set = modernCursorSetFromDiskUrl(this.lastHdaRemote?.url);
+		if (!set) return;
+		const pos = this.lastMouseX !== null && this.lastMouseY !== null ? { x: this.lastMouseX, y: this.lastMouseY } : null;
+		const shape = this.modernCursorState.read(machine.memory.ram, pos);
+		if (!shape) return;
+		const name = shape.name;
+		const hidden = shape.hidden;
+		const key = `${set}|${name}|${hidden}`;
+		if (key === this.lastCursorShapeKey) return;
+		this.lastCursorShapeKey = key;
+		this.post({ type: 'guest-cursor-shape', name, hidden, set });
+	}
+
 	private applyMouseDelta(dx: number, dy: number, buttons: number): void {
 		const machine = this.machine;
 		if (!machine) return;
@@ -1839,6 +1861,7 @@ export class VibeDosDedicatedWorker {
 			this.guestMouseSync.isActive() ||
 			this.guestMouseSync.detect(machine.memory.ram, screen.width, screen.height) !== null;
 		this.reportXpCursorShape(machine);
+		this.reportModernCursorShape(machine);
 		const active = this.sandboXpMouseActive || kernelMouseActive || machine.isGuestMouseActive();
 		const absolute = this.sandboXpMouseActive || kernelMouseActive || machine.isAbsoluteMouseActive();
 		const rawCapture = !this.sandboXpMouseActive && !kernelMouseActive && machine.isGuestRawCaptureActive();

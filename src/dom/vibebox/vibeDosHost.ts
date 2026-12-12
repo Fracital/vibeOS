@@ -477,6 +477,20 @@ const XP_SYSTEM_CURSOR_HOT: Readonly<Record<string, [number, number]>> = {
 	hand: [10, 10],
 };
 
+// one system cursor in public/vibedos-boot/cursors-<set>/cursors.json: the png (name + '.png'
+// when absent) and its hot spot; an animated one is a strip of `frames` images left to right,
+// shown in `sequence` order for `rates` jiffies (1/60 s) per step
+interface GuestCursorEntry {
+	file?: string;
+	width: number;
+	height: number;
+	hotX: number;
+	hotY: number;
+	frames?: number;
+	sequence?: number[];
+	rates?: number[];
+}
+
 // a guest that paints its own cursor gets this long to have it learned before the fallback
 // arrow shows, so two cursors never sit on top of each other
 const FALLBACK_CURSOR_DELAY_MS = 700;
@@ -677,6 +691,11 @@ class VibeDosHostApp {
 	// hides its cursor (show count below 0)
 	private guestSystemCursor: PixelCursorBitmap | null = null;
 	private guestCursorHidden = false;
+	// cursors-<set>/cursors.json per image set, loaded on first use, and the animated system
+	// cursor being played (frames cut from its strip, one CSS cursor per step)
+	private readonly guestCursorSets = new Map<string, Record<string, GuestCursorEntry> | null>();
+	private guestCursorShapeMsg: { set: string; name: string | null; hidden: boolean } | null = null;
+	private guestCursorAnim: { key: string; frames: PixelCursorBitmap[]; step: number; timer: number } | null = null;
 	// Win16 and 9x cursor images by guest handle (see 'guest-cursor-image')
 	private readonly guestCursorImageUrls = new Map<number, string>();
 	private fallbackCursorReady = false;
@@ -2114,12 +2133,8 @@ class VibeDosHostApp {
 			}
 
 			case 'guest-cursor-shape': {
-				const hot = msg.name ? XP_SYSTEM_CURSOR_HOT[msg.name] : undefined;
-				this.guestSystemCursor = hot
-					? { dataUrl: `/vibedos-boot/cursors-xp/${msg.name}.png`, width: 32, height: 32, hotX: hot[0], hotY: hot[1] }
-					: null;
-				this.guestCursorHidden = msg.hidden;
-				this.updateCanvasCursor();
+				this.guestCursorShapeMsg = { set: msg.set ?? 'xp', name: msg.name, hidden: msg.hidden };
+				this.applyGuestCursorShape();
 				return;
 			}
 
@@ -2638,6 +2653,105 @@ class VibeDosHostApp {
 		this.virtualCursorEl = el;
 		this.virtualCursorImg = img;
 		return el;
+	}
+
+	// the system cursor the worker named, drawn from cursors-<set>/cursors.json (fetched once per
+	// set); XP keeps its built-in hot spots until its json arrives, other sets wait for theirs
+	private applyGuestCursorShape(): void {
+		const msg = this.guestCursorShapeMsg;
+		if (!msg) return;
+		const { set, name } = msg;
+		if (!this.guestCursorSets.has(set)) {
+			this.guestCursorSets.set(set, null);
+			void this.loadGuestCursorSet(set);
+		}
+		const entry = name ? this.guestCursorSets.get(set)?.[name] : undefined;
+		const key = `${set}|${name}`;
+		if (this.guestCursorAnim && this.guestCursorAnim.key !== key) this.stopGuestCursorAnim();
+		this.guestCursorHidden = msg.hidden;
+		if (entry && (entry.frames ?? 1) > 1) {
+			if (!this.guestCursorAnim) void this.startGuestCursorAnim(key, set, name as string, entry);
+			this.updateCanvasCursor();
+			return;
+		}
+		const hot = !entry && set === 'xp' && name ? XP_SYSTEM_CURSOR_HOT[name] : undefined;
+		if (entry) {
+			this.guestSystemCursor = {
+				dataUrl: `/vibedos-boot/cursors-${set}/${entry.file ?? `${name}.png`}`,
+				width: entry.width,
+				height: entry.height,
+				hotX: entry.hotX,
+				hotY: entry.hotY,
+			};
+		} else if (hot) {
+			this.guestSystemCursor = { dataUrl: `/vibedos-boot/cursors-xp/${name}.png`, width: 32, height: 32, hotX: hot[0], hotY: hot[1] };
+		} else {
+			this.guestSystemCursor = null;
+		}
+		this.updateCanvasCursor();
+	}
+
+	private async loadGuestCursorSet(set: string): Promise<void> {
+		try {
+			const res = await fetch(`/vibedos-boot/cursors-${encodeURIComponent(set)}/cursors.json`);
+			if (!res.ok) return;
+			this.guestCursorSets.set(set, (await res.json()) as Record<string, GuestCursorEntry>);
+			if (this.guestCursorShapeMsg?.set === set) this.applyGuestCursorShape();
+		} catch {
+			// the set stays unknown: XP falls back to its built-in hot spots, others to the sprite
+		}
+	}
+
+	// an animated system cursor (Windows 7 and 11 aero_busy.ani, aero_working.ani): the strip is
+	// cut into one image per frame and the CSS cursor steps through them at the file's own rates
+	private async startGuestCursorAnim(key: string, set: string, name: string, entry: GuestCursorEntry): Promise<void> {
+		const count = entry.frames ?? 1;
+		const anim = { key, frames: [] as PixelCursorBitmap[], step: 0, timer: 0 };
+		this.guestCursorAnim = anim;
+		try {
+			const img = new Image();
+			img.src = `/vibedos-boot/cursors-${set}/${entry.file ?? `${name}.png`}`;
+			await img.decode();
+			const c = document.createElement('canvas');
+			c.width = entry.width;
+			c.height = entry.height;
+			const cx = c.getContext('2d');
+			if (!cx) return;
+			for (let i = 0; i < count; i++) {
+				cx.clearRect(0, 0, entry.width, entry.height);
+				cx.drawImage(img, i * entry.width, 0, entry.width, entry.height, 0, 0, entry.width, entry.height);
+				anim.frames.push({ dataUrl: c.toDataURL('image/png'), width: entry.width, height: entry.height, hotX: entry.hotX, hotY: entry.hotY });
+			}
+		} catch {
+			if (this.guestCursorAnim === anim) this.guestCursorAnim = null;
+			return;
+		}
+		if (this.guestCursorAnim !== anim) return;
+		// build every frame's CSS cursor up front so the first loop does not flicker
+		anim.frames.forEach((f) => this.cssCursorFor(f));
+		const sequence = entry.sequence?.length ? entry.sequence : anim.frames.map((_f, i) => i);
+		const rates = entry.rates ?? [];
+		const tick = (): void => {
+			if (this.guestCursorAnim !== anim) return;
+			const shown = anim.step > 0 ? anim.frames[sequence[(anim.step - 1) % sequence.length]] : null;
+			// a reset elsewhere (new machine, state restore) took the cursor away
+			if (shown && this.guestSystemCursor !== shown) {
+				this.guestCursorAnim = null;
+				return;
+			}
+			const i = anim.step % sequence.length;
+			this.guestSystemCursor = anim.frames[Math.min(anim.frames.length - 1, sequence[i])];
+			anim.step++;
+			this.updateCanvasCursor();
+			anim.timer = window.setTimeout(tick, Math.max(16, ((rates[i] || 6) * 1000) / 60));
+		};
+		tick();
+	}
+
+	private stopGuestCursorAnim(): void {
+		if (!this.guestCursorAnim) return;
+		window.clearTimeout(this.guestCursorAnim.timer);
+		this.guestCursorAnim = null;
 	}
 
 	// the shape to draw comes from the guest only (never invented pixel art): its hardware

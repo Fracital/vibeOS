@@ -1,0 +1,240 @@
+{
+	"arrow": {
+		"source": "C:\\Windows\\Cursors\\aero_arrow.cur",
+		"file": "aero_arrow.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 0,
+		"hotY": 0
+	},
+	"ibeam": {
+		"source": "user32.dll GROUP_CURSOR 101",
+		"resource": 101,
+		"file": "ibeam.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 8,
+		"hotY": 9
+	},
+	"wait": {
+		"source": "C:\\Windows\\Cursors\\aero_busy.ani",
+		"file": "aero_busy.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 16,
+		"hotY": 16,
+		"frames": 18,
+		"sequence": [
+			0,
+			1,
+			2,
+			3,
+			4,
+			5,
+			6,
+			7,
+			8,
+			9,
+			10,
+			11,
+			12,
+			13,
+			14,
+			15,
+			16,
+			17
+		],
+		"rates": [
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3
+		]
+	},
+	"cross": {
+		"source": "user32.dll GROUP_CURSOR 103",
+		"resource": 103,
+		"file": "cross.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 16,
+		"hotY": 16
+	},
+	"uparrow": {
+		"source": "C:\\Windows\\Cursors\\aero_up.cur",
+		"file": "aero_up.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 4,
+		"hotY": 0
+	},
+	"sizenwse": {
+		"source": "C:\\Windows\\Cursors\\aero_nwse.cur",
+		"file": "aero_nwse.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 8,
+		"hotY": 8
+	},
+	"sizenesw": {
+		"source": "C:\\Windows\\Cursors\\aero_nesw.cur",
+		"file": "aero_nesw.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 8,
+		"hotY": 8
+	},
+	"sizewe": {
+		"source": "C:\\Windows\\Cursors\\aero_ew.cur",
+		"file": "aero_ew.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 11,
+		"hotY": 4
+	},
+	"sizens": {
+		"source": "C:\\Windows\\Cursors\\aero_ns.cur",
+		"file": "aero_ns.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 4,
+		"hotY": 11
+	},
+	"sizeall": {
+		"source": "C:\\Windows\\Cursors\\aero_move.cur",
+		"file": "aero_move.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 11,
+		"hotY": 11
+	},
+	"no": {
+		"source": "C:\\Windows\\Cursors\\aero_unavail.cur",
+		"file": "aero_unavail.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 8,
+		"hotY": 8
+	},
+	"appstarting": {
+		"source": "C:\\Windows\\Cursors\\aero_working.ani",
+		"file": "aero_working.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 0,
+		"hotY": 8,
+		"frames": 18,
+		"sequence": [
+			0,
+			1,
+			2,
+			3,
+			4,
+			5,
+			6,
+			7,
+			8,
+			9,
+			10,
+			11,
+			12,
+			13,
+			14,
+			15,
+			16,
+			17
+		],
+		"rates": [
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3,
+			3
+		]
+	},
+	"help": {
+		"source": "C:\\Windows\\Cursors\\aero_helpsel.cur",
+		"file": "aero_helpsel.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 0,
+		"hotY": 0
+	},
+	"nwpen": {
+		"source": "C:\\Windows\\Cursors\\aero_pen.cur",
+		"file": "aero_pen.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 0,
+		"hotY": 0
+	},
+	"hand": {
+		"source": "C:\\Windows\\Cursors\\aero_link.cur",
+		"file": "aero_link.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 6,
+		"hotY": 0
+	},
+	"icon": {
+		"source": "user32.dll GROUP_CURSOR 115",
+		"resource": 115,
+		"file": "icon.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"autorun": {
+		"source": "user32.dll GROUP_CURSOR 116",
+		"resource": 116,
+		"file": "autorun.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 10,
+		"hotY": 10
+	},
+	"pin": {
+		"source": "C:\\Windows\\Cursors\\aero_pin.cur",
+		"file": "aero_pin.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 6,
+		"hotY": 0
+	},
+	"person": {
+		"source": "C:\\Windows\\Cursors\\aero_person.cur",
+		"file": "aero_person.png",
+		"width": 32,
+		"height": 32,
+		"hotX": 6,
+		"hotY": 0
+	}
+}
