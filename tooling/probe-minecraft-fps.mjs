@@ -55,11 +55,18 @@ async function measure(page, frames, label, timeout) {
 	return { label, frames: end.frameCount - start.frameCount, seconds: +sec.toFixed(2), fps: +((end.frameCount - start.frameCount) / sec).toFixed(1), wallMs: Date.now() - t0 };
 }
 
-// a click at a point of Minecraft's 854x480 GUI, mapped onto the window's canvas
-async function clickGame(page, gx, gy) {
-	const pt = await page.eval(`(()=>{const c=[...document.querySelectorAll('canvas')].find(c=>c.width>=320&&c.closest('.cwindow,.vo-window,[class*=window]'));if(!c)return null;const r=c.getBoundingClientRect();return {x:r.left+${gx}*r.width/c.width,y:r.top+${gy}*r.height/c.height};})()`);
-	if (!pt) throw Error('no game canvas');
-	await page.click(pt.x, pt.y);
+// a click on a Minecraft GUI point given in scaled GUI units by a function of the scaled size
+// (bit.class: the auto scale grows while width/(s+1) >= 320 and height/(s+1) >= 240)
+async function clickGui(page, where) {
+	const c = await page.eval(`(()=>{const cs=[...document.querySelectorAll('canvas[tabindex="0"]')].filter(c=>c.getClientRects().length);cs.sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight);const c=cs[0];if(!c)return null;const r=c.getBoundingClientRect();return {left:r.left,top:r.top,cw:r.width,ch:r.height,w:c.width,h:c.height};})()`);
+	if (!c) throw Error('no game canvas');
+	let s = 1;
+	while (c.w / (s + 1) >= 320 && c.h / (s + 1) >= 240) s++;
+	const [gx, gy] = where(Math.ceil(c.w / s), Math.ceil(c.h / s));
+	const x = c.left + (gx * s * c.cw) / c.w;
+	const y = c.top + (gy * s * c.ch) / c.h;
+	console.error('click', gx, gy, 'scale', s, Math.round(x), Math.round(y));
+	await page.click(x, y);
 }
 
 const browser = await launchBrowser(cdpPort, 'mcfps');
@@ -82,11 +89,15 @@ try {
 	out.menu = await measure(page, menuFrames, 'menu', 600000);
 	if (shotDir) await page.screenshot(`${shotDir}/mc-menu-${engine}.png`);
 	if (world) {
-		await clickGame(page, 427, 236);
+		// GuiMainMenu Singleplayer: (w/2, h/4 + 48), 20 px tall
+		await clickGui(page, (w, h) => [w / 2, h / 4 + 58]);
 		await pause(3000);
-		await clickGame(page, 588, 396);
+		if (shotDir) await page.screenshot(`${shotDir}/mc-after-click1-${engine}.png`);
+		// GuiWorldSelection Create New World: (w/2 + 4 .. + 154, h - 52)
+		await clickGui(page, (w, h) => [w / 2 + 79, h - 42]);
 		await pause(3000);
-		await clickGame(page, 266, 444);
+		// GuiCreateWorld Create New World: (w/2 - 155 .. - 5, h - 28)
+		await clickGui(page, (w, h) => [w / 2 - 80, h - 18]);
 		// world generation, then the in-game screen
 		await page.waitFor(`(globalThis.__vibeosJavaStats?.frameCount ?? 0) > ${out.menu ? 0 : 0}`, 'world', 1000);
 		await pause(60000);
