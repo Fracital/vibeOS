@@ -1,0 +1,386 @@
+/* HWND-to-DOM Offload Compositor styles across all Windows eras.
+ * All geometry uses transform: translate3d(x, y, 0) for O(1) GPU compositing
+ * with CSS containment so guest Windows threads skip software WM_PAINT.
+ */
+
+.w32-hdom-layer {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	overflow: hidden;
+	contain: layout style;
+	z-index: 12;
+}
+
+.w32-hdom-node {
+	position: absolute;
+	left: 0;
+	top: 0;
+	box-sizing: border-box;
+	margin: 0;
+	pointer-events: auto;
+	contain: strict;
+	content-visibility: auto;
+	will-change: transform;
+	font-family: Tahoma, "MS Sans Serif", "Segoe UI", sans-serif;
+	font-size: 11px;
+	line-height: 1.2;
+	user-select: none;
+}
+
+.w32-hdom-node[hidden],
+.w32-hdom-node[data-visible="false"] {
+	display: none !important;
+}
+
+.w32-hdom-node[data-disabled="true"],
+.w32-hdom-node:disabled {
+	opacity: 0.58;
+	pointer-events: none;
+}
+
+/* Window / Dialog container */
+
+.w32-hdom-window {
+	display: flex;
+	flex-direction: column;
+	background: #c0c0c0;
+	color: #000000;
+	border: 2px solid #808080;
+	box-shadow: 2px 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.w32-hdom-window-titlebar {
+	display: flex;
+	align-items: center;
+	height: 22px;
+	padding: 0 6px;
+	font-weight: 700;
+	font-size: 11px;
+	color: #ffffff;
+	background: linear-gradient(to right, #000080, #1084d0);
+	flex-shrink: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.w32-hdom-window-client {
+	position: relative;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: hidden;
+}
+
+/* Standard Controls */
+
+.w32-hdom-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: 2px 8px;
+	background: #c0c0c0;
+	color: #000000;
+	border-top: 2px solid #ffffff;
+	border-left: 2px solid #ffffff;
+	border-right: 2px solid #404040;
+	border-bottom: 2px solid #404040;
+	cursor: pointer;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.w32-hdom-button:active {
+	border-top-color: #404040;
+	border-left-color: #404040;
+	border-right-color: #ffffff;
+	border-bottom-color: #ffffff;
+}
+
+.w32-hdom-check,
+.w32-hdom-radio {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 1px 2px;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+	overflow: hidden;
+	white-space: nowrap;
+}
+
+.w32-hdom-groupbox {
+	border: 1px solid #808080;
+	padding: 8px 6px 6px;
+	background: transparent;
+	color: inherit;
+}
+
+.w32-hdom-groupbox > legend {
+	padding: 0 4px;
+	font-size: 11px;
+}
+
+.w32-hdom-static {
+	display: flex;
+	align-items: center;
+	padding: 0 2px;
+	background: transparent;
+	color: inherit;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	pointer-events: none;
+}
+
+.w32-hdom-edit {
+	padding: 2px 4px;
+	background: #ffffff;
+	color: #000000;
+	border-top: 2px solid #808080;
+	border-left: 2px solid #808080;
+	border-right: 2px solid #ffffff;
+	border-bottom: 2px solid #ffffff;
+	outline: none;
+	user-select: text;
+	resize: none;
+}
+
+.w32-hdom-listbox,
+.w32-hdom-combobox {
+	background: #ffffff;
+	color: #000000;
+	border: 1px solid #808080;
+	font: inherit;
+	outline: none;
+}
+
+.w32-hdom-progress {
+	position: relative;
+	overflow: hidden;
+	background: #e0e0e0;
+	border-top: 1px solid #808080;
+	border-left: 1px solid #808080;
+	border-right: 1px solid #ffffff;
+	border-bottom: 1px solid #ffffff;
+}
+
+.w32-hdom-progress-fill {
+	position: absolute;
+	inset: 1px;
+	background: #000080;
+	transform-origin: left center;
+	transform: scaleX(0);
+	will-change: transform;
+}
+
+.w32-hdom-menu {
+	display: flex;
+	flex-direction: column;
+	padding: 2px;
+	background: #c0c0c0;
+	border-top: 2px solid #ffffff;
+	border-left: 2px solid #ffffff;
+	border-right: 2px solid #404040;
+	border-bottom: 2px solid #404040;
+	box-shadow: 2px 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.w32-hdom-menuitem {
+	display: flex;
+	align-items: center;
+	padding: 3px 10px;
+	border: none;
+	background: transparent;
+	color: #000000;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.w32-hdom-menuitem:hover {
+	background: #000080;
+	color: #ffffff;
+}
+
+.w32-hdom-tooltip {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 6px;
+	background: #ffffe1;
+	color: #000000;
+	border: 1px solid #000000;
+	box-shadow: 1px 1px 3px rgba(0, 0, 0, 0.25);
+	pointer-events: none;
+}
+
+.w32-hdom-taskbar {
+	display: flex;
+	align-items: center;
+	background: #c0c0c0;
+	border-top: 1px solid #ffffff;
+}
+
+/* Windows XP Luna Era */
+
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-window {
+	background: #ece9d8;
+	border: 1px solid #0054e3;
+	border-radius: 6px 6px 0 0;
+}
+
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-window-titlebar {
+	background: linear-gradient(to bottom, #0058e6 0%, #3a93ff 14%, #0054e3 100%);
+	border-radius: 5px 5px 0 0;
+}
+
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-button {
+	background: linear-gradient(to bottom, #ffffff 0%, #ecebe5 86%, #d8d0c4 100%);
+	border: 1px solid #003c74;
+	border-radius: 3px;
+}
+
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-edit {
+	border: 1px solid #7f9db9;
+}
+
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-progress-fill {
+	background: linear-gradient(to bottom, #75e565 0%, #2bc41e 50%, #1ea813 100%);
+}
+
+/* Windows Vista / 7 Aero Era */
+
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-node {
+	font-family: "Segoe UI", Tahoma, sans-serif;
+	font-size: 12px;
+}
+
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-window {
+	background: #f0f0f0;
+	border: 1px solid rgba(25, 65, 115, 0.78);
+	border-radius: 6px;
+}
+
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-window-titlebar {
+	background: linear-gradient(to bottom, rgba(164, 206, 245, 0.92), rgba(114, 168, 224, 0.94));
+	color: #0b1b30;
+}
+
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-button {
+	background: linear-gradient(to bottom, #f2f2f2 0%, #ebebeb 50%, #dddddd 51%, #cfcfcf 100%);
+	border: 1px solid #707070;
+	border-radius: 3px;
+}
+
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-progress-fill {
+	background: linear-gradient(to bottom, #7be67b 0%, #24b324 55%, #199419 100%);
+}
+
+/* Windows 8.1 Metro Era */
+
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-node {
+	font-family: "Segoe UI", sans-serif;
+	font-size: 12px;
+}
+
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-window {
+	background: #f5f5f5;
+	border: 1px solid #1ba1e2;
+	border-radius: 0;
+}
+
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-window-titlebar {
+	background: #1ba1e2;
+	color: #ffffff;
+}
+
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-button {
+	background: #e1e1e1;
+	border: 1px solid #adadad;
+	border-radius: 0;
+}
+
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-progress-fill {
+	background: #0078d7;
+}
+
+/* Windows 10 Fluent Era */
+
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-node {
+	font-family: "Segoe UI", sans-serif;
+	font-size: 12px;
+}
+
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-window {
+	background: #ffffff;
+	border: 1px solid #0078d7;
+	border-radius: 0;
+}
+
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-window-titlebar {
+	background: #ffffff;
+	color: #111111;
+	border-bottom: 1px solid #e5e5e5;
+}
+
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-button {
+	background: #e1e1e1;
+	border: 1px solid #adadad;
+	border-radius: 0;
+}
+
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-progress-fill {
+	background: #06b025;
+}
+
+/* Windows 11 Mica Era */
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-node {
+	font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
+	font-size: 12px;
+}
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-window {
+	background: rgba(249, 249, 249, 0.96);
+	border: 1px solid rgba(0, 0, 0, 0.12);
+	border-radius: 8px;
+}
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-window-titlebar {
+	background: transparent;
+	color: #1a1a1a;
+	border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-button {
+	background: #fbfbfb;
+	border: 1px solid rgba(0, 0, 0, 0.14);
+	border-radius: 4px;
+}
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-edit {
+	border: 1px solid rgba(0, 0, 0, 0.18);
+	border-bottom: 2px solid #0067c0;
+	border-radius: 4px;
+}
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-progress {
+	border-radius: 3px;
+	border: none;
+	background: rgba(0, 0, 0, 0.08);
+}
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-progress-fill {
+	background: #0067c0;
+	border-radius: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.w32-hdom-node,
+	.w32-hdom-progress-fill {
+		transition: none !important;
+		animation: none !important;
+	}
+}

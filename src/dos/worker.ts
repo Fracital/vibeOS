@@ -216,10 +216,11 @@ export class VibeDosWorkerRuntime {
 	private machine: VibeDosMachine | null = null;
 	private bridge: SharedControlBridge | null = null;
 	private lastMouseSeq = 0;
+	private hasPublishedFrame = false;
 	private timer: ReturnType<typeof setInterval> | null = null;
-	private readonly post: (ev: VibeDosWorkerEvent) => void;
+	private readonly post: (ev: VibeDosWorkerEvent, transfer?: Transferable[]) => void;
 
-	constructor(post: (ev: VibeDosWorkerEvent) => void) {
+	constructor(post: (ev: VibeDosWorkerEvent, transfer?: Transferable[]) => void) {
 		this.post = post;
 	}
 
@@ -241,6 +242,7 @@ export class VibeDosWorkerRuntime {
 				this.machine = new VibeDosMachine({ memoryBuffer: bufs.ramBuffer });
 				this.bridge = new SharedControlBridge(bufs.controlBuffer, bufs.videoBuffer);
 				this.lastMouseSeq = 0;
+				this.hasPublishedFrame = false;
 				this.bridge.setState(WORKER_STATE_IDLE, 0);
 				this.post({ type: 'ready', isShared: bufs.isShared });
 				return;
@@ -289,7 +291,7 @@ export class VibeDosWorkerRuntime {
 			}
 
 			case 'step': {
-				this.runTick(cmd.cycles ?? 50000);
+				this.runTick(cmd.cycles ?? 50000, true);
 				return;
 			}
 
@@ -297,7 +299,7 @@ export class VibeDosWorkerRuntime {
 				this.stopLoop();
 				const cycles = cmd.cyclesPerTick ?? 50000;
 				this.bridge?.setState(WORKER_STATE_RUNNING);
-				this.timer = setInterval(() => this.runTick(cycles), 16);
+				this.timer = setInterval(() => this.runTick(cycles, false), 16);
 				return;
 			}
 
@@ -323,12 +325,10 @@ export class VibeDosWorkerRuntime {
 		}
 	}
 
-	private runTick(cycles: number): void {
+	private runTick(cycles: number, forcePublish = false): void {
 		if (!this.machine || !this.bridge) return;
 		this.drainSharedInputs();
 		const res = this.machine.stepFrame(cycles);
-		const frame = this.machine.getVideoFrame(this.bridge.isShared ? this.bridge.videoBytes : undefined);
-		const seq = this.bridge.publishFrame(frame);
 
 		if (res.terminated) {
 			this.stopLoop();
@@ -339,18 +339,52 @@ export class VibeDosWorkerRuntime {
 			this.bridge.setState(WORKER_STATE_RUNNING);
 		}
 
-		// Only copy RGBA over postMessage when not backed by SharedArrayBuffer.
-		this.post({
-			type: 'frame',
-			seq,
-			width: frame.width,
-			height: frame.height,
-			mode: frame.mode,
-			halted: res.halted,
-			terminated: res.terminated,
-			exitCode: res.exitCode,
-			rgba: this.bridge.isShared ? undefined : new Uint8ClampedArray(frame.rgba),
-		});
+		const mustPublish = forcePublish || !this.hasPublishedFrame || res.terminated;
+		if (!mustPublish && !this.machine.isVideoDirty()) return;
+		const forceFull = mustPublish || !this.bridge.isShared;
+		const rendered = this.machine.renderDirtyFrame(
+			this.bridge.isShared ? this.bridge.videoBytes : undefined,
+			forceFull
+		);
+		if (!rendered && !mustPublish) return;
+
+		const frame = rendered
+			? rendered.frame
+			: this.machine.getVideoFrame(this.bridge.isShared ? this.bridge.videoBytes : undefined);
+		const dirtyY0 = rendered ? rendered.dirtyY0 : 0;
+		const dirtyY1 = rendered ? rendered.dirtyY1 : frame.height;
+		const seq = this.bridge.publishFrame(frame, dirtyY0, dirtyY1);
+		this.hasPublishedFrame = true;
+
+		// Transfer RGBA buffer zero-copy when not backed by SharedArrayBuffer.
+		if (this.bridge.isShared) {
+			this.post({
+				type: 'frame',
+				seq,
+				width: frame.width,
+				height: frame.height,
+				mode: frame.mode,
+				halted: res.halted,
+				terminated: res.terminated,
+				exitCode: res.exitCode,
+			});
+		} else {
+			const copy = new Uint8ClampedArray(frame.rgba);
+			this.post(
+				{
+					type: 'frame',
+					seq,
+					width: frame.width,
+					height: frame.height,
+					mode: frame.mode,
+					halted: res.halted,
+					terminated: res.terminated,
+					exitCode: res.exitCode,
+					rgba: copy,
+				},
+				[copy.buffer]
+			);
+		}
 	}
 
 	private stopLoop(): void {
@@ -368,9 +402,11 @@ if (
 	typeof (globalThis as { document?: unknown }).document === 'undefined'
 ) {
 	const workerScope = globalThis as unknown as {
-		postMessage: (msg: VibeDosWorkerEvent) => void;
+		postMessage: (msg: VibeDosWorkerEvent, transfer?: Transferable[]) => void;
 		onmessage: ((ev: { data: VibeDosWorkerCommand }) => void) | null;
 	};
-	const runtime = new VibeDosWorkerRuntime((ev) => workerScope.postMessage(ev));
+	const runtime = new VibeDosWorkerRuntime((ev, transfer) =>
+		transfer && transfer.length > 0 ? workerScope.postMessage(ev, transfer) : workerScope.postMessage(ev)
+	);
 	workerScope.onmessage = (ev) => runtime.handleCommand(ev.data);
 }

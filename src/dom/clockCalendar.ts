@@ -247,7 +247,9 @@ export const attachClockCalendar = (clock: HTMLElement): (() => void) => {
 
 		renderGrid();
 		updateLiveTime();
-		tickTimer = window.setInterval(updateLiveTime, 1000);
+		tickTimer = window.setInterval(() => {
+			if (!document.hidden) updateLiveTime();
+		}, 1000);
 
 		popup = el;
 		document.body.append(el);
@@ -276,12 +278,36 @@ export const attachClockCalendar = (clock: HTMLElement): (() => void) => {
 		}
 	};
 
-	clock.addEventListener('click', toggle);
+	let handledByPointerDown = false;
+	const onClockPointerDown = (event: PointerEvent): void => {
+		if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+		handledByPointerDown = true;
+		toggle(event);
+	};
+	const onClockClick = (event: MouseEvent): void => {
+		if (handledByPointerDown) {
+			handledByPointerDown = false;
+			if (event.detail > 0) {
+				event.stopPropagation();
+				return;
+			}
+		}
+		toggle(event);
+	};
+	const onClockPointerCancel = (): void => {
+		handledByPointerDown = false;
+	};
+
+	clock.addEventListener('pointerdown', onClockPointerDown);
+	clock.addEventListener('click', onClockClick);
+	clock.addEventListener('pointercancel', onClockPointerCancel);
 	clock.addEventListener('keydown', onClockKey);
 
 	return () => {
 		close();
-		clock.removeEventListener('click', toggle);
+		clock.removeEventListener('pointerdown', onClockPointerDown);
+		clock.removeEventListener('click', onClockClick);
+		clock.removeEventListener('pointercancel', onClockPointerCancel);
 		clock.removeEventListener('keydown', onClockKey);
 		delete clock.dataset.calendarAttached;
 	};

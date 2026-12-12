@@ -68,10 +68,18 @@ pub fn detect_geometry(bytes: u64, drive: u8) -> Geometry {
 	g(total.div_ceil(heads * spt).clamp(1, 1024), heads, spt, 0)
 }
 
-/// Sector data of a disk: the base image and the guest's copy-on-write sectors.
+/// Sector data of a disk: the base image, copy-on-write overlay, and a sequential
+/// read-ahead buffer that absorbs contiguous boot-loader / kernel reads in one source fetch.
 pub struct DiskData {
 	pub source: Box<dyn SectorSource>,
 	pub overlay: HashMap<u64, [u8; 512]>,
+	ra_start_lba: u64,
+	ra_sectors: u32,
+	ra_buf: Vec<u8>,
+	last_read_end_lba: u64,
+	seq_hits: u32,
+	pub readahead_hits: u64,
+	pub readahead_fills: u64,
 }
 
 /// A BIOS drive. Clones share one DiskData, because vibeDos hands the same block device
@@ -90,7 +98,23 @@ impl Disk {
 	pub fn new(source: Box<dyn SectorSource>, drive: u8, read_only: bool) -> Disk {
 		let size = source.size_bytes();
 		let geometry = detect_geometry(size, drive);
-		Disk { data: Arc::new(Mutex::new(DiskData { source, overlay: HashMap::new() })), geometry, sector_size: 512, read_only, size }
+		Disk {
+			data: Arc::new(Mutex::new(DiskData {
+				source,
+				overlay: HashMap::new(),
+				ra_start_lba: 0,
+				ra_sectors: 0,
+				ra_buf: Vec::new(),
+				last_read_end_lba: u64::MAX,
+				seq_hits: 0,
+				readahead_hits: 0,
+				readahead_fills: 0,
+			})),
+			geometry,
+			sector_size: 512,
+			read_only,
+			size,
+		}
 	}
 
 	fn lock(&self) -> std::sync::MutexGuard<'_, DiskData> {
@@ -104,8 +128,52 @@ impl Disk {
 
 	pub fn read_sectors(&mut self, lba: u64, count: u32, buf: &mut [u8]) {
 		let n = count as usize * 512;
-		let mut d = self.lock();
-		d.source.read_at(lba * 512, &mut buf[..n]);
+		if n == 0 {
+			return;
+		}
+		let mut guard = self.lock();
+		let d = &mut *guard;
+		let end_lba = lba.saturating_add(count as u64);
+		let total_sectors = self.size.div_ceil(512);
+		let ra_end = d.ra_start_lba.saturating_add(d.ra_sectors as u64);
+
+		if d.ra_sectors > 0 && lba >= d.ra_start_lba && end_lba <= ra_end {
+			let off = (lba - d.ra_start_lba) as usize * 512;
+			buf[..n].copy_from_slice(&d.ra_buf[off..off + n]);
+			d.readahead_hits += 1;
+			d.last_read_end_lba = end_lba;
+		} else {
+			let is_seq = d.last_read_end_lba != u64::MAX
+				&& lba >= d.last_read_end_lba
+				&& lba <= d.last_read_end_lba.saturating_add(8);
+			if is_seq {
+				d.seq_hits = d.seq_hits.saturating_add(1);
+			} else {
+				d.seq_hits = 0;
+			}
+			d.last_read_end_lba = end_lba;
+
+			// On sequential boot reads (bootmgr/ntldr/ntoskrnl), prefetch a contiguous window
+			// (32 KiB -> 128 KiB -> 256 KiB) in one source fetch so follow-up reads hit RAM.
+			if is_seq && count <= 256 && lba < total_sectors {
+				let shift = d.seq_hits.min(2);
+				let target = (count.max(64) << shift).min(512);
+				let avail = total_sectors.saturating_sub(lba).min(target as u64) as u32;
+				let fetch_sectors = avail.max(count);
+				let fetch_bytes = fetch_sectors as usize * 512;
+				if d.ra_buf.len() < fetch_bytes {
+					d.ra_buf.resize(fetch_bytes, 0);
+				}
+				d.source.read_at(lba * 512, &mut d.ra_buf[..fetch_bytes]);
+				d.ra_start_lba = lba;
+				d.ra_sectors = fetch_sectors;
+				d.readahead_fills += 1;
+				buf[..n].copy_from_slice(&d.ra_buf[..n]);
+			} else {
+				d.source.read_at(lba * 512, &mut buf[..n]);
+			}
+		}
+
 		if !d.overlay.is_empty() {
 			for i in 0..count as u64 {
 				if let Some(s) = d.overlay.get(&(lba + i)) {
@@ -117,12 +185,26 @@ impl Disk {
 	}
 
 	pub fn write_sectors(&mut self, lba: u64, data: &[u8]) {
-		let mut d = self.lock();
+		let mut guard = self.lock();
+		let d = &mut *guard;
+		let ra_start = d.ra_start_lba;
+		let ra_end = ra_start.saturating_add(d.ra_sectors as u64);
 		for (i, chunk) in data.chunks(512).enumerate() {
+			let cur_lba = lba + i as u64;
 			let mut s = [0u8; 512];
 			s[..chunk.len()].copy_from_slice(chunk);
-			d.overlay.insert(lba + i as u64, s);
+			if d.ra_sectors > 0 && cur_lba >= ra_start && cur_lba < ra_end {
+				let off = (cur_lba - ra_start) as usize * 512;
+				d.ra_buf[off..off + 512].copy_from_slice(&s);
+			}
+			d.overlay.insert(cur_lba, s);
 		}
+	}
+
+	/// Sequential read-ahead counters: (hits served from cache, source prefetch fills).
+	pub fn readahead_stats(&self) -> (u64, u64) {
+		let d = self.lock();
+		(d.readahead_hits, d.readahead_fills)
 	}
 
 	/// The guest-written sectors, sorted by LBA.
@@ -145,5 +227,60 @@ impl Disk {
 				self.write_sectors(lba, &data);
 			}
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::sync::atomic::{AtomicUsize, Ordering};
+
+	struct CountingSource {
+		inner: Vec<u8>,
+		reads: Arc<AtomicUsize>,
+	}
+
+	impl SectorSource for CountingSource {
+		fn size_bytes(&self) -> u64 {
+			self.inner.len() as u64
+		}
+		fn read_at(&mut self, off: u64, buf: &mut [u8]) {
+			self.reads.fetch_add(1, Ordering::Relaxed);
+			let o = (off as usize).min(self.inner.len());
+			let n = buf.len().min(self.inner.len() - o);
+			buf[..n].copy_from_slice(&self.inner[o..o + n]);
+			buf[n..].fill(0);
+		}
+	}
+
+	#[test]
+	fn sequential_readahead_batches_source_reads_and_stays_coherent_on_writes() {
+		let mut img = vec![0u8; 512 * 512];
+		for (i, b) in img.iter_mut().enumerate() {
+			*b = (i.wrapping_mul(17) ^ 0x3C) as u8;
+		}
+		let reads = Arc::new(AtomicUsize::new(0));
+		let src = CountingSource { inner: img.clone(), reads: Arc::clone(&reads) };
+		let mut disk = Disk::new(Box::new(src), 0x80, false);
+
+		// 32 sequential 4-sector reads (128 sectors = 64 KiB).
+		let mut buf = [0u8; 4 * 512];
+		for i in 0..32u64 {
+			let lba = i * 4;
+			disk.read_sectors(lba, 4, &mut buf);
+			let off = lba as usize * 512;
+			assert_eq!(&buf[..], &img[off..off + 4 * 512]);
+		}
+		let (hits, fills) = disk.readahead_stats();
+		assert!(hits >= 28, "expected >= 28 readahead hits, got {}", hits);
+		assert!(fills >= 1, "expected >= 1 readahead fill, got {}", fills);
+		assert!(reads.load(Ordering::Relaxed) <= 3, "expected <= 3 underlying reads, got {}", reads.load(Ordering::Relaxed));
+
+		// Write into the cached read-ahead window and verify immediate coherency.
+		let patch = [0xA5u8; 512];
+		disk.write_sectors(20, &patch);
+		let mut check = [0u8; 512];
+		disk.read_sectors(20, 1, &mut check);
+		assert_eq!(&check[..], &patch[..]);
 	}
 }

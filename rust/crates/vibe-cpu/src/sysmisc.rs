@@ -631,7 +631,11 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			Cpuid => {
 				let leaf = self.gget(RAX, 32) as u32;
 				let sub = self.gget(RCX, 32) as u32;
-				let [a, b, c, d] = crate::cpuid::query(self.cpu, leaf, sub);
+				let [a, b, c, d] = if (0x4000_0000..=0x4000_00FF).contains(&leaf) {
+					self.bus.cpuid(leaf, sub).unwrap_or_else(|| crate::cpuid::query(self.cpu, leaf, sub))
+				} else {
+					crate::cpuid::query(self.cpu, leaf, sub)
+				};
 				self.gset(RAX, 32, a as u64);
 				self.gset(RBX, 32, b as u64);
 				self.gset(RCX, 32, c as u64);

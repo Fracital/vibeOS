@@ -28,6 +28,10 @@ use crate::device::{DevCtx, Device, IrqEvent, IrqSink, PhysMem};
 use crate::disk::Disk;
 use crate::guest_windows::Root;
 use crate::hpet::{Hpet, HPET_BASE, HPET_SIZE};
+use crate::hyperv::{
+	DEFAULT_HV_TSC_FREQ_HZ, HV_PAGE_SIZE, HV_X64_MSR_APIC_ASSIST_PAGE, HV_X64_MSR_REFERENCE_TSC,
+	HV_X64_MSR_TIME_REF_COUNT, HvApicAssistPage, HvApicOp, HvRefTscPage, HyperV,
+};
 use crate::ide::{DriveOptions, IdeController};
 use crate::memory::Chipset;
 use crate::mouse::{ModernCursorShape, MouseEngine, MouseTargets, MouseTransport};
@@ -67,6 +71,10 @@ pub struct Hw {
 	pub ioapic: IoApic,
 	pub hpet: Hpet,
 	pub acpi_pm: AcpiPm,
+	/// Hyper-V TLFS enlightenments (CPUID 0x40000000..0x40000005, synthetic MSRs).
+	pub hyperv: HyperV,
+	/// Hyper-V reference TSC page (HV_X64_MSR_REFERENCE_TSC = 0x40000021).
+	pub hv_ref_tsc: HvRefTscPage,
 	/// COM1 Microsoft Serial Mouse (0x3F8-0x3FF, IRQ 4) for Windows 1.0/2.0/3.1/DOS.
 	pub serial_mouse: SerialMouse,
 	/// Microsoft Bus/InPort Mouse (0x23C-0x23F, IRQ 5).
@@ -731,6 +739,14 @@ impl Bus for Hw {
 	}
 
 	fn io_read(&mut self, port: u16, size: u8) -> u32 {
+		// ISA POST / I/O delay ports (0x80, 0xE9, 0xED): zero-cost no-op fast path.
+		if matches!(port, 0x80 | 0xE9 | 0xED) {
+			return match size {
+				1 => 0xFF,
+				2 => 0xFFFF,
+				_ => 0xFFFF_FFFF,
+			};
+		}
 		if PciBus::owns_port(port) {
 			return self.pci.io_read(port, size);
 		}
@@ -754,6 +770,10 @@ impl Bus for Hw {
 	}
 
 	fn io_write(&mut self, port: u16, size: u8, value: u32) {
+		// ISA POST / I/O delay ports (0x80, 0xE9, 0xED): zero-cost no-op fast path.
+		if matches!(port, 0x80 | 0xE9 | 0xED) {
+			return;
+		}
 		if PciBus::owns_port(port) {
 			self.pci.io_write(port, size, value);
 			self.after_device_write();
@@ -805,6 +825,91 @@ impl Bus for Board {
 	}
 	fn io_write(&mut self, port: u16, size: u8, value: u32) {
 		self.hw.io_write(port, size, value)
+	}
+	fn cpuid(&mut self, leaf: u32, _sub: u32) -> Option<[u32; 4]> {
+		self.hw.hyperv.cpuid(leaf)
+	}
+	fn msr_read(&mut self, idx: u32) -> Option<u64> {
+		if (0x800..=0x83F).contains(&idx) {
+			let reg = (idx - 0x800) << 4;
+			if reg == 0x300 {
+				let lo = self.hw.lapic.read32(0x300) as u64;
+				let hi = self.hw.lapic.read32(0x310) as u64;
+				return Some(lo | (hi << 32));
+			}
+			return Some(self.hw.lapic.read32(reg) as u64);
+		}
+		if idx == HV_X64_MSR_TIME_REF_COUNT {
+			let (lo, hi) = self.hw.hyperv.read_time_ref_count_ns(self.hw.now_ns);
+			return Some(lo as u64 | ((hi as u64) << 32));
+		}
+		if idx == HV_X64_MSR_REFERENCE_TSC {
+			let (lo, hi) = self.hw.hv_ref_tsc.read_msr();
+			return Some(lo as u64 | ((hi as u64) << 32));
+		}
+		if idx == HV_X64_MSR_APIC_ASSIST_PAGE {
+			let (lo, hi) = self.hw.lapic.assist.as_ref().map(|a| a.read_msr()).unwrap_or((0, 0));
+			return Some(lo as u64 | ((hi as u64) << 32));
+		}
+		if (0x4000_0000..=0x4000_00FF).contains(&idx) {
+			let tpr = self.hw.lapic.read32(0x080);
+			let vp_idx = self.hw.lapic.apic_id;
+			let now_ms = self.hw.now_ns as f64 / 1e6;
+			if let Some((lo, hi)) = self.hw.hyperv.read_msr(idx, vp_idx, 0, now_ms, Some(tpr)) {
+				return Some(lo as u64 | ((hi as u64) << 32));
+			}
+		}
+		None
+	}
+	fn msr_write(&mut self, idx: u32, value: u64) -> bool {
+		let lo = value as u32;
+		let hi = (value >> 32) as u32;
+		if (0x800..=0x83F).contains(&idx) {
+			let reg = (idx - 0x800) << 4;
+			if reg == 0x300 {
+				self.hw.lapic.write32(&mut self.hw.ram, 0x310, hi);
+				self.hw.lapic.write32(&mut self.hw.ram, 0x300, lo);
+			} else {
+				self.hw.lapic.write32(&mut self.hw.ram, reg, lo);
+			}
+			self.hw.service();
+			return true;
+		}
+		if idx == HV_X64_MSR_REFERENCE_TSC {
+			self.hw.hv_ref_tsc.write_msr(lo, hi, Some(&mut self.hw.ram));
+			if self.hw.hv_ref_tsc.enabled {
+				let gpa = self.hw.hv_ref_tsc.gpa;
+				self.hw.note_code_write(gpa, HV_PAGE_SIZE);
+			}
+			return true;
+		}
+		if idx == HV_X64_MSR_APIC_ASSIST_PAGE {
+			let assist = self.hw.lapic.assist.get_or_insert_with(HvApicAssistPage::default);
+			assist.write_msr(lo, hi, Some(&mut self.hw.ram));
+			if assist.enabled {
+				let gpa = assist.gpa;
+				self.hw.note_code_write(gpa, HV_PAGE_SIZE);
+			}
+			return true;
+		}
+		if (0x4000_0000..=0x4000_00FF).contains(&idx) && self.hw.hyperv.write_msr(idx, lo, hi) {
+			if !self.hw.hyperv.apic_ops.is_empty() {
+				let ops = std::mem::take(&mut self.hw.hyperv.apic_ops);
+				for op in ops {
+					match op {
+						HvApicOp::Eoi => self.hw.lapic.write32(&mut self.hw.ram, 0x0B0, 0),
+						HvApicOp::IcrWrite(icr_lo, icr_hi) => {
+							self.hw.lapic.write32(&mut self.hw.ram, 0x310, icr_hi);
+							self.hw.lapic.write32(&mut self.hw.ram, 0x300, icr_lo);
+						}
+						HvApicOp::TprWrite(tpr) => self.hw.lapic.write32(&mut self.hw.ram, 0x080, tpr),
+					}
+				}
+				self.hw.service();
+			}
+			return true;
+		}
+		false
 	}
 	fn callback(&mut self, cpu: &mut Cpu, id: u8) -> bool {
 		if id == CB_GUEST_HLE && self.win32k.enabled {
@@ -1210,6 +1315,11 @@ impl Machine {
 			acpi_pm.import(&meta["acpiPm"]);
 		}
 		acpi_pm.read_tick_ns = Some(280.0);
+		let mut hyperv = HyperV::new(Some(cpu_count as f64), Some(cpu_count as f64), true, 0.0);
+		if meta["hyperv"].is_object() {
+			hyperv.import_state(&meta["hyperv"]);
+		}
+		let hv_ref_tsc = HvRefTscPage::new(DEFAULT_HV_TSC_FREQ_HZ as f64, 0);
 		let mut serial_mouse = SerialMouse::default();
 		let serial_explicit = meta["serialMouse"].is_object() && meta["serialMouse"]["mouseAttached"].is_boolean();
 		if meta["serialMouse"].is_object() {
@@ -1282,6 +1392,8 @@ impl Machine {
 			ioapic,
 			hpet,
 			acpi_pm,
+			hyperv,
+			hv_ref_tsc,
 			serial_mouse,
 			inport_mouse,
 			usb_tablet,
@@ -1662,11 +1774,11 @@ impl Machine {
 				self.cpu.sys.halted = false;
 			}
 			if self.cpu.sys.halted && !(self.cpu.interruptible() && self.irq_pending()) {
-				// Warp short HLT timer waits (up to 10 ms, 4 rounds/frame) when not blocked
-				// in BIOS ROM INT 16h keyboard wait, so boot/HAL HLT loops do not stall a frame.
+				// Warp short HLT timer waits (up to 20 ms, 8 rounds/frame) when not blocked
+				// in BIOS ROM INT 16h keyboard wait, so 15.625 ms Windows HAL HLT loops do not stall a frame.
 				let in_bios_kbd_wait = !self.cpu.sys.protected() && self.cpu.seg[CS].selector == 0xF000;
 				let wait = self.halt_wait_ns();
-				if !self.board.hw.powered_off && self.cpu.interruptible() && !in_bios_kbd_wait && warp_rounds < 4 && wait <= 10_000_000.0 {
+				if !self.board.hw.powered_off && self.cpu.interruptible() && !in_bios_kbd_wait && warp_rounds < 8 && wait <= 20_000_000.0 {
 					let wait_ns = wait.ceil().max(1.0) as u64;
 					let pit_wait = self.board.hw.chip.pit.ticks_to_fire();
 					let t = ((wait * PIT_HZ / 1e9).ceil() as i64).clamp(1, pit_wait);
@@ -2310,5 +2422,40 @@ mod tests {
 		m.board.hw.io_write(0x1F7, 1, 0xC8); // READ DMA
 		m.board.hw.io_write(bm, 1, 0x09);    // Start DMA (to memory)
 		assert_eq!(&m.board.hw.ram[dst_addr as usize..dst_addr as usize + 8192], &disk_img[4 * 512..20 * 512]);
+
+		// 4. Hyper-V CPUID leaves and fast-path synthetic MSRs wired through Board.
+		let hv0 = m.board.cpuid(0x4000_0000, 0).expect("HV leaf 0x40000000");
+		assert_eq!(hv0[1], crate::hyperv::HV_VENDOR_EBX);
+		assert_eq!(hv0[2], crate::hyperv::HV_VENDOR_ECX);
+		assert_eq!(hv0[3], crate::hyperv::HV_VENDOR_EDX);
+
+		m.board.hw.now_ns = 123_400;
+		let t0 = m.board.msr_read(HV_X64_MSR_TIME_REF_COUNT).unwrap();
+		assert_eq!(t0, 1234);
+		let t1 = m.board.msr_read(HV_X64_MSR_TIME_REF_COUNT).unwrap();
+		assert_eq!(t1, 1235);
+
+		// Reference TSC page population via HV_X64_MSR_REFERENCE_TSC (0x40000021).
+		let ref_gpa = 0x30000u64;
+		assert!(m.board.msr_write(HV_X64_MSR_REFERENCE_TSC, ref_gpa | 1));
+		assert_eq!(m.board.msr_read(HV_X64_MSR_REFERENCE_TSC), Some(ref_gpa | 1));
+		assert_eq!(m.board.hw.r32(ref_gpa as usize), 1);
+
+		// Fast MSR APIC TPR / EOI / APIC assist page.
+		assert!(m.board.msr_write(crate::hyperv::HV_X64_MSR_TPR, 0x40));
+		assert_eq!(m.board.msr_read(crate::hyperv::HV_X64_MSR_TPR), Some(0x40));
+		assert!(m.board.msr_write(crate::hyperv::HV_X64_MSR_EOI, 0));
+		assert_eq!(m.board.hw.hyperv.eoi_count, 1);
+
+		let assist_gpa = 0x31000u64;
+		assert!(m.board.msr_write(HV_X64_MSR_APIC_ASSIST_PAGE, assist_gpa | 1));
+		assert_eq!(m.board.msr_read(HV_X64_MSR_APIC_ASSIST_PAGE), Some(assist_gpa | 1));
+		assert!(m.board.hw.lapic.assist.as_ref().unwrap().enabled);
+
+		// 5. ISA POST delay port (0x80) is a zero-cost no-op without recording unknown ports.
+		m.board.hw.unknown_ports.clear();
+		m.board.io_write(0x80, 1, 0xAA);
+		assert_eq!(m.board.io_read(0x80, 1), 0xFF);
+		assert!(!m.board.hw.unknown_ports.contains(&0x80));
 	}
 }

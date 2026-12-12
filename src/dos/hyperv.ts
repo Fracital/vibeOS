@@ -60,6 +60,14 @@ export const HV_X64_MSR_EOI = 0x40000070;
 export const HV_X64_MSR_ICR = 0x40000071;
 export const HV_X64_MSR_TPR = 0x40000072;
 export const HV_X64_MSR_APIC_ASSIST_PAGE = 0x40000073;
+export const HV_X64_MSR_STIMER0_CONFIG = 0x400000B0;
+export const HV_X64_MSR_STIMER0_COUNT = 0x400000B1;
+export const HV_X64_MSR_STIMER1_CONFIG = 0x400000B2;
+export const HV_X64_MSR_STIMER1_COUNT = 0x400000B3;
+export const HV_X64_MSR_STIMER2_CONFIG = 0x400000B4;
+export const HV_X64_MSR_STIMER2_COUNT = 0x400000B5;
+export const HV_X64_MSR_STIMER3_CONFIG = 0x400000B6;
+export const HV_X64_MSR_STIMER3_COUNT = 0x400000B7;
 
 export interface HyperVCpuidResult {
 	eax: number;
@@ -113,6 +121,8 @@ export class HyperVEnlightenments {
 	icrHi = 0;
 	tpr = 0;
 	eoiCount = 0;
+	readonly stimerConfig: [bigint, bigint, bigint, bigint] = [0n, 0n, 0n, 0n];
+	readonly stimerCount: [bigint, bigint, bigint, bigint] = [0n, 0n, 0n, 0n];
 
 	private readonly bootTimeMs: number;
 	private lastTimeRefTicks = 0n;
@@ -157,6 +167,8 @@ export class HyperVEnlightenments {
 		this.eoiCount = 0;
 		this.lastTimeRefTicks = 0n;
 		this.timeRefBaseTicks = 0n;
+		this.stimerConfig.fill(0n);
+		this.stimerCount.fill(0n);
 	}
 
 	exportState(): HyperVEnlightenmentsState {
@@ -317,6 +329,22 @@ export class HyperVEnlightenments {
 				return { lo: val >>> 0, hi: 0 };
 			}
 
+			case HV_X64_MSR_STIMER0_CONFIG:
+			case HV_X64_MSR_STIMER0_COUNT:
+			case HV_X64_MSR_STIMER1_CONFIG:
+			case HV_X64_MSR_STIMER1_COUNT:
+			case HV_X64_MSR_STIMER2_CONFIG:
+			case HV_X64_MSR_STIMER2_COUNT:
+			case HV_X64_MSR_STIMER3_CONFIG:
+			case HV_X64_MSR_STIMER3_COUNT: {
+				const idx = ((msrId >>> 0) - HV_X64_MSR_STIMER0_CONFIG) >>> 1;
+				const v = ((msrId & 1) === 0 ? this.stimerConfig[idx] : this.stimerCount[idx]) ?? 0n;
+				return {
+					lo: Number(v & 0xFFFFFFFFn) >>> 0,
+					hi: Number((v >> 32n) & 0xFFFFFFFFn) >>> 0,
+				};
+			}
+
 			default:
 				return null;
 		}
@@ -358,6 +386,24 @@ export class HyperVEnlightenments {
 				this.tpr = low & 0xFF;
 				this.onApicTprWrite?.(this.tpr);
 				return true;
+
+			case HV_X64_MSR_STIMER0_CONFIG:
+			case HV_X64_MSR_STIMER0_COUNT:
+			case HV_X64_MSR_STIMER1_CONFIG:
+			case HV_X64_MSR_STIMER1_COUNT:
+			case HV_X64_MSR_STIMER2_CONFIG:
+			case HV_X64_MSR_STIMER2_COUNT:
+			case HV_X64_MSR_STIMER3_CONFIG:
+			case HV_X64_MSR_STIMER3_COUNT: {
+				const idx = ((msrId >>> 0) - HV_X64_MSR_STIMER0_CONFIG) >>> 1;
+				const val = (BigInt(high) << 32n) | BigInt(low);
+				if ((msrId & 1) === 0) {
+					this.stimerConfig[idx] = val;
+				} else {
+					this.stimerCount[idx] = val;
+				}
+				return true;
+			}
 
 			default:
 				return false;

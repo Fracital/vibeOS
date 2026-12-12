@@ -6,11 +6,43 @@
 //! Byte buffers cross the boundary through hot_alloc and hot_free. docs/HOT_TS_PROFILE.md has
 //! the profiles that picked these functions.
 
+use std::cell::RefCell;
+
 pub mod audio;
 pub mod brotli;
 pub mod dib;
 pub mod gdi;
+pub mod gl;
+pub mod io;
 pub mod mip;
+pub mod win;
+
+thread_local! {
+	static RESULT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn set_result(bytes: Vec<u8>) -> i32 {
+	let len = bytes.len();
+	if len > i32::MAX as usize {
+		return -1;
+	}
+	RESULT_BUF.with(|buf| {
+		*buf.borrow_mut() = bytes;
+	});
+	len as i32
+}
+
+/// Pointer to the byte buffer populated by the most recent hot_* call that returns a length.
+#[unsafe(no_mangle)]
+pub extern "C" fn hot_result_ptr() -> *const u8 {
+	RESULT_BUF.with(|buf| buf.borrow().as_ptr())
+}
+
+/// Byte length of the buffer populated by the most recent hot_* call.
+#[unsafe(no_mangle)]
+pub extern "C" fn hot_result_len() -> usize {
+	RESULT_BUF.with(|buf| buf.borrow().len())
+}
 
 /// A buffer of LEN bytes in linear memory for the caller to fill; release it with hot_free.
 #[unsafe(no_mangle)]

@@ -2119,6 +2119,36 @@ function ensureNtParentDirectories(objectManager: NtObjectManager, ntPath: strin
 	}
 }
 
+/**
+ * Activates a taskbar control immediately on primary pointerdown (avoiding the
+ * 80-150 ms pointerup/click delay) while keeping keyboard Enter/Space and
+ * programmatic .click() support intact without double-firing.
+ */
+function bindInstantActivate(el: HTMLElement, handler: (ev: Event) => void): void {
+	let handledByPointerDown = false;
+	el.addEventListener('pointerdown', (ev: Event) => {
+		const pe = ev as PointerEvent;
+		if (typeof pe.button === 'number' && pe.button !== 0) return;
+		if (pe.ctrlKey || pe.metaKey || pe.shiftKey || pe.altKey) return;
+		handledByPointerDown = true;
+		handler(ev);
+	});
+	el.addEventListener('click', (ev: Event) => {
+		const me = ev as MouseEvent;
+		if (handledByPointerDown) {
+			handledByPointerDown = false;
+			if (typeof me.detail !== 'number' || me.detail > 0) {
+				if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+				return;
+			}
+		}
+		handler(ev);
+	});
+	el.addEventListener('pointercancel', () => {
+		handledByPointerDown = false;
+	});
+}
+
 function estimateDaemonWorkingSetBytes(imageName: string, svchostMemKb?: number): number {
 	if (svchostMemKb !== undefined) return svchostMemKb * 1024;
 	switch (imageName.toLowerCase()) {
@@ -2936,7 +2966,11 @@ export class KernelDesktopSession {
 		this.closeWin11Widgets();
 		if (this.searchFlyoutEl) this.searchFlyoutEl.hidden = true;
 		this.startMenuOpen = true;
-		if (this.startMenuEl) this.startMenuEl.hidden = false;
+		if (this.startMenuEl) {
+			this.startMenuEl.hidden = false;
+			this.startMenuEl.classList.add('start-menu--open');
+			this.startMenuEl.setAttribute('data-open', 'true');
+		}
 		if (this.startButtonEl) {
 			this.startButtonEl.classList.add('is-open');
 			this.startButtonEl.setAttribute('aria-expanded', 'true');
@@ -2952,7 +2986,11 @@ export class KernelDesktopSession {
 			}
 			this.openSubmenuWraps.clear();
 		}
-		if (this.startMenuEl) this.startMenuEl.hidden = true;
+		if (this.startMenuEl) {
+			this.startMenuEl.hidden = true;
+			this.startMenuEl.classList.remove('start-menu--open');
+			this.startMenuEl.setAttribute('data-open', 'false');
+		}
 		if (this.startButtonEl) {
 			this.startButtonEl.classList.remove('is-open');
 			this.startButtonEl.setAttribute('aria-expanded', 'false');
@@ -3399,8 +3437,8 @@ export class KernelDesktopSession {
 			startBtn.append(startIcon, startLabel);
 		}
 
-		startBtn.addEventListener('click', (ev) => {
-			ev.stopPropagation();
+		bindInstantActivate(startBtn, (ev) => {
+			if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
 			this.toggleStartMenu();
 		});
 
@@ -3424,8 +3462,8 @@ export class KernelDesktopSession {
 				createIconImg(realCommonIcon('search'), 'w32-kdesk-fluent-icon', ''),
 				Object.assign(document.createElement('span'), { textContent: 'Search' }),
 			);
-			searchPill.addEventListener('click', (ev) => {
-				ev.stopPropagation();
+			bindInstantActivate(searchPill, (ev) => {
+				if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
 				this.toggleWin11Search();
 			});
 			centerDock.appendChild(searchPill);
@@ -3438,7 +3476,7 @@ export class KernelDesktopSession {
 			taskViewBtn.appendChild(
 				createIconImg(realCommonIcon('task-view'), 'w32-kdesk-fluent-icon', 'Task View'),
 			);
-			taskViewBtn.addEventListener('click', () => this.launchApp('win2k-taskmgr'));
+			bindInstantActivate(taskViewBtn, () => this.launchApp('win2k-taskmgr'));
 			centerDock.appendChild(taskViewBtn);
 
 			// Widgets (WebView2 Widgets Board)
@@ -3448,8 +3486,8 @@ export class KernelDesktopSession {
 			widgetsBtn.dataset.role = 'win11-widgets-trigger';
 			widgetsBtn.title = 'Widgets';
 			widgetsBtn.appendChild(createIconImg(modernFluentIcon('grid'), 'w32-kdesk-fluent-icon', 'Widgets'));
-			widgetsBtn.addEventListener('click', (ev) => {
-				ev.stopPropagation();
+			bindInstantActivate(widgetsBtn, (ev) => {
+				if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
 				this.toggleWin11Widgets();
 			});
 			centerDock.appendChild(widgetsBtn);
@@ -3462,7 +3500,7 @@ export class KernelDesktopSession {
 					pBtn.className = 'w32-kdesk-superbar-btn';
 					pBtn.title = item.label;
 					pBtn.appendChild(createIconImg(item.iconUrl, 'w32-kdesk-superbar-icon', item.label));
-					pBtn.addEventListener('click', () => this.launchApp(item.appId));
+					bindInstantActivate(pBtn, () => this.launchApp(item.appId));
 					centerDock.appendChild(pBtn);
 				}
 			}
@@ -3522,7 +3560,7 @@ export class KernelDesktopSession {
 				taskViewBtn.appendChild(
 					createIconImg(modernFluentIcon('window-multiple'), 'w32-kdesk-fluent-icon', 'Task View'),
 				);
-				taskViewBtn.addEventListener('click', () => this.launchApp('win2k-taskmgr'));
+				bindInstantActivate(taskViewBtn, () => this.launchApp('win2k-taskmgr'));
 				taskbar.appendChild(taskViewBtn);
 			}
 
@@ -3536,7 +3574,7 @@ export class KernelDesktopSession {
 					qBtn.className = 'w32-kdesk-qlbtn';
 					qBtn.title = item.label;
 					qBtn.appendChild(createIconImg(item.iconUrl, '', item.label));
-					qBtn.addEventListener('click', () => this.launchApp(item.appId));
+					bindInstantActivate(qBtn, () => this.launchApp(item.appId));
 					ql.appendChild(qBtn);
 				}
 				taskbar.appendChild(ql);
@@ -3552,7 +3590,7 @@ export class KernelDesktopSession {
 					pBtn.className = 'w32-kdesk-superbar-btn';
 					pBtn.title = item.label;
 					pBtn.appendChild(createIconImg(item.iconUrl, 'w32-kdesk-superbar-icon', item.label));
-					pBtn.addEventListener('click', () => this.launchApp(item.appId));
+					bindInstantActivate(pBtn, () => this.launchApp(item.appId));
 					pinned.appendChild(pBtn);
 				}
 				taskbar.appendChild(pinned);
@@ -3605,8 +3643,8 @@ export class KernelDesktopSession {
 			peek.addEventListener('mouseleave', () => {
 				if (theme.chromeStyle === 'aero7') this.setAeroPeek(false);
 			});
-			peek.addEventListener('click', (ev) => {
-				ev.stopPropagation();
+			bindInstantActivate(peek, (ev) => {
+				if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
 				this.toggleShowDesktop();
 			});
 			taskbar.appendChild(peek);
@@ -3665,6 +3703,7 @@ export class KernelDesktopSession {
 		this.iconsEl = iconsGrid;
 		this.marqueeEl = marquee;
 		this.dialogHostEl = dialogHost;
+		startMenu.setAttribute('data-open', 'false');
 		this.startMenuEl = startMenu;
 		this.startButtonEl = startBtn;
 		this.tasksEl = tasks;
@@ -5985,7 +6024,10 @@ html, body {
 					iconUrl: nextIconUrl,
 				};
 				const record = rec;
-				btn.addEventListener('click', () => record.task.onFocus?.());
+				bindInstantActivate(btn, () => {
+					this.closeStartMenu();
+					record.task.onFocus?.();
+				});
 				btn.addEventListener('contextmenu', (ev) => {
 					const curTask = record.task;
 					if (!curTask.onClose && typeof curTask.hwnd !== 'number') return;

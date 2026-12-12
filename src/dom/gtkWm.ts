@@ -447,12 +447,18 @@ class GtkWmRuntime {
 		// broadwayd answers synchronously inside the writes wrapped above; the
 		// timer only covers bytes that arrive some other way
 		this.timer = window.setInterval(() => {
+			if (document.hidden) return;
 			this.drain();
 			// the registry only reports on change, and a panel menu is an
 			// unlisted temp surface that never changes it, so re-request while
 			// one is up to keep the keyboard on the panel
 			if (this.panelPopupOpen()) this.request(requestWatchToplevels, [1]);
 		}, 250);
+		const onVisibility = () => {
+			if (!document.hidden && !this.detached) this.drain();
+		};
+		document.addEventListener('visibilitychange', onVisibility);
+		this.restores.push(() => document.removeEventListener('visibilitychange', onVisibility));
 		page.addEventListener('pagehide', () => this.detach());
 	}
 

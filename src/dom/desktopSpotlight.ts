@@ -817,6 +817,7 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 				stopFrameWatch();
 				return;
 			}
+			if (document.hidden) return;
 			if (hasRenderedCreative()) markFilled();
 		}, 1000);
 

@@ -27,6 +27,32 @@ export const GUEST_DISPLAY_MIN_HEIGHT = 200;
 export const GUEST_DISPLAY_MAX_WIDTH = 2560;
 export const GUEST_DISPLAY_MAX_HEIGHT = 1600;
 
+/**
+ * Returns the bottom taskbar strip height (in guest pixels) to preserve opaque
+ * during Seamless Mode wallpaper masking for each Windows/ReactOS era.
+ * Pre-taskbar shells (Windows 1.x/2.x/3.x, NT 3.1/3.51) return 0 so no phantom
+ * bar is left at the bottom of the host desktop.
+ */
+export function getSeamlessTaskbarHeightPx(osFamily: string, vmIdentity = ''): number {
+	const id = vmIdentity.toLowerCase();
+	if (
+		osFamily === 'win31' ||
+		/win101|win203|win30|win31|winnt31|winnt35|windows ?(?:1\.0|2\.0|3\.0|3\.1|nt ?3\.)/.test(id)
+	) {
+		return 0;
+	}
+	if (osFamily === 'win11' || /tiny11|windows ?11/.test(id)) {
+		return 52;
+	}
+	if (osFamily === 'win7' || osFamily === 'win81' || osFamily === 'win10' || /tiny7|tiny81|tiny10|windows ?(?:7|8\.1|10)/.test(id)) {
+		return 44;
+	}
+	if (osFamily === 'win95' || osFamily === 'win98' || osFamily === 'win2k' || osFamily === 'reactos') {
+		return 36;
+	}
+	return 0;
+}
+
 export type SeamlessOverlayMode = 'mask' | 'full';
 export type SeamlessGeometryMode = 'dynamic-1to1' | 'fixed-centered';
 

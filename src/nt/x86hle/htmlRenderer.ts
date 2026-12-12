@@ -751,7 +751,7 @@ const RENDERER_CSS = `
 	font-size: 11px;
 	user-select: none;
 	overflow: hidden;
-	contain: layout style;
+	contain: layout style paint;
 	will-change: transform, opacity;
 	transform: translate3d(0, 0, 0);
 	opacity: 1;
@@ -763,14 +763,15 @@ const RENDERER_CSS = `
 .w32-start-menu.w32-sm-win10,
 .w32-start-menu.w32-sm-win11 {
 	transition:
-		transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
-		opacity 110ms ease-out,
+		transform 100ms cubic-bezier(0.2, 0, 0, 1),
+		opacity 95ms cubic-bezier(0.2, 0, 0, 1),
 		visibility 0s linear 0s;
 }
 .w32-start-menu.w32-sm-classic {
 	transition: none;
 }
-.w32-start-menu.w32-sm-hidden {
+.w32-start-menu.w32-sm-hidden,
+.w32-start-menu[data-open="false"] {
 	display: block !important;
 	visibility: hidden !important;
 	opacity: 0 !important;
@@ -778,28 +779,67 @@ const RENDERER_CSS = `
 	backdrop-filter: none !important;
 	-webkit-backdrop-filter: none !important;
 }
+.w32-start-menu.start-menu--open,
+.w32-start-menu[data-open="true"] {
+	visibility: visible;
+	opacity: 1;
+	pointer-events: auto;
+}
 .w32-start-menu.w32-sm-xp.w32-sm-hidden,
+.w32-start-menu.w32-sm-xp[data-open="false"],
 .w32-start-menu.w32-sm-aero.w32-sm-hidden,
+.w32-start-menu.w32-sm-aero[data-open="false"],
 .w32-start-menu.w32-sm-win10.w32-sm-hidden,
-.w32-start-menu.w32-sm-win11.w32-sm-hidden {
+.w32-start-menu.w32-sm-win10[data-open="false"] {
 	transform: translate3d(0, 12px, 0);
 	transition:
-		transform 90ms ease-in,
-		opacity 90ms ease-in,
-		visibility 0s linear 90ms;
+		transform 75ms cubic-bezier(0.4, 0, 1, 1),
+		opacity 75ms cubic-bezier(0.4, 0, 1, 1),
+		visibility 0s linear 75ms;
 }
-.w32-start-menu.w32-sm-win81.w32-sm-hidden {
+.w32-start-menu.w32-sm-win81.w32-sm-hidden,
+.w32-start-menu.w32-sm-win81[data-open="false"] {
 	transform: translate3d(0, 10px, 0) scale(0.985);
 	transition:
-		transform 90ms ease-in,
-		opacity 90ms ease-in,
-		visibility 0s linear 90ms;
+		transform 75ms cubic-bezier(0.4, 0, 1, 1),
+		opacity 75ms cubic-bezier(0.4, 0, 1, 1),
+		visibility 0s linear 75ms;
+}
+.w32-start-menu.w32-sm-win11 {
+	left: 50%;
+	transform: translate3d(-50%, 0, 0) scale(1);
+}
+.w32-start-menu.w32-sm-win11.w32-sm-hidden,
+.w32-start-menu.w32-sm-win11[data-open="false"] {
+	transform: translate3d(-50%, 14px, 0) scale(0.985);
+	transition:
+		transform 75ms cubic-bezier(0.4, 0, 1, 1),
+		opacity 75ms cubic-bezier(0.4, 0, 1, 1),
+		visibility 0s linear 75ms;
 }
 .w32-start-menu.w32-sm-classic.w32-sm-hidden,
+.w32-start-menu.w32-sm-classic[data-open="false"],
 .w32-start-menu.w32-sm-win81.w32-sm-hidden,
+.w32-start-menu.w32-sm-win81[data-open="false"],
 .w32-start-menu.w32-sm-win10.w32-sm-hidden,
-.w32-start-menu.w32-sm-win11.w32-sm-hidden {
+.w32-start-menu.w32-sm-win10[data-open="false"],
+.w32-start-menu.w32-sm-win11.w32-sm-hidden,
+.w32-start-menu.w32-sm-win11[data-open="false"] {
 	display: flex !important;
+}
+@media (prefers-reduced-motion: reduce) {
+	.w32-start-menu,
+	.w32-start-menu.w32-sm-hidden,
+	.w32-start-menu[data-open="false"],
+	.w32-shell-start-btn,
+	.w32-shell-start-btn::before,
+	.w32-shell-start-btn::after,
+	.w32-tb-win81-start,
+	.w32-tb-win11-btn,
+	.w32-sm-win81-tile {
+		transition: none !important;
+		animation: none !important;
+	}
 }
 .w32-tray-flyout.w32-flyout-hidden {
 	display: none !important;
@@ -1265,7 +1305,8 @@ const RENDERER_CSS = `
 	color: #ffffff;
 	font: inherit;
 	cursor: pointer;
-	transition: border-color 90ms ease, transform 90ms ease, filter 90ms ease;
+	will-change: transform;
+	transition: transform 90ms ease, opacity 90ms ease;
 }
 .w32-sm-win81-tile.w32-tile-wide {
 	grid-column: span 2;
@@ -1714,6 +1755,7 @@ const RENDERER_CSS = `
 	contain: layout style;
 	isolation: isolate;
 	transform: translateZ(0);
+	touch-action: manipulation;
 }
 .w32-desktop[data-w32-os="winxp"] .w32-window.w32-shell-taskbar > .w32-client,
 .w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar > .w32-client,
@@ -1822,7 +1864,7 @@ const RENDERER_CSS = `
 	background: rgba(255, 255, 255, 0.16);
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 90ms ease-out;
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
 	will-change: opacity;
 }
 .w32-desktop[data-w32-os="winxp"] .w32-window.w32-shell-taskbar .w32-shell-start-btn:hover:not(:disabled)::after {
@@ -1898,7 +1940,8 @@ const RENDERER_CSS = `
 	cursor: pointer;
 	z-index: 30;
 	contain: layout style paint;
-	transition: transform 90ms ease;
+	touch-action: manipulation;
+	transition: transform 50ms cubic-bezier(0.2, 0, 0, 1);
 }
 .w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar .w32-shell-start-btn::after {
 	content: "";
@@ -1908,7 +1951,7 @@ const RENDERER_CSS = `
 	background: radial-gradient(circle, rgba(135, 220, 255, 0.42) 0%, rgba(102, 204, 255, 0.14) 60%, transparent 100%);
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 110ms ease-out;
+	transition: opacity 55ms cubic-bezier(0.2, 0, 0, 1);
 	will-change: opacity;
 }
 .w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar .w32-shell-start-btn:hover:not(:disabled) {
@@ -1959,7 +2002,7 @@ const RENDERER_CSS = `
 	background: linear-gradient(180deg, rgba(255, 255, 255, 0.48) 0%, rgba(175, 224, 255, 0.28) 50%, rgba(255, 255, 255, 0.22) 100%);
 }
 .w32-desktop[data-w32-os="win7"] .w32-win7-orb-img {
-	transition: opacity 110ms ease, transform 90ms ease;
+	transition: opacity 55ms cubic-bezier(0.2, 0, 0, 1), transform 50ms cubic-bezier(0.2, 0, 0, 1);
 }
 .w32-desktop[data-w32-os="win7"] .w32-custom-child:hover .w32-win7-orb-img {
 	transform: scale(1.03);
@@ -2123,7 +2166,8 @@ const RENDERER_CSS = `
 	isolation: isolate;
 	overflow: hidden;
 	contain: layout style paint;
-	transition: transform 90ms ease;
+	touch-action: manipulation;
+	transition: transform 50ms cubic-bezier(0.2, 0, 0, 1);
 }
 .w32-tb-win11-btn::before {
 	content: "";
@@ -2134,7 +2178,7 @@ const RENDERER_CSS = `
 	background: rgba(255, 255, 255, 0.7);
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 90ms ease-out;
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
 	will-change: opacity;
 }
 .w32-tb-win11-btn:hover::before {
@@ -2176,6 +2220,7 @@ const RENDERER_CSS = `
 	isolation: isolate;
 	overflow: hidden;
 	contain: layout style paint;
+	touch-action: manipulation;
 }
 .w32-tb-tray-btn::before {
 	content: "";
@@ -2186,7 +2231,7 @@ const RENDERER_CSS = `
 	background: rgba(255, 255, 255, 0.16);
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 90ms ease-out;
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
 	will-change: opacity;
 }
 .w32-desktop[data-w32-os="win11"] .w32-tb-tray-btn {
@@ -5732,6 +5777,8 @@ export class Win32HtmlRenderer {
 			if (this.cachedStartMenu && this.activeContextMenuEl === this.cachedStartMenu.el) {
 				this.cachedStartMenu.el.hidden = true;
 				this.cachedStartMenu.el.classList.add('w32-sm-hidden');
+				this.cachedStartMenu.el.classList.remove('start-menu--open');
+				this.cachedStartMenu.el.setAttribute('data-open', 'false');
 				this.cachedStartMenu.reset();
 				this.setStartButtonsExpanded(false);
 			} else {
@@ -5854,6 +5901,8 @@ export class Win32HtmlRenderer {
 		cached.position();
 		cached.el.hidden = false;
 		cached.el.classList.remove('w32-sm-hidden');
+		cached.el.classList.add('start-menu--open');
+		cached.el.setAttribute('data-open', 'true');
 		this.activeContextMenuEl = cached.el;
 		this.setStartButtonsExpanded(true);
 		if (options.initialSearchQuery) {
@@ -6762,15 +6811,8 @@ export class Win32HtmlRenderer {
 			});
 			ftr.append(userBtn, pwrBtn);
 			menu.append(top, ftr);
-			let lastPositionedHostW = -1;
-			positionHook = () => {
-				const curHostW = hostEl.clientWidth || 1024;
-				if (curHostW === lastPositionedHostW) return;
-				lastPositionedHostW = curHostW;
-				const menuW = Math.min(560, Math.max(300, curHostW - 16));
-				menu.style.left = `${Math.max(8, Math.round((curHostW - menuW) / 2))}px`;
-			};
-			positionHook();
+			// Centered purely in CSS via left: 50% and translate3d(-50%, ...) so opening
+			// triggers zero synchronous layout reads (no clientWidth reflow).
 			menu.style.bottom = `${taskbarH + 10}px`;
 			resetHook = () => {
 				if (powerPop) {
@@ -6822,6 +6864,7 @@ export class Win32HtmlRenderer {
 
 		menu.hidden = true;
 		menu.classList.add('w32-sm-hidden');
+		menu.setAttribute('data-open', 'false');
 		this.preDecodeElementIcons(menu);
 		hostEl.appendChild(menu);
 		const entry = {
@@ -7182,8 +7225,8 @@ export class Win32HtmlRenderer {
 			startBtn.className = 'w32-tb-win81-start';
 			startBtn.title = 'Start';
 			startBtn.appendChild(makeWinFlagSvg('#ffffff'));
-			startBtn.addEventListener('click', (ev) => {
-				ev.stopPropagation();
+			this.bindInstantTaskbarActivate(startBtn, (ev) => {
+				if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
 				this.toggleShellStartMenu();
 			});
 			overlay.appendChild(startBtn);
@@ -7233,8 +7276,8 @@ export class Win32HtmlRenderer {
 			startBtn.className = 'w32-tb-win11-btn';
 			startBtn.title = 'Start';
 			startBtn.appendChild(makeWinFlagSvg('#0078d4'));
-			startBtn.addEventListener('click', (ev) => {
-				ev.stopPropagation();
+			this.bindInstantTaskbarActivate(startBtn, (ev) => {
+				if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
 				this.toggleShellStartMenu();
 			});
 
@@ -7244,8 +7287,8 @@ export class Win32HtmlRenderer {
 			searchBtn.title = 'Search';
 			searchBtn.textContent = '\u2315';
 			searchBtn.style.fontSize = '17px';
-			searchBtn.addEventListener('click', (ev) => {
-				ev.stopPropagation();
+			this.bindInstantTaskbarActivate(searchBtn, (ev) => {
+				if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
 				this.toggleShellStartMenu({ focusSearch: true });
 			});
 
@@ -7265,8 +7308,8 @@ export class Win32HtmlRenderer {
 				img.src = this.resolveDesktopRealIcon(icon);
 				img.alt = label;
 				btn.appendChild(img);
-				btn.addEventListener('click', (ev) => {
-					ev.stopPropagation();
+				this.bindInstantTaskbarActivate(btn, (ev) => {
+					if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
 					dispatchShellCmd(cmdId);
 				});
 				center.appendChild(btn);
@@ -7309,8 +7352,8 @@ export class Win32HtmlRenderer {
 				quickBtn.appendChild(acBadge);
 			}
 		}
-		quickBtn.addEventListener('click', (ev) => {
-			ev.stopPropagation();
+		this.bindInstantTaskbarActivate(quickBtn, (ev) => {
+			if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
 			this.openTrayQuickFlyout();
 		});
 
@@ -7323,8 +7366,8 @@ export class Win32HtmlRenderer {
 		const dateEl = this.doc.createElement('span');
 		dateEl.className = 'w32-tb-clock-date';
 		clockBtn.append(timeEl, dateEl);
-		clockBtn.addEventListener('click', (ev) => {
-			ev.stopPropagation();
+		this.bindInstantTaskbarActivate(clockBtn, (ev) => {
+			if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
 			this.openTrayClockFlyout();
 		});
 
@@ -7340,8 +7383,8 @@ export class Win32HtmlRenderer {
 			peekBtn.type = 'button';
 			peekBtn.className = 'w32-tb-win7-peek';
 			peekBtn.title = 'Show desktop';
-			peekBtn.addEventListener('click', (ev) => {
-				ev.stopPropagation();
+			this.bindInstantTaskbarActivate(peekBtn, (ev) => {
+				if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
 				this.closeContextMenu();
 				this.closeTrayFlyout();
 			});
@@ -7350,6 +7393,49 @@ export class Win32HtmlRenderer {
 		overlay.appendChild(tray);
 		rec.root.appendChild(overlay);
 		this.prewarmStartMenu();
+	}
+
+	private bindInstantTaskbarActivate(
+		el: HTMLElement,
+		handler: (ev: Event) => void,
+		capture = false,
+	): void {
+		let handledByPointerDown = false;
+		el.addEventListener(
+			'pointerdown',
+			(ev: Event) => {
+				const pe = ev as PointerEvent;
+				if (typeof pe.button === 'number' && pe.button !== 0) return;
+				if (pe.ctrlKey || pe.metaKey || pe.shiftKey || pe.altKey) return;
+				handledByPointerDown = true;
+				handler(ev);
+			},
+			capture,
+		);
+		el.addEventListener(
+			'click',
+			(ev: Event) => {
+				const me = ev as MouseEvent;
+				if (handledByPointerDown) {
+					handledByPointerDown = false;
+					if (typeof me.detail !== 'number' || me.detail > 0) {
+						if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+						if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+						if (typeof ev.preventDefault === 'function') ev.preventDefault();
+						return;
+					}
+				}
+				handler(ev);
+			},
+			capture,
+		);
+		el.addEventListener(
+			'pointercancel',
+			() => {
+				handledByPointerDown = false;
+			},
+			capture,
+		);
 	}
 
 	private handleStartMenuCommand(kernel: X86HleKernel, cmdId: number): boolean {
@@ -9946,12 +10032,12 @@ export class Win32HtmlRenderer {
 				el.title = 'Start';
 				el.setAttribute('aria-haspopup', 'true');
 				el.setAttribute('aria-expanded', 'false');
-				el.addEventListener(
-					'click',
+				this.bindInstantTaskbarActivate(
+					el,
 					(ev) => {
-						ev.stopImmediatePropagation();
-						ev.stopPropagation();
-						ev.preventDefault();
+						if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+						if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+						if (typeof ev.preventDefault === 'function') ev.preventDefault();
 						this.toggleShellStartMenu();
 					},
 					true,

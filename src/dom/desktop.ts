@@ -2540,11 +2540,30 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		desktopMenus.dismiss();
 		panelMenus.dismiss();
 	};
-	launcher.addEventListener('click', (event) => {
+	let launcherHandledDown = false;
+	const toggleApplicationsLauncher = (event: Event) => {
 		event.stopPropagation();
 		desktopMenus.dismiss();
 		panelMenus.dismiss();
 		setMenu(applicationMenu.hidden);
+	};
+	launcher.addEventListener('pointerdown', (event) => {
+		if(event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
+		launcherHandledDown = true;
+		toggleApplicationsLauncher(event);
+	});
+	launcher.addEventListener('click', (event) => {
+		if(launcherHandledDown){
+			launcherHandledDown = false;
+			if(event.detail > 0){
+				event.stopPropagation();
+				return;
+			}
+		}
+		toggleApplicationsLauncher(event);
+	});
+	launcher.addEventListener('pointercancel', () => {
+		launcherHandledDown = false;
 	});
 
 	const setShowingDesktop = (show: boolean): void => {
@@ -3058,9 +3077,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	};
 	refreshClock();
 	window.setInterval(() => {
-		if(root.dataset.nativeShell === 'native' || panel.hidden)return;
+		if(document.hidden || root.dataset.nativeShell === 'native' || panel.hidden)return;
 		refreshClock();
 	}, 15000);
+	document.addEventListener('visibilitychange', () => {
+		if(!document.hidden && root.dataset.nativeShell !== 'native' && !panel.hidden)refreshClock();
+	});
 	const bootNativeShell = async (): Promise<void> => {
 		try {
 			// xfwm4-settings and the other dialogs write the session's xfconfd;

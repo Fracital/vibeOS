@@ -1311,6 +1311,7 @@ export class VibeDosMachine {
 	renderDirtyFrame(
 		target?: Uint8ClampedArray | Uint8Array,
 		forceFull = false,
+		checkTextBlink = false,
 	): { frame: VideoFrame; dirtyY0: number; dirtyY1: number } | null {
 		if (this.svga.isEnabled()) {
 			if (this.vga.dacDirty && this.svga.getMode().bpp === 8) {
@@ -1349,8 +1350,23 @@ export class VibeDosMachine {
 				dirtyY1: y1,
 			};
 		}
-		if (!forceFull && !this.vga.dirty) return null;
+		const isText = this.vga.isTextMode();
+		if (!forceFull && !this.vga.dirty && !(checkTextBlink && isText)) return null;
 		const frame = this.vga.renderRgba(target);
+		if (!forceFull) {
+			if (isText) {
+				const y0 = Math.max(0, Math.min(frame.height, this.vga.lastTextDirtyY0));
+				const y1 = Math.max(y0, Math.min(frame.height, this.vga.lastTextDirtyY1));
+				if (y1 <= y0) return null;
+				return { frame, dirtyY0: y0, dirtyY1: y1 };
+			}
+			if (this.vga.isPlanarMode()) {
+				const y0 = Math.max(0, Math.min(frame.height, this.vga.lastPlanarDirtyY0));
+				const y1 = Math.max(y0, Math.min(frame.height, this.vga.lastPlanarDirtyY1));
+				if (y1 <= y0) return null;
+				return { frame, dirtyY0: y0, dirtyY1: y1 };
+			}
+		}
 		return {
 			frame,
 			dirtyY0: 0,

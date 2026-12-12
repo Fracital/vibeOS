@@ -146,7 +146,7 @@ const showToast = (item: DesktopNotificationItem, timeoutMs: number): void => {
 	const dismiss = (): void => {
 		clearTimeout(timer);
 		toast.classList.add('vo-notify-toast-leaving');
-		window.setTimeout(() => toast.remove(), 160);
+		window.setTimeout(() => toast.remove(), 100);
 	};
 	const arm = (): void => {
 		if (timeoutMs <= 0) return;

@@ -80,6 +80,7 @@
 	justify-content: space-between;
 	align-items: stretch;
 	contain: layout style;
+	touch-action: manipulation;
 }
 
 .vo-panel-tasks {
@@ -106,6 +107,7 @@
 	color: white;
 	font-size: 12px;
 	contain: layout style paint;
+	touch-action: manipulation;
 }
 
 .vo-task-entry:hover {
@@ -148,6 +150,7 @@
 	text-align: left;
 	isolation: isolate;
 	contain: layout style paint;
+	touch-action: manipulation;
 }
 
 .vo-applications::before {

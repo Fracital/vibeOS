@@ -8,6 +8,10 @@
 // Substitution happens when a field is read, so [Strings] may come after its
 // first use, as it usually does.
 
+import { hotSetupParseInf } from './vibeHotBridges';
+
+const infTextEncoder = new TextEncoder();
+
 export interface InfLine {
 	// raw key and fields, quotes removed, %tokens% left in place
 	key: string | null;
@@ -32,7 +36,17 @@ export class InfFile {
 
 	constructor(path: string, text: string) {
 		this.path = path;
-		parseInto(this, text);
+		const hotSections = hotSetupParseInf(infTextEncoder.encode(text));
+		if (hotSections) {
+			for (const sec of hotSections) {
+				const dst = this.addSection(sec.name);
+				for (const line of sec.lines) {
+					dst.lines.push(line);
+				}
+			}
+		} else {
+			parseInto(this, text);
+		}
 	}
 
 	addSection(name: string): InfSection {

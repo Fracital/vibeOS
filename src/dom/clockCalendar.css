@@ -1,6 +1,8 @@
 /* XFCE xfce4-panel Clock GtkCalendar popup. */
 .vo-panel .vo-clock {
 	cursor: var(--vo-cursor-default, default);
+	contain: layout style paint;
+	touch-action: manipulation;
 }
 .vo-panel .vo-clock:hover,
 .vo-panel .vo-clock.vo-clock-open {
@@ -19,6 +21,8 @@
 	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	font-size: var(--gtk-font-size, 12px);
 	user-select: none;
+	contain: layout style paint;
+	touch-action: manipulation;
 }
 .vo-cal-header {
 	display: flex;

@@ -172,6 +172,89 @@ export interface VibeHotExports {
 		gateStep: number,
 		clampOutput: number,
 	): number;
+	hot_result_ptr?: () => number;
+	hot_result_len?: () => number;
+	// vibe-gl exports
+	hot_gl_optimize_stream?: (inPtr: number, inLen: number, statsOut: number) => number;
+	hot_gl_transpile_glsl?: (srcPtr: number, srcLen: number, stage: number, target: number) => number;
+	hot_gl_fixed_function_shader?: (keyBits: number, alphaFunc: number, stage: number, target: number) => number;
+	// vibe-win exports
+	hot_dwm_create?: (width: number, height: number, profile: number) => number;
+	hot_dwm_destroy?: (handle: number) => void;
+	hot_dwm_upsert_surface?: (
+		handle: number,
+		hwnd: number,
+		left: number,
+		top: number,
+		right: number,
+		bottom: number,
+		zOrder: number,
+		opacity: number,
+		flags: number,
+		pixelsPtr: number,
+		pixelsLen: number,
+		clientW: number,
+		clientH: number,
+	) => number;
+	hot_dwm_remove_surface?: (handle: number, hwnd: number) => number;
+	hot_dwm_mark_dirty?: (handle: number, left: number, top: number, right: number, bottom: number) => void;
+	hot_dwm_compose?: (handle: number) => number;
+	hot_dwm_fb_ptr?: (handle: number) => number;
+	hot_wininet_crack_url?: (urlPtr: number, urlLen: number, flags: number) => number;
+	hot_wininet_canonicalize_url?: (urlPtr: number, urlLen: number, flags: number) => number;
+	hot_wininet_combine_url?: (
+		basePtr: number,
+		baseLen: number,
+		relPtr: number,
+		relLen: number,
+		flags: number,
+	) => number;
+	hot_setup_parse_inf?: (bytesPtr: number, bytesLen: number) => number;
+	hot_help_parse_chm_header?: (dataPtr: number, dataLen: number, outFields: number) => number;
+	hot_help_parse_hlp_header?: (dataPtr: number, dataLen: number, outFields: number) => number;
+	hot_help_zeck_decompress?: (dataPtr: number, dataLen: number) => number;
+	hot_msvcrt_mb_to_wc?: (codePage: number, flags: number, inPtr: number, inLen: number) => number;
+	hot_msvcrt_wc_to_mb?: (
+		codePage: number,
+		flags: number,
+		inPtr: number,
+		inLen: number,
+		defaultChar: number,
+		usedDefaultOut: number,
+	) => number;
+	// vibe-io exports
+	hot_wisp_encode_connect?: (
+		streamId: number,
+		streamType: number,
+		port: number,
+		hostPtr: number,
+		hostLen: number,
+	) => number;
+	hot_wisp_encode_data?: (streamId: number, payloadPtr: number, payloadLen: number) => number;
+	hot_wisp_encode_close?: (streamId: number, reason: number) => number;
+	hot_wisp_encode_vlan_join?: (
+		roomPtr: number,
+		roomLen: number,
+		namePtr: number,
+		nameLen: number,
+		keyPtr: number,
+		keyLen: number,
+	) => number;
+	hot_wisp_encode_vlan_listen?: (proto: number, port: number) => number;
+	hot_wisp_decode_packet?: (pktPtr: number, pktLen: number, outMeta: number) => number;
+	hot_wisp_decode_vlan_accept?: (
+		streamId: number,
+		op: number,
+		bodyPtr: number,
+		bodyLen: number,
+		outFields: number,
+	) => number;
+	hot_io_crc32_ieee?: (dataPtr: number, dataLen: number) => number;
+	hot_io_parse_mbr?: (sectorPtr: number, sectorLen: number, outEntries: number) => number;
+	hot_io_parse_fat_bpb?: (bootPtr: number, bootLen: number, outFields: number) => number;
+	hot_io_parse_ntfs_boot?: (bootPtr: number, bootLen: number, outFields: number) => number;
+	hot_io_ntfs_decode_runs?: (runsPtr: number, runsLen: number, startVcn: bigint) => number;
+	hot_io_ntfs_lznt1_decompress?: (inPtr: number, inLen: number) => number;
 }
 
 let cachedExports: VibeHotExports | null = null;

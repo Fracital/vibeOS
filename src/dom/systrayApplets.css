@@ -4,6 +4,7 @@
 	align-items: center;
 	gap: 1px;
 	padding: 0 2px;
+	contain: layout style paint;
 }
 .vo-panel:not([data-mode='horizontal']) .vo-systray {
 	flex-direction: column;
@@ -22,6 +23,8 @@
 	background: transparent;
 	color: inherit;
 	cursor: var(--vo-cursor-default, default);
+	contain: layout style paint;
+	touch-action: manipulation;
 }
 .vo-systray.vo-systray-square .vo-systray-item {
 	width: var(--vo-panel-row-size, 26px);
@@ -68,6 +71,8 @@
 	z-index: 12600;
 	width: 280px;
 	padding: 10px;
+	contain: layout style paint;
+	touch-action: manipulation;
 	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	border-radius: 3px;
 	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #383c4a)));
@@ -318,7 +323,7 @@
 	font-size: 12px;
 	pointer-events: auto;
 	opacity: 0.96;
-	transition: opacity 0.16s ease, transform 0.16s ease;
+	transition: opacity 100ms cubic-bezier(0.2, 0, 0, 1), transform 100ms cubic-bezier(0.2, 0, 0, 1);
 }
 .vo-notify-toast[data-urgency='critical'] {
 	border-color: #e04f4f;

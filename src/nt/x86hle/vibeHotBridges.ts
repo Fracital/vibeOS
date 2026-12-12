@@ -1,0 +1,829 @@
+// TypeScript bridges to the vibe-gl, vibe-win, and vibe-io exports inside
+// public/vibedos-wasm/vibe-hot.wasm (loaded by src/dos/vibeHot.ts).
+// Every bridge returns null when WASM is not yet loaded or disabled so callers
+// can transparently fall back to their pure TypeScript implementations.
+
+import { getVibeHotExports, type VibeHotExports } from '../../dos/vibeHot';
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+function withScratchBytes<T>(
+	ex: VibeHotExports,
+	input: Uint8Array,
+	fn: (ptr: number, len: number) => T,
+): T {
+	const len = input.byteLength;
+	if (len === 0) {
+		return fn(0, 0);
+	}
+	const ptr = ex.hot_alloc(len) >>> 0;
+	try {
+		new Uint8Array(ex.memory.buffer, ptr, len).set(input);
+		return fn(ptr, len);
+	} finally {
+		ex.hot_free(ptr, len);
+	}
+}
+
+function readResultBytes(ex: VibeHotExports, len: number): Uint8Array | null {
+	if (len < 0 || !ex.hot_result_ptr) return null;
+	if (len === 0) return new Uint8Array(0);
+	const ptr = ex.hot_result_ptr() >>> 0;
+	const out = new Uint8Array(len);
+	out.set(new Uint8Array(ex.memory.buffer, ptr, len));
+	return out;
+}
+
+function readResultString(ex: VibeHotExports, len: number): string | null {
+	const bytes = readResultBytes(ex, len);
+	if (!bytes) return null;
+	return textDecoder.decode(bytes);
+}
+
+// ---------------------------------------------------------------------------
+// vibe-gl bridges: binary GPU stream optimization & shader transpilation
+// ---------------------------------------------------------------------------
+
+export interface HotGlOptStats {
+	opsBefore: number;
+	opsAfter: number;
+	redundantStatesRemoved: number;
+	deadStatesRemoved: number;
+	drawsMerged: number;
+	uniformBlocksFolded: number;
+}
+
+export type HotGlShaderStage = 'vertex' | 'fragment';
+export type HotGlShaderTarget = 'wgsl' | 'glsl_es300';
+
+export interface HotGlFixedFunctionKey {
+	textured?: boolean;
+	lighting?: boolean;
+	fog?: boolean;
+	alphaTest?: boolean;
+	/** 0=Never, 1=Less, 2=Equal, 3=LessEqual, 4=Greater, 5=NotEqual, 6=GreaterEqual, 7=Always */
+	alphaFunc?: number;
+	vertexColor?: boolean;
+	flatShading?: boolean;
+}
+
+export function hotGlOptimizeStream(
+	streamBytes: Uint8Array,
+): { bytes: Uint8Array; stats: HotGlOptStats } | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_gl_optimize_stream || !ex.hot_result_ptr) return null;
+
+	const statsPtr = ex.hot_alloc_u32(6) >>> 0;
+	try {
+		const resLen = withScratchBytes(ex, streamBytes, (inPtr, inLen) =>
+			ex.hot_gl_optimize_stream!(inPtr, inLen, statsPtr) | 0,
+		);
+		if (resLen < 0) return null;
+		const outBytes = readResultBytes(ex, resLen);
+		if (!outBytes) return null;
+		const statsView = new Uint32Array(ex.memory.buffer, statsPtr, 6);
+		return {
+			bytes: outBytes,
+			stats: {
+				opsBefore: statsView[0],
+				opsAfter: statsView[1],
+				redundantStatesRemoved: statsView[2],
+				deadStatesRemoved: statsView[3],
+				drawsMerged: statsView[4],
+				uniformBlocksFolded: statsView[5],
+			},
+		};
+	} finally {
+		ex.hot_free_u32(statsPtr, 6);
+	}
+}
+
+export function hotGlTranspileGlsl(
+	source: string,
+	stage: HotGlShaderStage,
+	target: HotGlShaderTarget,
+): string | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_gl_transpile_glsl || !ex.hot_result_ptr) return null;
+
+	const srcBytes = textEncoder.encode(source);
+	const stageId = stage === 'vertex' ? 0 : 1;
+	const targetId = target === 'wgsl' ? 0 : 1;
+	const resLen = withScratchBytes(ex, srcBytes, (ptr, len) =>
+		ex.hot_gl_transpile_glsl!(ptr, len, stageId, targetId) | 0,
+	);
+	return readResultString(ex, resLen);
+}
+
+export function hotGlFixedFunctionShader(
+	key: HotGlFixedFunctionKey,
+	stage: HotGlShaderStage,
+	target: HotGlShaderTarget,
+): string | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_gl_fixed_function_shader || !ex.hot_result_ptr) return null;
+
+	const keyBits =
+		(key.textured ? 1 << 0 : 0) |
+		(key.lighting ? 1 << 1 : 0) |
+		(key.fog ? 1 << 2 : 0) |
+		(key.alphaTest ? 1 << 3 : 0) |
+		(key.vertexColor ? 1 << 4 : 0) |
+		(key.flatShading ? 1 << 5 : 0);
+	const alphaFunc = key.alphaFunc ?? 7;
+	const stageId = stage === 'vertex' ? 0 : 1;
+	const targetId = target === 'wgsl' ? 0 : 1;
+	const resLen = ex.hot_gl_fixed_function_shader(keyBits, alphaFunc, stageId, targetId) | 0;
+	return readResultString(ex, resLen);
+}
+
+// ---------------------------------------------------------------------------
+// vibe-win bridges: DWM compositor, WinINet URL, SetupAPI INF, Help, MSVCRT
+// ---------------------------------------------------------------------------
+
+export const HOT_DWM_PROFILE = {
+	Win31: 0,
+	Classic95: 1,
+	Classic98: 2,
+	Classic2k: 3,
+	LunaBlue: 4,
+	LunaOlive: 5,
+	LunaSilver: 6,
+	AeroGlass: 7,
+	Metro81: 8,
+	Fluent10: 9,
+	Mica11: 10,
+} as const;
+
+export const HOT_DWM_SURFACE_FLAG = {
+	Visible: 1 << 0,
+	Active: 1 << 1,
+	Decorated: 1 << 2,
+	BlurBehind: 1 << 3,
+	DarkMode: 1 << 4,
+	Minimized: 1 << 5,
+	Maximized: 1 << 6,
+	Cloaked: 1 << 7,
+} as const;
+
+export interface HotDwmSurfaceDesc {
+	hwnd: number;
+	left: number;
+	top: number;
+	right: number;
+	bottom: number;
+	zOrder: number;
+	opacity?: number;
+	flags?: number;
+	clientWidth: number;
+	clientHeight: number;
+	pixels?: Uint8Array;
+}
+
+export class HotDwmCompositor {
+	private handle: number;
+	readonly width: number;
+	readonly height: number;
+
+	private constructor(handle: number, width: number, height: number) {
+		this.handle = handle;
+		this.width = width;
+		this.height = height;
+	}
+
+	static create(width: number, height: number, profile: number = HOT_DWM_PROFILE.AeroGlass): HotDwmCompositor | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_dwm_create) return null;
+		const handle = ex.hot_dwm_create(width >>> 0, height >>> 0, profile >>> 0) >>> 0;
+		if (handle === 0) return null;
+		return new HotDwmCompositor(handle, width >>> 0, height >>> 0);
+	}
+
+	upsertSurface(desc: HotDwmSurfaceDesc): boolean {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_dwm_upsert_surface || this.handle === 0) return false;
+		const flags = desc.flags ?? (HOT_DWM_SURFACE_FLAG.Visible | HOT_DWM_SURFACE_FLAG.Decorated);
+		const opacity = (desc.opacity ?? 255) & 0xff;
+		const pixels = desc.pixels ?? new Uint8Array(0);
+		const rc = withScratchBytes(ex, pixels, (ptr, len) =>
+			ex.hot_dwm_upsert_surface!(
+				this.handle,
+				desc.hwnd >>> 0,
+				desc.left | 0,
+				desc.top | 0,
+				desc.right | 0,
+				desc.bottom | 0,
+				desc.zOrder | 0,
+				opacity,
+				flags >>> 0,
+				ptr,
+				len,
+				desc.clientWidth >>> 0,
+				desc.clientHeight >>> 0,
+			) | 0,
+		);
+		return rc === 0;
+	}
+
+	removeSurface(hwnd: number): boolean {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_dwm_remove_surface || this.handle === 0) return false;
+		return (ex.hot_dwm_remove_surface(this.handle, hwnd >>> 0) | 0) === 1;
+	}
+
+	markDirty(left: number, top: number, right: number, bottom: number): void {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_dwm_mark_dirty || this.handle === 0) return;
+		ex.hot_dwm_mark_dirty(this.handle, left | 0, top | 0, right | 0, bottom | 0);
+	}
+
+	/**
+	 * Composites dirty rectangles and returns a copy of the RGBA32 framebuffer.
+	 * Use `composeIntoView()` for zero-copy reading before any WASM allocation.
+	 */
+	compose(): Uint8Array | null {
+		const view = this.composeView();
+		return view ? view.slice() : null;
+	}
+
+	/** Zero-copy view into WASM linear memory (valid until next WASM allocation/growth). */
+	composeView(): Uint8Array | null {
+		const ex = getVibeHotExports();
+		if (!ex || !ex.hot_dwm_compose || !ex.hot_dwm_fb_ptr || this.handle === 0) return null;
+		const len = ex.hot_dwm_compose(this.handle) >>> 0;
+		const ptr = ex.hot_dwm_fb_ptr(this.handle) >>> 0;
+		if (ptr === 0 || len === 0) return null;
+		return new Uint8Array(ex.memory.buffer, ptr, len);
+	}
+
+	destroy(): void {
+		const ex = getVibeHotExports();
+		if (ex && ex.hot_dwm_destroy && this.handle !== 0) {
+			ex.hot_dwm_destroy(this.handle);
+		}
+		this.handle = 0;
+	}
+}
+
+export interface HotCrackedUrl {
+	schemeId: number;
+	port: number;
+	explicitPort: boolean;
+	scheme: string;
+	host: string;
+	user: string;
+	password: string;
+	path: string;
+	query: string;
+	fragment: string;
+}
+
+export function hotWininetCrackUrl(url: string, flags = 0): HotCrackedUrl | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_wininet_crack_url || !ex.hot_result_ptr) return null;
+
+	const urlBytes = textEncoder.encode(url);
+	const resLen = withScratchBytes(ex, urlBytes, (ptr, len) =>
+		ex.hot_wininet_crack_url!(ptr, len, flags >>> 0) | 0,
+	);
+	const buf = readResultBytes(ex, resLen);
+	if (!buf || buf.byteLength < 8) return null;
+
+	const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+	const schemeId = dv.getInt32(0, true);
+	const port = dv.getUint16(4, true);
+	const explicitPort = buf[6] !== 0;
+	let pos = 8;
+	const readStr = (): string => {
+		const slen = dv.getUint32(pos, true);
+		pos += 4;
+		const s = textDecoder.decode(buf.subarray(pos, pos + slen));
+		pos += slen;
+		return s;
+	};
+	return {
+		schemeId,
+		port,
+		explicitPort,
+		scheme: readStr(),
+		host: readStr(),
+		user: readStr(),
+		password: readStr(),
+		path: readStr(),
+		query: readStr(),
+		fragment: readStr(),
+	};
+}
+
+export function hotWininetCanonicalizeUrl(url: string, flags = 0): string | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_wininet_canonicalize_url || !ex.hot_result_ptr) return null;
+
+	const urlBytes = textEncoder.encode(url);
+	const resLen = withScratchBytes(ex, urlBytes, (ptr, len) =>
+		ex.hot_wininet_canonicalize_url!(ptr, len, flags >>> 0) | 0,
+	);
+	return readResultString(ex, resLen);
+}
+
+export function hotWininetCombineUrl(base: string, relative: string, flags = 0): string | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_wininet_combine_url || !ex.hot_result_ptr) return null;
+
+	const baseBytes = textEncoder.encode(base);
+	const relBytes = textEncoder.encode(relative);
+	const resLen = withScratchBytes(ex, baseBytes, (basePtr, baseLen) =>
+		withScratchBytes(ex, relBytes, (relPtr, relLen) =>
+			ex.hot_wininet_combine_url!(basePtr, baseLen, relPtr, relLen, flags >>> 0) | 0,
+		),
+	);
+	return readResultString(ex, resLen);
+}
+
+export interface HotInfLine {
+	key: string | null;
+	fields: string[];
+}
+
+export interface HotInfSection {
+	name: string;
+	lines: HotInfLine[];
+}
+
+export function hotSetupParseInf(bytes: Uint8Array): HotInfSection[] | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_setup_parse_inf || !ex.hot_result_ptr) return null;
+
+	const resLen = withScratchBytes(ex, bytes, (ptr, len) =>
+		ex.hot_setup_parse_inf!(ptr, len) | 0,
+	);
+	const buf = readResultBytes(ex, resLen);
+	if (!buf || buf.byteLength < 4) return null;
+
+	const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+	let pos = 0;
+	const readStr = (): string => {
+		const slen = dv.getUint32(pos, true);
+		pos += 4;
+		const s = textDecoder.decode(buf.subarray(pos, pos + slen));
+		pos += slen;
+		return s;
+	};
+	const numSections = dv.getUint32(pos, true);
+	pos += 4;
+	const sections: HotInfSection[] = [];
+	for (let i = 0; i < numSections; i++) {
+		const name = readStr();
+		const numLines = dv.getUint32(pos, true);
+		pos += 4;
+		const lines: HotInfLine[] = [];
+		for (let j = 0; j < numLines; j++) {
+			const hasKey = buf[pos++] !== 0;
+			const key = hasKey ? readStr() : null;
+			const numFields = dv.getUint32(pos, true);
+			pos += 4;
+			const fields: string[] = [];
+			for (let k = 0; k < numFields; k++) {
+				fields.push(readStr());
+			}
+			lines.push({ key, fields });
+		}
+		sections.push({ name, lines });
+	}
+	return sections;
+}
+
+export interface HotChmHeader {
+	version: number;
+	headerLen: number;
+	timestamp: number;
+	langId: number;
+	sec0Offset: bigint;
+	sec0Len: bigint;
+	dirOffset: bigint;
+	dataOffset: bigint;
+}
+
+export function hotHelpParseChmHeader(data: Uint8Array): HotChmHeader | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_help_parse_chm_header) return null;
+
+	const outPtr = ex.hot_alloc(64) >>> 0;
+	try {
+		const rc = withScratchBytes(ex, data, (ptr, len) =>
+			ex.hot_help_parse_chm_header!(ptr, len, outPtr) | 0,
+		);
+		if (rc !== 0) return null;
+		const dv = new DataView(ex.memory.buffer, outPtr, 64);
+		return {
+			version: Number(dv.getBigUint64(0, true)),
+			headerLen: Number(dv.getBigUint64(8, true)),
+			timestamp: Number(dv.getBigUint64(16, true)),
+			langId: Number(dv.getBigUint64(24, true)),
+			sec0Offset: dv.getBigUint64(32, true),
+			sec0Len: dv.getBigUint64(40, true),
+			dirOffset: dv.getBigUint64(48, true),
+			dataOffset: dv.getBigUint64(56, true),
+		};
+	} finally {
+		ex.hot_free(outPtr, 64);
+	}
+}
+
+export interface HotHlpHeader {
+	magic: number;
+	directoryStart: number;
+	firstFreeBlock: number;
+	entireFileSize: number;
+}
+
+export function hotHelpParseHlpHeader(data: Uint8Array): HotHlpHeader | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_help_parse_hlp_header) return null;
+
+	const outPtr = ex.hot_alloc_u32(4) >>> 0;
+	try {
+		const rc = withScratchBytes(ex, data, (ptr, len) =>
+			ex.hot_help_parse_hlp_header!(ptr, len, outPtr) | 0,
+		);
+		if (rc !== 0) return null;
+		const u32 = new Uint32Array(ex.memory.buffer, outPtr, 4);
+		return {
+			magic: u32[0],
+			directoryStart: u32[1],
+			firstFreeBlock: u32[2] | 0,
+			entireFileSize: u32[3],
+		};
+	} finally {
+		ex.hot_free_u32(outPtr, 4);
+	}
+}
+
+export function hotHelpZeckDecompress(data: Uint8Array): Uint8Array | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_help_zeck_decompress || !ex.hot_result_ptr) return null;
+	const resLen = withScratchBytes(ex, data, (ptr, len) =>
+		ex.hot_help_zeck_decompress!(ptr, len) | 0,
+	);
+	return readResultBytes(ex, resLen);
+}
+
+export function hotMsvcrtMultiByteToWideChar(
+	codePage: number,
+	flags: number,
+	input: Uint8Array,
+): Uint16Array | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_msvcrt_mb_to_wc || !ex.hot_result_ptr) return null;
+
+	const resLen = withScratchBytes(ex, input, (ptr, len) =>
+		ex.hot_msvcrt_mb_to_wc!(codePage >>> 0, flags >>> 0, ptr, len) | 0,
+	);
+	const bytes = readResultBytes(ex, resLen);
+	if (!bytes || (bytes.byteLength & 1) !== 0) return null;
+	return new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 1);
+}
+
+export function hotMsvcrtWideCharToMultiByte(
+	codePage: number,
+	flags: number,
+	input: Uint16Array,
+	defaultChar = -1,
+): { bytes: Uint8Array; usedDefault: boolean } | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_msvcrt_wc_to_mb || !ex.hot_result_ptr) return null;
+
+	const inBytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+	const usedPtr = ex.hot_alloc_u32(1) >>> 0;
+	try {
+		const resLen = withScratchBytes(ex, inBytes, (ptr, len) =>
+			ex.hot_msvcrt_wc_to_mb!(
+				codePage >>> 0,
+				flags >>> 0,
+				ptr,
+				len,
+				defaultChar | 0,
+				usedPtr,
+			) | 0,
+		);
+		const bytes = readResultBytes(ex, resLen);
+		if (!bytes) return null;
+		const usedDefault = new Uint32Array(ex.memory.buffer, usedPtr, 1)[0] !== 0;
+		return { bytes, usedDefault };
+	} finally {
+		ex.hot_free_u32(usedPtr, 1);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// vibe-io bridges: Wisp v2.1 + VLAN 0xE6, CRC32, MBR, FAT BPB, NTFS helpers
+// ---------------------------------------------------------------------------
+
+export function hotWispEncodeConnect(
+	streamId: number,
+	streamType: number,
+	port: number,
+	host: string,
+): Uint8Array | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_wisp_encode_connect || !ex.hot_result_ptr) return null;
+
+	const hostBytes = textEncoder.encode(host);
+	const resLen = withScratchBytes(ex, hostBytes, (ptr, len) =>
+		ex.hot_wisp_encode_connect!(streamId >>> 0, streamType >>> 0, port & 0xffff, ptr, len) | 0,
+	);
+	return readResultBytes(ex, resLen);
+}
+
+export function hotWispEncodeData(streamId: number, payload: Uint8Array): Uint8Array | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_wisp_encode_data || !ex.hot_result_ptr) return null;
+
+	const resLen = withScratchBytes(ex, payload, (ptr, len) =>
+		ex.hot_wisp_encode_data!(streamId >>> 0, ptr, len) | 0,
+	);
+	return readResultBytes(ex, resLen);
+}
+
+export function hotWispEncodeClose(streamId: number, reason: number): Uint8Array | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_wisp_encode_close || !ex.hot_result_ptr) return null;
+
+	const resLen = ex.hot_wisp_encode_close(streamId >>> 0, reason & 0xff) | 0;
+	return readResultBytes(ex, resLen);
+}
+
+export function hotWispEncodeVlanJoin(
+	room: string,
+	name: string,
+	clientKey: Uint8Array,
+): Uint8Array | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_wisp_encode_vlan_join || !ex.hot_result_ptr) return null;
+
+	const roomBytes = textEncoder.encode(room);
+	const nameBytes = textEncoder.encode(name);
+	const resLen = withScratchBytes(ex, roomBytes, (rPtr, rLen) =>
+		withScratchBytes(ex, nameBytes, (nPtr, nLen) =>
+			withScratchBytes(ex, clientKey, (kPtr, kLen) =>
+				ex.hot_wisp_encode_vlan_join!(rPtr, rLen, nPtr, nLen, kPtr, kLen) | 0,
+			),
+		),
+	);
+	return readResultBytes(ex, resLen);
+}
+
+export function hotWispEncodeVlanListen(proto: number, port: number): Uint8Array | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_wisp_encode_vlan_listen || !ex.hot_result_ptr) return null;
+
+	const resLen = ex.hot_wisp_encode_vlan_listen(proto >>> 0, port & 0xffff) | 0;
+	return readResultBytes(ex, resLen);
+}
+
+export interface HotWispDecodedPacket {
+	tag: number;
+	streamId: number;
+	field1: number;
+	field2: number;
+	payload: Uint8Array;
+}
+
+export function hotWispDecodePacket(pkt: Uint8Array): HotWispDecodedPacket | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_wisp_decode_packet || !ex.hot_result_ptr) return null;
+
+	const metaPtr = ex.hot_alloc_u32(4) >>> 0;
+	try {
+		const resLen = withScratchBytes(ex, pkt, (ptr, len) =>
+			ex.hot_wisp_decode_packet!(ptr, len, metaPtr) | 0,
+		);
+		const payload = readResultBytes(ex, resLen);
+		if (!payload) return null;
+		const meta = new Uint32Array(ex.memory.buffer, metaPtr, 4);
+		return {
+			tag: meta[0],
+			streamId: meta[1],
+			field1: meta[2],
+			field2: meta[3],
+			payload,
+		};
+	} finally {
+		ex.hot_free_u32(metaPtr, 4);
+	}
+}
+
+export interface HotVlanAccept {
+	streamId: number;
+	proto: number;
+	srcVip: number;
+	srcPort: number;
+	dstVip: number;
+	dstPort: number;
+}
+
+export function hotWispDecodeVlanAccept(
+	streamId: number,
+	op: number,
+	body: Uint8Array,
+): HotVlanAccept | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_wisp_decode_vlan_accept) return null;
+
+	const outPtr = ex.hot_alloc_u32(6) >>> 0;
+	try {
+		const rc = withScratchBytes(ex, body, (ptr, len) =>
+			ex.hot_wisp_decode_vlan_accept!(streamId >>> 0, op & 0xff, ptr, len, outPtr) | 0,
+		);
+		if (rc !== 0) return null;
+		const u32 = new Uint32Array(ex.memory.buffer, outPtr, 6);
+		return {
+			streamId: u32[0],
+			proto: u32[1],
+			srcVip: u32[2],
+			srcPort: u32[3],
+			dstVip: u32[4],
+			dstPort: u32[5],
+		};
+	} finally {
+		ex.hot_free_u32(outPtr, 6);
+	}
+}
+
+export function hotIoCrc32Ieee(data: Uint8Array): number | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_io_crc32_ieee) return null;
+	return withScratchBytes(ex, data, (ptr, len) => ex.hot_io_crc32_ieee!(ptr, len) >>> 0);
+}
+
+export interface HotMbrEntry {
+	status: number;
+	partitionType: number;
+	startLba: bigint;
+	sectorCount: bigint;
+}
+
+export interface HotMbrTable {
+	diskSignature: number;
+	isProtectiveGpt: boolean;
+	nonEmptyCount: number;
+	primary: HotMbrEntry[];
+}
+
+export function hotIoParseMbr(sector: Uint8Array): HotMbrTable | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_io_parse_mbr) return null;
+
+	const outBytes = 18 * 8;
+	const outPtr = ex.hot_alloc(outBytes) >>> 0;
+	try {
+		const count = withScratchBytes(ex, sector, (ptr, len) =>
+			ex.hot_io_parse_mbr!(ptr, len, outPtr) | 0,
+		);
+		if (count < 0) return null;
+		const dv = new DataView(ex.memory.buffer, outPtr, outBytes);
+		const diskSignature = Number(dv.getBigUint64(0, true)) >>> 0;
+		const isProtectiveGpt = dv.getBigUint64(8, true) !== 0n;
+		const primary: HotMbrEntry[] = [];
+		for (let i = 0; i < 4; i++) {
+			const off = (2 + i * 4) * 8;
+			primary.push({
+				status: Number(dv.getBigUint64(off, true)),
+				partitionType: Number(dv.getBigUint64(off + 8, true)),
+				startLba: dv.getBigUint64(off + 16, true),
+				sectorCount: dv.getBigUint64(off + 24, true),
+			});
+		}
+		return { diskSignature, isProtectiveGpt, nonEmptyCount: count, primary };
+	} finally {
+		ex.hot_free(outPtr, outBytes);
+	}
+}
+
+export interface HotFatBpb {
+	fatType: 12 | 16 | 32;
+	bytesPerSector: number;
+	sectorsPerCluster: number;
+	clusterBytes: number;
+	reservedSectors: number;
+	numFats: number;
+	rootEntryCount: number;
+	totalSectors: number;
+	fatSizeSectors: number;
+	rootDirSectors: number;
+	firstDataSector: number;
+	rootCluster: number;
+	volumeLabel: string;
+}
+
+export function hotIoParseFatBpb(bootSector: Uint8Array): HotFatBpb | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_io_parse_fat_bpb || !ex.hot_result_ptr) return null;
+
+	const outPtr = ex.hot_alloc_u32(12) >>> 0;
+	try {
+		const labelLen = withScratchBytes(ex, bootSector, (ptr, len) =>
+			ex.hot_io_parse_fat_bpb!(ptr, len, outPtr) | 0,
+		);
+		if (labelLen < 0) return null;
+		const volumeLabel = readResultString(ex, labelLen) ?? '';
+		const u32 = new Uint32Array(ex.memory.buffer, outPtr, 12);
+		return {
+			fatType: u32[0] as 12 | 16 | 32,
+			bytesPerSector: u32[1],
+			sectorsPerCluster: u32[2],
+			clusterBytes: u32[3],
+			reservedSectors: u32[4],
+			numFats: u32[5],
+			rootEntryCount: u32[6],
+			totalSectors: u32[7],
+			fatSizeSectors: u32[8],
+			rootDirSectors: u32[9],
+			firstDataSector: u32[10],
+			rootCluster: u32[11],
+			volumeLabel,
+		};
+	} finally {
+		ex.hot_free_u32(outPtr, 12);
+	}
+}
+
+export interface HotNtfsBoot {
+	bytesPerSector: number;
+	sectorsPerCluster: number;
+	clusterBytes: number;
+	totalSectors: bigint;
+	mftLcn: bigint;
+	mftMirrLcn: bigint;
+	recordBytes: number;
+	indexBytes: number;
+	volumeSerial: bigint;
+}
+
+export function hotIoParseNtfsBoot(bootSector: Uint8Array): HotNtfsBoot | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_io_parse_ntfs_boot) return null;
+
+	const outBytes = 9 * 8;
+	const outPtr = ex.hot_alloc(outBytes) >>> 0;
+	try {
+		const rc = withScratchBytes(ex, bootSector, (ptr, len) =>
+			ex.hot_io_parse_ntfs_boot!(ptr, len, outPtr) | 0,
+		);
+		if (rc !== 0) return null;
+		const dv = new DataView(ex.memory.buffer, outPtr, outBytes);
+		return {
+			bytesPerSector: Number(dv.getBigUint64(0, true)),
+			sectorsPerCluster: Number(dv.getBigUint64(8, true)),
+			clusterBytes: Number(dv.getBigUint64(16, true)),
+			totalSectors: dv.getBigUint64(24, true),
+			mftLcn: dv.getBigUint64(32, true),
+			mftMirrLcn: dv.getBigUint64(40, true),
+			recordBytes: Number(dv.getBigUint64(48, true)),
+			indexBytes: Number(dv.getBigUint64(56, true)),
+			volumeSerial: dv.getBigUint64(64, true),
+		};
+	} finally {
+		ex.hot_free(outPtr, outBytes);
+	}
+}
+
+export interface HotNtfsDataRun {
+	vcn: bigint;
+	lcn: bigint | null;
+	length: bigint;
+}
+
+export function hotIoNtfsDecodeRuns(runs: Uint8Array, startVcn = 0n): HotNtfsDataRun[] | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_io_ntfs_decode_runs || !ex.hot_result_ptr) return null;
+
+	const count = withScratchBytes(ex, runs, (ptr, len) =>
+		ex.hot_io_ntfs_decode_runs!(ptr, len, startVcn) | 0,
+	);
+	if (count < 0) return null;
+	const buf = readResultBytes(ex, count * 24);
+	if (!buf) return null;
+	const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+	const out: HotNtfsDataRun[] = [];
+	const SPARSE = 0xffff_ffff_ffff_ffffn;
+	for (let i = 0; i < count; i++) {
+		const off = i * 24;
+		const vcn = dv.getBigUint64(off, true);
+		const rawLcn = dv.getBigUint64(off + 8, true);
+		const length = dv.getBigUint64(off + 16, true);
+		out.push({ vcn, lcn: rawLcn === SPARSE ? null : rawLcn, length });
+	}
+	return out;
+}
+
+export function hotIoNtfsLznt1Decompress(input: Uint8Array): Uint8Array | null {
+	const ex = getVibeHotExports();
+	if (!ex || !ex.hot_io_ntfs_lznt1_decompress || !ex.hot_result_ptr) return null;
+
+	const resLen = withScratchBytes(ex, input, (ptr, len) =>
+		ex.hot_io_ntfs_lznt1_decompress!(ptr, len) | 0,
+	);
+	return readResultBytes(ex, resLen);
+}

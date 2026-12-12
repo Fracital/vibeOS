@@ -143,7 +143,7 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 	};
 	const scheduleHide = (): void => {
 		clearTimer();
-		popupTimer = setTimeout(() => hidePopup(), 250);
+		popupTimer = setTimeout(() => hidePopup(), 90);
 	};
 	const setPinned = (id: string, value: boolean): void => {
 		pinned = pinned.filter((entry) => entry !== id);
@@ -182,7 +182,28 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 		img.alt = '';
 		img.src = item.icon;
 		button.append(img, create('span', '', item.title));
-		button.addEventListener('click', () => {
+		const bindPopupInstant = (el: HTMLButtonElement, fn: () => void): void => {
+			let down = false;
+			el.addEventListener('pointerdown', (ev: PointerEvent) => {
+				if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+				down = true;
+				fn();
+			});
+			el.addEventListener('click', (ev: MouseEvent) => {
+				if (down) {
+					down = false;
+					if (ev.detail > 0) {
+						ev.stopPropagation();
+						return;
+					}
+				}
+				fn();
+			});
+			el.addEventListener('pointercancel', () => {
+				down = false;
+			});
+		};
+		bindPopupInstant(button, () => {
 			hidePopup();
 			item.focus();
 			notify();
@@ -193,7 +214,7 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 			close.type = 'button';
 			close.setAttribute('aria-label', 'Close ' + item.title);
 			close.title = 'Close ' + item.title;
-			close.addEventListener('click', () => {
+			bindPopupInstant(close, () => {
 				item.close();
 				notify();
 			});
@@ -345,7 +366,11 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 		button.addEventListener('pointerenter', () => {
 			if (dragId) return;
 			clearTimer();
-			popupTimer = setTimeout(() => showPopup(id, 'preview'), 300);
+			if (!overlay.hidden && popupMode === 'preview') {
+				showPopup(id, 'preview');
+			} else {
+				popupTimer = setTimeout(() => showPopup(id, 'preview'), 75);
+			}
 		});
 		button.addEventListener('pointerleave', scheduleHide);
 		button.addEventListener(
@@ -382,9 +407,7 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 			const source = dragId;
 			dragId = null;
 			if (source) moveGroup(source, id);
-			setTimeout(() => {
-				suppressNextClick = false;
-			}, 100);
+			suppressNextClick = false;
 		});
 		button.addEventListener('dragend', () => {
 			dragId = null;

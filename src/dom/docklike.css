@@ -146,6 +146,8 @@
 	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	font-size: var(--gtk-font-size, 12px);
 	user-select: none;
+	contain: layout style paint;
+	touch-action: manipulation;
 }
 
 .vo-docklike-popup[hidden] {
@@ -178,6 +180,7 @@
 	color: inherit;
 	font-size: var(--gtk-font-size, 12px);
 	text-align: left;
+	touch-action: manipulation;
 	cursor: var(--vo-cursor-default, default);
 }
 

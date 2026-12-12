@@ -109,6 +109,11 @@ pub trait Bus {
 		false
 	}
 
+	/// Hypervisor CPUID leaf (0x40000000-0x400000FF); None falls back to the CPU's built-in table.
+	fn cpuid(&mut self, _leaf: u32, _sub: u32) -> Option<[u32; 4]> {
+		None
+	}
+
 	/// The HLE trap `FE 38 id`: RIP already points past it. False raises #UD.
 	fn callback(&mut self, _cpu: &mut Cpu, _id: u8) -> bool {
 		false

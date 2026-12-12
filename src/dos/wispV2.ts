@@ -2,6 +2,8 @@
 // (holyWisp extensions 0xE2 and 0xE4) and the virtual LAN (0xE6). Layouts follow
 // holyWisp docs/extensions.md; integers little-endian, vLAN addresses in network byte order.
 
+import { hotWispDecodeVlanAccept, hotWispEncodeVlanJoin } from '../nt/x86hle/vibeHotBridges';
+
 export const WISP_V2_PROTOCOL = 'wisp-v2';
 export const WISP_INFO = 0x05;
 export const WISP_V2_MAJOR = 2;
@@ -136,6 +138,10 @@ function u16(n: number): Uint8Array {
 }
 
 export function vlanJoinBody(room: string, name: string, clientKey: Uint8Array): Uint8Array {
+	const hotPkt = hotWispEncodeVlanJoin(room, name || 'vibeOS', clientKey);
+	if (hotPkt && hotPkt.length >= 6) {
+		return hotPkt.subarray(6);
+	}
 	const key = new Uint8Array(16);
 	key.set(clientKey.subarray(0, 16));
 	return cat(str(room, 64, 1), str(name || 'vibeOS', 32, 1), key);
@@ -210,9 +216,22 @@ export function parseVlan(pkt: Uint8Array): VlanEvent | null {
 				proto: pkt[b + 7], port: v.getUint16(b + 8, true), name: name.s, txt: pkt.slice(name.end + 2, name.end + 2 + txtLen),
 			};
 		}
-		case VLAN_ACCEPT:
+		case VLAN_ACCEPT: {
+			const hotAcc = hotWispDecodeVlanAccept(streamId, op, pkt.subarray(b));
+			if (hotAcc) {
+				return {
+					op: 'accept',
+					streamId: hotAcc.streamId,
+					proto: hotAcc.proto,
+					srcVip: hotAcc.srcVip,
+					srcPort: hotAcc.srcPort,
+					dstVip: hotAcc.dstVip,
+					dstPort: hotAcc.dstPort,
+				};
+			}
 			if (!need(13)) return null;
 			return { op: 'accept', streamId, proto: pkt[b], srcVip: vipFrom(pkt, b + 1), srcPort: v.getUint16(b + 5, true), dstVip: vipFrom(pkt, b + 7), dstPort: v.getUint16(b + 11, true) };
+		}
 		case VLAN_SYNCED:
 			return { op: 'synced' };
 		case VLAN_ROOM:

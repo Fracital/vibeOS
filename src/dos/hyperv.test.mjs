@@ -49,6 +49,8 @@ const {
 	HV_X64_MSR_TIME_REF_COUNT,
 	HV_X64_MSR_TPR,
 	HV_X64_MSR_TSC_FREQUENCY,
+	HV_X64_MSR_STIMER0_CONFIG,
+	HV_X64_MSR_STIMER0_COUNT,
 	HV_X64_MSR_VP_INDEX,
 } = await import('./hyperv.ts');
 
@@ -262,6 +264,20 @@ test('Hyper-V frequency MSRs (TSC_FREQUENCY, APIC_FREQUENCY) and fast-path APIC/
 	vm.memory.writePhys32(assistGpa, 0);
 	assert.equal(vm.hvApicAssistPage.consumeEoiAssist(vm.memory.ram), true);
 	assert.equal(vm.hvApicAssistPage.fastEoiCount, 1);
+
+	// HV_X64_MSR_STIMER0_CONFIG (0x400000B0) and HV_X64_MSR_STIMER0_COUNT (0x400000B1)
+	runWrmsr(vm, vm.cpu, HV_X64_MSR_STIMER0_CONFIG, 0x0001000B, 0);
+	runWrmsr(vm, vm.cpu, HV_X64_MSR_STIMER0_COUNT, 0x00002710, 0);
+	const stCfg = runRdmsr(vm, vm.cpu, HV_X64_MSR_STIMER0_CONFIG);
+	const stCnt = runRdmsr(vm, vm.cpu, HV_X64_MSR_STIMER0_COUNT);
+	assert.equal(stCfg.lo, 0x0001000B);
+	assert.equal(stCfg.hi, 0);
+	assert.equal(stCnt.lo, 0x00002710);
+	assert.equal(stCnt.hi, 0);
+
+	// ISA POST delay port 0x80 fast path
+	vm.memory.out8(0x80, 0x55);
+	assert.equal(vm.memory.in8(0x80), 0xFF);
 });
 
 test('DosMemory supports 512 MB / 1024 MB (up to 3584 MB) and BIOS INT 15h E820/E801/88h', () => {

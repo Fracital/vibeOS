@@ -462,3 +462,29 @@ test('osBootSplash.setError renders era-accurate Windows BugCheck screens for al
 		globalThis.window = prevWin;
 	}
 });
+
+test('classifyBootFrame reveals dark-wallpaper Windows 10 desktop with bottom taskbar while holding centered black boot splash', () => {
+	const fillRect = (frame, x0, y0, rw, rh, r, g, b) => {
+		for (let y = y0; y < Math.min(frame.height, y0 + rh); y++) {
+			for (let x = x0; x < Math.min(frame.width, x0 + rw); x++) {
+				const i = (y * frame.width + x) * 4;
+				frame.rgba[i] = r;
+				frame.rgba[i + 1] = g;
+				frame.rgba[i + 2] = b;
+				frame.rgba[i + 3] = 255;
+			}
+		}
+	};
+
+	// Centered black boot splash: logo + spinner in center, both bottom corners pure black.
+	const splash = makeFrame(1024, 768, 0, 0, 0);
+	fillRect(splash, 460, 290, 104, 104, 0, 164, 239);
+	fillRect(splash, 500, 520, 24, 24, 255, 255, 255);
+	assert.equal(classifyBootFrame(splash, true, 'win10'), 'boot-splash');
+
+	// Tiny 10 desktop: pure black wallpaper and black taskbar with bottom-left Start flag and bottom-right clock.
+	const darkDesktop = makeFrame(1024, 768, 0, 0, 0);
+	fillRect(darkDesktop, 14, 740, 20, 20, 245, 245, 245); // Start button flag
+	fillRect(darkDesktop, 960, 736, 52, 26, 235, 235, 235); // System clock
+	assert.equal(classifyBootFrame(darkDesktop, true, 'win10'), 'desktop-or-ui');
+});

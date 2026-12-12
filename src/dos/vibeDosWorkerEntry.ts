@@ -1162,7 +1162,7 @@ export class VibeDosDedicatedWorker {
 			case 'step':
 			case 'start': {
 				if (!this.legacyRuntime) {
-					this.legacyRuntime = new VibeDosWorkerRuntime((ev) => this.post(ev));
+					this.legacyRuntime = new VibeDosWorkerRuntime((ev, transfer) => this.post(ev, transfer));
 				}
 				this.legacyRuntime.handleCommand(msg);
 				return;
@@ -1601,6 +1601,7 @@ export class VibeDosDedicatedWorker {
 			machine.guestKernelHle.winsock.setNetwork({ httpFetcher: hostFetch, wispUrl: this.lastWispUrl });
 			machine.netNic.onRxIrq = () => this.wakeNow();
 			this.netStatsTimer ??= setInterval(() => {
+				if (this.paused || !this.running) return;
 				const net = this.wispNet?.getStats();
 				if (!net) return;
 				const key = `${net.framesFromGuest}:${net.framesToGuest}:${net.tcpActive}:${net.udpActive}`;
@@ -2507,12 +2508,18 @@ export class VibeDosDedicatedWorker {
 			return;
 		}
 
-		const forceFull = force || modeChanged || textBlinkDue || !bridge.isShared;
+		const forceFull = force || modeChanged || !bridge.isShared;
 		const rendered = machine.renderDirtyFrame(
 			bridge.isShared ? bridge.videoBytes : undefined,
-			forceFull
+			forceFull,
+			textBlinkDue
 		);
-		if (!rendered) return;
+		if (!rendered) {
+			// Advance the blink timestamp even when nothing changed so textBlinkDue
+			// does not re-scan every slice while the cursor is hidden or idle.
+			if (textBlinkDue) this.lastFramePublishMs = now;
+			return;
+		}
 
 		const swept = this.sweepGuestCursor(rendered.frame, rendered.dirtyY0, rendered.dirtyY1);
 		const seq = bridge.publishFrame(rendered.frame, swept.dirtyY0, swept.dirtyY1);

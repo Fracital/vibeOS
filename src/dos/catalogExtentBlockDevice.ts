@@ -363,7 +363,10 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 	readonly extentCount: number;
 
 	private readonly packs: (Uint8Array | null)[];
+	private readonly inFlightPacks = new Map<number, Promise<void>>();
 	private readonly dirtySectors = new Map<number, Uint8Array>();
+	private minDirtyLba = Number.POSITIVE_INFINITY;
+	private maxDirtyLba = -1;
 	private readonly syncPackLoader: ((packId: number, url: string) => Uint8Array | null) | null;
 
 	constructor(map: CatalogExtentMapData, options: CatalogExtentBlockDeviceOptions = {}) {
@@ -422,16 +425,34 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 		packIds?: ReadonlyArray<number>
 	): Promise<void> {
 		const ids = packIds ?? Array.from({ length: this.packUrls.length }, (_, i) => i);
-		await Promise.all(
-			ids.map(async (packId) => {
-				if (packId < 0 || packId >= this.packUrls.length) return;
-				if (this.packs[packId] !== null) return;
-				const url = this.packUrls[packId];
-				const bytes = await fetcher(url);
-				const isBrotli = url.endsWith('.br');
-				this.packs[packId] = isBrotli ? brotliDecode(bytes) : bytes;
-			})
-		);
+		const seen = new Set<number>();
+		const tasks: Promise<void>[] = [];
+		for (let i = 0; i < ids.length; i++) {
+			const packId = ids[i];
+			if (packId < 0 || packId >= this.packUrls.length) continue;
+			if (this.packs[packId] !== null || seen.has(packId)) continue;
+			seen.add(packId);
+			const existing = this.inFlightPacks.get(packId);
+			if (existing !== undefined) {
+				tasks.push(existing);
+				continue;
+			}
+			const url = this.packUrls[packId];
+			const task = (async () => {
+				try {
+					const bytes = await fetcher(url);
+					if (this.packs[packId] === null) {
+						const isBrotli = url.endsWith('.br');
+						this.packs[packId] = isBrotli ? brotliDecode(bytes) : bytes;
+					}
+				} finally {
+					this.inFlightPacks.delete(packId);
+				}
+			})();
+			this.inFlightPacks.set(packId, task);
+			tasks.push(task);
+		}
+		if (tasks.length > 0) await Promise.all(tasks);
 	}
 
 	// O(log N) binary search returning the extent index covering `lba`, or -1 if in a hole.
@@ -478,11 +499,20 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 		const endLba = lba + count;
 		const ext = this.extents;
 		const out: number[] = [];
+		let seen: Set<number> | null = null;
 		for (let idx = this.findFirstExtentAtOrAfter(lba); idx < this.extentCount; idx++) {
 			const base = idx << 2;
 			if (ext[base] >= endLba) break;
 			const packId = ext[base + 2];
-			if (packId < this.packs.length && !out.includes(packId)) out.push(packId);
+			if (packId < this.packs.length) {
+				if (seen === null) {
+					out.push(packId);
+					seen = new Set<number>([packId]);
+				} else if (!seen.has(packId)) {
+					seen.add(packId);
+					out.push(packId);
+				}
+			}
 		}
 		return out;
 	}
@@ -541,7 +571,7 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 
 		// Hot path: single-sector read.
 		if (count === 1) {
-			if (this.dirtySectors.size > 0) {
+			if (this.dirtySectors.size > 0 && lba >= this.minDirtyLba && lba <= this.maxDirtyLba) {
 				const dirty = this.dirtySectors.get(lba);
 				if (dirty !== undefined) {
 					dest.set(dirty, destOffset);
@@ -626,12 +656,21 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 			}
 		}
 
-		// Overlay COW dirty sectors if any writes have occurred.
-		if (this.dirtySectors.size > 0) {
-			for (let i = 0; i < count; i++) {
-				const dirty = this.dirtySectors.get(lba + i);
-				if (dirty !== undefined) {
-					dest.set(dirty, destOffset + i * secSize);
+		// Overlay COW dirty sectors if any writes overlap [lba, lba + count).
+		if (this.dirtySectors.size > 0 && lba + count > this.minDirtyLba && lba <= this.maxDirtyLba) {
+			const endLba = lba + count;
+			if (this.dirtySectors.size < count) {
+				for (const [dirtyLba, dirty] of this.dirtySectors) {
+					if (dirtyLba >= lba && dirtyLba < endLba) {
+						dest.set(dirty, destOffset + (dirtyLba - lba) * secSize);
+					}
+				}
+			} else {
+				for (let i = 0; i < count; i++) {
+					const dirty = this.dirtySectors.get(lba + i);
+					if (dirty !== undefined) {
+						dest.set(dirty, destOffset + i * secSize);
+					}
 				}
 			}
 		}
@@ -664,6 +703,8 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 					this.readSectorsInto(targetLba, 1, sector, 0);
 				}
 				this.dirtySectors.set(targetLba, sector);
+				if (targetLba < this.minDirtyLba) this.minDirtyLba = targetLba;
+				if (targetLba > this.maxDirtyLba) this.maxDirtyLba = targetLba;
 			}
 			sector.set(src.subarray(srcOff, srcOff + avail), 0);
 		}
@@ -682,6 +723,8 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 
 	importDirtySectors(sectors: ReadonlyArray<DirtySectorEntry>): void {
 		this.dirtySectors.clear();
+		this.minDirtyLba = Number.POSITIVE_INFINITY;
+		this.maxDirtyLba = -1;
 		if (this.readOnly) return;
 		const secSize = this.sectorSize;
 		for (let i = 0; i < sectors.length; i++) {
@@ -691,10 +734,14 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 			const avail = Math.min(secSize, entry.data.byteLength);
 			copy.set(entry.data.subarray(0, avail), 0);
 			this.dirtySectors.set(entry.lba, copy);
+			if (entry.lba < this.minDirtyLba) this.minDirtyLba = entry.lba;
+			if (entry.lba > this.maxDirtyLba) this.maxDirtyLba = entry.lba;
 		}
 	}
 
 	clearDirtySectors(): void {
 		this.dirtySectors.clear();
+		this.minDirtyLba = Number.POSITIVE_INFINITY;
+		this.maxDirtyLba = -1;
 	}
 }

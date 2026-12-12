@@ -19,6 +19,7 @@ const {
 	computeSeamlessDisplayGeometry,
 	detectWallpaperColor,
 	filterSeamlessGuestWindows,
+	getSeamlessTaskbarHeightPx,
 	isGuestDesktopShellWindow,
 	isGuestTaskbarWindow,
 	isSeamlessConfirmSkipped,
@@ -389,4 +390,27 @@ test('SeamlessCompositor.getDisplayGeometry reports live guest vs host geometry 
 	assert.equal(exactGeom.mode, 'dynamic-1to1');
 	assert.equal(exactGeom.isDynamicMatch, true);
 	assert.equal(exactGeom.letterboxed, false);
+});
+
+test('getSeamlessTaskbarHeightPx returns era-accurate taskbar heights across Windows and ReactOS', () => {
+	// Pre-taskbar shells
+	assert.equal(getSeamlessTaskbarHeightPx('win31', 'vibedos-win101 Windows 1.01'), 0);
+	assert.equal(getSeamlessTaskbarHeightPx('win31', 'vibedos-win31 Windows 3.1'), 0);
+	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-winnt31 Windows NT 3.1'), 0);
+	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-winnt35 Windows NT 3.51'), 0);
+
+	// Classic 28-30px taskbar eras
+	assert.equal(getSeamlessTaskbarHeightPx('win95', 'vibedos-win95 Windows 95'), 36);
+	assert.equal(getSeamlessTaskbarHeightPx('win98', 'vibedos-win98 Windows 98'), 36);
+	assert.equal(getSeamlessTaskbarHeightPx('win98', 'vibedos-winme Windows ME'), 36);
+	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-winnt4 Windows NT 4.0'), 36);
+	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-win2k Windows 2000'), 36);
+	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-winxp Windows XP'), 36);
+	assert.equal(getSeamlessTaskbarHeightPx('reactos', 'vibedos-reactos ReactOS'), 36);
+
+	// Modern 40px+ taskbar eras (Win 7 Aero orb, Win 8.1/10, Win 11 48px)
+	assert.equal(getSeamlessTaskbarHeightPx('win7', 'vibedos-tiny7 Windows 7'), 44);
+	assert.equal(getSeamlessTaskbarHeightPx('win81', 'vibedos-tiny81 Windows 8.1'), 44);
+	assert.equal(getSeamlessTaskbarHeightPx('win10', 'vibedos-tiny10 Windows 10'), 44);
+	assert.equal(getSeamlessTaskbarHeightPx('win11', 'vibedos-tiny11 Windows 11'), 52);
 });

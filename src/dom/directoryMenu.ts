@@ -374,7 +374,8 @@ export const createDirectoryMenu = (options: DirectoryMenuOptions): DirectoryMen
 		reposition();
 		if (focus) popup.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
 	};
-	button.addEventListener('click', (event) => {
+	let buttonHandledDown = false;
+	const toggleDirectoryMenu = (event: Event): void => {
 		event.stopPropagation();
 		if (popups.length) dismiss();
 		else {
@@ -382,6 +383,24 @@ export const createDirectoryMenu = (options: DirectoryMenuOptions): DirectoryMen
 			const bounds = button.getBoundingClientRect();
 			void menu(preferences.baseDirectory, 0, bounds.left, bounds.bottom, true);
 		}
+	};
+	button.addEventListener('pointerdown', (event: PointerEvent) => {
+		if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+		buttonHandledDown = true;
+		toggleDirectoryMenu(event);
+	});
+	button.addEventListener('click', (event: MouseEvent) => {
+		if (buttonHandledDown) {
+			buttonHandledDown = false;
+			if (event.detail > 0) {
+				event.stopPropagation();
+				return;
+			}
+		}
+		toggleDirectoryMenu(event);
+	});
+	button.addEventListener('pointercancel', () => {
+		buttonHandledDown = false;
 	});
 	button.addEventListener('keydown', (event) => {
 		if (event.key !== 'ArrowDown') return;

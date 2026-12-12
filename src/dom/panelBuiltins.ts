@@ -14,6 +14,28 @@ import { sessionAction } from './sessionActions';
 import type { SessionController } from './sessionActions';
 import { mountSystrayApplets } from './systrayApplets';
 
+const bindInstantActivate = (el: HTMLElement, handler: (event: Event) => void): void => {
+	let handledByPointerDown = false;
+	el.addEventListener('pointerdown', (event: PointerEvent) => {
+		if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+		handledByPointerDown = true;
+		handler(event);
+	});
+	el.addEventListener('click', (event: MouseEvent) => {
+		if (handledByPointerDown) {
+			handledByPointerDown = false;
+			if (event.detail > 0) {
+				event.stopPropagation();
+				return;
+			}
+		}
+		handler(event);
+	});
+	el.addEventListener('pointercancel', () => {
+		handledByPointerDown = false;
+	});
+};
+
 export interface PanelPluginContext {
 	id: number;
 	root: HTMLElement;
@@ -189,7 +211,7 @@ export const createLauncherPlugin = (context: PanelPluginContext): PanelPluginIn
 		if (configured !== 0) return configured;
 		return horizontalPlugins(context) ? 3 : 4;
 	};
-	button.addEventListener('click', (event) => {
+	bindInstantActivate(button, (event) => {
 		event.stopPropagation();
 		const list = items();
 		if (position() === 5 && list.length > 1) {
@@ -200,7 +222,7 @@ export const createLauncherPlugin = (context: PanelPluginContext): PanelPluginIn
 		const first = resolveLauncherItem(list[0], context);
 		if (!first.missing) first.launch();
 	});
-	arrow.addEventListener('click', (event) => {
+	bindInstantActivate(arrow, (event) => {
 		event.stopPropagation();
 		if (context.popup.isOpen()) context.popup.dismiss();
 		else menu(arrow, true);
@@ -381,7 +403,7 @@ export const createTasklistPlugin = (context: PanelPluginContext): PanelPluginIn
 			count: '0',
 			showLabel: false,
 		};
-		btn.addEventListener('click', (event) => {
+		bindInstantActivate(btn, (event) => {
 			event.stopPropagation();
 			const members = rec.members;
 			if (!members.length) return;
@@ -607,7 +629,7 @@ export const createPagerPlugin = (context: PanelPluginContext): PanelPluginInsta
 				button.type = 'button';
 				button.setAttribute('role', 'radio');
 				button.dataset.workspace = String(index);
-				button.addEventListener('click', (event) => {
+				bindInstantActivate(button, (event) => {
 					event.stopPropagation();
 					workspaces.activate(index);
 				});
@@ -714,7 +736,7 @@ export const createActionsPlugin = (context: PanelPluginContext): PanelPluginIns
 			button.type = 'button';
 			button.setAttribute('aria-haspopup', 'menu');
 			button.append(create('span', '', title()));
-			button.addEventListener('click', (event) => {
+			bindInstantActivate(button, (event) => {
 				event.stopPropagation();
 				context.popup.show(
 					names.map((name) => {
@@ -743,7 +765,7 @@ export const createActionsPlugin = (context: PanelPluginContext): PanelPluginIns
 				button.title = entry.displayName;
 				button.setAttribute('aria-label', entry.displayName);
 				button.append(image(entry.icon, '', panelIconSize(context.panel())));
-				button.addEventListener('click', (event) => {
+				bindInstantActivate(button, (event) => {
 					event.stopPropagation();
 					context.session.run(name, confirm());
 				});
@@ -764,7 +786,7 @@ export const createShowDesktopPlugin = (context: PanelPluginContext): PanelPlugi
 	// showdesktop.c's icon, org.xfce.panel.showdesktop, from xfce4-panel's own icons
 	element.append(image('/icons/xfce4-panel/16/org.xfce.panel.showdesktop.png', '', panelIconSize(context.panel())));
 	let hovered = false;
-	element.addEventListener('click', (event) => {
+	bindInstantActivate(element, (event) => {
 		event.stopPropagation();
 		if (hovered) {
 			hovered = false;

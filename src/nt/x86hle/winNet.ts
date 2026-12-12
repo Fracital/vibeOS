@@ -12,6 +12,7 @@ import {
 	type WinNetStream,
 	type WinNetStreamOpener,
 } from './wispStream';
+import { hotWininetCrackUrl } from './vibeHotBridges';
 
 export interface WinNetFetchInit {
 	method?: string;
@@ -1562,15 +1563,45 @@ export class Win32NetEngine {
 		}
 
 		const urlStr = this.readString(mem, urlPtr, isWide, urlLen > 0 ? urlLen : undefined);
-		let parsed: URL;
-		try {
-			parsed = new URL(urlStr);
-		} catch {
-			mem.setLastError(ERROR_WINHTTP_INVALID_URL);
-			return 0;
+		const hotCracked = hotWininetCrackUrl(urlStr, 0);
+		let schemeName: string;
+		let portNum: number;
+		let hostName: string;
+		let userName: string;
+		let password: string;
+		let urlPath: string;
+		let extraInfo: string;
+		if (hotCracked && hotCracked.scheme.length > 0 && hotCracked.host.length > 0) {
+			schemeName = hotCracked.scheme.toLowerCase();
+			portNum = hotCracked.port;
+			hostName = hotCracked.host;
+			userName = hotCracked.user;
+			password = hotCracked.password;
+			urlPath = hotCracked.path || '/';
+			extraInfo = `${hotCracked.query ? `?${hotCracked.query}` : ''}${hotCracked.fragment ? `#${hotCracked.fragment}` : ''}`;
+		} else {
+			let parsed: URL;
+			try {
+				parsed = new URL(urlStr);
+			} catch {
+				mem.setLastError(ERROR_WINHTTP_INVALID_URL);
+				return 0;
+			}
+			schemeName = parsed.protocol.replace(/:$/, '').toLowerCase();
+			portNum = parsed.port
+				? Number.parseInt(parsed.port, 10)
+				: schemeName === 'https'
+					? 443
+					: schemeName === 'ftp'
+						? 21
+						: 80;
+			hostName = parsed.hostname;
+			userName = decodeURIComponent(parsed.username);
+			password = decodeURIComponent(parsed.password);
+			urlPath = parsed.pathname || '/';
+			extraInfo = `${parsed.search}${parsed.hash}`;
 		}
 
-		const schemeName = parsed.protocol.replace(/:$/, '').toLowerCase();
 		let schemeId = 0;
 		if (schemeName === 'http') {
 			schemeId = isWinHttp ? WINHTTP_SCHEME_HTTP : INTERNET_SCHEME_HTTP;
@@ -1579,20 +1610,6 @@ export class Win32NetEngine {
 		} else if (schemeName === 'ftp') {
 			schemeId = isWinHttp ? WINHTTP_SCHEME_FTP : INTERNET_SCHEME_FTP;
 		}
-
-		const portNum = parsed.port
-			? Number.parseInt(parsed.port, 10)
-			: schemeName === 'https'
-				? 443
-				: schemeName === 'ftp'
-					? 21
-					: 80;
-
-		const hostName = parsed.hostname;
-		const userName = decodeURIComponent(parsed.username);
-		const password = decodeURIComponent(parsed.password);
-		const urlPath = parsed.pathname || '/';
-		const extraInfo = `${parsed.search}${parsed.hash}`;
 
 		mem.writeU32((componentsPtr + 0x0c) >>> 0, schemeId);
 		mem.writeU32((componentsPtr + 0x18) >>> 0, portNum & 0xffff);

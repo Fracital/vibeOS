@@ -118,15 +118,62 @@ impl SectorSource for VextSource {
 
 	fn read_at(&mut self, off: u64, buf: &mut [u8]) {
 		let s = self.sector as usize;
-		for (i, chunk) in buf.chunks_mut(s).enumerate() {
-			let lba = off / self.sector + i as u64;
-			if chunk.len() == s {
-				self.read_sector(lba, chunk);
-			} else {
-				let mut tmp = vec![0u8; s];
-				self.read_sector(lba, &mut tmp);
-				chunk.copy_from_slice(&tmp[..chunk.len()]);
+		if s == 0 || buf.is_empty() {
+			return;
+		}
+		if off % self.sector != 0 || buf.len() % s != 0 {
+			for (i, chunk) in buf.chunks_mut(s).enumerate() {
+				let lba = off / self.sector + i as u64;
+				if chunk.len() == s {
+					self.read_sector(lba, chunk);
+				} else {
+					let mut tmp = vec![0u8; s];
+					self.read_sector(lba, &mut tmp);
+					chunk.copy_from_slice(&tmp[..chunk.len()]);
+				}
 			}
+			return;
+		}
+		// Fast contiguous extent copy: avoids one binary search per 512-byte sector during
+		// multi-sector boot reads and sequential read-ahead prefetches.
+		let mut lba = off / self.sector;
+		let mut pos = 0usize;
+		let mut remaining = (buf.len() / s) as u64;
+		let mut idx = self.extents.partition_point(|e| e.lba + e.count <= lba);
+		while remaining > 0 {
+			while idx < self.extents.len() && self.extents[idx].lba + self.extents[idx].count <= lba {
+				idx += 1;
+			}
+			let Some(e) = self.extents.get(idx) else {
+				buf[pos..].fill(0);
+				break;
+			};
+			if lba < e.lba {
+				let gap = (e.lba - lba).min(remaining);
+				let bytes = gap as usize * s;
+				buf[pos..pos + bytes].fill(0);
+				lba += gap;
+				pos += bytes;
+				remaining -= gap;
+				continue;
+			}
+			let avail = (e.lba + e.count - lba).min(remaining);
+			let bytes = avail as usize * s;
+			let pack_off = (e.off + (lba - e.lba) * self.sector) as usize;
+			let pack_id = e.pack;
+			match self.pack(pack_id) {
+				Some(p) if pack_off < p.len() => {
+					let n = bytes.min(p.len() - pack_off);
+					buf[pos..pos + n].copy_from_slice(&p[pack_off..pack_off + n]);
+					if n < bytes {
+						buf[pos + n..pos + bytes].fill(0);
+					}
+				}
+				_ => buf[pos..pos + bytes].fill(0),
+			}
+			lba += avail;
+			pos += bytes;
+			remaining -= avail;
 		}
 	}
 }

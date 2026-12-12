@@ -266,6 +266,8 @@ export class Cpu16 {
 	private irqInhibit = false;
 	private segOverride = -1;
 	private repPrefix = 0; // 0 = none, 0xF2 = REPNE, 0xF3 = REP/REPE
+	private pauseSpinCount = 0;
+	private pauseYield = false;
 	private has66Prefix = false;
 	private op32 = false;
 	private addr32 = false;
@@ -3007,6 +3009,8 @@ export class Cpu16 {
 
 	run(maxInstructions: number): number {
 		let count = 0;
+		this.pauseSpinCount = 0;
+		this.pauseYield = false;
 		const jit = this.jit;
 		const mem = this.memory;
 		let checkJit = true;
@@ -3113,6 +3117,10 @@ export class Cpu16 {
 			const prevEip = this.eip;
 			if (!this.step()) break;
 			count++;
+			if (this.pauseYield) {
+				this.pauseYield = false;
+				break;
+			}
 			const nextEip = this.eip;
 			if (jitRetryCountdown > 0) {
 				jitRetryCountdown--;
@@ -3489,13 +3497,19 @@ export class Cpu16 {
 			return;
 		}
 
-		// XCHG AX/EAX, r16/r32 (0x90..0x97)
+		// XCHG AX/EAX, r16/r32 (0x90..0x97); 0xF3 0x90 is PAUSE
 		if (op >= 0x90 && op <= 0x97) {
 			const r = op & 7;
 			if (r !== 0) {
 				const tmp = this.getRegOp(REG_AX);
 				this.setRegOp(REG_AX, this.getRegOp(r));
 				this.setRegOp(r, tmp);
+			} else if (this.repPrefix === 0xF3 && this.cpuCount > 1) {
+				// Fast-yield SMP spinlock/AP startup loops after 4 PAUSEs so the peer vCPU runs.
+				if (++this.pauseSpinCount >= 4) {
+					this.pauseSpinCount = 0;
+					this.pauseYield = true;
+				}
 			}
 			return;
 		}

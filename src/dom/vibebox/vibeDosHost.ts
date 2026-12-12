@@ -2597,16 +2597,42 @@ class VibeDosHostApp {
 		queueMicrotask(() => this.updateCanvasCursor());
 		const vpW = this.container.clientWidth || window.innerWidth || 720;
 		const vpH = this.container.clientHeight || window.innerHeight || 400;
-		const w = Math.max(1, this.nativeWidth);
-		const h = Math.max(1, this.nativeHeight);
+		const rawW = Math.max(1, this.nativeWidth);
+		const rawH = Math.max(1, this.nativeHeight);
+		// Aspect-correct 200-line CGA/EGA modes (640x200 / 320x200 -> 640x400) and 320x240 -> 640x480
+		// so retro desktops never squash vertically.
+		let w = rawW;
+		let h = rawH;
+		if ((rawW === 640 || rawW === 320) && rawH === 200) {
+			w = 640;
+			h = 400;
+		} else if (rawW === 320 && rawH === 240) {
+			w = 640;
+			h = 480;
+		}
+
+		const applyCrispRendering = (appliedScale: number): void => {
+			if (this.shaderMode !== 'nearest') {
+				this.canvas.style.imageRendering = 'auto';
+				return;
+			}
+			const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+			const physScale = appliedScale * dpr;
+			const isExactIntegerScale = physScale >= 0.99 && Math.abs(physScale - Math.round(physScale)) <= 0.01;
+			this.canvas.style.imageRendering = isExactIntegerScale ? 'pixelated' : 'auto';
+		};
 
 		if (this.seamlessMode) {
+			this.container.style.overflow = 'hidden';
+			this.container.style.alignItems = 'center';
+			this.container.style.justifyContent = 'center';
 			const geom = computeSeamlessDisplayGeometry(vpW, vpH, w, h);
 			if (geom.isDynamicMatch) {
 				this.canvas.style.objectFit = 'fill';
 				this.canvas.style.aspectRatio = '';
 				this.canvas.style.width = '100%';
 				this.canvas.style.height = '100%';
+				applyCrispRendering(vpW / Math.max(1, rawW));
 			} else {
 				// Fixed-resolution guest (e.g. Windows 1.x/2.x/3.x or non-resized 640x480/800x600):
 				// preserve native aspect ratio centered inside the container without stretching.
@@ -2614,16 +2640,21 @@ class VibeDosHostApp {
 				this.canvas.style.aspectRatio = `${w} / ${h}`;
 				this.canvas.style.width = `${geom.renderedRect.width}px`;
 				this.canvas.style.height = `${geom.renderedRect.height}px`;
+				applyCrispRendering(geom.renderedRect.width / Math.max(1, rawW));
 			}
 			this.renderVirtualCursorOverlay();
 			return;
 		}
 
 		if (this.scaleMode === 'fill') {
+			this.container.style.overflow = 'hidden';
+			this.container.style.alignItems = 'center';
+			this.container.style.justifyContent = 'center';
 			this.canvas.style.objectFit = 'fill';
 			this.canvas.style.aspectRatio = '';
 			this.canvas.style.width = '100%';
 			this.canvas.style.height = '100%';
+			applyCrispRendering(Math.min(vpW / Math.max(1, rawW), vpH / Math.max(1, rawH)));
 			this.renderVirtualCursorOverlay();
 			return;
 		}
@@ -2632,6 +2663,9 @@ class VibeDosHostApp {
 		this.canvas.style.aspectRatio = `${w} / ${h}`;
 
 		if (this.scaleMode === 'fit') {
+			this.container.style.overflow = 'hidden';
+			this.container.style.alignItems = 'center';
+			this.container.style.justifyContent = 'center';
 			// Fit exact aspect ratio cleanly inside the container so canvas.getBoundingClientRect()
 			// matches rendered guest pixels without stretching or tiny letterboxed windows.
 			const factor = Math.min(vpW / w, vpH / h);
@@ -2639,11 +2673,19 @@ class VibeDosHostApp {
 			const cssH = Math.max(1, Math.min(vpH, Math.round(h * factor)));
 			this.canvas.style.width = `${cssW}px`;
 			this.canvas.style.height = `${cssH}px`;
+			applyCrispRendering(cssW / Math.max(1, rawW));
 		} else {
 			const factor = Math.max(0.5, this.fixedScale || 1);
+			const allowScroll = factor > 1;
+			this.container.style.overflow = allowScroll ? 'auto' : 'hidden';
+			this.container.style.alignItems = allowScroll ? 'safe center' : 'center';
+			this.container.style.justifyContent = allowScroll ? 'safe center' : 'center';
 			const fitFactor = factor <= 1 ? Math.min(factor, vpW / w, vpH / h) : factor;
-			this.canvas.style.width = `${Math.max(1, Math.round(w * fitFactor))}px`;
-			this.canvas.style.height = `${Math.max(1, Math.round(h * fitFactor))}px`;
+			const cssW = Math.max(1, Math.round(w * fitFactor));
+			const cssH = Math.max(1, Math.round(h * fitFactor));
+			this.canvas.style.width = `${cssW}px`;
+			this.canvas.style.height = `${cssH}px`;
+			applyCrispRendering(cssW / Math.max(1, rawW));
 		}
 		this.renderVirtualCursorOverlay();
 	}

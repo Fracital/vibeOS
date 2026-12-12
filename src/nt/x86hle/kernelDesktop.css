@@ -132,6 +132,7 @@
 	flex-shrink: 0;
 	contain: layout style;
 	isolation: isolate;
+	touch-action: manipulation;
 }
 
 .w32-kdesk--lunaXp .w32-kdesk-taskbar {
@@ -164,6 +165,7 @@
 	box-shadow: inset -1px -1px 0 #808080;
 	flex-shrink: 0;
 	contain: layout style paint;
+	touch-action: manipulation;
 }
 
 .w32-kdesk-startbtn:active,
@@ -210,7 +212,7 @@
 	background: rgba(255, 255, 255, 0.14);
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 100ms ease-out;
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
 	will-change: opacity;
 }
 
@@ -227,6 +229,7 @@
 .w32-kdesk--lunaXp .w32-kdesk-startbtn:active::before {
 	background: rgba(0, 0, 0, 0.16);
 	opacity: 1;
+	transition-duration: 0ms;
 }
 
 /* Quick Launch bar */
@@ -258,6 +261,7 @@
 	background: transparent;
 	cursor: pointer;
 	contain: layout style paint;
+	touch-action: manipulation;
 }
 
 .w32-kdesk-qlbtn:hover {
@@ -343,6 +347,7 @@
 	border-bottom: 2px solid #404040;
 	overflow: hidden;
 	contain: layout style paint;
+	touch-action: manipulation;
 }
 
 .w32-kdesk-taskbtn.is-active {
@@ -440,12 +445,13 @@
 .w32-kdesk-startmenu--fluent10,
 .w32-kdesk-startmenu--mica11 {
 	transition:
-		transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
-		opacity 110ms ease-out,
+		transform 100ms cubic-bezier(0.2, 0, 0, 1),
+		opacity 95ms cubic-bezier(0.2, 0, 0, 1),
 		visibility 0s linear 0s;
 }
 
-.w32-kdesk-startmenu[hidden] {
+.w32-kdesk-startmenu[hidden],
+.w32-kdesk-startmenu[data-open="false"] {
 	display: flex !important;
 	visibility: hidden;
 	opacity: 0;
@@ -454,23 +460,33 @@
 	-webkit-backdrop-filter: none !important;
 }
 
-.w32-kdesk-startmenu--xp[hidden],
-.w32-kdesk-startmenu--aero7[hidden],
-.w32-kdesk-startmenu--fluent10[hidden],
-.w32-kdesk-startmenu--mica11[hidden] {
-	transform: translate3d(0, 12px, 0);
-	transition:
-		transform 90ms ease-in,
-		opacity 90ms ease-in,
-		visibility 0s linear 90ms;
+.w32-kdesk-startmenu.start-menu--open,
+.w32-kdesk-startmenu[data-open="true"] {
+	visibility: visible;
+	opacity: 1;
+	pointer-events: auto;
 }
 
-.w32-kdesk-startmenu--metro81[hidden] {
+.w32-kdesk-startmenu--xp[hidden],
+.w32-kdesk-startmenu--xp[data-open="false"],
+.w32-kdesk-startmenu--aero7[hidden],
+.w32-kdesk-startmenu--aero7[data-open="false"],
+.w32-kdesk-startmenu--fluent10[hidden],
+.w32-kdesk-startmenu--fluent10[data-open="false"] {
+	transform: translate3d(0, 12px, 0);
+	transition:
+		transform 75ms cubic-bezier(0.4, 0, 1, 1),
+		opacity 75ms cubic-bezier(0.4, 0, 1, 1),
+		visibility 0s linear 75ms;
+}
+
+.w32-kdesk-startmenu--metro81[hidden],
+.w32-kdesk-startmenu--metro81[data-open="false"] {
 	transform: translate3d(0, 10px, 0) scale(0.985);
 	transition:
-		transform 90ms ease-in,
-		opacity 90ms ease-in,
-		visibility 0s linear 90ms;
+		transform 75ms cubic-bezier(0.4, 0, 1, 1),
+		opacity 75ms cubic-bezier(0.4, 0, 1, 1),
+		visibility 0s linear 75ms;
 }
 
 .w32-kdesk-startmenu--classic {
@@ -944,12 +960,29 @@
 	z-index: -1;
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 100ms ease-out;
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
 	will-change: opacity;
 }
 
 .w32-kdesk-superbar-btn:hover::before {
 	opacity: 1;
+}
+
+.w32-kdesk-superbar-btn:active::before,
+.w32-kdesk-tray-btn:active::before,
+.w32-kdesk-peek:active::before,
+.w32-kdesk-win11-searchpill:active::before,
+.w32-kdesk-qs-pill:active::before,
+.w32-kdesk-startbtn--orb:active::after {
+	transition-duration: 0ms;
+}
+
+.w32-kdesk-superbar-btn,
+.w32-kdesk-tray-btn,
+.w32-kdesk-peek,
+.w32-kdesk-win11-searchpill,
+.w32-kdesk-qs-pill {
+	touch-action: manipulation;
 }
 
 .w32-kdesk-superbar-icon {
@@ -1012,7 +1045,7 @@
 	background: rgba(255, 255, 255, 0.14);
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 90ms ease-out;
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
 	will-change: opacity;
 }
 
@@ -1054,7 +1087,7 @@
 	z-index: -1;
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 90ms ease-out;
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
 	will-change: opacity;
 }
 
@@ -1074,7 +1107,7 @@
 
 .w32-kdesk.is-aero-peek .w32-kdesk-dialog-host {
 	opacity: 0.15;
-	transition: opacity 0.15s ease;
+	transition: opacity 90ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .w32-kdesk-search-empty {
@@ -1145,12 +1178,12 @@
 
 .w32-kdesk-startbtn--orb::before {
 	background-image: url('/icons/windows-real/win7-aero/start-orb-hover.png');
-	transition: opacity 120ms ease-out;
+	transition: opacity 55ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .w32-kdesk-startbtn--orb::after {
 	background-image: url('/icons/windows-real/win7-aero/start-orb-pressed.png');
-	transition: opacity 75ms ease-out;
+	transition: opacity 40ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .w32-kdesk-startbtn--orb:hover {
@@ -1451,7 +1484,7 @@
 	background: #0078d7;
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 90ms ease-out;
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
 	will-change: opacity;
 }
 
@@ -1576,7 +1609,8 @@
 	font: inherit;
 	cursor: pointer;
 	text-align: left;
-	transition: transform 0.1s ease, border-color 0.1s ease;
+	will-change: transform;
+	transition: transform 90ms ease, opacity 90ms ease;
 }
 
 .w32-kdesk-metro-tile--wide {
@@ -1729,7 +1763,7 @@
 	background: rgba(255, 255, 255, 0.12);
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 90ms ease-out;
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
 	will-change: opacity;
 }
 
@@ -2093,7 +2127,7 @@
 	background: rgba(255, 255, 255, 0.12);
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 90ms ease-out;
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
 	will-change: opacity;
 }
 
@@ -2139,7 +2173,7 @@
 	background: rgba(255, 255, 255, 0.08);
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 90ms ease-out;
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
 	will-change: opacity;
 }
 
@@ -2206,7 +2240,7 @@
 	background: rgba(255, 255, 255, 0.12);
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 90ms ease-out;
+	transition: opacity 50ms cubic-bezier(0.2, 0, 0, 1);
 	will-change: opacity;
 }
 
@@ -2220,7 +2254,7 @@
 	display: flex;
 	flex-direction: column;
 	left: 50%;
-	transform: translateX(-50%);
+	transform: translate3d(-50%, 0, 0) scale(1);
 	bottom: calc(var(--kdesk-taskbar-h, 48px) + 12px);
 	width: min(560px, calc(100% - 24px));
 	height: min(490px, calc(100% - 76px));
@@ -2233,6 +2267,15 @@
 	color: #ffffff;
 	box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
 	overflow: hidden;
+}
+
+.w32-kdesk-startmenu--mica11[hidden],
+.w32-kdesk-startmenu--mica11[data-open="false"] {
+	transform: translate3d(-50%, 14px, 0) scale(0.985);
+	transition:
+		transform 75ms cubic-bezier(0.4, 0, 1, 1),
+		opacity 75ms cubic-bezier(0.4, 0, 1, 1),
+		visibility 0s linear 75ms;
 }
 
 .w32-kdesk-win11-searchflyout {
@@ -2986,7 +3029,7 @@
 	font-size: 11px;
 	pointer-events: auto !important;
 	transform: translateY(calc(-100% + 4px));
-	transition: transform 150ms ease;
+	transition: transform 100ms cubic-bezier(0.2, 0, 0, 1);
 	user-select: none;
 }
 
@@ -3014,4 +3057,18 @@
 
 .w32-kdesk-seamless-pill-btn:hover {
 	background: rgba(62, 136, 232, 0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.w32-kdesk-startmenu,
+	.w32-kdesk-startmenu[hidden],
+	.w32-kdesk-startmenu[data-open="false"],
+	.w32-kdesk-startbtn,
+	.w32-kdesk-startbtn::before,
+	.w32-kdesk-startbtn::after,
+	.w32-kdesk-metro-tile,
+	.w32-kdesk-seamless-pill {
+		transition: none !important;
+		animation: none !important;
+	}
 }

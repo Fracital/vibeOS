@@ -2552,6 +2552,9 @@ name = "vibe-hot"
 version = "0.1.0"
 dependencies = [
  "brotli-decompressor",
+ "vibe-gl",
+ "vibe-io",
+ "vibe-win",
 ]
 
 [[package]]

@@ -19,6 +19,7 @@
 	color: inherit;
 	cursor: var(--vo-cursor-default, default);
 	contain: layout style paint;
+	touch-action: manipulation;
 }
 .vo-panel-show-desktop:hover,
 .vo-panel-show-desktop:focus-visible,
@@ -132,6 +133,8 @@
 	color: inherit;
 	font: inherit;
 	cursor: var(--vo-cursor-default, default);
+	contain: layout style paint;
+	touch-action: manipulation;
 }
 .vo-launcher-button {
 	flex: 1 1 auto;
@@ -204,6 +207,7 @@
 	cursor: var(--vo-cursor-default, default);
 	isolation: isolate;
 	contain: layout style paint;
+	touch-action: manipulation;
 }
 .vo-tasklist-button::before {
 	content: '';
@@ -271,6 +275,7 @@
 	gap: 1px;
 	align-content: stretch;
 	padding: 2px;
+	contain: layout style paint;
 }
 .vo-pager-workspace {
 	position: relative;
@@ -287,6 +292,7 @@
 	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	font-size: 11px;
 	cursor: var(--vo-cursor-default, default);
+	touch-action: manipulation;
 }
 /* without the miniature view pager.c packs a toggle button per workspace,
    filling the panel row (the Adwaita dark checked button for the active one) */
@@ -335,6 +341,7 @@
 .vo-actions {
 	display: flex;
 	align-items: stretch;
+	contain: layout style paint;
 }
 .vo-panel:not([data-mode='horizontal']) .vo-actions {
 	flex-direction: column;

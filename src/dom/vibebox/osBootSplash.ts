@@ -165,6 +165,37 @@ function countBsodBodyText(frame: { width: number; height: number; rgba: Uint8Cl
 	return { bodyTextBands, bodyTextPixels };
 }
 
+// Detects a live bottom taskbar on dark-wallpaper desktops (e.g. Tiny 10's solid black desktop)
+// by checking for lit UI pixels in both the bottom-left Start region and the bottom-right clock region.
+function hasBottomTaskbarUi(frame: { width: number; height: number; rgba: Uint8ClampedArray }): boolean {
+	const w = frame.width | 0;
+	const h = frame.height | 0;
+	const rgba = frame.rgba;
+	const barTop = Math.max(0, h - 48);
+	const leftEnd = Math.min(w, 64);
+	const rightStart = Math.max(leftEnd, w - 120);
+	let leftLit = 0;
+	let rightLit = 0;
+
+	for (let y = barTop; y < h; y += 2) {
+		const rowOff = y * w;
+		for (let x = 0; x < leftEnd; x += 2) {
+			const idx = (rowOff + x) * 4;
+			if (rgba[idx] > 40 || rgba[idx + 1] > 40 || rgba[idx + 2] > 40) {
+				leftLit++;
+			}
+		}
+		for (let x = rightStart; x < w; x += 2) {
+			const idx = (rowOff + x) * 4;
+			if (rgba[idx] > 40 || rgba[idx + 1] > 40 || rgba[idx + 2] > 40) {
+				rightLit++;
+			}
+		}
+	}
+
+	return leftLit >= 6 && rightLit >= 6;
+}
+
 // Classifies a raw RGBA guest framebuffer sample without touching the GPU worker canvas.
 // Distinguishes idle blinking-cursor screens, Windows black-background boot splashes,
 // BSOD / STOP code / Boot Manager error screens, text console output, and live desktop/logon UI.
@@ -321,6 +352,13 @@ export function classifyBootFrame(
 	}
 
 	// Black-background graphical boot splash (Windows XP/7/8/8.1/10/11 logo + spinner in center).
+	// Dark-wallpaper desktops (such as Tiny 10 with a solid black wallpaper and black taskbar)
+	// have low overall non-black pixel ratio, but draw a Start button/icon in the bottom-left
+	// corner and a tray/clock in the bottom-right corner; real boot splashes keep both corners black.
+	if (w >= 640 && h >= 480 && hasBottomTaskbarUi(frame)) {
+		return 'desktop-or-ui';
+	}
+
 	if (edgeNonBlackRatio < 0.15 && nonBlackRatio < 0.25) {
 		return 'boot-splash';
 	}
@@ -372,7 +410,37 @@ export function isCanvasShowingGraphicalDesktop(canvas: HTMLCanvasElement, isTex
 		return false;
 	}
 
-	return nonBlack >= Math.ceil(total * 0.35) && colorful >= Math.ceil(total * 0.25);
+	if (nonBlack >= Math.ceil(total * 0.35) && colorful >= Math.ceil(total * 0.25)) {
+		return true;
+	}
+
+	// Dark-wallpaper desktops (such as Tiny 10) may have a solid black background and taskbar;
+	// check both bottom taskbar corners (Start button + clock) so the boot splash releases cleanly.
+	if (w >= 640 && h >= 480) {
+		try {
+			const barH = Math.min(48, h);
+			const barY = h - barH;
+			const leftW = Math.min(64, w);
+			const rightW = Math.min(120, w - leftW);
+			if (leftW > 0 && rightW > 0) {
+				const leftData = ctx.getImageData(0, barY, leftW, barH).data;
+				const rightData = ctx.getImageData(w - rightW, barY, rightW, barH).data;
+				let leftLit = 0;
+				let rightLit = 0;
+				for (let i = 0; i < leftData.length; i += 8) {
+					if (leftData[i] > 40 || leftData[i + 1] > 40 || leftData[i + 2] > 40) leftLit++;
+				}
+				for (let i = 0; i < rightData.length; i += 8) {
+					if (rightData[i] > 40 || rightData[i + 1] > 40 || rightData[i + 2] > 40) rightLit++;
+				}
+				if (leftLit >= 6 && rightLit >= 6) return true;
+			}
+		} catch {
+			return false;
+		}
+	}
+
+	return false;
 }
 
 interface SplashBuildResult {

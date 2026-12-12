@@ -146,6 +146,28 @@ const createTrayPopover = (anchor: HTMLElement, ariaLabel: string, extraClass = 
 	};
 };
 
+const bindInstantActivate = (el: HTMLElement, handler: (event: Event) => void): void => {
+	let handledByPointerDown = false;
+	el.addEventListener('pointerdown', (event: PointerEvent) => {
+		if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+		handledByPointerDown = true;
+		handler(event);
+	});
+	el.addEventListener('click', (event: MouseEvent) => {
+		if (handledByPointerDown) {
+			handledByPointerDown = false;
+			if (event.detail > 0) {
+				event.stopPropagation();
+				return;
+			}
+		}
+		handler(event);
+	});
+	el.addEventListener('pointercancel', () => {
+		handledByPointerDown = false;
+	});
+};
+
 const createTrayButton = (label: string, iconPath: string): { button: HTMLButtonElement; icon: HTMLImageElement } => {
 	const button = create('button', 'vo-systray-item');
 	button.type = 'button';
@@ -302,7 +324,7 @@ export const mountSystrayApplets = (container: HTMLElement): (() => void) => {
 		panel.replaceChildren(titleRow, relaySection, ethSection, vlanSection);
 	};
 
-	net.button.addEventListener('click', (event) => {
+	bindInstantActivate(net.button, (event) => {
 		event.stopPropagation();
 		if (netPopover.isOpen()) netPopover.close();
 		else netPopover.open(renderNetPopover);
@@ -409,7 +431,7 @@ export const mountSystrayApplets = (container: HTMLElement): (() => void) => {
 		panel.replaceChildren(header, sliderRow, presets, streams);
 	};
 
-	vol.button.addEventListener('click', (event) => {
+	bindInstantActivate(vol.button, (event) => {
 		event.stopPropagation();
 		if (volPopover.isOpen()) {
 			volPopover.close();
@@ -518,7 +540,7 @@ export const mountSystrayApplets = (container: HTMLElement): (() => void) => {
 		panel.replaceChildren(header, list, footer);
 	};
 
-	notif.button.addEventListener('click', (event) => {
+	bindInstantActivate(notif.button, (event) => {
 		event.stopPropagation();
 		if (notifPopover.isOpen()) {
 			notifPopover.close();

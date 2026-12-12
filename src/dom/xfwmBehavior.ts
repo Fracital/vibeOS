@@ -31,7 +31,8 @@ export const trackXfwmInput = (): void => {
 	tracking = true;
 	pointer = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
 	const move = (event: PointerEvent): void => {
-		pointer = { x: event.clientX, y: event.clientY };
+		pointer.x = event.clientX;
+		pointer.y = event.clientY;
 	};
 	const input = (): void => {
 		lastInput = performance.now();

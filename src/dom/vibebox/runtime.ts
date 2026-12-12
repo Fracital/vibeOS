@@ -56,6 +56,7 @@ import {
 	alignGuestDisplaySize,
 	computeSeamlessDisplayGeometry,
 	filterSeamlessGuestWindows,
+	getSeamlessTaskbarHeightPx,
 	isSeamlessConfirmSkipped,
 	setSeamlessConfirmSkipped,
 	type GuestWindowInfo,
@@ -893,8 +894,9 @@ export function launchVmRuntime(
 
 	const initWork = getDesktopWorkarea();
 	const initChromeW = 2;
-	// desktop.ts openWindow adds 20px of frame chrome to spec.height
-	const initChromeH = 30 + (vm.showMenubar ? 24 : 0) + (vm.showStatusbar ? 24 : 0) + 22;
+	// Actual inner chrome height: 30px titlebar + menubar + statusbar + 2px top/bottom borders.
+	// desktop.ts openWindow adds 20px to spec.height, so subtract 20 when passing height below.
+	const initChromeH = 30 + (vm.showMenubar ? 24 : 0) + (vm.showStatusbar ? 24 : 0) + 2;
 	const initMaxAvailW = Math.max(420, initWork.width - 32);
 	const initMaxAvailH = Math.max(320, initWork.height - 32);
 	const initGuestW = 640;
@@ -1987,11 +1989,12 @@ export function launchVmRuntime(
 			// They show the whole guest screen instead.
 			const seamlessKeyable =
 				(vm.osFamily === 'win31' || vm.osFamily === 'win95' || vm.osFamily === 'win98' ||
-					vm.osFamily === 'win2k' || vm.osFamily === 'win7') &&
+					vm.osFamily === 'win2k' || vm.osFamily === 'win7' || vm.osFamily === 'win81' ||
+					vm.osFamily === 'win10' || vm.osFamily === 'win11' || vm.osFamily === 'reactos') &&
 				!/win101|win203|windows ?1\.0|windows ?2\.0/i.test(`${vm.id} ${vm.name}`);
 			const seamlessCompositor = new SeamlessCompositor({
 				tolerance: 30,
-				taskbarHeightPx: 36,
+				taskbarHeightPx: getSeamlessTaskbarHeightPx(vm.osFamily, `${vm.id} ${vm.name}`),
 				mode: seamlessKeyable ? 'mask' : 'full',
 				useFloodFill: true,
 			});

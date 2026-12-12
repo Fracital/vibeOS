@@ -57,6 +57,14 @@ pub const HV_X64_MSR_EOI: u32 = 0x4000_0070;
 pub const HV_X64_MSR_ICR: u32 = 0x4000_0071;
 pub const HV_X64_MSR_TPR: u32 = 0x4000_0072;
 pub const HV_X64_MSR_APIC_ASSIST_PAGE: u32 = 0x4000_0073;
+pub const HV_X64_MSR_STIMER0_CONFIG: u32 = 0x4000_00B0;
+pub const HV_X64_MSR_STIMER0_COUNT: u32 = 0x4000_00B1;
+pub const HV_X64_MSR_STIMER1_CONFIG: u32 = 0x4000_00B2;
+pub const HV_X64_MSR_STIMER1_COUNT: u32 = 0x4000_00B3;
+pub const HV_X64_MSR_STIMER2_CONFIG: u32 = 0x4000_00B4;
+pub const HV_X64_MSR_STIMER2_COUNT: u32 = 0x4000_00B5;
+pub const HV_X64_MSR_STIMER3_CONFIG: u32 = 0x4000_00B6;
+pub const HV_X64_MSR_STIMER3_COUNT: u32 = 0x4000_00B7;
 
 pub const HV_PAGE_SIZE: usize = 4096;
 const HV_APIC_ASSIST_NO_EOI_BIT: u32 = 1;
@@ -93,6 +101,8 @@ pub struct HyperV {
 	pub eoi_count: u32,
 	pub boot_time_ms: f64,
 	pub last_time_ref_ticks: u64,
+	pub stimer_config: [u64; 4],
+	pub stimer_count: [u64; 4],
 	/// Whether the APIC callbacks are wired (all three are in vibeDos); without them EOI,
 	/// ICR and TPR writes only update the local copies, as in the TS.
 	pub apic_hooks: bool,
@@ -121,6 +131,8 @@ impl HyperV {
 			eoi_count: 0,
 			boot_time_ms: boot_ms,
 			last_time_ref_ticks: 0,
+			stimer_config: [0; 4],
+			stimer_count: [0; 4],
 			apic_hooks: true,
 			apic_ops: Vec::new(),
 		}
@@ -136,6 +148,8 @@ impl HyperV {
 		self.tpr = 0;
 		self.eoi_count = 0;
 		self.last_time_ref_ticks = 0;
+		self.stimer_config = [0; 4];
+		self.stimer_count = [0; 4];
 	}
 
 	/// EAX, EBX, ECX, EDX of a hypervisor leaf, or None outside 0x4000_0000..=0x4000_0005.
@@ -175,6 +189,18 @@ impl HyperV {
 		(self.last_time_ref_ticks as u32, (self.last_time_ref_ticks >> 32) as u32)
 	}
 
+	/// Integer fast path for virtual-clock 100 ns partition reference counter reads.
+	#[inline]
+	pub fn read_time_ref_count_ns(&mut self, now_ns: u64) -> (u32, u32) {
+		let cand = now_ns / 100;
+		if cand > self.last_time_ref_ticks {
+			self.last_time_ref_ticks = cand;
+		} else {
+			self.last_time_ref_ticks += 1;
+		}
+		(self.last_time_ref_ticks as u32, (self.last_time_ref_ticks >> 32) as u32)
+	}
+
 	pub fn read_msr(&mut self, msr: u32, vp_index: u32, cycles: u32, now_ms: f64, apic_tpr: Option<u32>) -> Option<(u32, u32)> {
 		Some(match msr {
 			HV_X64_MSR_GUEST_OS_ID => (self.guest_os_id_lo, self.guest_os_id_hi),
@@ -186,6 +212,11 @@ impl HyperV {
 			HV_X64_MSR_EOI => (0, 0),
 			HV_X64_MSR_ICR => (self.icr_lo, self.icr_hi),
 			HV_X64_MSR_TPR => (if self.apic_hooks { apic_tpr.unwrap_or(self.tpr) } else { self.tpr }, 0),
+			HV_X64_MSR_STIMER0_CONFIG..=HV_X64_MSR_STIMER3_COUNT => {
+				let idx = ((msr - HV_X64_MSR_STIMER0_CONFIG) >> 1) as usize;
+				let v = if msr & 1 == 0 { self.stimer_config[idx] } else { self.stimer_count[idx] };
+				(v as u32, (v >> 32) as u32)
+			}
 			_ => return None,
 		})
 	}
@@ -224,9 +255,34 @@ impl HyperV {
 					self.apic_ops.push(HvApicOp::TprWrite(self.tpr));
 				}
 			}
+			HV_X64_MSR_STIMER0_CONFIG..=HV_X64_MSR_STIMER3_COUNT => {
+				let idx = ((msr - HV_X64_MSR_STIMER0_CONFIG) >> 1) as usize;
+				let val = ((hi as u64) << 32) | lo as u64;
+				if msr & 1 == 0 {
+					self.stimer_config[idx] = val;
+				} else {
+					self.stimer_count[idx] = val;
+				}
+			}
 			_ => return false,
 		}
 		true
+	}
+
+	pub fn import_state(&mut self, v: &Value) {
+		self.guest_os_id_lo = v["guestOsIdLo"].as_u64().unwrap_or(0) as u32;
+		self.guest_os_id_hi = v["guestOsIdHi"].as_u64().unwrap_or(0) as u32;
+		self.hypercall_lo = v["hypercallLo"].as_u64().unwrap_or(0) as u32;
+		self.hypercall_hi = v["hypercallHi"].as_u64().unwrap_or(0) as u32;
+		self.icr_lo = v["icrLo"].as_u64().unwrap_or(0) as u32;
+		self.icr_hi = v["icrHi"].as_u64().unwrap_or(0) as u32;
+		self.tpr = (v["tpr"].as_u64().unwrap_or(0) as u32) & 0xFF;
+		self.eoi_count = v["eoiCount"].as_u64().unwrap_or(0) as u32;
+		if let Some(hex) = v["timeRefTicks"].as_str() {
+			if let Ok(parsed) = u64::from_str_radix(hex, 16) {
+				self.last_time_ref_ticks = parsed;
+			}
+		}
 	}
 
 	pub fn export(&self) -> Value {
@@ -627,5 +683,22 @@ mod tests {
 		ram[0x2000..0x2004].copy_from_slice(&0u32.to_le_bytes());
 		assert!(assist.consume_eoi_assist(&ram, None));
 		assert_eq!(assist.fast_eoi_count, 1);
+	}
+
+	#[test]
+	fn time_ref_count_ns_and_stimer_msrs() {
+		let mut hv = HyperV::new(Some(2.0), Some(2.0), true, 0.0);
+		let t0 = hv.read_time_ref_count_ns(50_000); // 500 ticks of 100ns
+		let v0 = ((t0.1 as u64) << 32) | t0.0 as u64;
+		assert_eq!(v0, 500);
+		// Monotonic even when called at the same timestamp.
+		let t1 = hv.read_time_ref_count_ns(50_000);
+		let v1 = ((t1.1 as u64) << 32) | t1.0 as u64;
+		assert_eq!(v1, 501);
+
+		assert!(hv.write_msr(HV_X64_MSR_STIMER0_CONFIG, 0x0001_000B, 0x0000_0000));
+		assert!(hv.write_msr(HV_X64_MSR_STIMER0_COUNT, 0x0000_2710, 0x0000_0000));
+		assert_eq!(hv.read_msr(HV_X64_MSR_STIMER0_CONFIG, 0, 0, 0.0, None), Some((0x0001_000B, 0)));
+		assert_eq!(hv.read_msr(HV_X64_MSR_STIMER0_COUNT, 0, 0, 0.0, None), Some((0x0000_2710, 0)));
 	}
 }

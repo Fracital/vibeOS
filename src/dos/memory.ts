@@ -1614,6 +1614,8 @@ export class DosMemory {
 	// Hardware I/O port bus
 	in8(port: number): number {
 		port &= 0xFFFF;
+		// ISA POST / I/O delay ports (0x80, 0xED): zero-cost no-op fast path.
+		if (port === 0x80 || port === 0xED) return 0xFF;
 		// PIC 8259A
 		if (port === 0x20) return this.picMaster.readCommand();
 		if (port === 0x21) return this.picMaster.readData();
@@ -1689,6 +1691,8 @@ export class DosMemory {
 
 	out8(port: number, value: number): void {
 		port &= 0xFFFF;
+		// ISA POST / I/O delay ports (0x80, 0xED): zero-cost no-op fast path.
+		if (port === 0x80 || port === 0xED) return;
 		const v = value & 0xFF;
 
 		// PIC 8259A

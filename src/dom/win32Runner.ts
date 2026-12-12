@@ -6014,19 +6014,53 @@ export function openWin32ExeFromVmDisk(
 						canvas.addEventListener('pointerdown', onPointerDown);
 						let dosRaf: number | null = null;
 						let exitBarShown = false;
+						let pooledImg: ImageData | null = null;
+						let needsFullBlit = true;
+						let lastBlinkMs = 0;
 						const tickDos = (): void => {
 							if (disposed) return;
 							const stepRes = vm.stepFrame(40_000);
-							const frame = vm.renderFrame();
-							if (ctx && frame.width > 0 && frame.height > 0) {
-								if (canvas.width !== frame.width || canvas.height !== frame.height) {
-									canvas.width = frame.width;
-									canvas.height = frame.height;
+							if (document.hidden) {
+								needsFullBlit = true;
+							} else if (ctx) {
+								const now = performance.now();
+								const isTextMode = !vm.svga.isEnabled() && vm.vga.isTextMode();
+								const textBlinkDue = isTextMode && now - lastBlinkMs >= 250;
+								const screen = vm.getScreenSize();
+								if (screen.width > 0 && screen.height > 0) {
+									if (canvas.width !== screen.width || canvas.height !== screen.height) {
+										canvas.width = screen.width;
+										canvas.height = screen.height;
+										pooledImg = ctx.createImageData(screen.width, screen.height);
+										needsFullBlit = true;
+									} else if (!pooledImg || pooledImg.width !== screen.width || pooledImg.height !== screen.height) {
+										pooledImg = ctx.createImageData(screen.width, screen.height);
+										needsFullBlit = true;
+									}
+									const rendered = vm.renderDirtyFrame(pooledImg.data, needsFullBlit, textBlinkDue);
+									if (rendered) {
+										const { frame, dirtyY0, dirtyY1 } = rendered;
+										if (frame.width !== pooledImg.width || frame.height !== pooledImg.height) {
+											canvas.width = frame.width;
+											canvas.height = frame.height;
+											pooledImg = ctx.createImageData(frame.width, frame.height);
+											pooledImg.data.set(frame.rgba);
+											ctx.putImageData(pooledImg, 0, 0);
+										} else {
+											if (frame.rgba !== pooledImg.data) pooledImg.data.set(frame.rgba);
+											const y0 = needsFullBlit ? 0 : Math.max(0, Math.min(frame.height, dirtyY0));
+											const y1 = needsFullBlit ? frame.height : Math.max(y0, Math.min(frame.height, dirtyY1));
+											if (y1 > y0) {
+												ctx.putImageData(pooledImg, 0, 0, 0, y0, frame.width, y1 - y0);
+											}
+										}
+										needsFullBlit = false;
+										lastBlinkMs = now;
+										previewLayer.dismiss();
+									} else if (textBlinkDue) {
+										lastBlinkMs = now;
+									}
 								}
-								const img = ctx.createImageData(frame.width, frame.height);
-								img.data.set(frame.rgba);
-								ctx.putImageData(img, 0, 0);
-								previewLayer.dismiss();
 							}
 							if (stepRes.terminated) {
 								previewLayer.dismiss();
@@ -6726,34 +6760,42 @@ function createInSessionDesktopApi(
 					const sy = ev.clientY;
 					const ol = winEl.offsetLeft;
 					const ot = winEl.offsetTop;
+					const winW = winEl.offsetWidth;
+					const curW = Math.max(320, stage.clientWidth);
+					const curH = Math.max(200, stage.clientHeight - bottomInsetPx);
 					const useOutline = palette.isWin31 || palette.isClassic;
 					const startRect = winEl.getBoundingClientRect();
 					let outlineEl: HTMLDivElement | null = null;
 					let pendingLeft = ol;
 					let pendingTop = ot;
 					let didMove = false;
-					const onMove = (me: PointerEvent): void => {
-						const curW = Math.max(320, stage.clientWidth);
-						const curH = Math.max(200, stage.clientHeight - bottomInsetPx);
-						const nl = Math.max(-winEl.offsetWidth + 80, Math.min(curW - 80, ol + (me.clientX - sx)));
-						const nt = Math.max(0, Math.min(curH - 28, ot + (me.clientY - sy)));
-						pendingLeft = nl;
-						pendingTop = nt;
-						didMove = true;
+					let moveRaf = 0;
+					const flushMove = (): void => {
+						moveRaf = 0;
 						if (useOutline) {
 							if (!outlineEl) {
 								outlineEl = createClassicFloatingDragOutline(startRect);
 							}
 							if (outlineEl) {
-								outlineEl.style.left = `${Math.round(startRect.left + (nl - ol))}px`;
-								outlineEl.style.top = `${Math.round(startRect.top + (nt - ot))}px`;
+								outlineEl.style.left = `${Math.round(startRect.left + (pendingLeft - ol))}px`;
+								outlineEl.style.top = `${Math.round(startRect.top + (pendingTop - ot))}px`;
 							}
 						} else {
-							winEl.style.left = `${nl}px`;
-							winEl.style.top = `${nt}px`;
+							winEl.style.left = `${pendingLeft}px`;
+							winEl.style.top = `${pendingTop}px`;
 						}
 					};
+					const onMove = (me: PointerEvent): void => {
+						pendingLeft = Math.max(-winW + 80, Math.min(curW - 80, ol + (me.clientX - sx)));
+						pendingTop = Math.max(0, Math.min(curH - 28, ot + (me.clientY - sy)));
+						didMove = true;
+						if (!moveRaf) moveRaf = requestAnimationFrame(flushMove);
+					};
 					const onUp = (): void => {
+						if (moveRaf) {
+							cancelAnimationFrame(moveRaf);
+							flushMove();
+						}
 						if (outlineEl) {
 							outlineEl.remove();
 							outlineEl = null;
@@ -6968,15 +7010,26 @@ function createInSessionDesktopApi(
 					const sy = ev.clientY;
 					const ow = winEl.offsetWidth;
 					const oh = winEl.offsetHeight;
+					const maxW = Math.max(320, stage.clientWidth) - winEl.offsetLeft;
+					const maxH = Math.max(200, stage.clientHeight - bottomInsetPx) - winEl.offsetTop;
+					let pendingW = ow;
+					let pendingH = oh;
+					let resizeRaf = 0;
+					const flushResize = (): void => {
+						resizeRaf = 0;
+						winEl.style.width = `${pendingW}px`;
+						winEl.style.height = `${pendingH}px`;
+					};
 					const onMove = (me: PointerEvent): void => {
-						const curW = Math.max(320, stage.clientWidth);
-						const curH = Math.max(200, stage.clientHeight - bottomInsetPx);
-						const nw = Math.max(spec.minWidth ?? 200, Math.min(curW - winEl.offsetLeft, ow + (me.clientX - sx)));
-						const nh = Math.max(spec.minHeight ?? 140, Math.min(curH - winEl.offsetTop, oh + (me.clientY - sy)));
-						winEl.style.width = `${nw}px`;
-						winEl.style.height = `${nh}px`;
+						pendingW = Math.max(spec.minWidth ?? 200, Math.min(maxW, ow + (me.clientX - sx)));
+						pendingH = Math.max(spec.minHeight ?? 140, Math.min(maxH, oh + (me.clientY - sy)));
+						if (!resizeRaf) resizeRaf = requestAnimationFrame(flushResize);
 					};
 					const onUp = (): void => {
+						if (resizeRaf) {
+							cancelAnimationFrame(resizeRaf);
+							flushResize();
+						}
 						window.removeEventListener('pointermove', onMove);
 						window.removeEventListener('pointerup', onUp);
 					};
@@ -8313,28 +8366,35 @@ export function openRealProgmanDesktop(
 				const startY = ev.clientY;
 				const origLeft = pmFrame.offsetLeft;
 				const origTop = pmFrame.offsetTop;
+				const maxLeft = Math.max(0, stage.clientWidth - 120);
+				const maxTop = Math.max(0, stage.clientHeight - 60);
 				const startRect = pmFrame.getBoundingClientRect();
 				let outlineEl: HTMLDivElement | null = null;
 				let pendingLeft = origLeft;
 				let pendingTop = origTop;
 				let didMove = false;
-				const onMove = (moveEv: PointerEvent): void => {
-					const maxLeft = Math.max(0, stage.clientWidth - 120);
-					const maxTop = Math.max(0, stage.clientHeight - 60);
-					const nextLeft = Math.max(0, Math.min(maxLeft, origLeft + (moveEv.clientX - startX)));
-					const nextTop = Math.max(0, Math.min(maxTop, origTop + (moveEv.clientY - startY)));
-					pendingLeft = nextLeft;
-					pendingTop = nextTop;
-					didMove = true;
+				let moveRaf = 0;
+				const flushMove = (): void => {
+					moveRaf = 0;
 					if (!outlineEl) {
 						outlineEl = createClassicFloatingDragOutline(startRect);
 					}
 					if (outlineEl) {
-						outlineEl.style.left = `${Math.round(startRect.left + (nextLeft - origLeft))}px`;
-						outlineEl.style.top = `${Math.round(startRect.top + (nextTop - origTop))}px`;
+						outlineEl.style.left = `${Math.round(startRect.left + (pendingLeft - origLeft))}px`;
+						outlineEl.style.top = `${Math.round(startRect.top + (pendingTop - origTop))}px`;
 					}
 				};
+				const onMove = (moveEv: PointerEvent): void => {
+					pendingLeft = Math.max(0, Math.min(maxLeft, origLeft + (moveEv.clientX - startX)));
+					pendingTop = Math.max(0, Math.min(maxTop, origTop + (moveEv.clientY - startY)));
+					didMove = true;
+					if (!moveRaf) moveRaf = requestAnimationFrame(flushMove);
+				};
 				const onUp = (): void => {
+					if (moveRaf) {
+						cancelAnimationFrame(moveRaf);
+						moveRaf = 0;
+					}
 					if (outlineEl) {
 						outlineEl.remove();
 						outlineEl = null;
@@ -8371,13 +8431,26 @@ export function openRealProgmanDesktop(
 				const startY = ev.clientY;
 				const origW = pmFrame.offsetWidth;
 				const origH = pmFrame.offsetHeight;
+				const maxW = stage.clientWidth - pmFrame.offsetLeft;
+				const maxH = stage.clientHeight - pmFrame.offsetTop;
+				let pendingW = origW;
+				let pendingH = origH;
+				let resizeRaf = 0;
+				const flushResize = (): void => {
+					resizeRaf = 0;
+					pmFrame.style.width = `${pendingW}px`;
+					pmFrame.style.height = `${pendingH}px`;
+				};
 				const onMove = (moveEv: PointerEvent): void => {
-					const nextW = Math.max(380, Math.min(stage.clientWidth - pmFrame.offsetLeft, origW + (moveEv.clientX - startX)));
-					const nextH = Math.max(280, Math.min(stage.clientHeight - pmFrame.offsetTop, origH + (moveEv.clientY - startY)));
-					pmFrame.style.width = `${nextW}px`;
-					pmFrame.style.height = `${nextH}px`;
+					pendingW = Math.max(380, Math.min(maxW, origW + (moveEv.clientX - startX)));
+					pendingH = Math.max(280, Math.min(maxH, origH + (moveEv.clientY - startY)));
+					if (!resizeRaf) resizeRaf = requestAnimationFrame(flushResize);
 				};
 				const onUp = (): void => {
+					if (resizeRaf) {
+						cancelAnimationFrame(resizeRaf);
+						flushResize();
+					}
 					window.removeEventListener('pointermove', onMove);
 					window.removeEventListener('pointerup', onUp);
 				};
@@ -8665,11 +8738,26 @@ export function openRealProgmanDesktop(
 					const sy = ev.clientY;
 					const ol = mdiWin.offsetLeft;
 					const ot = mdiWin.offsetTop;
+					const maxL = mdiClient.clientWidth - 80;
+					const maxT = mdiClient.clientHeight - 40;
+					let pendingL = ol;
+					let pendingT = ot;
+					let moveRaf = 0;
+					const flushMove = (): void => {
+						moveRaf = 0;
+						mdiWin.style.left = `${pendingL}px`;
+						mdiWin.style.top = `${pendingT}px`;
+					};
 					const onMove = (me: PointerEvent): void => {
-						mdiWin.style.left = `${Math.max(0, Math.min(mdiClient.clientWidth - 80, ol + (me.clientX - sx)))}px`;
-						mdiWin.style.top = `${Math.max(0, Math.min(mdiClient.clientHeight - 40, ot + (me.clientY - sy)))}px`;
+						pendingL = Math.max(0, Math.min(maxL, ol + (me.clientX - sx)));
+						pendingT = Math.max(0, Math.min(maxT, ot + (me.clientY - sy)));
+						if (!moveRaf) moveRaf = requestAnimationFrame(flushMove);
 					};
 					const onUp = (): void => {
+						if (moveRaf) {
+							cancelAnimationFrame(moveRaf);
+							flushMove();
+						}
 						window.removeEventListener('pointermove', onMove);
 						window.removeEventListener('pointerup', onUp);
 					};
@@ -8707,11 +8795,26 @@ export function openRealProgmanDesktop(
 					const sy = ev.clientY;
 					const ow = mdiWin.offsetWidth;
 					const oh = mdiWin.offsetHeight;
+					const maxW = mdiClient.clientWidth - mdiWin.offsetLeft;
+					const maxH = mdiClient.clientHeight - mdiWin.offsetTop;
+					let pendingW = ow;
+					let pendingH = oh;
+					let resizeRaf = 0;
+					const flushResize = (): void => {
+						resizeRaf = 0;
+						mdiWin.style.width = `${pendingW}px`;
+						mdiWin.style.height = `${pendingH}px`;
+					};
 					const onMove = (me: PointerEvent): void => {
-						mdiWin.style.width = `${Math.max(200, Math.min(mdiClient.clientWidth - mdiWin.offsetLeft, ow + (me.clientX - sx)))}px`;
-						mdiWin.style.height = `${Math.max(120, Math.min(mdiClient.clientHeight - mdiWin.offsetTop, oh + (me.clientY - sy)))}px`;
+						pendingW = Math.max(200, Math.min(maxW, ow + (me.clientX - sx)));
+						pendingH = Math.max(120, Math.min(maxH, oh + (me.clientY - sy)));
+						if (!resizeRaf) resizeRaf = requestAnimationFrame(flushResize);
 					};
 					const onUp = (): void => {
+						if (resizeRaf) {
+							cancelAnimationFrame(resizeRaf);
+							flushResize();
+						}
 						window.removeEventListener('pointermove', onMove);
 						window.removeEventListener('pointerup', onUp);
 					};
@@ -10370,19 +10473,53 @@ export function openPortableVapp(
 						};
 
 						let exitBarShown = false;
+						let pooledImgData: ImageData | null = null;
+						let needsFullBlit = true;
+						let lastBlinkMs = 0;
 						const tickDos = (): void => {
 							if (disposed) return;
 							const stepRes = vm.stepFrame(40_000);
-							const frame = vm.renderFrame();
-							if (ctx && frame.width > 0 && frame.height > 0) {
-								if (canvas.width !== frame.width || canvas.height !== frame.height) {
-									canvas.width = frame.width;
-									canvas.height = frame.height;
+							if (document.hidden) {
+								needsFullBlit = true;
+							} else if (ctx) {
+								const now = performance.now();
+								const isTextMode = !vm.svga.isEnabled() && vm.vga.isTextMode();
+								const textBlinkDue = isTextMode && now - lastBlinkMs >= 250;
+								const screen = vm.getScreenSize();
+								if (screen.width > 0 && screen.height > 0) {
+									if (canvas.width !== screen.width || canvas.height !== screen.height) {
+										canvas.width = screen.width;
+										canvas.height = screen.height;
+										pooledImgData = ctx.createImageData(screen.width, screen.height);
+										needsFullBlit = true;
+									} else if (!pooledImgData || pooledImgData.width !== screen.width || pooledImgData.height !== screen.height) {
+										pooledImgData = ctx.createImageData(screen.width, screen.height);
+										needsFullBlit = true;
+									}
+									const rendered = vm.renderDirtyFrame(pooledImgData.data, needsFullBlit, textBlinkDue);
+									if (rendered) {
+										const { frame, dirtyY0, dirtyY1 } = rendered;
+										if (frame.width !== pooledImgData.width || frame.height !== pooledImgData.height) {
+											canvas.width = frame.width;
+											canvas.height = frame.height;
+											pooledImgData = ctx.createImageData(frame.width, frame.height);
+											pooledImgData.data.set(frame.rgba);
+											ctx.putImageData(pooledImgData, 0, 0);
+										} else {
+											if (frame.rgba !== pooledImgData.data) pooledImgData.data.set(frame.rgba);
+											const y0 = needsFullBlit ? 0 : Math.max(0, Math.min(frame.height, dirtyY0));
+											const y1 = needsFullBlit ? frame.height : Math.max(y0, Math.min(frame.height, dirtyY1));
+											if (y1 > y0) {
+												ctx.putImageData(pooledImgData, 0, 0, 0, y0, frame.width, y1 - y0);
+											}
+										}
+										needsFullBlit = false;
+										lastBlinkMs = now;
+										hideOverlay();
+									} else if (textBlinkDue) {
+										lastBlinkMs = now;
+									}
 								}
-								const imgData = ctx.createImageData(frame.width, frame.height);
-								imgData.data.set(frame.rgba);
-								ctx.putImageData(imgData, 0, 0);
-								hideOverlay();
 							}
 							if (stepRes.terminated) {
 								hideOverlay();

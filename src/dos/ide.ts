@@ -179,6 +179,12 @@ interface IdeDriveState {
 	// transfer mode chosen with SET FEATURES 0x03, echoed in IDENTIFY words 63 and 88 (-1 = none)
 	mwdmaMode: number;
 	udmaMode: number;
+	// Sequential boot read-ahead cache
+	raStartLba: number;
+	raSectors: number;
+	raBuf: Uint8Array | null;
+	lastReadEndLba: number;
+	seqHits: number;
 }
 
 type DmaDirection = 'none' | 'read' | 'write';
@@ -329,6 +335,11 @@ export class IdeController implements IoPortHandler {
 			maxMultipleSectors: 16,
 			mwdmaMode: -1,
 			udmaMode: 2,
+			raStartLba: 0,
+			raSectors: 0,
+			raBuf: null,
+			lastReadEndLba: -1,
+			seqHits: 0,
 		};
 		// the BIOS sets the drive DMA capable bits for drives it found; Windows 9x ESDI_506 and the
 		// NT pciide miniport only turn on DMA for a drive whose bit is set
@@ -378,15 +389,53 @@ export class IdeController implements IoPortHandler {
 
 	private readDriveSectors(drive: IdeDriveState, lba: number, count: number, dest: Uint8Array): void {
 		const totalBytes = count * IDE_SECTOR_SIZE;
-		const usedDirect =
-			typeof drive.device.readSectorsInto === 'function' &&
-			drive.device.readSectorsInto(lba, count, dest, 0);
-		if (!usedDirect) {
-			const raw = drive.device.readSectors(lba, count);
-			const copyLen = Math.min(raw.byteLength, totalBytes);
-			dest.set(raw.subarray(0, copyLen), 0);
-			if (copyLen < totalBytes) {
-				dest.fill(0, copyLen, totalBytes);
+		const endLba = lba + count;
+		const raEnd = drive.raStartLba + drive.raSectors;
+		if (drive.raBuf !== null && drive.raSectors > 0 && lba >= drive.raStartLba && endLba <= raEnd) {
+			const off = (lba - drive.raStartLba) * IDE_SECTOR_SIZE;
+			dest.set(drive.raBuf.subarray(off, off + totalBytes), 0);
+			drive.lastReadEndLba = endLba;
+		} else {
+			const isSeq =
+				drive.lastReadEndLba >= 0 &&
+				lba >= drive.lastReadEndLba &&
+				lba <= drive.lastReadEndLba + 8;
+			drive.seqHits = isSeq ? Math.min(drive.seqHits + 1, 4) : 0;
+			drive.lastReadEndLba = endLba;
+
+			if (isSeq && count <= 256 && lba < drive.totalSectors) {
+				const target = Math.min(Math.max(count, 64) << Math.min(drive.seqHits, 2), 512);
+				const fetchSectors = Math.max(count, Math.min(target, drive.totalSectors - lba));
+				const fetchBytes = fetchSectors * IDE_SECTOR_SIZE;
+				if (drive.raBuf === null || drive.raBuf.byteLength < fetchBytes) {
+					drive.raBuf = new Uint8Array(fetchBytes);
+				}
+				const usedDirect =
+					typeof drive.device.readSectorsInto === 'function' &&
+					drive.device.readSectorsInto(lba, fetchSectors, drive.raBuf, 0);
+				if (!usedDirect) {
+					const raw = drive.device.readSectors(lba, fetchSectors);
+					const copyLen = Math.min(raw.byteLength, fetchBytes);
+					drive.raBuf.set(raw.subarray(0, copyLen), 0);
+					if (copyLen < fetchBytes) {
+						drive.raBuf.fill(0, copyLen, fetchBytes);
+					}
+				}
+				drive.raStartLba = lba;
+				drive.raSectors = fetchSectors;
+				dest.set(drive.raBuf.subarray(0, totalBytes), 0);
+			} else {
+				const usedDirect =
+					typeof drive.device.readSectorsInto === 'function' &&
+					drive.device.readSectorsInto(lba, count, dest, 0);
+				if (!usedDirect) {
+					const raw = drive.device.readSectors(lba, count);
+					const copyLen = Math.min(raw.byteLength, totalBytes);
+					dest.set(raw.subarray(0, copyLen), 0);
+					if (copyLen < totalBytes) {
+						dest.fill(0, copyLen, totalBytes);
+					}
+				}
 			}
 		}
 		if (drive.cowOverlay.size > 0) {
@@ -401,6 +450,18 @@ export class IdeController implements IoPortHandler {
 
 	private writeDriveSectors(drive: IdeDriveState, lba: number, data: Uint8Array): void {
 		const count = Math.floor(data.byteLength / IDE_SECTOR_SIZE);
+		if (drive.raBuf !== null && drive.raSectors > 0) {
+			const raEnd = drive.raStartLba + drive.raSectors;
+			if (lba < raEnd && lba + count > drive.raStartLba) {
+				for (let i = 0; i < count; i++) {
+					const cur = lba + i;
+					if (cur >= drive.raStartLba && cur < raEnd) {
+						const dstOff = (cur - drive.raStartLba) * IDE_SECTOR_SIZE;
+						drive.raBuf.set(data.subarray(i * IDE_SECTOR_SIZE, (i + 1) * IDE_SECTOR_SIZE), dstOff);
+					}
+				}
+			}
+		}
 		if (drive.useCow || !drive.device.writeSectors) {
 			for (let i = 0; i < count; i++) {
 				const slice = new Uint8Array(IDE_SECTOR_SIZE);

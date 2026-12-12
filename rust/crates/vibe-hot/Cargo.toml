@@ -12,3 +12,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 brotli-decompressor = { version = "5", features = ["unsafe"] }
+vibe-gl = { path = "../vibe-gl" }
+vibe-win = { path = "../vibe-win" }
+vibe-io = { path = "../vibe-io" }

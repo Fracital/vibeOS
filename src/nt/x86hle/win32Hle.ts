@@ -20,6 +20,7 @@ import { HleImportRegistry } from './peLoader';
 import { findPeIconGroupResource, type PeIconGroupResource } from './peIconExtractor';
 import { wantsRealImportDll } from './importPrefetch';
 import { getLoadedPeStubRegistry } from '../peStubPack';
+import type { HwndDomBridge, HwndDomBridgeLike } from './hwndDomBridge';
 import { X86Cpu } from './cpu';
 import {
 	BLACK_PEN,
@@ -777,6 +778,7 @@ export interface Win32WindowSnapshot {
 	bgColor?: string;
 	textColor?: string;
 	font?: Win32FontSnapshot;
+	domBacked?: boolean;
 }
 
 const HELPER_WIN32_NAMES = new Set([
@@ -1021,6 +1023,7 @@ export interface GuestWindow {
 	dirty: boolean;
 	needsPaint?: boolean;
 	needsErase?: boolean;
+	domBacked?: boolean;
 	hasExplicitSize?: boolean;
 	userData: number;
 	checkedState: number;
@@ -1871,6 +1874,8 @@ export class Win32HleSubsystem {
 	// Windowing, input, timers, dialogs, clipboard
 	private readonly windowClasses = new Map<string, GuestWindowClass>();
 	private readonly windows = new Map<number, GuestWindow>();
+	private hwndDomBridge: HwndDomBridgeLike | null = null;
+	private suppressedPaintCount = 0;
 	private readonly windowProps = new Map<number, Map<string, number>>();
 	private readonly menus = new Map<number, GuestMenu>();
 	private readonly timers = new Map<string, GuestTimer>();
@@ -2748,7 +2753,7 @@ export class Win32HleSubsystem {
 			let painted = 0;
 			for (const w of this.windows.values()) {
 				if (this.activeDialogResult !== null || painted >= 128) break;
-				if (w.visible && w.needsPaint && w.wndProc !== 0) {
+				if (w.visible && w.needsPaint && !w.domBacked && w.wndProc !== 0) {
 					w.needsPaint = false;
 					painted++;
 					await this.callbacks.onInvokeWndProc(w.wndProc, w.hwnd, WM_PAINT, 0, 0);
@@ -4051,6 +4056,7 @@ export class Win32HleSubsystem {
 				controlId: w.controlId,
 				visible: w.visible,
 				enabled: w.enabled,
+				...(w.domBacked ? { domBacked: true } : {}),
 				menu,
 				children: [],
 				...(w.tabs ? { tabs: { items: [...w.tabs.items], selectedIndex: w.tabs.selectedIndex } } : {}),
@@ -4372,6 +4378,7 @@ export class Win32HleSubsystem {
 			if (!this.windows.has(h)) return;
 			await send(h, 0x0082 /* WM_NCDESTROY */);
 			this.windows.delete(h);
+			this.hwndDomBridge?.syncDestroy(h);
 			if (this.captureHwnd === h) this.captureHwnd = 0;
 			if (this.focusHwnd === h) this.focusHwnd = 0;
 			if (this.activeHwnd === h) this.activeHwnd = 0;
@@ -4411,6 +4418,7 @@ export class Win32HleSubsystem {
 		}
 		for (const h of toDelete) {
 			this.windows.delete(h);
+			this.hwndDomBridge?.syncDestroy(h);
 			if (this.captureHwnd === h) this.captureHwnd = 0;
 			if (this.focusHwnd === h) this.focusHwnd = 0;
 			if (this.activeHwnd === h) this.activeHwnd = 0;
@@ -4567,9 +4575,85 @@ export class Win32HleSubsystem {
 		}
 	}
 
+	attachHwndDomBridge(bridge: HwndDomBridgeLike | null): void {
+		this.hwndDomBridge = bridge;
+		if (!bridge) return;
+		const fullBridge = bridge as Partial<HwndDomBridge>;
+		if (typeof fullBridge.setCallbacks === 'function') {
+			fullBridge.setCallbacks({
+				dispatchMessage: (msg) => {
+					this.messageQueue.push({
+						hwnd: msg.hwnd,
+						message: msg.message,
+						wParam: msg.wParam,
+						lParam: msg.lParam,
+						time: (Date.now() - this.startTimeMs + this.virtualTimeOffsetMs) >>> 0,
+						ptX: this.cursorX,
+						ptY: this.cursorY,
+					});
+					this.waitingForMessage = false;
+				},
+				onTextInput: (hwnd, text) => {
+					const win = this.windows.get(hwnd);
+					if (win) {
+						win.text = text;
+						win.editModified = true;
+						win.editTextVersion = (win.editTextVersion ?? 0) + 1;
+					}
+				},
+				onCheckChange: (hwnd, checkedState) => {
+					const win = this.windows.get(hwnd);
+					if (win) win.checkedState = checkedState;
+				},
+				onSelectionChange: (hwnd, selectedIndex) => {
+					const win = this.windows.get(hwnd);
+					if (win) win.selectedIndex = selectedIndex;
+				},
+				onFocusChange: (hwnd) => {
+					this.focusHwnd = hwnd;
+				},
+			});
+		}
+		for (const win of this.windows.values()) {
+			if (bridge.syncCreate(win)) {
+				win.domBacked = true;
+				win.dirty = false;
+				win.needsPaint = false;
+				win.needsErase = false;
+			}
+		}
+	}
+
+	getHwndDomBridge(): HwndDomBridgeLike | null {
+		return this.hwndDomBridge;
+	}
+
+	setWindowDomBacked(hwnd: number, domBacked: boolean): boolean {
+		const win = this.windows.get(hwnd);
+		if (!win) return false;
+		win.domBacked = domBacked;
+		if (domBacked) {
+			win.dirty = false;
+			win.needsPaint = false;
+			win.needsErase = false;
+			this.hwndDomBridge?.syncCreate(win);
+		} else {
+			this.hwndDomBridge?.syncDestroy(hwnd);
+		}
+		return true;
+	}
+
+	getSuppressedPaintCount(): number {
+		return this.suppressedPaintCount;
+	}
+
 	private emitFramebuffer(win: GuestWindow): void {
 		win.dirty = false;
 		win.surface.dirty = false;
+		if (win.domBacked) {
+			this.hwndDomBridge?.recordSkippedFramebufferEmit(win.hwnd);
+			return;
+		}
 		if (this.callbacks.onFramebufferUpdate) {
 			this.callbacks.onFramebufferUpdate(win.hwnd, win.width, win.height, win.framebuffer);
 		}
@@ -13015,6 +13099,12 @@ export class Win32HleSubsystem {
 				};
 
 				this.windows.set(hwnd, win);
+				if (this.hwndDomBridge && this.hwndDomBridge.syncCreate(win)) {
+					win.domBacked = true;
+					win.dirty = false;
+					win.needsPaint = false;
+					win.needsErase = false;
+				}
 				if (!isChild) {
 					this.activeHwnd = hwnd;
 					this.focusHwnd = hwnd;
@@ -13139,17 +13229,22 @@ export class Win32HleSubsystem {
 						await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, 0x0018 /* WM_SHOWWINDOW */, win.visible ? 1 : 0, 0);
 					}
 					if (win.visible && !wasVisible) {
-						win.needsPaint = true;
-						win.dirty = true;
-						for (const ch of this.windows.values()) {
-							if (ch.parentHwnd === hwnd && this.isOwnerDrawControl(ch)) {
-								ch.needsPaint = true;
+						if (!win.domBacked) {
+							win.needsPaint = true;
+							win.dirty = true;
+							for (const ch of this.windows.values()) {
+								if (ch.parentHwnd === hwnd && !ch.domBacked && this.isOwnerDrawControl(ch)) {
+									ch.needsPaint = true;
+								}
 							}
 						}
 						if (win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
 							const lParam = ((win.height & 0xffff) << 16) | (win.width & 0xffff);
 							await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_SIZE, 0, lParam >>> 0);
 						}
+					}
+					if (win.domBacked) {
+						this.hwndDomBridge?.syncVisibility(hwnd, win.visible);
 					}
 					this.emitWindowTree();
 					// SW_SHOWNORMAL, SW_SHOWMINIMIZED, SW_SHOWMAXIMIZED, SW_SHOW, SW_RESTORE and
@@ -13167,7 +13262,14 @@ export class Win32HleSubsystem {
 				const hwnd = this.readArg(cpu, 0);
 				const win = this.windows.get(hwnd);
 				if (win) {
-					if (this.isOwnerDrawControl(win) && this.isWindowChainVisible(win)) {
+					if (win.domBacked) {
+						win.needsPaint = false;
+						win.needsErase = false;
+						win.dirty = false;
+						this.suppressedPaintCount++;
+						this.hwndDomBridge?.recordSuppressedPaint(hwnd);
+						this.hwndDomBridge?.syncInvalidate(win);
+					} else if (this.isOwnerDrawControl(win) && this.isWindowChainVisible(win)) {
 						await this.paintOwnerDrawControl(win);
 					} else {
 						if (win.visible && win.needsPaint && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
@@ -13230,6 +13332,9 @@ export class Win32HleSubsystem {
 					win.selStart = 0;
 					win.selEnd = 0;
 					win.editTextVersion = (win.editTextVersion ?? 0) + 1;
+					if (win.domBacked) {
+						this.hwndDomBridge?.syncText(win.hwnd, win.text);
+					}
 					this.emitWindowTree();
 					this.returnStdcall(cpu, 1, 2);
 				} else {
@@ -13269,6 +13374,9 @@ export class Win32HleSubsystem {
 					win.enabled = bEnable;
 					if (bEnable) win.style &= ~0x0800_0000;
 					else win.style |= 0x0800_0000;
+					if (win.domBacked) {
+						this.hwndDomBridge?.syncEnabled(hwnd, win.enabled);
+					}
 					this.emitWindowTree();
 					this.returnStdcall(cpu, wasDisabled ? 1 : 0, 2);
 				} else {
@@ -13909,7 +14017,7 @@ export class Win32HleSubsystem {
 				if (this.messageQueue.length === 0) {
 					await this.queryPendingControlColors();
 					for (const w of this.windows.values()) {
-						if (w.visible && w.needsPaint && w.wndProc !== 0) {
+						if (w.visible && w.needsPaint && !w.domBacked && w.wndProc !== 0) {
 							w.needsPaint = false;
 							const paintMsg = {
 								hwnd: w.hwnd,
@@ -13968,7 +14076,7 @@ export class Win32HleSubsystem {
 					if (allowPaint) {
 						for (const w of this.windows.values()) {
 							if (hWndFilter !== 0 && w.hwnd !== hWndFilter) continue;
-							if (w.visible && w.needsPaint && w.wndProc !== 0) {
+							if (w.visible && w.needsPaint && !w.domBacked && w.wndProc !== 0) {
 								if ((wRemoveMsg & 1) !== 0) {
 									w.needsPaint = false;
 								}
@@ -14125,6 +14233,24 @@ export class Win32HleSubsystem {
 					return;
 				}
 				win.needsPaint = false;
+				if (win.domBacked) {
+					win.needsErase = false;
+					win.dirty = false;
+					this.suppressedPaintCount++;
+					this.hwndDomBridge?.recordSuppressedPaint(hwnd);
+					const hdc = this.gdi.createWindowDc(hwnd, win.surface);
+					if (lpPaint !== 0) {
+						if (this.isX64Cpu(cpu)) {
+							this.mem.zero(lpPaint, 72);
+							this.mem.writeU64(lpPaint + 0, BigInt(hdc >>> 0));
+						} else {
+							this.mem.zero(lpPaint, 64);
+							this.mem.writeU32(lpPaint + 0, hdc);
+						}
+					}
+					this.returnStdcall(cpu, hdc, 2);
+					return;
+				}
 				const hdc = this.gdi.createWindowDc(hwnd, win.surface);
 				// fErase tells the window it must still erase: only when an erase was pending and
 				// WM_ERASEBKGND returned 0. It was 1 for every paint with nothing pending, so a
@@ -14205,19 +14331,28 @@ export class Win32HleSubsystem {
 				const bErase = this.readArg(cpu, 2) !== 0;
 				const win = this.windows.get(hwnd);
 				if (win) {
-					win.dirty = true;
-					win.needsPaint = true;
-					if (bErase) win.needsErase = true;
-					win.ctlColorDirty = true;
-					this.messageQueue.push({
-						hwnd,
-						message: WM_PAINT,
-						wParam: 0,
-						lParam: 0,
-						time: (Date.now() - this.startTimeMs) >>> 0,
-						ptX: this.cursorX,
-						ptY: this.cursorY,
-					});
+					if (win.domBacked) {
+						win.dirty = false;
+						win.needsPaint = false;
+						win.needsErase = false;
+						this.suppressedPaintCount++;
+						this.hwndDomBridge?.recordSuppressedPaint(hwnd);
+						this.hwndDomBridge?.syncInvalidate(win);
+					} else {
+						win.dirty = true;
+						win.needsPaint = true;
+						if (bErase) win.needsErase = true;
+						win.ctlColorDirty = true;
+						this.messageQueue.push({
+							hwnd,
+							message: WM_PAINT,
+							wParam: 0,
+							lParam: 0,
+							time: (Date.now() - this.startTimeMs) >>> 0,
+							ptX: this.cursorX,
+							ptY: this.cursorY,
+						});
+					}
 				}
 				this.returnStdcall(cpu, 1, 3);
 				return;
@@ -14227,9 +14362,17 @@ export class Win32HleSubsystem {
 				const hwnd = this.readArg(cpu, 0);
 				const win = this.windows.get(hwnd);
 				if (win) {
-					win.dirty = true;
-					win.needsPaint = true;
-					win.ctlColorDirty = true;
+					if (win.domBacked) {
+						win.dirty = false;
+						win.needsPaint = false;
+						win.needsErase = false;
+						this.suppressedPaintCount++;
+						this.hwndDomBridge?.recordSuppressedPaint(hwnd);
+					} else {
+						win.dirty = true;
+						win.needsPaint = true;
+						win.ctlColorDirty = true;
+					}
 				}
 				this.returnStdcall(cpu, 1, 3);
 				return;
@@ -14250,23 +14393,41 @@ export class Win32HleSubsystem {
 				const flags = this.readArg(cpu, 3);
 				const win = this.windows.get(hwnd);
 				if (win) {
-					win.needsPaint = true;
-					win.dirty = true;
-					// RDW_INVALIDATE | RDW_ERASE owes the window (and with RDW_ALLCHILDREN its
-					// children) a WM_ERASEBKGND at its next paint; a themed window paints its
-					// background only there
-					if ((flags & 0x0005) === 0x0005) {
-						const marks = (flags & 0x0080) !== 0 ? [win, ...this.getDescendantWindows(win.hwnd)] : [win];
-						for (const w of marks) {
-							w.needsErase = true;
-							w.needsPaint = true;
-							w.dirty = true;
-						}
-					}
-					if ((flags & 0x0100 /* RDW_UPDATENOW */) !== 0 && this.isOwnerDrawControl(win) && this.isWindowChainVisible(win)) {
-						await this.paintOwnerDrawControl(win);
+					if (win.domBacked) {
+						win.needsPaint = false;
+						win.needsErase = false;
+						win.dirty = false;
+						this.suppressedPaintCount++;
+						this.hwndDomBridge?.recordSuppressedPaint(hwnd);
+						this.hwndDomBridge?.syncInvalidate(win);
 					} else {
-						this.emitFramebuffer(win);
+						win.needsPaint = true;
+						win.dirty = true;
+						// RDW_INVALIDATE | RDW_ERASE owes the window (and with RDW_ALLCHILDREN its
+						// children) a WM_ERASEBKGND at its next paint; a themed window paints its
+						// background only there
+						if ((flags & 0x0005) === 0x0005) {
+							const marks = (flags & 0x0080) !== 0 ? [win, ...this.getDescendantWindows(win.hwnd)] : [win];
+							for (const w of marks) {
+								if (w.domBacked) {
+									w.needsErase = false;
+									w.needsPaint = false;
+									w.dirty = false;
+									this.suppressedPaintCount++;
+									this.hwndDomBridge?.recordSuppressedPaint(w.hwnd);
+									this.hwndDomBridge?.syncInvalidate(w);
+								} else {
+									w.needsErase = true;
+									w.needsPaint = true;
+									w.dirty = true;
+								}
+							}
+						}
+						if ((flags & 0x0100 /* RDW_UPDATENOW */) !== 0 && this.isOwnerDrawControl(win) && this.isWindowChainVisible(win)) {
+							await this.paintOwnerDrawControl(win);
+						} else {
+							this.emitFramebuffer(win);
+						}
 					}
 				}
 				this.returnStdcall(cpu, 1, 4);
@@ -14591,6 +14752,11 @@ export class Win32HleSubsystem {
 						const lParam = ((h & 0xffff) << 16) | (w & 0xffff);
 						await this.callbacks.onInvokeWndProc(win.wndProc, win.hwnd, WM_SIZE, 0, lParam >>> 0);
 					}
+					if (win.domBacked) {
+						win.needsPaint = false;
+						win.dirty = false;
+						this.hwndDomBridge?.syncBounds(win.hwnd, win.x, win.y, win.width, win.height, win.visible);
+					}
 					this.emitWindowTree();
 					this.returnStdcall(cpu, 1, 6);
 				} else {
@@ -14650,12 +14816,17 @@ export class Win32HleSubsystem {
 						await this.callbacks.onInvokeWndProc(win.wndProc, win.hwnd, 0x0018 /* WM_SHOWWINDOW */, win.visible ? 1 : 0, 0);
 					}
 					if ((sizeChanged || (win.visible && !wasVisible)) && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
-						if (win.visible && !wasVisible) {
+						if (win.visible && !wasVisible && !win.domBacked) {
 							win.needsPaint = true;
 							win.dirty = true;
 						}
 						const lParam = ((nh & 0xffff) << 16) | (nw & 0xffff);
 						await this.callbacks.onInvokeWndProc(win.wndProc, win.hwnd, WM_SIZE, 0, lParam >>> 0);
+					}
+					if (win.domBacked) {
+						win.needsPaint = false;
+						win.dirty = false;
+						this.hwndDomBridge?.syncBounds(win.hwnd, win.x, win.y, win.width, win.height, win.visible);
 					}
 					this.emitWindowTree();
 					this.returnStdcall(cpu, 1, 7);
@@ -16473,7 +16644,7 @@ export class Win32HleSubsystem {
 				// Wake immediately if any visible window has a pending WM_PAINT and QS_PAINT is requested.
 				if (dwWakeMask === 0 || (dwWakeMask & 0x0020 /* QS_PAINT */) !== 0) {
 					for (const w of this.windows.values()) {
-						if (w.visible && w.needsPaint && w.wndProc !== 0) {
+						if (w.visible && w.needsPaint && !w.domBacked && w.wndProc !== 0) {
 							this.returnStdcall(cpu, nCount, 5);
 							return;
 						}
@@ -16595,12 +16766,17 @@ export class Win32HleSubsystem {
 						await this.callbacks.onInvokeWndProc(win.wndProc, win.hwnd, 0x0018 /* WM_SHOWWINDOW */, win.visible ? 1 : 0, 0);
 					}
 					if ((sizeChanged || (win.visible && !wasVisible)) && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
-						if (win.visible && !wasVisible) {
+						if (win.visible && !wasVisible && !win.domBacked) {
 							win.needsPaint = true;
 							win.dirty = true;
 						}
 						const lParam = ((nh & 0xffff) << 16) | (nw & 0xffff);
 						await this.callbacks.onInvokeWndProc(win.wndProc, win.hwnd, WM_SIZE, 0, lParam >>> 0);
+					}
+					if (win.domBacked) {
+						win.needsPaint = false;
+						win.dirty = false;
+						this.hwndDomBridge?.syncBounds(win.hwnd, win.x, win.y, win.width, win.height, win.visible);
 					}
 					this.emitWindowTree();
 				}
@@ -17594,6 +17770,9 @@ export class Win32HleSubsystem {
 					win.visible = nCmdShow !== 0;
 					if (win.visible) win.style |= WS_VISIBLE;
 					else win.style &= ~WS_VISIBLE;
+					if (win.domBacked) {
+						this.hwndDomBridge?.syncVisibility(hwnd, win.visible);
+					}
 					if (win.visible !== wasVisible) this.emitWindowTree();
 					this.returnStdcall(cpu, wasVisible ? 1 : 0, 2);
 				} else {
@@ -18179,6 +18358,9 @@ export class Win32HleSubsystem {
 			if (win && lParam !== 0) {
 				win.text = this.readStr(lParam, isWide, 0x10_0000);
 				win.editModified = false;
+				if (win.domBacked) {
+					this.hwndDomBridge?.syncText(win.hwnd, win.text);
+				}
 				this.emitWindowTree();
 				ret = 1;
 			}
@@ -18669,6 +18851,9 @@ export class Win32HleSubsystem {
 		}
 		if (msg === BM_SETCHECK) {
 			win.checkedState = wParam;
+			if (win.domBacked) {
+				this.hwndDomBridge?.syncCheck(win.hwnd, win.checkedState);
+			}
 			this.emitWindowTree();
 			return 0;
 		}
@@ -18725,6 +18910,9 @@ export class Win32HleSubsystem {
 			win.selStart = 0;
 			win.selEnd = 0;
 			win.editTextVersion = (win.editTextVersion ?? 0) + 1;
+			if (win.domBacked) {
+				this.hwndDomBridge?.syncText(win.hwnd, win.text);
+			}
 			this.emitWindowTree();
 			return 1;
 		}
@@ -18943,6 +19131,9 @@ export class Win32HleSubsystem {
 					win.selEnd = selStart;
 					win.editModified = true;
 					win.editTextVersion = (win.editTextVersion ?? 0) + 1;
+					if (win.domBacked) {
+						this.hwndDomBridge?.syncText(win.hwnd, win.text);
+					}
 					this.emitWindowTree();
 				}
 				return 0;
@@ -18979,6 +19170,9 @@ export class Win32HleSubsystem {
 						win.selEnd = Math.max(s, e);
 					}
 					win.editTextVersion = (win.editTextVersion ?? 0) + 1;
+					if (win.domBacked) {
+						this.hwndDomBridge?.syncText(win.hwnd, win.text);
+					}
 					this.emitWindowTree();
 				}
 				return (win.selEnd ?? 0) >>> 0;
@@ -19192,6 +19386,9 @@ export class Win32HleSubsystem {
 					win.selStart = 0;
 					win.selEnd = 0;
 					win.editTextVersion = (win.editTextVersion ?? 0) + 1;
+					if (win.domBacked) {
+						this.hwndDomBridge?.syncText(win.hwnd, win.text);
+					}
 					this.emitWindowTree();
 				}
 				return 0;
@@ -19915,18 +20112,27 @@ export class Win32HleSubsystem {
 					p.min = lParam & 0xffff;
 					p.max = Math.max(p.min, (lParam >>> 16) & 0xffff);
 					p.pos = Math.max(p.min, Math.min(p.max, p.pos));
+					if (win.domBacked) {
+						this.hwndDomBridge?.syncProgress(win.hwnd, p.pos, p.min, p.max);
+					}
 					this.emitWindowTree();
 					return prev;
 				}
 				case 0x0402: { // PBM_SETPOS
 					const prev = p.pos;
 					p.pos = Math.max(p.min, Math.min(p.max, wParam | 0));
+					if (win.domBacked) {
+						this.hwndDomBridge?.syncProgress(win.hwnd, p.pos, p.min, p.max);
+					}
 					this.emitWindowTree();
 					return prev >>> 0;
 				}
 				case 0x0403: { // PBM_DELTAPOS
 					const prev = p.pos;
 					p.pos = Math.max(p.min, Math.min(p.max, p.pos + (wParam | 0)));
+					if (win.domBacked) {
+						this.hwndDomBridge?.syncProgress(win.hwnd, p.pos, p.min, p.max);
+					}
 					this.emitWindowTree();
 					return prev >>> 0;
 				}
@@ -19941,6 +20147,9 @@ export class Win32HleSubsystem {
 					let next = p.pos + p.step;
 					if (next > p.max) next = p.min + ((next - p.min) % (span + 1));
 					p.pos = Math.max(p.min, Math.min(p.max, next));
+					if (win.domBacked) {
+						this.hwndDomBridge?.syncProgress(win.hwnd, p.pos, p.min, p.max);
+					}
 					this.emitWindowTree();
 					return prev >>> 0;
 				}
@@ -19949,6 +20158,9 @@ export class Win32HleSubsystem {
 					p.min = wParam | 0;
 					p.max = Math.max(p.min, lParam | 0);
 					p.pos = Math.max(p.min, Math.min(p.max, p.pos));
+					if (win.domBacked) {
+						this.hwndDomBridge?.syncProgress(win.hwnd, p.pos, p.min, p.max);
+					}
 					this.emitWindowTree();
 					return prev;
 				}
