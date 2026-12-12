@@ -420,9 +420,16 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		const canvas = win.element.querySelector<HTMLCanvasElement & { vibeosSnapshot?: (w: number, h: number) => Promise<ImageBitmap | null> }>('canvas.vo-gtk-surface');
 		if (xfwmOption('/general/cycle_preview') && xfwmOption('/general/use_compositing') && canvas && canvas.width > 0) {
 			const copy = document.createElement('canvas');
-			const scale = Math.min(1, 128 / Math.max(canvas.width, canvas.height));
-			copy.width = Math.max(1, Math.round(canvas.width * scale));
-			copy.height = Math.max(1, Math.round(canvas.height * scale));
+			// 128 CSS px box, rendered at device pixels: a 128 px backing store shown at
+			// devicePixelRatio 2 is upscaled again and the shrunken text turns to mush
+			const dpr = Math.max(1, window.devicePixelRatio || 1);
+			const cssScale = Math.min(1, 128 / Math.max(canvas.width, canvas.height));
+			const cssW = Math.max(1, Math.round(canvas.width * cssScale));
+			const cssH = Math.max(1, Math.round(canvas.height * cssScale));
+			copy.width = Math.min(canvas.width, Math.round(cssW * dpr));
+			copy.height = Math.min(canvas.height, Math.round(cssH * dpr));
+			copy.style.width = `${cssW}px`;
+			copy.style.height = `${cssH}px`;
 			if (canvas.vibeosSnapshot) {
 				const placeholder = document.createElement('img');
 				placeholder.className = 'vo-xfwm-tabwin-icon';
@@ -440,7 +447,28 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 				return placeholder;
 			}
 			try {
-				copy.getContext('2d')?.drawImage(canvas, 0, 0, copy.width, copy.height);
+				const ctx = copy.getContext('2d');
+				if (ctx) {
+					// halve with smoothing until within 2x, then one high quality step: a single
+					// bilinear draw from several times the size skips source rows of text
+					let step: CanvasImageSource = canvas;
+					let w = canvas.width;
+					let h = canvas.height;
+					while (w > copy.width * 2 && h > copy.height * 2) {
+						w = Math.ceil(w / 2);
+						h = Math.ceil(h / 2);
+						const half = document.createElement('canvas');
+						half.width = w;
+						half.height = h;
+						const hctx = half.getContext('2d');
+						if (!hctx) break;
+						hctx.imageSmoothingQuality = 'high';
+						hctx.drawImage(step, 0, 0, w, h);
+						step = half;
+					}
+					ctx.imageSmoothingQuality = 'high';
+					ctx.drawImage(step, 0, 0, copy.width, copy.height);
+				}
 				copy.className = 'vo-xfwm-tabwin-preview';
 				return copy;
 			} catch {

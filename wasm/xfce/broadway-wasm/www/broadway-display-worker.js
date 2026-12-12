@@ -368,14 +368,30 @@ function snapshot(msg) {
 		const canvas = new OffscreenCanvas(msg.sample ? 4 : Math.max(1, msg.width || source.width),
 			msg.sample ? 1 : Math.max(1, msg.height || source.height));
 		const ctx = canvas.getContext('2d');
-		ctx.imageSmoothingEnabled = false;
 		if(msg.sample) {
+			ctx.imageSmoothingEnabled = false;
 			const points = [[0, 0], [.5, .5], [.9, .1], [.1, .9]];
 			points.forEach(([x, y], i)=>{
 				ctx.drawImage(source, Math.floor(x * source.width), Math.floor(y * source.height), 1, 1, i, 0, 1, 1);
 			});
 		} else {
-			ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+			// the xfwm tabwin asks for a 128 px window preview. One nearest-neighbor draw from a
+			// 700 px surface kept one source pixel in five and broke every glyph; halve with
+			// smoothing until within 2x of the target, then draw the last step at high quality
+			let step = source;
+			let w = source.width;
+			let h = source.height;
+			while(w > canvas.width * 2 && h > canvas.height * 2) {
+				w = Math.ceil(w / 2);
+				h = Math.ceil(h / 2);
+				const half = new OffscreenCanvas(w, h);
+				const hctx = half.getContext('2d');
+				hctx.imageSmoothingQuality = 'high';
+				hctx.drawImage(step, 0, 0, w, h);
+				step = half;
+			}
+			ctx.imageSmoothingQuality = 'high';
+			ctx.drawImage(step, 0, 0, canvas.width, canvas.height);
 		}
 		bitmap = canvas.transferToImageBitmap();
 	}

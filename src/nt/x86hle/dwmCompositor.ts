@@ -2889,6 +2889,10 @@ export class DwmCompositor {
 			const sh = record.source
 				? Math.max(1, record.source.bottom - record.source.top)
 				: source.clientCanvas.height || source.height;
+			// a thumbnail shrinks the window several times over; the default 'low' quality
+			// samples bilinearly from a few source pixels and drops strokes of the 8pt UI font
+			ctx.imageSmoothingEnabled = true;
+			ctx.imageSmoothingQuality = 'high';
 			ctx.drawImage(source.clientCanvas, sx, sy, sw, sh, 0, 0, destW, destH);
 		} else {
 			const metrics = UxThemeRenderer.getThemeMetrics(source.styleProfile ?? this.profile);
