@@ -286,6 +286,16 @@ export async function fetchPortableAppManifest(
 	return manifest;
 }
 
+// an MSIX bundle lists its resource packs (split.scale-100 and friends, entrypoint
+// AppxSignature.p7x) under the same versionId as the package with the program in it
+const isRunnableEntrypoint = (v: PortableAppVersion): boolean => /\.(exe|com|scr)$/i.test(v.entrypoint ?? '');
+
+// the last of several matches, preferring one whose entrypoint is a program
+function lastRunnable(matches: PortableAppVersion[]): PortableAppVersion {
+	for (let i = matches.length - 1; i >= 0; i--) if (isRunnableEntrypoint(matches[i])) return matches[i];
+	return matches[matches.length - 1];
+}
+
 export function selectPortableAppVersion(
 	manifest: PortableAppManifest,
 	osId: string,
@@ -296,25 +306,25 @@ export function selectPortableAppVersion(
 	}
 	if (preferredVersionId) {
 		const target = preferredVersionId.toLowerCase();
-		const exactVer = manifest.versions.find(
+		const exact = manifest.versions.filter(
 			(v) => v.versionId.toLowerCase() === target || v.versionLabel.toLowerCase() === target,
 		);
-		if (exactVer) return exactVer;
+		if (exact.length > 0) return exact.find(isRunnableEntrypoint) ?? exact[0];
 	}
 	const targetOs = osId.toLowerCase();
 	// If multiple versions exist for the same OS (e.g. Blender 1.60 + 2.04 on win2k), pick the newest one.
 	const sameOs = manifest.versions.filter((v) => v.osId.toLowerCase() === targetOs);
 	if (sameOs.length > 0) {
-		return sameOs[sameOs.length - 1];
+		return lastRunnable(sameOs);
 	}
 	const chain = OS_FALLBACK_CHAINS[targetOs] ?? [];
 	for (const fallbackOs of chain) {
 		const matches = manifest.versions.filter((v) => v.osId.toLowerCase() === fallbackOs);
 		if (matches.length > 0) {
-			return matches[matches.length - 1];
+			return lastRunnable(matches);
 		}
 	}
-	return manifest.versions[manifest.versions.length - 1];
+	return lastRunnable(manifest.versions);
 }
 
 function hexStringToBytes(hex: string): Uint8Array {

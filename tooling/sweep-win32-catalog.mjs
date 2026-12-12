@@ -81,7 +81,8 @@ const WRAPPER_ENTRYPOINTS = new Set(['write.exe', 'dw15.exe', 'logagent.exe', 'm
 const COMPAT_PROFILES = new Set(['win95', 'win98', 'winme', 'winnt4', 'win2k', 'winxp', 'win7', 'win81', 'win10', 'win11']);
 
 function isWin32Version(v) {
-	return (v.arch === 'x86' || v.arch === 'pe32' || v.arch === 'x64') && !/\.(dll|cpl)$/i.test(v.entrypoint || '');
+	// programs only: resource packs (AppxSignature.p7x), cursor sets and module folders are data
+	return (v.arch === 'x86' || v.arch === 'pe32' || v.arch === 'x64') && /\.(exe|com|scr)$/i.test(v.entrypoint || '');
 }
 
 function rankVersion(v) {
