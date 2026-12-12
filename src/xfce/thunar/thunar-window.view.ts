@@ -40,9 +40,9 @@ import { ThunarRenamerDialogsView } from './thunar-renamer-dialog.view';
 import { showThunarMenu, suppressDomContextMenu, isContextMenuKey, type MenuNodeView, type MenuPointer } from './thunar-menu.view';
 import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog, showAppMessageDialog, showAboutDialog, showGoogleDriveDialog, showVmMountPropertiesDialog, type AppMessageDialogSpec } from './thunar-dialogs.view';
 import { googleDrive, subscribeGoogleDrive, type GoogleDriveStatus } from '../../dom/googleDriveSync';
-import { VIBEBOX_VM_MOUNTS_EVENT, VIBEBOX_VM_MOUNTS_LEGACY_EVENT, vibeBoxStore } from '../../dom/vibebox/model';
-import { syncLiveVmMounts } from '../../dom/vmDiskMount';
 import { gvfsManager } from '../../gvfs/manager';
+const VIBEBOX_VM_MOUNTS_EVENT = 'vibeos:vm-mounts-changed';
+const VIBEBOX_VM_MOUNTS_LEGACY_EVENT = 'vibebox-vm-mounts';
 type MenuAction=null|[label:string,action?:string,accel?:string];
 const menus:Record<string,MenuAction[]>={
 	File:[['New Tab','new-tab','Ctrl+T'],['New Window','new-window','Ctrl+N'],null,['Create Folder...','request-create-folder','Ctrl+Shift+N'],['Create Document: Empty File','request-create-file'],null,['Open','open-selected','Ctrl+O'],['Open in New Tab','open-in-new-tabs','Ctrl+Shift+P'],['Open in New Window','open-in-new-windows','Ctrl+Shift+O'],['Open With','open-with-menu'],null,['Properties...','request-properties','Alt+Return'],null,['Close Tab','close-tab','Ctrl+W'],['Close Window','close','Ctrl+Q']],
@@ -795,7 +795,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		context.send('gvfs-mounts',gvfsManager.listMountInfos() as unknown as CloneValue);
 	};
 	const stopGVfsSub=gvfsManager.subscribeMounts(()=>pushGVfsMounts());
-	const stopVibeBoxSub=vibeBoxStore.subscribe(()=>pushGVfsMounts());
 	const onVmMountsChanged=()=>pushGVfsMounts();
 	if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
 		window.addEventListener(VIBEBOX_VM_MOUNTS_EVENT,onVmMountsChanged);
@@ -806,7 +805,8 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		context.send('disk-volumes',gvfsManager.getVolumes() as unknown as CloneValue);
 	};
 	const stopVolumeSub=gvfsManager.subscribeVolumes(()=>pushDiskVolumes());
-	syncLiveVmMounts();
+	const syncLive = (globalThis as { __vibeosSyncLiveVmMounts?: () => void }).__vibeosSyncLiveVmMounts;
+	if (typeof syncLive === 'function') syncLive();
 	root.showAll();context.send('window-init');pushGoogleDriveState(googleDrive.getStatus());pushGVfsMounts();pushDiskVolumes();
 	return {
 		receive(message:ProgramMessage){
@@ -896,6 +896,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'error':setStatus(String(message.payload));break;
 			}
 		},
-		dispose(){disposed=true;stopGoogleDriveSub();stopGVfsSub();stopVibeBoxSub();if(typeof window!=='undefined'&&typeof window.removeEventListener==='function'){window.removeEventListener(VIBEBOX_VM_MOUNTS_EVENT,onVmMountsChanged);window.removeEventListener(VIBEBOX_VM_MOUNTS_LEGACY_EVENT,onVmMountsChanged);}stopVolumeSub();cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();for(const menu of menubarMenus)menu.destroy();if(popup&&!menubarMenus.includes(popup))popup.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
+		dispose(){disposed=true;stopGoogleDriveSub();stopGVfsSub();if(typeof window!=='undefined'&&typeof window.removeEventListener==='function'){window.removeEventListener(VIBEBOX_VM_MOUNTS_EVENT,onVmMountsChanged);window.removeEventListener(VIBEBOX_VM_MOUNTS_LEGACY_EVENT,onVmMountsChanged);}stopVolumeSub();cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();for(const menu of menubarMenus)menu.destroy();if(popup&&!menubarMenus.includes(popup))popup.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
 	};
 }

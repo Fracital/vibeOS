@@ -2674,6 +2674,7 @@ export function syncLiveVmMounts(): void {
 		gvfsManager.refreshMounts();
 	}
 }
+(globalThis as { __vibeosSyncLiveVmMounts?: () => void }).__vibeosSyncLiveVmMounts = syncLiveVmMounts;
 
 vibeBoxStore.subscribe(() => {
 	const vms = vibeBoxStore.getVms();
