@@ -1999,6 +1999,9 @@ export class DwmCompositor {
 		this.documentRef =
 			options.documentRef ?? (typeof document !== 'undefined' ? document : null);
 		this.profile = options.profile ?? 'aero-glass';
+		// A compositor built straight into Aero never went through setProfile, so its caption
+		// sprites were only fetched when the CSS first asked for each state.
+		if (this.profile === 'aero-glass') DwmCompositor.preloadAeroSprites();
 		this.refreshHz = Math.max(24, Math.min(240, Math.round(options.refreshHz ?? 60)));
 		const metrics = UxThemeRenderer.getThemeMetrics(this.profile);
 		this.colorizationColor = options.colorizationColor ?? metrics.defaultColorizationArgb;
@@ -2072,11 +2075,19 @@ export class DwmCompositor {
 			'caption-close-pressed.png',
 			'caption-close-inactive.png',
 		];
+		// Held and decoded so the hover and pressed states paint on the first hover; an unreferenced
+		// Image can be collected before the CSS state switch asks for the same URL, which left the
+		// caption button blank for a frame or two.
 		for (const file of files) {
 			const img = new Image();
+			img.decoding = 'async';
 			img.src = `${base}/${file}`;
+			DwmCompositor.aeroSpriteImages.push(img);
+			void img.decode().catch(() => undefined);
 		}
 	}
+
+	private static readonly aeroSpriteImages: HTMLImageElement[] = [];
 
 	public setProfile(profile: DwmStyleProfile): void {
 		this.profile = profile;

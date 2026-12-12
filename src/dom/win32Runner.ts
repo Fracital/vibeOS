@@ -4371,6 +4371,14 @@ export function openEmulatedWin2kApp(
 								closeImmediately();
 								return;
 							}
+							// Windows says nothing when a program exits 0 without opening a window
+							// (twunk_32.exe with no arguments, setup stubs, single-instance handoffs);
+							// the console keeps the instruction count for anyone chasing an early bail.
+							if (result.exitCode === 0 && !result.stderr.trim()) {
+								console.info('[win32] %s exited 0 without a window after %d instructions', extracted.exeName, result.instructions);
+								closeImmediately();
+								return;
+							}
 							if (result.exitCode !== 0 || !hostSync.sawPrimaryWindow()) {
 								const extra = result.stderr.trim() || result.stdout.trim();
 								const msg = extra
@@ -4874,6 +4882,14 @@ export function openBundledWin32App(
 								(delegatedToShell && !hostSync.sawPrimaryWindow()) ||
 								(result.exitCode === 0 && hostSync.sawPrimaryWindow())
 							) {
+								closeImmediately();
+								return;
+							}
+							// Windows says nothing when a program exits 0 without opening a window
+							// (twunk_32.exe with no arguments, setup stubs, single-instance handoffs);
+							// the console keeps the instruction count for anyone chasing an early bail.
+							if (result.exitCode === 0 && !result.stderr.trim()) {
+								console.info('[win32] %s exited 0 without a window after %d instructions', exeBasename, result.instructions);
 								closeImmediately();
 								return;
 							}
@@ -10118,6 +10134,14 @@ export function openPortableVapp(
 								(delegatedToShell && !hostSync.sawPrimaryWindow()) ||
 								(result.exitCode === 0 && hostSync.sawPrimaryWindow())
 							) {
+								closeImmediately();
+								return;
+							}
+							// Windows says nothing when a program exits 0 without opening a window
+							// (twunk_32.exe with no arguments, setup stubs, single-instance handoffs);
+							// the console keeps the instruction count for anyone chasing an early bail.
+							if (result.exitCode === 0 && !result.stderr.trim()) {
+								console.info('[win32] %s exited 0 without a window after %d instructions', exeBasename, result.instructions);
 								closeImmediately();
 								return;
 							}

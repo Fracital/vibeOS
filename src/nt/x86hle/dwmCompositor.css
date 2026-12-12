@@ -736,12 +736,12 @@
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-min:hover {
-	background-image: url('/icons/windows-real/win7-aero/caption-min-hover.png');
+	background-image: url('/icons/windows-real/win7-aero/caption-min-hover.png'), url('/icons/windows-real/win7-aero/caption-min-normal.png');
 	filter: drop-shadow(0 0 5px rgba(72, 186, 255, 0.7));
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-min:active {
-	background-image: url('/icons/windows-real/win7-aero/caption-min-pressed.png');
+	background-image: url('/icons/windows-real/win7-aero/caption-min-pressed.png'), url('/icons/windows-real/win7-aero/caption-min-normal.png');
 	filter: none;
 }
 
@@ -755,12 +755,12 @@
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-max:hover {
-	background-image: url('/icons/windows-real/win7-aero/caption-max-hover.png');
+	background-image: url('/icons/windows-real/win7-aero/caption-max-hover.png'), url('/icons/windows-real/win7-aero/caption-max-normal.png');
 	filter: drop-shadow(0 0 5px rgba(72, 186, 255, 0.7));
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-max:active {
-	background-image: url('/icons/windows-real/win7-aero/caption-max-pressed.png');
+	background-image: url('/icons/windows-real/win7-aero/caption-max-pressed.png'), url('/icons/windows-real/win7-aero/caption-max-normal.png');
 	filter: none;
 }
 
@@ -773,12 +773,12 @@
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'][data-maximized='true'] .w32-dwm-btn-max:hover {
-	background-image: url('/icons/windows-real/win7-aero/caption-restore-hover.png');
+	background-image: url('/icons/windows-real/win7-aero/caption-restore-hover.png'), url('/icons/windows-real/win7-aero/caption-restore-normal.png');
 	filter: drop-shadow(0 0 5px rgba(72, 186, 255, 0.7));
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'][data-maximized='true'] .w32-dwm-btn-max:active {
-	background-image: url('/icons/windows-real/win7-aero/caption-restore-pressed.png');
+	background-image: url('/icons/windows-real/win7-aero/caption-restore-pressed.png'), url('/icons/windows-real/win7-aero/caption-restore-normal.png');
 	filter: none;
 }
 
@@ -792,12 +792,12 @@
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-close:hover {
-	background-image: url('/icons/windows-real/win7-aero/caption-close-hover.png');
+	background-image: url('/icons/windows-real/win7-aero/caption-close-hover.png'), url('/icons/windows-real/win7-aero/caption-close-normal.png');
 	filter: drop-shadow(0 0 6px rgba(232, 56, 36, 0.85));
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-close:active {
-	background-image: url('/icons/windows-real/win7-aero/caption-close-pressed.png');
+	background-image: url('/icons/windows-real/win7-aero/caption-close-pressed.png'), url('/icons/windows-real/win7-aero/caption-close-normal.png');
 	filter: none;
 }
 
