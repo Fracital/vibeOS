@@ -1352,7 +1352,7 @@
 	border: 0;
 }
 
-.vibebox-screen canvas:not(.vibebox-seamless-canvas),
+.vibebox-screen canvas:not(.vibebox-seamless-canvas):not(.vibebox-guest-window),
 .vibebox-canvas {
 	display: block;
 	width: 100% !important;
@@ -1366,7 +1366,7 @@
 	-webkit-user-select: none;
 }
 
-.vibebox-viewport.vibebox-scaled .vibebox-screen canvas:not(.vibebox-seamless-canvas) {
+.vibebox-viewport.vibebox-scaled .vibebox-screen canvas:not(.vibebox-seamless-canvas):not(.vibebox-guest-window) {
 	width: 100% !important;
 	height: 100% !important;
 	max-width: 100%;
@@ -1374,7 +1374,7 @@
 	object-fit: contain;
 }
 
-.vibebox-viewport.vibebox-stretch .vibebox-screen canvas:not(.vibebox-seamless-canvas) {
+.vibebox-viewport.vibebox-stretch .vibebox-screen canvas:not(.vibebox-seamless-canvas):not(.vibebox-guest-window) {
 	width: 100% !important;
 	height: 100% !important;
 	max-width: 100%;

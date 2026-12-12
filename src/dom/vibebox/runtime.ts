@@ -868,10 +868,34 @@ export function launchVmRuntime(
 	let allowClose = false;
 	let requestCloseDialog: (() => void) | null = null;
 
+	const getDesktopWorkarea = (): { top: number; right: number; bottom: number; left: number; width: number; height: number } => {
+		const rootEl = document.getElementById('vibeos-root') ?? document.documentElement;
+		const cs = typeof getComputedStyle === 'function' ? getComputedStyle(rootEl) : null;
+		const px = (name: string, fallback: number): number => {
+			const raw = cs?.getPropertyValue(name)?.trim() ?? '';
+			const parsed = Number.parseFloat(raw);
+			return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+		};
+		const top = px('--vo-workarea-top', 26);
+		const right = px('--vo-workarea-right', 0);
+		const bottom = px('--vo-workarea-bottom', 0);
+		const left = px('--vo-workarea-left', 0);
+		return {
+			top,
+			right,
+			bottom,
+			left,
+			width: Math.max(420, window.innerWidth - left - right),
+			height: Math.max(320, window.innerHeight - top - bottom),
+		};
+	};
+
+	const initWork = getDesktopWorkarea();
 	const initChromeW = 2;
-	const initChromeH = 30 + (vm.showMenubar ? 24 : 0) + (vm.showStatusbar ? 24 : 0) + 2;
-	const initMaxAvailW = Math.max(420, window.innerWidth - 24);
-	const initMaxAvailH = Math.max(320, window.innerHeight - 26 - 24);
+	// desktop.ts openWindow adds 20px of frame chrome to spec.height
+	const initChromeH = 30 + (vm.showMenubar ? 24 : 0) + (vm.showStatusbar ? 24 : 0) + 22;
+	const initMaxAvailW = Math.max(420, initWork.width - 32);
+	const initMaxAvailH = Math.max(320, initWork.height - 32);
 	const initGuestW = 640;
 	const initGuestH = 480;
 	const initFitScale = Math.min(
@@ -880,7 +904,7 @@ export function launchVmRuntime(
 		Math.max(240, initMaxAvailH - initChromeH) / initGuestH
 	);
 	const defaultWinWidth = Math.max(420, Math.round(initGuestW * initFitScale) + initChromeW);
-	const defaultWinHeight = Math.max(320, Math.round(initGuestH * initFitScale) + initChromeH);
+	const defaultWinHeight = Math.max(320, Math.round(initGuestH * initFitScale) + initChromeH - 20);
 
 	const win = api.openWindow({
 		title: `${cleanVmDisplayName(vm.name)} [Running] - vibeBox`,
@@ -1058,7 +1082,38 @@ export function launchVmRuntime(
 
 			// Keep the active guest cursor mirrored across the viewport, screen container, and
 			// overlays so hovering over any VM overlay or seamless surface never reverts to the
-			// host vibeOS cursor.
+			// host vibeOS cursor. Also shield per-window guest canvases (.vibebox-guest-window)
+			// from the .vibebox-screen canvas { width/height: 100% !important } rule so Win 3.1
+			// and other Rust-engine guest windows stay at their real guest coordinates.
+			const protectGuestWindowCanvas = (el: HTMLElement): void => {
+				if (!(el instanceof HTMLCanvasElement) || !el.classList.contains('vibebox-guest-window')) return;
+				const w = el.style.getPropertyValue('width');
+				if (w && el.style.getPropertyPriority('width') !== 'important') {
+					el.style.setProperty('width', w, 'important');
+				}
+				const h = el.style.getPropertyValue('height');
+				if (h && el.style.getPropertyPriority('height') !== 'important') {
+					el.style.setProperty('height', h, 'important');
+				}
+				if (el.style.getPropertyValue('max-width') !== 'none' || el.style.getPropertyPriority('max-width') !== 'important') {
+					el.style.setProperty('max-width', 'none', 'important');
+				}
+				if (el.style.getPropertyValue('max-height') !== 'none' || el.style.getPropertyPriority('max-height') !== 'important') {
+					el.style.setProperty('max-height', 'none', 'important');
+				}
+				if (el.style.getPropertyValue('object-fit') !== 'fill' || el.style.getPropertyPriority('object-fit') !== 'important') {
+					el.style.setProperty('object-fit', 'fill', 'important');
+				}
+			};
+			const protectGuestWindowLayer = (): void => {
+				const guestOverlay = screenEl.querySelector<HTMLElement>('.vibebox-guest-windows');
+				if (!guestOverlay) return;
+				if (guestOverlay.style.cursor !== 'inherit') guestOverlay.style.cursor = 'inherit';
+				if (guestOverlay.style.pointerEvents !== 'none') guestOverlay.style.pointerEvents = 'none';
+				for (const canvas of guestOverlay.querySelectorAll<HTMLCanvasElement>('canvas.vibebox-guest-window')) {
+					protectGuestWindowCanvas(canvas);
+				}
+			};
 			const syncGuestCursorToContainers = (): void => {
 				const cur = canvasScreen.style.cursor;
 				if (screenEl.style.cursor !== cur) screenEl.style.cursor = cur;
@@ -1066,14 +1121,20 @@ export function launchVmRuntime(
 				if (seamlessCanvas.style.cursor !== (cur || 'inherit')) {
 					seamlessCanvas.style.cursor = cur || 'inherit';
 				}
-				const guestOverlay = screenEl.querySelector<HTMLElement>('.vibebox-guest-windows');
-				if (guestOverlay) {
-					if (guestOverlay.style.cursor !== 'inherit') guestOverlay.style.cursor = 'inherit';
-					if (guestOverlay.style.pointerEvents !== 'none') guestOverlay.style.pointerEvents = 'none';
-				}
+				protectGuestWindowLayer();
 			};
 			const cursorStyleObserver = new MutationObserver(syncGuestCursorToContainers);
 			cursorStyleObserver.observe(canvasScreen, { attributes: true, attributeFilter: ['style'] });
+			const guestLayerObserver = new MutationObserver((mutations) => {
+				for (const m of mutations) {
+					if (m.type === 'attributes' && m.target instanceof HTMLElement) {
+						protectGuestWindowCanvas(m.target);
+					} else if (m.type === 'childList') {
+						protectGuestWindowLayer();
+					}
+				}
+			});
+			guestLayerObserver.observe(screenEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
 
 			// Pure-black 640x480 VGA BIOS Splash & F12 Boot Menu Canvas
 			const biosOverlay = document.createElement('div');
@@ -1149,7 +1210,6 @@ export function launchVmRuntime(
 				preBootCoverActive = false;
 				preBootCover.hidden = true;
 				if (!closed) {
-					if (!scaledMode) adjustWindowSize(true);
 					applyDisplayScale();
 					focusVmDisplay();
 				}
@@ -1240,7 +1300,6 @@ export function launchVmRuntime(
 				if (!osBootSplash || !osBootSplash.isVisible()) return;
 				osBootSplash.hideImmediate();
 				showStatus(session.isPaused() ? 'Paused' : 'Running');
-				if (!scaledMode) adjustWindowSize(true);
 				applyDisplayScale();
 				focusVmDisplay();
 			};
@@ -1398,19 +1457,10 @@ export function launchVmRuntime(
 				splashStatusText = '';
 				splashErrorText = '';
 				splashDownloadPct = 0;
-				// The preview is the restored state's first frame at the guest's own resolution
-				// (800x600 for XP), so the window takes that size now instead of when the state
-				// has finished loading: the window opened at its 642x502 default, the 800x600
-				// frame letterboxed inside it with black bars, then jumped when the guest's first
-				// frame arrived.
-				restorePreviewImg.onload = () => {
-					restorePreviewImg.onload = null;
-					const width = restorePreviewImg.naturalWidth;
-					const height = restorePreviewImg.naturalHeight;
-					if (restoreOverlayActive && !closed && width >= 320 && height >= 200) {
-						adjustWindowSize(true, { width, height });
-					}
-				};
+				// Keep the containing vibeOS window size definitive: the preview scales cleanly
+				// inside the current viewport instead of growing the host window to the guest's
+				// saved resolution (e.g. 1024x768 on Windows 3.1).
+				restorePreviewImg.onload = null;
 				restorePreviewImg.src = previewSrc;
 				restoreTitleEl.textContent = 'Restoring virtual machine...';
 				restoreSubEl.textContent = 'Loading saved state...';
@@ -1655,6 +1705,7 @@ export function launchVmRuntime(
 				else screenEl.focus({ preventScroll: true });
 				session.setFocused(true);
 				session.setKeyboardEnabled(true);
+				session.setMouseEnabled(true);
 			};
 
 			const finishSplashWithBlink = (): void => {
@@ -1664,7 +1715,6 @@ export function launchVmRuntime(
 					hideRestoreOverlay();
 					splashPhase = 'hidden';
 					biosOverlay.hidden = true;
-					if (!scaledMode) adjustWindowSize(true);
 					applyDisplayScale();
 					focusVmDisplay();
 					return;
@@ -1680,9 +1730,6 @@ export function launchVmRuntime(
 					}
 					splashPhase = 'hidden';
 					biosOverlay.hidden = true;
-					if (!scaledMode && !osBootSplash?.isVisible() && !preBootCoverActive) {
-						adjustWindowSize(true);
-					}
 					applyDisplayScale();
 					focusVmDisplay();
 				}, BLINK_DURATION_MS);
@@ -1694,7 +1741,6 @@ export function launchVmRuntime(
 					hideRestoreOverlay();
 					splashPhase = 'hidden';
 					biosOverlay.hidden = true;
-					if (!scaledMode) adjustWindowSize(true);
 					applyDisplayScale();
 					focusVmDisplay();
 					return;
@@ -1722,20 +1768,6 @@ export function launchVmRuntime(
 					splashDownloadPct = -1;
 					biosOverlay.hidden = true;
 					bootProgressStatusText = 'Starting up...';
-					// the splash covers the boot until the desktop, so the window takes the
-					// desktop's size now (the shipped preview is that desktop at its own
-					// resolution) instead of jumping when the guest reaches it
-					const desktopPreview = resolveSavedPreviewUrl();
-					if (desktopPreview) {
-						const probe = new Image();
-						probe.onload = () => {
-							if (closed || !osBootSplash?.isVisible()) return;
-							if (probe.naturalWidth >= 320 && probe.naturalHeight >= 200) {
-								adjustWindowSize(true, { width: probe.naturalWidth, height: probe.naturalHeight });
-							}
-						};
-						probe.src = desktopPreview;
-					}
 					osBootSplash.show();
 					syncBootTelemetry(true);
 					startOsSplashRevealTimer();
@@ -2111,10 +2143,12 @@ export function launchVmRuntime(
 				// in seamless mode the guest takes the whole vibeOS desktop size, which the
 				// session sends itself (setSeamlessMode and its window resize listener); the
 				// viewport size here could still be the windowed one and fight that request
-				if (!autoResizeGuest || seamlessMode) return;
+				if (!autoResizeGuest || scaledMode || seamlessMode) return;
 				if (!emulatorReady || vpW < 320 || vpH < 200) return;
-				const targetW = Math.max(320, Math.round(vpW / 8) * 8);
-				const targetH = Math.max(200, Math.round(vpH / 2) * 2);
+				const aligned = alignGuestDisplaySize(vpW, vpH);
+				if (!aligned) return;
+				const targetW = aligned.width;
+				const targetH = aligned.height;
 				if (targetW === lastGuestResizeW && targetH === lastGuestResizeH) return;
 				const flush = (): void => {
 					guestResizeHintTimer = 0;
@@ -2138,6 +2172,33 @@ export function launchVmRuntime(
 				}
 			};
 
+			const fitGuestNow = (): void => {
+				if (closed || seamlessMode) return;
+				if (!emulatorReady) {
+					showStatus('Guest is still starting...');
+					return;
+				}
+				const vpW = viewport.clientWidth;
+				const vpH = viewport.clientHeight;
+				const aligned = alignGuestDisplaySize(vpW, vpH);
+				if (!aligned) {
+					showStatus('Viewport too small to resize guest');
+					return;
+				}
+				if (scaledMode) scaledMode = false;
+				autoResizeGuest = true;
+				if (guestResizeHintTimer) {
+					window.clearTimeout(guestResizeHintTimer);
+					guestResizeHintTimer = 0;
+				}
+				lastGuestResizeW = aligned.width;
+				lastGuestResizeH = aligned.height;
+				lastGuestResizeAt = performance.now();
+				session.requestGuestResize?.(aligned.width, aligned.height);
+				applyDisplayScale();
+				showStatus(`Fit guest display to ${aligned.width}x${aligned.height}`);
+			};
+
 			const applyDisplayScale = (): void => {
 				// Only stretch to fill when Scaled Mode (Host+C) is explicitly toggled on.
 				// In all other modes (including maximized, fullscreen, or user-resized windows),
@@ -2149,11 +2210,9 @@ export function launchVmRuntime(
 
 				const vpW = viewport.clientWidth;
 				const vpH = viewport.clientHeight;
-				if (
-					vpW > 0 &&
-					vpH > 0 &&
-					(seamlessMode || (autoResizeGuest && (userResizedWindow || windowHandle.isMaximized() || fullscreenMode)))
-				) {
+				// The containing vibeOS window size is definitive: whenever scaled mode is off
+				// and auto-resize is enabled, request the guest to match the viewport size.
+				if (vpW > 0 && vpH > 0 && !scaledMode && autoResizeGuest && !seamlessMode) {
 					scheduleGuestResizeHint(vpW, vpH);
 				}
 
@@ -2174,7 +2233,9 @@ export function launchVmRuntime(
 				const crt = getCrtDisplaySize(native.width, native.height);
 				const displayW = crt.width;
 				const displayH = crt.height;
+				const useCanvasDisplay = native.isGraphical || textScreen.hidden || session instanceof VibeRustSession;
 				const overflowsViewport = vpW > 0 && vpH > 0 && (displayW > vpW || displayH > vpH);
+				let appliedCanvasScale = 1;
 
 				if (seamlessMode) {
 					viewport.style.overflow = 'hidden';
@@ -2182,21 +2243,24 @@ export function launchVmRuntime(
 						const geom = computeSeamlessDisplayGeometry(vpW, vpH, displayW, displayH);
 						screenEl.style.width = `${geom.renderedRect.width}px`;
 						screenEl.style.height = `${geom.renderedRect.height}px`;
+						appliedCanvasScale = geom.renderedRect.width / Math.max(1, displayW);
 					} else {
 						screenEl.style.width = `${displayW}px`;
 						screenEl.style.height = `${displayH}px`;
 					}
 					screenEl.style.transform = '';
 					syncSeamlessCanvasRect();
+					session.setScale('fit', appliedCanvasScale);
 					return;
 				}
 
 				if (fillWindow) {
 					viewport.style.overflow = 'hidden';
-					if (native.isGraphical) {
+					if (useCanvasDisplay) {
 						screenEl.style.width = vpW > 0 ? `${vpW}px` : '100%';
 						screenEl.style.height = vpH > 0 ? `${vpH}px` : '100%';
 						screenEl.style.transform = '';
+						appliedCanvasScale = vpW > 0 ? Math.min(vpW / displayW, vpH / displayH) : 1;
 					} else if (vpW > 0 && vpH > 0) {
 						const textW = Math.max(textScreen.offsetWidth, textScreen.scrollWidth) > 64
 							? Math.max(textScreen.offsetWidth, textScreen.scrollWidth)
@@ -2208,10 +2272,11 @@ export function launchVmRuntime(
 					}
 				} else if (fitToWindow || overflowsViewport) {
 					viewport.style.overflow = 'hidden';
-					if (native.isGraphical) {
+					if (useCanvasDisplay) {
 						// Fit the guest display cleanly inside the viewport on window resize preserving aspect ratio
 						if (vpW > 0 && vpH > 0) {
 							const fitFactor = Math.min(vpW / displayW, vpH / displayH);
+							appliedCanvasScale = fitFactor;
 							screenEl.style.width = `${Math.max(1, Math.round(displayW * fitFactor))}px`;
 							screenEl.style.height = `${Math.max(1, Math.round(displayH * fitFactor))}px`;
 						} else {
@@ -2234,11 +2299,12 @@ export function launchVmRuntime(
 					const factor = Math.max(0.5, scalePercent / 100);
 					const allowScroll = scalePercent > 100;
 					viewport.style.overflow = allowScroll ? 'auto' : 'hidden';
-					if (native.isGraphical) {
+					if (useCanvasDisplay) {
 						const fitFactor =
 							!allowScroll && vpW > 0 && vpH > 0
 								? Math.min(factor, vpW / displayW, vpH / displayH)
 								: factor;
+						appliedCanvasScale = fitFactor;
 						screenEl.style.width = `${Math.max(1, Math.round(displayW * fitFactor))}px`;
 						screenEl.style.height = `${Math.max(1, Math.round(displayH * fitFactor))}px`;
 						screenEl.style.transform = '';
@@ -2255,6 +2321,15 @@ export function launchVmRuntime(
 						screenEl.style.height = `${textH}px`;
 						screenEl.style.transform = Math.abs(fitFactor - 1) < 0.001 ? '' : `scale(${fitFactor.toFixed(4)})`;
 					}
+				}
+				if (useCanvasDisplay) {
+					// Downscaling high-res fixed-mode guests (like 1024x768 Windows 3.1) with nearest-neighbor
+					// drops 1px window borders and bitmap font strokes; smooth downsampling keeps them crisp.
+					canvasScreen.style.imageRendering = appliedCanvasScale < 0.99 ? 'auto' : 'pixelated';
+					session.setScale(
+						fillWindow ? 'fill' : fitToWindow ? 'fit' : 'fixed',
+						Math.max(0.25, appliedCanvasScale)
+					);
 				}
 				if (seamlessMode) syncSeamlessCanvasRect();
 			};
@@ -2332,9 +2407,11 @@ export function launchVmRuntime(
 						: 30 + menuH + statusH + keybarH + 2;
 
 				// Preserve 1:1 pixel ratio when the guest fits inside the desktop workarea,
-				// or clamp proportionally to the available desktop viewport without stretching.
-				const workW = winEl.parentElement?.clientWidth || window.innerWidth;
-				const workH = winEl.parentElement?.clientHeight || Math.max(320, window.innerHeight - 26);
+				// or clamp proportionally to the available desktop workarea (below the top panel)
+				// without stretching or clipping off-screen.
+				const work = getDesktopWorkarea();
+				const workW = work.width;
+				const workH = work.height;
 				const maxAvailW = Math.max(420, workW - 24);
 				const maxAvailH = Math.max(320, workH - 24);
 				const maxGuestW = Math.max(320, maxAvailW - chromeW);
@@ -2347,14 +2424,21 @@ export function launchVmRuntime(
 
 				const left = parseFloat(winEl.style.left) || winEl.offsetLeft;
 				const top = parseFloat(winEl.style.top) || winEl.offsetTop;
+				const clampWindowIntoWorkarea = (): void => {
+					const minLeft = work.left + 4;
+					const maxLeft = Math.max(minLeft, work.left + workW - targetW - 8);
+					const minTop = work.top + 4;
+					const maxTop = Math.max(minTop, work.top + workH - targetH - 4);
+					if (left < minLeft || left + targetW > work.left + workW) {
+						winEl.style.left = `${Math.min(Math.max(left, minLeft), maxLeft)}px`;
+					}
+					if (top < minTop || top + targetH > work.top + workH) {
+						winEl.style.top = `${Math.min(Math.max(top, minTop), maxTop)}px`;
+					}
+				};
 
 				if (winEl.offsetWidth === targetW && winEl.offsetHeight === targetH) {
-					if (left + targetW > workW) {
-						winEl.style.left = `${Math.max(4, workW - targetW - 8)}px`;
-					}
-					if (top + targetH > workH) {
-						winEl.style.top = `${Math.max(4, workH - targetH - 4)}px`;
-					}
+					clampWindowIntoWorkarea();
 					applyDisplayScale();
 					if (!isAuto) showStatus(`Adjusted window to ${native.width}x${native.height}`);
 					return;
@@ -2365,13 +2449,8 @@ export function launchVmRuntime(
 				winEl.style.width = `${targetW}px`;
 				winEl.style.height = `${targetH}px`;
 
-				// Keep window inside desktop viewport
-				if (left + targetW > workW) {
-					winEl.style.left = `${Math.max(4, workW - targetW - 8)}px`;
-				}
-				if (top + targetH > workH) {
-					winEl.style.top = `${Math.max(4, workH - targetH - 4)}px`;
-				}
+				// Keep window strictly inside the desktop workarea
+				clampWindowIntoWorkarea();
 
 				applyDisplayScale();
 				lastObservedVpW = viewport.clientWidth;
@@ -4141,6 +4220,7 @@ export function launchVmRuntime(
 						rows: (): VBoxMenuRow[] => [
 							{
 								label: '_Full-screen Mode',
+								icon: 'fullscreen_16px.png',
 								accel: 'Host+F',
 								kind: 'check',
 								checked: fullscreenMode,
@@ -4148,6 +4228,7 @@ export function launchVmRuntime(
 							},
 							{
 								label: 'Seam_less Mode',
+								icon: 'seamless_16px.png',
 								accel: 'Host+L',
 								kind: 'check',
 								checked: seamlessMode,
@@ -4156,6 +4237,7 @@ export function launchVmRuntime(
 							},
 							{
 								label: '_Scaled Mode',
+								icon: 'scale_16px.png',
 								accel: 'Host+C',
 								kind: 'check',
 								checked: scaledMode,
@@ -4163,16 +4245,24 @@ export function launchVmRuntime(
 							},
 							{
 								label: '_Adjust Window Size',
+								icon: 'adjust_win_size_16px.png',
 								accel: 'Host+A',
 								sensitive: !fullscreenMode && !seamlessMode,
 								activate: adjustWindowSize,
 							},
 							{
 								label: 'Auto-resize _Guest Display',
+								icon: 'auto_resize_on_16px.png',
 								accel: 'Host+G',
 								kind: 'check',
 								checked: autoResizeGuest,
 								activate: toggleAutoResizeGuest,
+							},
+							{
+								label: 'Fit _Guest Now',
+								icon: 'auto_resize_on_16px.png',
+								sensitive: emulatorReady && !seamlessMode,
+								activate: fitGuestNow,
 							},
 							{
 								label: 'FPS / MIPS _Overlay',
@@ -4183,14 +4273,14 @@ export function launchVmRuntime(
 							'separator',
 							{
 								label: 'Take Screensh_ot...',
-								icon: 'video_capture_16px.png',
+								icon: 'screenshot_take_16px.png',
 								accel: 'Host+E',
 								activate: takeScreenshot,
 							},
 							'separator',
 							{
 								label: 'Virtual Screen _1',
-								icon: 'vrdp_24px.png',
+								icon: 'virtual_screen_16px.png',
 								submenu: (): VBoxMenuRow[] => [
 									{
 										label: 'Auto-fit',
@@ -4210,7 +4300,7 @@ export function launchVmRuntime(
 							'separator',
 							{
 								label: '_Menu Bar',
-								icon: 'interface_24px.png',
+								icon: 'menubar_16px.png',
 								submenu: (): VBoxMenuRow[] => [
 									{
 										label: 'Menu Bar Settings...',
@@ -4231,7 +4321,7 @@ export function launchVmRuntime(
 							},
 							{
 								label: 'Status _Bar',
-								icon: 'interface_24px.png',
+								icon: 'statusbar_16px.png',
 								submenu: (): VBoxMenuRow[] => [
 									{
 										label: 'Status Bar Settings...',
@@ -4805,38 +4895,115 @@ export function launchVmRuntime(
 				session.setFocused(false);
 			};
 
-			const onPointerLockChange = (): void => {
-				if (closed) return;
-				syncLeds();
-				if (isPointerLocked()) {
-					showStatus(`Mouse captured. Press ${hostKeyLabel(vm.hostKey)} to release.`);
-				} else {
-					showStatus(session.isPaused() ? 'Paused' : 'Running');
+			let pointerLockPending = false;
+			let pointerLockFallbackTimer = 0;
+			let wasPointerLocked = false;
+
+			const clearPointerLockFallback = (): void => {
+				pointerLockPending = false;
+				if (pointerLockFallbackTimer) {
+					window.clearTimeout(pointerLockFallbackTimer);
+					pointerLockFallbackTimer = 0;
 				}
 			};
 
+			const fallbackToUnlockedMouse = (reason?: string): void => {
+				clearPointerLockFallback();
+				if (!mouseIntegration) {
+					mouseIntegration = true;
+					session.setMouseIntegration?.(true);
+				}
+				session.setMouseEnabled(true);
+				syncLeds();
+				if (reason) showStatus(reason);
+			};
+
+			const requestVmPointerLock = (): void => {
+				if (closed || mouseIntegration || isPointerLocked()) return;
+				clearPointerLockFallback();
+				pointerLockPending = true;
+				try {
+					const maybePromise = session.lockMouse() as unknown as Promise<void> | undefined;
+					if (maybePromise && typeof maybePromise.catch === 'function') {
+						void maybePromise.catch(() => {
+							if (!closed && !isPointerLocked()) {
+								fallbackToUnlockedMouse('Pointer lock unavailable; using unlocked mouse');
+							}
+						});
+					}
+				} catch {
+					fallbackToUnlockedMouse('Pointer lock unavailable; using unlocked mouse');
+					return;
+				}
+				// Chromium silently rejects or drops pointer lock during the post-Escape cooldown
+				// or when gesture state is lost; if lock does not engage promptly, restore unlocked
+				// mouse delivery so the pointer never dead-ends.
+				pointerLockFallbackTimer = window.setTimeout(() => {
+					pointerLockFallbackTimer = 0;
+					if (!closed && pointerLockPending && !isPointerLocked()) {
+						fallbackToUnlockedMouse('Pointer lock unavailable; using unlocked mouse');
+					}
+				}, 250);
+			};
+
+			const onPointerLockError = (): void => {
+				if (closed) return;
+				if (pointerLockPending || (!mouseIntegration && !isPointerLocked())) {
+					fallbackToUnlockedMouse('Pointer lock unavailable; using unlocked mouse');
+				}
+			};
+
+			const onPointerLockChange = (): void => {
+				if (closed) return;
+				const locked = isPointerLocked();
+				if (locked) {
+					clearPointerLockFallback();
+					wasPointerLocked = true;
+					session.setFocused(true);
+					session.setKeyboardEnabled(true);
+					session.setMouseEnabled(true);
+					syncLeds();
+					showStatus(`Mouse captured. Press ${hostKeyLabel(vm.hostKey)} to release.`);
+					return;
+				}
+				const droppedUnexpectedly = wasPointerLocked && !mouseIntegration;
+				wasPointerLocked = false;
+				clearPointerLockFallback();
+				if (droppedUnexpectedly) {
+					// Keep mouse events flowing cleanly after Escape or an unexpected lock exit
+					// instead of leaving the VM mouse dead until another lock succeeds.
+					fallbackToUnlockedMouse(session.isPaused() ? 'Paused' : 'Mouse released (unlocked mouse active)');
+					return;
+				}
+				syncLeds();
+				showStatus(session.isPaused() ? 'Paused' : 'Running');
+			};
+
 			document.addEventListener('pointerlockchange', onPointerLockChange);
+			document.addEventListener('pointerlockerror', onPointerLockError);
 			window.addEventListener('keydown', onWindowKeyDown, true);
 			window.addEventListener('keyup', onWindowKeyUp, true);
 			window.addEventListener('blur', onWindowBlur);
 
-			screenEl.addEventListener('pointerdown', () => {
-				if (typeof session.focus === 'function') session.focus();
-				else screenEl.focus({ preventScroll: true });
-				session.setFocused(true);
-				session.setKeyboardEnabled(true);
-			});
+			const activateVmInput = (): void => {
+				if (closed || childDialogs.hasOpen()) return;
+				focusVmDisplay();
+			};
 
-			screenEl.addEventListener('click', () => {
+			viewport.addEventListener('pointerdown', activateVmInput);
+
+			viewport.addEventListener('click', () => {
 				if (closed || !session.isRunning() || session.isPaused() || splashPhase !== 'hidden' || childDialogs.hasOpen()) return;
+				focusVmDisplay();
 				if (!mouseIntegration && !isPointerLocked()) {
-					session.lockMouse();
+					requestVmPointerLock();
 				}
 			});
 
 			screenEl.addEventListener('focus', () => {
 				session.setFocused(true);
 				session.setKeyboardEnabled(true);
+				session.setMouseEnabled(true);
 			});
 
 			screenEl.addEventListener('blur', () => {
@@ -4939,7 +5106,6 @@ export function launchVmRuntime(
 											syncPauseOverlay();
 											updateWindowTitle();
 											userResizedWindow = false;
-											if (!scaledMode) adjustWindowSize(true);
 											applyDisplayScale();
 											focusVmDisplay();
 										}
@@ -4958,9 +5124,6 @@ export function launchVmRuntime(
 							syncPauseOverlay();
 							syncLeds();
 							if (!osBootSplash?.isVisible() && !preBootCoverActive) {
-								if (!scaledMode && splashPhase === 'hidden') {
-									adjustWindowSize(true);
-								}
 								applyDisplayScale();
 							}
 							focusVmDisplay();
@@ -5003,10 +5166,27 @@ export function launchVmRuntime(
 						},
 						onPointerLockChange: (locked) => {
 							if (closed) return;
-							syncLeds();
 							if (locked) {
+								clearPointerLockFallback();
+								wasPointerLocked = true;
+								session.setFocused(true);
+								session.setKeyboardEnabled(true);
+								session.setMouseEnabled(true);
+								syncLeds();
 								showStatus(`Mouse captured. Press ${hostKeyLabel(vm.hostKey)} to release.`);
-							} else if (!mouseIntegration) {
+								return;
+							}
+							const droppedUnexpectedly = wasPointerLocked && !mouseIntegration;
+							wasPointerLocked = false;
+							clearPointerLockFallback();
+							if (droppedUnexpectedly) {
+								fallbackToUnlockedMouse(
+									session.isPaused() ? 'Paused' : 'Mouse released (unlocked mouse active)'
+								);
+								return;
+							}
+							syncLeds();
+							if (!mouseIntegration) {
 								showStatus('Mouse integration disabled (click screen to capture)');
 							} else {
 								showStatus(
@@ -5022,11 +5202,8 @@ export function launchVmRuntime(
 							if (closed) return;
 							checkOsSplashReveal();
 							checkPreBootCoverReveal();
-							// Wait until splash/pre-boot cover is dismissed before resizing the host window.
+							// Wait until splash/pre-boot cover is dismissed before updating display scale.
 							if (osBootSplash?.isVisible() || preBootCoverActive || splashPhase !== 'hidden') return;
-							if (!scaledMode) {
-								adjustWindowSize(true);
-							}
 							applyDisplayScale();
 						},
 						onStopped: () => {
@@ -5125,11 +5302,14 @@ export function launchVmRuntime(
 				}
 				document.removeEventListener('fullscreenchange', onDocumentFullscreenChange);
 				document.removeEventListener('pointerlockchange', onPointerLockChange);
+				document.removeEventListener('pointerlockerror', onPointerLockError);
+				clearPointerLockFallback();
 				window.removeEventListener('keydown', onWindowKeyDown, true);
 				window.removeEventListener('keyup', onWindowKeyUp, true);
 				window.removeEventListener('blur', onWindowBlur);
 				viewportResizeObserver.disconnect();
 				cursorStyleObserver.disconnect();
+				guestLayerObserver.disconnect();
 				perfOverlay.destroy();
 				unsubWindowState?.();
 				window.clearInterval(previewInterval);

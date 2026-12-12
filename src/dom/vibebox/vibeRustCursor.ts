@@ -42,6 +42,17 @@ function loadSet(set: string): Promise<Record<string, CursorEntry> | null> {
 }
 
 function rgbaToUrl(width: number, height: number, rgba: Uint8Array): string | null {
+	if (width <= 0 || height <= 0 || rgba.byteLength !== width * height * 4) return null;
+	// Reject completely transparent bitmaps (transient or uninitialized Win16 cursor reads)
+	// so the pointer never disappears.
+	let hasOpaque = false;
+	for (let i = 3; i < rgba.byteLength; i += 4) {
+		if (rgba[i] !== 0) {
+			hasOpaque = true;
+			break;
+		}
+	}
+	if (!hasOpaque) return null;
 	const c = document.createElement('canvas');
 	c.width = width;
 	c.height = height;
@@ -51,12 +62,21 @@ function rgbaToUrl(width: number, height: number, rgba: Uint8Array): string | nu
 	return c.toDataURL('image/png');
 }
 
+function hashCursorRgba(rgba: Uint8Array): number {
+	let h = 2166136261;
+	for (let i = 0; i < rgba.byteLength; i++) {
+		h ^= rgba[i];
+		h = Math.imul(h, 16777619);
+	}
+	return h >>> 0;
+}
+
 export class RustCursor {
 	private current: CursorBitmap | null = null;
 	private hidden = false;
 	private known = false;
 	private readonly fallback: CursorBitmap | null;
-	private readonly images = new Map<number, string>();
+	private readonly images = new Map<string, string>();
 	private readonly css = new Map<string, string | null>();
 	private seq = 0;
 	private scale = 1;
@@ -73,8 +93,10 @@ export class RustCursor {
 
 	// CSS pixels per guest pixel
 	setScale(scale: number): void {
-		if (!(scale > 0) || Math.abs(scale - this.scale) < 1 / 64) return;
-		this.scale = scale;
+		if (!(scale > 0)) return;
+		const quantized = Math.max(1 / 64, Math.round(scale * 64) / 64);
+		if (Math.abs(quantized - this.scale) < 1 / 64) return;
+		this.scale = quantized;
 		this.apply();
 	}
 
@@ -100,16 +122,20 @@ export class RustCursor {
 	image(id: number, width: number, height: number, hotX: number, hotY: number, rgba: Uint8Array | null): void {
 		++this.seq;
 		this.hidden = false;
-		if (!rgba || width <= 0 || height <= 0) {
+		if (!rgba || width <= 0 || height <= 0 || rgba.byteLength !== width * height * 4) {
 			this.known = false;
 			this.current = null;
 			this.apply();
 			return;
 		}
-		let url = this.images.get(id);
+		const imgKey = `${id}|${width}x${height}|${hashCursorRgba(rgba)}`;
+		let url = this.images.get(imgKey);
 		if (!url) {
 			url = rgbaToUrl(width, height, rgba) ?? undefined;
-			if (url) this.images.set(id, url);
+			if (url) {
+				if (this.images.size > 64) this.images.clear();
+				this.images.set(imgKey, url);
+			}
 		}
 		this.known = Boolean(url);
 		this.current = url ? { url, width, height, hotX, hotY } : null;
@@ -120,6 +146,10 @@ export class RustCursor {
 	describe(): string {
 		if (this.hidden && this.known) return 'none';
 		return (this.current ?? this.fallback)?.url ?? 'default';
+	}
+
+	hasKnownCursor(): boolean {
+		return this.known && this.current !== null;
 	}
 
 	private apply(): void {
@@ -134,21 +164,32 @@ export class RustCursor {
 			el.style.cursor = 'default';
 			return;
 		}
-		const key = `${this.scale}|${bmp.url}`;
+		const effScale = Math.min(
+			this.scale,
+			CSS_CURSOR_MAX / Math.max(1, bmp.width),
+			CSS_CURSOR_MAX / Math.max(1, bmp.height)
+		);
+		const w = Math.max(1, Math.min(CSS_CURSOR_MAX, Math.round(bmp.width * effScale)));
+		const h = Math.max(1, Math.min(CSS_CURSOR_MAX, Math.round(bmp.height * effScale)));
+		const hx = Math.max(0, Math.min(w - 1, Math.round(bmp.hotX * effScale)));
+		const hy = Math.max(0, Math.min(h - 1, Math.round(bmp.hotY * effScale)));
+		const key = `${w}x${h}|${hx},${hy}|${bmp.url}`;
 		const hit = this.css.get(key);
 		if (hit !== undefined) {
 			el.style.cursor = hit ?? 'default';
 			return;
 		}
-		const seq = this.seq;
-		const scale = this.scale;
-		const w = Math.max(1, Math.round(bmp.width * scale));
-		const h = Math.max(1, Math.round(bmp.height * scale));
-		if (w > CSS_CURSOR_MAX || h > CSS_CURSOR_MAX) {
-			this.css.set(key, null);
-			el.style.cursor = 'default';
+		// Fast synchronous path for 1:1 data URL bitmaps (e.g. Win16 decoded cursors) so cursor
+		// switches never flicker waiting on an async Image decode.
+		if (w === bmp.width && h === bmp.height && bmp.url.startsWith('data:')) {
+			const value = `url("${bmp.url}") ${hx} ${hy}, default`;
+			if (this.css.size > 64) this.css.clear();
+			this.css.set(key, value);
+			el.style.cursor = value;
 			return;
 		}
+		const seq = this.seq;
+		const appliedScale = this.scale;
 		const img = new Image();
 		img.onload = () => {
 			const c = document.createElement('canvas');
@@ -157,20 +198,22 @@ export class RustCursor {
 			const cx = c.getContext('2d');
 			let value: string | null = null;
 			if (cx) {
-				// guest pixels stay square, like the framebuffer around the cursor
-				cx.imageSmoothingEnabled = false;
+				// Use high-quality smoothing when downscaling so 1px Win3.1 cursor outlines and
+				// I-beam stems stay intact; keep square nearest-neighbor pixels when upscaling.
+				cx.imageSmoothingEnabled = effScale < 1;
+				if (effScale < 1 && 'imageSmoothingQuality' in cx) {
+					cx.imageSmoothingQuality = 'high';
+				}
 				cx.drawImage(img, 0, 0, w, h);
-				const hx = Math.min(w - 1, Math.round(bmp.hotX * scale));
-				const hy = Math.min(h - 1, Math.round(bmp.hotY * scale));
 				value = `url("${c.toDataURL('image/png')}") ${hx} ${hy}, default`;
 			}
 			if (this.css.size > 64) this.css.clear();
 			this.css.set(key, value);
-			if (seq === this.seq) this.apply();
+			if (seq === this.seq && appliedScale === this.scale) this.apply();
 		};
 		img.onerror = () => {
 			this.css.set(key, null);
-			if (seq === this.seq) this.apply();
+			if (seq === this.seq && appliedScale === this.scale) this.apply();
 		};
 		img.src = bmp.url;
 	}
