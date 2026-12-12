@@ -1634,6 +1634,19 @@ function dispatchUser32Compat(cpu: X86Cpu, mem: GuestMemory, fn: string): boolea
 
 function dispatchMpr(cpu: X86Cpu, mem: GuestMemory, fn: string): boolean {
 	switch (fn) {
+		// the Windows 9x password cache: NT's mpr exports the names but answers WN_NOT_SUPPORTED;
+		// the catalog fallback popped no arguments and the Plus! and Internet Explorer setups
+		// on NT 4 crashed on the shifted stack
+		case 'WNetGetCachedPassword':
+		case 'WNetEnumCachedPasswords':
+			returnStdcall(cpu, mem, 50, 5);
+			return true;
+		case 'WNetCachePassword':
+			returnStdcall(cpu, mem, 50, 6);
+			return true;
+		case 'WNetRemoveCachedPassword':
+			returnStdcall(cpu, mem, 50, 3);
+			return true;
 		case 'WNetGetConnectionA':
 		case 'WNetGetConnectionW':
 			returnStdcall(cpu, mem, ERROR_NOT_CONNECTED, 3);

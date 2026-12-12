@@ -858,6 +858,24 @@ export class Win32ThreadManager {
 			if (timeoutMs === 0) {
 				return this.futexLoad(thread.futexSlot) === 1 ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 			}
+			if (!thread.workerBacked && this.cooperativeRunner) {
+				// a cooperative thread advances only when its waiter runs it: waiting on its futex
+				// from the thread that schedules it never returned (HyperTerminal on NT 4, Microsoft
+				// Chat and NetMeeting on 98, Program Manager on NT 3.x signal a worker to quit, then
+				// wait for its handle)
+				const done = (): boolean => thread.terminated || this.futexLoad(thread.futexSlot) === 1;
+				for (let round = 0; round < 64 && !done(); round++) {
+					const pending = this.getRunnableCooperativeThreads(callerTid);
+					if (pending.length === 0) break;
+					for (const t of pending) {
+						await this.runThreadCooperative(t, done);
+						if (done()) break;
+					}
+				}
+				if (done()) return WAIT_OBJECT_0;
+				const hasWorker = [...this.threadsByHandle.values()].some((t) => t.workerBacked && !t.terminated);
+				if (!hasWorker) return WAIT_TIMEOUT;
+			}
 			const deadline = timeoutMs === INFINITE ? Number.POSITIVE_INFINITY : Date.now() + timeoutMs;
 			while (true) {
 				if (this.futexLoad(thread.futexSlot) === 1 || thread.terminated) {
