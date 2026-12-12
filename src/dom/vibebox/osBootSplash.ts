@@ -532,20 +532,53 @@ const readImagePixels = (img: HTMLImageElement): Uint8ClampedArray | null => {
 	return cx.getImageData(0, 0, c.width, c.height).data;
 };
 
-// Shared DPR-aware aspect-ratio-preserving canvas fitter for all 4:3 boot splashes.
-// Uses whole device pixels when within 1% of an integer multiple so 1x/2x fits stay crisp.
-function fitSplashCanvas(stage: HTMLElement, canvas: HTMLCanvasElement, width: number, height: number): boolean {
+// Shared DPR-aware aspect-ratio-preserving fitter for all boot splashes (canvas or 4:3 frame).
+// Uses whole device pixels when within 1% of an integer multiple so 1x/2x fits stay razor-sharp,
+// and switches to smooth scaling (never jagged pixelated resampling) at any fractional scale.
+function fitSplashBox(stage: HTMLElement, box: HTMLElement, width: number, height: number): boolean {
 	const cw = stage.clientWidth;
 	const ch = stage.clientHeight;
 	if (cw <= 0 || ch <= 0) return false;
 	const dpr = window.devicePixelRatio || 1;
 	const raw = Math.min(cw / width, ch / height) * dpr;
 	const whole = Math.round(raw);
-	const scale = (whole >= 1 && Math.abs(raw - whole) <= raw * 0.01 ? whole : raw) / dpr;
-	canvas.style.width = `${width * scale}px`;
-	canvas.style.height = `${height * scale}px`;
-	canvas.classList.toggle('vb-splash-screen-down', raw < 1);
+	const isIntegerScale = whole >= 1 && Math.abs(raw - whole) <= raw * 0.01;
+	const scale = (isIntegerScale ? whole : raw) / dpr;
+	box.style.width = `${Math.round(width * scale)}px`;
+	box.style.height = `${Math.round(height * scale)}px`;
+	box.classList.toggle('vb-splash-screen-down', !isIntegerScale);
 	return true;
+}
+
+function fitSplashCanvas(stage: HTMLElement, canvas: HTMLCanvasElement, width: number, height: number): boolean {
+	return fitSplashBox(stage, canvas, width, height);
+}
+
+function attachResponsiveSplashFit(stage: HTMLElement, box: HTMLElement, width: number, height: number): {
+	fit: () => void;
+	dispose: () => void;
+} {
+	let raf = 0;
+	const fit = (): void => {
+		if (!fitSplashBox(stage, box, width, height) && !raf && typeof requestAnimationFrame === 'function') {
+			raf = requestAnimationFrame(() => {
+				raf = 0;
+				fitSplashBox(stage, box, width, height);
+			});
+		}
+	};
+	const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
+	observer?.observe(stage);
+	return {
+		fit,
+		dispose(): void {
+			if (raf && typeof cancelAnimationFrame === 'function') {
+				cancelAnimationFrame(raf);
+				raf = 0;
+			}
+			observer?.disconnect();
+		},
+	};
 }
 
 // Draws an immediate synchronous fallback boot screen for XP/7/8.1/10/11 on frame 0 so the
@@ -1512,7 +1545,12 @@ function buildWin2kContent(): SplashBuildResult {
 
 	frame.append(img, ribbon, progress);
 	stage.appendChild(frame);
-	return { node: stage };
+	const fitter = attachResponsiveSplashFit(stage, frame, 640, 480);
+	return {
+		node: stage,
+		startAnim: fitter.fit,
+		dispose: fitter.dispose,
+	};
 }
 
 // Real Windows 95 640x480 cloud splash + classic bottom palette-cycling blue wave bar.
@@ -1534,7 +1572,12 @@ function buildWin95Content(): SplashBuildResult {
 
 	frame.append(img, wave);
 	stage.appendChild(frame);
-	return { node: stage };
+	const fitter = attachResponsiveSplashFit(stage, frame, 640, 480);
+	return {
+		node: stage,
+		startAnim: fitter.fit,
+		dispose: fitter.dispose,
+	};
 }
 
 // Real Windows 3.1 / 3.11 VGALOGO.RLE (355x425) centered on authentic 1992 Windows 3.1 teal backdrop.
@@ -1549,7 +1592,12 @@ function buildWin31Content(): SplashBuildResult {
 	img.draggable = false;
 
 	stage.appendChild(img);
-	return { node: stage };
+	const fitter = attachResponsiveSplashFit(stage, img, 355, 425);
+	return {
+		node: stage,
+		startAnim: fitter.fit,
+		dispose: fitter.dispose,
+	};
 }
 
 // Real Windows 3.0 VGALOGO.RLE (640x480) on authentic 1990 navy backdrop.
@@ -1568,7 +1616,12 @@ function buildWin30Content(): SplashBuildResult {
 
 	frame.appendChild(img);
 	stage.appendChild(frame);
-	return { node: stage };
+	const fitter = attachResponsiveSplashFit(stage, frame, 640, 480);
+	return {
+		node: stage,
+		startAnim: fitter.fit,
+		dispose: fitter.dispose,
+	};
 }
 
 export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBootSplashController {

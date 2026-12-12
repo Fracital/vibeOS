@@ -2322,8 +2322,10 @@
 
 .vb-splash-4x3-frame {
 	position: relative;
-	width: min(100cqw, calc(100cqh * 4 / 3));
-	height: min(100cqh, calc(100cqw * 3 / 4));
+	flex: none;
+	max-width: 100%;
+	max-height: 100%;
+	aspect-ratio: 4 / 3;
 	background: #000000;
 	overflow: hidden;
 }
@@ -2332,8 +2334,13 @@
 	display: block;
 	width: 100%;
 	height: 100%;
-	object-fit: fill;
+	object-fit: contain;
 	image-rendering: pixelated;
+}
+
+.vb-splash-4x3-frame.vb-splash-screen-down .vb-splash-4x3-img,
+.vb-splash-win31-img.vb-splash-screen-down {
+	image-rendering: auto;
 }
 
 /* --- Windows XP, 7, 8.1, 10, 11: guest framebuffer at its boot resolution --- */
@@ -2438,6 +2445,8 @@
 }
 
 .vb-splash-win31-img {
+	display: block;
+	flex: none;
 	max-width: 82%;
 	max-height: 88%;
 	object-fit: contain;
