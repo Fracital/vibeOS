@@ -11,6 +11,11 @@
 // - Supports a zero-lag instant auto-logon path into WinSta0\Default as well as
 //   an optional pure HTML/CSS era-authentic interactive overlay.
 
+import {
+	prefetchShellImportsAndFonts,
+	type ShellPrefetchResult,
+} from './importPrefetch';
+
 // ============================================================================
 // Win32 Winlogon and Window Station Constants
 // ============================================================================
@@ -212,6 +217,30 @@ export interface WinlogonInitResult {
 	bootDurationMs: number;
 }
 
+export interface WinlogonBootPhaseMetric {
+	phase: string;
+	startedAtMs: number;
+	durationMs: number;
+	overlapped?: boolean;
+}
+
+export interface WinlogonParallelPrefetchOptions {
+	resolve: (assetName: string) => Promise<Uint8Array | null>;
+	have?: (lowerBase: string) => boolean;
+	exeBytes?: Uint8Array;
+	maxDlls?: number;
+}
+
+export interface WinlogonParallelInitOptions extends WinlogonInitOptions {
+	prefetch?: WinlogonParallelPrefetchOptions;
+	onSessionInit?: () => Promise<void> | void;
+}
+
+export interface WinlogonParallelInitResult extends WinlogonInitResult {
+	prefetchResult: ShellPrefetchResult | null;
+	bootMetrics: WinlogonBootMetrics;
+}
+
 export interface WinlogonBootMetrics {
 	era: WinlogonEra;
 	displayName: string;
@@ -227,6 +256,10 @@ export interface WinlogonBootMetrics {
 	sessionId: number;
 	username: string;
 	domain: string;
+	phases?: WinlogonBootPhaseMetric[];
+	prefetchDurationMs?: number;
+	overlappedPrefetch?: boolean;
+	prefetchedAssets?: number;
 }
 
 export interface WinlogonShellLaunchResult {
@@ -1050,7 +1083,15 @@ export class WinlogonSessionController {
 	}
 
 	getBootMetrics(): WinlogonBootMetrics | null {
-		return this.bootMetrics ? { ...this.bootMetrics, launchedChain: [...this.bootMetrics.launchedChain] } : null;
+		return this.bootMetrics
+			? {
+					...this.bootMetrics,
+					launchedChain: [...this.bootMetrics.launchedChain],
+					...(this.bootMetrics.phases
+						? { phases: this.bootMetrics.phases.map((p) => ({ ...p })) }
+						: {}),
+				}
+			: null;
 	}
 
 	private static nowMs(): number {
@@ -1197,6 +1238,155 @@ export class WinlogonSessionController {
 			domain: credentials?.domain,
 			password: credentials?.password,
 		});
+	}
+
+	/**
+	 * Parallel Winlogon boot: overlaps DLL/PE-stub/font prefetching (importPrefetch.ts)
+	 * with WinSta0 setup, user session token/environment construction, and optional
+	 * async session init so Explorer's imports and fonts are warm before userinit
+	 * launches explorer.exe.
+	 */
+	async WlxInitializeParallel(
+		options: WinlogonParallelInitOptions = {},
+	): Promise<WinlogonParallelInitResult> {
+		const startedAtMs = WinlogonSessionController.nowMs();
+		const phases: WinlogonBootPhaseMetric[] = [];
+		const autoLogon = options.autoLogon ?? true;
+		const winSta0 = this.windowStations.getWinSta0Handle();
+		const winlogonDesk = this.windowStations.getWinlogonDesktopHandle();
+		const defaultDesk = this.windowStations.getDefaultDesktopHandle();
+		const scrnsvrDesk = this.windowStations.getScreenSaverDesktopHandle();
+
+		// Start Explorer DLL/PE-stub/font prefetch immediately so it overlaps with
+		// window-station setup and user session initialization.
+		const prefetchStart = WinlogonSessionController.nowMs();
+		const prefetchPromise: Promise<ShellPrefetchResult | null> = options.prefetch
+			? prefetchShellImportsAndFonts({
+					era: this.era,
+					resolve: options.prefetch.resolve,
+					have: options.prefetch.have,
+					exeBytes: options.prefetch.exeBytes,
+					maxDlls: options.prefetch.maxDlls,
+				})
+			: Promise.resolve(null);
+
+		const sessionPrepStart = WinlogonSessionController.nowMs();
+		const sessionPrepPromise = (async () => {
+			this.windowStations.setProcessWindowStation(winSta0);
+			this.windowStations.switchDesktop(winlogonDesk);
+			this.sasDialogOpen = false;
+			this.transition('LOGGED_OFF');
+
+			if (options.onSessionInit) {
+				await options.onSessionInit();
+			}
+
+			if (!autoLogon) {
+				this.WlxDisplaySASNotice();
+				return null;
+			}
+
+			this.transition('LOGGING_ON');
+			const username = (options.username ?? this.defaultUsername).trim() || this.defaultUsername;
+			const domain = (options.domain ?? this.defaultDomain).trim() || this.defaultDomain;
+			const env = this.buildEnvironmentBlock(username, domain);
+			const session: WinlogonUserSession = {
+				sessionId: this.sessionId,
+				username,
+				domain,
+				sid: 'S-1-5-21-3623811015-3361044348-30300820-1001',
+				tokenHandle: this.nextTokenHandle++,
+				profileDir: env.USERPROFILE,
+				logonTimeMs: Date.now(),
+				environment: env,
+				launchedChain: [],
+			};
+			this.activeSession = session;
+			return session;
+		})();
+
+		const [prefetchResult, preparedSession] = await Promise.all([
+			prefetchPromise,
+			sessionPrepPromise,
+		]);
+		const overlapDoneMs = WinlogonSessionController.nowMs();
+		phases.push({
+			phase: 'sessionInit',
+			startedAtMs: sessionPrepStart,
+			durationMs: Math.max(0, overlapDoneMs - sessionPrepStart),
+			overlapped: Boolean(options.prefetch),
+		});
+		if (prefetchResult) {
+			phases.push({
+				phase: 'importAndFontPrefetch',
+				startedAtMs: prefetchStart,
+				durationMs: prefetchResult.durationMs,
+				overlapped: true,
+			});
+		}
+
+		// Launch Userinit -> Shell only after the overlapped prefetch has warmed Explorer's imports.
+		if (autoLogon && preparedSession) {
+			const shellStart = WinlogonSessionController.nowMs();
+			this.WlxActivateUserShell(preparedSession);
+			this.windowStations.switchDesktop(defaultDesk);
+			this.sasDialogOpen = false;
+			this.transition('LOGGED_ON');
+			this.renderOverlay();
+			phases.push({
+				phase: 'activateUserShell',
+				startedAtMs: shellStart,
+				durationMs: Math.max(0, WinlogonSessionController.nowMs() - shellStart),
+				overlapped: false,
+			});
+		}
+
+		const completedAtMs = WinlogonSessionController.nowMs();
+		const bootDurationMs = Math.max(0, completedAtMs - startedAtMs);
+		const profile = this.getEraProfile();
+		const activeDesktopName = this.windowStations.getCurrentDesktop().name;
+		const station = this.windowStations.getWindowStationByHandle(this.windowStations.getProcessWindowStation());
+
+		const metrics: WinlogonBootMetrics = {
+			era: this.era,
+			displayName: profile.displayName,
+			startedAtMs,
+			completedAtMs,
+			bootDurationMs,
+			state: this.state,
+			stationName: station?.name ?? 'WinSta0',
+			activeDesktopName,
+			shellExecutable: profile.shellExecutable,
+			shellPath: profile.shellPath,
+			launchedChain: this.activeSession ? [...this.activeSession.launchedChain] : [],
+			sessionId: this.sessionId,
+			username: this.activeSession?.username ?? this.defaultUsername,
+			domain: this.activeSession?.domain ?? this.defaultDomain,
+			phases,
+			prefetchDurationMs: prefetchResult?.durationMs ?? 0,
+			overlappedPrefetch: Boolean(options.prefetch),
+			prefetchedAssets: prefetchResult ? prefetchResult.files.size : 0,
+		};
+		this.bootMetrics = metrics;
+
+		return {
+			state: this.state,
+			stationHandle: winSta0,
+			winlogonDesktopHandle: winlogonDesk,
+			defaultDesktopHandle: defaultDesk,
+			screenSaverDesktopHandle: scrnsvrDesk,
+			activeDesktopName,
+			session: this.activeSession,
+			bootDurationMs,
+			prefetchResult,
+			bootMetrics: this.getBootMetrics()!,
+		};
+	}
+
+	async fastAutoLogonParallel(
+		options: Omit<WinlogonParallelInitOptions, 'autoLogon'> = {},
+	): Promise<WinlogonParallelInitResult> {
+		return this.WlxInitializeParallel({ ...options, autoLogon: true });
 	}
 
 	/**

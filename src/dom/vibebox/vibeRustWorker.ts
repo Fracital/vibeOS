@@ -13,6 +13,8 @@
 // frame exists on this path. A frame is sent only after the page acknowledged the previous one;
 // changes in between accumulate in Rust and go out with the next frame.
 import { CatalogExtentBlockDevice } from '../../dos/catalogExtentBlockDevice';
+import { brotliDecode, isVds1Snapshot } from '../../dos/brotliDecode';
+import { ensureVibeHotLoaded, isVibeHotReady } from '../../dos/vibeHot';
 import { classifyBootFrame, type WindowsBootSplashKind } from './osBootSplash';
 import type { GuestWindowEra, GuestWindowInfo, VibeDosSplashReleaseReason } from './vibeDosProtocol';
 import { RustGuestPointer } from './vibeRustGuestPointer';
@@ -183,8 +185,8 @@ const pointer = new RustGuestPointer({
 	wheel: (notches, buttons) => (x!.vibe_mouse_wheel ? x!.vibe_mouse_wheel(h, notches) !== 0 : x!.vibe_send_wheel(h, notches, buttons) !== 0),
 });
 
-function pollCursor(now: number): void {
-	if (now - lastCursorPoll < CURSOR_POLL_MS) return;
+function pollCursor(now: number, force = false): void {
+	if (!force && now - lastCursorPoll < CURSOR_POLL_MS) return;
 	lastCursorPoll = now;
 	// Run native Rust cursor suppression (Win7/8.1/10/11 CURSOR+ACON blanking & NT queue hiding).
 	const modLen = x!.vibe_poll_cursor_suppression?.(h) ?? 0;
@@ -284,6 +286,8 @@ async function startPool(module: WebAssembly.Module, want: number): Promise<void
 }
 
 async function init(module: WebAssembly.Module, want: number, ramMb: number, cpuCount: number): Promise<void> {
+	// Warm vibe-hot.wasm Rust Brotli decoder concurrently with vibe-core instantiation and pool startup.
+	void ensureVibeHotLoaded();
 	shared = WebAssembly.Module.imports(module).some((i) => i.kind === 'memory');
 	if (shared) memory = new WebAssembly.Memory({ initial: MT_INITIAL_PAGES, maximum: MT_MAXIMUM_PAGES, shared: true });
 	let spawned = 0;
@@ -374,11 +378,20 @@ function reportFetches(): void {
 	fetched.ms = 0;
 }
 
-function restore(vds: ArrayBuffer): void {
+async function restore(vds: ArrayBuffer): Promise<void> {
 	const t0 = performance.now();
-	const len = vds.byteLength;
+	const input = new Uint8Array(vds);
+	let raw: Uint8Array = input;
+	if (!isVds1Snapshot(input)) {
+		if (!isVibeHotReady()) await ensureVibeHotLoaded();
+		raw = brotliDecode(input);
+		if (!isVds1Snapshot(raw)) {
+			throw new Error('Decompressed vibeDOS snapshot does not start with VDS1 magic.');
+		}
+	}
+	const len = raw.byteLength;
 	const ptr = x!.vibe_alloc(len) >>> 0;
-	new Uint8Array(mem(), ptr, len).set(new Uint8Array(vds));
+	new Uint8Array(mem(), ptr, len).set(raw);
 	const rc = x!.vibe_restore_snapshot(h, ptr, len);
 	x!.vibe_free(ptr, len);
 	reportFetches();
@@ -392,6 +405,14 @@ function restore(vds: ArrayBuffer): void {
 	splashHoldSinceMs = 0;
 	splashLastSampleMs = 0;
 	splashDesktopSamples = 0;
+	// Zero-stall first frame: publish the restored framebuffer and cursor state immediately on tick 0
+	// instead of waiting for the 'run' round-trip and first execution slice.
+	x!.vibe_display_invalidate(h);
+	inflight = false;
+	lastCursorPoll = 0;
+	const now = performance.now();
+	present(now);
+	if (splashHoldKind === null) pollCursor(now, true);
 	post({ type: 'restored', ms: performance.now() - t0 });
 }
 
@@ -648,7 +669,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				attachStreamed(msg.drive, msg.map);
 				break;
 			case 'restore':
-				restore(msg.vds);
+				await restore(msg.vds);
 				break;
 			case 'run':
 				startLoop();

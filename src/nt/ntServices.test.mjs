@@ -470,3 +470,52 @@ test('userinit.exe loads user profile, executes Run/RunOnce hooks, launches era 
 	assert.notEqual(userinitProc, undefined);
 	assert.equal(userinitProc.exitCode, 0);
 });
+
+test('SCM bootAutoStartServicesParallel launches topological dependency waves concurrently with bootMetrics', async () => {
+	const scm = new ServiceControlManager({ era: 'win7' });
+	const waves = scm.computeAutoStartWaves();
+	assert.ok(waves.length >= 4, `expected at least 4 dependency waves on Win7, got ${waves.length}`);
+
+	// Wave 0 holds independent roots (DcomLaunch, EventLog, PlugPlay).
+	assert.ok(waves[0].includes('DcomLaunch'));
+	assert.ok(waves[0].includes('EventLog'));
+	assert.ok(waves[0].includes('PlugPlay'));
+
+	// Wave 1 unlocks RpcSs (after DcomLaunch) and Dhcp (after EventLog).
+	assert.ok(waves[1].includes('RpcSs'));
+	assert.ok(waves[1].includes('Dhcp'));
+
+	// Wave 2 unlocks Themes, AudioSrv, Dnscache, SamSs, LanmanWorkstation, CryptSvc, Schedule, SysMain.
+	assert.ok(waves[2].includes('Themes'));
+	assert.ok(waves[2].includes('AudioSrv'));
+	assert.ok(waves[2].includes('Dnscache'));
+
+	// Wave 3 unlocks UxSms (after Themes).
+	assert.ok(waves[3].includes('UxSms'));
+
+	let inFlight = 0;
+	let maxInFlight = 0;
+	const perServiceDelayMs = 8;
+	const report = await scm.bootAutoStartServicesParallel(async () => {
+		inFlight++;
+		if (inFlight > maxInFlight) maxInFlight = inFlight;
+		await new Promise((r) => setTimeout(r, perServiceDelayMs));
+		inFlight--;
+	});
+
+	assert.equal(report.failed.length, 0);
+	assert.equal(report.started.length, waves.flat().length);
+	assert.ok(maxInFlight >= 3, `expected >= 3 services starting concurrently, saw ${maxInFlight}`);
+	assert.ok(report.bootMetrics);
+	assert.equal(report.bootMetrics.mode, 'parallel-waves');
+	assert.equal(report.bootMetrics.waveCount, waves.length);
+	assert.ok(report.bootMetrics.maxConcurrency >= 3);
+	assert.equal(report.bootMetrics.waves.length, waves.length);
+
+	// Wall-clock time for 4 waves (~32ms) must be much lower than sequential sum (14 * 8ms = 112ms).
+	const sequentialFloorMs = report.started.length * perServiceDelayMs;
+	assert.ok(
+		report.bootMetrics.totalDurationMs < sequentialFloorMs * 0.75,
+		`expected parallel wave boot (${report.bootMetrics.totalDurationMs.toFixed(1)}ms) faster than sequential (${sequentialFloorMs}ms)`,
+	);
+});

@@ -5,6 +5,7 @@
 
 import { VibeDosMachine, type IdeBlockDevice } from './vibeDos';
 import { brotliDecode } from './brotliDecode';
+import { ensureVibeHotLoaded, isVibeHotReady } from './vibeHot';
 import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from '../dom/vibebox/snapshotGuard';
 import { classifyBootFrame, type WindowsBootSplashKind } from '../dom/vibebox/osBootSplash';
 import { GuestKernelMouseSync } from './guestMouseSync';
@@ -118,6 +119,13 @@ function decompressVdsSnapshotBytes(buf: ArrayBuffer | Uint8Array): Uint8Array {
 		throw new Error('Decompressed vibeDOS snapshot does not start with VDS1 magic.');
 	}
 	return decoded;
+}
+
+function needsVibeHotWarmup(buf: ArrayBuffer | Uint8Array | null | undefined): boolean {
+	if (!buf || buf.byteLength < 4 || isVibeHotReady()) return false;
+	if (typeof location === 'undefined' || !/^https?:/.test(location.protocol)) return false;
+	const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+	return !hasVds1Magic(bytes);
 }
 
 export function hasSandboXpMouseBuffer(mem: Uint8Array, offset = SANDBOXP_MOUSE_OFFSET): boolean {
@@ -694,6 +702,7 @@ export class VibeDosDedicatedWorker {
 	private inSlice = false;
 	private running = false;
 	private paused = false;
+	private bootSeq = 0;
 	private lastMouseSeq = 0;
 	private lastMouseX: number | null = null;
 	private lastMouseY: number | null = null;
@@ -760,6 +769,13 @@ export class VibeDosDedicatedWorker {
 
 		switch (msg.type) {
 			case 'boot': {
+				const seq = ++this.bootSeq;
+				if (needsVibeHotWarmup(msg.stateBytes)) {
+					void ensureVibeHotLoaded().then(() => {
+						if (this.bootSeq === seq) this.handleBoot(msg);
+					});
+					return;
+				}
 				this.handleBoot(msg);
 				return;
 			}
@@ -922,6 +938,7 @@ export class VibeDosDedicatedWorker {
 			}
 
 			case 'reset': {
+				this.bootSeq++;
 				if (!this.lastDiskBytes && !this.lastHdaRemote) {
 					this.post({ type: 'error', message: 'Cannot reset vibeDOS worker before boot.' });
 					return;
@@ -952,6 +969,7 @@ export class VibeDosDedicatedWorker {
 			}
 
 			case 'stop': {
+				this.bootSeq++;
 				this.clearLoop();
 				this.terminateApWorkers();
 				if (this.sliceChannel) {
@@ -1126,132 +1144,14 @@ export class VibeDosDedicatedWorker {
 			}
 
 			case 'restore-state': {
-				if (!this.machine) {
-					this.post({
-						type: 'restore-state-result',
-						requestId: msg.requestId,
-						ok: false,
-						error: 'vibeDOS machine is not booted.',
+				if (needsVibeHotWarmup(msg.stateBytes)) {
+					const seq = this.bootSeq;
+					void ensureVibeHotLoaded().then(() => {
+						if (this.bootSeq === seq) this.handleRestoreState(msg);
 					});
 					return;
 				}
-				const canRespawnAp = this.canSpawnSmpApWorkers(this.machine, this.machine.cpuCount);
-				let terminatedApForRestore = false;
-				try {
-					const rawBytes = decompressVdsSnapshotBytes(msg.stateBytes);
-					const meta = inspectVdsSnapshotHeader(rawBytes);
-					const vmRamMb = Math.round(this.machine.memory.ram.byteLength / (1024 * 1024));
-					const compat = checkSnapshotCompatibility(meta, vmRamMb, this.machine.cpuCount);
-					if (!compat.supported || !compat.compatible) {
-						throw new Error(compat.reason ?? 'Snapshot is incompatible with current VM settings.');
-					}
-					this.clearLoop();
-					// Quiesce and terminate SMP AP workers before restoreState writes into shared RAM.
-					if (this.apWorkers.length > 0) {
-						this.terminateApWorkers();
-						terminatedApForRestore = true;
-					}
-					this.machine.setHostDomCursorActive(this.hostDomCursorActive);
-					const capturedFrame = this.restoreMachineStateCaptureFrame(
-						this.machine,
-						rawBytes,
-						this.bridge?.isShared ? this.bridge.videoBytes : undefined
-					);
-					this.bootTurboEnded = true;
-					this.setSplashHold(null);
-					if (canRespawnAp && !this.hasRestoredActiveOrProtectedAp(this.machine)) {
-						this.spawnApWorkers(this.machine, this.machine.cpuCount);
-					}
-					this.lastMouseX = null;
-					this.lastMouseY = null;
-					this.lastMouseButtons = 0;
-					this.lastAuxReportingEpoch = this.machine.memory.getAuxReportingEpoch();
-					this.lastSerialInitEpoch = this.machine.serialMouse.getInitEpoch();
-					this.lastMouseScreenW = 0;
-					this.lastMouseScreenH = 0;
-					this.sandboXpMouseActive = false;
-					this.guestMouseSync.reset();
-					this.xpCursorState.reset();
-					this.ntCursorState.reset();
-					this.lastCursorShapeKey = '';
-					this.win16CursorState.reset();
-					this.lastWin16CursorHandle = -1;
-					this.guestWindowSync.reset();
-					this.guestWindowsKey = '';
-					this.modernCursorState.reset();
-					this.machine.setHostDomCursorActive(this.hostDomCursorActive);
-					this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
-					this.lastGuestMouseActive = false;
-					this.lastGuestMouseAbsolute = false;
-					this.lastGuestRawCapture = false;
-					this.lastGuestHasHardwareCursor = false;
-					this.lastGuestSoftwareCursor = false;
-					this.lastHwCursorRevision = -1;
-					this.resetCursorSprites();
-					this.maybeReportMouseStatus();
-					this.lastAotIdleKey = '';
-					this.aotIdleWarmups = 0;
-					this.lastPublishedWidth = 0;
-					this.lastPublishedHeight = 0;
-					this.lastPublishedMode = -1;
-					const restoredScreen = this.machine.getScreenSize();
-					if (this.bridge) {
-						if (capturedFrame) {
-							const now = performance.now();
-							const seq = this.bridge.publishFrame(capturedFrame, 0, capturedFrame.height);
-							this.lastFramePublishMs = now;
-							this.lastPublishedWidth = capturedFrame.width;
-							this.lastPublishedHeight = capturedFrame.height;
-							this.lastPublishedMode = capturedFrame.mode;
-							if (!this.bridge.isShared) {
-								this.frameInFlight = true;
-								this.pendingFrameFlush = false;
-								this.postTransferableFrame(
-									seq,
-									capturedFrame,
-									Boolean(this.machine.cpu.halted),
-									Boolean(this.machine.cpu.terminated),
-									this.machine.cpu.exitCode
-								);
-							}
-						} else {
-							this.maybePublishVideoFrame(
-								performance.now(),
-								true,
-								Boolean(this.machine.cpu.halted),
-								Boolean(this.machine.cpu.terminated),
-								this.machine.cpu.exitCode
-							);
-						}
-					}
-					this.running = true;
-					this.paused = false;
-					if (!this.machine.cpu.terminated) {
-						this.scheduleNextSlice(0);
-					}
-					this.post({
-						type: 'restore-state-result',
-						requestId: msg.requestId,
-						ok: true,
-						width: restoredScreen.width,
-						height: restoredScreen.height,
-					});
-				} catch (error) {
-					if (terminatedApForRestore && canRespawnAp && !this.hasRestoredActiveOrProtectedAp(this.machine)) {
-						this.spawnApWorkers(this.machine, this.machine.cpuCount);
-					}
-					this.running = true;
-					this.paused = false;
-					if (!this.machine.cpu.terminated) {
-						this.scheduleNextSlice(0);
-					}
-					this.post({
-						type: 'restore-state-result',
-						requestId: msg.requestId,
-						ok: false,
-						error: error instanceof Error ? error.message : String(error),
-					});
-				}
+				this.handleRestoreState(msg);
 				return;
 			}
 
@@ -1267,6 +1167,135 @@ export class VibeDosDedicatedWorker {
 				this.legacyRuntime.handleCommand(msg);
 				return;
 			}
+		}
+	}
+
+	private handleRestoreState(msg: Extract<VibeDosWorkerHostMessage, { type: 'restore-state' }>): void {
+		if (!this.machine) {
+			this.post({
+				type: 'restore-state-result',
+				requestId: msg.requestId,
+				ok: false,
+				error: 'vibeDOS machine is not booted.',
+			});
+			return;
+		}
+		const canRespawnAp = this.canSpawnSmpApWorkers(this.machine, this.machine.cpuCount);
+		let terminatedApForRestore = false;
+		try {
+			const rawBytes = decompressVdsSnapshotBytes(msg.stateBytes);
+			const meta = inspectVdsSnapshotHeader(rawBytes);
+			const vmRamMb = Math.round(this.machine.memory.ram.byteLength / (1024 * 1024));
+			const compat = checkSnapshotCompatibility(meta, vmRamMb, this.machine.cpuCount);
+			if (!compat.supported || !compat.compatible) {
+				throw new Error(compat.reason ?? 'Snapshot is incompatible with current VM settings.');
+			}
+			this.clearLoop();
+			// Quiesce and terminate SMP AP workers before restoreState writes into shared RAM.
+			if (this.apWorkers.length > 0) {
+				this.terminateApWorkers();
+				terminatedApForRestore = true;
+			}
+			this.machine.setHostDomCursorActive(this.hostDomCursorActive);
+			const capturedFrame = this.restoreMachineStateCaptureFrame(
+				this.machine,
+				rawBytes,
+				this.bridge?.isShared ? this.bridge.videoBytes : undefined
+			);
+			this.bootTurboEnded = true;
+			this.setSplashHold(null);
+			if (canRespawnAp && !this.hasRestoredActiveOrProtectedAp(this.machine)) {
+				this.spawnApWorkers(this.machine, this.machine.cpuCount);
+			}
+			this.lastMouseX = null;
+			this.lastMouseY = null;
+			this.lastMouseButtons = 0;
+			this.lastAuxReportingEpoch = this.machine.memory.getAuxReportingEpoch();
+			this.lastSerialInitEpoch = this.machine.serialMouse.getInitEpoch();
+			this.lastMouseScreenW = 0;
+			this.lastMouseScreenH = 0;
+			this.sandboXpMouseActive = false;
+			this.guestMouseSync.reset();
+			this.xpCursorState.reset();
+			this.ntCursorState.reset();
+			this.lastCursorShapeKey = '';
+			this.win16CursorState.reset();
+			this.lastWin16CursorHandle = -1;
+			this.guestWindowSync.reset();
+			this.guestWindowsKey = '';
+			this.modernCursorState.reset();
+			this.machine.setHostDomCursorActive(this.hostDomCursorActive);
+			this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
+			this.lastGuestMouseActive = false;
+			this.lastGuestMouseAbsolute = false;
+			this.lastGuestRawCapture = false;
+			this.lastGuestHasHardwareCursor = false;
+			this.lastGuestSoftwareCursor = false;
+			this.lastHwCursorRevision = -1;
+			this.resetCursorSprites();
+			this.maybeReportMouseStatus();
+			this.lastAotIdleKey = '';
+			this.aotIdleWarmups = 0;
+			this.lastPublishedWidth = 0;
+			this.lastPublishedHeight = 0;
+			this.lastPublishedMode = -1;
+			const restoredScreen = this.machine.getScreenSize();
+			if (this.bridge) {
+				if (capturedFrame) {
+					const now = performance.now();
+					const seq = this.bridge.publishFrame(capturedFrame, 0, capturedFrame.height);
+					this.lastFramePublishMs = now;
+					this.lastPublishedWidth = capturedFrame.width;
+					this.lastPublishedHeight = capturedFrame.height;
+					this.lastPublishedMode = capturedFrame.mode;
+					if (!this.bridge.isShared) {
+						this.frameInFlight = true;
+						this.pendingFrameFlush = false;
+						this.postTransferableFrame(
+							seq,
+							capturedFrame,
+							Boolean(this.machine.cpu.halted),
+							Boolean(this.machine.cpu.terminated),
+							this.machine.cpu.exitCode
+						);
+					}
+				} else {
+					this.maybePublishVideoFrame(
+						performance.now(),
+						true,
+						Boolean(this.machine.cpu.halted),
+						Boolean(this.machine.cpu.terminated),
+						this.machine.cpu.exitCode
+					);
+				}
+			}
+			this.running = true;
+			this.paused = false;
+			if (!this.machine.cpu.terminated) {
+				this.scheduleNextSlice(0);
+			}
+			this.post({
+				type: 'restore-state-result',
+				requestId: msg.requestId,
+				ok: true,
+				width: restoredScreen.width,
+				height: restoredScreen.height,
+			});
+		} catch (error) {
+			if (terminatedApForRestore && canRespawnAp && !this.hasRestoredActiveOrProtectedAp(this.machine)) {
+				this.spawnApWorkers(this.machine, this.machine.cpuCount);
+			}
+			this.running = true;
+			this.paused = false;
+			if (!this.machine.cpu.terminated) {
+				this.scheduleNextSlice(0);
+			}
+			this.post({
+				type: 'restore-state-result',
+				requestId: msg.requestId,
+				ok: false,
+				error: error instanceof Error ? error.message : String(error),
+			});
 		}
 	}
 
@@ -1627,6 +1656,10 @@ export class VibeDosDedicatedWorker {
 			if (!bridge.isShared) {
 				this.frameInFlight = true;
 				this.postTransferableFrame(seq, initialFrame, false, false, 0);
+			}
+			// Zero-stall first frame: also push restored cursor/mouse state immediately on tick 0.
+			if (this.splashHoldKind === null && capturedInitialFrame) {
+				this.maybeReportMouseStatus();
 			}
 
 			this.scheduleNextSlice(0);

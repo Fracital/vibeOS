@@ -318,3 +318,61 @@ test('Win32HleSubsystem exposes upgraded user32/advapi32/userenv/wtsapi32 sessio
 	assert.equal(await callStdcall('wtsapi32.dll', 'WTSRegisterSessionNotification', [0x1234, 0]), 1);
 	assert.equal(await callStdcall('wtsapi32.dll', 'WTSUnRegisterSessionNotification', [0x1234]), 1);
 });
+
+test('WlxInitializeParallel overlaps session init with importPrefetch DLL/font warming before explorer.exe launches', async () => {
+	const timeline = [];
+	const resolvedAssets = [];
+	let sessionInitActive = false;
+	let prefetchOverlappedSessionInit = false;
+
+	const wlx = new WinlogonSessionController({
+		era: 'win11',
+		username: 'vida',
+		callbacks: {
+			onLaunchProcess: (exe) => {
+				timeline.push(`launch:${exe}`);
+			},
+		},
+	});
+
+	const res = await wlx.fastAutoLogonParallel({
+		onSessionInit: async () => {
+			sessionInitActive = true;
+			timeline.push('sessionInit:start');
+			await new Promise((r) => setTimeout(r, 15));
+			timeline.push('sessionInit:end');
+			sessionInitActive = false;
+		},
+		prefetch: {
+			resolve: async (assetName) => {
+				await new Promise((r) => setTimeout(r, 8));
+				if (sessionInitActive) prefetchOverlappedSessionInit = true;
+				resolvedAssets.push(assetName);
+				return new Uint8Array([0x4d, 0x5a, 0x90, 0x00]);
+			},
+		},
+	});
+
+	assert.equal(res.state, 'LOGGED_ON');
+	assert.equal(res.activeDesktopName, 'Default');
+	assert.equal(prefetchOverlappedSessionInit, true, 'import/font prefetch should overlap sessionInit');
+	assert.ok(res.prefetchResult, 'prefetchResult should be populated');
+	assert.ok(res.prefetchResult.warmedDlls.includes('explorer.exe'));
+	assert.ok(res.prefetchResult.warmedFonts.includes('segoeui.ttf'));
+	assert.equal(res.prefetchResult.missing.length, 0);
+	assert.equal(resolvedAssets.length, res.prefetchResult.files.size);
+
+	// Explorer and userinit must launch after session init + prefetch have completed.
+	const sessionEndIdx = timeline.indexOf('sessionInit:end');
+	const userinitIdx = timeline.indexOf('launch:userinit.exe');
+	const explorerIdx = timeline.indexOf('launch:explorer.exe');
+	assert.ok(sessionEndIdx >= 0 && userinitIdx > sessionEndIdx && explorerIdx > userinitIdx);
+
+	assert.equal(res.bootMetrics.overlappedPrefetch, true);
+	assert.ok((res.bootMetrics.prefetchedAssets ?? 0) >= 8);
+	assert.ok((res.bootMetrics.phases?.length ?? 0) === 3);
+	assert.deepEqual(
+		res.bootMetrics.phases?.map((p) => p.phase),
+		['sessionInit', 'importAndFontPrefetch', 'activateUserShell'],
+	);
+});

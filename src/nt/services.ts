@@ -204,12 +204,31 @@ export interface ScmEnumFilter {
 	groupName?: string;
 }
 
+export interface ScmServiceWave {
+	wave: number;
+	services: string[];
+	startedAtMs: number;
+	durationMs: number;
+}
+
+export interface ScmBootMetrics {
+	mode: 'sequential' | 'parallel-waves';
+	startedAtMs: number;
+	completedAtMs: number;
+	totalDurationMs: number;
+	waveCount: number;
+	maxConcurrency: number;
+	waves: ScmServiceWave[];
+}
+
 export interface ScmBootReport {
 	era: WindowsEra;
 	order: string[];
 	started: string[];
 	failed: Array<{ serviceName: string; error: ScmErrorCode }>;
 	skipped: string[];
+	waves?: string[][];
+	bootMetrics?: ScmBootMetrics;
 }
 
 export interface ScmServiceHostBridge {
@@ -1023,8 +1042,209 @@ export class ServiceControlManager {
 		return order;
 	}
 
+	// Groups auto-start services (and their non-disabled transitive dependencies) into
+	// topological dependency waves so every service in the same wave can start concurrently.
+	computeAutoStartWaves(): string[][] {
+		const included = new Map<string, ServiceRecord>();
+		const collect = (rec: ServiceRecord): void => {
+			const key = rec.config.serviceName.toLowerCase();
+			if (included.has(key)) return;
+			included.set(key, rec);
+			for (const depName of rec.config.dependencies ?? []) {
+				const dep = this.services.get(depName.toLowerCase());
+				if (dep && !dep.markedForDelete && dep.config.startType !== ServiceStartType.SERVICE_DISABLED) {
+					collect(dep);
+				}
+			}
+		};
+		for (const rec of this.services.values()) {
+			if (!rec.markedForDelete && rec.config.startType === ServiceStartType.SERVICE_AUTO_START) {
+				collect(rec);
+			}
+		}
+
+		const inDegree = new Map<string, number>();
+		const dependents = new Map<string, string[]>();
+		for (const [key] of included) {
+			inDegree.set(key, 0);
+			dependents.set(key, []);
+		}
+		for (const [key, rec] of included) {
+			for (const depName of rec.config.dependencies ?? []) {
+				const depKey = depName.toLowerCase();
+				if (included.has(depKey) && depKey !== key) {
+					inDegree.set(key, (inDegree.get(key) ?? 0) + 1);
+					dependents.get(depKey)!.push(key);
+				}
+			}
+		}
+
+		const sortByGroupAndName = (keys: string[]): string[] =>
+			keys.sort((ka, kb) => {
+				const a = included.get(ka)!;
+				const b = included.get(kb)!;
+				const ga = this.groupOrderIndex(a.config.loadOrderGroup);
+				const gb = this.groupOrderIndex(b.config.loadOrderGroup);
+				if (ga !== gb) return ga - gb;
+				return a.config.serviceName.localeCompare(b.config.serviceName);
+			});
+
+		const waves: string[][] = [];
+		let ready = sortByGroupAndName(
+			[...inDegree.entries()].filter(([, deg]) => deg === 0).map(([key]) => key),
+		);
+		const placed = new Set<string>();
+
+		while (ready.length > 0) {
+			waves.push(ready.map((key) => included.get(key)!.config.serviceName));
+			const nextReady: string[] = [];
+			for (const key of ready) {
+				placed.add(key);
+				for (const depOf of dependents.get(key) ?? []) {
+					const rem = (inDegree.get(depOf) ?? 1) - 1;
+					inDegree.set(depOf, rem);
+					if (rem === 0) nextReady.push(depOf);
+				}
+			}
+			ready = sortByGroupAndName(nextReady);
+		}
+
+		const remaining = sortByGroupAndName(
+			[...included.keys()].filter((key) => !placed.has(key)),
+		);
+		if (remaining.length > 0) {
+			waves.push(remaining.map((key) => included.get(key)!.config.serviceName));
+		}
+		return waves;
+	}
+
+	private async startServiceWaveMemberAsync(
+		record: ServiceRecord,
+		asyncStarter?: (record: ServiceRecord) => Promise<void> | void,
+	): Promise<ScmResult<ServiceStatusProcess>> {
+		if (!asyncStarter) {
+			return this.startServiceInternal(record, [], new Set());
+		}
+		if (record.markedForDelete) {
+			return { ok: false, error: ScmError.ERROR_SERVICE_MARKED_FOR_DELETE };
+		}
+		if (record.config.startType === ServiceStartType.SERVICE_DISABLED) {
+			return { ok: false, error: ScmError.ERROR_SERVICE_DISABLED };
+		}
+		if (
+			record.status.currentState === ServiceState.SERVICE_RUNNING ||
+			record.status.currentState === ServiceState.SERVICE_START_PENDING
+		) {
+			return { ok: false, error: ScmError.ERROR_SERVICE_ALREADY_RUNNING };
+		}
+		for (const depName of record.config.dependencies ?? []) {
+			const dep = this.services.get(depName.toLowerCase());
+			if (!dep || dep.status.currentState !== ServiceState.SERVICE_RUNNING) {
+				return { ok: false, error: ScmError.ERROR_SERVICE_DEPENDENCY_FAIL };
+			}
+		}
+
+		this.transitionState(record, ServiceState.SERVICE_START_PENDING);
+		record.status.checkPoint = 1;
+		record.status.waitHint = 1500;
+		record.startArgs = [];
+		record.status.processId = this.resolveProcessId(record, []);
+
+		await asyncStarter(record);
+
+		this.transitionState(record, ServiceState.SERVICE_RUNNING);
+		record.status.checkPoint = 0;
+		record.status.waitHint = 0;
+		record.status.controlsAccepted =
+			record.config.controlsAccepted ??
+			(ServiceAccept.SERVICE_ACCEPT_STOP | ServiceAccept.SERVICE_ACCEPT_SHUTDOWN);
+		record.status.win32ExitCode = ScmError.ERROR_SUCCESS;
+		record.startedAt = Date.now();
+		record.stoppedAt = null;
+		this.hostBridge?.onServiceStarted?.(record);
+
+		return { ok: true, error: ScmError.ERROR_SUCCESS, value: { ...record.status } };
+	}
+
+	// Boots all auto-start services in parallel topological dependency waves via Promise.all
+	// and records per-wave timing metrics.
+	async bootAutoStartServicesParallel(
+		asyncStarter?: (record: ServiceRecord) => Promise<void> | void,
+	): Promise<ScmBootReport> {
+		const startedAtMs = performance.now();
+		const wavePlan = this.computeAutoStartWaves();
+		const order = wavePlan.flat();
+		const started: string[] = [];
+		const failed: Array<{ serviceName: string; error: ScmErrorCode }> = [];
+		const skipped: string[] = [];
+		const waveMetrics: ScmServiceWave[] = [];
+
+		for (let i = 0; i < wavePlan.length; i++) {
+			const wave = wavePlan[i];
+			const waveStart = performance.now();
+			const results = await Promise.all(
+				wave.map(async (name) => {
+					const rec = this.services.get(name.toLowerCase());
+					if (!rec) return { kind: 'missing' as const, name };
+					if (rec.status.currentState === ServiceState.SERVICE_RUNNING) {
+						return { kind: 'skipped' as const, name: rec.config.serviceName };
+					}
+					const res = await this.startServiceWaveMemberAsync(rec, asyncStarter);
+					return res.ok
+						? { kind: 'started' as const, name: rec.config.serviceName }
+						: { kind: 'failed' as const, name: rec.config.serviceName, error: res.error };
+				}),
+			);
+			const waveDuration = performance.now() - waveStart;
+			waveMetrics.push({
+				wave: i,
+				services: [...wave],
+				startedAtMs: waveStart,
+				durationMs: waveDuration,
+			});
+			for (const r of results) {
+				if (r.kind === 'started') started.push(r.name);
+				else if (r.kind === 'skipped') skipped.push(r.name);
+				else if (r.kind === 'failed') failed.push({ serviceName: r.name, error: r.error });
+			}
+		}
+
+		for (const rec of this.services.values()) {
+			if (
+				rec.config.startType === ServiceStartType.SERVICE_DEMAND_START ||
+				rec.config.startType === ServiceStartType.SERVICE_DISABLED
+			) {
+				if (!order.includes(rec.config.serviceName)) {
+					skipped.push(rec.config.serviceName);
+				}
+			}
+		}
+
+		const completedAtMs = performance.now();
+		const maxConcurrency = wavePlan.reduce((max, w) => Math.max(max, w.length), 0);
+		return {
+			era: this.era,
+			order,
+			started,
+			failed,
+			skipped,
+			waves: wavePlan,
+			bootMetrics: {
+				mode: 'parallel-waves',
+				startedAtMs,
+				completedAtMs,
+				totalDurationMs: completedAtMs - startedAtMs,
+				waveCount: wavePlan.length,
+				maxConcurrency,
+				waves: waveMetrics,
+			},
+		};
+	}
+
 	bootAutoStartServices(): ScmBootReport {
+		const startedAtMs = performance.now();
 		const order = this.computeAutoStartOrder();
+		const waves = this.computeAutoStartWaves();
 		const started: string[] = [];
 		const failed: Array<{ serviceName: string; error: ScmErrorCode }> = [];
 		const skipped: string[] = [];
@@ -1055,7 +1275,31 @@ export class ServiceControlManager {
 			}
 		}
 
-		return { era: this.era, order, started, failed, skipped };
+		const completedAtMs = performance.now();
+		return {
+			era: this.era,
+			order,
+			started,
+			failed,
+			skipped,
+			waves,
+			bootMetrics: {
+				mode: 'sequential',
+				startedAtMs,
+				completedAtMs,
+				totalDurationMs: completedAtMs - startedAtMs,
+				waveCount: waves.length,
+				maxConcurrency: 1,
+				waves: [
+					{
+						wave: 0,
+						services: [...order],
+						startedAtMs,
+						durationMs: completedAtMs - startedAtMs,
+					},
+				],
+			},
+		};
 	}
 
 	syncToRegistry(registry: NtRegistry): void {

@@ -17,7 +17,10 @@ import { RustCursor } from './vibeRustCursor';
 import { alignGuestDisplaySize } from './seamlessMode';
 import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
-import { VibeDosSession, decompressVdsSnapshot, fetchCachedSnapshotBytes, loadDiskSlotBytes } from './vibeDosBridge';
+import { VibeDosSession, fetchCachedSnapshotBytes, loadDiskSlotBytes } from './vibeDosBridge';
+import { fetchPersistedSmallAsset } from './vmBootPrefetch';
+import { PRIORITY_BLOCKING } from './vmAssetScheduler';
+import { ensureVibeHotLoaded } from '../../dos/vibeHot';
 import { domCodeToPs2Scancodes, type GuestWindowInfo, type VibeDosSplashReleaseReason } from './vibeDosProtocol';
 import type { WindowsBootSplashKind } from './osBootSplash';
 import type { RustRenderStats, RustWorkerEvent, RustWorkerRequest } from './vibeRustProtocol';
@@ -100,6 +103,19 @@ function canShareMemory(): boolean {
 	return Boolean(self.crossOriginIsolated) && typeof SharedArrayBuffer === 'function' && typeof Atomics === 'object';
 }
 
+// Compiles vibe-core (or vibe-core-mt when COOP/COEP + SharedArrayBuffer is available) and
+// warms vibe-hot.wasm early so VM launch skips network fetch and WASM compilation.
+export function prewarmRustWasm(): Promise<WebAssembly.Module | null> {
+	if (typeof fetch !== 'function' || typeof WebAssembly !== 'object') {
+		return Promise.resolve(null);
+	}
+	void ensureVibeHotLoaded();
+	if (canShareMemory()) {
+		return loadModule(VIBE_CORE_MT_WASM_URL).catch(() => loadModule(VIBE_CORE_WASM_URL).catch(() => null));
+	}
+	return loadModule(VIBE_CORE_WASM_URL).catch(() => null);
+}
+
 // pool Workers for tile conversion: the page thread and the machine Worker keep a core each; 8 is
 // where a 1080p frame stopped getting faster in rust/crates/vibe-dev/tests/wasm_threads
 function poolThreads(): number {
@@ -165,9 +181,12 @@ async function loadRustDisk(
 ): Promise<DiskPart | null> {
 	if (slot?.source === 'remote' && slot.url && isVextUrl(slot.url)) {
 		onProgress(`Loading ${slot.label || slot.url} extent map...`, 0.2);
-		const res = await fetch(slot.url, { signal });
-		if (!res.ok) throw new Error(`extent map ${slot.label || slot.url}: HTTP ${res.status}`);
-		return { type: 'diskVext', drive, map: await res.arrayBuffer() };
+		const raw = await fetchPersistedSmallAsset(slot.url, PRIORITY_BLOCKING, signal);
+		const map =
+			raw.byteOffset === 0 && raw.byteLength === raw.buffer.byteLength
+				? (raw.buffer as ArrayBuffer)
+				: (raw.slice().buffer as ArrayBuffer);
+		return { type: 'diskVext', drive, map };
 	}
 	const bytes = await loadDiskSlotBytes(slot, signal, onProgress);
 	if (!bytes) return null;
@@ -188,6 +207,7 @@ export class VibeRustSession implements VmSession {
 	// set when this VM runs on the TypeScript engine instead; every call goes there
 	private fb: VmSession | null = null;
 	private worker: Worker | null = null;
+	private bootAbort: AbortController | null = null;
 	private waiters: { type: EngineWorkerEvent['type']; resolve: (ev: EngineWorkerEvent) => void; reject: (err: Error) => void }[] = [];
 	private callbacks: VmSessionCallbacks = {};
 	private container: HTMLElement | null = null;
@@ -236,6 +256,9 @@ export class VibeRustSession implements VmSession {
 		this.config = config;
 		this.cursor = new RustCursor(() => this.canvas, config.osFamily !== 'dos', /^(win7|win81|win10|win11)$/.test(config.osFamily));
 		this.lastCursorSet = this.defaultCursorSet();
+		if (!rustEngineFallbackReason(config)) {
+			void prewarmRustWasm();
+		}
 	}
 
 	private defaultCursorSet(): string | null {
@@ -282,7 +305,21 @@ export class VibeRustSession implements VmSession {
 		const progress = (label: string, f: number): void => cb.onProgress?.(label, f);
 		const threaded = canShareMemory();
 		progress(`Starting ${this.config.name}...`, 0.05);
+
+		this.stopWorker();
 		const abort = new AbortController();
+		this.bootAbort = abort;
+		this.sized = false;
+		this.isGraphical = false;
+		this.paintedFrames = 0;
+		// Spawn the machine worker immediately so module loading overlaps with WASM compile,
+		// snapshot fetch, and disk/VEXT metadata fetches.
+		// keep new URL(...) inline inside new Worker(...) so Vite bundles the worker
+		const worker = new Worker(new URL('./vibeRustWorker.ts', import.meta.url), { type: 'module' });
+		this.worker = worker;
+		worker.onmessage = (ev: MessageEvent<EngineWorkerEvent>) => this.onWorker(worker, ev.data);
+		worker.onerror = (ev) => this.onWorker(worker, { type: 'error', message: ev.message || 'vibeRustWorker failed to load', panic: '' });
+
 		const modulePromise: Promise<{ module: WebAssembly.Module; mt: boolean }> = threaded
 			? loadModule(VIBE_CORE_MT_WASM_URL).then(
 				(module) => ({ module, mt: true }),
@@ -292,29 +329,23 @@ export class VibeRustSession implements VmSession {
 				}
 			)
 			: loadModule(VIBE_CORE_WASM_URL).then((module) => ({ module, mt: false }));
+
+		// Instantiate WASM and start the rayon tile pool concurrently with snapshot and disk fetches.
+		const readyPromise = modulePromise.then(async ({ module, mt }) => {
+			if (gen !== this.generation || this.destroyed || this.worker !== worker) return null;
+			const want = mt ? poolThreads() : 1;
+			const ready = this.waitFor('ready');
+			this.send({ type: 'init', module, threads: want, ramMb: this.config.memoryMb, cpuCount: Math.max(1, this.config.cpuCount ?? 2) });
+			return (await ready) as Extract<EngineWorkerEvent, { type: 'ready' }>;
+		});
+
 		const statePromise = fetchCachedSnapshotBytes(this.config.stateImageUrl!, abort.signal);
 		const fdaPromise = loadRustDisk(this.config.storage.fda, 0x00, abort.signal, (l, f) => progress(l, 0.1 + f * 0.4));
 		const hdaPromise = loadRustDisk(this.config.storage.hda, 0x80, abort.signal, (l, f) => progress(l, 0.1 + f * 0.6));
-		const [{ module, mt }, stateBuf, fda, hda] = await Promise.all([modulePromise, statePromise, fdaPromise, hdaPromise]);
-		if (gen !== this.generation || this.destroyed) return;
+		const [r, stateBuf, fda, hda] = await Promise.all([readyPromise, statePromise, fdaPromise, hdaPromise]);
+		if (gen !== this.generation || this.destroyed || !r) return;
 		if (!stateBuf) throw new Error(`saved state ${this.config.stateImageUrl} could not be fetched`);
-		progress(`Starting ${this.config.name}...`, 0.75);
-		const vds = await decompressVdsSnapshot(stateBuf);
-		if (gen !== this.generation || this.destroyed) return;
 
-		this.stopWorker();
-		this.sized = false;
-		this.isGraphical = false;
-		this.paintedFrames = 0;
-		// keep new URL(...) inline inside new Worker(...) so Vite bundles the worker
-		const worker = new Worker(new URL('./vibeRustWorker.ts', import.meta.url), { type: 'module' });
-		this.worker = worker;
-		worker.onmessage = (ev: MessageEvent<EngineWorkerEvent>) => this.onWorker(worker, ev.data);
-		worker.onerror = (ev) => this.onWorker(worker, { type: 'error', message: ev.message || 'vibeRustWorker failed to load', panic: '' });
-		const want = mt ? poolThreads() : 1;
-		const ready = this.waitFor('ready');
-		this.send({ type: 'init', module, threads: want, ramMb: this.config.memoryMb, cpuCount: Math.max(1, this.config.cpuCount ?? 2) });
-		const r = (await ready) as Extract<EngineWorkerEvent, { type: 'ready' }>;
 		console.info(`vibeDOS RS: ${this.config.name} on ${r.threaded ? `vibe-core-mt.wasm, ${r.threads} tile threads` : 'vibe-core.wasm, 1 thread'}`);
 		this.send({ type: 'cursorEra', set: this.defaultCursorSet() });
 		this.send({ type: 'hostDomCursor', active: this.hostDomCursorActive });
@@ -328,7 +359,8 @@ export class VibeRustSession implements VmSession {
 		}
 		progress(`Starting ${this.config.name}...`, 0.85);
 		const restored = this.waitFor('restored');
-		this.send({ type: 'restore', vds }, [vds]);
+		// Transfer the snapshot buffer zero-copy into the worker; compressed .vds.br decodes off-thread via vibe-hot.wasm.
+		this.send({ type: 'restore', vds: stateBuf }, [stateBuf]);
 		await restored;
 		if (gen !== this.generation || this.destroyed) return;
 		this.startedAt = Date.now();
@@ -642,6 +674,8 @@ export class VibeRustSession implements VmSession {
 	}
 
 	private stopWorker(): void {
+		this.bootAbort?.abort();
+		this.bootAbort = null;
 		this.waiters.splice(0).forEach((w) => w.reject(new Error('vibeDOS RS machine stopped')));
 		this.worker?.terminate();
 		this.worker = null;
@@ -998,13 +1032,12 @@ export class VibeRustSession implements VmSession {
 	async restoreState(buf: ArrayBuffer): Promise<void> {
 		if (this.fb) return this.fb.restoreState(buf);
 		if (!this.worker) throw new Error('vibeDOS RS is not running');
-		const vds = await decompressVdsSnapshot(buf);
 		this.paintedFrames = 0;
 		if (this.splashHoldKind !== null) {
 			this.send({ type: 'splashHold', kind: this.splashHoldKind });
 		}
 		const restored = this.waitFor('restored');
-		this.send({ type: 'restore', vds }, [vds]);
+		this.send({ type: 'restore', vds: buf }, [buf]);
 		await restored;
 		this.running = true;
 		this.paused = false;

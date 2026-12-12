@@ -127,3 +127,134 @@ export async function prefetchImportClosure(
 	return { files, missing };
 }
 
+export interface ShellPrefetchManifest {
+	dlls: string[];
+	fonts: string[];
+}
+
+export interface ShellPrefetchOptions {
+	era: string;
+	resolve: (assetName: string) => Promise<Uint8Array | null>;
+	have?: (lowerBase: string) => boolean;
+	exeBytes?: Uint8Array;
+	maxDlls?: number;
+}
+
+export interface ShellPrefetchResult {
+	era: string;
+	warmedDlls: string[];
+	warmedFonts: string[];
+	missing: string[];
+	files: Map<string, Uint8Array>;
+	startedAtMs: number;
+	completedAtMs: number;
+	durationMs: number;
+}
+
+// Era-aware manifest of Explorer/shell PE stubs, support DLLs, and UI fonts
+// that can be warmed concurrently with Winlogon session initialization.
+export function getShellPrefetchManifest(era: string): ShellPrefetchManifest {
+	const normalized = era.trim().toLowerCase();
+	if (normalized === 'win31') {
+		return {
+			dlls: ['progman.exe', 'commdlg.dll'],
+			fonts: ['vgasys.fon', 'sserife.fon'],
+		};
+	}
+	if (normalized === 'win95' || normalized === 'win98' || normalized === 'winme') {
+		return {
+			dlls: ['explorer.exe', 'shell32.dll', 'comctl32.dll', 'shlwapi.dll'],
+			fonts: ['micross.ttf', 'tahoma.ttf'],
+		};
+	}
+	if (normalized === 'winnt4' || normalized === 'win2k' || normalized === 'winxp') {
+		return {
+			dlls: ['explorer.exe', 'browseui.dll', 'shdocvw.dll', 'uxtheme.dll'],
+			fonts: ['tahoma.ttf', 'tahomabd.ttf', 'micross.ttf'],
+		};
+	}
+	return {
+		dlls: ['explorer.exe', 'explorerframe.dll', 'dwmapi.dll', 'uxtheme.dll', 'shcore.dll'],
+		fonts: ['segoeui.ttf', 'seguisb.ttf', 'segoeuib.ttf'],
+	};
+}
+
+// Prefetch Explorer/shell DLLs, optional PE import closure, and system UI fonts in
+// parallel so they are warm before userinit launches explorer.exe.
+export async function prefetchShellImportsAndFonts(
+	options: ShellPrefetchOptions,
+): Promise<ShellPrefetchResult> {
+	const startedAtMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+	const manifest = getShellPrefetchManifest(options.era);
+	const have = options.have ?? (() => false);
+	const files = new Map<string, Uint8Array>();
+	const warmedDlls: string[] = [];
+	const warmedFonts: string[] = [];
+	const missing: string[] = [];
+
+	const dllTargets = manifest.dlls.map((d) => d.toLowerCase()).filter((d) => !have(d));
+	const fontTargets = manifest.fonts.map((f) => f.toLowerCase()).filter((f) => !have(f));
+
+	const [dllResults, fontResults, closureResult] = await Promise.all([
+		Promise.all(
+			dllTargets.map(async (name) => {
+				try {
+					return [name, await options.resolve(name)] as const;
+				} catch {
+					return [name, null] as const;
+				}
+			}),
+		),
+		Promise.all(
+			fontTargets.map(async (name) => {
+				try {
+					return [name, await options.resolve(name)] as const;
+				} catch {
+					return [name, null] as const;
+				}
+			}),
+		),
+		options.exeBytes
+			? prefetchImportClosure(options.exeBytes, have, options.resolve, options.maxDlls ?? 48)
+			: Promise.resolve<ImportPrefetchResult>({ files: new Map(), missing: [] }),
+	]);
+
+	for (const [name, bytes] of dllResults) {
+		if (bytes && bytes.byteLength > 0) {
+			files.set(name, bytes);
+			warmedDlls.push(name);
+		} else {
+			missing.push(name);
+		}
+	}
+	for (const [name, bytes] of fontResults) {
+		if (bytes && bytes.byteLength > 0) {
+			files.set(name, bytes);
+			warmedFonts.push(name);
+		} else {
+			missing.push(name);
+		}
+	}
+	for (const [name, bytes] of closureResult.files) {
+		if (!files.has(name)) {
+			files.set(name, bytes);
+			warmedDlls.push(name);
+		}
+	}
+	for (const name of closureResult.missing) {
+		if (!missing.includes(name)) missing.push(name);
+	}
+
+	const completedAtMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+	return {
+		era: options.era,
+		warmedDlls,
+		warmedFonts,
+		missing,
+		files,
+		startedAtMs,
+		completedAtMs,
+		durationMs: Math.max(0, completedAtMs - startedAtMs),
+	};
+}
+

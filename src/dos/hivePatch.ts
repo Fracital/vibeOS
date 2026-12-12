@@ -174,6 +174,43 @@ export class RegistryHive {
 		return prev;
 	}
 
+	// rewrite an existing REG_SZ/REG_EXPAND_SZ in place when the new UTF-16LE NUL-terminated text fits
+	setStringInPlace(keyPath: string, valueName: string, text: string): boolean {
+		const key = this.findKey(keyPath);
+		if (key === null) return false;
+		const v = this.values(key).find((x) => x.name.toLowerCase() === valueName.toLowerCase());
+		if (!v || (v.type !== 1 && v.type !== 2)) return false;
+		const need = (text.length + 1) * 2;
+		const cap = v.inline ? Math.min(4, v.size) : v.size;
+		if (need > cap || (!v.inline && v.size > 16344)) return false;
+		const vk = this.payload(v.cell);
+		const at = v.inline ? vk + 8 : this.payload(u32(this.bytes, vk + 8));
+		this.bytes.fill(0, at, at + cap);
+		for (let i = 0; i < text.length; i++) {
+			const c = text.charCodeAt(i);
+			this.bytes[at + i * 2] = c & 0xff;
+			this.bytes[at + i * 2 + 1] = (c >>> 8) & 0xff;
+		}
+		this.edits.push({ offset: at, length: cap, note: `${keyPath}\\${valueName}: -> ${JSON.stringify(text)}` });
+		return true;
+	}
+
+	// clear an existing REG_MULTI_SZ (such as BootExecute) in place by zeroing its UTF-16LE buffer
+	clearMultiSzInPlace(keyPath: string, valueName: string): boolean {
+		const key = this.findKey(keyPath);
+		if (key === null) return false;
+		const v = this.values(key).find((x) => x.name.toLowerCase() === valueName.toLowerCase());
+		if (!v || (v.type !== 7 && v.type !== 1 && v.type !== 2)) return false;
+		if (!v.inline && v.size > 16344) return false;
+		const cap = v.inline ? Math.min(4, v.size) : v.size;
+		if (cap === 0) return true;
+		const vk = this.payload(v.cell);
+		const at = v.inline ? vk + 8 : this.payload(u32(this.bytes, vk + 8));
+		this.bytes.fill(0, at, at + cap);
+		this.edits.push({ offset: at, length: cap, note: `${keyPath}\\${valueName}: cleared` });
+		return true;
+	}
+
 	// drop a value from its key by compacting the value list; the vk cell is left allocated
 	deleteValue(keyPath: string, valueName: string): boolean {
 		const key = this.findKey(keyPath);
@@ -239,6 +276,94 @@ export interface HiveDwordWriter {
 	setDword(key: number, name: string, v: number): void;
 }
 
+export interface HiveValueWriter extends HiveDwordWriter {
+	setString(key: number, name: string, s: string, type?: number): void;
+	setValue?(key: number, name: string, type: number, data: Uint8Array): void;
+}
+
+// Background boot-thrashing services disabled (Start = 4) across NT 4 through Win 11
+// so startup disk and CPU bandwidth go to the shell instead of indexing or telemetry.
+export const PARALLEL_STARTUP_DISABLED_SERVICES = [
+	'WSearch',
+	'SysMain',
+	'DiagTrack',
+	'dmwappushservice',
+	'BITS',
+	'MapsBroker',
+	'DoSvc',
+] as const;
+
+export const ALL_BOOT_DISABLED_SERVICES = [
+	...DRIVER_POPUP_DISABLED_SERVICES,
+	...PARALLEL_STARTUP_DISABLED_SERVICES,
+] as const;
+
+// SYSTEM hive REG_DWORD keys (relative to CurrentControlSet) that enable parallel kernel
+// worker threads, fast service startup, no DHCP media-sense stall, and foreground UI priority.
+export const PARALLEL_STARTUP_SYSTEM_DWORDS: ReadonlyArray<{
+	key: string;
+	value: string;
+	data: number;
+}> = [
+	{ key: 'Control\\Session Manager\\Memory Management\\PrefetchParameters', value: 'EnablePrefetcher', data: 3 },
+	{ key: 'Control\\Session Manager\\Memory Management\\PrefetchParameters', value: 'EnableSuperfetch', data: 0 },
+	{ key: 'Control\\Session Manager\\Executive', value: 'AdditionalCriticalWorkerThreads', data: 4 },
+	{ key: 'Control\\Session Manager\\Executive', value: 'AdditionalDelayedWorkerThreads', data: 4 },
+	{ key: 'Services\\Tcpip\\Parameters', value: 'DisableDHCPMediaSense', data: 1 },
+	{ key: 'Control', value: 'ServicesPipeTimeout', data: 60000 },
+	{ key: 'Control\\PriorityControl', value: 'Win32PrioritySeparation', data: 0x26 },
+];
+
+// SYSTEM hive REG_SZ keys (relative to CurrentControlSet) for fast service teardown.
+export const PARALLEL_STARTUP_SYSTEM_STRINGS: ReadonlyArray<{
+	key: string;
+	value: string;
+	data: string;
+}> = [
+	{ key: 'Control', value: 'WaitToKillServiceTimeout', data: '1000' },
+];
+
+// SOFTWARE hive REG_DWORD keys that remove Win 8/10/11 Explorer startup serialization,
+// synchronous Group Policy blocking, first-logon animation, and logon script delays.
+export const PARALLEL_STARTUP_SOFTWARE_DWORDS: ReadonlyArray<{
+	key: string;
+	value: string;
+	data: number;
+}> = [
+	{ key: 'Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize', value: 'StartupDelayInMSec', data: 0 },
+	{ key: 'Microsoft\\Windows NT\\CurrentVersion\\Winlogon', value: 'SyncForegroundPolicy', data: 0 },
+	{ key: 'Microsoft\\Windows NT\\CurrentVersion\\Winlogon', value: 'DisableFirstRunCustomize', data: 1 },
+	{ key: 'Microsoft\\Windows\\CurrentVersion\\Policies\\System', value: 'EnableFirstLogonAnimation', data: 0 },
+	{ key: 'Microsoft\\Windows\\CurrentVersion\\Policies\\System', value: 'DelayedDesktopSwitchTimeout', data: 0 },
+	{ key: 'Microsoft\\Windows\\CurrentVersion\\Policies\\System', value: 'VerboseStatus', data: 0 },
+	{ key: 'Policies\\Microsoft\\Windows\\System', value: 'EnableLogonScriptDelay', data: 0 },
+	{ key: 'Policies\\Microsoft\\Windows\\System', value: 'RunLogonScriptSync', data: 0 },
+	{ key: 'Policies\\Microsoft\\Windows\\System', value: 'AsyncScriptDelay', data: 0 },
+];
+
+// SOFTWARE hive REG_SZ keys for instant auto-logon and disabling background boot defrag.
+export const PARALLEL_STARTUP_SOFTWARE_STRINGS: ReadonlyArray<{
+	key: string;
+	value: string;
+	data: string;
+}> = [
+	{ key: 'Microsoft\\Windows NT\\CurrentVersion\\Winlogon', value: 'AutoAdminLogon', data: '1' },
+	{ key: 'Microsoft\\Dfrg\\BootOptimizeFunction', value: 'Enable', data: 'N' },
+];
+
+export interface ParallelStartupSystemPatchResult {
+	disabledServices: string[];
+	bootExecuteCleared: boolean;
+	dwordsApplied: number;
+	stringsApplied: number;
+}
+
+export interface ParallelStartupSoftwarePatchResult {
+	dwordsApplied: number;
+	stringsApplied: number;
+	driverPopupsApplied: number;
+}
+
 // Disable serenum, sermouse, inport, busmouse and wuauserv (Start = 4) in place in a SYSTEM hive.
 export function suppressDriverPopupsInSystemHive(
 	hive: RegistryHive,
@@ -251,6 +376,56 @@ export function suppressDriverPopupsInSystemHive(
 		}
 	}
 	return disabled;
+}
+
+// Apply all authentic Windows parallel-startup and zero-delay keys to a SYSTEM hive.
+// Pass a HiveWriter to create missing keys and values; omit it for in-place updates only.
+export function applyParallelStartupSystemHive(
+	hive: RegistryHive,
+	writer?: HiveValueWriter,
+	controlSet = hive.currentControlSet(),
+): ParallelStartupSystemPatchResult {
+	const disabledServices = suppressDriverPopupsInSystemHive(hive, controlSet);
+	for (const svc of PARALLEL_STARTUP_DISABLED_SERVICES) {
+		if (hive.setDword(`${controlSet}\\Services\\${svc}`, 'Start', 4) !== null) {
+			disabledServices.push(svc);
+		}
+	}
+
+	// Clear BootExecute (autocheck autochk *) to prevent 10s dirty-volume CHKDSK stalls.
+	const smPath = `${controlSet}\\Control\\Session Manager`;
+	let bootExecuteCleared = hive.clearMultiSzInPlace(smPath, 'BootExecute');
+	if (!bootExecuteCleared && writer?.setValue) {
+		const smKey = writer.ensureKey(smPath);
+		writer.setValue(smKey, 'BootExecute', 7, new Uint8Array(4));
+		bootExecuteCleared = true;
+	}
+
+	let dwordsApplied = 0;
+	for (const entry of PARALLEL_STARTUP_SYSTEM_DWORDS) {
+		const fullKey = `${controlSet}\\${entry.key}`;
+		if (writer) {
+			const key = writer.ensureKey(fullKey);
+			writer.setDword(key, entry.value, entry.data);
+			dwordsApplied++;
+		} else if (hive.setDword(fullKey, entry.value, entry.data) !== null) {
+			dwordsApplied++;
+		}
+	}
+
+	let stringsApplied = 0;
+	for (const entry of PARALLEL_STARTUP_SYSTEM_STRINGS) {
+		const fullKey = `${controlSet}\\${entry.key}`;
+		if (writer) {
+			const key = writer.ensureKey(fullKey);
+			writer.setString(key, entry.value, entry.data, 1);
+			stringsApplied++;
+		} else if (hive.setStringInPlace(fullKey, entry.value, entry.data)) {
+			stringsApplied++;
+		}
+	}
+
+	return { disabledServices, bootExecuteCleared, dwordsApplied, stringsApplied };
 }
 
 // Patch SOFTWARE hive policy values to suppress Found New Hardware / driver-search popups.
@@ -270,4 +445,36 @@ export function suppressDriverPopupsInSoftwareHive(
 		}
 	}
 	return applied;
+}
+
+// Apply all authentic Windows parallel-startup, zero-delay Explorer, async GPO, and
+// driver-popup suppression keys to a SOFTWARE hive.
+export function applyParallelStartupSoftwareHive(
+	hive: RegistryHive,
+	writer?: HiveValueWriter,
+): ParallelStartupSoftwarePatchResult {
+	let dwordsApplied = 0;
+	for (const entry of PARALLEL_STARTUP_SOFTWARE_DWORDS) {
+		if (writer) {
+			const key = writer.ensureKey(entry.key);
+			writer.setDword(key, entry.value, entry.data);
+			dwordsApplied++;
+		} else if (hive.setDword(entry.key, entry.value, entry.data) !== null) {
+			dwordsApplied++;
+		}
+	}
+
+	let stringsApplied = 0;
+	for (const entry of PARALLEL_STARTUP_SOFTWARE_STRINGS) {
+		if (writer) {
+			const key = writer.ensureKey(entry.key);
+			writer.setString(key, entry.value, entry.data, 1);
+			stringsApplied++;
+		} else if (hive.setStringInPlace(entry.key, entry.value, entry.data)) {
+			stringsApplied++;
+		}
+	}
+
+	const driverPopupsApplied = suppressDriverPopupsInSoftwareHive(hive, writer);
+	return { dwordsApplied, stringsApplied, driverPopupsApplied };
 }

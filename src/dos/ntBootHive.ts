@@ -220,11 +220,51 @@ export const BOOT_HIVE_DISABLED_DRIVER_SERVICES = [
 	'wuauserv',
 ] as const;
 
+// Background boot-thrashing services disabled (Start = 4) in the in-memory SYSTEM hive.
+export const BOOT_HIVE_PARALLEL_DISABLED_SERVICES = [
+	'WSearch',
+	'SysMain',
+	'DiagTrack',
+	'dmwappushservice',
+	'BITS',
+	'MapsBroker',
+	'DoSvc',
+] as const;
+
+export interface ParallelStartupBootHiveResult {
+	disabledServices: string[];
+	bootExecuteCleared: boolean;
+	tunedKeys: string[];
+}
+
 export function setBootHiveDword(hive: BootHive, nk: number, valueName: string, value: number): boolean {
 	if (nk < 0) return false;
 	const v = hive.value(nk, valueName);
 	if (!v || v.type !== REG_DWORD || v.data.byteLength < 4) return false;
 	new DataView(hive.bytes.buffer, hive.bytes.byteOffset).setUint32(v.dataOffset, value >>> 0, true);
+	return true;
+}
+
+export function setBootHiveString(hive: BootHive, nk: number, valueName: string, value: string): boolean {
+	if (nk < 0) return false;
+	const v = hive.value(nk, valueName);
+	if (!v || (v.type !== REG_SZ && v.type !== REG_EXPAND_SZ)) return false;
+	const needed = (value.length + 1) * 2;
+	if (needed > v.data.byteLength) return false;
+	hive.bytes.fill(0, v.dataOffset, v.dataOffset + v.data.byteLength);
+	for (let i = 0; i < value.length; i++) {
+		const c = value.charCodeAt(i);
+		hive.bytes[v.dataOffset + i * 2] = c & 0xff;
+		hive.bytes[v.dataOffset + i * 2 + 1] = (c >>> 8) & 0xff;
+	}
+	return true;
+}
+
+export function clearBootHiveMultiSz(hive: BootHive, nk: number, valueName: string): boolean {
+	if (nk < 0) return false;
+	const v = hive.value(nk, valueName);
+	if (!v || (v.type !== REG_MULTI_SZ && v.type !== REG_SZ && v.type !== REG_EXPAND_SZ)) return false;
+	hive.bytes.fill(0, v.dataOffset, v.dataOffset + v.data.byteLength);
 	return true;
 }
 
@@ -239,6 +279,55 @@ export function suppressBootHiveDriverPopups(hive: BootHive, controlSet: number)
 		}
 	}
 	return disabled;
+}
+
+// Apply all in-memory SYSTEM hive parallel-startup and zero-delay boot unlocks before
+// KiSystemStartup receives the hive image.
+export function applyParallelStartupBootHive(
+	hive: BootHive,
+	controlSet: number,
+): ParallelStartupBootHiveResult {
+	const disabledServices = suppressBootHiveDriverPopups(hive, controlSet);
+	const services = hive.subkey(controlSet, 'Services');
+	if (services >= 0) {
+		for (const name of BOOT_HIVE_PARALLEL_DISABLED_SERVICES) {
+			const svc = hive.subkey(services, name);
+			if (svc >= 0 && setBootHiveDword(hive, svc, 'Start', 4)) {
+				disabledServices.push(name);
+			}
+		}
+	}
+
+	const tunedKeys: string[] = [];
+	const sessionMgr = hive.path(controlSet, 'Control', 'Session Manager');
+	const bootExecuteCleared = clearBootHiveMultiSz(hive, sessionMgr, 'BootExecute');
+	if (bootExecuteCleared) {
+		tunedKeys.push('Control\\Session Manager\\BootExecute');
+	}
+
+	const dwordTargets: ReadonlyArray<{ path: string[]; value: string; data: number }> = [
+		{ path: ['Control', 'Session Manager', 'Memory Management', 'PrefetchParameters'], value: 'EnablePrefetcher', data: 3 },
+		{ path: ['Control', 'Session Manager', 'Memory Management', 'PrefetchParameters'], value: 'EnableSuperfetch', data: 0 },
+		{ path: ['Control', 'Session Manager', 'Executive'], value: 'AdditionalCriticalWorkerThreads', data: 4 },
+		{ path: ['Control', 'Session Manager', 'Executive'], value: 'AdditionalDelayedWorkerThreads', data: 4 },
+		{ path: ['Services', 'Tcpip', 'Parameters'], value: 'DisableDHCPMediaSense', data: 1 },
+		{ path: ['Control'], value: 'ServicesPipeTimeout', data: 60000 },
+		{ path: ['Control', 'PriorityControl'], value: 'Win32PrioritySeparation', data: 0x26 },
+	];
+
+	for (const target of dwordTargets) {
+		const nk = hive.path(controlSet, ...target.path);
+		if (setBootHiveDword(hive, nk, target.value, target.data)) {
+			tunedKeys.push(`${target.path.join('\\')}\\${target.value}`);
+		}
+	}
+
+	const controlKey = hive.path(controlSet, 'Control');
+	if (setBootHiveString(hive, controlKey, 'WaitToKillServiceTimeout', '1000')) {
+		tunedKeys.push('Control\\WaitToKillServiceTimeout');
+	}
+
+	return { disabledServices, bootExecuteCleared, tunedKeys };
 }
 
 export function findNlsFileNames(hive: BootHive, controlSet: number): NlsFileNames {

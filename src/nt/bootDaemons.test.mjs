@@ -426,3 +426,50 @@ test('sub-millisecond boot time and high-resolution bootMetrics across eras', ()
 		`expected sub-millisecond median boot time, got ${median.toFixed(4)}ms (${JSON.stringify(samples)})`,
 	);
 });
+
+test('bootParallel runs independent SMSS phases concurrently and records parallelPhases bootMetrics across eras', async () => {
+	for (const era of ALL_REQUIRED_ERAS) {
+		let winlogonStarted = false;
+		const smss = new SmssManager({
+			era,
+			skipBootExecute: true,
+			winlogonHook: {
+				async startWinlogon() {
+					await new Promise((r) => setTimeout(r, 1));
+					winlogonStarted = true;
+				},
+			},
+		});
+
+		const report = await smss.bootParallel();
+		assert.equal(winlogonStarted, true, `${era}: winlogon hook ran`);
+		assert.equal(report.bootExecuteResults.length, 0, `${era}: skipBootExecute clears BootExecute`);
+		assert.equal(report.sessions.length, 2, `${era}: Session 0 and Session 1`);
+		assert.equal(smss.getSession(0)?.state, 'active');
+		assert.equal(smss.getSession(1)?.state, 'active');
+		assert.ok(report.bootMetrics.parallelPhases && report.bootMetrics.parallelPhases.length === 4);
+		assert.ok((report.bootMetrics.parallelSpeedup ?? 0) >= 1);
+
+		const phaseNames = report.bootMetrics.parallelPhases.map((p) => p.phase);
+		assert.deepEqual(phaseNames, [
+			'root-init',
+			'subsystem-env-init',
+			'session-csrss-init',
+			'session-controllers',
+		]);
+		assert.equal(report.bootMetrics.parallelPhases[1].parallel, true);
+		assert.equal(report.bootMetrics.parallelPhases[2].parallel, true);
+		assert.equal(report.bootMetrics.parallelPhases[3].parallel, eraUsesWininit(era));
+
+		if (eraUsesWininit(era)) {
+			assert.ok(report.wininit && report.wininitBoot);
+			assert.ok(report.winlogonProcess);
+			const criticalNames = new Set(
+				report.wininit.listCriticalProcesses().map((c) => c.imageName.toLowerCase()),
+			);
+			assert.ok(criticalNames.has('winlogon.exe'));
+		}
+
+		smss.shutdown();
+	}
+});

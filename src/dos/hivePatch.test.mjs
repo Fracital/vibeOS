@@ -15,10 +15,25 @@ const {
 	RegistryHive,
 	suppressDriverPopupsInSystemHive,
 	suppressDriverPopupsInSoftwareHive,
+	applyParallelStartupSystemHive,
+	applyParallelStartupSoftwareHive,
 	DRIVER_POPUP_SOFTWARE_DWORDS,
+	PARALLEL_STARTUP_SYSTEM_DWORDS,
+	PARALLEL_STARTUP_SYSTEM_STRINGS,
+	PARALLEL_STARTUP_SOFTWARE_DWORDS,
+	PARALLEL_STARTUP_SOFTWARE_STRINGS,
+	PARALLEL_STARTUP_DISABLED_SERVICES,
 } = await import('./hivePatch.ts');
 const { HiveWriter, checkHive, baseBlockChecksum } = await import('./hiveWrite.ts');
-const { BootHive, hiveDword, suppressBootHiveDriverPopups, findBootDrivers } = await import('./ntBootHive.ts');
+const {
+	BootHive,
+	hiveDword,
+	hiveString,
+	suppressBootHiveDriverPopups,
+	applyParallelStartupBootHive,
+	findBootDrivers,
+} = await import('./ntBootHive.ts');
+const { augmentParallelBootOptions, kernelLoadOptions } = await import('./ntDirectBootDisk.ts');
 const { parseRegfHive } = await import('../nt/regfParser.ts');
 
 // minimal regf: ROOT\Services\Foo with Start (REG_DWORD 2) and Run with two REG_SZ values
@@ -264,4 +279,142 @@ test('suppressDriverPopupsInSoftwareHive writes SuppressNewHWUI, DontSearchFlopp
 	assert.equal(hive.getDword('Policies\\Microsoft\\Windows\\DriverSearching', 'DontPromptForWindowsUpdate'), 1);
 	assert.equal(hive.getDword('Microsoft\\Windows\\CurrentVersion\\DriverSearching', 'SearchOrderConfig'), 0);
 	assert.deepEqual(checkHive(hive), []);
+});
+
+test('applyParallelStartupSystemHive writes all parallel-startup SYSTEM keys, clears BootExecute, and disables background services', () => {
+	// Allocate 16 KiB of hbin space so HiveWriter can create all parallel-startup keys cleanly.
+	const base = buildSystemDriverHive();
+	const bytes = new Uint8Array(0x1000 + 0x4000);
+	bytes.set(base);
+	const dv = new DataView(bytes.buffer);
+	dv.setUint32(0x1fc, baseBlockChecksum(bytes), true);
+
+	const hive = new RegistryHive(bytes);
+	const writer = new HiveWriter(hive);
+	// Seed BootExecute and background boot-thrashing services so we verify both clearing and disabling.
+	const smKey = writer.ensureKey('ControlSet001\\Control\\Session Manager');
+	const bootExecBytes = new Uint8Array(('autocheck autochk *'.length + 2) * 2);
+	for (let i = 0; i < 'autocheck autochk *'.length; i++) {
+		bootExecBytes[i * 2] = 'autocheck autochk *'.charCodeAt(i);
+	}
+	writer.setValue(smKey, 'BootExecute', 7, bootExecBytes);
+	for (const svc of PARALLEL_STARTUP_DISABLED_SERVICES) {
+		const k = writer.ensureKey(`ControlSet001\\Services\\${svc}`);
+		writer.setDword(k, 'Start', 2);
+	}
+
+	const res = applyParallelStartupSystemHive(hive, writer);
+	assert.equal(res.bootExecuteCleared, true);
+	assert.equal(hive.getString('ControlSet001\\Control\\Session Manager', 'BootExecute'), '');
+	assert.equal(res.dwordsApplied, PARALLEL_STARTUP_SYSTEM_DWORDS.length);
+	assert.equal(res.stringsApplied, PARALLEL_STARTUP_SYSTEM_STRINGS.length);
+	for (const svc of PARALLEL_STARTUP_DISABLED_SERVICES) {
+		assert.ok(res.disabledServices.includes(svc), `expected ${svc} disabled`);
+		assert.equal(hive.getDword(`ControlSet001\\Services\\${svc}`, 'Start'), 4);
+	}
+	assert.equal(
+		hive.getDword('ControlSet001\\Control\\Session Manager\\Memory Management\\PrefetchParameters', 'EnablePrefetcher'),
+		3,
+	);
+	assert.equal(
+		hive.getDword('ControlSet001\\Control\\Session Manager\\Memory Management\\PrefetchParameters', 'EnableSuperfetch'),
+		0,
+	);
+	assert.equal(
+		hive.getDword('ControlSet001\\Control\\Session Manager\\Executive', 'AdditionalCriticalWorkerThreads'),
+		4,
+	);
+	assert.equal(
+		hive.getDword('ControlSet001\\Control\\Session Manager\\Executive', 'AdditionalDelayedWorkerThreads'),
+		4,
+	);
+	assert.equal(hive.getDword('ControlSet001\\Services\\Tcpip\\Parameters', 'DisableDHCPMediaSense'), 1);
+	assert.equal(hive.getDword('ControlSet001\\Control', 'ServicesPipeTimeout'), 60000);
+	assert.equal(hive.getDword('ControlSet001\\Control\\PriorityControl', 'Win32PrioritySeparation'), 0x26);
+	assert.equal(hive.getString('ControlSet001\\Control', 'WaitToKillServiceTimeout'), '1000');
+	assert.deepEqual(checkHive(hive), []);
+});
+
+test('applyParallelStartupBootHive patches SYSTEM BootHive in place before kernel entry', () => {
+	const base = buildSystemDriverHive();
+	const bytes = new Uint8Array(0x1000 + 0x4000);
+	bytes.set(base);
+	new DataView(bytes.buffer).setUint32(0x1fc, baseBlockChecksum(bytes), true);
+
+	const reg = new RegistryHive(bytes);
+	const w = new HiveWriter(reg);
+	const sm = w.ensureKey('ControlSet001\\Control\\Session Manager');
+	const bootExec = new Uint8Array(('autocheck autochk *'.length + 2) * 2);
+	for (let i = 0; i < 'autocheck autochk *'.length; i++) bootExec[i * 2] = 'autocheck autochk *'.charCodeAt(i);
+	w.setValue(sm, 'BootExecute', 7, bootExec);
+	w.setDword(w.ensureKey('ControlSet001\\Control\\Session Manager\\Memory Management\\PrefetchParameters'), 'EnablePrefetcher', 1);
+	w.setDword(w.ensureKey('ControlSet001\\Control\\Session Manager\\Memory Management\\PrefetchParameters'), 'EnableSuperfetch', 3);
+	w.setDword(w.ensureKey('ControlSet001\\Control\\Session Manager\\Executive'), 'AdditionalCriticalWorkerThreads', 0);
+	w.setDword(w.ensureKey('ControlSet001\\Control\\Session Manager\\Executive'), 'AdditionalDelayedWorkerThreads', 0);
+	w.setDword(w.ensureKey('ControlSet001\\Services\\Tcpip\\Parameters'), 'DisableDHCPMediaSense', 0);
+	w.setDword(w.ensureKey('ControlSet001\\Control'), 'ServicesPipeTimeout', 30000);
+	w.setString(w.ensureKey('ControlSet001\\Control'), 'WaitToKillServiceTimeout', '20000', 1);
+	w.setDword(w.ensureKey('ControlSet001\\Control\\PriorityControl'), 'Win32PrioritySeparation', 2);
+	w.setDword(w.ensureKey('ControlSet001\\Services\\WSearch'), 'Start', 2);
+	w.setDword(w.ensureKey('ControlSet001\\Services\\SysMain'), 'Start', 2);
+	w.setDword(w.ensureKey('ControlSet001\\Services\\DiagTrack'), 'Start', 2);
+
+	const bootHive = new BootHive(bytes);
+	const cs = bootHive.subkey(bootHive.rootCell, 'ControlSet001');
+	const res = applyParallelStartupBootHive(bootHive, cs);
+	assert.equal(res.bootExecuteCleared, true);
+	assert.ok(res.disabledServices.includes('WSearch'));
+	assert.ok(res.disabledServices.includes('SysMain'));
+	assert.ok(res.disabledServices.includes('DiagTrack'));
+	assert.equal(
+		hiveDword(bootHive.value(bootHive.path(cs, 'Control', 'Session Manager', 'Executive'), 'AdditionalCriticalWorkerThreads')),
+		4,
+	);
+	assert.equal(
+		hiveDword(bootHive.value(bootHive.path(cs, 'Control', 'PriorityControl'), 'Win32PrioritySeparation')),
+		0x26,
+	);
+	assert.equal(
+		hiveString(bootHive.value(bootHive.path(cs, 'Control'), 'WaitToKillServiceTimeout')),
+		'1000',
+	);
+	assert.deepEqual(checkHive(new RegistryHive(bytes)), []);
+});
+
+test('applyParallelStartupSoftwareHive writes all Explorer Serialize, Winlogon, Policies and BootOptimize keys', () => {
+	const base = buildSystemDriverHive();
+	const bytes = new Uint8Array(0x1000 + 0x4000);
+	bytes.set(base);
+	new DataView(bytes.buffer).setUint32(0x1fc, baseBlockChecksum(bytes), true);
+
+	const hive = new RegistryHive(bytes);
+	const writer = new HiveWriter(hive);
+	const res = applyParallelStartupSoftwareHive(hive, writer);
+	assert.equal(res.dwordsApplied, PARALLEL_STARTUP_SOFTWARE_DWORDS.length);
+	assert.equal(res.stringsApplied, PARALLEL_STARTUP_SOFTWARE_STRINGS.length);
+	assert.equal(res.driverPopupsApplied, DRIVER_POPUP_SOFTWARE_DWORDS.length);
+
+	assert.equal(hive.getDword('Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize', 'StartupDelayInMSec'), 0);
+	assert.equal(hive.getDword('Microsoft\\Windows NT\\CurrentVersion\\Winlogon', 'SyncForegroundPolicy'), 0);
+	assert.equal(hive.getString('Microsoft\\Windows NT\\CurrentVersion\\Winlogon', 'AutoAdminLogon'), '1');
+	assert.equal(hive.getDword('Microsoft\\Windows NT\\CurrentVersion\\Winlogon', 'DisableFirstRunCustomize'), 1);
+	assert.equal(hive.getDword('Microsoft\\Windows\\CurrentVersion\\Policies\\System', 'EnableFirstLogonAnimation'), 0);
+	assert.equal(hive.getDword('Microsoft\\Windows\\CurrentVersion\\Policies\\System', 'DelayedDesktopSwitchTimeout'), 0);
+	assert.equal(hive.getDword('Microsoft\\Windows\\CurrentVersion\\Policies\\System', 'VerboseStatus'), 0);
+	assert.equal(hive.getDword('Policies\\Microsoft\\Windows\\System', 'EnableLogonScriptDelay'), 0);
+	assert.equal(hive.getDword('Policies\\Microsoft\\Windows\\System', 'RunLogonScriptSync'), 0);
+	assert.equal(hive.getDword('Policies\\Microsoft\\Windows\\System', 'AsyncScriptDelay'), 0);
+	assert.equal(hive.getString('Microsoft\\Dfrg\\BootOptimizeFunction', 'Enable'), 'N');
+	assert.deepEqual(checkHive(hive), []);
+});
+
+test('augmentParallelBootOptions always enables /FASTDETECT and matches /NUMPROC to SMP cpuCount', () => {
+	assert.equal(augmentParallelBootOptions('/noexecute=optin', 1), '/noexecute=optin /FASTDETECT');
+	assert.equal(augmentParallelBootOptions('/noexecute=optin /fastdetect', 4), '/noexecute=optin /fastdetect /NUMPROC=4');
+	assert.equal(augmentParallelBootOptions('/fastdetect /numproc=1', 8), '/fastdetect /NUMPROC=8');
+	assert.equal(augmentParallelBootOptions('/onecpu', 4), '/onecpu /FASTDETECT');
+	assert.equal(
+		kernelLoadOptions(augmentParallelBootOptions('/noexecute=optin', 4)),
+		'NOEXECUTE=OPTIN  FASTDETECT  NUMPROC=4',
+	);
 });

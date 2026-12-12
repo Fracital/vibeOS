@@ -257,11 +257,26 @@ function hasVds1Magic(buf: ArrayBuffer): boolean {
 	return hdr[0] === 0x56 && hdr[1] === 0x44 && hdr[2] === 0x53 && hdr[3] === 0x31;
 }
 
+function toTransferableUint8Array(bytes: Uint8Array): Uint8Array {
+	if (
+		bytes.byteOffset === 0 &&
+		bytes.byteLength === bytes.buffer.byteLength &&
+		bytes.buffer instanceof ArrayBuffer
+	) {
+		return bytes;
+	}
+	return bytes.slice();
+}
+
 export async function decompressVdsSnapshot(buf: ArrayBuffer): Promise<ArrayBuffer> {
 	if (hasVds1Magic(buf)) {
 		return buf;
 	}
-	const { brotliDecode } = await import('../../dos/brotliDecode');
+	const [{ brotliDecode }, { ensureVibeHotLoaded }] = await Promise.all([
+		import('../../dos/brotliDecode'),
+		import('../../dos/vibeHot'),
+	]);
+	await ensureVibeHotLoaded();
 	const decoded = brotliDecode(new Uint8Array(buf));
 	const out =
 		decoded.byteOffset === 0 && decoded.byteLength === decoded.buffer.byteLength
@@ -1237,7 +1252,10 @@ export class VibeDosSession implements VmSession {
 				: Promise.resolve(null);
 
 			const hdaIsStreamed = isStreamedRemoteSlot(this.config.storage.hda);
-			let hdaStream: RemoteDiskChunkStream | null = null;
+			const hdaStream: RemoteDiskChunkStream | null =
+				hdaIsStreamed && this.config.storage.hda
+					? new RemoteDiskChunkStream(this.config.storage.hda)
+					: null;
 			const hdaInitialChunks: Array<{ index: number; data: Uint8Array }> = [];
 
 			const fdaPromise = loadDiskSlotBytes(this.config.storage.fda, abort.signal, (label, frac) => {
@@ -1246,77 +1264,98 @@ export class VibeDosSession implements VmSession {
 				}
 			});
 
-			let hdaBytes: Uint8Array | null = null;
-			if (hdaIsStreamed && this.config.storage.hda) {
-				hdaStream = new RemoteDiskChunkStream(this.config.storage.hda);
-				if (hdaStream.isVext) {
-					trace.extentMapUrl = hdaStream.url;
-					// the recorded disk working set (public/catalogs/vm-working-sets.json) starts now,
-					// beside the snapshot and the extent map, instead of one guest read at a time
-					const stream = hdaStream;
-					this.assetPrefetch?.abort();
-					this.assetPrefetch = startVmAssetPrefetch(this.config, {
-						mode: willRestoreState ? 'resume' : 'cold',
-						stage: 'boot',
-						onPack: (url, bytes) => stream.adoptPrefetchedPack(url, bytes),
-					});
-				}
-				this.callbacks.onProgress?.(`Streaming ${hdaStream.label} (boot sector)...`, 0.2);
-				const chunk0 = await hdaStream.fetchChunk(0, abort.signal);
-				hdaInitialChunks.push({ index: 0, data: chunk0 });
-				if (!willRestoreState) {
-					if (hdaStream.isVext && /win2k/i.test(`${hdaStream.url} ${hdaStream.label}`)) {
+			const cdromOnly =
+				(!this.config.storage.fda || this.config.storage.fda.source === 'none') &&
+				(!this.config.storage.hda || this.config.storage.hda.source === 'none');
+			let cdromLoadError: unknown = null;
+			const hdbPromise: Promise<Uint8Array | null> =
+				this.config.storage.cdrom && this.config.storage.cdrom.source !== 'none'
+					? loadDiskSlotBytes(
+							this.config.storage.cdrom,
+							abort.signal,
+							cdromOnly
+								? (label, frac) => {
+										if (sequence === this.generation && !this.destroyed) {
+											this.callbacks.onProgress?.(label, frac * 0.8);
+										}
+									}
+								: undefined
+						).catch((err) => {
+							cdromLoadError = err;
+							// Secondary tools disk is optional; continue booting if another boot disk exists.
+							return null;
+						})
+					: Promise.resolve(null);
+
+			const hdaPromise: Promise<Uint8Array | null> = (async () => {
+				if (hdaStream) {
+					if (hdaStream.isVext) {
+						trace.extentMapUrl = hdaStream.url;
+						// the recorded disk working set (public/catalogs/vm-working-sets.json) starts now,
+						// beside the snapshot and the extent map, instead of one guest read at a time
+						const stream = hdaStream;
+						this.assetPrefetch?.abort();
+						this.assetPrefetch = startVmAssetPrefetch(this.config, {
+							mode: willRestoreState ? 'resume' : 'cold',
+							stage: 'boot',
+							onPack: (url, bytes) => stream.adoptPrefetchedPack(url, bytes),
+						});
+					}
+					if (!willRestoreState && hdaStream.isVext && /win2k/i.test(`${hdaStream.url} ${hdaStream.label}`)) {
 						hdaStream.prewarmVextPacks(WIN2K_EARLY_BOOT_PACK_IDS, abort.signal);
 					}
-					if (sequence === this.generation && !this.destroyed) {
-						this.callbacks.onProgress?.(`Warming ${hdaStream.label} cache...`, 0.55);
-					}
-					const warmIndices = [1, 2, 3, 4].filter((idx) => idx < hdaStream!.totalChunks);
-					const warmResults = await Promise.allSettled(
-						warmIndices.map((idx) =>
-							hdaStream!.fetchChunk(idx, abort.signal).then((data) => ({ index: idx, data }))
-						)
-					);
-					for (const res of warmResults) {
-						if (res.status === 'fulfilled') {
-							hdaInitialChunks.push(res.value);
+					this.callbacks.onProgress?.(`Streaming ${hdaStream.label} (boot sector)...`, 0.2);
+					if (!willRestoreState && hdaStream.totalSize > hdaStream.chunkSize) {
+						// Known multi-chunk cold boot: fetch boot sector and early warm chunks in one parallel burst.
+						const indices = [0, 1, 2, 3, 4].filter((idx) => idx < hdaStream.totalChunks);
+						const results = await Promise.allSettled(
+							indices.map((idx) =>
+								hdaStream.fetchChunk(idx, abort.signal).then((data) => ({ index: idx, data }))
+							)
+						);
+						const chunk0Result = results[0];
+						if (chunk0Result.status !== 'fulfilled') {
+							throw chunk0Result.reason;
+						}
+						for (const res of results) {
+							if (res.status === 'fulfilled') {
+								hdaInitialChunks.push(res.value);
+							}
+						}
+					} else {
+						const chunk0 = await hdaStream.fetchChunk(0, abort.signal);
+						hdaInitialChunks.push({ index: 0, data: chunk0 });
+						if (!willRestoreState) {
+							if (sequence === this.generation && !this.destroyed) {
+								this.callbacks.onProgress?.(`Warming ${hdaStream.label} cache...`, 0.55);
+							}
+							const warmIndices = [1, 2, 3, 4].filter((idx) => idx < hdaStream.totalChunks);
+							const warmResults = await Promise.allSettled(
+								warmIndices.map((idx) =>
+									hdaStream.fetchChunk(idx, abort.signal).then((data) => ({ index: idx, data }))
+								)
+							);
+							for (const res of warmResults) {
+								if (res.status === 'fulfilled') {
+									hdaInitialChunks.push(res.value);
+								}
+							}
 						}
 					}
+					(trace as unknown as { packUrls: readonly string[] }).packUrls = hdaStream.extentDevice?.packUrls ?? [];
+					if (sequence === this.generation && !this.destroyed) {
+						this.callbacks.onProgress?.(`Ready to stream ${hdaStream.label}`, 0.8);
+					}
+					return null;
 				}
-				(trace as unknown as { packUrls: readonly string[] }).packUrls = hdaStream.extentDevice?.packUrls ?? [];
-				if (sequence === this.generation && !this.destroyed) {
-					this.callbacks.onProgress?.(`Ready to stream ${hdaStream.label}`, 0.8);
-				}
-			} else {
-				hdaBytes = await loadDiskSlotBytes(this.config.storage.hda, abort.signal, (label, frac) => {
+				return await loadDiskSlotBytes(this.config.storage.hda, abort.signal, (label, frac) => {
 					if (sequence === this.generation && !this.destroyed) {
 						this.callbacks.onProgress?.(label, frac * 0.8);
 					}
 				});
-			}
+			})();
 
-			const fdaBytes = await fdaPromise;
-			let hdbBytes: Uint8Array | null = null;
-			let cdromLoadError: unknown = null;
-			if (this.config.storage.cdrom && this.config.storage.cdrom.source !== 'none') {
-				const cdromOnly = !fdaBytes && !hdaBytes && !hdaStream;
-				try {
-					hdbBytes = await loadDiskSlotBytes(
-						this.config.storage.cdrom,
-						abort.signal,
-						cdromOnly
-							? (label, frac) => {
-									if (sequence === this.generation && !this.destroyed) {
-										this.callbacks.onProgress?.(label, frac * 0.8);
-									}
-								}
-							: undefined
-					);
-				} catch (err) {
-					cdromLoadError = err;
-					// Secondary tools disk is optional; continue booting if another boot disk exists.
-				}
-			}
+			const [fdaBytes, hdaBytes, hdbBytes] = await Promise.all([fdaPromise, hdaPromise, hdbPromise]);
 			if (this.destroyed || sequence !== this.generation || abort.signal.aborted) {
 				return;
 			}
@@ -1416,27 +1455,24 @@ export class VibeDosSession implements VmSession {
 			const transfer: Transferable[] = [];
 			let fdaPayload: Uint8Array | null = null;
 			if (fdaBytes) {
-				fdaPayload = new Uint8Array(fdaBytes.byteLength);
-				fdaPayload.set(fdaBytes);
-				transfer.push(fdaPayload.buffer);
+				fdaPayload = toTransferableUint8Array(fdaBytes);
+				transfer.push(fdaPayload.buffer as ArrayBuffer);
 				this.diskReads++;
 				this.callbacks.onDiskActivity?.('fd', 'read');
 			}
 
 			let hdaPayload: Uint8Array | null = null;
 			if (hdaBytes) {
-				hdaPayload = new Uint8Array(hdaBytes.byteLength);
-				hdaPayload.set(hdaBytes);
-				transfer.push(hdaPayload.buffer);
+				hdaPayload = toTransferableUint8Array(hdaBytes);
+				transfer.push(hdaPayload.buffer as ArrayBuffer);
 				this.diskReads++;
 				this.callbacks.onDiskActivity?.('hd', 'read');
 			}
 
 			let hdbPayload: Uint8Array | null = null;
 			if (hdbBytes) {
-				hdbPayload = new Uint8Array(hdbBytes.byteLength);
-				hdbPayload.set(hdbBytes);
-				transfer.push(hdbPayload.buffer);
+				hdbPayload = toTransferableUint8Array(hdbBytes);
+				transfer.push(hdbPayload.buffer as ArrayBuffer);
 				this.diskReads++;
 				this.callbacks.onDiskActivity?.('cd', 'read');
 			}
@@ -2647,11 +2683,10 @@ export class VibeDosSession implements VmSession {
 		this.config.storage.cdrom = { ...slot };
 		const bytes = await loadDiskSlotBytes(slot, new AbortController().signal);
 		if (!bytes || this.destroyed) return;
-		const copy = new Uint8Array(bytes.byteLength);
-		copy.set(bytes);
+		const payload = toTransferableUint8Array(bytes);
 		this.diskReads++;
 		this.callbacks.onDiskActivity?.('cd', 'read');
-		this.postToRunner({ type: 'attach-hdb', hdbBytes: copy }, [copy.buffer]);
+		this.postToRunner({ type: 'attach-hdb', hdbBytes: payload }, [payload.buffer as ArrayBuffer]);
 	}
 
 	private async handleRunnerHttpProxyRequest(

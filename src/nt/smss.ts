@@ -63,7 +63,7 @@ export interface SmssWinlogonHook {
 		era: WindowsBootEra;
 		systemRoot: string;
 		environment: Record<string, string>;
-	}): void;
+	}): void | Promise<void>;
 }
 
 export interface PendingFileRenameOp {
@@ -131,11 +131,22 @@ export interface BootMetricStep {
 	detail?: string;
 }
 
+export interface SmssParallelPhaseMetric {
+	phase: string;
+	parallel: boolean;
+	tasks: string[];
+	startedAtMs: number;
+	durationMs: number;
+	sequentialSumMs: number;
+}
+
 export interface SmssBootMetrics {
 	startedAtMs: number;
 	completedAtMs: number;
 	bootDurationMs: number;
 	steps: BootMetricStep[];
+	parallelPhases?: SmssParallelPhaseMetric[];
+	parallelSpeedup?: number;
 }
 
 export interface SmssBootReport {
@@ -160,6 +171,7 @@ export interface SmssOptions {
 	systemRoot?: string;
 	processorCount?: number;
 	bootExecute?: string[];
+	skipBootExecute?: boolean;
 	pendingFileRenameOperations?: Array<PendingFileRenameOp | string>;
 	dosDevices?: Record<string, string>;
 	environment?: Record<string, string>;
@@ -390,7 +402,9 @@ export class SmssManager {
 		this.processorCount = options.processorCount ?? 4;
 		this.bootExecuteList = options.bootExecute
 			? [...options.bootExecute]
-			: ['autocheck autochk *'];
+			: options.skipBootExecute
+				? []
+				: ['autocheck autochk *'];
 		this.pendingRenames = normalizePendingRenames(options.pendingFileRenameOperations);
 		this.customDosDevices = { ...(options.dosDevices ?? {}) };
 		this.customEnvironment = { ...(options.environment ?? {}) };
@@ -767,6 +781,451 @@ export class SmssManager {
 		return this.bootReport;
 	}
 
+	private async runStepAsync<T>(
+		name: string,
+		fn: () => Promise<{ result: T; status?: number; detail?: string }> | { result: T; status?: number; detail?: string },
+	): Promise<{ result: T; durationMs: number }> {
+		const startedAtMs = performance.now();
+		const { result, status = SM_STATUS_SUCCESS, detail } = await fn();
+		const durationMs = performance.now() - startedAtMs;
+		this.bootMetrics.steps.push({
+			name,
+			startedAtMs,
+			durationMs,
+			status,
+			detail,
+		});
+		return { result, durationMs };
+	}
+
+	// Parallelized NT HLE boot pipeline: runs independent subsystem init waves
+	// (DOS devices, environment, pending renames, BootExecute, KnownDlls, SubSystems),
+	// Session 0 + Session 1 CSRSS init, and Session 0 wininit + Session 1 winlogon
+	// concurrently via Promise.all, recording per-phase parallel timings in bootMetrics.
+	async bootParallel(): Promise<SmssBootReport> {
+		if (this.bootReport) {
+			return this.bootReport;
+		}
+
+		const bootStart = performance.now();
+		const parallelPhases: SmssParallelPhaseMetric[] = [];
+		this.bootMetrics = {
+			startedAtMs: bootStart,
+			completedAtMs: bootStart,
+			bootDurationMs: 0,
+			steps: [],
+			parallelPhases,
+			parallelSpeedup: 1,
+		};
+
+		// Phase 1 (serial root): spawn smss.exe and initialize NT object directories + \SmApiPort.
+		const p1Start = performance.now();
+		const smssStep = await this.runStepAsync('spawnSmss', () => {
+			const proc = this.processTable.spawnProcess({
+				parentPid: 4,
+				imageName: 'smss.exe',
+				imagePath: '\\SystemRoot\\System32\\smss.exe',
+				commandLine: '\\SystemRoot\\System32\\smss.exe',
+				sessionId: 0,
+				sessionName: 'Services',
+				critical: true,
+			});
+			this.smssProcess = proc;
+			return { result: proc, detail: `PID ${proc.pid} (parent PID 4)` };
+		});
+		const smssProcess = smssStep.result;
+
+		const nsStep = await this.runStepAsync('initObjectNamespace', () => {
+			this.objectManager?.createDirectory?.('\\GLOBAL??');
+			this.objectManager?.createDirectory?.('\\KnownDlls');
+			this.objectManager?.createDirectory?.('\\Sessions');
+			this.objectManager?.createDirectory?.('\\Windows');
+			if (this.alpc) {
+				this.alpc.createPort(SM_API_PORT_NAME, 0, smssProcess.pid, (msg) => {
+					if (msg && typeof msg === 'object' && 'op' in msg) {
+						const req = msg as {
+							op: string;
+							subsystemType?: ImageSubsystemTypeCode;
+							sbApiPortName?: string;
+							clientPid?: number;
+							sessionId?: number;
+							status?: number;
+						};
+						if (req.op === 'SmConnectToSm' && req.subsystemType != null && req.sbApiPortName) {
+							return this.SmConnectToSm(req.subsystemType, req.sbApiPortName, req.clientPid);
+						}
+						if (req.op === 'SmSessionComplete' && req.sessionId != null) {
+							return { status: this.SmSessionComplete(req.sessionId, req.status) };
+						}
+					}
+					return { status: SM_STATUS_INVALID_PARAMETER };
+				});
+			}
+			return { result: undefined, detail: SM_API_PORT_NAME };
+		});
+		parallelPhases.push({
+			phase: 'root-init',
+			parallel: false,
+			tasks: ['spawnSmss', 'initObjectNamespace'],
+			startedAtMs: p1Start,
+			durationMs: performance.now() - p1Start,
+			sequentialSumMs: smssStep.durationMs + nsStep.durationMs,
+		});
+
+		// Phase 2 (parallel wave): DOS devices, environment, pending renames, BootExecute, KnownDlls, SubSystems.
+		const p2Start = performance.now();
+		const [dosStep, envStep, renameStep, bootExecStep, knownStep, subsysStep] = await Promise.all([
+			this.runStepAsync('createDosDevices', () => {
+				const merged = { ...DEFAULT_DOS_DEVICES, ...this.customDosDevices };
+				for (const [name, target] of Object.entries(merged)) {
+					this.dosDevices.set(name, target);
+					this.objectManager?.createSymbolicLink?.(`\\GLOBAL??\\${name}`, target);
+					if (/^[A-Za-z]:$/.test(name) && this.objectManager?.setDrive) {
+						this.objectManager.setDrive(name[0], target);
+					}
+				}
+				return { result: this.dosDevices.size, detail: `${this.dosDevices.size} devices` };
+			}),
+			this.runStepAsync('loadEnvironment', () => {
+				const sys32 = `${this.systemRoot}\\system32`;
+				const defaults: Record<string, string> = {
+					SystemRoot: this.systemRoot,
+					ComSpec: `${sys32}\\cmd.exe`,
+					Path: `${sys32};${this.systemRoot};${sys32}\\Wbem`,
+					TEMP: `${this.systemRoot}\\TEMP`,
+					TMP: `${this.systemRoot}\\TEMP`,
+					OS: 'Windows_NT',
+					NUMBER_OF_PROCESSORS: String(this.processorCount),
+				};
+				const merged = { ...defaults, ...this.customEnvironment };
+				for (const [k, v] of Object.entries(merged)) {
+					this.environment.set(k, v);
+				}
+				return { result: this.environment.size, detail: `SystemRoot=${this.systemRoot}` };
+			}),
+			this.runStepAsync('processPendingFileRenames', () => {
+				const results: ProcessedFileRenameResult[] = [];
+				for (const op of this.pendingRenames) {
+					if (op.destination === null) {
+						const ok = this.fileRenameHook?.remove
+							? this.fileRenameHook.remove(op.source)
+							: true;
+						results.push({
+							source: op.source,
+							destination: null,
+							action: 'delete',
+							status: ok ? SM_STATUS_SUCCESS : SM_STATUS_UNSUCCESSFUL,
+						});
+					} else {
+						const ok = this.fileRenameHook?.rename
+							? this.fileRenameHook.rename(op.source, op.destination)
+							: true;
+						results.push({
+							source: op.source,
+							destination: op.destination,
+							action: 'rename',
+							status: ok ? SM_STATUS_SUCCESS : SM_STATUS_UNSUCCESSFUL,
+						});
+					}
+				}
+				return { result: results, detail: `${results.length} operations` };
+			}),
+			this.runStepAsync('runBootExecute', () => {
+				const results: BootExecuteResult[] = [];
+				for (const rawCmd of this.bootExecuteList) {
+					const trimmed = rawCmd.trim();
+					if (!trimmed) continue;
+					const parts = trimmed.split(/\s+/);
+					const program = parts[0];
+					const args = parts.slice(1).join(' ');
+					const detail =
+						program.toLowerCase() === 'autocheck'
+							? `verified volumes (${args || '*'})`
+							: `executed ${program}`;
+					results.push({
+						command: trimmed,
+						program,
+						arguments: args,
+						exitStatus: SM_STATUS_SUCCESS,
+						detail,
+					});
+				}
+				return { result: results, detail: `${results.length} commands` };
+			}),
+			this.runStepAsync('loadKnownDlls', () => {
+				for (const dll of this.configuredKnownDlls) {
+					const sectionPath = `\\KnownDlls\\${dll}`;
+					const imagePath = `${this.systemRoot}\\System32\\${dll}`;
+					this.knownDlls.set(dll.toLowerCase(), {
+						name: dll,
+						sectionPath,
+						imagePath,
+					});
+					this.objectManager?.createSection?.(sectionPath, imagePath);
+				}
+				return { result: this.knownDlls.size, detail: `${this.knownDlls.size} sections` };
+			}),
+			this.runStepAsync('initSubsystems', () => {
+				const csrssCmd =
+					`${this.systemRoot}\\System32\\csrss.exe ObjectDirectory=\\Windows ` +
+					'SharedSection=1024,3072,512 Windows=On SubSystemType=Windows ' +
+					'ServerDll=basesrv,1 ServerDll=winsrv:UserServerDllInitialization,3 ' +
+					'ServerDll=winsrv:ConServerDllInitialization,2 ProfileControl=Off MaxRequestThreads=16';
+				this.subsystems.set('Windows', {
+					name: 'Windows',
+					subsystemType: ImageSubsystemType.IMAGE_SUBSYSTEM_WINDOWS_GUI,
+					commandLine: csrssCmd,
+					required: true,
+					sbApiPortName: null,
+					connected: false,
+					clientPid: null,
+				});
+				return { result: this.subsystems.size, detail: 'Windows -> csrss.exe' };
+			}),
+		]);
+		const pendingRenameResults = renameStep.result;
+		const bootExecuteResults = bootExecStep.result;
+		parallelPhases.push({
+			phase: 'subsystem-env-init',
+			parallel: true,
+			tasks: [
+				'createDosDevices',
+				'loadEnvironment',
+				'processPendingFileRenames',
+				'runBootExecute',
+				'loadKnownDlls',
+				'initSubsystems',
+			],
+			startedAtMs: p2Start,
+			durationMs: performance.now() - p2Start,
+			sequentialSumMs:
+				dosStep.durationMs +
+				envStep.durationMs +
+				renameStep.durationMs +
+				bootExecStep.durationMs +
+				knownStep.durationMs +
+				subsysStep.durationMs,
+		});
+
+		// Phase 3 (parallel wave): create Session 0 + csrss0 and Session 1 + csrss1 concurrently.
+		const usesWininit = eraUsesWininit(this.era);
+		const p3Start = performance.now();
+		const [s0Bundle, s1Bundle] = await Promise.all([
+			(async () => {
+				const s0Step = await this.runStepAsync('createSession0', () => {
+					const rec: SmSessionRecord = {
+						sessionId: 0,
+						name: 'Services',
+						interactive: !usesWininit,
+						state: 'initializing',
+						csrssPid: null,
+						controllerPid: null,
+						controllerImage: null,
+						createdAt: Date.now(),
+						completedAt: null,
+						completionStatus: null,
+					};
+					this.sessions.set(0, rec);
+					return { result: rec, detail: rec.interactive ? 'Session 0 (Legacy Interactive)' : 'Session 0 (Services)' };
+				});
+				const c0Step = await this.runStepAsync('spawnSession0Csrss', () => ({
+					result: this.spawnCsrssForSession(0),
+					detail: 'Session 0 \\Windows\\ApiPort',
+				}));
+				s0Step.result.csrssPid = c0Step.result.pid;
+				return {
+					session: s0Step.result,
+					csrss: c0Step.result,
+					seqMs: s0Step.durationMs + c0Step.durationMs,
+				};
+			})(),
+			(async () => {
+				const s1Step = await this.runStepAsync('createSession1', () => {
+					const rec: SmSessionRecord = {
+						sessionId: 1,
+						name: 'Console',
+						interactive: true,
+						state: 'initializing',
+						csrssPid: null,
+						controllerPid: null,
+						controllerImage: null,
+						createdAt: Date.now(),
+						completedAt: null,
+						completionStatus: null,
+					};
+					this.sessions.set(1, rec);
+					return { result: rec, detail: 'Session 1 (Interactive Desktop)' };
+				});
+				const c1Step = await this.runStepAsync('spawnSession1Csrss', () => ({
+					result: this.spawnCsrssForSession(1),
+					detail: 'Session 1 \\Sessions\\1\\Windows\\ApiPort',
+				}));
+				s1Step.result.csrssPid = c1Step.result.pid;
+				return {
+					session: s1Step.result,
+					csrss: c1Step.result,
+					seqMs: s1Step.durationMs + c1Step.durationMs,
+				};
+			})(),
+		]);
+		const session0 = s0Bundle.session;
+		const csrss0 = s0Bundle.csrss;
+		const session1 = s1Bundle.session;
+		const csrss1 = s1Bundle.csrss;
+		parallelPhases.push({
+			phase: 'session-csrss-init',
+			parallel: true,
+			tasks: ['createSession0+spawnSession0Csrss', 'createSession1+spawnSession1Csrss'],
+			startedAtMs: p3Start,
+			durationMs: performance.now() - p3Start,
+			sequentialSumMs: s0Bundle.seqMs + s1Bundle.seqMs,
+		});
+
+		// Phase 4 (parallel wave on Vista+): spawn wininit.exe (Session 0) and winlogon.exe (Session 1) concurrently.
+		const sys32 = `${this.systemRoot}\\System32`;
+		const envObj = this.getEnvironment();
+		const p4Start = performance.now();
+
+		if (usesWininit) {
+			const [wininitStep, winlogonStep] = await Promise.all([
+				this.runStepAsync('spawnWininit', () => {
+					const wininitProc = this.processTable.spawnProcess({
+						parentPid: smssProcess.pid,
+						imageName: 'wininit.exe',
+						imagePath: `${sys32}\\wininit.exe`,
+						commandLine: `${sys32}\\wininit.exe`,
+						sessionId: 0,
+						sessionName: 'Services',
+						critical: true,
+					});
+					session0.controllerPid = wininitProc.pid;
+					session0.controllerImage = 'wininit.exe';
+					csrss0.registerProcess(wininitProc.pid, wininitProc.imageName, smssProcess.pid);
+
+					const daemon = new WininitDaemon({
+						pid: wininitProc.pid,
+						parentPid: smssProcess.pid,
+						era: this.era,
+						systemRoot: this.systemRoot,
+						environment: envObj,
+						processTable: this.processTable,
+						objectManager: this.objectManager,
+						onBugcheck: this.onBugcheck,
+					});
+					const bootRes = daemon.start();
+					for (const spawned of bootRes.spawnedProcesses) {
+						csrss0.registerProcess(spawned.pid, spawned.imageName, wininitProc.pid);
+					}
+					this.wininit = daemon;
+					this.wininitBoot = bootRes;
+					return { result: bootRes, detail: `wininit.exe PID ${wininitProc.pid}` };
+				}),
+				this.runStepAsync('spawnSession1Winlogon', async () => {
+					const winlogonProc = this.processTable.spawnProcess({
+						parentPid: smssProcess.pid,
+						imageName: 'winlogon.exe',
+						imagePath: `${sys32}\\winlogon.exe`,
+						commandLine: `${sys32}\\winlogon.exe`,
+						sessionId: 1,
+						sessionName: 'Console',
+						critical: true,
+					});
+					session1.controllerPid = winlogonProc.pid;
+					session1.controllerImage = 'winlogon.exe';
+					csrss1.registerProcess(winlogonProc.pid, winlogonProc.imageName, smssProcess.pid);
+					this.winlogonProcess = winlogonProc;
+					await this.winlogonHook?.startWinlogon({
+						pid: winlogonProc.pid,
+						parentPid: smssProcess.pid,
+						sessionId: 1,
+						era: this.era,
+						systemRoot: this.systemRoot,
+						environment: envObj,
+					});
+					return { result: winlogonProc, detail: `winlogon.exe PID ${winlogonProc.pid} (Session 1)` };
+				}),
+			]);
+			if (this.winlogonProcess) {
+				this.wininit?.markProcessCritical(
+					this.winlogonProcess.pid,
+					this.winlogonProcess.imageName,
+					1,
+					true,
+				);
+			}
+			parallelPhases.push({
+				phase: 'session-controllers',
+				parallel: true,
+				tasks: ['spawnWininit', 'spawnSession1Winlogon'],
+				startedAtMs: p4Start,
+				durationMs: performance.now() - p4Start,
+				sequentialSumMs: wininitStep.durationMs + winlogonStep.durationMs,
+			});
+		} else {
+			const legacyStep = await this.runStepAsync('spawnLegacyWinlogon', async () => {
+				const winlogonProc = this.processTable.spawnProcess({
+					parentPid: smssProcess.pid,
+					imageName: 'winlogon.exe',
+					imagePath: `${sys32}\\winlogon.exe`,
+					commandLine: `${sys32}\\winlogon.exe`,
+					sessionId: 0,
+					sessionName: 'Services',
+					critical: true,
+				});
+				session0.controllerPid = winlogonProc.pid;
+				session0.controllerImage = 'winlogon.exe';
+				csrss0.registerProcess(winlogonProc.pid, winlogonProc.imageName, smssProcess.pid);
+				this.winlogonProcess = winlogonProc;
+				await this.winlogonHook?.startWinlogon({
+					pid: winlogonProc.pid,
+					parentPid: smssProcess.pid,
+					sessionId: 0,
+					era: this.era,
+					systemRoot: this.systemRoot,
+					environment: envObj,
+				});
+				return { result: winlogonProc, detail: `winlogon.exe PID ${winlogonProc.pid} (Session 0)` };
+			});
+			parallelPhases.push({
+				phase: 'session-controllers',
+				parallel: false,
+				tasks: ['spawnLegacyWinlogon'],
+				startedAtMs: p4Start,
+				durationMs: performance.now() - p4Start,
+				sequentialSumMs: legacyStep.durationMs,
+			});
+		}
+
+		// Phase 5: Complete Session 0 and Session 1 initialization.
+		this.SmSessionComplete(0, SM_STATUS_SUCCESS);
+		this.SmSessionComplete(1, SM_STATUS_SUCCESS);
+
+		const completedAtMs = performance.now();
+		const totalDurationMs = Math.max(0.0001, completedAtMs - bootStart);
+		const totalSeqMs = parallelPhases.reduce((acc, p) => acc + p.sequentialSumMs, 0);
+		this.bootMetrics.completedAtMs = completedAtMs;
+		this.bootMetrics.bootDurationMs = completedAtMs - bootStart;
+		this.bootMetrics.parallelSpeedup = totalSeqMs > 0 ? Math.max(1, totalSeqMs / totalDurationMs) : 1;
+
+		this.bootReport = {
+			era: this.era,
+			smssProcess,
+			sessions: this.listSessions(),
+			csrssServers: new Map(this.csrssServers),
+			wininit: this.wininit,
+			wininitBoot: this.wininitBoot,
+			winlogonProcess: this.winlogonProcess,
+			dosDevices: this.getDosDevices(),
+			environment: this.getEnvironment(),
+			knownDlls: this.getKnownDlls(),
+			subsystems: this.getSubsystems(),
+			bootExecuteResults,
+			pendingRenameResults,
+			bootMetrics: this.getBootMetrics(),
+		};
+		return this.bootReport;
+	}
+
 	private spawnCsrssForSession(sessionId: number): CsrssServer {
 		const smssPid = this.smssProcess?.pid ?? 260;
 		const subsys = this.subsystems.get('Windows');
@@ -884,6 +1343,15 @@ export class SmssManager {
 			completedAtMs: this.bootMetrics.completedAtMs,
 			bootDurationMs: this.bootMetrics.bootDurationMs,
 			steps: this.bootMetrics.steps.map((s) => ({ ...s })),
+			...(this.bootMetrics.parallelPhases
+				? {
+						parallelPhases: this.bootMetrics.parallelPhases.map((p) => ({
+							...p,
+							tasks: [...p.tasks],
+						})),
+						parallelSpeedup: this.bootMetrics.parallelSpeedup,
+					}
+				: {}),
 		};
 	}
 

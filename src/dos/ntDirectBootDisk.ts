@@ -8,7 +8,14 @@
 
 import { probeBootDisk, type BootDiskProbe } from './bootDiskProbe';
 import { FatVolume } from './fatPatch';
-import { BootHive, findBootDrivers, findNlsFileNames, selectControlSet, suppressBootHiveDriverPopups } from './ntBootHive';
+import {
+	applyParallelStartupBootHive,
+	BootHive,
+	findBootDrivers,
+	findNlsFileNames,
+	selectControlSet,
+	type ParallelStartupBootHiveResult,
+} from './ntBootHive';
 import { bootNtKernelDirect, peOsVersion, type NtDirectBootResult, type NtLoaderFile } from './ntDirectBoot';
 import { readBiosDisks } from './ntDetect';
 import { NtfsBootReader } from './ntfsBootReader';
@@ -20,6 +27,8 @@ export interface NtDirectBootOutcome {
 	ms: number;
 	systemRoot?: string;
 	ntVersion?: string;
+	loadOptions?: string;
+	parallelPatch?: ParallelStartupBootHiveResult;
 	result?: NtDirectBootResult;
 }
 
@@ -65,6 +74,23 @@ export function parseBootIni(text: string): BootIniEntry | null {
 	}
 	const wanted = def.toLowerCase();
 	return entries.find((e) => `${e.arcPath}${e.systemRoot}`.toLowerCase() === wanted) ?? entries[0] ?? null;
+}
+
+// Ensure /FASTDETECT is always present (skipping legacy COM/LPT mouse probes) and
+// /NUMPROC matches the machine's CPU count when SMP is enabled (cpuCount > 1).
+export function augmentParallelBootOptions(options: string, cpuCount = 1): string {
+	let out = options.trim();
+	if (!/\/FASTDETECT\b/i.test(out)) {
+		out = out ? `${out} /FASTDETECT` : '/FASTDETECT';
+	}
+	if (cpuCount > 1) {
+		if (/\/NUMPROC=\d+/i.test(out)) {
+			out = out.replace(/\/NUMPROC=\d+/i, `/NUMPROC=${cpuCount}`);
+		} else if (!/\/ONECPU\b/i.test(out)) {
+			out = `${out} /NUMPROC=${cpuCount}`;
+		}
+	}
+	return out;
 }
 
 // boot.ini options in the form the kernel receives them: upper case, every slash a space
@@ -174,7 +200,9 @@ export function ntDirectBootFromDisk(machine: VibeDosMachine, options: NtDirectB
 		const hive = new BootHive(hiveBytes);
 		if (hive.isDirty) return fail('SYSTEM hive needs SYSTEM.LOG replayed');
 		const controlSet = selectControlSet(hive);
-		suppressBootHiveDriverPopups(hive, controlSet);
+		const parallelPatch = applyParallelStartupBootHive(hive, controlSet);
+		const effectiveOptions = augmentParallelBootOptions(entry.options, machine.cpuCount);
+		const loadOptions = kernelLoadOptions(effectiveOptions);
 		const nlsNames = findNlsFileNames(hive, controlSet);
 		if (!nlsNames.ansi || !nlsNames.oem || !nlsNames.caseTable) return fail('SYSTEM hive names no NLS tables');
 		const bootFs = part.fs === 'fat' ? 'Fastfat' : 'Ntfs';
@@ -205,7 +233,7 @@ export function ntDirectBootFromDisk(machine: VibeDosMachine, options: NtDirectB
 			arcHalDevice: entry.arcPath,
 			ntBootPath: `${root}\\`,
 			ntHalPath: '\\',
-			loadOptions: kernelLoadOptions(entry.options),
+			loadOptions,
 			kernel: { name: 'ntoskrnl.exe', fullPath: `${sys32}\\${kernelName}`, bytes: kernelBytes },
 			hal: file('hal.dll', `${sys32}\\${halName}`, `${sys32}\\${halName}`),
 			bootDrivers,
@@ -220,10 +248,19 @@ export function ntDirectBootFromDisk(machine: VibeDosMachine, options: NtDirectB
 			infFile: ver.major >= 5 ? part.read(`${root}\\inf\\biosinfo.inf`) : null,
 			driverDatabase: ver.major >= 5 ? part.read(`${root}\\AppPatch\\drvmain.sdb`) : null,
 			disks: readBiosDisks(machine),
-			fastDetect: /\/FASTDETECT\b/i.test(entry.options),
+			fastDetect: true,
 			pae,
 		});
-		const outcome: NtDirectBootOutcome = { ok: true, reason: 'entered KiSystemStartup', ms: performance.now() - t0, systemRoot: root, ntVersion: `${ver.major}.${ver.minor}`, result };
+		const outcome: NtDirectBootOutcome = {
+			ok: true,
+			reason: 'entered KiSystemStartup',
+			ms: performance.now() - t0,
+			systemRoot: root,
+			ntVersion: `${ver.major}.${ver.minor}`,
+			loadOptions,
+			parallelPatch,
+			result,
+		};
 		machine.ntDirectBootOutcome = outcome;
 		return outcome;
 	} catch (e) {
