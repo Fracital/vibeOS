@@ -298,8 +298,9 @@ fn resource_template(descs: &[Vec<u8>]) -> Vec<u8> {
 pub fn build_dsdt_aml(hpet_addr: u32) -> Vec<u8> {
 	let s5 = aml_name("\\_S5", &aml_package(&[aml_integer(0), aml_integer(0), aml_integer(0), aml_integer(0)]));
 	let pci0_crs = aml_name("_CRS", &resource_template(&[res_word(0x02, 0x00, 0, 0), res_word(0x01, 0x03, 0x0000, 0x0CF7), res_word(0x01, 0x03, 0x0D00, 0xFFFF), res_dword_memory(0xC000_0000, 0xFEBF_FFFF)]));
+	// slots 1..4 and 6 (the 82540EM that e1000.ts puts at 00:06.0)
 	let mut prt = Vec::new();
-	for slot in 1u32..=4 {
+	for slot in [1u32, 2, 3, 4, 6] {
 		let adr = (slot << 16) | 0xFFFF;
 		for pin in 0u32..4 {
 			let gsi = if (slot + pin) % 2 == 0 { 10 } else { 11 };
