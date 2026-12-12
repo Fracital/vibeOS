@@ -891,8 +891,9 @@ function generateOsSnapshot(osKey, opts) {
 		if (patched?.applied) console.log(`  [${osKey}] ${patched.path}: ${patched.reason}`);
 		// registry and service edits land in the disk overlay before the kernel reads its hives,
 		// and the overlay is saved with the snapshot
-		if (opts.startupPlan) {
-			const plan = JSON.parse(readFileSync(resolve(REPO_ROOT, opts.startupPlan), 'utf8'));
+		// several plans apply in command line order (startup-rewrite-<os>.json, then boot-accel-<os>.json)
+		for (const file of opts.startupPlan) {
+			const plan = JSON.parse(readFileSync(resolve(REPO_ROOT, file), 'utf8'));
 			applyStartupPlan(disk, plan, { log: (line) => console.log(`  [${osKey}] plan ${line}`) });
 		}
 	}
@@ -1133,7 +1134,7 @@ function parseArgs(argv) {
 		memoryMb: null,
 		cpus: null,
 		skipVerify: false,
-		startupPlan: null,
+		startupPlan: [],
 		noKeys: false,
 		help: false,
 	};
@@ -1161,7 +1162,7 @@ function parseArgs(argv) {
 		} else if (arg === '--skip-verify') {
 			opts.skipVerify = true;
 		} else if (arg === '--startup-plan') {
-			opts.startupPlan = argv[++i] || null;
+			if (argv[i + 1]) opts.startupPlan.push(argv[++i]);
 		} else if (arg === '--no-keys') {
 			opts.noKeys = true;
 		} else if (arg === '--help' || arg === '-h') {
@@ -1185,7 +1186,8 @@ if (opts.help) {
 		`  --memory-mb <N>      (override guest RAM; 4096 clamps to 3584)\n` +
 		`  --cpus <N>           (override CPU count)\n` +
 		`  --skip-verify        (skip round-trip restore check)\n` +
-		`  --startup-plan <f>   (apply tooling/data/startup-rewrite-<os>.json to the disk overlay at cold boot)\n` +
+		`  --startup-plan <f>   (apply tooling/data/startup-rewrite-<os>.json to the disk overlay at cold boot;\n` +
+		`                        repeat for tooling/data/boot-accel-<os>.json)\n` +
 		`  --no-keys            (skip the preset's key presses, for a plan that turns on auto-logon)`,
 	);
 	process.exit(0);
