@@ -8,7 +8,7 @@ import { brotliDecode } from './brotliDecode';
 import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from '../dom/vibebox/snapshotGuard';
 import { classifyBootFrame, type WindowsBootSplashKind } from '../dom/vibebox/osBootSplash';
 import { GuestKernelMouseSync } from './guestMouseSync';
-import { XpGuestCursorState } from './guestCursorState';
+import { NtGuestCursorState, WIN2K_CURSOR_LAYOUT, XP_CURSOR_LAYOUT } from './guestCursorState';
 import { GuestWindowSync, type GuestWindowEra, type GuestWindowInfo } from './guestWindowSync';
 import { GuestCursorSpriteTracker } from './guestCursorSprite';
 import {
@@ -674,7 +674,7 @@ export class VibeDosDedicatedWorker {
 	private sandboXpMouseActive = false;
 	private readonly guestMouseSync = new GuestKernelMouseSync();
 	// the XP guest's current system cursor, read from win32k (see guestCursorState.ts)
-	private readonly xpCursorState = new XpGuestCursorState();
+	private readonly xpCursorState = new NtGuestCursorState();
 	private lastCursorShapeKey = '';
 	private readonly guestWindowSync = new GuestWindowSync();
 	private guestWindowsWatch: { children: boolean; hideCursor: boolean; intervalMs: number } | null = null;
@@ -1649,13 +1649,15 @@ export class VibeDosDedicatedWorker {
 		machine.cpu.halted = false;
 	}
 
-	// XP draws no cursor into the Bochs framebuffer, so the host takes its shape from win32k:
-	// a CR3 seen while win32k or user code runs maps the session space it lives in
+	// The host takes an XP or 2000 guest's cursor shape from win32k (XP draws none into the
+	// Bochs framebuffer); a CR3 seen while win32k or user code runs maps its session space
 	private reportXpCursorShape(machine: VibeDosMachine): void {
 		const target = this.guestMouseSync.getTarget();
-		if (target?.kind !== 'winxp-win32k') return;
+		if (target?.kind !== 'winxp-win32k' && target?.kind !== 'winnt-win32k') return;
+		this.xpCursorState.setLayout(target.kind === 'winxp-win32k' ? XP_CURSOR_LAYOUT : WIN2K_CURSOR_LAYOUT);
 		const eip = machine.cpu.eip >>> 0;
-		if (eip >= 0xbf800000 || eip < 0x80000000) this.xpCursorState.noteCr3(machine.cpu.mmu.cr3);
+		// session space (win32k: 0xa0000000 on 2000, 0xbf800000 on XP) or user mode
+		if ((eip >= 0xa0000000 && eip < 0xc0000000) || eip < 0x80000000) this.xpCursorState.noteCr3(machine.cpu.mmu.cr3);
 		const shape = this.xpCursorState.read(machine.memory.ram, machine.cpu.mmu.cr4, target.addr);
 		const name = shape?.name ?? null;
 		const hidden = shape !== null && shape.level < 0;

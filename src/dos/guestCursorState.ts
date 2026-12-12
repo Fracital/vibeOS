@@ -1,4 +1,4 @@
-// The cursor shape a Windows XP guest shows, read from win32k's own state in guest RAM, so the
+// The cursor shape a Windows XP or 2000 guest shows, read from win32k's own state in guest RAM, so the
 // host can draw the matching system cursor image (public/vibedos-boot/cursors-xp, extracted from
 // the guest's user32.dll) without learning it from the framebuffer.
 //
@@ -9,18 +9,24 @@
 // cursor in paged pool, so reading them walks the page tables of a process that maps session
 // space; the worker hands in the CR3 values it sees while the CPU runs win32k or user code.
 
-// Q (tagQ) on 32-bit XP: MLIST (12) + 4 pointers and ids, 6 more pointers and ints, the
-// double-click fields, afKeyRecentDown[32] and afKeyState[64] end at 0xAC, then CARET (0x38)
-const Q_SPCUR_CURRENT = 0xe4;
-const Q_ICURSOR_LEVEL = 0xe8;
+// Where win32k keeps the cursor, per Windows version. spcur: spcurCurrent in the queue (tagQ):
+// on XP MLIST (12) + 4 pointers and ids, 6 more pointers and ints, the double-click fields,
+// afKeyRecentDown[32] and afKeyState[64] end at 0xac and CARET (0x38) follows; 2000 has no
+// xbutton double-click field and keeps spcurCurrent at 0xd4. iCursorLevel follows it. hint:
+// gpqCursor's distance from gptCursorAsync in the shipped states, tried before the search.
+export interface NtCursorLayout {
+	spcur: number;
+	hint: number;
+}
+export const XP_CURSOR_LAYOUT: NtCursorLayout = { spcur: 0xe4, hint: 1024 };
+export const WIN2K_CURSOR_LAYOUT: NtCursorLayout = { spcur: 0xd4, hint: -5328 };
 // CURSOR: PROCMARKHEAD (16), pcurNext, strName {Length, MaximumLength, Buffer}, atomModName, rt
 const CURSOR_STRNAME_BUFFER = 0x18;
 const CURSOR_RT = 0x1e;
 const RT_CURSOR = 1;
-// gpqCursor was 1024 bytes after gptCursorAsync in the shipped XP SP3 state; other builds of
-// win32k place .data globals differently, so the search covers the page and its neighbors
-const SEARCH_BEFORE = 0x1000;
-const SEARCH_AFTER = 0x1800;
+// other builds of win32k place .data globals differently, so the search covers the pages around
+const SEARCH_BEFORE = 0x2000;
+const SEARCH_AFTER = 0x2000;
 
 // IDC_ / OCR_ ids of the system cursors to the names in cursors-xp/cursors.json
 export const OCR_CURSOR_NAMES: Readonly<Record<number, string>> = {
@@ -89,8 +95,17 @@ export function walkGuestPageTables(ram: Uint8Array, cr3: number, cr4: number, v
 	return pa <= limit ? pa : -1;
 }
 
-export class XpGuestCursorState {
+export class NtGuestCursorState {
 	private gpqCursorPa = -1;
+	private layout: NtCursorLayout = XP_CURSOR_LAYOUT;
+
+	setLayout(layout: NtCursorLayout): void {
+		if (layout === this.layout) return;
+		this.layout = layout;
+		this.gpqCursorPa = -1;
+		this.failedSearches = 0;
+	}
+
 	private readonly cr3s: number[] = [];
 	private cr3 = 0;
 	private failedSearches = 0;
@@ -118,8 +133,8 @@ export class XpGuestCursorState {
 		if (gpqVa < 0x80000000) return null;
 		const q = walkGuestPageTables(ram, cr3, cr4, gpqVa);
 		if (q < 0) return null;
-		const curVa = rd32(ram, q + Q_SPCUR_CURRENT);
-		const level = rd32(ram, q + Q_ICURSOR_LEVEL) | 0;
+		const curVa = rd32(ram, q + this.layout.spcur);
+		const level = rd32(ram, q + this.layout.spcur + 4) | 0;
 		if (level < -64 || level > 64) return null;
 		if (curVa === 0) return { resourceId: 0, name: null, level };
 		if (curVa < 0x80000000) return null;
@@ -136,7 +151,16 @@ export class XpGuestCursorState {
 	private locate(ram: Uint8Array, cr4: number, cursorAsyncPa: number): boolean {
 		const from = Math.max(0, (cursorAsyncPa - SEARCH_BEFORE) & ~3);
 		const to = Math.min(ram.length - 4, cursorAsyncPa + SEARCH_AFTER);
+		const hinted = cursorAsyncPa + this.layout.hint;
 		for (const cr3 of this.cr3s) {
+			if (hinted >= 0 && hinted + 4 <= ram.length) {
+				const shape = this.shapeAt(ram, cr3, cr4, rd32(ram, hinted));
+				if (shape && shape.name !== null) {
+					this.gpqCursorPa = hinted;
+					this.cr3 = cr3;
+					return true;
+				}
+			}
 			for (let pa = from; pa < to; pa += 4) {
 				const va = rd32(ram, pa);
 				if (va < 0xe1000000 || va >= 0xf0000000) continue;
