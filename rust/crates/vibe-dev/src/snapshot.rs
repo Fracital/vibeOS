@@ -23,6 +23,7 @@ pub struct Snapshot<'a> {
 	pub vga_planes: Vec<(u32, &'a [u8])>,
 }
 
+#[inline]
 fn u32_at(b: &[u8], pos: usize) -> Result<u32, String> {
 	b.get(pos..pos + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap())).ok_or_else(|| format!("truncated at {}", pos))
 }
@@ -30,12 +31,18 @@ fn u32_at(b: &[u8], pos: usize) -> Result<u32, String> {
 fn pages<'a>(b: &'a [u8], pos: &mut usize, what: &str) -> Result<Vec<(u32, &'a [u8])>, String> {
 	let n = u32_at(b, *pos).map_err(|e| format!("{} count: {}", what, e))? as usize;
 	*pos += 4;
+	const STRIDE: usize = 4 + PAGE;
+	let byte_len = n.checked_mul(STRIDE).ok_or_else(|| format!("truncated {} page 0/{}", what, n))?;
+	let end = pos.checked_add(byte_len).ok_or_else(|| format!("truncated {} page 0/{}", what, n))?;
+	let section = b.get(*pos..end).ok_or_else(|| {
+		let got = b.len().saturating_sub(*pos) / STRIDE;
+		format!("truncated {} page {}/{}", what, got, n)
+	})?;
+	*pos = end;
 	let mut out = Vec::with_capacity(n);
-	for i in 0..n {
-		let idx = u32_at(b, *pos).map_err(|_| format!("truncated {} page {}/{}", what, i, n))?;
-		let data = b.get(*pos + 4..*pos + 4 + PAGE).ok_or_else(|| format!("truncated {} page {}/{}", what, i, n))?;
-		out.push((idx, data));
-		*pos += 4 + PAGE;
+	for entry in section.chunks_exact(STRIDE) {
+		let idx = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
+		out.push((idx, &entry[4..]));
 	}
 	Ok(out)
 }
@@ -49,9 +56,10 @@ pub fn parse(b: &[u8]) -> Result<Snapshot<'_>, String> {
 		return Err(format!("unsupported VDS1 version {}", version));
 	}
 	let meta_len = u32_at(b, 8)? as usize;
-	let meta_bytes = b.get(12..12 + meta_len).ok_or("metadata length out of bounds")?;
+	let meta_end = 12usize.checked_add(meta_len).ok_or("metadata length out of bounds")?;
+	let meta_bytes = b.get(12..meta_end).ok_or("metadata length out of bounds")?;
 	let meta: Value = serde_json::from_slice(meta_bytes).map_err(|e| format!("metadata JSON: {}", e))?;
-	let mut pos = 12 + meta_len;
+	let mut pos = meta_end;
 	let ram = pages(b, &mut pos, "RAM")?;
 	let vram = pages(b, &mut pos, "SVGA VRAM")?;
 	let vga_planes = pages(b, &mut pos, "VGA plane")?;
@@ -59,11 +67,13 @@ pub fn parse(b: &[u8]) -> Result<Snapshot<'_>, String> {
 }
 
 /// Decodes a base64 field of the metadata (DAC, palette, PCI config space, NIC SRAM).
+#[inline]
 pub fn b64(v: &Value) -> Vec<u8> {
 	v.as_str().and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok()).unwrap_or_default()
 }
 
 /// Small helpers for reading the metadata JSON with defaults.
+#[inline]
 pub fn num(v: &Value, k: &str) -> u64 {
 	match &v[k] {
 		Value::Number(n) => n.as_u64().or_else(|| n.as_i64().map(|x| x as u64)).or_else(|| n.as_f64().map(|x| x as i64 as u64)).unwrap_or(0),
@@ -72,6 +82,7 @@ pub fn num(v: &Value, k: &str) -> u64 {
 	}
 }
 
+#[inline]
 pub fn flag(v: &Value, k: &str) -> bool {
 	match &v[k] {
 		Value::Bool(b) => *b,
@@ -80,12 +91,26 @@ pub fn flag(v: &Value, k: &str) -> bool {
 	}
 }
 
+#[inline]
 pub fn bytes(v: &Value, k: &str) -> Vec<u8> {
 	v[k].as_array().map(|a| a.iter().map(|x| x.as_u64().unwrap_or(0) as u8).collect()).unwrap_or_default()
 }
 
+#[inline]
 pub fn u32s(v: &Value, k: &str) -> Vec<u32> {
 	v[k].as_array().map(|a| a.iter().map(|x| x.as_u64().unwrap_or(0) as u32).collect()).unwrap_or_default()
+}
+
+#[inline]
+fn is_zero_page(page: &[u8]) -> bool {
+	let chunks = page.chunks_exact(8);
+	let rem = chunks.remainder();
+	for c in chunks {
+		if u64::from_ne_bytes(c.try_into().unwrap()) != 0 {
+			return false;
+		}
+	}
+	rem.iter().all(|&b| b == 0)
 }
 
 fn push_nonzero_pages(out: &mut Vec<u8>, buf: &[u8]) {
@@ -93,10 +118,11 @@ fn push_nonzero_pages(out: &mut Vec<u8>, buf: &[u8]) {
 	let mut non_zero = Vec::new();
 	for idx in 0..n_pages {
 		let page = &buf[idx * PAGE..(idx + 1) * PAGE];
-		if page.iter().any(|&b| b != 0) {
+		if !is_zero_page(page) {
 			non_zero.push(idx as u32);
 		}
 	}
+	out.reserve(4 + non_zero.len() * (4 + PAGE));
 	out.extend_from_slice(&(non_zero.len() as u32).to_le_bytes());
 	for idx in non_zero {
 		out.extend_from_slice(&idx.to_le_bytes());
@@ -122,11 +148,12 @@ pub fn serialize(meta: &Value, ram: &[u8], vram: &[u8], vga_planes: &[Vec<u8>; 4
 		let subs = buf.len() / PAGE;
 		for sub in 0..subs {
 			let page = &buf[sub * PAGE..(sub + 1) * PAGE];
-			if page.iter().any(|&b| b != 0) {
+			if !is_zero_page(page) {
 				vga_pages.push(((plane as u32) << 4 | sub as u32, page));
 			}
 		}
 	}
+	out.reserve(4 + vga_pages.len() * (4 + PAGE));
 	out.extend_from_slice(&(vga_pages.len() as u32).to_le_bytes());
 	for (idx, page) in vga_pages {
 		out.extend_from_slice(&idx.to_le_bytes());
@@ -165,5 +192,17 @@ mod tests {
 		assert_eq!(snap.vga_planes.len(), 1);
 		assert_eq!(snap.vga_planes[0].0, (2 << 4) | 3);
 		assert_eq!(snap.vga_planes[0].1[10], 0xEF);
+	}
+
+	#[test]
+	fn vds1_parse_rejects_truncated_page_section() {
+		let meta = json!({ "version": 1 });
+		let mut ram = vec![0u8; PAGE * 2];
+		ram[0] = 0x11;
+		ram[PAGE] = 0x22;
+		let bytes = serialize(&meta, &ram, &[], &[vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]]).unwrap();
+		let truncated = &bytes[..bytes.len() - 17];
+		let err = parse(truncated).unwrap_err();
+		assert!(err.contains("truncated"), "expected truncated error, got: {err}");
 	}
 }

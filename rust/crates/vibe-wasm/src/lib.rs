@@ -367,7 +367,19 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 	match Machine::restore(vds, cfg) {
 		Ok(mut m) => {
 			m.set_host_dom_cursor_active(h.host_dom_cursor_active, None);
-			let (w, hh) = m.render(&mut h.fb);
+			// Compute initial screen dimensions without allocating or rendering a full RGBA
+			// framebuffer: the tile display path (vibe_display_present / convert_batch) reads
+			// directly from VRAM/VGA, and vibe_get_framebuffer renders h.fb on demand.
+			let (w, hh) = if m.board.hw.svga.is_enabled() {
+				if m.board.hw.vga.dac_dirty && m.board.hw.svga.bpp == 8 {
+					m.board.hw.svga.load_vga_dac(&m.board.hw.vga.dac);
+				}
+				(m.board.hw.svga.xres, m.board.hw.svga.yres)
+			} else {
+				let hw = &mut m.board.hw;
+				hw.vga.prepare(&hw.ram, 0.0)
+			};
+			h.fb.clear();
 			h.width = w;
 			h.height = hh;
 			// Keep VGA/SVGA marked full-dirty and invalidate tile hashes so the first

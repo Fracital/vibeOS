@@ -302,6 +302,34 @@ export function getVibeHotExports(): VibeHotExports | null {
 	return disabled ? null : cachedExports;
 }
 
+interface ResizableArrayBuffer extends ArrayBuffer {
+	readonly maxByteLength: number;
+	resize(newByteLength: number): void;
+}
+
+interface ResizableArrayBufferConstructor {
+	new (byteLength: number, options?: { maxByteLength?: number }): ResizableArrayBuffer;
+}
+
+const SUPPORTS_RESIZABLE_ARRAY_BUFFER =
+	typeof ArrayBuffer === 'function' &&
+	typeof (ArrayBuffer.prototype as Partial<ResizableArrayBuffer>).resize === 'function';
+
+function resetScratchPointers(): void {
+	gdiDstPtr = 0;
+	gdiDstCap = 0;
+	gdiSrcPtr = 0;
+	gdiSrcCap = 0;
+	auxU32Ptr = 0;
+	auxU32Cap = 0;
+	byteScratchPtr = 0;
+	byteScratchCap = 0;
+	f32OutPtr = 0;
+	f32OutCap = 0;
+	f32AuxPtr = 0;
+	f32AuxCap = 0;
+}
+
 export async function initVibeHotFromBytes(bytes: Uint8Array | ArrayBuffer): Promise<VibeHotExports | null> {
 	if (cachedExports) return cachedExports;
 	try {
@@ -312,18 +340,7 @@ export async function initVibeHotFromBytes(bytes: Uint8Array | ArrayBuffer): Pro
 			: bytes;
 		const { instance } = await WebAssembly.instantiate(buf as ArrayBuffer, {});
 		cachedExports = instance.exports as unknown as VibeHotExports;
-		gdiDstPtr = 0;
-		gdiDstCap = 0;
-		gdiSrcPtr = 0;
-		gdiSrcCap = 0;
-		auxU32Ptr = 0;
-		auxU32Cap = 0;
-		byteScratchPtr = 0;
-		byteScratchCap = 0;
-		f32OutPtr = 0;
-		f32OutCap = 0;
-		f32AuxPtr = 0;
-		f32AuxCap = 0;
+		resetScratchPointers();
 		return cachedExports;
 	} catch {
 		return null;
@@ -341,6 +358,21 @@ export function ensureVibeHotLoaded(url = '/vibedos-wasm/vibe-hot.wasm'): Promis
 		try {
 			const res = await fetch(url);
 			if (!res.ok) return null;
+			if (
+				typeof WebAssembly.instantiateStreaming === 'function' &&
+				res.headers.get('content-type')?.includes('application/wasm')
+			) {
+				try {
+					const { instance } = await WebAssembly.instantiateStreaming(res, {});
+					if (!cachedExports) {
+						cachedExports = instance.exports as unknown as VibeHotExports;
+						resetScratchPointers();
+					}
+					return cachedExports;
+				} catch {
+					// Fall back to arrayBuffer instantiation if streaming fails.
+				}
+			}
 			const buf = await res.arrayBuffer();
 			return await initVibeHotFromBytes(buf);
 		} catch {
@@ -360,8 +392,71 @@ export function hotBrotliDecode(input: Uint8Array): Uint8Array | null {
 	try {
 		const inPtr = ex.hot_brotli_in_ptr(job) >>> 0;
 		new Uint8Array(ex.memory.buffer, inPtr, input.byteLength).set(input);
+
+		// Fast path for streams that finish in a single pull (<= 8 MiB output):
+		// avoids both intermediate chunk arrays and ResizableArrayBuffer reservation.
+		const firstLen = ex.hot_brotli_pull(job) >>> 0;
+		const firstStatus = ex.hot_brotli_status(job) | 0;
+		if (firstStatus === 1) {
+			const out = new Uint8Array(firstLen);
+			if (firstLen > 0) {
+				const outPtr = ex.hot_brotli_out_ptr(job) >>> 0;
+				out.set(new Uint8Array(ex.memory.buffer, outPtr, firstLen));
+			}
+			return out;
+		}
+		if (firstStatus !== 0) return null;
+
+		// Multi-chunk streaming path (> 8 MiB, e.g. 10-180 MiB .vds.br snapshots).
+		// Grow a single ResizableArrayBuffer in place so each pull copies straight from
+		// WASM linear memory into the final exact-sized buffer with zero merge copy
+		// and half the peak memory of chunk-then-concat.
+		if (SUPPORTS_RESIZABLE_ARRAY_BUFFER) {
+			const ResizableCtor = ArrayBuffer as unknown as ResizableArrayBufferConstructor;
+			let maxLen = Math.min(Math.max(input.byteLength * 16, firstLen * 4, 32 << 20), 1024 << 20);
+			if (maxLen < firstLen) maxLen = firstLen;
+			let ab = new ResizableCtor(firstLen, { maxByteLength: maxLen });
+			let out = new Uint8Array(ab);
+			let total = firstLen;
+			if (firstLen > 0) {
+				const outPtr = ex.hot_brotli_out_ptr(job) >>> 0;
+				out.set(new Uint8Array(ex.memory.buffer, outPtr, firstLen), 0);
+			}
+			for (;;) {
+				const n = ex.hot_brotli_pull(job) >>> 0;
+				if (n > 0) {
+					const nextTotal = total + n;
+					if (nextTotal > ab.maxByteLength) {
+						const nextMax = Math.max(nextTotal * 2, ab.maxByteLength * 2);
+						const nextAb = new ResizableCtor(nextTotal, { maxByteLength: nextMax });
+						const nextOut = new Uint8Array(nextAb);
+						nextOut.set(out);
+						ab = nextAb;
+						out = nextOut;
+					} else {
+						ab.resize(nextTotal);
+					}
+					const outPtr = ex.hot_brotli_out_ptr(job) >>> 0;
+					out.set(new Uint8Array(ex.memory.buffer, outPtr, n), total);
+					total = nextTotal;
+				}
+				const status = ex.hot_brotli_status(job) | 0;
+				if (status === 1) break;
+				if (status !== 0) return null;
+			}
+			return out;
+		}
+
+		// Fallback for JS engines without ResizableArrayBuffer.
 		const chunks: Uint8Array[] = [];
 		let total = 0;
+		if (firstLen > 0) {
+			const outPtr = ex.hot_brotli_out_ptr(job) >>> 0;
+			const copy = new Uint8Array(firstLen);
+			copy.set(new Uint8Array(ex.memory.buffer, outPtr, firstLen));
+			chunks.push(copy);
+			total = firstLen;
+		}
 		for (;;) {
 			const n = ex.hot_brotli_pull(job) >>> 0;
 			if (n > 0) {
