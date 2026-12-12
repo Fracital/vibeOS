@@ -16,8 +16,9 @@
 // --max-insns / --time-limit.
 //
 // --plan FILE applies a startup rewrite plan (tooling/startup-rewrite.mjs) to the disk
-// overlay before boot. --verify-input clicks the Start button and presses keys after
-// settling and checks the screen reacts, then saves PNGs next to --json.
+// overlay before boot; repeat it to apply several plans in order. --verify-input clicks the
+// Start button and presses keys after settling and checks the screen reacts, then saves PNGs
+// next to --json.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -150,7 +151,7 @@ function parseArgs(argv) {
 		cold: false,
 		cacheDir: '/tmp/vibedos-cache',
 		json: null,
-		plan: null,
+		plan: [],
 		saveState: null,
 		maxInsns: 60e9,
 		timeLimit: 1800,
@@ -170,7 +171,7 @@ function parseArgs(argv) {
 		else if (a === '--cold') o.cold = true;
 		else if (a === '--cache-dir') o.cacheDir = v();
 		else if (a === '--json') o.json = v();
-		else if (a === '--plan') o.plan = v();
+		else if (a === '--plan') o.plan.push(v());
 		else if (a === '--save-state') o.saveState = v();
 		else if (a === '--max-insns') o.maxInsns = parseCount(v());
 		else if (a === '--settle-cap') o.settleCap = parseCount(v());
@@ -342,10 +343,10 @@ async function main() {
 		vm.cpu.x64.halted = false;
 		vm.cpu.lastX64Fault = null;
 	}
-	if (opts.plan) {
+	if (opts.plan.length) {
 		if (opts.resume) console.log('  note: --plan with --resume edits the disk only; the resumed RAM keeps the old registry');
-		const plan = JSON.parse(readFileSync(opts.plan, 'utf8'));
-		planResult = applyStartupPlan(disk, plan, { log: (m) => console.log(`  plan: ${m}`) });
+		// plans apply in command line order (a startup rewrite plan, then a boot accelerator plan)
+		planResult = opts.plan.flatMap((file) => applyStartupPlan(disk, JSON.parse(readFileSync(file, 'utf8')), { log: (m) => console.log(`  plan: ${m}`) }));
 	}
 
 	const profiler = new BootProfiler(vm.memory.ram, { recordDiskReads: true });
@@ -463,7 +464,7 @@ async function main() {
 	const mapSec = (performance.now() - tMap) / 1000;
 
 	const head =
-		`=== ${preset.label} ${opts.resume ? `resume ${opts.resume}` : 'cold boot'}${opts.plan ? ` + plan ${opts.plan}` : ''} ===\n` +
+		`=== ${preset.label} ${opts.resume ? `resume ${opts.resume}` : 'cold boot'}${opts.plan.length ? ` + plan ${opts.plan.join(' + ')}` : ''} ===\n` +
 		`stop=${stop} wall=${wallSec.toFixed(1)}s retired=${report.totalInsns.toLocaleString('en-US')} ` +
 		`desktop=${desktop ? `${(desktop.insns / 1e9).toFixed(2)}G/${(desktop.wallMs / 1000).toFixed(1)}s` : 'no'} ` +
 		`settled=${settled ? `${(settled.insns / 1e9).toFixed(2)}G/${(settled.wallMs / 1000).toFixed(1)}s` : 'no'} ` +

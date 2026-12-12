@@ -12,6 +12,20 @@
 //     { "op": "reg-delete-value", "hive": "SOFTWARE", "key": "...\\Run", "value": "X", "why": "..." },
 //     { "op": "stub-dll", "path": "\\Windows\\System32\\x.dll", "defaultRet": 0, "exports": { "Name": { "ret": 0, "argBytes": 8 } }, "why": "..." } ] }
 //
+// Ops that allocate hive cells (src/dos/hiveWrite.ts), for the boot accelerator plans
+// (tooling/data/boot-accel-<os>.json):
+//     { "op": "reg-set", "hive": "SOFTWARE", "key": "...\\PerfOptions", "value": "CpuPriorityClass", "type": "dword", "data": 6, "why": "..." }
+//       type is dword, sz or expand_sz; missing keys are created; a CurrentControlSet\ key is
+//       set in every ControlSetNNN that has the key's parent
+//     { "op": "service-delay", "service": "SysMain", "why": "..." }
+//       DelayedAutostart=1 on an auto-start (Start=2) service outside a load order group,
+//       which the service control manager would ignore the flag for
+//     { "op": "boot-helper", "host": "%SystemRoot%\\ocgen.log", "boostMs": 30000, "runValue": "...",
+//       "groups": [ { "delayMs": 30000, "services": ["Schedule"] } ], "why": "..." }
+//       Windows 2000 and XP: writes src/dos/bootHelperDll.ts over the host file (same length),
+//       sets the grouped auto-start services to demand start and adds an HKLM Run entry
+//       `rundll32.exe <host>,Run`; the helper boosts the shell, then starts each group
+//
 // Standalone: node --experimental-transform-types tooling/startup-rewrite.mjs --stub REAL.dll OUT.dll
 // writes a stub next to a real DLL and prints its export table.
 
@@ -32,20 +46,20 @@ registerHooks({
 const ntfs = await import('../src/dos/ntfsExtentMap.ts');
 const { RegistryHive } = await import('../src/dos/hivePatch.ts');
 const { buildStubDll } = await import('../src/dos/stubDllBuilder.ts');
+const { HiveWriter, REG_DWORD, REG_SZ, REG_EXPAND_SZ, checkHive } = await import('../src/dos/hiveWrite.ts');
+const { buildBootHelperDll } = await import('../src/dos/bootHelperDll.ts');
 
 const SECTOR = 512;
-const HIVE_PATHS = {
-	SYSTEM: '\\Windows\\System32\\config\\SYSTEM',
-	SOFTWARE: '\\Windows\\System32\\config\\SOFTWARE',
-	DEFAULT: '\\Windows\\System32\\config\\DEFAULT',
-};
+const HIVES = new Set(['SYSTEM', 'SOFTWARE', 'DEFAULT']);
+// Windows 2000 installs into \WINNT, later versions into \Windows
+const SYSTEM_ROOTS = ['\\Windows', '\\WINNT'];
 
 function findWindowsVolume(read) {
 	for (const lba of ntfs.findNtfsPartitions(read)) {
 		const vol = ntfs.readNtfsVolume(read, lba);
-		if (ntfs.ntfsLookup(vol, HIVE_PATHS.SYSTEM)) return vol;
+		for (const root of SYSTEM_ROOTS) if (ntfs.ntfsLookup(vol, `${root}\\System32\\config\\SYSTEM`)) return { vol, root };
 	}
-	throw new Error('no NTFS volume with \\Windows\\System32\\config\\SYSTEM');
+	throw new Error('no NTFS volume with \\Windows\\System32\\config\\SYSTEM or \\WINNT\\System32\\config\\SYSTEM');
 }
 
 // write back every sector of `file` that overlaps a changed byte range of `bytes`
@@ -66,15 +80,22 @@ function writeFileRanges(disk, vol, file, bytes, ranges) {
 	return written;
 }
 
+function controlSets(hive) {
+	return hive
+		.subkeys(hive.rootCell)
+		.map((k) => k.name)
+		.filter((n) => /^ControlSet\d{3}$/i.test(n));
+}
+
 export function applyStartupPlan(disk, plan, { log = () => {} } = {}) {
 	const read = disk.readSectors.bind(disk);
-	const vol = findWindowsVolume(read);
+	const { vol, root } = findWindowsVolume(read);
 	const hives = new Map();
 	const openHive = (name) => {
 		const key = name.toUpperCase();
 		if (hives.has(key)) return hives.get(key);
-		const path = HIVE_PATHS[key];
-		if (!path) throw new Error(`unknown hive ${name}`);
+		if (!HIVES.has(key)) throw new Error(`unknown hive ${name}`);
+		const path = `${root}\\System32\\config\\${key}`;
 		const file = ntfs.ntfsLookup(vol, path);
 		if (!file) throw new Error(`missing ${path}`);
 		const bytes = ntfs.ntfsReadFile(vol, read, file);
@@ -107,6 +128,87 @@ export function applyStartupPlan(disk, plan, { log = () => {} } = {}) {
 				const prev = keys.map((k) => hive.setDword(k, edit.value, edit.data)).filter((p) => p !== null);
 				res.applied = prev.length > 0;
 				res.detail = prev.length ? `${prev.join(',')} -> ${edit.data}` : 'value not found';
+			} else if (edit.op === 'reg-set') {
+				const { hive } = openHive(edit.hive);
+				const w = new HiveWriter(hive);
+				const type = { dword: REG_DWORD, sz: REG_SZ, expand_sz: REG_EXPAND_SZ }[edit.type ?? 'dword'];
+				if (type == null) throw new Error(`unknown type ${edit.type}`);
+				const keys = /^CurrentControlSet\\/i.test(edit.key)
+					? controlSets(hive)
+							.map((n) => edit.key.replace(/^CurrentControlSet/i, n))
+							.filter((k) => hive.findKey(k.slice(0, k.lastIndexOf('\\'))) !== null)
+					: [edit.key];
+				const prev = [];
+				for (const k of keys) {
+					const old = type === REG_DWORD ? hive.getDword(k, edit.value) : hive.getString(k, edit.value);
+					const cell = w.ensureKey(k);
+					if (type === REG_DWORD) w.setDword(cell, edit.value, edit.data);
+					else w.setString(cell, edit.value, String(edit.data), type);
+					prev.push(keys.length > 1 || k !== edit.key ? `${k.split('\\')[0]}=${old ?? 'none'}` : `${old ?? 'none'}`);
+				}
+				res.applied = prev.length > 0;
+				res.detail = prev.length ? `${prev.join(',')} -> ${edit.data}` : 'key not found';
+			} else if (edit.op === 'service-delay') {
+				const { hive } = openHive('SYSTEM');
+				const w = new HiveWriter(hive);
+				const done = [];
+				const skipped = [];
+				for (const set of controlSets(hive)) {
+					const k = `${set}\\Services\\${edit.service}`;
+					const cell = hive.findKey(k);
+					if (cell === null) continue;
+					const start = hive.getDword(k, 'Start');
+					const group = hive.getString(k, 'Group');
+					if (start !== 2) skipped.push(`${set} Start=${start}`);
+					else if (group) skipped.push(`${set} in group ${group}`);
+					else if (hive.getDword(k, 'DelayedAutostart') === 1) skipped.push(`${set} already delayed`);
+					else {
+						w.setDword(cell, 'DelayedAutostart', 1);
+						done.push(set);
+					}
+				}
+				res.applied = done.length > 0;
+				res.detail = [done.length ? `DelayedAutostart=1 in ${done.join(',')}` : '', skipped.join(', ')].filter(Boolean).join('; ') || 'service not found';
+			} else if (edit.op === 'boot-helper') {
+				const { hive: sys } = openHive('SYSTEM');
+				const { hive: sw } = openHive('SOFTWARE');
+				// services that exist and auto-start become demand-start; the helper starts them
+				const groups = [];
+				const moved = [];
+				for (const g of edit.groups ?? []) {
+					const services = [];
+					for (const name of g.services) {
+						let found = false;
+						for (const set of controlSets(sys)) {
+							const k = `${set}\\Services\\${name}`;
+							if (sys.getDword(k, 'Start') !== 2) continue;
+							sys.setDword(k, 'Start', 3);
+							found = true;
+						}
+						if (found) {
+							services.push(name);
+							moved.push(name);
+						}
+					}
+					groups.push({ delayMs: g.delayMs, services });
+				}
+				const dll = buildBootHelperDll({ boostMs: edit.boostMs, groups });
+				const hostPath = edit.host.replace(/^%SystemRoot%/i, root);
+				const file = ntfs.ntfsLookup(vol, hostPath);
+				if (!file) throw new Error(`missing ${hostPath}`);
+				if (file.resident || file.compressed) throw new Error(`${hostPath} is resident or compressed`);
+				if (file.size < dll.length) throw new Error(`${hostPath} has ${file.size} bytes, the helper needs ${dll.length}`);
+				// keep the file length; the loader ignores the zeros after the image
+				const image = new Uint8Array(file.size);
+				image.set(dll);
+				const n = writeFileRanges(disk, vol, file, image, [{ offset: 0, length: file.size }]);
+				const winDir = sw.getString('Microsoft\\Windows NT\\CurrentVersion', 'SystemRoot');
+				if (!winDir) throw new Error('no SystemRoot in SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion');
+				const host = `${winDir}${hostPath.slice(root.length)}`;
+				const w = new HiveWriter(sw);
+				w.setString(w.ensureKey('Microsoft\\Windows\\CurrentVersion\\Run'), edit.runValue, `${winDir}\\system32\\rundll32.exe ${host},Run`);
+				res.applied = true;
+				res.detail = `${dll.length}-byte helper over ${hostPath} (${n} sectors), boost ${edit.boostMs} ms, demand start: ${moved.join(', ') || 'none'}`;
 			} else if (edit.op === 'reg-delete-value') {
 				const { hive } = openHive(edit.hive);
 				res.applied = hive.deleteValue(edit.key, edit.value);
@@ -131,11 +233,15 @@ export function applyStartupPlan(disk, plan, { log = () => {} } = {}) {
 		} catch (e) {
 			res.detail = `error: ${e.message}`;
 		}
-		log(`${res.applied ? 'ok  ' : 'skip'} ${edit.op} ${edit.service ?? edit.path ?? `${edit.hive}\\${edit.key}\\${edit.value}`}: ${res.detail}`);
+		log(`${res.applied ? 'ok  ' : 'skip'} ${edit.op} ${edit.service ?? edit.path ?? edit.host ?? `${edit.hive}\\${edit.key}\\${edit.value}`}: ${res.detail}`);
 		results.push(res);
 	}
 	for (const { hive, file, path } of hives.values()) {
 		if (hive.edits.length === 0) continue;
+		// a broken cell chain or key list stops the boot (or silently loses the hive), so a
+		// hive that fails the structural check is never written
+		const problems = checkHive(hive);
+		if (problems.length) throw new Error(`${path} failed the hive check after the edits, not written: ${problems.slice(0, 5).join('; ')}`);
 		const n = writeFileRanges(disk, vol, file, hive.bytes, hive.edits);
 		log(`wrote ${hive.edits.length} edits to ${path} (${n} sectors)`);
 	}
