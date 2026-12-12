@@ -6,11 +6,15 @@
 // offset and whose rectangle covers the whole screen is a desktop window candidate. The guest's
 // page tables are then found by searching RAM for the page table entry that maps that one known
 // address pair, which also gives the translation for every other window, title and class.
+// Windows 95, 98 and ME (32-bit USER heap) and Windows 3.1 (USER data segment) are found by a
+// desktop with no parent, owner or sibling and 16-bit window and client rectangles that cover
+// the screen. Windows 3.0 and earlier use another window layout and are not read yet.
 
-export type GuestWindowEra = 'nt4' | 'nt5.0' | 'nt5.1' | 'nt6.1';
+export type GuestWindowEra = 'nt4' | 'nt5.0' | 'nt5.1' | 'nt6.1' | 'win9x' | 'win16';
 
 export interface GuestPaging {
-	mode: 'pae' | 'x86';
+	// flat: linear is physical (Windows 3.x in real or standard mode)
+	mode: 'pae' | 'x86' | 'flat';
 	// PAE: physical address of the 32-byte PDPT; x86: physical address of the page directory
 	root: number;
 }
@@ -172,6 +176,12 @@ export interface GuestWindowRoot {
 	desktopPhys: number;
 	desktopVa: number;
 	paging: GuestPaging;
+	// Windows 9x and 3.x: linear base of the heap the 16- or 32-bit window links count from, and
+	// of the local heap that holds window text (-1 when not found); 0 and -1 on NT
+	heapBase: number;
+	textBase: number;
+	// Windows 9x and 3.x: linear base of USER's local atom table that names window classes
+	atomBase: number;
 	screenWidth: number;
 	screenHeight: number;
 }
@@ -236,6 +246,7 @@ function writeI32(ram: Uint8Array, off: number, val: number): void {
 export function translateGuestVa(ram: Uint8Array, paging: GuestPaging, va: number): number {
 	va >>>= 0;
 	const len = ram.length;
+	if (paging.mode === 'flat') return va < len ? va : -1;
 	if (paging.mode === 'x86') {
 		const pdeAt = paging.root + (va >>> 22) * 4;
 		if (pdeAt + 4 > len) return -1;
@@ -598,7 +609,10 @@ function walkWindows(
 
 function rootStats(ram: Uint8Array, root: GuestWindowRoot): WalkStats | null {
 	const stats: WalkStats = { windows: 0, visible: 0, titled: 0, badTitles: 0 };
-	const ok = walkWindows(ram, root, layoutFor(root.era), { children: false }, null, stats);
+	const small = smallLayoutFor(root.era);
+	const ok = small
+		? walkSmallWindows(ram, root, small, {}, null, stats)
+		: walkWindows(ram, root, layoutFor(root.era), { children: false }, null, stats);
 	return ok ? stats : null;
 }
 
@@ -610,6 +624,9 @@ function makeRoot(ram: Uint8Array, cand: DesktopCandidate, w: number, h: number)
 		desktopPhys: cand.phys,
 		desktopVa: cand.self,
 		paging,
+		heapBase: 0,
+		textBase: -1,
+		atomBase: -1,
 		screenWidth: w,
 		screenHeight: h,
 	};
@@ -619,6 +636,605 @@ function makeRoot(ram: Uint8Array, cand: DesktopCandidate, w: number, h: number)
 // field up to strName, so a layout that reads bad titles loses to the one that reads them.
 function scoreRoot(stats: WalkStats): number {
 	return stats.visible * 1000 + stats.titled * 10 + stats.windows - stats.badTitles * 100;
+}
+
+// Windows 9x and 3.x window objects. Windows 95, 98 and ME keep them in a 32-bit USER heap with
+// 32-bit heap offsets as links; Windows 3.1 keeps them in USER's 16-bit data segment with near
+// offsets (the HWND itself) as links. Rectangles are 16-bit. Window text sits in a separate
+// 16-bit local heap as fixed blocks, so a text field is the offset of the string there.
+interface SmallWndLayout {
+	era: 'win9x' | 'win16';
+	link: 2 | 4;
+	next: number;
+	child: number;
+	parent: number;
+	owner: number;
+	rcWindow: number;
+	rcClient: number;
+	flags: number;
+	style: number;
+	exStyle: number;
+	text: number;
+	// Windows 9x: the class atom sits in the window; Windows 3.1: a near pointer to the class
+	classAtom: number;
+	classPtr: number;
+	hwnd16: number;
+	// last active window field, the window itself for a desktop
+	self: number;
+}
+
+const WIN9X_LAYOUT: SmallWndLayout = {
+	era: 'win9x',
+	link: 4,
+	next: 0x00,
+	child: 0x04,
+	parent: 0x08,
+	owner: 0x0c,
+	rcWindow: 0x10,
+	rcClient: 0x18,
+	flags: 0x2c,
+	style: 0x30,
+	exStyle: 0x34,
+	text: 0x40,
+	classAtom: 0x56,
+	classPtr: -1,
+	hwnd16: 0x46,
+	self: 0x48,
+};
+
+const WIN16_LAYOUT: SmallWndLayout = {
+	era: 'win16',
+	link: 2,
+	next: 0x00,
+	child: 0x02,
+	parent: 0x04,
+	owner: 0x06,
+	rcWindow: 0x08,
+	rcClient: 0x10,
+	flags: 0x24,
+	style: 0x28,
+	exStyle: 0x2c,
+	text: 0x32,
+	classAtom: -1,
+	classPtr: 0x1c,
+	hwnd16: -1,
+	self: -1,
+};
+
+// linear address where Windows 9x maps the current page directory
+const WIN9X_PAGEDIR_VA = 0xffbfe000;
+
+// USER class objects in Windows 3.1 start with a near next pointer and the "NK" signature
+const WIN16_CLASS_MAGIC = 0x4b4e;
+
+function smallLayoutFor(era: GuestWindowEra): SmallWndLayout | null {
+	if (era === 'win9x') return WIN9X_LAYOUT;
+	if (era === 'win16') return WIN16_LAYOUT;
+	return null;
+}
+
+function readVirtU16(ram: Uint8Array, paging: GuestPaging, va: number): number | null {
+	const lo = translateGuestVa(ram, paging, va);
+	if (lo < 0) return null;
+	if ((va & 0xfff) !== 0xfff || paging.mode === 'flat') return lo + 1 < ram.length ? readU16(ram, lo) : null;
+	const hi = translateGuestVa(ram, paging, va + 1);
+	return hi < 0 ? null : ram[lo] | (ram[hi] << 8);
+}
+
+function readVirtI16(ram: Uint8Array, paging: GuestPaging, va: number): number {
+	const v = readVirtU16(ram, paging, va) ?? 0;
+	return v >= 0x8000 ? v - 0x10000 : v;
+}
+
+function readSmallLink(
+	ram: Uint8Array,
+	root: GuestWindowRoot,
+	layout: SmallWndLayout,
+	off: number,
+	field: number
+): number | null {
+	const va = (root.heapBase + off + field) >>> 0;
+	return layout.link === 4 ? readVirtU32(ram, root.paging, va) : readVirtU16(ram, root.paging, va);
+}
+
+// A fixed block in a Windows 16-bit local heap: the 4-byte arena header in front of the data
+// holds the previous arena offset with the busy bit and the next arena offset.
+function localHeapStringAt(ram: Uint8Array, paging: GuestPaging, base: number, off: number): string | null {
+	if (off < 8 || off > 0xfff0) return null;
+	const prev = readVirtU16(ram, paging, base + off - 4);
+	const next = readVirtU16(ram, paging, base + off - 2);
+	if (prev === null || next === null || !(prev & 1) || (prev & ~3) >= off - 4 || next <= off) return null;
+	if (next - off > 0x400) return null;
+	const s = readVirtAnsi(ram, paging, base + off);
+	if (s === null || s.length >= next - off) return null;
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 0x20 || c === 0x7f) return null;
+	}
+	return s;
+}
+
+// Linear address of the local heap holding window text, from the text offsets of a few windows:
+// the arena header in front of a candidate string must chain back to its neighbour, then every
+// other window's offset must land on a string block too.
+function findTextHeap(ram: Uint8Array, paging: GuestPaging, offsets: readonly number[]): number {
+	const uniq = Array.from(new Set(offsets.filter((o) => o >= 8 && o < 0xfff0)));
+	if (uniq.length === 0) return -1;
+	const t = uniq[0];
+	const need = Math.min(uniq.length, 4);
+	const end = Math.min(ram.length - 0x200, paging.mode === 'flat' ? 64 * 1024 * 1024 : ram.length);
+	let tried = 0;
+	for (let x = 8; x < end && tried < 16; x += 2) {
+		const c = ram[x];
+		if (c < 0x20 || c > 0x7e) continue;
+		const prev = readU16(ram, x - 4);
+		if (!(prev & 1)) continue;
+		const prevOff = prev & ~3;
+		if (prevOff >= t - 4) continue;
+		const next = readU16(ram, x - 2);
+		if (next <= t || next - t > 0x400) continue;
+		// the previous arena's next field points at this arena
+		const prevAt = x - 4 - (t - 4 - prevOff);
+		if (prevAt < 0 || ((prevAt ^ x) & ~0xfff) !== 0 || readU16(ram, prevAt + 2) !== t - 4) continue;
+		let len = 0;
+		while (len < next - t && ram[x + len] !== 0) len++;
+		if (len >= next - t) continue;
+		tried++;
+		const bases: number[] = [];
+		if (paging.mode === 'flat') {
+			bases.push(x - t);
+		} else {
+			const vas = linearAddressesOf(ram, paging, x, 8);
+			for (let i = 0; i < vas.length; i++) bases.push((vas[i] - t) >>> 0);
+		}
+		for (let b = 0; b < bases.length; b++) {
+			let good = 0;
+			for (let i = 0; i < uniq.length && good < need; i++) {
+				if (localHeapStringAt(ram, paging, bases[b], uniq[i]) !== null) good++;
+			}
+			if (good >= need) return bases[b];
+		}
+	}
+	return -1;
+}
+
+// Linear addresses that one known two-level page directory maps to pa, kernel half first.
+function linearAddressesOf(ram: Uint8Array, paging: GuestPaging, pa: number, limit: number): number[] {
+	const out: number[] = [];
+	if (paging.mode !== 'x86') return out;
+	const want = (pa & 0xfffff000) >>> 0;
+	for (let n = 0; n < 1024 && out.length < limit; n++) {
+		// walk the kernel half (directory entries 512..1023) before the user half
+		const j = (n + 512) & 0x3ff;
+		const pde = readU32(ram, paging.root + j * 4);
+		if (!(pde & 1)) continue;
+		if (pde & 0x80) {
+			const big = (pde & 0xffc00000) >>> 0;
+			if (pa >= big && pa < big + 0x400000) out.push(((j << 22) | (pa - big)) >>> 0);
+			continue;
+		}
+		const pt = (pde & 0xfffff000) >>> 0;
+		if (pt + 0x1000 > ram.length) continue;
+		for (let i = 0; i < 1024; i++) {
+			const pte = readU32(ram, pt + i * 4);
+			if (pte & 1 && (pte & 0xfffff000) >>> 0 === want) {
+				out.push(((j << 22) | (i << 12) | (pa & 0xfff)) >>> 0);
+				if (out.length >= limit) break;
+			}
+		}
+	}
+	return out;
+}
+
+// Every linear address the two-level page tables give the physical page of pa, kernel half
+// first; Windows 9x shares its system arenas between every page directory. The frame match
+// alone is weak (any dword with those bits matches), so callers verify what they get.
+function findX86MappingsOf(ram: Uint8Array, pa: number, limit: number): { va: number; paging: GuestPaging }[] {
+	const out: { va: number; paging: GuestPaging }[] = [];
+	if ((ram.byteOffset & 3) !== 0) return out;
+	const u32 = new Uint32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2);
+	const want = ((pa & 0xfffff000) | 1) >>> 0;
+	const pts = new Map<number, number>();
+	for (let k = 0; k < u32.length && pts.size < 1024; k++) {
+		if ((u32[k] & 0xfffff001) >>> 0 !== want) continue;
+		pts.set(((k << 2) & ~0xfff) >>> 0, k & 0x3ff);
+	}
+	if (pts.size === 0) return out;
+	const hi: { va: number; paging: GuestPaging }[] = [];
+	for (let k = 0; k < u32.length && hi.length + out.length < limit * 4; k++) {
+		const v = u32[k];
+		if (!(v & 1) || v & 0x80) continue;
+		const i = pts.get((v & 0xfffff000) >>> 0);
+		if (i === undefined) continue;
+		const pd = ((k << 2) & ~0xfff) >>> 0;
+		const va = (((k & 0x3ff) << 22) | (i << 12) | (pa & 0xfff)) >>> 0;
+		const paging: GuestPaging = { mode: 'x86', root: pd };
+		if (translateGuestVa(ram, paging, va) !== pa) continue;
+		(va >= 0x80000000 ? hi : out).push({ va, paging });
+	}
+	return hi.concat(out).slice(0, limit);
+}
+
+function atomName(ram: Uint8Array, paging: GuestPaging, tableBase: number, atom: number): string {
+	if (atom < 0xc000 || tableBase < 0) return atom ? `#${atom}` : '';
+	// a local atom handle is (atom & 0x3fff) << 2; the entry is { next, usage, length, chars }
+	const at = tableBase + ((atom & 0x3fff) << 2);
+	const len = readVirtU16(ram, paging, at + 4);
+	if (len === null) return `#${atom}`;
+	const n = len & 0xff;
+	let s = '';
+	for (let i = 0; i < n; i++) {
+		const pa = translateGuestVa(ram, paging, at + 5 + i);
+		if (pa < 0) return `#${atom}`;
+		const c = ram[pa];
+		if (c < 0x20 || c > 0x7e) return `#${atom}`;
+		s += String.fromCharCode(c);
+	}
+	return n > 0 ? s : `#${atom}`;
+}
+
+// Physical frame to the first linear page that maps it (kernel half first), for one page
+// directory; identity for flat memory.
+function reverseFrames(ram: Uint8Array, paging: GuestPaging): Map<number, number> {
+	const out = new Map<number, number>();
+	if (paging.mode !== 'x86') return out;
+	for (let n = 0; n < 1024; n++) {
+		const j = (n + 512) & 0x3ff;
+		const pde = readU32(ram, paging.root + j * 4);
+		if (!(pde & 1) || pde & 0x80) continue;
+		const pt = (pde & 0xfffff000) >>> 0;
+		if (pt + 0x1000 > ram.length) continue;
+		for (let i = 0; i < 1024; i++) {
+			const pte = readU32(ram, pt + i * 4);
+			if (!(pte & 1)) continue;
+			const f = (pte & 0xfffff000) >>> 0;
+			if (f < ram.length && !out.has(f)) out.set(f, ((j << 22) | (i << 12)) >>> 0);
+		}
+	}
+	return out;
+}
+
+function isAtomEntry(ram: Uint8Array, p: number): boolean {
+	const n = ram[p + 4];
+	if (n < 2 || n > 80 || p + 5 + n > ram.length) return false;
+	const usage = readU16(ram, p + 2);
+	if (usage === 0 || usage > 0x1000) return false;
+	for (let i = 0; i < n; i++) {
+		const c = ram[p + 5 + i];
+		if (c < 0x20 || c > 0x7e) return false;
+	}
+	return true;
+}
+
+// USER's local atom table: an atom is 0xC000 | (entry offset >> 2) and the entry is
+// { next, usage, length byte, name }. Every class atom in use must resolve to such an entry
+// from the same base.
+function findAtomTable(ram: Uint8Array, paging: GuestPaging, atoms: readonly number[]): number {
+	const uniq = Array.from(new Set(atoms.filter((a) => a >= 0xc000)));
+	if (uniq.length === 0) return -1;
+	// random text often passes the entry shape for a handful, so all but one atom must resolve
+	// (a window can outlive the class atom it was made with)
+	const need = uniq.length <= 4 ? uniq.length : uniq.length - 1;
+	const h0 = (uniq[0] & 0x3fff) << 2;
+	const rev = paging.mode === 'flat' ? null : reverseFrames(ram, paging);
+	const end = ram.length - 0x60;
+	for (let p = 0; p < end; p += 2) {
+		if (!isAtomEntry(ram, p)) continue;
+		let base: number;
+		if (rev) {
+			const page = rev.get((p & 0xfffff000) >>> 0);
+			if (page === undefined) continue;
+			base = (page + (p & 0xfff) - h0) >>> 0;
+		} else {
+			base = p - h0;
+			if (base < 0) continue;
+		}
+		let good = 0;
+		let bad = 0;
+		for (let i = 0; i < uniq.length && bad <= uniq.length - need; i++) {
+			const at = translateGuestVa(ram, paging, base + ((uniq[i] & 0x3fff) << 2));
+			if (at >= 0 && isAtomEntry(ram, at)) good++;
+			else bad++;
+		}
+		if (good >= need) return base;
+	}
+	return -1;
+}
+
+function walkSmallWindows(
+	ram: Uint8Array,
+	root: GuestWindowRoot,
+	layout: SmallWndLayout,
+	options: EnumerateGuestWindowsOptions,
+	out: GuestWindowInfo[] | null,
+	stats: WalkStats
+): boolean {
+	const paging = root.paging;
+	const seen = new Set<number>();
+	let foregroundFound = false;
+	const at = (off: number, field: number): number => (root.heapBase + off + field) >>> 0;
+	const hwndOf = (off: number): number => {
+		if (layout.hwnd16 < 0) return off;
+		const h = readVirtU16(ram, paging, at(off, layout.hwnd16));
+		return h ? h : off;
+	};
+
+	const visit = (first: number, parentOff: number, parentHwnd: number, depth: number): boolean => {
+		let off = first;
+		let z = 0;
+		while (off !== 0) {
+			if (seen.has(off) || seen.size >= MAX_WINDOWS) return false;
+			seen.add(off);
+			if (readSmallLink(ram, root, layout, off, layout.parent) !== parentOff) return false;
+			const style = (readVirtU32(ram, paging, at(off, layout.style)) ?? 0) | 0;
+			const exStyle = (readVirtU32(ram, paging, at(off, layout.exStyle)) ?? 0) | 0;
+			const flags = readVirtU32(ram, paging, at(off, layout.flags)) ?? 0;
+			const visible = (style & WS_VISIBLE) !== 0;
+			const hwnd = hwndOf(off);
+			stats.windows++;
+			if (visible) stats.visible++;
+			if (out && (!options.visibleOnly || visible)) {
+				let title = '';
+				const textOff = readVirtU16(ram, paging, at(off, layout.text)) ?? 0;
+				if (textOff !== 0 && root.textBase >= 0) {
+					title = localHeapStringAt(ram, paging, root.textBase, textOff) ?? '';
+				}
+				let className = '';
+				if (layout.classAtom >= 0) {
+					const atom = readVirtU16(ram, paging, at(off, layout.classAtom)) ?? 0;
+					className = atomName(ram, paging, root.atomBase, atom);
+				} else if (layout.classPtr >= 0) {
+					const cls = readVirtU16(ram, paging, at(off, layout.classPtr)) ?? 0;
+					if (cls !== 0 && readVirtU16(ram, paging, at(cls, 2)) === WIN16_CLASS_MAGIC) {
+						const atom = readVirtU16(ram, paging, at(cls, 4)) ?? 0;
+						className = atomName(ram, paging, root.atomBase, atom);
+					}
+				}
+				const rc = (field: number): number => readVirtI16(ram, paging, at(off, field));
+				const l = rc(layout.rcWindow);
+				const t = rc(layout.rcWindow + 2);
+				const r = rc(layout.rcWindow + 4);
+				const b = rc(layout.rcWindow + 6);
+				const cl = rc(layout.rcClient);
+				const ct = rc(layout.rcClient + 2);
+				const cr = rc(layout.rcClient + 4);
+				const cb = rc(layout.rcClient + 6);
+				const ownerOff = readSmallLink(ram, root, layout, off, layout.owner) ?? 0;
+				const active = (flags & STATE_FRAMEON) !== 0 && visible && !foregroundFound && depth === 0;
+				if (active) foregroundFound = true;
+				out.push({
+					hwnd,
+					parent: parentHwnd,
+					owner: ownerOff ? hwndOf(ownerOff) : 0,
+					x: l,
+					y: t,
+					width: r - l,
+					height: b - t,
+					clientX: cl,
+					clientY: ct,
+					clientWidth: cr - cl,
+					clientHeight: cb - ct,
+					zOrder: z,
+					depth,
+					visible,
+					minimized: (style & WS_MINIMIZE) !== 0,
+					maximized: (style & WS_MAXIMIZE) !== 0,
+					popup: (style & WS_POPUP) !== 0,
+					child: (style & WS_CHILD) !== 0,
+					active,
+					style,
+					exStyle,
+					title,
+					className,
+				});
+			}
+			if (options.children) {
+				const child = readSmallLink(ram, root, layout, off, layout.child);
+				if (child === null) return false;
+				if (child !== 0 && !visit(child, off, hwnd, depth + 1)) return false;
+			}
+			const next = readSmallLink(ram, root, layout, off, layout.next);
+			if (next === null) return false;
+			off = next;
+			z++;
+		}
+		return true;
+	};
+	const deskOff = root.desktopVa;
+	const first = readSmallLink(ram, root, layout, deskOff, layout.child);
+	if (first === null) return false;
+	return visit(first, deskOff, hwndOf(deskOff), 0);
+}
+
+function isSmallDesktopAt(ram: Uint8Array, layout: SmallWndLayout, phys: number, w: number, h: number): boolean {
+	if (phys < 0 || phys + 0x60 > ram.length) return false;
+	if (paging4kCrosses(phys, layout)) return false;
+	const rd = layout.link === 4 ? readU32 : readU16;
+	if (rd(ram, phys + layout.next) !== 0 || rd(ram, phys + layout.parent) !== 0 || rd(ram, phys + layout.owner) !== 0)
+		return false;
+	if (rd(ram, phys + layout.child) === 0) return false;
+	if (!(readU32(ram, phys + layout.style) & WS_VISIBLE)) return false;
+	for (const rc of [layout.rcWindow, layout.rcClient]) {
+		if (readU16(ram, phys + rc) !== 0 || readU16(ram, phys + rc + 2) !== 0) return false;
+		if (readU16(ram, phys + rc + 4) !== w || readU16(ram, phys + rc + 6) !== h) return false;
+	}
+	return true;
+}
+
+function paging4kCrosses(phys: number, layout: SmallWndLayout): boolean {
+	return layout.link === 4 && (phys & 0xfff) + 0x60 > 0x1000;
+}
+
+// Windows 9x: the desktop's last active field is its own heap offset, which shares the page
+// offset of its physical address since the heap starts on a page; its linear address comes from
+// the page tables that map that page.
+function makeWin9xRoot(ram: Uint8Array, phys: number, w: number, h: number): GuestWindowRoot | null {
+	const self = readU32(ram, phys + WIN9X_LAYOUT.self);
+	if (self === 0 || self >= 0x01000000 || ((self ^ phys) & 0xfff) !== 0) return null;
+	// USER's 32-bit heap lives in the shared arena (0x80000000 to 0xBFFFFFFF). A page table page
+	// read as a directory can also give a walkable but wrong mapping, so the directory must also
+	// map itself at 0xFFBFE000 as the Windows 9x memory manager does.
+	const maps = findX86MappingsOf(ram, phys, 64).filter(
+		(m) =>
+			m.va >= 0x80000000 &&
+			m.va < 0xc0000000 &&
+			translateGuestVa(ram, m.paging, WIN9X_PAGEDIR_VA) === m.paging.root
+	);
+	for (let i = 0; i < maps.length; i++) {
+		const root: GuestWindowRoot = {
+			era: 'win9x',
+			desktopPhys: phys,
+			desktopVa: self,
+			paging: maps[i].paging,
+			heapBase: (maps[i].va - self) >>> 0,
+			textBase: -1,
+			atomBase: -1,
+			screenWidth: w,
+			screenHeight: h,
+		};
+		const stats: WalkStats = { windows: 0, visible: 0, titled: 0, badTitles: 0 };
+		if (walkSmallWindows(ram, root, WIN9X_LAYOUT, {}, null, stats) && stats.windows > 0) return root;
+	}
+	return null;
+}
+
+// Windows 3.1: the desktop HWND is its offset in USER's data segment, and its first child's
+// parent field holds that same offset, which fixes the segment base.
+function makeWin16Root(ram: Uint8Array, phys: number, w: number, h: number): GuestWindowRoot | null {
+	const child = readU16(ram, phys + WIN16_LAYOUT.child);
+	for (let hwnd = 2; hwnd < 0x10000; hwnd += 2) {
+		const base = phys - hwnd;
+		if (base < 0) break;
+		const c = base + child;
+		if (c + 0x40 > ram.length || readU16(ram, c + WIN16_LAYOUT.parent) !== hwnd) continue;
+		const root: GuestWindowRoot = {
+			era: 'win16',
+			desktopPhys: phys,
+			desktopVa: hwnd,
+			paging: { mode: 'flat', root: 0 },
+			heapBase: base,
+			textBase: -1,
+			atomBase: base,
+			screenWidth: w,
+			screenHeight: h,
+		};
+		const stats: WalkStats = { windows: 0, visible: 0, titled: 0, badTitles: 0 };
+		if (walkSmallWindows(ram, root, WIN16_LAYOUT, { children: true }, null, stats) && stats.windows > 1)
+			return root;
+	}
+	return null;
+}
+
+function attachTextHeap(ram: Uint8Array, root: GuestWindowRoot): void {
+	const layout = smallLayoutFor(root.era);
+	if (!layout) return;
+	const offsets: number[] = [];
+	const atoms: number[] = [];
+	const seen = new Set<number>();
+	const collect = (off: number, depth: number): void => {
+		let cur = off;
+		while (cur !== 0 && !seen.has(cur) && seen.size < MAX_WINDOWS) {
+			seen.add(cur);
+			const t = readVirtU16(ram, root.paging, (root.heapBase + cur + layout.text) >>> 0) ?? 0;
+			if (t !== 0) offsets.push(t);
+			if (layout.classAtom >= 0) {
+				const a = readVirtU16(ram, root.paging, (root.heapBase + cur + layout.classAtom) >>> 0) ?? 0;
+				if (a) atoms.push(a);
+			}
+			if (depth < 8) {
+				const c = readSmallLink(ram, root, layout, cur, layout.child) ?? 0;
+				if (c) collect(c, depth + 1);
+			}
+			cur = readSmallLink(ram, root, layout, cur, layout.next) ?? 0;
+		}
+	};
+	collect(readSmallLink(ram, root, layout, root.desktopVa, layout.child) ?? 0, 0);
+	root.textBase = findTextHeap(ram, root.paging, offsets);
+	if (root.era === 'win9x') root.atomBase = findAtomTable(ram, root.paging, atoms);
+}
+
+// One pass for the 16-bit (0, 0, w, h) window and client rectangles of a 9x or 3.x desktop.
+function scanSmallDesktops(ram: Uint8Array, w: number, h: number): GuestWindowRoot | null {
+	const end = ram.length - 0x60;
+	const wh = ((h << 16) | w) >>> 0;
+	for (let x = 0x20; x < end; x += 2) {
+		if (
+			readU16(ram, x + 4) !== w ||
+			readU16(ram, x + 6) !== h ||
+			readU16(ram, x) !== 0 ||
+			readU16(ram, x + 2) !== 0
+		)
+			continue;
+		if (readU32(ram, x + 8) !== 0 || readU32(ram, x + 12) !== wh) continue;
+		const p9x = x - WIN9X_LAYOUT.rcWindow;
+		if ((p9x & 3) === 0 && isSmallDesktopAt(ram, WIN9X_LAYOUT, p9x, w, h)) {
+			const root = makeWin9xRoot(ram, p9x, w, h);
+			if (root) return root;
+		}
+		const p16 = x - WIN16_LAYOUT.rcWindow;
+		if (isSmallDesktopAt(ram, WIN16_LAYOUT, p16, w, h)) {
+			const root = makeWin16Root(ram, p16, w, h);
+			if (root) return root;
+		}
+	}
+	return null;
+}
+
+function validateSmallRoot(ram: Uint8Array, root: GuestWindowRoot, w: number, h: number): boolean {
+	const layout = smallLayoutFor(root.era);
+	if (!layout || !isSmallDesktopAt(ram, layout, root.desktopPhys, w, h)) return false;
+	return translateGuestVa(ram, root.paging, root.heapBase + root.desktopVa) === root.desktopPhys;
+}
+
+// Windows 9x and 3.x desktops of stock vibeDOS snapshots (USER heap and text heap included).
+type KnownSmallDesktop = Omit<GuestWindowRoot, 'screenWidth' | 'screenHeight'>;
+const KNOWN_SMALL_DESKTOPS: readonly KnownSmallDesktop[] = [
+	{
+		// Windows 3.1
+		era: 'win16',
+		desktopPhys: 0x00055a8c,
+		desktopVa: 0x0e8c,
+		paging: { mode: 'flat', root: 0 },
+		heapBase: 0x00054c00,
+		textBase: 0x0004cae0,
+		atomBase: 0x00054c00,
+	},
+	{
+		// Windows 95
+		era: 'win9x',
+		desktopPhys: 0x0129e4cc,
+		desktopVa: 0x000204cc,
+		paging: { mode: 'x86', root: 0x006b0000 },
+		heapBase: 0x81e40000,
+		textBase: 0x802bd7a0,
+		atomBase: 0x802ac9a0,
+	},
+	{
+		// Windows 98 SE
+		era: 'win9x',
+		desktopPhys: 0x0053750c,
+		desktopVa: 0x0002050c,
+		paging: { mode: 'x86', root: 0x007e8000 },
+		heapBase: 0x81f86000,
+		textBase: 0x803d5740,
+		atomBase: 0x803ca4a0,
+	},
+	{
+		// Windows ME
+		era: 'win9x',
+		desktopPhys: 0x01ef750c,
+		desktopVa: 0x0002050c,
+		paging: { mode: 'x86', root: 0x005e2000 },
+		heapBase: 0x82149000,
+		textBase: 0x806ac560,
+		atomBase: 0x80587560,
+	},
+];
+
+// The text heap moves when USER grows its segment; a stale base reads no titles at all.
+function textBaseStillValid(ram: Uint8Array, root: GuestWindowRoot): boolean {
+	const list = enumerateGuestWindows(ram, root, { children: true });
+	return list !== null && list.some((w) => w.title !== '');
 }
 
 export interface DetectGuestWindowsOptions {
@@ -649,10 +1265,21 @@ export function detectGuestWindows(
 			desktopPhys: k.wnd,
 			desktopVa: self,
 			paging: k.paging,
+			heapBase: 0,
+			textBase: -1,
+			atomBase: -1,
 			screenWidth: w,
 			screenHeight: h,
 		};
 		if (rootStats(ram, root)) return root;
+	}
+
+	for (let i = 0; i < KNOWN_SMALL_DESKTOPS.length && !options.skipKnown; i++) {
+		const k = KNOWN_SMALL_DESKTOPS[i];
+		const root: GuestWindowRoot = { ...k, paging: { ...k.paging }, screenWidth: w, screenHeight: h };
+		if (!validateSmallRoot(ram, root, w, h) || !rootStats(ram, root)) continue;
+		if (root.textBase >= 0 && !textBaseStillValid(ram, root)) attachTextHeap(ram, root);
+		return root;
 	}
 
 	if (ram.length > LARGE_RAM_BYTES && !options.allowLargeScan) return null;
@@ -671,6 +1298,9 @@ export function detectGuestWindows(
 				desktopPhys: cand.phys,
 				desktopVa: cand.self,
 				paging: lastPaging,
+				heapBase: 0,
+				textBase: -1,
+				atomBase: -1,
 				screenWidth: w,
 				screenHeight: h,
 			};
@@ -687,10 +1317,14 @@ export function detectGuestWindows(
 			best = root;
 		}
 	}
-	return best;
+	if (best) return best;
+	const small = scanSmallDesktops(ram, w, h);
+	if (small) attachTextHeap(ram, small);
+	return small;
 }
 
 function validateRoot(ram: Uint8Array, root: GuestWindowRoot, w: number, h: number): boolean {
+	if (smallLayoutFor(root.era)) return validateSmallRoot(ram, root, w, h);
 	const layout = layoutFor(root.era);
 	if (!isDesktopAt(ram, layout, root.desktopPhys, w, h)) return false;
 	return translateGuestVa(ram, root.paging, root.desktopVa) === root.desktopPhys;
@@ -705,7 +1339,11 @@ export function enumerateGuestWindows(
 	const stats: WalkStats = { windows: 0, visible: 0, titled: 0, badTitles: 0 };
 	// a list caught mid-update (the guest links a window while we walk) reads as broken; the
 	// caller keeps its previous list for that frame
-	if (!walkWindows(ram, root, layoutFor(root.era), options, out, stats)) return null;
+	const small = smallLayoutFor(root.era);
+	const ok = small
+		? walkSmallWindows(ram, root, small, options, out, stats)
+		: walkWindows(ram, root, layoutFor(root.era), options, out, stats);
+	if (!ok) return null;
 	return out;
 }
 
@@ -715,6 +1353,7 @@ export function enumerateGuestWindows(
 // raises the count again. Returns the number of queues written, or -1 where the layout has no
 // verified queue offset.
 export function hideGuestCursor(ram: Uint8Array, root: GuestWindowRoot): number {
+	if (smallLayoutFor(root.era)) return -1;
 	const layout = layoutFor(root.era);
 	if (layout.qCursorLevel < 0) return -1;
 	const paging = root.paging;

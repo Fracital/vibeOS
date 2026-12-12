@@ -15,9 +15,8 @@ registerHooks({
 	},
 });
 
-const { GuestWindowSync, detectGuestWindows, enumerateGuestWindows, hideGuestCursor, translateGuestVa } = await import(
-	'./guestWindowSync.ts'
-);
+const { GuestWindowSync, detectGuestWindows, enumerateGuestWindows, hideGuestCursor, translateGuestVa } =
+	await import('./guestWindowSync.ts');
 const { VibeDosMachine, inspectVibeDosSnapshot } = await import('./vibeDos.ts');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -119,6 +118,61 @@ test('Windows NT 4.0: the Winlogon desktop list', (t) => {
 	assert.equal(logon.className, '#32770');
 	assert.deepEqual([logon.x, logon.y, logon.width, logon.height], [319, 183, 386, 217]);
 });
+
+test('Windows 3.1: Program Manager and its MDI groups', (t) => {
+	const vm = loadSnapshotMachine('win31');
+	if (!vm) return t.skip('win31 state not present');
+	const ram = vm.memory.ram;
+	for (const skipKnown of [false, true]) {
+		const root = detectGuestWindows(ram, 1024, 768, { skipKnown });
+		assert.ok(root, `detect skipKnown=${skipKnown}`);
+		assert.equal(root.era, 'win16');
+		const all = enumerateGuestWindows(ram, root, { children: true });
+		const progman = all.find((w) => w.className === 'Progman');
+		assert.ok(progman);
+		assert.equal(progman.title, 'Program Manager');
+		assert.equal(progman.active, true);
+		assert.deepEqual([progman.x, progman.y, progman.width, progman.height], [68, 48, 512, 336]);
+		const groups = all.filter((w) => w.className === 'PMGroup').map((w) => w.title);
+		assert.deepEqual(groups, ['Main', 'Applications', 'StartUp', 'Games', 'Accessories']);
+		const main = all.find((w) => w.title === 'Main');
+		assert.deepEqual([main.x, main.y, main.width, main.height], [72, 90, 416, 202]);
+		assert.equal(
+			all.filter((w) => w.title !== 'Main' && w.className === 'PMGroup').every((w) => w.minimized),
+			true
+		);
+	}
+});
+
+for (const [name, w, h] of [
+	['win95', 1024, 768],
+	['win98', 640, 480],
+	['winme', 640, 480],
+]) {
+	test(`${name}: taskbar, clock and Program Manager`, (t) => {
+		const vm = loadSnapshotMachine(name);
+		if (!vm) return t.skip(`${name} state not present`);
+		const ram = vm.memory.ram;
+		for (const skipKnown of [false, true]) {
+			const root = detectGuestWindows(ram, w, h, { skipKnown });
+			assert.ok(root, `detect skipKnown=${skipKnown}`);
+			assert.equal(root.era, 'win9x');
+			const top = enumerateGuestWindows(ram, root, { visibleOnly: true });
+			const classes = top.map((x) => x.className);
+			assert.ok(classes.includes('Shell_TrayWnd'), classes.join(','));
+			const progman = top[top.length - 1];
+			assert.equal(progman.className, 'Progman');
+			assert.equal(progman.title, 'Program Manager');
+			assert.deepEqual([progman.x, progman.y, progman.width, progman.height], [0, 0, w, h]);
+			const tray = top.find((x) => x.className === 'Shell_TrayWnd');
+			assert.deepEqual([tray.x, tray.y, tray.width, tray.height], [-2, h - 28, w + 4, 30]);
+			const all = enumerateGuestWindows(ram, root, { children: true });
+			const clock = all.find((x) => x.className === 'TrayClockWClass');
+			assert.ok(clock && /\d:\d\d [AP]M/.test(clock.title), clock && clock.title);
+			assert.equal(hideGuestCursor(ram, root), -1);
+		}
+	});
+}
 
 test('GuestWindowSync keeps the root while it validates and drops it on a mode change', (t) => {
 	const vm = loadSnapshotMachine('winxp');
