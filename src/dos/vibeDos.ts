@@ -900,6 +900,8 @@ export class VibeDosMachine {
 			}
 		}
 		this.inPortMouse.tick();
+		this.serialMouse.tick();
+		this.memory.tick8042();
 		let anyInlineApActive = false;
 		for (let i = externalCount; i < this.apCpus.length; i++) {
 			if (!this.apCpus[i].halted && !this.apCpus[i].terminated) {

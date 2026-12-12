@@ -250,7 +250,7 @@ export class VibeRustSession implements VmSession {
 	private syncHostDomCursor(active: boolean): void {
 		this.hostDomCursorActive = active;
 		if (this.worker) this.send({ type: 'hostDomCursor', active });
-		if (active && this.config.osFamily !== 'dos') {
+		if (active && this.config.osFamily !== 'dos' && !this.cursor.hasKnownCursor()) {
 			const set = this.lastCursorSet ?? this.defaultCursorSet();
 			if (set) this.cursor.shape(set, this.lastCursorName || 'arrow', false);
 		}
@@ -540,17 +540,21 @@ export class VibeRustSession implements VmSession {
 			return { x: ((ev.clientX - rect.left) * this.width) / rect.width, y: ((ev.clientY - rect.top) * this.height) / rect.height };
 		};
 		const live = (): boolean => this.mouseEnabled && Boolean(this.worker) && this.running && !this.paused;
-		const onMove = (ev: PointerEvent | MouseEvent): void => {
+		const sendLockedMove = (ev: MouseEvent): void => {
+			if (!live() || !this.canvas || document.pointerLockElement !== this.canvas) return;
+			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
+			const rect = this.canvas.getBoundingClientRect();
+			const sx = rect.width > 0 ? this.width / rect.width : 1;
+			const sy = rect.height > 0 ? this.height / rect.height : 1;
+			const dx = ev.movementX * sx;
+			const dy = ev.movementY * sy;
+			if (dx !== 0 || dy !== 0) this.send({ type: 'mouse', dx, dy, buttons: this.buttons });
+		};
+		const onMove = (ev: PointerEvent): void => {
 			if (!live() || !this.canvas) return;
-			if (document.pointerLockElement === this.canvas) {
-				const rect = this.canvas.getBoundingClientRect();
-				const sx = rect.width > 0 ? this.width / rect.width : 1;
-				const sy = rect.height > 0 ? this.height / rect.height : 1;
-				const dx = Math.round(ev.movementX * sx);
-				const dy = Math.round(ev.movementY * sy);
-				if (dx || dy) this.send({ type: 'mouse', dx, dy, buttons: this.buttons });
-				return;
-			}
+			// Under Pointer Lock, document mousemove handles relative motion exclusively so we never double-inject.
+			if (document.pointerLockElement === this.canvas) return;
+			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
 			const p = guestXY(ev);
 			if (p) this.send({ type: 'pointer', x: p.x, y: p.y, buttons: this.buttons });
 		};
@@ -559,10 +563,21 @@ export class VibeRustSession implements VmSession {
 			// PointerEvent.buttons has the PS/2 bit order already: 1 left, 2 right, 4 middle
 			this.buttons = ev.buttons & 7;
 			// keep receiving moves while a button is held outside the canvas (window drags)
-			if (ev.type === 'pointerdown') canvas.setPointerCapture?.(ev.pointerId);
+			if (ev.type === 'pointerdown' && document.pointerLockElement !== this.canvas) {
+				try {
+					canvas.setPointerCapture?.(ev.pointerId);
+				} catch {
+					// Ignore synthetic or non-capturable pointer events so the click is still delivered.
+				}
+			}
 			const p = document.pointerLockElement === this.canvas ? null : guestXY(ev);
 			if (p) this.send({ type: 'pointer', x: p.x, y: p.y, buttons: this.buttons });
 			else this.send({ type: 'mouseButton', buttons: this.buttons });
+		};
+		const releaseButtons = (): void => {
+			if (this.buttons === 0) return;
+			this.buttons = 0;
+			if (live()) this.send({ type: 'mouseButton', buttons: 0 });
 		};
 		const onWheel = (ev: WheelEvent): void => {
 			if (!live()) return;
@@ -576,17 +591,16 @@ export class VibeRustSession implements VmSession {
 		canvas.addEventListener('pointermove', onMove);
 		canvas.addEventListener('pointerdown', onButtons);
 		canvas.addEventListener('pointerup', onButtons);
+		canvas.addEventListener('pointercancel', releaseButtons);
 		canvas.addEventListener('wheel', onWheel, { passive: false });
 		canvas.addEventListener('contextmenu', onContext);
-		const lockedMove = (ev: MouseEvent): void => {
-			if (document.pointerLockElement === this.canvas) onMove(ev);
-		};
 		const onPointerLockChange = (): void => {
 			const locked = Boolean(this.canvas) && document.pointerLockElement === this.canvas;
 			this.syncHostDomCursor(!locked);
 		};
-		document.addEventListener('mousemove', lockedMove);
+		document.addEventListener('mousemove', sendLockedMove);
 		document.addEventListener('pointerlockchange', onPointerLockChange);
+		window.addEventListener('blur', releaseButtons);
 		const cv = canvas;
 		this.cleanup.push(() => {
 			container.removeEventListener('keydown', keydown);
@@ -594,10 +608,12 @@ export class VibeRustSession implements VmSession {
 			cv.removeEventListener('pointermove', onMove);
 			cv.removeEventListener('pointerdown', onButtons);
 			cv.removeEventListener('pointerup', onButtons);
+			cv.removeEventListener('pointercancel', releaseButtons);
 			cv.removeEventListener('wheel', onWheel);
 			cv.removeEventListener('contextmenu', onContext);
-			document.removeEventListener('mousemove', lockedMove);
+			document.removeEventListener('mousemove', sendLockedMove);
 			document.removeEventListener('pointerlockchange', onPointerLockChange);
+			window.removeEventListener('blur', releaseButtons);
 		});
 	}
 
@@ -757,7 +773,30 @@ export class VibeRustSession implements VmSession {
 
 	lockMouse(): void {
 		if (this.fb) return this.fb.lockMouse();
-		void this.canvas?.requestPointerLock?.();
+		const canvas = this.canvas;
+		if (!canvas || typeof canvas.requestPointerLock !== 'function') return;
+		if (document.pointerLockElement === canvas) return;
+		try {
+			const req = canvas.requestPointerLock as (options?: { unadjustedMovement?: boolean }) => Promise<void> | void;
+			const res = req.call(canvas, { unadjustedMovement: true });
+			if (res && typeof res.catch === 'function') {
+				res.catch(() => {
+					try {
+						const fallback = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+						if (fallback && typeof fallback.catch === 'function') fallback.catch(() => undefined);
+					} catch {
+						// Pointer lock is optional; host-DOM pointer moves keep working without it.
+					}
+				});
+			}
+		} catch {
+			try {
+				const fallback = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+				if (fallback && typeof fallback.catch === 'function') fallback.catch(() => undefined);
+			} catch {
+				// Pointer lock is optional; host-DOM pointer moves keep working without it.
+			}
+		}
 	}
 
 	unlockMouse(): void {

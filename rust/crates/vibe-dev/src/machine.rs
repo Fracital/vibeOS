@@ -77,6 +77,8 @@ pub struct Hw {
 	pub vmm_dev: VBoxVmmDev,
 	/// Nanosecond accumulator for 1 kHz UHCI frame processing.
 	usb_frame_ns: u64,
+	/// Nanosecond accumulator for periodic 8042 IRQ1/IRQ12 watchdog re-arming.
+	kbd_watchdog_ns: u64,
 	/// Interrupt events the devices above raised, routed by service().
 	pub irq: IrqSink,
 	/// Guest time in nanoseconds (the ACPI PM clock and DevCtx::now_ns).
@@ -405,6 +407,20 @@ impl Hw {
 			let isr = self.chip.pic[0].isr;
 			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.inport_mouse.tick_with_isr(&mut ctx, isr);
+		}
+		if self.serial_mouse.is_listening() && self.serial_mouse.has_pending_packet() {
+			let isr = self.chip.pic[0].isr;
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.serial_mouse.tick_with_isr(&mut ctx, isr);
+		}
+		if self.chip.kbd_queue_len().0 > 0 {
+			self.kbd_watchdog_ns = self.kbd_watchdog_ns.saturating_add(ns);
+			if self.kbd_watchdog_ns >= 10_000_000 {
+				self.kbd_watchdog_ns %= 10_000_000;
+				self.chip.tick_8042();
+			}
+		} else {
+			self.kbd_watchdog_ns = 0;
 		}
 		if self.usb_tablet.is_running() {
 			self.usb_frame_ns = self.usb_frame_ns.saturating_add(ns);
@@ -1128,6 +1144,7 @@ impl Machine {
 			usb_tablet,
 			vmm_dev,
 			usb_frame_ns: 0,
+			kbd_watchdog_ns: 0,
 			irq: IrqSink::default(),
 			now_ns: 0,
 			wake: false,

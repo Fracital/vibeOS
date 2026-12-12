@@ -109,9 +109,27 @@ export class SerialMouse implements IoPortHandler {
 
 	private enqueuePacket(b0: number, b1: number, b2: number): void {
 		while (this.rxQueue.length + 3 > MAX_RX_QUEUE) {
-			this.rxQueue.splice(0, 3);
+			// Preserve any partial in-flight 3-byte packet (or 'M' byte) at the front plus the
+			// next byte visible to LSR polling, and drop the oldest complete queued packet.
+			const rem = this.rxQueue.length % 3;
+			const skip = rem > 0 ? rem : 3;
+			if (this.rxQueue.length >= skip + 3) {
+				this.rxQueue.splice(skip, 3);
+			} else {
+				break;
+			}
 		}
 		this.rxQueue.push(b0 & 0xFF, b1 & 0xFF, b2 & 0xFF);
+	}
+
+	tick(): void {
+		if (!this.memory || !this.isListening() || this.rxQueue.length === 0 || (this.mcr & 0x08) === 0) {
+			return;
+		}
+		if (this.irq < 8 && (this.memory.picMaster.isr & (1 << this.irq)) !== 0) {
+			return;
+		}
+		this.memory.raiseIrq(this.irq);
 	}
 
 	private updateIrq(): void {
@@ -259,6 +277,7 @@ export class SerialMouse implements IoPortHandler {
 				// FCR (FIFO Control Register)
 				if (v & 0x02) {
 					this.rxQueue.length = 0;
+					this.updateIrq();
 				}
 				return;
 			case 3:

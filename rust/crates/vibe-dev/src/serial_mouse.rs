@@ -170,9 +170,28 @@ impl SerialMouse {
 
 	fn enqueue_packet(&mut self, b0: u8, b1: u8, b2: u8) {
 		while self.rx.len() + 3 > MAX_RX_QUEUE {
-			self.rx.drain(..3.min(self.rx.len()));
+			// Preserve any partial in-flight 3-byte packet (or 'M' byte) at the front plus the
+			// next byte already visible to LSR polling, and drop the oldest complete queued packet.
+			let rem = self.rx.len() % 3;
+			let skip = if rem > 0 { rem } else { 3 };
+			if self.rx.len() >= skip + 3 {
+				self.rx.drain(skip..skip + 3);
+			} else {
+				break;
+			}
 		}
 		self.rx.extend([b0, b1, b2]);
+	}
+
+	/// Re-raises IRQ 4 while unread RX bytes remain and the previous ISR is not in service.
+	pub fn tick_with_isr(&mut self, ctx: &mut DevCtx, pic_master_isr: u8) {
+		if !self.is_listening() || self.rx.is_empty() || self.mcr & 0x08 == 0 {
+			return;
+		}
+		if self.irq < 8 && pic_master_isr & (1 << self.irq) != 0 {
+			return;
+		}
+		ctx.irq.raise(self.irq);
 	}
 
 	/// OUT2 (MCR bit 3) gates the UART interrupt output to the PIC on PC hardware.
@@ -285,6 +304,7 @@ impl SerialMouse {
 			2 => {
 				if v & 2 != 0 {
 					self.rx.clear();
+					self.update_irq(ctx);
 				}
 			}
 			3 => self.lcr = v,

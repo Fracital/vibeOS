@@ -513,6 +513,64 @@ impl Chipset {
 		}
 	}
 
+	/// Re-arms IRQ 1 or IRQ 12 when an unread byte sits at the head of the 8042 output buffer.
+	/// In APIC mode (both 8259 PICs masked), legacy PIC IRR bits stay latched forever, so this
+	/// pulses the I/O APIC line whenever an unread byte is still waiting.
+	pub fn tick_8042(&mut self) {
+		let Some(head) = self.kbd_queue.front().copied() else {
+			return;
+		};
+		let apic_mode = self.fully_masked();
+		if head.aux {
+			if self.aux_irq_deliverable() && (apic_mode || (self.pic[1].irr & 0x10 == 0 && self.pic[1].isr & 0x10 == 0)) {
+				self.raise_8042(true);
+			}
+		} else if self.kbd_irq_deliverable() && (apic_mode || (self.pic[0].irr & 2 == 0 && self.pic[0].isr & 2 == 0)) {
+			self.raise_8042(false);
+		}
+	}
+
+	fn aux_byte_count(&self) -> usize {
+		self.kbd_queue.iter().filter(|e| e.aux).count()
+	}
+
+	/// Drops one complete `pkt_len`-byte PS/2 mouse packet from `kbd_queue` without disturbing
+	/// `kbd_queue[0]`, any partial in-flight packet being read by the guest, or keyboard bytes.
+	fn evict_oldest_aux_packet(&mut self, pkt_len: usize) -> bool {
+		let aux_count = self.aux_byte_count();
+		let rem = aux_count % pkt_len;
+		let skip = if rem > 0 { rem } else { pkt_len };
+		if aux_count < skip + pkt_len {
+			return false;
+		}
+		let mut seen_aux = 0usize;
+		let mut dropped = 0usize;
+		self.kbd_queue.retain(|e| {
+			if !e.aux {
+				return true;
+			}
+			let idx = seen_aux;
+			seen_aux += 1;
+			if idx >= skip && dropped < pkt_len {
+				dropped += 1;
+				false
+			} else {
+				true
+			}
+		});
+		dropped == pkt_len
+	}
+
+	fn make_aux_room(&mut self, pkt_len: usize) {
+		// Both caps are multiples of 12 (divisible by both 3-byte and 4-byte PS/2 packets).
+		let limit = if self.aux_irq_deliverable() { 4092 } else { 48 };
+		while self.aux_byte_count() + pkt_len > limit {
+			if !self.evict_oldest_aux_packet(pkt_len) {
+				break;
+			}
+		}
+	}
+
 	fn enqueue(&mut self, byte: u8, aux: bool) {
 		let e = KbdEntry { byte, aux };
 		if self.kbd_queue.is_empty() {
@@ -520,11 +578,12 @@ impl Chipset {
 			self.raise_8042(aux);
 			return;
 		}
+		let apic_mode = self.fully_masked();
 		if !aux && !self.aux_irq_deliverable() {
 			// keyboard bytes must not starve behind aux bytes nobody reads
 			let idx = self.kbd_queue.iter().position(|q| q.aux).unwrap_or(self.kbd_queue.len());
 			self.kbd_queue.insert(idx, e);
-			if idx == 0 || (self.pic[0].irr & 2 == 0 && self.pic[0].isr & 2 == 0) {
+			if idx == 0 || apic_mode || (self.pic[0].irr & 2 == 0 && self.pic[0].isr & 2 == 0) {
 				self.raise_8042(false);
 			}
 			return;
@@ -532,16 +591,16 @@ impl Chipset {
 		if aux && !self.kbd_irq_deliverable() {
 			let idx = self.kbd_queue.iter().position(|q| !q.aux).unwrap_or(self.kbd_queue.len());
 			self.kbd_queue.insert(idx, e);
-			if idx == 0 || (self.pic[1].irr & 0x10 == 0 && self.pic[1].isr & 0x10 == 0) {
+			if idx == 0 || apic_mode || (self.pic[1].irr & 0x10 == 0 && self.pic[1].isr & 0x10 == 0) {
 				self.raise_8042(true);
 			}
 			return;
 		}
 		self.kbd_queue.push_back(e);
 		let head_aux = self.kbd_queue[0].aux;
-		if !aux && !head_aux && self.pic[0].irr & 2 == 0 && self.pic[0].isr & 2 == 0 {
+		if !aux && !head_aux && (apic_mode || (self.pic[0].irr & 2 == 0 && self.pic[0].isr & 2 == 0)) {
 			self.raise_8042(false);
-		} else if aux && head_aux && self.pic[1].irr & 0x10 == 0 && self.pic[1].isr & 0x10 == 0 {
+		} else if aux && head_aux && (apic_mode || (self.pic[1].irr & 0x10 == 0 && self.pic[1].isr & 0x10 == 0)) {
 			self.raise_8042(true);
 		}
 	}
@@ -558,6 +617,7 @@ impl Chipset {
 		if !self.aux_enabled || !self.aux_reporting {
 			return;
 		}
+		let pkt_len = if self.aux_device_id == 3 { 4 } else { 3 };
 		let (mut rx, mut ry) = (dx, dy);
 		loop {
 			let sx = rx.clamp(-255, 255);
@@ -567,6 +627,7 @@ impl Chipset {
 			let last = rx == 0 && ry == 0;
 			let b = if last { self.aux_buttons } else { prev };
 			let b0 = 0x08 | (b & 7) | if sx < 0 { 0x10 } else { 0 } | if sy < 0 { 0x20 } else { 0 };
+			self.make_aux_room(pkt_len);
 			self.enqueue(b0, true);
 			self.enqueue(sx as u8, true);
 			self.enqueue(sy as u8, true);
@@ -590,6 +651,7 @@ impl Chipset {
 		while left != 0 {
 			let step = left.clamp(-8, 7);
 			left -= step;
+			self.make_aux_room(4);
 			self.enqueue(0x08 | self.aux_buttons, true);
 			self.enqueue(0, true);
 			self.enqueue(0, true);
@@ -808,9 +870,15 @@ impl Chipset {
 	pub fn out8(&mut self, port: u16, v: u8) {
 		match port {
 			0x20 => self.pic[0].write_command(v),
-			0x21 => self.pic[0].write_data(v),
+			0x21 => {
+				self.pic[0].write_data(v);
+				self.tick_8042();
+			}
 			0xA0 => self.pic[1].write_command(v),
-			0xA1 => self.pic[1].write_data(v),
+			0xA1 => {
+				self.pic[1].write_data(v);
+				self.tick_8042();
+			}
 			0x40..=0x42 => self.pit.write_channel((port - 0x40) as usize, v),
 			0x43 => self.pit.write_control(v),
 			0x60 => self.kbd_data_write(v),

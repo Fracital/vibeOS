@@ -1220,6 +1220,63 @@ export class DosMemory {
 		);
 	}
 
+	// Re-arm IRQ 1 or IRQ 12 when an unread byte sits at the head of the 8042 output buffer.
+	// In APIC mode (both 8259 PICs masked), legacy PIC IRR bits stay latched forever, so this
+	// pulses the I/O APIC line whenever an unread byte is waiting.
+	tick8042(): void {
+		if (this.kbdQueue.length === 0) return;
+		const head = this.kbdQueue[0];
+		const apicMode = this.isLegacyPicFullyMasked();
+		if (head.isAux) {
+			if (this.isAuxIrqDeliverable() && (apicMode || ((this.picSlave.irr & 0x10) === 0 && (this.picSlave.isr & 0x10) === 0))) {
+				this.raise8042Irq(true);
+			}
+		} else if (this.isKbdIrqDeliverable() && (apicMode || ((this.picMaster.irr & 0x02) === 0 && (this.picMaster.isr & 0x02) === 0))) {
+			this.raise8042Irq(false);
+		}
+	}
+
+	private countAuxBytes(): number {
+		let count = 0;
+		for (let i = 0; i < this.kbdQueue.length; i++) {
+			if (this.kbdQueue[i].isAux) count++;
+		}
+		return count;
+	}
+
+	// Drops one complete pktLen-byte PS/2 mouse packet without disturbing kbdQueue[0],
+	// any partial in-flight packet being read by the guest, or interleaved keyboard bytes.
+	private evictOldestAuxPacket(pktLen: number): boolean {
+		const auxCount = this.countAuxBytes();
+		const rem = auxCount % pktLen;
+		const skip = rem > 0 ? rem : pktLen;
+		if (auxCount < skip + pktLen) return false;
+		let seenAux = 0;
+		let dropped = 0;
+		for (let i = 0; i < this.kbdQueue.length && dropped < pktLen; ) {
+			if (!this.kbdQueue[i].isAux) {
+				i++;
+				continue;
+			}
+			const idx = seenAux++;
+			if (idx >= skip) {
+				this.kbdQueue.splice(i, 1);
+				dropped++;
+			} else {
+				i++;
+			}
+		}
+		return dropped === pktLen;
+	}
+
+	private makeAuxRoom(pktLen: number): void {
+		// Both caps are multiples of 12 (divisible by both 3-byte and 4-byte PS/2 packets).
+		const limit = this.isAuxIrqDeliverable() ? 4092 : 48;
+		while (this.countAuxBytes() + pktLen > limit) {
+			if (!this.evictOldestAuxPacket(pktLen)) break;
+		}
+	}
+
 	private enqueue8042(byte: number, isAux: boolean): void {
 		const entry: KbdQueueEntry = { byte: byte & 0xFF, isAux };
 		if (this.kbdQueue.length === 0) {
@@ -1227,6 +1284,7 @@ export class DosMemory {
 			this.raise8042Irq(isAux);
 			return;
 		}
+		const apicMode = this.isLegacyPicFullyMasked();
 		if (!isAux && !this.isAuxIrqDeliverable()) {
 			// Prevent keyboard scancodes from starving behind unread PS/2 aux bytes when IRQ 12
 			// is disabled or masked in the PIC. Keep keyboard bytes in FIFO order ahead of stuck aux bytes.
@@ -1238,7 +1296,7 @@ export class DosMemory {
 				}
 			}
 			this.kbdQueue.splice(insertIdx, 0, entry);
-			if (insertIdx === 0 || ((this.picMaster.irr & 0x02) === 0 && (this.picMaster.isr & 0x02) === 0)) {
+			if (insertIdx === 0 || apicMode || ((this.picMaster.irr & 0x02) === 0 && (this.picMaster.isr & 0x02) === 0)) {
 				this.raise8042Irq(false);
 			}
 			return;
@@ -1254,16 +1312,16 @@ export class DosMemory {
 				}
 			}
 			this.kbdQueue.splice(insertIdx, 0, entry);
-			if (insertIdx === 0 || ((this.picSlave.irr & 0x10) === 0 && (this.picSlave.isr & 0x10) === 0)) {
+			if (insertIdx === 0 || apicMode || ((this.picSlave.irr & 0x10) === 0 && (this.picSlave.isr & 0x10) === 0)) {
 				this.raise8042Irq(true);
 			}
 			return;
 		}
 		this.kbdQueue.push(entry);
-		if (!isAux && !this.kbdQueue[0].isAux && (this.picMaster.irr & 0x02) === 0 && (this.picMaster.isr & 0x02) === 0) {
+		if (!isAux && !this.kbdQueue[0].isAux && (apicMode || ((this.picMaster.irr & 0x02) === 0 && (this.picMaster.isr & 0x02) === 0))) {
 			// Re-arm IRQ 1 if a keyboard byte is already at the head but IRQ 1 is neither pending nor in-service.
 			this.raise8042Irq(false);
-		} else if (isAux && this.kbdQueue[0].isAux && (this.picSlave.irr & 0x10) === 0 && (this.picSlave.isr & 0x10) === 0) {
+		} else if (isAux && this.kbdQueue[0].isAux && (apicMode || ((this.picSlave.irr & 0x10) === 0 && (this.picSlave.isr & 0x10) === 0))) {
 			// Re-arm IRQ 12 if an aux byte is already at the head but IRQ 12 is neither pending nor in-service.
 			this.raise8042Irq(true);
 		}
@@ -1319,18 +1377,11 @@ export class DosMemory {
 		}
 	}
 
-	private emitPs2SinglePacket(dx: number, dy: number, buttons: number, isButtonEdge = false): void {
-		// Never drop button-edge packets (clicks must always reach the guest).
-		// For pure motion packets, cap tightly at 48 bytes when IRQ 12 is masked/disabled
-		// so unread aux bytes never starve keyboard scancodes, and at 4096 bytes otherwise.
-		if (!isButtonEdge) {
-			const limit = this.isAuxIrqDeliverable() ? 4096 : 48;
-			let auxBytes = 0;
-			for (let i = 0; i < this.kbdQueue.length; i++) {
-				if (this.kbdQueue[i].isAux) auxBytes++;
-			}
-			if (auxBytes >= limit) return;
-		}
+	private emitPs2SinglePacket(dx: number, dy: number, buttons: number, _isButtonEdge = false): void {
+		// Evict whole stale packets (never partial bytes) when full so the latest motion and
+		// button edges always enter the queue and re-arm IRQ 12.
+		const pktLen = this.auxDeviceId === 3 ? 4 : 3;
+		this.makeAuxRoom(pktLen);
 
 		const rx = Math.trunc(dx);
 		const ry = Math.trunc(dy);
@@ -1361,6 +1412,7 @@ export class DosMemory {
 		while (left !== 0) {
 			const step = Math.max(-8, Math.min(7, left));
 			left -= step;
+			this.makeAuxRoom(4);
 			this.enqueue8042(0x08 | b, true);
 			this.enqueue8042(0, true);
 			this.enqueue8042(0, true);
@@ -1641,9 +1693,9 @@ export class DosMemory {
 
 		// PIC 8259A
 		if (port === 0x20) { this.picMaster.writeCommand(v); return; }
-		if (port === 0x21) { this.picMaster.writeData(v); return; }
+		if (port === 0x21) { this.picMaster.writeData(v); this.tick8042(); return; }
 		if (port === 0xA0) { this.picSlave.writeCommand(v); return; }
-		if (port === 0xA1) { this.picSlave.writeData(v); return; }
+		if (port === 0xA1) { this.picSlave.writeData(v); this.tick8042(); return; }
 
 		// PIT 8253
 		if (port >= 0x40 && port <= 0x42) { this.pit.writeChannel(port - 0x40, v); return; }

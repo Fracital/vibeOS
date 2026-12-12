@@ -466,7 +466,7 @@ impl UsbTablet {
 		self.abs_x = nx;
 		self.abs_y = ny;
 		self.buttons = btn;
-		self.wheel = wh;
+		self.wheel = if self.report_pending { (self.wheel + wh).clamp(-127, 127) } else { wh };
 		if changed {
 			self.report_pending = true;
 			if self.is_running() && self.fr_base_add != 0 {
@@ -475,15 +475,20 @@ impl UsbTablet {
 		}
 	}
 
-	fn update_irq(&mut self, irq: &mut IrqSink) {
+	fn update_irq(&mut self, irq: &mut IrqSink, reassert: bool) {
 		let mut want = self.usb_sts & STS_USBINT != 0 && self.usb_intr & (INTR_IOC | INTR_SP) != 0;
 		want |= self.usb_sts & STS_USBERRINT != 0 && self.usb_intr & INTR_TIMEOUT != 0;
 		want |= self.usb_sts & STS_RD != 0 && self.usb_intr & INTR_RESUME != 0;
-		if want && !self.irq_asserted {
-			self.irq_asserted = true;
-			irq.raise(self.irq);
-		} else if !want {
-			self.irq_asserted = false;
+		if want {
+			if reassert || !self.irq_asserted {
+				self.irq_asserted = true;
+				irq.raise(self.irq);
+			}
+		} else {
+			if self.irq_asserted {
+				self.irq_asserted = false;
+			}
+			irq.lower(self.irq);
 		}
 	}
 
@@ -767,7 +772,7 @@ impl UsbTablet {
 			}
 		}
 		self.fr_num = (self.fr_num + 1) & 0x7FF;
-		self.update_irq(ctx.irq);
+		self.update_irq(ctx.irq, true);
 	}
 
 	fn reg_offset(&self, port: u16) -> u16 {
@@ -865,11 +870,11 @@ impl UsbTablet {
 			}
 			REG_USBSTS => {
 				self.usb_sts &= !(v & 0x1F);
-				self.update_irq(irq);
+				self.update_irq(irq, false);
 			}
 			REG_USBINTR => {
 				self.usb_intr = v & 0x0F;
-				self.update_irq(irq);
+				self.update_irq(irq, false);
 			}
 			REG_FRNUM => self.fr_num = v & 0x7FF,
 			REG_FRBASEADD => self.fr_base_add = (self.fr_base_add & 0xFFFF_0000) | (v as u32 & 0xF000),

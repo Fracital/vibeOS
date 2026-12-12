@@ -759,7 +759,7 @@ export class UsbHidTablet implements IoPortHandler {
 		this.absX = nx;
 		this.absY = ny;
 		this.buttons = btn;
-		this.wheel = wh;
+		this.wheel = this.reportPending ? (Math.max(-127, Math.min(127, this.wheel + wh)) | 0) : wh;
 		if (changed) {
 			this.reportPending = true;
 			if (this.isRunning() && this.frBaseAdd !== 0) {
@@ -768,7 +768,7 @@ export class UsbHidTablet implements IoPortHandler {
 		}
 	}
 
-	private updateIrq(): void {
+	private updateIrq(reassert = false): void {
 		let want = false;
 		if ((this.usbSts & UHCI_STS_USBINT) !== 0 && (this.usbIntr & (UHCI_INTR_IOC | UHCI_INTR_SP)) !== 0) {
 			want = true;
@@ -779,11 +779,14 @@ export class UsbHidTablet implements IoPortHandler {
 		if ((this.usbSts & UHCI_STS_RD) !== 0 && (this.usbIntr & UHCI_INTR_RESUME) !== 0) {
 			want = true;
 		}
-		if (want && !this.irqAsserted) {
-			this.irqAsserted = true;
-			this.memory?.raiseIrq(this.irq);
-		} else if (!want) {
+		if (want) {
+			if (reassert || !this.irqAsserted) {
+				this.irqAsserted = true;
+				this.memory?.raiseIrq(this.irq);
+			}
+		} else {
 			this.irqAsserted = false;
+			this.memory?.lowerIrq(this.irq);
 		}
 	}
 
@@ -1248,7 +1251,7 @@ export class UsbHidTablet implements IoPortHandler {
 		}
 
 		this.frNum = (this.frNum + 1) & 0x7FF;
-		this.updateIrq();
+		this.updateIrq(true);
 	}
 
 	private regOffset(port: number): number {
