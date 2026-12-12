@@ -1,6 +1,12 @@
 // Spec-compliant x87 FPU (0xD8-0xDF) and MMX (MM0-MM7) execution unit.
 // Designed to be instantiated and delegated to by both Cpu16 and X64Engine.
 
+import {
+	addRound, bigToF64, divRound, expOf, finOf, fromWords, hiWord, ldexp, loWord, mulRound, roundFin, rr, sqrtRound,
+	EXT_EMAX, EXT_EMIN, F32_EMAX, F32_EMIN, F64_EMAX, F64_EMIN, FL_DE, FL_IE, FL_OE, FL_PE, FL_UE, FL_ZE,
+	RC_DOWN, RC_NEAREST, RC_UP, RC_ZERO,
+} from './x87Float.ts';
+
 export const X87_CW_RESET = 0x037F;
 export const X87_TW_RESET = 0xFFFF;
 
@@ -54,6 +60,8 @@ export interface X87ExecContext {
 export interface X87ExecResult {
 	flags?: X87CompareFlags;
 	ax?: number;
+	// undefined encoding: the caller raises #UD
+	ud?: boolean;
 }
 
 export interface MmxExecContext {
@@ -357,6 +365,21 @@ function tagForValue(val: number): number {
 	return X87_TAG_VALID;
 }
 
+export interface X87MmxState {
+	stBytes: number[];
+	top: number;
+	cw: number;
+	sw: number;
+	tw: number;
+	fip: string;
+	fdp: string;
+	fcs: number;
+	fds: number;
+	fop: number;
+	inMmxMode: boolean;
+	mmBytes: number[];
+}
+
 export class X87MmxUnit {
 	// x87 physical register stack ST0..ST7
 	public readonly st = new Float64Array(8);
@@ -475,6 +498,45 @@ export class X87MmxUnit {
 		}
 	}
 
+	// raw register file for VM snapshots. FXSAVE rounds ST through 80-bit and drops the tag
+	// classes, so a resume from it would not continue bit for bit; this keeps the doubles,
+	// the full tag word and the MMX file exactly as they are.
+	public exportState(): X87MmxState {
+		const stBytes = new Uint8Array(this.st.buffer, this.st.byteOffset, 64);
+		return {
+			stBytes: Array.from(stBytes),
+			top: this.top & 7,
+			cw: this.cw & 0xFFFF,
+			sw: this.sw & 0xFFFF,
+			tw: this.tw & 0xFFFF,
+			fip: this.fip.toString(16),
+			fdp: this.fdp.toString(16),
+			fcs: this.fcs & 0xFFFF,
+			fds: this.fds & 0xFFFF,
+			fop: this.fop & 0xFFFF,
+			inMmxMode: this.inMmxMode,
+			mmBytes: Array.from(this.mmBytes),
+		};
+	}
+
+	public importState(state: X87MmxState): void {
+		const stBytes = new Uint8Array(this.st.buffer, this.st.byteOffset, 64);
+		stBytes.fill(0);
+		for (let i = 0; i < Math.min(64, state.stBytes.length); i++) stBytes[i] = state.stBytes[i] & 0xFF;
+		this.top = state.top & 7;
+		this.cw = state.cw & 0xFFFF;
+		this.sw = state.sw & 0xFFFF;
+		this.tw = state.tw & 0xFFFF;
+		this.fip = BigInt('0x' + (state.fip || '0'));
+		this.fdp = BigInt('0x' + (state.fdp || '0'));
+		this.fcs = state.fcs & 0xFFFF;
+		this.fds = state.fds & 0xFFFF;
+		this.fop = state.fop & 0xFFFF;
+		this.inMmxMode = Boolean(state.inMmxMode);
+		this.mmBytes.fill(0);
+		for (let i = 0; i < Math.min(64, state.mmBytes.length); i++) this.mmBytes[i] = state.mmBytes[i] & 0xFF;
+	}
+
 	public importFxrstor(src: {
 		fcw: number;
 		fsw: number;
@@ -539,37 +601,123 @@ export class X87MmxUnit {
 		return this.st[(this.top + i) & 7];
 	}
 
+	// word view of st for NaN payloads, which a JS number may not carry through intact
+	private stWords: Uint32Array | null = null;
+	// the 80-bit image of a physical register that a double cannot hold exactly (64-bit
+	// significands, extended exponents, denormals, unsupported encodings), kept so FSTP m80,
+	// FNSAVE and FXSAVE write back the bits FLD m80 or FRSTOR loaded
+	private readonly raw: (Uint8Array | null)[] = [null, null, null, null, null, null, null, null];
+	private readonly rawHi = new Uint32Array(8);
+	private readonly rawLo = new Uint32Array(8);
+	private readonly opA = new X87Operand();
+	private readonly opB = new X87Operand();
+	private resV = 0;
+	private resUp = false;
+	private resIndef = false;
+	private intInexact = false;
+
+	private get stW(): Uint32Array {
+		return this.stWords ??= new Uint32Array(this.st.buffer, this.st.byteOffset, 16);
+	}
+
 	public setSt(i: number, val: number): void {
 		const p = (this.top + i) & 7;
 		this.st[p] = val;
-		this.setTag(p, tagForValue(val));
+		this.raw[p] = null;
+		this.setTag(p, classOf(val));
+	}
+
+	// the 80-bit image of ST(i), exact for every double including NaN payloads
+	public stBytes80(i: number, out = new Uint8Array(10), offset = 0): Uint8Array {
+		const p = (this.top + i) & 7;
+		const r = this.rawOf(p);
+		if (r) out.set(r, offset);
+		else encode80(this.stW[p * 2 + 1], this.stW[p * 2], out, offset);
+		return out;
 	}
 
 	public push(val: number): void {
-		this.top = (this.top - 1) & 7;
-		this.syncSwTop();
-		if (this.getTag(this.top) !== X87_TAG_EMPTY) {
-			// Stack overflow: set IE, SF, C1 and store QNaN indefinite.
-			this.sw |= X87_SW_IE | X87_SW_SF | X87_SW_C1;
-			this.st[this.top] = NaN;
-			this.setTag(this.top, X87_TAG_SPECIAL);
+		if (!this.isEmpty(7)) {
+			if (this.stackOverflow()) {
+				this.top = (this.top - 1) & 7;
+				this.syncSwTop();
+				this.setIndef(0);
+			}
 			return;
 		}
-		this.st[this.top] = val;
-		this.setTag(this.top, tagForValue(val));
+		this.top = (this.top - 1) & 7;
+		this.syncSwTop();
+		this.setSt(0, val);
 		this.sw &= ~X87_SW_C1;
 	}
 
 	public pop(): number {
 		const val = this.st[this.top];
+		this.popOnly();
+		return val;
+	}
+
+	private popOnly(): void {
 		this.setTag(this.top, X87_TAG_EMPTY);
 		this.top = (this.top + 1) & 7;
 		this.syncSwTop();
-		return val;
+	}
+
+	private pushRaw(): void {
+		this.top = (this.top - 1) & 7;
+		this.syncSwTop();
 	}
 
 	private syncSwTop(): void {
 		this.sw = (this.sw & ~0x3800) | ((this.top & 7) << 11);
+	}
+
+	private isEmpty(i: number): boolean {
+		return this.getTag((this.top + i) & 7) === X87_TAG_EMPTY;
+	}
+
+	private setWords(i: number, hi: number, lo: number): void {
+		const p = (this.top + i) & 7;
+		const w = this.stW;
+		w[p * 2 + 1] = hi;
+		w[p * 2] = lo;
+		this.raw[p] = null;
+		this.setTag(p, classOfWords(hi, lo));
+	}
+
+	private classOfPhys(p: number): number {
+		const r = this.rawOf(p);
+		return r ? classOfExt(r) : classOfWords(this.stW[p * 2 + 1], this.stW[p * 2]);
+	}
+
+	private setIndef(i: number): void {
+		this.setWords(i, INDEF_HI, 0);
+	}
+
+	private copySt(from: number, to: number): void {
+		const pf = (this.top + from) & 7;
+		const r = this.rawOf(pf);
+		this.setWords(to, this.stW[pf * 2 + 1], this.stW[pf * 2]);
+		if (r) this.setRaw((this.top + to) & 7, r);
+	}
+
+	// the image is set after the register's words, and stays valid while they are unchanged:
+	// code that writes st[] directly (snapshots, test harnesses) drops it that way
+	private setRaw(p: number, r: Uint8Array): void {
+		this.raw[p] = r;
+		this.rawHi[p] = this.stW[p * 2 + 1];
+		this.rawLo[p] = this.stW[p * 2];
+		this.setTag(p, classOfExt(r));
+	}
+
+	private rawOf(p: number): Uint8Array | null {
+		const r = this.raw[p];
+		if (r === null) return null;
+		if (this.rawHi[p] !== this.stW[p * 2 + 1] || this.rawLo[p] !== this.stW[p * 2]) {
+			this.raw[p] = null;
+			return null;
+		}
+		return r;
 	}
 
 	private setConditionCodes(c3: boolean, c2: boolean, c1: boolean, c0: boolean): void {
@@ -580,935 +728,1405 @@ export class X87MmxUnit {
 		if (c0) this.sw |= X87_SW_C0;
 	}
 
-	private compareToSw(a: number, b: number, ordered: boolean): void {
-		if (Number.isNaN(a) || Number.isNaN(b)) {
-			if (ordered) this.sw |= X87_SW_IE;
-			this.setConditionCodes(true, true, false, true);
-			return;
+	private setC1(on: boolean): void {
+		this.sw = on ? this.sw | X87_SW_C1 : this.sw & ~X87_SW_C1;
+	}
+
+	// ES and B summarize the exception flags that are unmasked in the control word
+	private updateEs(): void {
+		if ((this.sw & 0x3F & ~this.cw) !== 0) this.sw |= X87_SW_ES | X87_SW_B;
+		else this.sw &= ~(X87_SW_ES | X87_SW_B);
+	}
+
+	private raise(flags: number): void {
+		this.sw |= flags & 0x7F;
+		this.updateEs();
+	}
+
+	private unmasked(flags: number): boolean {
+		return (flags & ~this.cw & 0x3F) !== 0;
+	}
+
+	// commits a result's flags; false when an unmasked invalid, zero divide or denormal
+	// exception leaves the destination unchanged
+	private commit(flags: number, up: boolean): boolean {
+		this.setC1(up);
+		this.raise(flags);
+		return !this.unmasked(flags & (FL_IE | FL_ZE | FL_DE));
+	}
+
+	// stack underflow (an empty operand); true when the masked response applies
+	private stackUnderflow(): boolean {
+		this.setC1(false);
+		this.raise(FL_IE | X87_SW_SF);
+		return (this.cw & 1) !== 0;
+	}
+
+	private stackOverflow(): boolean {
+		this.setC1(true);
+		this.raise(FL_IE | X87_SW_SF);
+		return (this.cw & 1) !== 0;
+	}
+
+	private precision(): number {
+		const pc = (this.cw >>> 8) & 3;
+		return pc === 0 ? 24 : pc === 2 ? 53 : 64;
+	}
+
+	private rc(): number {
+		return (this.cw >>> 10) & 3;
+	}
+
+	private loadReg(o: X87Operand, i: number): void {
+		const p = (this.top + i) & 7;
+		o.hi = this.stW[p * 2 + 1];
+		o.lo = this.stW[p * 2];
+		o.v = this.st[p];
+		const r = this.rawOf(p);
+		o.den = r !== null && extDenormal(r);
+		o.bad = r !== null && extUnsupported(r);
+	}
+
+	// the flags and result of a rounded operation (no tiny or overflow case reaches here from
+	// double operands in the extended exponent range)
+	private takeRounded(): number {
+		this.resV = rr.value;
+		this.resUp = rr.up;
+		return rr.inexact ? FL_PE : 0;
+	}
+
+	private roundToPc(x: number): number {
+		this.resUp = false;
+		const p = this.precision();
+		if (p >= 53 || x === 0 || !Number.isFinite(x) || Math.fround(x) === x) {
+			this.resV = x;
+			return 0;
 		}
-		if (a > b) {
-			this.setConditionCodes(false, false, false, false);
-		} else if (a < b) {
-			this.setConditionCodes(false, false, false, true);
-		} else {
-			this.setConditionCodes(true, false, false, false);
-		}
+		mulRound(x, 1, p, this.rc());
+		return this.takeRounded();
 	}
 
-	private compareToFlags(a: number, b: number, ordered: boolean): X87CompareFlags {
-		if (Number.isNaN(a) || Number.isNaN(b)) {
-			if (ordered) this.sw |= X87_SW_IE;
-			return { zf: true, pf: true, cf: true };
-		}
-		if (a > b) return { zf: false, pf: false, cf: false };
-		if (a < b) return { zf: false, pf: false, cf: true };
-		return { zf: true, pf: false, cf: false };
-	}
-
-	private readMemF32(mem: X87MemAccess): number {
-		const b = mem.readBytes(0, 4);
-		const v = new DataView(b.buffer, b.byteOffset, 4);
-		return v.getFloat32(0, true);
-	}
-
-	private writeMemF32(mem: X87MemAccess, val: number): void {
-		const b = new Uint8Array(4);
-		new DataView(b.buffer).setFloat32(0, val, true);
-		mem.writeBytes(0, b);
-	}
-
-	private readMemF64(mem: X87MemAccess): number {
-		const b = mem.readBytes(0, 8);
-		const v = new DataView(b.buffer, b.byteOffset, 8);
-		return v.getFloat64(0, true);
-	}
-
-	private writeMemF64(mem: X87MemAccess, val: number): void {
-		const b = new Uint8Array(8);
-		new DataView(b.buffer).setFloat64(0, val, true);
-		mem.writeBytes(0, b);
-	}
-
-	private readMemI16(mem: X87MemAccess): number {
-		const b = mem.readBytes(0, 2);
-		return new DataView(b.buffer, b.byteOffset, 2).getInt16(0, true);
-	}
-
-	private readMemU16(mem: X87MemAccess): number {
-		const b = mem.readBytes(0, 2);
-		return new DataView(b.buffer, b.byteOffset, 2).getUint16(0, true);
-	}
-
-	private writeMemU16(mem: X87MemAccess, val: number): void {
-		const b = new Uint8Array(2);
-		new DataView(b.buffer).setUint16(0, val & 0xFFFF, true);
-		mem.writeBytes(0, b);
-	}
-
-	private readMemI32(mem: X87MemAccess): number {
-		const b = mem.readBytes(0, 4);
-		return new DataView(b.buffer, b.byteOffset, 4).getInt32(0, true);
-	}
-
-	private readMemI64(mem: X87MemAccess): bigint {
-		const b = mem.readBytes(0, 8);
-		return new DataView(b.buffer, b.byteOffset, 8).getBigInt64(0, true);
-	}
-
-	private storeInt16(mem: X87MemAccess, val: number, truncate: boolean): void {
-		const r = truncate ? Math.trunc(val) : roundWithControl(val, this.cw);
-		const b = new Uint8Array(2);
-		const v = new DataView(b.buffer);
-		if (!Number.isFinite(r) || r < MIN_I16 || r > MAX_I16) {
-			this.sw |= X87_SW_IE;
-			v.setInt16(0, -32768, true);
-		} else {
-			v.setInt16(0, r, true);
-		}
-		mem.writeBytes(0, b);
-	}
-
-	private storeInt32(mem: X87MemAccess, val: number, truncate: boolean): void {
-		const r = truncate ? Math.trunc(val) : roundWithControl(val, this.cw);
-		const b = new Uint8Array(4);
-		const v = new DataView(b.buffer);
-		if (!Number.isFinite(r) || r < MIN_I32 || r > MAX_I32) {
-			this.sw |= X87_SW_IE;
-			v.setInt32(0, -2147483648, true);
-		} else {
-			v.setInt32(0, r, true);
-		}
-		mem.writeBytes(0, b);
-	}
-
-	private storeInt64(mem: X87MemAccess, val: number, truncate: boolean): void {
-		const r = truncate ? Math.trunc(val) : roundWithControl(val, this.cw);
-		const b = new Uint8Array(8);
-		const v = new DataView(b.buffer);
-		if (!Number.isFinite(r) || r < -TWO_POW_63 || r >= TWO_POW_63) {
-			this.sw |= X87_SW_IE;
-			v.setBigInt64(0, MIN_I64_BI, true);
-		} else {
-			const bi = BigInt(r);
-			if (bi < MIN_I64_BI || bi > MAX_I64_BI) {
-				this.sw |= X87_SW_IE;
-				v.setBigInt64(0, MIN_I64_BI, true);
-			} else {
-				v.setBigInt64(0, bi, true);
+	// x op y on non-NaN operands, rounded to the precision control: flags; result in resV
+	private arith(op: number, x: number, y: number): number {
+		this.resUp = false;
+		this.resIndef = false;
+		const rc = this.rc();
+		switch (op) {
+			case OP_ADD:
+			case OP_SUB:
+			case OP_SUBR: {
+				if (op === OP_SUB) y = -y;
+				else if (op === OP_SUBR) x = -x;
+				const xf = Number.isFinite(x);
+				const yf = Number.isFinite(y);
+				if (!xf || !yf) {
+					if (!xf && !yf && x !== y) {
+						this.resIndef = true;
+						return FL_IE;
+					}
+					this.resV = xf ? y : x;
+					return 0;
+				}
+				if (x === 0 && y === 0) {
+					this.resV = signOf(x) === signOf(y) ? x : rc === RC_DOWN ? -0 : 0;
+					return 0;
+				}
+				if (x === 0) return this.roundToPc(y);
+				if (y === 0) return this.roundToPc(x);
+				if (!addRound(x, y, this.precision(), rc)) {
+					this.resV = rc === RC_DOWN ? -0 : 0;
+					return 0;
+				}
+				return this.takeRounded();
+			}
+			case OP_MUL: {
+				const neg = signOf(x) !== signOf(y);
+				const xf = Number.isFinite(x);
+				const yf = Number.isFinite(y);
+				if ((!xf && y === 0) || (!yf && x === 0)) {
+					this.resIndef = true;
+					return FL_IE;
+				}
+				if (!xf || !yf) {
+					this.resV = neg ? -Infinity : Infinity;
+					return 0;
+				}
+				if (x === 0 || y === 0) {
+					this.resV = neg ? -0 : 0;
+					return 0;
+				}
+				mulRound(x, y, this.precision(), rc);
+				return this.takeRounded();
+			}
+			default: {
+				// OP_DIV and OP_DIVR
+				if (op === OP_DIVR) {
+					const t = x;
+					x = y;
+					y = t;
+				}
+				const neg = signOf(x) !== signOf(y);
+				const xf = Number.isFinite(x);
+				const yf = Number.isFinite(y);
+				if ((!xf && !yf) || (x === 0 && y === 0)) {
+					this.resIndef = true;
+					return FL_IE;
+				}
+				if (!xf) {
+					this.resV = neg ? -Infinity : Infinity;
+					return 0;
+				}
+				if (!yf || x === 0) {
+					this.resV = neg ? -0 : 0;
+					return 0;
+				}
+				if (y === 0) {
+					this.resV = neg ? -Infinity : Infinity;
+					return FL_ZE;
+				}
+				divRound(x, y, this.precision(), rc);
+				return this.takeRounded();
 			}
 		}
-		mem.writeBytes(0, b);
 	}
 
-	private saveEnv(mem: X87MemAccess, is32Bit: boolean, isProtected: boolean): number {
+	// the NaN result of an operation with a NaN operand, quieted, into opA
+	private pickNan(a: X87Operand, b: X87Operand): void {
+		let r: X87Operand;
+		const an = a.isNan();
+		const bn = b.isNan();
+		if (an && bn) {
+			const as = a.isSnan();
+			const bs = b.isSnan();
+			if (as && !bs) r = b;
+			else if (bs && !as) r = a;
+			else {
+				const ah = a.hi & 0xFFFFF;
+				const bh = b.hi & 0xFFFFF;
+				r = bh > ah || (bh === ah && b.lo >>> 0 > a.lo >>> 0) ? b : a;
+			}
+		} else {
+			r = an ? a : b;
+		}
+		const hi = (r.hi | QUIET) >>> 0;
+		const lo = r.lo;
+		this.opA.hi = hi;
+		this.opA.lo = lo;
+	}
+
+	// FADD..FDIVR family: dst = dst op src (src a register, or the operand in opB)
+	private binop(op: number, dst: number, src: number, pop: boolean): void {
+		if (this.isEmpty(dst) || (src >= 0 && this.isEmpty(src))) {
+			if (this.stackUnderflow()) {
+				this.setIndef(dst);
+				if (pop) this.popOnly();
+			}
+			return;
+		}
+		const a = this.opA;
+		const b = this.opB;
+		this.loadReg(a, dst);
+		if (src >= 0) this.loadReg(b, src);
+		if (a.bad || b.bad || a.isNan() || b.isNan()) {
+			const fl = a.bad || b.bad || a.isSnan() || b.isSnan() ? FL_IE : 0;
+			if (a.bad || b.bad) {
+				this.opA.hi = INDEF_HI;
+				this.opA.lo = 0;
+			} else {
+				this.pickNan(a, b);
+			}
+			if (this.commit(fl, false)) {
+				this.setWords(dst, this.opA.hi, this.opA.lo);
+				if (pop) this.popOnly();
+			}
+			return;
+		}
+		const den = a.den || b.den ? FL_DE : 0;
+		const fl = this.arith(op, a.v, b.v) | den;
+		if (!this.commit(fl, this.resUp)) return;
+		if (this.resIndef) this.setIndef(dst);
+		else this.setSt(dst, this.resV);
+		if (pop) this.popOnly();
+	}
+
+	// FCOM, FUCOM, FICOM and FTST: src is a register, or -1 for the operand in opB
+	private compareSw(src: number, quiet: boolean, pops: number): void {
+		if (this.isEmpty(0) || (src >= 0 && this.isEmpty(src))) {
+			if (this.stackUnderflow()) {
+				this.setConditionCodes(true, true, false, true);
+				for (let k = 0; k < pops; k++) this.popOnly();
+			}
+			return;
+		}
+		const a = this.opA;
+		const b = this.opB;
+		this.loadReg(a, 0);
+		if (src >= 0) this.loadReg(b, src);
+		const ord = this.compareOps(a, b, quiet);
+		if (ord === CMP_MASKED_OUT) return;
+		this.setConditionCodes(ord === 0 || ord === CMP_UNORDERED, ord === CMP_UNORDERED, false, ord < 0 || ord === CMP_UNORDERED);
+		for (let k = 0; k < pops; k++) this.popOnly();
+	}
+
+	// ordering of two operands with the compare flags raised: -1, 0, 1, unordered, or masked
+	// out when an unmasked invalid or denormal exception stops the instruction
+	private compareOps(a: X87Operand, b: X87Operand, quiet: boolean): number {
+		let flags: number;
+		let ord: number;
+		if (a.bad || b.bad || a.isNan() || b.isNan()) {
+			flags = !quiet || a.bad || b.bad || a.isSnan() || b.isSnan() ? FL_IE : 0;
+			ord = CMP_UNORDERED;
+		} else {
+			flags = a.den || b.den ? FL_DE : 0;
+			ord = a.v > b.v ? 1 : a.v < b.v ? -1 : 0;
+		}
+		this.raise(flags);
+		if (this.unmasked(flags & (FL_IE | FL_DE))) return CMP_MASKED_OUT;
+		return ord;
+	}
+
+	// FCOMI, FUCOMI and the popping forms
+	private compareFlags(i: number, quiet: boolean, pop: boolean, ctx: X87ExecContext): X87ExecResult {
+		let ord: number;
+		if (this.isEmpty(0) || this.isEmpty(i)) {
+			if (!this.stackUnderflow()) return {};
+			ord = CMP_UNORDERED;
+		} else {
+			this.loadReg(this.opA, 0);
+			this.loadReg(this.opB, i);
+			ord = this.compareOps(this.opA, this.opB, quiet);
+			if (ord === CMP_MASKED_OUT) return {};
+		}
+		this.setC1(false);
+		if (pop) this.popOnly();
+		const flags: X87CompareFlags = ord === CMP_UNORDERED
+			? { zf: true, pf: true, cf: true }
+			: { zf: ord === 0, pf: false, cf: ord < 0 };
+		ctx.setFlags?.(flags);
+		return { flags };
+	}
+
+	private readF32(o: X87Operand, mem: X87MemAccess): void {
+		const b = mem.readBytes(0, 4);
+		const bits = (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0;
+		o.setF32(bits);
+	}
+
+	private readF64(o: X87Operand, mem: X87MemAccess): void {
+		const b = mem.readBytes(0, 8);
+		const lo = (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0;
+		const hi = (b[4] | (b[5] << 8) | (b[6] << 16) | (b[7] << 24)) >>> 0;
+		o.setF64(hi, lo);
+	}
+
+	private readInt(o: X87Operand, mem: X87MemAccess, bytes: number): void {
+		const b = mem.readBytes(0, bytes);
+		const v = new DataView(b.buffer, b.byteOffset, bytes);
+		o.setNumber(bytes === 2 ? v.getInt16(0, true) : bytes === 4 ? v.getInt32(0, true) : Number(v.getBigInt64(0, true)));
+	}
+
+	// the memory operand of the arithmetic and compare forms: D8 m32fp, DA m32int, DC m64fp, DE m16int
+	private readArithOperand(opcode: number, mem: X87MemAccess): void {
+		switch (opcode) {
+			case 0xD8: this.readF32(this.opB, mem); break;
+			case 0xDA: this.readInt(this.opB, mem, 4); break;
+			case 0xDC: this.readF64(this.opB, mem); break;
+			default: this.readInt(this.opB, mem, 2); break;
+		}
+	}
+
+	// FLD from memory, with the operand already in opB
+	private loadPush(): void {
+		if (!this.isEmpty(7)) {
+			if (this.stackOverflow()) {
+				this.pushRaw();
+				this.setIndef(0);
+			}
+			return;
+		}
+		const o = this.opB;
+		let flags = o.den ? FL_DE : 0;
+		if (o.isSnan()) flags |= FL_IE;
+		if (!this.commit(flags, false)) return;
+		this.pushRaw();
+		if (o.isNan()) this.setWords(0, (o.hi | QUIET) >>> 0, o.lo);
+		else this.setSt(0, o.v);
+		this.setC1(false);
+	}
+
+	private finishStore(flags: number, up: boolean, pop: boolean, write: () => void): void {
+		const unmaskedInvalid = (flags & FL_IE) !== 0 && (this.cw & 1) === 0;
+		if (!unmaskedInvalid) write();
+		this.commit(flags & ~X87_SW_SF, up);
+		if ((flags & X87_SW_SF) !== 0) {
+			this.sw |= X87_SW_SF;
+			this.setC1(false);
+		}
+		if (unmaskedInvalid) return;
+		if (pop) this.popOnly();
+	}
+
+	// FST/FSTP to m32fp or m64fp
+	private storeFloat(mem: X87MemAccess, single: boolean, pop: boolean): void {
+		const n = single ? 4 : 8;
+		const out = new Uint8Array(n);
+		const dv = new DataView(out.buffer);
+		let flags = 0;
+		let up = false;
+		const o = this.opA;
+		if (this.isEmpty(0)) {
+			flags = FL_IE | X87_SW_SF;
+			if (single) dv.setUint32(0, 0xFFC00000, true);
+			else dv.setUint32(4, INDEF_HI, true);
+		} else {
+			this.loadReg(o, 0);
+			if (o.bad) {
+				flags = FL_IE;
+				if (single) dv.setUint32(0, 0xFFC00000, true);
+				else dv.setUint32(4, INDEF_HI, true);
+			} else if (o.isNan()) {
+				if (o.isSnan()) flags = FL_IE;
+				const hi = (o.hi | QUIET) >>> 0;
+				if (single) dv.setUint32(0, ((hi & 0x80000000) | 0x7F800000 | ((hi & 0xFFFFF) << 3) | (o.lo >>> 29)) >>> 0, true);
+				else {
+					dv.setUint32(0, o.lo, true);
+					dv.setUint32(4, hi, true);
+				}
+			} else {
+				const x = o.v;
+				let v = x;
+				const ax = Math.abs(x);
+				const minNormal = single ? 1.1754943508222875e-38 : 2.2250738585072014e-308;
+				if (x !== 0 && Number.isFinite(x) && (ax < minNormal || (single && Math.fround(x) !== x))) {
+					const f = finOf(x);
+					if (single) roundFin(f.neg, f.m, f.e, false, 24, this.rc(), F32_EMIN, F32_EMAX);
+					else roundFin(f.neg, f.m, f.e, false, 53, this.rc(), F64_EMIN, F64_EMAX);
+					v = rr.value;
+					up = rr.up;
+					if (rr.overflow) flags = FL_OE | FL_PE;
+					else {
+						if (rr.inexact) flags |= FL_PE;
+						if (rr.tiny && (rr.inexact || (this.cw & FL_UE) === 0)) flags |= FL_UE;
+					}
+				}
+				if (single) dv.setFloat32(0, v, true);
+				else dv.setFloat64(0, v, true);
+			}
+		}
+		this.finishStore(flags, up, pop, () => mem.writeBytes(0, out));
+	}
+
+	// FIST, FISTP and FISTTP (truncate) to m16int, m32int or m64int
+	private storeInt(mem: X87MemAccess, bytes: number, truncate: boolean, pop: boolean): void {
+		const out = new Uint8Array(bytes);
+		const dv = new DataView(out.buffer);
+		let flags = 0;
+		let up = false;
+		let ok = false;
+		let r = 0;
+		if (this.isEmpty(0)) {
+			flags = FL_IE | X87_SW_SF;
+		} else {
+			this.loadReg(this.opA, 0);
+			const x = this.opA.v;
+			if (Number.isFinite(x) && !this.opA.bad) {
+				r = this.roundInt(x, truncate ? RC_ZERO : this.rc());
+				const lim = bytes === 2 ? 32768 : bytes === 4 ? 2147483648 : 9223372036854775808;
+				if (r < lim && r >= -lim) {
+					ok = true;
+					if (this.intInexact) {
+						flags = FL_PE;
+						up = Math.abs(r) > Math.abs(x);
+					}
+				} else {
+					flags = FL_IE;
+				}
+			} else {
+				flags = FL_IE;
+			}
+		}
+		if (bytes === 2) dv.setInt16(0, ok ? r : -32768, true);
+		else if (bytes === 4) dv.setInt32(0, ok ? r : -2147483648, true);
+		else dv.setBigInt64(0, ok ? BigInt(r) : -9223372036854775808n, true);
+		this.finishStore(flags, up, pop, () => mem.writeBytes(0, out));
+	}
+
+	// rounds a finite double to an integral double with the rounding control
+	private roundInt(x: number, rc: number): number {
+		if (Math.abs(x) >= 4503599627370496) {
+			this.intInexact = false;
+			return x;
+		}
+		let r: number;
+		switch (rc) {
+			case RC_NEAREST: {
+				const f = Math.floor(x);
+				const d = x - f;
+				r = d > 0.5 ? f + 1 : d < 0.5 ? f : (f % 2 === 0 ? f : f + 1);
+				break;
+			}
+			case RC_DOWN: r = Math.floor(x); break;
+			case RC_UP: r = Math.ceil(x); break;
+			default: r = Math.trunc(x); break;
+		}
+		this.intInexact = r !== x;
+		if (r === 0) r = signOf(x) ? -0 : 0;
+		return r;
+	}
+
+	private storeBcd(mem: X87MemAccess): void {
+		const out = new Uint8Array(10);
+		let flags = 0;
+		let up = false;
+		let ok = false;
+		if (this.isEmpty(0)) {
+			flags = FL_IE | X87_SW_SF;
+		} else {
+			this.loadReg(this.opA, 0);
+			const x = this.opA.v;
+			if (Number.isFinite(x) && !this.opA.bad) {
+				const mag = Math.abs(this.roundInt(x, this.rc()));
+				if (mag < 1e18) {
+					ok = true;
+					if (this.intInexact) {
+						flags = FL_PE;
+						up = true;
+					}
+					let n = BigInt(mag);
+					for (let i = 0; i < 9; i++) {
+						const lo = Number(n % 10n);
+						n /= 10n;
+						const hi = Number(n % 10n);
+						n /= 10n;
+						out[i] = (hi << 4) | lo;
+					}
+					out[9] = signOf(x) ? 0x80 : 0;
+				} else {
+					flags = FL_IE;
+				}
+			} else {
+				flags = FL_IE;
+			}
+		}
+		if (!ok) out.set([0, 0, 0, 0, 0, 0, 0, 0xC0, 0xFF, 0xFF]);
+		this.finishStore(flags, up, true, () => mem.writeBytes(0, out));
+	}
+
+	private storeExt(mem: X87MemAccess): void {
+		const out = new Uint8Array(10);
+		let flags = 0;
+		if (this.isEmpty(0)) {
+			flags = FL_IE | X87_SW_SF;
+			encode80(INDEF_HI, 0, out, 0);
+		} else {
+			this.stBytes80(0, out, 0);
+		}
+		this.finishStore(flags, false, true, () => mem.writeBytes(0, out));
+	}
+
+	// FST/FSTP ST(i); nce is D9 D8+i, which copies and pops without the underflow check
+	private storeReg(i: number, pop: boolean, nce: boolean): void {
+		if (nce) {
+			if (!this.isEmpty(0)) this.copySt(0, i);
+			this.popOnly();
+			return;
+		}
+		if (this.isEmpty(0)) {
+			if (this.stackUnderflow()) {
+				this.setIndef(i);
+				if (pop) this.popOnly();
+			}
+			return;
+		}
+		this.copySt(0, i);
+		this.setC1(false);
+		if (pop) this.popOnly();
+	}
+
+	private saveEnv(mem: X87MemAccess, is32Bit: boolean, real: boolean, regs: boolean): void {
+		const elen = is32Bit ? 28 : 14;
+		const buf = new Uint8Array(elen + (regs ? 80 : 0));
+		const v = new DataView(buf.buffer);
 		const swVal = this.getStatusWord();
+		const tw = this.fullTag();
+		const fip = real ? Number(((BigInt(this.fcs) << 4n) + this.fip) & 0xFFFFFFFFn) : Number(this.fip & 0xFFFFFFFFn);
+		const fdp = real ? Number(((BigInt(this.fds) << 4n) + this.fdp) & 0xFFFFFFFFn) : Number(this.fdp & 0xFFFFFFFFn);
 		if (is32Bit) {
-			const buf = new Uint8Array(28);
-			const v = new DataView(buf.buffer);
 			v.setUint16(0, this.cw, true);
 			v.setUint16(2, 0xFFFF, true);
 			v.setUint16(4, swVal, true);
 			v.setUint16(6, 0xFFFF, true);
-			v.setUint16(8, this.tw, true);
+			v.setUint16(8, tw, true);
 			v.setUint16(10, 0xFFFF, true);
-			if (isProtected) {
-				v.setUint32(12, Number(this.fip & 0xFFFFFFFFn), true);
+			if (real) {
+				v.setUint16(12, fip & 0xFFFF, true);
+				v.setUint32(16, ((((fip >>> 16) & 0xFFFF) << 12) | (this.fop & 0x7FF)) >>> 0, true);
+				v.setUint16(20, fdp & 0xFFFF, true);
+				v.setUint32(24, (((fdp >>> 16) & 0xFFFF) << 12) >>> 0, true);
+			} else {
+				v.setUint32(12, fip, true);
 				v.setUint16(16, this.fcs & 0xFFFF, true);
-				v.setUint16(18, this.fop & 0x07FF, true);
-				v.setUint32(20, Number(this.fdp & 0xFFFFFFFFn), true);
+				v.setUint16(18, this.fop & 0x7FF, true);
+				v.setUint32(20, fdp, true);
 				v.setUint16(24, this.fds & 0xFFFF, true);
 				v.setUint16(26, 0xFFFF, true);
-			} else {
-				const fip20 = Number(this.fip & 0xFFFFFn);
-				const fdp20 = Number(this.fdp & 0xFFFFFn);
-				v.setUint16(12, fip20 & 0xFFFF, true);
-				v.setUint16(14, 0, true);
-				v.setUint16(16, ((fip20 >>> 4) & 0xF000) | (this.fop & 0x07FF), true);
-				v.setUint16(18, 0, true);
-				v.setUint16(20, fdp20 & 0xFFFF, true);
-				v.setUint16(22, 0, true);
-				v.setUint16(24, (fdp20 >>> 4) & 0xF000, true);
-				v.setUint16(26, 0, true);
 			}
-			mem.writeBytes(0, buf);
-			return 28;
-		}
-		const buf = new Uint8Array(14);
-		const v = new DataView(buf.buffer);
-		v.setUint16(0, this.cw, true);
-		v.setUint16(2, swVal, true);
-		v.setUint16(4, this.tw, true);
-		if (isProtected) {
-			v.setUint16(6, Number(this.fip & 0xFFFFn), true);
-			v.setUint16(8, this.fcs & 0xFFFF, true);
-			v.setUint16(10, Number(this.fdp & 0xFFFFn), true);
-			v.setUint16(12, this.fds & 0xFFFF, true);
 		} else {
-			const fip20 = Number(this.fip & 0xFFFFFn);
-			const fdp20 = Number(this.fdp & 0xFFFFFn);
-			v.setUint16(6, fip20 & 0xFFFF, true);
-			v.setUint16(8, ((fip20 >>> 4) & 0xF000) | (this.fop & 0x07FF), true);
-			v.setUint16(10, fdp20 & 0xFFFF, true);
-			v.setUint16(12, (fdp20 >>> 4) & 0xF000, true);
+			v.setUint16(0, this.cw, true);
+			v.setUint16(2, swVal, true);
+			v.setUint16(4, tw, true);
+			if (real) {
+				v.setUint16(6, fip & 0xFFFF, true);
+				v.setUint16(8, (((fip >>> 16) & 0xF) << 12) | (this.fop & 0x7FF), true);
+				v.setUint16(10, fdp & 0xFFFF, true);
+				v.setUint16(12, ((fdp >>> 16) & 0xF) << 12, true);
+			} else {
+				v.setUint16(6, fip & 0xFFFF, true);
+				v.setUint16(8, this.fcs & 0xFFFF, true);
+				v.setUint16(10, fdp & 0xFFFF, true);
+				v.setUint16(12, this.fds & 0xFFFF, true);
+			}
+		}
+		if (regs) {
+			for (let i = 0; i < 8; i++) this.stBytes80(i, buf, elen + i * 10);
 		}
 		mem.writeBytes(0, buf);
-		return 14;
+		if (regs) this.fninit();
+		else this.cw |= 0x3F;
 	}
 
-	private loadEnv(mem: X87MemAccess, is32Bit: boolean, isProtected: boolean): number {
-		if (is32Bit) {
-			const b = mem.readBytes(0, 28);
-			const v = new DataView(b.buffer, b.byteOffset, 28);
-			this.cw = v.getUint16(0, true);
-			this.setStatusWord(v.getUint16(4, true));
-			this.tw = v.getUint16(8, true);
-			if (isProtected) {
-				this.fip = BigInt(v.getUint32(12, true));
-				this.fcs = v.getUint16(16, true);
-				this.fop = v.getUint16(18, true) & 0x07FF;
-				this.fdp = BigInt(v.getUint32(20, true));
-				this.fds = v.getUint16(24, true);
-			} else {
-				const loIp = v.getUint16(12, true);
-				const hiIpOp = v.getUint16(16, true);
-				this.fip = BigInt(((hiIpOp & 0xF000) << 4) | loIp);
-				this.fop = hiIpOp & 0x07FF;
-				const loDp = v.getUint16(20, true);
-				const hiDp = v.getUint16(24, true);
-				this.fdp = BigInt(((hiDp & 0xF000) << 4) | loDp);
-			}
-			return 28;
+	private loadEnv(mem: X87MemAccess, is32Bit: boolean, real: boolean, regs: boolean): void {
+		const elen = is32Bit ? 28 : 14;
+		const b = mem.readBytes(0, elen + (regs ? 80 : 0));
+		const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+		const cw = v.getUint16(0, true);
+		const sw = v.getUint16(is32Bit ? 4 : 2, true);
+		const tw = v.getUint16(is32Bit ? 8 : 4, true);
+		const top = (sw >>> 11) & 7;
+		if (regs) {
+			for (let i = 0; i < 8; i++) this.load80(b, elen + i * 10, (top + i) & 7);
 		}
-		const b = mem.readBytes(0, 14);
-		const v = new DataView(b.buffer, b.byteOffset, 14);
-		this.cw = v.getUint16(0, true);
-		this.setStatusWord(v.getUint16(2, true));
-		this.tw = v.getUint16(4, true);
-		if (isProtected) {
+		// reserved control word bits read back as on FLDCW, and ES and B summarize the loaded
+		// exceptions against the loaded masks
+		this.cw = (cw & 0x1F3F) | 0x40;
+		const es = (sw & ~cw & 0x3F) !== 0 ? X87_SW_ES | X87_SW_B : 0;
+		this.top = top;
+		this.sw = (sw & ~(X87_SW_ES | X87_SW_B)) | es;
+		this.syncSwTop();
+		// only empty against non-empty survives; the classes come from the contents
+		for (let p = 0; p < 8; p++) {
+			const empty = ((tw >>> (p * 2)) & 3) === 3;
+			this.setTag(p, empty ? X87_TAG_EMPTY : this.classOfPhys(p));
+		}
+		if (is32Bit && !real) {
+			this.fip = BigInt(v.getUint32(12, true));
+			this.fcs = v.getUint16(16, true);
+			this.fop = v.getUint16(18, true) & 0x7FF;
+			this.fdp = BigInt(v.getUint32(20, true));
+			this.fds = v.getUint16(24, true);
+		} else if (is32Bit) {
+			this.fip = BigInt(v.getUint16(12, true) | (((v.getUint32(16, true) >>> 12) & 0xFFFF) << 16)) & 0xFFFFFFFFn;
+			this.fop = v.getUint16(16, true) & 0x7FF;
+			this.fdp = BigInt(v.getUint16(20, true) | (((v.getUint32(24, true) >>> 12) & 0xFFFF) << 16)) & 0xFFFFFFFFn;
+			this.fcs = 0;
+			this.fds = 0;
+		} else if (!real) {
 			this.fip = BigInt(v.getUint16(6, true));
 			this.fcs = v.getUint16(8, true);
 			this.fdp = BigInt(v.getUint16(10, true));
 			this.fds = v.getUint16(12, true);
 		} else {
-			const loIp = v.getUint16(6, true);
-			const hiIpOp = v.getUint16(8, true);
-			this.fip = BigInt(((hiIpOp & 0xF000) << 4) | loIp);
-			this.fop = hiIpOp & 0x07FF;
-			const loDp = v.getUint16(10, true);
-			const hiDp = v.getUint16(12, true);
-			this.fdp = BigInt(((hiDp & 0xF000) << 4) | loDp);
-		}
-		return 14;
-	}
-
-	private doFprem(ieee: boolean): void {
-		const a = this.getSt(0);
-		const b = this.getSt(1);
-		if (Number.isNaN(a) || Number.isNaN(b) || !Number.isFinite(a) || b === 0) {
-			this.sw |= X87_SW_IE;
-			this.setSt(0, NaN);
-			this.sw &= ~X87_SW_C2;
-			return;
-		}
-		if (!Number.isFinite(b)) {
-			this.setConditionCodes(false, false, false, false);
-			return;
-		}
-		const ratio = a / b;
-		let q: number;
-		if (ieee) {
-			// Round to nearest even.
-			const f = Math.floor(ratio);
-			const diff = ratio - f;
-			if (diff > 0.5) q = f + 1;
-			else if (diff < 0.5) q = f;
-			else q = (f % 2 === 0) ? f : f + 1;
-		} else {
-			q = Math.trunc(ratio);
-		}
-		let rem = a - q * b;
-		if (rem === 0) {
-			// Preserve sign of dividend ST(0) when remainder is zero.
-			rem = isNegativeZeroOrNeg(a) ? -0 : 0;
-		}
-		this.setSt(0, rem);
-		const qAbs = Math.abs(q);
-		const qLow = Number(BigInt(Math.trunc(qAbs)) & 7n);
-		// C0 = Q[2], C3 = Q[1], C1 = Q[0], C2 = 0 (complete reduction).
-		this.setConditionCodes((qLow & 2) !== 0, false, (qLow & 1) !== 0, (qLow & 4) !== 0);
-	}
-
-	private doFxam(): void {
-		const p = this.top;
-		const tag = this.getTag(p);
-		if (tag === X87_TAG_EMPTY) {
-			this.setConditionCodes(true, false, false, true);
-			return;
-		}
-		const val = this.st[p];
-		const neg = isNegativeZeroOrNeg(val);
-		if (Number.isNaN(val)) {
-			this.setConditionCodes(false, false, neg, true);
-		} else if (!Number.isFinite(val)) {
-			this.setConditionCodes(false, true, neg, true);
-		} else if (val === 0) {
-			this.setConditionCodes(true, false, neg, false);
-		} else if (isSubnormal64(val)) {
-			this.setConditionCodes(true, true, neg, false);
-		} else {
-			this.setConditionCodes(false, true, neg, false);
+			this.fip = BigInt(v.getUint16(6, true) | ((v.getUint16(8, true) >>> 12) << 16));
+			this.fop = v.getUint16(8, true) & 0x7FF;
+			this.fdp = BigInt(v.getUint16(10, true) | ((v.getUint16(12, true) >>> 12) << 16));
+			this.fcs = 0;
+			this.fds = 0;
 		}
 	}
 
-	private doFxtract(): void {
-		const val = this.getSt(0);
-		if (Number.isNaN(val)) {
-			this.setSt(0, NaN);
-			this.push(NaN);
-			return;
+	// full tag word with the classes recomputed from the register contents
+	public fullTag(): number {
+		let t = 0;
+		for (let p = 0; p < 8; p++) {
+			const c = this.getTag(p) === X87_TAG_EMPTY ? X87_TAG_EMPTY : this.classOfPhys(p);
+			t |= c << (p * 2);
 		}
-		if (val === 0) {
-			this.sw |= X87_SW_ZE;
-			const signZero = isNegativeZeroOrNeg(val) ? -0 : 0;
-			this.setSt(0, -Infinity);
-			this.push(signZero);
-			return;
-		}
-		if (!Number.isFinite(val)) {
-			this.setSt(0, Infinity);
-			this.push(val);
-			return;
-		}
-		const bits = float64ToBits(val);
-		const signBit = bits & 0x8000000000000000n;
-		let exp = Number((bits >> 52n) & 0x7FFn) - 1023;
-		let frac = bits & 0x000FFFFFFFFFFFFFn;
-		if (exp === -1023) {
-			// Subnormal float64: normalize significand into [1, 2).
-			exp = -1022;
-			while ((frac & 0x0010000000000000n) === 0n) {
-				frac <<= 1n;
-				exp--;
-			}
-			frac &= 0x000FFFFFFFFFFFFFn;
-		}
-		const sig = bitsToFloat64(signBit | (1023n << 52n) | frac);
-		this.setSt(0, exp);
-		this.push(sig);
+		return t;
 	}
 
-	private doFcmov(i: number, cond: boolean): void {
-		if (cond) {
-			this.setSt(0, this.getSt(i));
-		}
+	// decodes an 80-bit image into physical register p (the tag is left to the caller)
+	private load80(b: Uint8Array, off: number, p: number): void {
+		decode80(b, off);
+		this.stW[p * 2 + 1] = d80.hi;
+		this.stW[p * 2] = d80.lo;
+		if (d80.exact) this.raw[p] = null;
+		else this.setRaw(p, b.slice(off, off + 10));
 	}
 
 	private recordLastOp(opcode: number, modrm: number, ctx?: X87ExecContext): void {
-		// Control instructions (FNINIT, FNCLEX, FLDCW, FNSTCW, FNSTSW, FNSTENV, FLDENV, FNSAVE, FRSTOR)
-		// do not update FIP/FDP/FOP per Intel SDM.
+		// control instructions (FNINIT, FNCLEX, FLDCW, FNSTCW, FNSTSW, FNSTENV, FLDENV, FNSAVE,
+		// FRSTOR) leave FIP, FDP and FOP alone
 		this.fop = ((opcode & 7) << 8) | (modrm & 0xFF);
 		if (ctx?.ip !== undefined) this.fip = BigInt(ctx.ip);
-		if (ctx?.dp !== undefined) this.fdp = BigInt(ctx.dp);
 		if (ctx?.cs !== undefined) this.fcs = ctx.cs & 0xFFFF;
-		if (ctx?.ds !== undefined) this.fds = ctx.ds & 0xFFFF;
+		if ((modrm >>> 6) !== 3) {
+			if (ctx?.dp !== undefined) this.fdp = BigInt(ctx.dp);
+			if (ctx?.ds !== undefined) this.fds = ctx.ds & 0xFFFF;
+		}
 	}
 
 	/**
 	 * Execute a single x87 FPU instruction (escape opcodes 0xD8-0xDF).
 	 * `modrm` is the raw ModRM byte decoded by the host CPU.
 	 * When `(modrm >>> 6) !== 3`, `ctx.mem` must provide memory access at the effective address.
+	 * A result with `ud` set means the encoding is undefined and nothing was changed.
 	 */
 	public execX87(opcode: number, modrm: number, ctx: X87ExecContext = {}): X87ExecResult {
-		this.inMmxMode = false;
 		const mod = (modrm >>> 6) & 3;
 		const reg = (modrm >>> 3) & 7;
 		const rm = modrm & 7;
 		const isMem = mod !== 3;
 		const mem = ctx.mem;
+		if (isMem && !mem) throw new Error(`x87 opcode 0x${opcode.toString(16)} /${reg} requires memory access`);
+		if (isMem) {
+			if (opcode === 0xD9 && (reg === 1)) return UD;
+			if (opcode === 0xDB && (reg === 4 || reg === 6)) return UD;
+			if (opcode === 0xDD && reg === 5) return UD;
+		} else if (!this.validRegForm(opcode, modrm)) {
+			return UD;
+		}
+		this.inMmxMode = false;
+		if (!this.isControl(opcode, modrm)) this.recordLastOp(opcode, modrm, ctx);
 		const is32Bit = ctx.is32Bit ?? true;
-		const isProtected = ctx.isProtected ?? true;
+		const real = !(ctx.isProtected ?? true) || ((ctx.eflags ?? 0) & 0x20000) !== 0;
 		const eflags = ctx.eflags ?? 0;
 
-		const requireMem = (): X87MemAccess => {
-			if (!mem) {
-				throw new Error(`x87 opcode 0x${opcode.toString(16)} /${reg} requires memory access`);
+		if (isMem) {
+			const m = mem as X87MemAccess;
+			switch (opcode) {
+				case 0xD8:
+				case 0xDA:
+				case 0xDC:
+				case 0xDE:
+					this.readArithOperand(opcode, m);
+					if (reg === 2 || reg === 3) this.compareSw(-1, false, reg - 2);
+					else this.binop(ARITH_OPS[reg], 0, -1, false);
+					return NONE;
+				case 0xD9:
+					switch (reg) {
+						case 0: this.readF32(this.opB, m); this.loadPush(); break;
+						case 2: this.storeFloat(m, true, false); break;
+						case 3: this.storeFloat(m, true, true); break;
+						case 4: this.loadEnv(m, is32Bit, real, false); break;
+						case 5: {
+							const b = m.readBytes(0, 2);
+							this.cw = ((b[0] | (b[1] << 8)) & 0x1F3F) | 0x40;
+							this.updateEs();
+							break;
+						}
+						case 6: this.saveEnv(m, is32Bit, real, false); break;
+						default: this.writeU16(m, this.cw); break;
+					}
+					return NONE;
+				case 0xDB:
+					switch (reg) {
+						case 0: this.readInt(this.opB, m, 4); this.loadPush(); break;
+						case 1: this.storeInt(m, 4, true, true); break;
+						case 2: this.storeInt(m, 4, false, false); break;
+						case 3: this.storeInt(m, 4, false, true); break;
+						case 5: this.loadExt(m); break;
+						default: this.storeExt(m); break;
+					}
+					return NONE;
+				case 0xDD:
+					switch (reg) {
+						case 0: this.readF64(this.opB, m); this.loadPush(); break;
+						case 1: this.storeInt(m, 8, true, true); break;
+						case 2: this.storeFloat(m, false, false); break;
+						case 3: this.storeFloat(m, false, true); break;
+						case 4: this.loadEnv(m, is32Bit, real, true); break;
+						case 6: this.saveEnv(m, is32Bit, real, true); break;
+						default: this.writeU16(m, this.getStatusWord()); break;
+					}
+					return NONE;
+				default:
+					switch (reg) {
+						case 0: this.readInt(this.opB, m, 2); this.loadPush(); break;
+						case 1: this.storeInt(m, 2, true, true); break;
+						case 2: this.storeInt(m, 2, false, false); break;
+						case 3: this.storeInt(m, 2, false, true); break;
+						case 4: this.readBcd(m); this.loadPush(); break;
+						case 5: this.readInt(this.opB, m, 8); this.loadPush(); break;
+						case 6: this.storeBcd(m); break;
+						default: this.storeInt(m, 8, false, true); break;
+					}
+					return NONE;
 			}
-			return mem;
-		};
+		}
 
 		switch (opcode) {
-			case 0xD8: {
-				this.recordLastOp(opcode, modrm, ctx);
-				const src = isMem ? this.readMemF32(requireMem()) : this.getSt(rm);
-				const st0 = this.getSt(0);
+			case 0xD8:
+				if (reg === 2 || reg === 3) this.compareSw(rm, false, reg - 2);
+				else this.binop(ARITH_OPS[reg], 0, rm, false);
+				return NONE;
+			case 0xD9:
+				return this.execD9Reg(modrm, reg, rm);
+			case 0xDA:
+				if (modrm === 0xE9) {
+					this.compareSw(1, true, 2);
+					return NONE;
+				}
+				this.fcmov(rm, reg === 0 ? (eflags & EFLAGS_CF) !== 0
+					: reg === 1 ? (eflags & EFLAGS_ZF) !== 0
+					: reg === 2 ? (eflags & (EFLAGS_CF | EFLAGS_ZF)) !== 0
+					: (eflags & EFLAGS_PF) !== 0);
+				return NONE;
+			case 0xDB:
+				if (reg === 4) {
+					if (modrm === 0xE2) this.fnclex();
+					else if (modrm === 0xE3) this.fninit();
+					return NONE;
+				}
+				if (reg === 5) return this.compareFlags(rm, true, false, ctx);
+				if (reg === 6) return this.compareFlags(rm, false, false, ctx);
+				this.fcmov(rm, reg === 0 ? (eflags & EFLAGS_CF) === 0
+					: reg === 1 ? (eflags & EFLAGS_ZF) === 0
+					: reg === 2 ? (eflags & (EFLAGS_CF | EFLAGS_ZF)) === 0
+					: (eflags & EFLAGS_PF) === 0);
+				return NONE;
+			case 0xDC:
+				// register forms: DC E0 is FSUBR ST(i),ST(0), DC E8 FSUB, DC F0 FDIVR, DC F8 FDIV
+				if (reg === 2 || reg === 3) this.compareSw(rm, false, reg - 2);
+				else this.binop(ARITH_OPS_REV[reg], rm, 0, false);
+				return NONE;
+			case 0xDD:
 				switch (reg) {
-					case 0: this.setSt(0, st0 + src); break;
-					case 1: this.setSt(0, st0 * src); break;
-					case 2: this.compareToSw(st0, src, true); break;
-					case 3: this.compareToSw(st0, src, true); this.pop(); break;
-					case 4: this.setSt(0, st0 - src); break;
-					case 5: this.setSt(0, src - st0); break;
-					case 6:
-						if (src === 0 && st0 !== 0 && Number.isFinite(st0)) this.sw |= X87_SW_ZE;
-						this.setSt(0, st0 / src);
-						break;
-					case 7:
-						if (st0 === 0 && src !== 0 && Number.isFinite(src)) this.sw |= X87_SW_ZE;
-						this.setSt(0, src / st0);
-						break;
+					case 0: this.setTag(this.physIndex(rm), X87_TAG_EMPTY); break;
+					case 1: this.fxch(rm); break;
+					case 2: this.storeReg(rm, false, false); break;
+					case 3: this.storeReg(rm, true, false); break;
+					case 4: this.compareSw(rm, true, 0); break;
+					default: this.compareSw(rm, true, 1); break;
 				}
-				return {};
-			}
-
-			case 0xD9: {
-				if (isMem) {
-					const m = requireMem();
-					switch (reg) {
-						case 0: // FLD m32fp
-							this.recordLastOp(opcode, modrm, ctx);
-							this.push(this.readMemF32(m));
-							break;
-						case 2: // FST m32fp
-							this.recordLastOp(opcode, modrm, ctx);
-							this.writeMemF32(m, this.getSt(0));
-							break;
-						case 3: // FSTP m32fp
-							this.recordLastOp(opcode, modrm, ctx);
-							this.writeMemF32(m, this.pop());
-							break;
-						case 4: // FLDENV
-							this.loadEnv(m, is32Bit, isProtected);
-							break;
-						case 5: // FLDCW
-							this.cw = this.readMemU16(m);
-							break;
-						case 6: // FNSTENV
-							this.saveEnv(m, is32Bit, isProtected);
-							// FNSTENV masks all exceptions in CW after saving per Intel SDM.
-							this.cw |= 0x003F;
-							break;
-						case 7: // FNSTCW
-							this.writeMemU16(m, this.cw);
-							break;
-					}
-					return {};
-				}
-
-				this.recordLastOp(opcode, modrm, ctx);
-				if (reg === 0) {
-					// FLD ST(i)
-					const v = this.getSt(rm);
-					this.push(v);
-					return {};
-				}
-				if (reg === 1) {
-					// FXCH ST(i)
-					const p0 = this.physIndex(0);
-					const pi = this.physIndex(rm);
-					const tmpVal = this.st[p0];
-					const tmpTag = this.getTag(p0);
-					this.st[p0] = this.st[pi];
-					this.setTag(p0, this.getTag(pi));
-					this.st[pi] = tmpVal;
-					this.setTag(pi, tmpTag);
-					this.sw &= ~X87_SW_C1;
-					return {};
-				}
-
-				switch (modrm) {
-					case 0xD0: // FNOP
-						break;
-					case 0xE0: // FCHS
-						this.setSt(0, -this.getSt(0));
-						this.sw &= ~X87_SW_C1;
-						break;
-					case 0xE1: // FABS
-						this.setSt(0, Math.abs(this.getSt(0)));
-						this.sw &= ~X87_SW_C1;
-						break;
-					case 0xE4: // FTST
-						this.compareToSw(this.getSt(0), 0.0, true);
-						break;
-					case 0xE5: // FXAM
-						this.doFxam();
-						break;
-					case 0xE8: // FLD1
-						this.push(1.0);
-						break;
-					case 0xE9: // FLDL2T
-						this.push(Math.LOG2E * Math.LN10);
-						break;
-					case 0xEA: // FLDL2E
-						this.push(Math.LOG2E);
-						break;
-					case 0xEB: // FLDPI
-						this.push(Math.PI);
-						break;
-					case 0xEC: // FLDLG2
-						this.push(Math.LOG10E * Math.LN2);
-						break;
-					case 0xED: // FLDLN2
-						this.push(Math.LN2);
-						break;
-					case 0xEE: // FLDZ
-						this.push(0.0);
-						break;
-					case 0xF0: // F2XM1: 2^ST(0) - 1
-						this.setSt(0, Math.expm1(this.getSt(0) * Math.LN2));
-						break;
-					case 0xF1: { // FYL2X: ST(1) = ST(1) * log2(ST(0)), pop
-						const x = this.pop();
-						const y = this.getSt(0);
-						this.setSt(0, y * Math.log2(x));
-						break;
-					}
-					case 0xF2: { // FPTAN
-						const x = this.getSt(0);
-						if (!Number.isFinite(x) || Math.abs(x) >= TWO_POW_63) {
-							this.sw |= X87_SW_C2;
-						} else {
-							this.sw &= ~X87_SW_C2;
-							this.setSt(0, Math.tan(x));
-							this.push(1.0);
-						}
-						break;
-					}
-					case 0xF3: { // FPATAN: ST(1) = atan2(ST(1), ST(0)), pop
-						const x = this.pop();
-						const y = this.getSt(0);
-						this.setSt(0, Math.atan2(y, x));
-						break;
-					}
-					case 0xF4: // FXTRACT
-						this.doFxtract();
-						break;
-					case 0xF5: // FPREM1
-						this.doFprem(true);
-						break;
-					case 0xF6: // FDECSTP
-						this.top = (this.top - 1) & 7;
-						this.syncSwTop();
-						this.sw &= ~X87_SW_C1;
-						break;
-					case 0xF7: // FINCSTP
-						this.top = (this.top + 1) & 7;
-						this.syncSwTop();
-						this.sw &= ~X87_SW_C1;
-						break;
-					case 0xF8: // FPREM
-						this.doFprem(false);
-						break;
-					case 0xF9: { // FYL2XP1: ST(1) = ST(1) * log2(ST(0) + 1), pop
-						const x = this.pop();
-						const y = this.getSt(0);
-						this.setSt(0, y * (Math.log1p(x) / Math.LN2));
-						break;
-					}
-					case 0xFA: { // FSQRT
-						const x = this.getSt(0);
-						if (x < 0) this.sw |= X87_SW_IE;
-						this.setSt(0, Math.sqrt(x));
-						break;
-					}
-					case 0xFB: { // FSINCOS
-						const x = this.getSt(0);
-						if (!Number.isFinite(x) || Math.abs(x) >= TWO_POW_63) {
-							this.sw |= X87_SW_C2;
-						} else {
-							this.sw &= ~X87_SW_C2;
-							this.setSt(0, Math.sin(x));
-							this.push(Math.cos(x));
-						}
-						break;
-					}
-					case 0xFC: // FRNDINT
-						this.setSt(0, roundWithControl(this.getSt(0), this.cw));
-						break;
-					case 0xFD: { // FSCALE: ST(0) = ST(0) * 2^trunc(ST(1))
-						const st0 = this.getSt(0);
-						const st1 = this.getSt(1);
-						if (Number.isNaN(st0) || Number.isNaN(st1)) {
-							this.setSt(0, NaN);
-						} else if (st1 === -Infinity) {
-							this.setSt(0, st0 === 0 ? st0 : (isNegativeZeroOrNeg(st0) ? -0 : 0));
-						} else if (st1 === Infinity) {
-							this.setSt(0, st0 === 0 ? NaN : (st0 > 0 ? Infinity : -Infinity));
-						} else {
-							this.setSt(0, st0 * Math.pow(2, Math.trunc(st1)));
-						}
-						break;
-					}
-					case 0xFE: { // FSIN
-						const x = this.getSt(0);
-						if (!Number.isFinite(x) || Math.abs(x) >= TWO_POW_63) {
-							this.sw |= X87_SW_C2;
-						} else {
-							this.sw &= ~X87_SW_C2;
-							this.setSt(0, Math.sin(x));
-						}
-						break;
-					}
-					case 0xFF: { // FCOS
-						const x = this.getSt(0);
-						if (!Number.isFinite(x) || Math.abs(x) >= TWO_POW_63) {
-							this.sw |= X87_SW_C2;
-						} else {
-							this.sw &= ~X87_SW_C2;
-							this.setSt(0, Math.cos(x));
-						}
-						break;
-					}
-					default:
-						if (reg === 3) {
-							// Undocumented FSTP ST(i) alias (0xD9 D8..DF)
-							this.setSt(rm, this.getSt(0));
-							this.pop();
-						}
-						break;
-				}
-				return {};
-			}
-
-			case 0xDA: {
-				this.recordLastOp(opcode, modrm, ctx);
-				if (isMem) {
-					const src = this.readMemI32(requireMem());
-					const st0 = this.getSt(0);
-					switch (reg) {
-						case 0: this.setSt(0, st0 + src); break;
-						case 1: this.setSt(0, st0 * src); break;
-						case 2: this.compareToSw(st0, src, true); break;
-						case 3: this.compareToSw(st0, src, true); this.pop(); break;
-						case 4: this.setSt(0, st0 - src); break;
-						case 5: this.setSt(0, src - st0); break;
-						case 6:
-							if (src === 0 && st0 !== 0) this.sw |= X87_SW_ZE;
-							this.setSt(0, st0 / src);
-							break;
-						case 7:
-							if (st0 === 0 && src !== 0) this.sw |= X87_SW_ZE;
-							this.setSt(0, src / st0);
-							break;
-					}
-					return {};
-				}
-
-				const cf = (eflags & EFLAGS_CF) !== 0;
-				const pf = (eflags & EFLAGS_PF) !== 0;
-				const zf = (eflags & EFLAGS_ZF) !== 0;
-				switch (reg) {
-					case 0: this.doFcmov(rm, cf); break;            // FCMOVB
-					case 1: this.doFcmov(rm, zf); break;            // FCMOVE
-					case 2: this.doFcmov(rm, cf || zf); break;      // FCMOVBE
-					case 3: this.doFcmov(rm, pf); break;            // FCMOVU
-					case 5:
-						if (modrm === 0xE9) {
-							// FUCOMPP
-							this.compareToSw(this.getSt(0), this.getSt(1), false);
-							this.pop();
-							this.pop();
-						}
-						break;
-				}
-				return {};
-			}
-
-			case 0xDB: {
-				if (isMem) {
-					this.recordLastOp(opcode, modrm, ctx);
-					const m = requireMem();
-					switch (reg) {
-						case 0: // FILD m32int
-							this.push(this.readMemI32(m));
-							break;
-						case 1: // FISTTP m32int (SSE3)
-							this.storeInt32(m, this.pop(), true);
-							break;
-						case 2: // FIST m32int
-							this.storeInt32(m, this.getSt(0), false);
-							break;
-						case 3: // FISTP m32int
-							this.storeInt32(m, this.pop(), false);
-							break;
-						case 5: // FLD m80fp
-							this.push(readFloat80(m.readBytes(0, 10), 0));
-							break;
-						case 7: // FSTP m80fp
-							m.writeBytes(0, writeFloat80(this.pop()));
-							break;
-					}
-					return {};
-				}
-
-				if (modrm === 0xE2) {
-					// FNCLEX / FCLEX
-					this.fnclex();
-					return {};
-				}
-				if (modrm === 0xE3) {
-					// FNINIT / FINIT
-					this.fninit();
-					return {};
-				}
-
-				this.recordLastOp(opcode, modrm, ctx);
-				const cf = (eflags & EFLAGS_CF) !== 0;
-				const pf = (eflags & EFLAGS_PF) !== 0;
-				const zf = (eflags & EFLAGS_ZF) !== 0;
-				switch (reg) {
-					case 0: this.doFcmov(rm, !cf); break;            // FCMOVNB
-					case 1: this.doFcmov(rm, !zf); break;            // FCMOVNE
-					case 2: this.doFcmov(rm, !cf && !zf); break;     // FCMOVNBE
-					case 3: this.doFcmov(rm, !pf); break;            // FCMOVNU
-					case 5: { // FUCOMI ST(0), ST(i)
-						const flags = this.compareToFlags(this.getSt(0), this.getSt(rm), false);
-						ctx.setFlags?.(flags);
-						return { flags };
-					}
-					case 6: { // FCOMI ST(0), ST(i)
-						const flags = this.compareToFlags(this.getSt(0), this.getSt(rm), true);
-						ctx.setFlags?.(flags);
-						return { flags };
-					}
-				}
-				return {};
-			}
-
-			case 0xDC: {
-				this.recordLastOp(opcode, modrm, ctx);
-				if (isMem) {
-					const src = this.readMemF64(requireMem());
-					const st0 = this.getSt(0);
-					switch (reg) {
-						case 0: this.setSt(0, st0 + src); break;
-						case 1: this.setSt(0, st0 * src); break;
-						case 2: this.compareToSw(st0, src, true); break;
-						case 3: this.compareToSw(st0, src, true); this.pop(); break;
-						case 4: this.setSt(0, st0 - src); break;
-						case 5: this.setSt(0, src - st0); break;
-						case 6:
-							if (src === 0 && st0 !== 0) this.sw |= X87_SW_ZE;
-							this.setSt(0, st0 / src);
-							break;
-						case 7:
-							if (st0 === 0 && src !== 0) this.sw |= X87_SW_ZE;
-							this.setSt(0, src / st0);
-							break;
-					}
-					return {};
-				}
-
-				const st0 = this.getSt(0);
-				const sti = this.getSt(rm);
-				// Note: in 0xDC register form, /4 is FSUBR, /5 is FSUB, /6 is FDIVR, /7 is FDIV.
-				switch (reg) {
-					case 0: this.setSt(rm, sti + st0); break;
-					case 1: this.setSt(rm, sti * st0); break;
-					case 4: this.setSt(rm, st0 - sti); break;
-					case 5: this.setSt(rm, sti - st0); break;
-					case 6:
-						if (sti === 0 && st0 !== 0) this.sw |= X87_SW_ZE;
-						this.setSt(rm, st0 / sti);
-						break;
-					case 7:
-						if (st0 === 0 && sti !== 0) this.sw |= X87_SW_ZE;
-						this.setSt(rm, sti / st0);
-						break;
-				}
-				return {};
-			}
-
-			case 0xDD: {
-				if (isMem) {
-					const m = requireMem();
-					switch (reg) {
-						case 0: // FLD m64fp
-							this.recordLastOp(opcode, modrm, ctx);
-							this.push(this.readMemF64(m));
-							break;
-						case 1: // FISTTP m64int (SSE3)
-							this.recordLastOp(opcode, modrm, ctx);
-							this.storeInt64(m, this.pop(), true);
-							break;
-						case 2: // FST m64fp
-							this.recordLastOp(opcode, modrm, ctx);
-							this.writeMemF64(m, this.getSt(0));
-							break;
-						case 3: // FSTP m64fp
-							this.recordLastOp(opcode, modrm, ctx);
-							this.writeMemF64(m, this.pop());
-							break;
-						case 4: { // FRSTOR m94/108byte
-							const envLen = this.loadEnv(m, is32Bit, isProtected);
-							const regs = m.readBytes(envLen, 80);
-							for (let i = 0; i < 8; i++) {
-								this.st[(this.top + i) & 7] = readFloat80(regs, i * 10);
-							}
-							break;
-						}
-						case 6: { // FNSAVE m94/108byte
-							const envLen = this.saveEnv(m, is32Bit, isProtected);
-							const regs = new Uint8Array(80);
-							for (let i = 0; i < 8; i++) {
-								writeFloat80(this.st[(this.top + i) & 7], regs, i * 10);
-							}
-							m.writeBytes(envLen, regs);
-							this.fninit();
-							break;
-						}
-						case 7: // FNSTSW m2byte
-							this.writeMemU16(m, this.getStatusWord());
-							break;
-					}
-					return {};
-				}
-
-				this.recordLastOp(opcode, modrm, ctx);
-				switch (reg) {
-					case 0: // FFREE ST(i)
-						this.setTag(this.physIndex(rm), X87_TAG_EMPTY);
-						break;
-					case 2: // FST ST(i)
-						this.setSt(rm, this.getSt(0));
-						break;
-					case 3: // FSTP ST(i)
-						this.setSt(rm, this.getSt(0));
-						this.pop();
-						break;
-					case 4: // FUCOM ST(i)
-						this.compareToSw(this.getSt(0), this.getSt(rm), false);
-						break;
-					case 5: // FUCOMP ST(i)
-						this.compareToSw(this.getSt(0), this.getSt(rm), false);
-						this.pop();
-						break;
-				}
-				return {};
-			}
-
-			case 0xDE: {
-				this.recordLastOp(opcode, modrm, ctx);
-				if (isMem) {
-					const src = this.readMemI16(requireMem());
-					const st0 = this.getSt(0);
-					switch (reg) {
-						case 0: this.setSt(0, st0 + src); break;
-						case 1: this.setSt(0, st0 * src); break;
-						case 2: this.compareToSw(st0, src, true); break;
-						case 3: this.compareToSw(st0, src, true); this.pop(); break;
-						case 4: this.setSt(0, st0 - src); break;
-						case 5: this.setSt(0, src - st0); break;
-						case 6:
-							if (src === 0 && st0 !== 0) this.sw |= X87_SW_ZE;
-							this.setSt(0, st0 / src);
-							break;
-						case 7:
-							if (st0 === 0 && src !== 0) this.sw |= X87_SW_ZE;
-							this.setSt(0, src / st0);
-							break;
-					}
-					return {};
-				}
-
-				if (modrm === 0xD9) {
-					// FCOMPP
-					this.compareToSw(this.getSt(0), this.getSt(1), true);
-					this.pop();
-					this.pop();
-					return {};
-				}
-
-				const st0 = this.getSt(0);
-				const sti = this.getSt(rm);
-				// Note: in 0xDE register form, /4 is FSUBRP, /5 is FSUBP, /6 is FDIVRP, /7 is FDIVP.
-				switch (reg) {
-					case 0: this.setSt(rm, sti + st0); this.pop(); break;
-					case 1: this.setSt(rm, sti * st0); this.pop(); break;
-					case 4: this.setSt(rm, st0 - sti); this.pop(); break;
-					case 5: this.setSt(rm, sti - st0); this.pop(); break;
-					case 6:
-						if (sti === 0 && st0 !== 0) this.sw |= X87_SW_ZE;
-						this.setSt(rm, st0 / sti);
-						this.pop();
-						break;
-					case 7:
-						if (st0 === 0 && sti !== 0) this.sw |= X87_SW_ZE;
-						this.setSt(rm, sti / st0);
-						this.pop();
-						break;
-				}
-				return {};
-			}
-
-			case 0xDF: {
-				if (isMem) {
-					this.recordLastOp(opcode, modrm, ctx);
-					const m = requireMem();
-					switch (reg) {
-						case 0: // FILD m16int
-							this.push(this.readMemI16(m));
-							break;
-						case 1: // FISTTP m16int (SSE3)
-							this.storeInt16(m, this.pop(), true);
-							break;
-						case 2: // FIST m16int
-							this.storeInt16(m, this.getSt(0), false);
-							break;
-						case 3: // FISTP m16int
-							this.storeInt16(m, this.pop(), false);
-							break;
-						case 4: // FBLD m80bcd
-							this.push(readBcd80(m.readBytes(0, 10), 0));
-							break;
-						case 5: // FILD m64int
-							this.push(Number(this.readMemI64(m)));
-							break;
-						case 6: { // FBSTP m80bcd
-							const out = new Uint8Array(10);
-							const ok = writeBcd80(this.pop(), this.cw, out, 0);
-							if (!ok) this.sw |= X87_SW_IE;
-							m.writeBytes(0, out);
-							break;
-						}
-						case 7: // FISTP m64int
-							this.storeInt64(m, this.pop(), false);
-							break;
-					}
-					return {};
-				}
-
-				if (modrm === 0xE0) {
-					// FNSTSW AX / FSTSW AX
-					const ax = this.getStatusWord();
-					ctx.setAx?.(ax);
-					return { ax };
-				}
-
-				this.recordLastOp(opcode, modrm, ctx);
-				switch (reg) {
-					case 0: // FFREEP ST(i)
-						this.setTag(this.physIndex(rm), X87_TAG_EMPTY);
-						this.pop();
-						break;
-					case 5: { // FUCOMIP ST(0), ST(i)
-						const flags = this.compareToFlags(this.getSt(0), this.getSt(rm), false);
-						this.pop();
-						ctx.setFlags?.(flags);
-						return { flags };
-					}
-					case 6: { // FCOMIP ST(0), ST(i)
-						const flags = this.compareToFlags(this.getSt(0), this.getSt(rm), true);
-						this.pop();
-						ctx.setFlags?.(flags);
-						return { flags };
-					}
-				}
-				return {};
-			}
-
+				return NONE;
+			case 0xDE:
+				if (reg === 2) this.compareSw(rm, false, 1);
+				else if (reg === 3) this.compareSw(1, false, 2);
+				else this.binop(ARITH_OPS_REV[reg], rm, 0, true);
+				return NONE;
 			default:
-				throw new Error(`Invalid x87 escape opcode 0x${opcode.toString(16)}`);
+				switch (reg) {
+					case 0:
+						this.setTag(this.physIndex(rm), X87_TAG_EMPTY);
+						this.popOnly();
+						return NONE;
+					case 1: this.fxch(rm); return NONE;
+					case 2:
+					case 3:
+						this.storeReg(rm, true, false);
+						return NONE;
+					case 4: {
+						const ax = this.getStatusWord();
+						ctx.setAx?.(ax);
+						return { ax };
+					}
+					case 5: return this.compareFlags(rm, true, true, ctx);
+					default: return this.compareFlags(rm, false, true, ctx);
+				}
 		}
+	}
+
+	private static readonly VALID_D9 = new Set([0xD0, 0xE0, 0xE1, 0xE4, 0xE5, 0xE8, 0xE9, 0xEA, 0xEB, 0xEC, 0xED, 0xEE]);
+
+	private validRegForm(opcode: number, modrm: number): boolean {
+		const reg = (modrm >>> 3) & 7;
+		switch (opcode) {
+			case 0xD9:
+				return reg <= 1 || reg === 3 || modrm >= 0xF0 || X87MmxUnit.VALID_D9.has(modrm);
+			case 0xDA:
+				return reg <= 3 || modrm === 0xE9;
+			case 0xDB:
+				return reg !== 7 && (reg !== 4 || modrm <= 0xE4);
+			case 0xDD:
+				return reg <= 5;
+			case 0xDE:
+				return reg !== 3 || modrm === 0xD9;
+			case 0xDF:
+				return reg <= 3 || modrm === 0xE0 || reg === 5 || reg === 6;
+			default:
+				return true;
+		}
+	}
+
+	private isControl(opcode: number, modrm: number): boolean {
+		const reg = (modrm >>> 3) & 7;
+		if ((modrm >>> 6) !== 3) {
+			if (opcode === 0xD9) return reg >= 4;
+			if (opcode === 0xDD) return reg === 4 || reg >= 6;
+			return false;
+		}
+		if (opcode === 0xDB) return modrm >= 0xE0 && modrm <= 0xE4;
+		return opcode === 0xDF && modrm === 0xE0;
+	}
+
+	private writeU16(mem: X87MemAccess, v: number): void {
+		mem.writeBytes(0, new Uint8Array([v & 0xFF, (v >>> 8) & 0xFF]));
+	}
+
+	private readBcd(mem: X87MemAccess): void {
+		const b = mem.readBytes(0, 10);
+		this.opB.setNumber(readBcd80(b, 0));
+	}
+
+	// FLD m80fp copies the bits without conversion, SNaNs included
+	private loadExt(mem: X87MemAccess): void {
+		const b = mem.readBytes(0, 10);
+		if (!this.isEmpty(7)) {
+			if (this.stackOverflow()) {
+				this.pushRaw();
+				this.setIndef(0);
+			}
+			return;
+		}
+		decode80(b, 0);
+		this.raise(d80.den ? FL_DE : 0);
+		this.pushRaw();
+		this.setWords(0, d80.hi, d80.lo);
+		if (!d80.exact) this.setRaw(this.top, b.slice(0, 10));
+		this.setC1(false);
+	}
+
+	private fxch(i: number): void {
+		const e0 = this.isEmpty(0);
+		const ei = this.isEmpty(i);
+		if ((e0 || ei) && !this.stackUnderflow()) return;
+		const p0 = this.top;
+		const pi = (this.top + i) & 7;
+		const w = this.stW;
+		const aHi = e0 ? INDEF_HI : w[p0 * 2 + 1];
+		const aLo = e0 ? 0 : w[p0 * 2];
+		const bHi = ei ? INDEF_HI : w[pi * 2 + 1];
+		const bLo = ei ? 0 : w[pi * 2];
+		const aRaw = e0 ? null : this.rawOf(p0);
+		const bRaw = ei ? null : this.rawOf(pi);
+		this.setWords(0, bHi, bLo);
+		this.setWords(i, aHi, aLo);
+		if (bRaw) this.setRaw(p0, bRaw);
+		if (aRaw) this.setRaw(pi, aRaw);
+		this.setC1(false);
+	}
+
+	private fcmov(i: number, cond: boolean): void {
+		if (this.isEmpty(0) || this.isEmpty(i)) {
+			if (this.stackUnderflow()) this.setIndef(0);
+			return;
+		}
+		this.setC1(false);
+		if (cond) this.copySt(i, 0);
+	}
+
+	private execD9Reg(modrm: number, reg: number, rm: number): X87ExecResult {
+		if (reg === 0) {
+			// FLD ST(i)
+			if (this.isEmpty(rm)) {
+				if (this.stackUnderflow()) {
+					this.pushRaw();
+					this.setIndef(0);
+				}
+				return NONE;
+			}
+			if (!this.isEmpty(7)) {
+				if (this.stackOverflow()) {
+					this.pushRaw();
+					this.setIndef(0);
+				}
+				return NONE;
+			}
+			const p = (this.top + rm) & 7;
+			const hi = this.stW[p * 2 + 1];
+			const lo = this.stW[p * 2];
+			const r = this.rawOf(p);
+			this.pushRaw();
+			this.setWords(0, hi, lo);
+			if (r) this.setRaw(this.top, r);
+			this.setC1(false);
+			return NONE;
+		}
+		if (reg === 1) {
+			this.fxch(rm);
+			return NONE;
+		}
+		if (reg === 3) {
+			this.storeReg(rm, true, true);
+			return NONE;
+		}
+		switch (modrm) {
+			case 0xD0: // FNOP
+				return NONE;
+			case 0xE0: // FCHS
+			case 0xE1: { // FABS
+				if (this.isEmpty(0)) {
+					if (this.stackUnderflow()) this.setIndef(0);
+					return NONE;
+				}
+				const p = this.top;
+				const hi = this.stW[p * 2 + 1];
+				const r = this.rawOf(p);
+				this.setWords(0, (modrm === 0xE0 ? hi ^ 0x80000000 : hi & 0x7FFFFFFF) >>> 0, this.stW[p * 2]);
+				if (r) {
+					const nr = r.slice();
+					nr[9] = modrm === 0xE0 ? nr[9] ^ 0x80 : nr[9] & 0x7F;
+					this.setRaw(p, nr);
+				}
+				this.setC1(false);
+				return NONE;
+			}
+			case 0xE4: // FTST
+				this.opB.setNumber(0);
+				this.compareSw(-1, false, 0);
+				return NONE;
+			case 0xE5:
+				this.fxam();
+				return NONE;
+			case 0xFA:
+			case 0xFC:
+				this.sqrtOrRound(modrm === 0xFA);
+				return NONE;
+			case 0xFD:
+				this.fscale();
+				return NONE;
+			case 0xF4:
+				this.fxtract();
+				return NONE;
+			case 0xF5:
+			case 0xF8:
+				this.fprem(modrm === 0xF5);
+				return NONE;
+			case 0xF6:
+			case 0xF7:
+				this.top = (this.top + (modrm === 0xF7 ? 1 : 7)) & 7;
+				this.syncSwTop();
+				this.setC1(false);
+				return NONE;
+			case 0xF1:
+			case 0xF3:
+			case 0xF9:
+				this.logOrAtan(modrm);
+				return NONE;
+			case 0xF0:
+			case 0xF2:
+			case 0xFB:
+			case 0xFE:
+			case 0xFF:
+				this.trig(modrm);
+				return NONE;
+			default:
+				this.loadConstant(modrm);
+				return NONE;
+		}
+	}
+
+	private loadConstant(modrm: number): void {
+		const full = !this.isEmpty(7);
+		if (full && !this.stackOverflow()) return;
+		this.pushRaw();
+		if (full) {
+			this.setIndef(0);
+			return;
+		}
+		const c = X87_CONSTANTS[modrm - 0xE8];
+		const rc = this.rc();
+		const up = !c.exact && (rc === RC_NEAREST ? c.nearUp : rc === RC_UP);
+		this.setSt(0, up ? c.up : c.down);
+	}
+
+	private fxam(): void {
+		const p = this.top;
+		const hi = this.stW[p * 2 + 1];
+		const lo = this.stW[p * 2];
+		const sign = (hi >>> 31) !== 0;
+		if (this.isEmpty(0)) {
+			this.setConditionCodes(true, false, sign, true);
+			return;
+		}
+		const r = this.rawOf(p);
+		if (r) {
+			const rs = (r[9] & 0x80) !== 0;
+			if (extUnsupported(r)) this.setConditionCodes(false, false, rs, false);
+			else if (extDenormal(r)) this.setConditionCodes(true, true, rs, false);
+			else this.setConditionCodes(false, true, rs, false);
+			return;
+		}
+		const e = (hi >>> 20) & 0x7FF;
+		const fz = (hi & 0xFFFFF) === 0 && lo === 0;
+		if (e === 0x7FF) this.setConditionCodes(false, fz, sign, true);
+		else if (e === 0 && fz) this.setConditionCodes(true, false, sign, false);
+		else this.setConditionCodes(false, true, sign, false);
+	}
+
+	private sqrtOrRound(isSqrt: boolean): void {
+		if (this.isEmpty(0)) {
+			if (this.stackUnderflow()) this.setIndef(0);
+			return;
+		}
+		const a = this.opA;
+		this.loadReg(a, 0);
+		if (a.bad || a.isNan()) {
+			if (this.commit(a.bad || a.isSnan() ? FL_IE : 0, false)) this.setWords(0, (a.hi | QUIET) >>> 0, a.lo);
+			return;
+		}
+		const x = a.v;
+		let flags = a.den ? FL_DE : 0;
+		let up = false;
+		let r = x;
+		let indef = false;
+		if (isSqrt) {
+			if (x === 0 || x === Infinity) {
+				r = x;
+			} else if (x < 0) {
+				indef = true;
+				flags |= FL_IE;
+			} else {
+				sqrtRound(x, this.precision(), this.rc());
+				r = rr.value;
+				up = rr.up;
+				if (rr.inexact) flags |= FL_PE;
+			}
+		} else if (Number.isFinite(x) && x !== 0) {
+			r = this.roundInt(x, this.rc());
+			if (this.intInexact) {
+				flags |= FL_PE;
+				up = Math.abs(r) > Math.abs(x);
+			}
+		}
+		if (!this.commit(flags, up)) return;
+		if (indef) this.setIndef(0);
+		else this.setSt(0, r);
+	}
+
+	private fscale(): void {
+		if (this.isEmpty(0) || this.isEmpty(1)) {
+			if (this.stackUnderflow()) this.setIndef(0);
+			return;
+		}
+		const a = this.opA;
+		const b = this.opB;
+		this.loadReg(a, 0);
+		this.loadReg(b, 1);
+		if (a.bad || b.bad) {
+			if (this.commit(FL_IE, false)) this.setIndef(0);
+			return;
+		}
+		if (a.isNan() || b.isNan()) {
+			const fl = a.isSnan() || b.isSnan() ? FL_IE : 0;
+			this.pickNan(a, b);
+			if (this.commit(fl, false)) this.setWords(0, this.opA.hi, this.opA.lo);
+			return;
+		}
+		const x = a.v;
+		const y = b.v;
+		const den = a.den || b.den ? FL_DE : 0;
+		let flags = den;
+		let up = false;
+		let r = x;
+		let indef = false;
+		if (!Number.isFinite(x) && y === -Infinity) {
+			indef = true;
+			flags |= FL_IE;
+		} else if (x === 0 && y === Infinity) {
+			indef = true;
+			flags |= FL_IE;
+		} else if (x === 0 || !Number.isFinite(x)) {
+			r = x;
+		} else if (!Number.isFinite(y)) {
+			const neg = signOf(x);
+			r = y < 0 ? (neg ? -0 : 0) : (neg ? -Infinity : Infinity);
+		} else {
+			let n = Math.trunc(y);
+			if (n > 1073741824) n = 1073741824;
+			if (n < -1073741824) n = -1073741824;
+			const f = finOf(x);
+			roundFin(f.neg, f.m, f.e + n, false, 64, this.rc(), EXT_EMIN, EXT_EMAX);
+			r = rr.value;
+			up = rr.up;
+			if (rr.overflow) flags |= FL_OE | FL_PE;
+			else {
+				if (rr.inexact) flags |= FL_PE;
+				if (rr.tiny && (rr.inexact || (this.cw & FL_UE) === 0)) flags |= FL_UE;
+			}
+		}
+		if (!this.commit(flags, up)) return;
+		if (indef) this.setIndef(0);
+		else this.setSt(0, r);
+	}
+
+	private fxtract(): void {
+		if (this.isEmpty(0)) {
+			if (this.stackUnderflow()) {
+				this.setIndef(0);
+				this.pushRaw();
+				this.setIndef(0);
+			}
+			return;
+		}
+		if (!this.isEmpty(7)) {
+			if (this.stackOverflow()) {
+				this.setIndef(0);
+				this.pushRaw();
+				this.setIndef(0);
+			}
+			return;
+		}
+		const a = this.opA;
+		this.loadReg(a, 0);
+		if (a.bad || a.isNan()) {
+			if (!this.commit(a.bad || a.isSnan() ? FL_IE : 0, false)) return;
+			const hi = (a.hi | QUIET) >>> 0;
+			const lo = a.lo;
+			this.setWords(0, hi, lo);
+			this.pushRaw();
+			this.setWords(0, hi, lo);
+			return;
+		}
+		const x = a.v;
+		if (x === 0) {
+			if (!this.commit(FL_ZE, false)) return;
+			this.setSt(0, -Infinity);
+			this.pushRaw();
+			this.setSt(0, x);
+			return;
+		}
+		if (!Number.isFinite(x)) {
+			this.commit(0, false);
+			this.setSt(0, Infinity);
+			this.pushRaw();
+			this.setSt(0, x);
+			return;
+		}
+		const e = expOf(x);
+		if (!this.commit(a.den ? FL_DE : 0, false)) return;
+		this.setSt(0, e);
+		this.pushRaw();
+		this.setSt(0, ldexp(x, -e));
+	}
+
+	private fprem(nearest: boolean): void {
+		if (this.isEmpty(0) || this.isEmpty(1)) {
+			if (this.stackUnderflow()) this.setIndef(0);
+			return;
+		}
+		const a = this.opA;
+		const b = this.opB;
+		this.loadReg(a, 0);
+		this.loadReg(b, 1);
+		const an = a.isNan();
+		const bn = b.isNan();
+		if (a.bad || b.bad || (!an && !Number.isFinite(a.v)) || (!an && !bn && b.v === 0)) {
+			if (this.commit(FL_IE, false)) this.setIndef(0);
+			this.sw &= ~X87_SW_C2;
+			return;
+		}
+		if (an || bn) {
+			const fl = a.isSnan() || b.isSnan() ? FL_IE : 0;
+			this.pickNan(a, b);
+			if (this.commit(fl, false)) this.setWords(0, this.opA.hi, this.opA.lo);
+			this.sw &= ~X87_SW_C2;
+			return;
+		}
+		const x = a.v;
+		const y = b.v;
+		const den = a.den || b.den ? FL_DE : 0;
+		if (x === 0 || !Number.isFinite(y)) {
+			this.raise(den);
+			this.setConditionCodes(false, false, false, false);
+			return;
+		}
+		// operands as 64-bit significands with bit 63 set: value = mant * 2^(exp - 63)
+		const ea = expOf(x);
+		const eb = expOf(y);
+		const fa = finOf(x);
+		const fb = finOf(y);
+		const ma = fa.m << BigInt(63 - (ea - fa.e));
+		const mb = fb.m << BigInt(63 - (eb - fb.e));
+		const d = ea - eb;
+		let rem: bigint;
+		let remExp: number; // weight of bit 0 of rem
+		let sign = fa.neg;
+		let q = 0n;
+		let partial = false;
+		if (d < 0) {
+			if (nearest && d === -1 && ma > mb) {
+				rem = 2n * mb - ma;
+				remExp = ea - 63;
+				sign = !sign;
+				q = 1n;
+			} else {
+				if (this.commit(den, false)) this.setConditionCodes(false, false, false, false);
+				return;
+			}
+		} else if (d >= 64) {
+			// the hardware reduces the exponent difference to between 32 and 63 per step
+			const k = (d & 31) | 32;
+			rem = (ma << BigInt(k)) % mb;
+			remExp = eb + (d - k) - 63;
+			partial = true;
+		} else {
+			const n = ma << BigInt(d);
+			q = n / mb;
+			rem = n % mb;
+			if (nearest && (2n * rem > mb || (2n * rem === mb && (q & 1n) !== 0n))) {
+				q += 1n;
+				rem = mb - rem;
+				sign = !sign;
+			}
+			remExp = eb - 63;
+		}
+		const r = rem === 0n ? (sign ? -0 : 0) : (sign ? -1 : 1) * bigToF64(rem, remExp);
+		if (!this.commit(den, false)) return;
+		this.setSt(0, r);
+		if (partial) {
+			this.sw = (this.sw & ~(X87_SW_C3 | X87_SW_C1 | X87_SW_C0)) | X87_SW_C2;
+		} else {
+			const ql = Number(q & 7n);
+			this.setConditionCodes((ql & 2) !== 0, false, (ql & 1) !== 0, (ql & 4) !== 0);
+		}
+	}
+
+	// F2XM1, FPTAN, FSINCOS, FSIN, FCOS: computed through doubles like the Rust engine
+	private trig(modrm: number): void {
+		const pushes = modrm === 0xF2 || modrm === 0xFB;
+		const f2xm1 = modrm === 0xF0;
+		if (this.isEmpty(0)) {
+			if (this.stackUnderflow()) {
+				this.setIndef(0);
+				if (pushes) {
+					this.pushRaw();
+					this.setIndef(0);
+				}
+			}
+			return;
+		}
+		if (pushes && !this.isEmpty(7)) {
+			if (this.stackOverflow()) {
+				this.setIndef(0);
+				this.pushRaw();
+				this.setIndef(0);
+			}
+			return;
+		}
+		const a = this.opA;
+		this.loadReg(a, 0);
+		const x = a.v;
+		if (a.bad || a.isNan() || (!Number.isFinite(x) && !f2xm1)) {
+			const nan = !a.bad && a.isNan();
+			const fl = !nan || a.isSnan() ? FL_IE : 0;
+			if (this.commit(fl, false)) {
+				const hi = nan ? (a.hi | QUIET) >>> 0 : INDEF_HI;
+				const lo = nan ? a.lo : 0;
+				this.setWords(0, hi, lo);
+				if (pushes) {
+					this.pushRaw();
+					this.setWords(0, hi, lo);
+				}
+			}
+			this.sw &= ~X87_SW_C2;
+			return;
+		}
+		// the trigonometric instructions leave operands of 2^63 and up unchanged
+		if (!f2xm1 && Math.abs(x) >= 9223372036854775808) {
+			this.sw |= X87_SW_C2;
+			return;
+		}
+		const zero = x === 0;
+		this.commit((zero || (f2xm1 && !Number.isFinite(x)) ? 0 : FL_PE) | (a.den ? FL_DE : 0), false);
+		this.sw &= ~X87_SW_C2;
+		switch (modrm) {
+			case 0xF0: {
+				let r: number;
+				if (!Number.isFinite(x)) r = x < 0 ? -1 : Infinity;
+				else if (zero || Math.abs(x) > 1) r = x;
+				else r = Math.expm1(x * Math.LN2);
+				this.setSt(0, r);
+				break;
+			}
+			case 0xF2:
+				if (!zero) this.setSt(0, Math.tan(x));
+				this.pushRaw();
+				this.setSt(0, 1);
+				break;
+			case 0xFB:
+				if (!zero) this.setSt(0, Math.sin(x));
+				this.pushRaw();
+				this.setSt(0, Math.cos(x));
+				break;
+			case 0xFE:
+				if (!zero) this.setSt(0, Math.sin(x));
+				break;
+			default:
+				this.setSt(0, Math.cos(x));
+				break;
+		}
+	}
+
+	// FYL2X, FPATAN, FYL2XP1: ST(1) = f(ST(1), ST(0)), then pop
+	private logOrAtan(modrm: number): void {
+		if (this.isEmpty(0) || this.isEmpty(1)) {
+			if (this.stackUnderflow()) {
+				this.setIndef(1);
+				this.popOnly();
+			}
+			return;
+		}
+		const a = this.opA;
+		const b = this.opB;
+		this.loadReg(a, 0);
+		this.loadReg(b, 1);
+		const den = a.den || b.den ? FL_DE : 0;
+		if (a.bad || b.bad) {
+			if (this.commit(FL_IE | den, false)) {
+				this.setIndef(1);
+				this.popOnly();
+			}
+			return;
+		}
+		if (a.isNan() || b.isNan()) {
+			const fl = a.isSnan() || b.isSnan() ? FL_IE : 0;
+			this.pickNan(a, b);
+			this.commit(fl, false);
+			this.setWords(1, this.opA.hi, this.opA.lo);
+			this.popOnly();
+			return;
+		}
+		const va = a.v;
+		const vb = b.v;
+		let v = 0;
+		let invalid = false;
+		if (modrm === 0xF3) {
+			v = Math.atan2(vb, va);
+		} else if (modrm === 0xF1) {
+			if (va < 0 || (va === 0 && vb === 0) || (va === 1 && !Number.isFinite(vb)) || (!Number.isFinite(va) && vb === 0)) {
+				invalid = true;
+			} else if (va === 0) {
+				this.raise(FL_ZE);
+				v = vb > 0 ? -Infinity : Infinity;
+			} else {
+				v = vb * Math.log2(va);
+			}
+		} else if (va <= -1) {
+			invalid = true;
+		} else {
+			v = vb * Math.log1p(va) / Math.LN2;
+		}
+		if (invalid) {
+			if (this.commit(FL_IE | den, false)) {
+				this.setIndef(1);
+				this.popOnly();
+			}
+			return;
+		}
+		this.commit(den | (!Number.isFinite(v) || v === 0 ? 0 : FL_PE), false);
+		this.setSt(1, v);
+		this.popOnly();
 	}
 
 	// =========================================================================
@@ -2150,3 +2768,208 @@ export class X87MmxUnit {
 		for (let i = 0; i < 2; i++) this.mmI32[base + i] = this.mmI32[base + i] >> c;
 	}
 }
+
+const INDEF_HI = 0xFFF80000;
+const QUIET = 0x00080000;
+const NONE: X87ExecResult = Object.freeze({});
+const UD: X87ExecResult = Object.freeze({ ud: true });
+
+const OP_ADD = 0;
+const OP_MUL = 1;
+const OP_SUB = 4;
+const OP_SUBR = 5;
+const OP_DIV = 6;
+const OP_DIVR = 7;
+// ModRM reg field to operation: ST(0) = ST(0) op src for D8 and the memory forms, and
+// ST(i) = ST(i) op ST(0) for the DC and DE register forms, where /4../7 swap direction
+const ARITH_OPS = [OP_ADD, OP_MUL, -1, -1, OP_SUB, OP_SUBR, OP_DIV, OP_DIVR];
+const ARITH_OPS_REV = [OP_ADD, OP_MUL, -1, -1, OP_SUBR, OP_SUB, OP_DIVR, OP_DIV];
+
+const CMP_UNORDERED = 2;
+const CMP_MASKED_OUT = 3;
+
+function signOf(x: number): boolean {
+	return x < 0 || (x === 0 && 1 / x < 0);
+}
+
+// tag class in extended terms: a double's subnormals are normal extended values
+function classOf(val: number): number {
+	if (val === 0) return X87_TAG_ZERO;
+	if (val - val !== 0) return X87_TAG_SPECIAL;
+	return X87_TAG_VALID;
+}
+
+function classOfWords(hi: number, lo: number): number {
+	const e = (hi >>> 20) & 0x7FF;
+	if (e === 0x7FF) return X87_TAG_SPECIAL;
+	if (e === 0 && (hi & 0xFFFFF) === 0 && lo === 0) return X87_TAG_ZERO;
+	return X87_TAG_VALID;
+}
+
+const f32Cvt = new Float32Array(1);
+const f32CvtW = new Uint32Array(f32Cvt.buffer);
+
+class X87Operand {
+	v = 0;
+	hi = 0;
+	lo = 0;
+	den = false;
+	// an unsupported 80-bit encoding (unnormal, pseudo-infinity, pseudo-NaN): invalid operand
+	bad = false;
+
+	isNan(): boolean {
+		return (this.hi & 0x7FF00000) === 0x7FF00000 && ((this.hi & 0xFFFFF) | this.lo) !== 0;
+	}
+
+	isSnan(): boolean {
+		return this.isNan() && (this.hi & QUIET) === 0;
+	}
+
+	setNumber(x: number): void {
+		this.v = x;
+		this.hi = hiWord(x);
+		this.lo = loWord(x);
+		this.den = false;
+		this.bad = false;
+	}
+
+	// the f32 payload of a NaN keeps its bits left aligned, as the hardware converts it
+	setF32(bits: number): void {
+		const e = (bits >>> 23) & 0xFF;
+		const f = bits & 0x7FFFFF;
+		if (e === 0xFF && f !== 0) {
+			this.hi = ((bits & 0x80000000) | 0x7FF00000 | (f >>> 3)) >>> 0;
+			this.lo = ((f & 7) << 29) >>> 0;
+			this.v = NaN;
+			this.den = false;
+			this.bad = false;
+			return;
+		}
+		f32CvtW[0] = bits;
+		this.setNumber(f32Cvt[0]);
+		this.den = e === 0 && f !== 0;
+	}
+
+	setF64(hi: number, lo: number): void {
+		this.hi = hi;
+		this.lo = lo;
+		const e = (hi >>> 20) & 0x7FF;
+		const fz = ((hi & 0xFFFFF) | lo) === 0;
+		this.v = e === 0x7FF && !fz ? NaN : fromWords(hi, lo);
+		this.den = e === 0 && !fz;
+		this.bad = false;
+	}
+}
+
+// 80-bit image of a double given as words; NaN payloads move to the top of the significand
+function encode80(hi: number, lo: number, out: Uint8Array, off: number): void {
+	const e = (hi >>> 20) & 0x7FF;
+	if (e !== 0x7FF || ((hi & 0xFFFFF) | lo) === 0) {
+		writeFloat80(fromWords(hi, lo), out as Parameters<typeof writeFloat80>[1], off);
+		return;
+	}
+	const mHi = (0x80000000 | ((hi & 0xFFFFF) << 11) | (lo >>> 21)) >>> 0;
+	const mLo = (lo << 11) >>> 0;
+	const se = ((hi >>> 31) << 15) | 0x7FFF;
+	out[off] = mLo & 0xFF;
+	out[off + 1] = (mLo >>> 8) & 0xFF;
+	out[off + 2] = (mLo >>> 16) & 0xFF;
+	out[off + 3] = mLo >>> 24;
+	out[off + 4] = mHi & 0xFF;
+	out[off + 5] = (mHi >>> 8) & 0xFF;
+	out[off + 6] = (mHi >>> 16) & 0xFF;
+	out[off + 7] = mHi >>> 24;
+	out[off + 8] = se & 0xFF;
+	out[off + 9] = se >>> 8;
+}
+
+const d80 = { hi: 0, lo: 0, den: false, exact: true };
+const exactCheck = new Uint8Array(10);
+
+// an 80-bit image as double words; unnormals and pseudo encodings, which every x87 since
+// the 387 treats as invalid operands, read as the indefinite (the caller keeps the image)
+function decode80(b: Uint8Array, off: number): void {
+	const mLo = (b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)) >>> 0;
+	const mHi = (b[off + 4] | (b[off + 5] << 8) | (b[off + 6] << 16) | (b[off + 7] << 24)) >>> 0;
+	const se = b[off + 8] | (b[off + 9] << 8);
+	const e = se & 0x7FFF;
+	const sign = (se & 0x8000) !== 0 ? 0x80000000 : 0;
+	const int = (mHi >>> 31) !== 0;
+	d80.den = false;
+	if (e === 0x7FFF) {
+		if (!int) {
+			d80.hi = INDEF_HI;
+			d80.lo = 0;
+		} else if ((mHi & 0x7FFFFFFF) === 0 && mLo === 0) {
+			d80.hi = (sign | 0x7FF00000) >>> 0;
+			d80.lo = 0;
+		} else {
+			const fh = (mHi >>> 11) & 0xFFFFF;
+			let fl = ((mHi << 21) | (mLo >>> 11)) >>> 0;
+			if (fh === 0 && fl === 0) fl = 1;
+			d80.hi = (sign | 0x7FF00000 | fh) >>> 0;
+			d80.lo = fl;
+		}
+		finishDecode(b, off);
+		return;
+	}
+	if (e !== 0 && !int) {
+		d80.hi = INDEF_HI;
+		d80.lo = 0;
+		d80.exact = false;
+		return;
+	}
+	d80.den = e === 0 && (mHi | mLo) !== 0;
+	const v = readFloat80(b, off);
+	d80.hi = hiWord(v);
+	d80.lo = loWord(v);
+	finishDecode(b, off);
+}
+
+// whether the double words reproduce the 80-bit image exactly
+function finishDecode(b: Uint8Array, off: number): void {
+	encode80(d80.hi, d80.lo, exactCheck, 0);
+	let same = true;
+	for (let i = 0; i < 10; i++) if (exactCheck[i] !== b[off + i]) same = false;
+	d80.exact = same;
+}
+
+function extDenormal(r: Uint8Array): boolean {
+	return (r[8] | ((r[9] & 0x7F) << 8)) === 0 && (r[0] | r[1] | r[2] | r[3] | r[4] | r[5] | r[6] | r[7]) !== 0;
+}
+
+function extUnsupported(r: Uint8Array): boolean {
+	const e = r[8] | ((r[9] & 0x7F) << 8);
+	return e !== 0 && (r[7] & 0x80) === 0;
+}
+
+function classOfExt(r: Uint8Array): number {
+	const e = r[8] | ((r[9] & 0x7F) << 8);
+	const mz = (r[0] | r[1] | r[2] | r[3] | r[4] | r[5] | r[6] | r[7]) === 0;
+	if (e === 0 && mz) return X87_TAG_ZERO;
+	if (e === 0 || e === 0x7FFF || (r[7] & 0x80) === 0) return X87_TAG_SPECIAL;
+	return X87_TAG_VALID;
+}
+
+interface X87Constant {
+	exact: boolean;
+	nearUp: boolean;
+	down: number;
+	up: number;
+}
+
+// FLD1..FLDZ: the significand truncated to 64 bits, and whether round to nearest rounds it up
+function x87Constant(mant: bigint, exp: number, nearUp: boolean, exact: boolean): X87Constant {
+	const e = exp - 16383 - 63;
+	return { exact, nearUp, down: bigToF64(mant, e), up: bigToF64(mant + 1n, e) };
+}
+
+const X87_CONSTANTS: X87Constant[] = [
+	x87Constant(1n << 63n, 0x3FFF, false, true),
+	x87Constant(0xD49A784BCD1B8AFEn, 0x4000, false, false),
+	x87Constant(0xB8AA3B295C17F0BBn, 0x3FFF, true, false),
+	x87Constant(0xC90FDAA22168C234n, 0x4000, true, false),
+	x87Constant(0x9A209A84FBCFF798n, 0x3FFD, true, false),
+	x87Constant(0xB17217F7D1CF79ABn, 0x3FFE, true, false),
+	{ exact: true, nearUp: false, down: 0, up: 0 },
+];

@@ -638,3 +638,147 @@ test('Cpu16 XSAVE/XRSTOR syncs live x87 and SSE state across Windows 7 KiTrap07 
 	assert.equal(cpu.x87.top, 0);
 	assert.equal(((cpu.ax >>> 8) & 0x41), 0);
 });
+
+// known answers from the exact rounding rules (precision and rounding control, C1 as the
+// round-up indicator, stack faults, unmasked exceptions)
+test('x87 exception flags, C1 and precision control on arithmetic', () => {
+	const fpu = new X87MmxUnit();
+	const mem = makeMem();
+	const flags = () => fpu.getStatusWord() & 0x3F;
+	const c1 = () => (fpu.getStatusWord() & X87_SW_C1) !== 0;
+	mem.view.setFloat64(0, 0.2, true);
+
+	// 0.1 + 0.2 needs 54 bits: exact at 64-bit precision, rounded up at 53
+	fpu.cw = 0x37F;
+	fpu.push(0.1);
+	fpu.execX87(0xDC, modrmMem(0), { mem: mem.at(0) });
+	assert.equal(flags(), 0);
+	assert.equal(c1(), false);
+	fpu.fninit();
+	fpu.cw = 0x27F;
+	fpu.push(0.1);
+	fpu.execX87(0xDC, modrmMem(0), { mem: mem.at(0) });
+	assert.equal(flags(), 0x20);
+	assert.equal(c1(), true);
+	assert.equal(fpu.getSt(0), 0.30000000000000004);
+
+	// 1 / 3 at 64 bits: AAAA...AAAA with a tail above one half rounds up; toward zero it does not
+	fpu.fninit();
+	fpu.push(3);
+	fpu.push(1);
+	fpu.execX87(0xD8, modrmReg(6, 1));
+	assert.equal(flags(), 0x20);
+	assert.equal(c1(), true);
+	fpu.fninit();
+	fpu.cw = 0xF7F;
+	fpu.push(3);
+	fpu.push(1);
+	fpu.execX87(0xD8, modrmReg(6, 1));
+	assert.equal(flags(), 0x20);
+	assert.equal(c1(), false);
+
+	// single precision control rounds 1/3 to 24 bits
+	fpu.fninit();
+	fpu.cw = 0x07F;
+	fpu.push(3);
+	fpu.push(1);
+	fpu.execX87(0xD8, modrmReg(6, 1));
+	assert.equal(fpu.getSt(0), Math.fround(1 / 3));
+
+	// zero divide and invalid
+	fpu.fninit();
+	fpu.push(0);
+	fpu.push(1);
+	fpu.execX87(0xD8, modrmReg(6, 1));
+	assert.equal(flags(), X87_SW_ZE);
+	assert.equal(fpu.getSt(0), Infinity);
+	fpu.fninit();
+	fpu.push(-1);
+	fpu.execX87(0xD9, 0xFA);
+	assert.equal(flags(), X87_SW_IE);
+	const ext = fpu.stBytes80(0);
+	assert.deepEqual(Array.from(ext), [0, 0, 0, 0, 0, 0, 0, 0xC0, 0xFF, 0xFF]);
+
+	// an unmasked zero divide leaves the destination, sets ES and B
+	fpu.fninit();
+	fpu.cw = 0x37B;
+	fpu.push(0);
+	fpu.push(1);
+	fpu.execX87(0xD8, modrmReg(6, 1));
+	assert.equal(fpu.getStatusWord() & 0x8084, 0x8084);
+	assert.equal(fpu.getSt(0), 1);
+});
+
+test('x87 stack faults, FLDCW reserved bits and compares', () => {
+	const fpu = new X87MmxUnit();
+	const mem = makeMem();
+	// FADD ST(0), ST(1) on an empty stack: IE and SF, C1 clear, indefinite in ST(0)
+	fpu.execX87(0xD8, modrmReg(0, 1));
+	assert.equal(fpu.getStatusWord() & 0x2FF, 0x41);
+	assert.equal(fpu.getTag(fpu.physIndex(0)), 2);
+	// FLD1 onto a full stack: IE, SF and C1
+	fpu.fninit();
+	for (let i = 0; i < 8; i++) fpu.push(i);
+	fpu.execX87(0xD9, 0xE8);
+	assert.equal(fpu.getStatusWord() & 0x2FF, 0x241);
+	// FLDCW keeps bit 6 set and masks bits 13..15
+	fpu.fninit();
+	mem.view.setUint16(0, 0xFFFF, true);
+	fpu.execX87(0xD9, modrmMem(5), { mem: mem.at(0) });
+	assert.equal(fpu.cw, 0x1F7F);
+	mem.view.setUint16(0, 0x0000, true);
+	fpu.execX87(0xD9, modrmMem(5), { mem: mem.at(0) });
+	assert.equal(fpu.cw, 0x0040);
+	// FCOM signals invalid on a quiet NaN, FUCOM does not
+	fpu.fninit();
+	fpu.push(NaN);
+	fpu.push(1);
+	fpu.execX87(0xD8, modrmReg(2, 1));
+	assert.equal(fpu.getStatusWord() & (X87_SW_C3 | X87_SW_C2 | X87_SW_C0 | 0x3F), X87_SW_C3 | X87_SW_C2 | X87_SW_C0 | X87_SW_IE);
+	fpu.fnclex();
+	fpu.execX87(0xDD, modrmReg(4, 1));
+	assert.equal(fpu.getStatusWord() & 0x3F, 0);
+});
+
+test('x87 stores: FST m32 underflow, FISTP out of range, FLD/FSTP m80 keeps 64-bit significands', () => {
+	const fpu = new X87MmxUnit();
+	const mem = makeMem();
+	// 1e-40 is below the single normal range and not a single: UE and PE
+	fpu.push(1e-40);
+	fpu.execX87(0xD9, modrmMem(2), { mem: mem.at(0) });
+	assert.equal(fpu.getStatusWord() & 0x3F, 0x30);
+	assert.equal(mem.view.getFloat32(0, true), Math.fround(1e-40));
+	// FISTP m16 of 40000: IE, the integer indefinite, popped
+	fpu.fninit();
+	fpu.push(40000);
+	fpu.execX87(0xDF, modrmMem(3), { mem: mem.at(0) });
+	assert.equal(fpu.getStatusWord() & 0x3F, X87_SW_IE);
+	assert.equal(mem.view.getUint16(0, true), 0x8000);
+	assert.equal(fpu.top, 0);
+	// with IE unmasked nothing is stored and nothing popped
+	fpu.fninit();
+	fpu.cw = 0x37E;
+	mem.view.setUint16(0, 0x1234, true);
+	fpu.push(40000);
+	fpu.execX87(0xDF, modrmMem(3), { mem: mem.at(0) });
+	assert.equal(mem.view.getUint16(0, true), 0x1234);
+	assert.equal(fpu.top, 7);
+	assert.equal(fpu.getStatusWord() & 0x8081, 0x8081);
+	// FIST rounds with RC and reports C1 when it rounded up: 2.5 to nearest even is 2, up is 3
+	fpu.fninit();
+	fpu.push(2.5);
+	fpu.execX87(0xDB, modrmMem(2), { mem: mem.at(0) });
+	assert.equal(mem.view.getInt32(0, true), 2);
+	assert.equal(fpu.getStatusWord() & (0x3F | X87_SW_C1), 0x20);
+	fpu.cw = 0xB7F;
+	fpu.execX87(0xDB, modrmMem(2), { mem: mem.at(0) });
+	assert.equal(mem.view.getInt32(0, true), 3);
+	assert.equal(fpu.getStatusWord() & X87_SW_C1, X87_SW_C1);
+	// an 80-bit value with a full 64-bit significand survives FLD m80 / FSTP m80
+	fpu.fninit();
+	const img = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFF, 0x3F];
+	mem.buf.set(img, 16);
+	fpu.execX87(0xDB, modrmMem(5), { mem: mem.at(16) });
+	fpu.execX87(0xDB, modrmMem(7), { mem: mem.at(32) });
+	assert.deepEqual(Array.from(mem.buf.subarray(32, 42)), img);
+});
