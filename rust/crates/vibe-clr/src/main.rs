@@ -1,6 +1,6 @@
 // vibe-clr command line: run a managed .exe and print its console output.
 //
-//   vibe-clr [--stats] [--path C:\app\App.exe] [--lib Dir] [--stdin FILE] app.exe [args...]
+//   vibe-clr [--stats] [--gc-mb N] [--path C:\app\App.exe] [--lib Dir] [--stdin FILE] app.exe [args...]
 //
 // stdout and stderr of the guest go to the process streams unchanged (CRLF line ends);
 // --stats prints "[vibe-clr] insns=N run=Tms ..." to stderr at exit.
@@ -69,6 +69,7 @@ fn real_main() -> i32 {
 	let mut lib_dirs: Vec<String> = Vec::new();
 	let mut input: Option<std::vec::IntoIter<Vec<u16>>> = None;
 	let mut quiet_log = true;
+	let mut gc_mb: Option<usize> = None;
 	while let Some(a) = args.first().cloned() {
 		if !a.starts_with("--") {
 			break;
@@ -77,6 +78,8 @@ fn real_main() -> i32 {
 		match a.as_str() {
 			"--stats" => stats = true,
 			"--verbose" => quiet_log = false,
+			// collect whenever this many MB were allocated since the last collection
+			"--gc-mb" => gc_mb = args.remove(0).parse().ok(),
 			"--path" => win_path = Some(args.remove(0)),
 			"--lib" => lib_dirs.push(args.remove(0)),
 			"--stdin" => {
@@ -121,7 +124,13 @@ fn real_main() -> i32 {
 	};
 	let host = StdHost { out: std::io::BufWriter::new(std::io::stdout()), input, quiet_log };
 	let t0 = Instant::now();
-	let (res, mut rt) = vibe_clr::run_managed_process(bytes, opts, Box::new(host));
+	let mut rt = vibe_clr::new_runtime(Box::new(host));
+	if let Some(mb) = gc_mb {
+		rt.heap.threshold = mb << 20;
+		rt.heap.min_threshold = mb << 20;
+	}
+	let mut opts = opts;
+	let res = vibe_clr::host::run_in(&mut rt, bytes, &mut opts);
 	let ms = t0.elapsed().as_secs_f64() * 1000.0;
 	rt.host.write(1, &[]);
 	drop(rt.host);

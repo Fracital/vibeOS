@@ -683,6 +683,29 @@ impl Runtime {
 			}
 			cur = self.base_of(t);
 		}
+		if self.t(parent).is_interface() && self.t(parent).native.is_some() && sig.has_this {
+			// a member of a framework interface the BCL declares without methods
+			// (IComparable`1.CompareTo, IEquatable`1.Equals): bind an abstract slot so
+			// callvirt reaches the implementation on the object's type
+			let key = format!("iface:{name}{raw_key}");
+			if let Some(&m) = self.t(parent).lenient_methods.get(&key) {
+				return Ok(m);
+			}
+			let ctx = self.ctx_of(parent, None);
+			let sk = self.sig_key_of(sig, site_asm, Some(&ctx));
+			let mut m = MethodData::new(parent, Rc::from(name), 0x5c6, 0, 0, Some(Rc::new(sig.clone())));
+			m.raw_key = Rc::from(raw_key.as_str());
+			m.sig_key = Rc::from(sk.as_str());
+			let mut ps = Vec::new();
+			for p in &sig.params {
+				ps.push(self.resolve_sig(p, site_asm, &ctx).unwrap_or(self.wk.object));
+			}
+			m.site_params = Some(Rc::from(ps));
+			m.site_ret = Some(self.resolve_sig(&sig.ret, site_asm, &ctx).unwrap_or(self.wk.object));
+			let id = self.add_method(m, None);
+			self.tm(parent).lenient_methods.insert(key, id);
+			return Ok(id);
+		}
 		let lenient_name = name.starts_with("get_") || name.starts_with("set_") || name.starts_with("add_") || name.starts_with("remove_");
 		if self.t(parent).lenient || (self.t(parent).native.is_some() && lenient_name) {
 			return Ok(self.lenient_method(parent, name, sig, site_asm));
@@ -769,6 +792,10 @@ impl Runtime {
 		let mut flags: u16 = 0x6;
 		if !sig.has_this {
 			flags |= 0x10;
+		} else if name != ".ctor" {
+			// instance members dispatch virtually, so a lenient base type (MemberInfo) still
+			// reaches the implementation on the object's real type (Type.get_Name)
+			flags |= 0x40;
 		}
 		if name == ".ctor" {
 			flags |= 0x1800;

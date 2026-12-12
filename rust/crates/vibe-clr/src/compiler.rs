@@ -171,6 +171,9 @@ pub fn coerce_code(rt: &Runtime, t: TypeId) -> u8 {
 		Some(Prim::U2 | Prim::Char) => C_U2,
 		Some(Prim::I4 | Prim::U4 | Prim::I | Prim::U) => C_I4,
 		Some(Prim::R4) => C_R4,
+		// 64-bit and double primitives need no store conversion (the TS engine marks them as
+		// value types and clones nothing; the result is the same)
+		Some(_) => C_NONE,
 		_ => {
 			if td.kind == TypeKind::ValueType {
 				C_VT
@@ -181,7 +184,7 @@ pub fn coerce_code(rt: &Runtime, t: TypeId) -> u8 {
 	}
 }
 
-#[inline]
+#[inline(always)]
 pub fn coerce(rt: &mut Runtime, c: u8, v: Value) -> Value {
 	match c {
 		C_NONE => v,

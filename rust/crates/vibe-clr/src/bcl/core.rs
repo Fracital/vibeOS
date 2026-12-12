@@ -1244,6 +1244,51 @@ pub fn version_type() -> NativeTypeDef {
 		})
 }
 
+// RuntimeHelpers.InitializeArray copies a field's RVA data into a primitive array (array
+// initializers); the TypeScript BCL leaves the type as a lenient stub
+fn runtime_helpers() -> NativeTypeDef {
+	nt("System.Runtime.CompilerServices", "RuntimeHelpers")
+		.m("static InitializeArray(System.Array,System.RuntimeFieldHandle)", |rt, a, _| {
+			let h = rt.val(a[1]);
+			let Some(Host::Field(f)) = rt.host(h).map(|h| h.clone_host()) else { return ok_null() };
+			let (rva, decl) = (rt.f(f).rva, rt.f(f).decl);
+			let Some(asm) = rt.t(decl).assembly.filter(|x| rt.assemblies[*x as usize].md.is_some()) else { return ok_null() };
+			let Some(arr) = rt.arr(a[0]) else { return Err(arg_null(rt, "array")) };
+			let (elem, n) = (arr.elem, arr.data.len());
+			let size = match rt.elem_prim(elem) {
+				Some(Prim::Bool | Prim::I1 | Prim::U1) => 1,
+				Some(Prim::Char | Prim::I2 | Prim::U2) => 2,
+				Some(Prim::I8 | Prim::U8 | Prim::R8) => 8,
+				Some(_) => 4,
+				None => return Err(rt.exception("System.ArgumentException", Some("The array must be an array of primitives."))),
+			};
+			let p = rt.elem_prim(elem).unwrap();
+			let md = rt.md(asm);
+			let bytes = md.rva_bytes(rva, n * size).to_vec();
+			let arr = rt.arr_mut(a[0]).unwrap();
+			for i in 0..n.min(bytes.len() / size) {
+				let b = &bytes[i * size..(i + 1) * size];
+				let v = match (size, p) {
+					(1, Prim::I1) => Value::I4(b[0] as i8 as i32),
+					(1, _) => Value::I4(b[0] as i32),
+					(2, Prim::I2) => Value::I4(i16::from_le_bytes([b[0], b[1]]) as i32),
+					(2, _) => Value::I4(u16::from_le_bytes([b[0], b[1]]) as i32),
+					(4, Prim::R4) => Value::F(f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64),
+					(4, _) => Value::I4(i32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+					(_, Prim::R8) => Value::F(f64::from_le_bytes(b.try_into().unwrap())),
+					_ => Value::I8(i64::from_le_bytes(b.try_into().unwrap())),
+				};
+				arr.data.set(i, v);
+			}
+			ok_null()
+		})
+		.m("static GetHashCode(object)", |rt, a, _| match a[0] {
+			Value::Obj(o) => ok_i(rt.hash_of(o)),
+			_ => ok_i(0),
+		})
+		.m("static EnsureSufficientExecutionStack()", |_, _, _| ok_null())
+}
+
 pub fn core_types() -> Vec<NativeTypeDef> {
 	let mut v = vec![
 		object_def(),
@@ -1341,6 +1386,7 @@ pub fn core_types() -> Vec<NativeTypeDef> {
 		nt("System", "MulticastDelegate").base("System.Delegate").abstract_(),
 	];
 	v.extend(exception_defs());
+	v.push(runtime_helpers());
 	v.push(nullable_def());
 	v.push(nt("System", "Attribute").abstract_().m(".ctor()", |_, _, _| ok_null()));
 	for (ns, n) in [

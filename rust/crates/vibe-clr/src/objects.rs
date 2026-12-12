@@ -492,6 +492,13 @@ impl Runtime {
 			}
 			return Ok(self.copy_val(inner));
 		}
+		// unbox.any of a reference that is not a box (a string, an object, an array) is an
+		// invalid cast (ECMA-335 III.4.33); raw numbers produced by natives pass through
+		if let Value::Obj(o) = v {
+			if matches!(self.heap.get(o), HeapObj::Str(_) | HeapObj::Object { .. } | HeapObj::Array(_)) {
+				return Err(self.invalid_cast(v, t));
+			}
+		}
 		Ok(self.copy_val(v))
 	}
 
@@ -721,6 +728,18 @@ impl Runtime {
 			}
 			cur = self.base_of(b);
 		}
+		// explicit interface implementations (C# iterators, IEnumerable<T>.GetEnumerator) are
+		// named after the interface; find them through the MethodImpl table
+		let mut cur = Some(t);
+		while let Some(b) = cur {
+			for &(body, decl) in self.method_impls_of(b).iter() {
+				let d = self.m(decl);
+				if &*d.name == name && (d.param_count == argc || argc == -1) {
+					return Some(body);
+				}
+			}
+			cur = self.base_of(b);
+		}
 		None
 	}
 
@@ -773,11 +792,13 @@ impl Runtime {
 					return Ok(self.js_string(r));
 				}
 			}
-			if let Some(p) = self.t(t).prim {
-				return Ok(self.prim_to_string(inner, p));
-			}
+			// enums first: their prim is the underlying type, and printing the number for a
+			// boxed enum (as the TS engine does) differs from Enum.ToString
 			if self.t(t).kind == TypeKind::Enum {
 				return Ok(utf16(&self.enum_to_string(t, inner)));
+			}
+			if let Some(p) = self.t(t).prim {
+				return Ok(self.prim_to_string(inner, p));
 			}
 		}
 		let is_struct = self.is_struct(v);

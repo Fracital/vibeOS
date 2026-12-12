@@ -445,6 +445,7 @@ pub struct Heap {
 	free: Vec<u32>,
 	pub allocated: usize,
 	pub threshold: usize,
+	pub min_threshold: usize,
 	pub want_gc: bool,
 	pub collections: u64,
 	pub total_allocs: u64,
@@ -459,7 +460,7 @@ impl Default for Heap {
 
 impl Heap {
 	pub fn new() -> Heap {
-		Heap { objs: Vec::with_capacity(1024), marks: Vec::new(), free: Vec::new(), allocated: 0, threshold: 64 << 20, want_gc: false, collections: 0, total_allocs: 0, freed_total: 0 }
+		Heap { objs: Vec::with_capacity(1024), marks: Vec::new(), free: Vec::new(), allocated: 0, threshold: 64 << 20, min_threshold: 64 << 20, want_gc: false, collections: 0, total_allocs: 0, freed_total: 0 }
 	}
 
 	#[inline]
@@ -539,7 +540,7 @@ impl Heap {
 			}
 		}
 		self.allocated = live_bytes;
-		self.threshold = (live_bytes * 2).max(64 << 20);
+		self.threshold = (live_bytes * 2).max(self.min_threshold);
 		self.want_gc = false;
 		self.collections += 1;
 		self.freed_total += freed as u64;
