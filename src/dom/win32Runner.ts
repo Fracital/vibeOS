@@ -9088,13 +9088,6 @@ export function openRealExplorerDesktop(
 				throw new Error(`Could not locate real explorer.exe binary for ${profile} in software catalog.`);
 			};
 
-			// performance marks (vibeos-explorer:<profile>:<phase>) let tooling/smoke-hle-desktop.mjs
-			// report where the time from launch to an interactive desktop goes
-			const markBoot = (phase: string): void => {
-				performance.mark(`vibeos-explorer:${profile}:${phase}`);
-			};
-			markBoot('open');
-
 			const boot = async (): Promise<void> => {
 				try {
 					void ensureAppPreviewCatalogWarmed();
@@ -9107,7 +9100,6 @@ export function openRealExplorerDesktop(
 
 					const vibeKernel = await getKernel();
 					if (disposed || !renderer) return;
-					markBoot('kernel');
 
 					// Fetch explorer.exe in parallel with prefix provisioning and NT kernel/hive init.
 					let shellDlls: Record<string, Uint8Array> = {};
@@ -9119,18 +9111,8 @@ export function openRealExplorerDesktop(
 						: await Promise.all([
 							provisionWindowsPrefix(profile, vibeKernel.fs)
 								.catch(() => {})
-								.then(() => {
-									markBoot('prefix');
-									return initNtKernelForProfile(vibeKernel.fs, profile);
-								})
-								.then((nk) => {
-									markBoot('ntkernel');
-									return nk;
-								}),
-							loadExplorerBinary(vibeKernel.fs).then((bytes) => {
-								markBoot('exe');
-								return bytes;
-							}),
+								.then(() => initNtKernelForProfile(vibeKernel.fs, profile)),
+							loadExplorerBinary(vibeKernel.fs),
 						]);
 					if (disposed || !renderer) return;
 
@@ -9165,10 +9147,7 @@ export function openRealExplorerDesktop(
 							},
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
-								if (tree.windows.length > 0 && !sawShellWindow) {
-									sawShellWindow = true;
-									markBoot('first-window');
-								}
+								if (tree.windows.length > 0) sawShellWindow = true;
 								explorerTreeSink?.push(tree);
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
@@ -9253,7 +9232,6 @@ export function openRealExplorerDesktop(
 						env: reactos ? REACTOS_SESSION_ENV : undefined,
 					});
 					if (disposed || !renderer) return;
-					markBoot('bundle');
 
 					detachRenderer = renderer.attachToKernel(hleKernel);
 					const initialTree = hleKernel.getWindowTreeSnapshot();

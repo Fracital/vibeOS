@@ -372,10 +372,6 @@ interface OverlayFileDelta {
  * downloading binaries. User writes and binary patches go to the read-write
  * VFS overlay (`backingFs`) and are tracked in `overlay-journal.json`.
  */
-// files of one catalog package written to the backing fs together; the guest fs group commit
-// takes at most 256 mutations per lock grant
-const MATERIALIZE_WRITE_SLICE = 128;
-
 export class CatalogShadowFs implements NtFsLike {
 	readonly osId: string;
 	readonly prefixPath: string;
@@ -951,40 +947,17 @@ export class CatalogShadowFs implements NtFsLike {
 	async materializePackage(pkg: CatalogPackage): Promise<number> {
 		if (!pkg.packUrl || this.materializedPackages.has(pkg.id)) return 0;
 		const extracted = await extractCatalogPackageFiles(pkg, this.catalogOptions);
-		// The files go to the backing fs a slice at a time with every write of the slice in
-		// flight together: the OPFS guest fs commits writes that queue together under one lock
-		// grant and one journal publish. Awaiting each file in turn paid a grant, a journal
-		// publish and two exists() round trips per file, and a package holds hundreds. One
-		// readdir per directory answers which files the overlay already holds.
-		const parents = new Map<string, Promise<Set<string>>>();
-		const presentIn = (parent: string): Promise<Set<string>> => {
-			let names = parents.get(parent);
-			if (!names) {
-				names = (async () => {
-					try {
-						return new Set(await this.backingFs.readdir(parent));
-					} catch {
-						if (parent !== '/') await this.backingFs.mkdir(parent, { recursive: true });
-						return new Set<string>();
-					}
-				})();
-				parents.set(parent, names);
-			}
-			return names;
-		};
-		const writeOne = async ([relPath, bytes]: [string, Uint8Array]): Promise<number> => {
-			const fullPath = normalizePosix(`${this.driveCRoot}/${relPath}`);
-			if (this.deletedVirtualPaths.has(relPath.toLowerCase())) return 0;
-			const parent = parentDirOf(fullPath);
-			if ((await presentIn(parent)).has(fullPath.slice(fullPath.lastIndexOf('/') + 1))) return 0;
-			await this.backingFs.writeFileBytes(fullPath, bytes);
-			return 1;
-		};
-		const files = [...extracted.entries()];
 		let written = 0;
-		for (let i = 0; i < files.length; i += MATERIALIZE_WRITE_SLICE) {
-			const counts = await Promise.all(files.slice(i, i + MATERIALIZE_WRITE_SLICE).map(writeOne));
-			for (const n of counts) written += n;
+		for (const [relPath, bytes] of extracted.entries()) {
+			const fullPath = `${this.driveCRoot}/${relPath}`;
+			if (this.deletedVirtualPaths.has(relPath.toLowerCase())) continue;
+			if (await this.backingFs.exists(fullPath)) continue;
+			const parent = parentDirOf(normalizePosix(fullPath));
+			if (parent !== '/' && !(await this.backingFs.exists(parent))) {
+				await this.backingFs.mkdir(parent, { recursive: true });
+			}
+			await this.backingFs.writeFileBytes(fullPath, bytes);
+			written++;
 		}
 		this.materializedPackages.add(pkg.id);
 		return written;
