@@ -223,16 +223,16 @@ export interface VibeHotExports {
 		usedDefaultOut: number,
 	) => number;
 	// vibe-io exports
-	hot_wisp_encode_connect?: (
+	hot_net_pkt_encode_connect?: (
 		streamId: number,
 		streamType: number,
 		port: number,
 		hostPtr: number,
 		hostLen: number,
 	) => number;
-	hot_wisp_encode_data?: (streamId: number, payloadPtr: number, payloadLen: number) => number;
-	hot_wisp_encode_close?: (streamId: number, reason: number) => number;
-	hot_wisp_encode_vlan_join?: (
+	hot_net_pkt_encode_data?: (streamId: number, payloadPtr: number, payloadLen: number) => number;
+	hot_net_pkt_encode_close?: (streamId: number, reason: number) => number;
+	hot_net_pkt_encode_vlan_join?: (
 		roomPtr: number,
 		roomLen: number,
 		namePtr: number,
@@ -240,9 +240,9 @@ export interface VibeHotExports {
 		keyPtr: number,
 		keyLen: number,
 	) => number;
-	hot_wisp_encode_vlan_listen?: (proto: number, port: number) => number;
-	hot_wisp_decode_packet?: (pktPtr: number, pktLen: number, outMeta: number) => number;
-	hot_wisp_decode_vlan_accept?: (
+	hot_net_pkt_encode_vlan_listen?: (proto: number, port: number) => number;
+	hot_net_pkt_decode?: (pktPtr: number, pktLen: number, outMeta: number) => number;
+	hot_net_pkt_decode_vlan_accept?: (
 		streamId: number,
 		op: number,
 		bodyPtr: number,

@@ -527,30 +527,30 @@ export function hotWispEncodeConnect(
 	host: string,
 ): Uint8Array | null {
 	const ex = getVibeHotExports();
-	if (!ex || !ex.hot_wisp_encode_connect || !ex.hot_result_ptr) return null;
+	if (!ex || !ex.hot_net_pkt_encode_connect || !ex.hot_result_ptr) return null;
 
 	const hostBytes = textEncoder.encode(host);
 	const resLen = withScratchBytes(ex, hostBytes, (ptr, len) =>
-		ex.hot_wisp_encode_connect!(streamId >>> 0, streamType >>> 0, port & 0xffff, ptr, len) | 0,
+		ex.hot_net_pkt_encode_connect!(streamId >>> 0, streamType >>> 0, port & 0xffff, ptr, len) | 0,
 	);
 	return readResultBytes(ex, resLen);
 }
 
 export function hotWispEncodeData(streamId: number, payload: Uint8Array): Uint8Array | null {
 	const ex = getVibeHotExports();
-	if (!ex || !ex.hot_wisp_encode_data || !ex.hot_result_ptr) return null;
+	if (!ex || !ex.hot_net_pkt_encode_data || !ex.hot_result_ptr) return null;
 
 	const resLen = withScratchBytes(ex, payload, (ptr, len) =>
-		ex.hot_wisp_encode_data!(streamId >>> 0, ptr, len) | 0,
+		ex.hot_net_pkt_encode_data!(streamId >>> 0, ptr, len) | 0,
 	);
 	return readResultBytes(ex, resLen);
 }
 
 export function hotWispEncodeClose(streamId: number, reason: number): Uint8Array | null {
 	const ex = getVibeHotExports();
-	if (!ex || !ex.hot_wisp_encode_close || !ex.hot_result_ptr) return null;
+	if (!ex || !ex.hot_net_pkt_encode_close || !ex.hot_result_ptr) return null;
 
-	const resLen = ex.hot_wisp_encode_close(streamId >>> 0, reason & 0xff) | 0;
+	const resLen = ex.hot_net_pkt_encode_close(streamId >>> 0, reason & 0xff) | 0;
 	return readResultBytes(ex, resLen);
 }
 
@@ -560,14 +560,14 @@ export function hotWispEncodeVlanJoin(
 	clientKey: Uint8Array,
 ): Uint8Array | null {
 	const ex = getVibeHotExports();
-	if (!ex || !ex.hot_wisp_encode_vlan_join || !ex.hot_result_ptr) return null;
+	if (!ex || !ex.hot_net_pkt_encode_vlan_join || !ex.hot_result_ptr) return null;
 
 	const roomBytes = textEncoder.encode(room);
 	const nameBytes = textEncoder.encode(name);
 	const resLen = withScratchBytes(ex, roomBytes, (rPtr, rLen) =>
 		withScratchBytes(ex, nameBytes, (nPtr, nLen) =>
 			withScratchBytes(ex, clientKey, (kPtr, kLen) =>
-				ex.hot_wisp_encode_vlan_join!(rPtr, rLen, nPtr, nLen, kPtr, kLen) | 0,
+				ex.hot_net_pkt_encode_vlan_join!(rPtr, rLen, nPtr, nLen, kPtr, kLen) | 0,
 			),
 		),
 	);
@@ -576,9 +576,9 @@ export function hotWispEncodeVlanJoin(
 
 export function hotWispEncodeVlanListen(proto: number, port: number): Uint8Array | null {
 	const ex = getVibeHotExports();
-	if (!ex || !ex.hot_wisp_encode_vlan_listen || !ex.hot_result_ptr) return null;
+	if (!ex || !ex.hot_net_pkt_encode_vlan_listen || !ex.hot_result_ptr) return null;
 
-	const resLen = ex.hot_wisp_encode_vlan_listen(proto >>> 0, port & 0xffff) | 0;
+	const resLen = ex.hot_net_pkt_encode_vlan_listen(proto >>> 0, port & 0xffff) | 0;
 	return readResultBytes(ex, resLen);
 }
 
@@ -592,12 +592,12 @@ export interface HotWispDecodedPacket {
 
 export function hotWispDecodePacket(pkt: Uint8Array): HotWispDecodedPacket | null {
 	const ex = getVibeHotExports();
-	if (!ex || !ex.hot_wisp_decode_packet || !ex.hot_result_ptr) return null;
+	if (!ex || !ex.hot_net_pkt_decode || !ex.hot_result_ptr) return null;
 
 	const metaPtr = ex.hot_alloc_u32(4) >>> 0;
 	try {
 		const resLen = withScratchBytes(ex, pkt, (ptr, len) =>
-			ex.hot_wisp_decode_packet!(ptr, len, metaPtr) | 0,
+			ex.hot_net_pkt_decode!(ptr, len, metaPtr) | 0,
 		);
 		const payload = readResultBytes(ex, resLen);
 		if (!payload) return null;
@@ -629,12 +629,12 @@ export function hotWispDecodeVlanAccept(
 	body: Uint8Array,
 ): HotVlanAccept | null {
 	const ex = getVibeHotExports();
-	if (!ex || !ex.hot_wisp_decode_vlan_accept) return null;
+	if (!ex || !ex.hot_net_pkt_decode_vlan_accept) return null;
 
 	const outPtr = ex.hot_alloc_u32(6) >>> 0;
 	try {
 		const rc = withScratchBytes(ex, body, (ptr, len) =>
-			ex.hot_wisp_decode_vlan_accept!(streamId >>> 0, op & 0xff, ptr, len, outPtr) | 0,
+			ex.hot_net_pkt_decode_vlan_accept!(streamId >>> 0, op & 0xff, ptr, len, outPtr) | 0,
 		);
 		if (rc !== 0) return null;
 		const u32 = new Uint32Array(ex.memory.buffer, outPtr, 6);

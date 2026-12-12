@@ -2,9 +2,10 @@
 //!
 //! Zero external crate dependencies; compiles for both `x86_64` and `wasm32-unknown-unknown`.
 
+pub mod relay;
 pub mod retro_proxy;
 pub mod winsock;
-pub mod wisp;
+pub use relay as wisp;
 
 use std::fmt;
 

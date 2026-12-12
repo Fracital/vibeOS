@@ -144,7 +144,7 @@ impl StreamType {
             WISP_STREAM_UDP => Ok(Self::Udp),
             WISP_STREAM_TERM => Ok(Self::Term),
             WISP_STREAM_HTTP => Ok(Self::Http),
-            _ => Err(NetError::InvalidPacket("unknown Wisp stream type")),
+            _ => Err(NetError::InvalidPacket("unknown relay stream type")),
         }
     }
 
@@ -571,7 +571,7 @@ impl WispPacket {
                     cols,
                 })
             }
-            _ => Err(NetError::InvalidPacket("unknown Wisp packet type")),
+            _ => Err(NetError::InvalidPacket("unknown relay packet type")),
         }
     }
 }

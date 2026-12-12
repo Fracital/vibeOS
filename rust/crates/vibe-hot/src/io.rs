@@ -22,7 +22,7 @@ fn parse_stream_type(code: u32) -> Option<StreamType> {
 /// # Safety
 /// `host_ptr` must be valid for `host_len` readable bytes when `host_len > 0`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hot_wisp_encode_connect(
+pub unsafe extern "C" fn hot_net_pkt_encode_connect(
 	stream_id: u32,
 	stream_type: u32,
 	port: u16,
@@ -54,7 +54,7 @@ pub unsafe extern "C" fn hot_wisp_encode_connect(
 /// # Safety
 /// `payload_ptr` must be valid for `payload_len` readable bytes when `payload_len > 0`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hot_wisp_encode_data(
+pub unsafe extern "C" fn hot_net_pkt_encode_data(
 	stream_id: u32,
 	payload_ptr: *const u8,
 	payload_len: usize,
@@ -70,7 +70,7 @@ pub unsafe extern "C" fn hot_wisp_encode_data(
 
 /// Encodes a Wisp `CLOSE` packet into the shared result buffer.
 #[unsafe(no_mangle)]
-pub extern "C" fn hot_wisp_encode_close(stream_id: u32, reason: u8) -> i32 {
+pub extern "C" fn hot_net_pkt_encode_close(stream_id: u32, reason: u8) -> i32 {
 	let pkt = WispPacket::Close { stream_id, reason };
 	set_result(pkt.encode())
 }
@@ -80,7 +80,7 @@ pub extern "C" fn hot_wisp_encode_close(stream_id: u32, reason: u8) -> i32 {
 /// # Safety
 /// `room_ptr`, `name_ptr`, and `key_ptr` must be valid for their respective lengths when non-zero.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hot_wisp_encode_vlan_join(
+pub unsafe extern "C" fn hot_net_pkt_encode_vlan_join(
 	room_ptr: *const u8,
 	room_len: usize,
 	name_ptr: *const u8,
@@ -118,7 +118,7 @@ pub unsafe extern "C" fn hot_wisp_encode_vlan_join(
 /// Encodes a VLAN 0xE6 `LISTEN` command packet into the shared result buffer.
 /// `proto`: `1` = TCP, `2` = UDP.
 #[unsafe(no_mangle)]
-pub extern "C" fn hot_wisp_encode_vlan_listen(proto: u32, port: u16) -> i32 {
+pub extern "C" fn hot_net_pkt_encode_vlan_listen(proto: u32, port: u16) -> i32 {
 	let Some(st) = parse_stream_type(proto) else {
 		return -1;
 	};
@@ -143,7 +143,7 @@ pub extern "C" fn hot_wisp_encode_vlan_listen(proto: u32, port: u16) -> i32 {
 /// # Safety
 /// `pkt_ptr` must be valid for `pkt_len` readable bytes; `out_meta` if non-null must fit 4 `u32`s.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hot_wisp_decode_packet(
+pub unsafe extern "C" fn hot_net_pkt_decode(
 	pkt_ptr: *const u8,
 	pkt_len: usize,
 	out_meta: *mut u32,
@@ -229,7 +229,7 @@ pub unsafe extern "C" fn hot_wisp_decode_packet(
 /// `body_ptr` must be valid for `body_len` bytes when `body_len > 0`;
 /// `out_fields` if non-null must fit 6 `u32`s.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hot_wisp_decode_vlan_accept(
+pub unsafe extern "C" fn hot_net_pkt_decode_vlan_accept(
 	stream_id: u32,
 	op: u8,
 	body_ptr: *const u8,
