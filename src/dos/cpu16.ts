@@ -469,29 +469,46 @@ export class Cpu16 {
 		if (fn === 1) {
 			const logicalCount = Math.max(1, this._cpuCount) & 0xFF;
 			ebx = (((this.apicId & 0xFF) << 24) | (logicalCount << 16) | (res.ebx & 0x0000FFFF)) >>> 0;
-			// Advertise only ECX features implemented in both Cpu16 and X64Engine:
-			// CMPXCHG16B (64-bit), POPCNT, XSAVE, OSXSAVE (dynamic from CR4), HYPERVISOR.
-			// Keep SSE3/SSSE3/SSE4/AVX/FMA/AES-NI/RDRAND masked so neither 32-bit nor 64-bit guests #UD.
+			// Advertise only ECX features that both Cpu16 and X64Engine execute (legacy and VEX
+			// forms through vexExec.ts). PCID stays masked: CR3 carries no PCID in either MMU;
+			// x2APIC and the TSC deadline timer stay masked as before.
 			const supportedEcx =
+				(1 << 0) |  // SSE3
+				(1 << 1) |  // PCLMULQDQ
+				(1 << 9) |  // SSSE3
+				(1 << 12) | // FMA
 				(1 << 13) | // CMPXCHG16B (CX16)
+				(1 << 19) | // SSE4.1
+				(1 << 20) | // SSE4.2
+				(1 << 22) | // MOVBE
 				(1 << 23) | // POPCNT
+				(1 << 25) | // AES
 				(1 << 26) | // XSAVE
 				(1 << 27) | // OSXSAVE (dynamic from CR4)
+				(1 << 28) | // AVX
+				(1 << 29) | // F16C
+				(1 << 30) | // RDRAND
 				(1 << 31);  // HYPERVISOR
 			ecx = (ecx & supportedEcx) >>> 0;
 			if (this._cpuCount <= 1) {
 				edx = (edx & ~(1 << 28)) >>> 0;
 			}
 		} else if (fn === 7) {
+			// EBX: FSGSBASE (0), BMI1 (3), AVX2 (5), BMI2 (8), ERMS (9), INVPCID (10), RDSEED (18),
+			// ADX (19), CLFLUSHOPT (23), SHA (29). RDPID waits for the 64-bit engine's RDPID; SMEP
+			// and SMAP stay masked (neither MMU enforces them), and so do the EDX speculation
+			// controls, which would make Windows write IA32_SPEC_CTRL on every kernel entry.
+			const supportedEbx =
+				(1 << 0) | (1 << 3) | (1 << 5) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 18) | (1 << 19) | (1 << 23) | (1 << 29);
 			eax = 0;
-			ebx = 0;
+			ebx = sub === 0 ? (ebx & supportedEbx) >>> 0 : 0;
 			ecx = 0;
 			edx = 0;
 		} else if (fn === 0x80000001) {
 			// Full x86-64 Long Mode features:
-			// ECX: LAHF/SAHF (0), LZCNT (5)
+			// ECX: LAHF/SAHF (0), LZCNT (5), PREFETCHW (8)
 			// EDX: SYSCALL/SYSRET (11), NX (20), Page1GB (26), RDTSCP (27), LM (29)
-			ecx = (ecx & ((1 << 0) | (1 << 5))) >>> 0;
+			ecx = (ecx & ((1 << 0) | (1 << 5) | (1 << 8))) >>> 0;
 			edx = (edx & ((1 << 11) | (1 << 20) | (1 << 26) | (1 << 27) | (1 << 29))) >>> 0;
 		}
 		return { eax, ebx, ecx, edx };

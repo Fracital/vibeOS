@@ -416,15 +416,21 @@ export function execCpuid(leaf: number, subleaf = 0): CpuidResult {
 			};
 		case 0x00000001: {
 			// Feature flags:
-			// ECX: SSE3(0), SSSE3(9), CX16(13), SSE4.1(19), SSE4.2(20), POPCNT(23), XSAVE(26)
+			// ECX: SSE3(0), PCLMULQDQ(1), SSSE3(9), CX16(13), SSE4.1(19), SSE4.2(20), MOVBE(22),
+			// POPCNT(23), AES(25), XSAVE(26), RDRAND(30); AVX, FMA and F16C need OSXSAVE, which this
+			// table does not report
 			const ecx =
 				(1 << 0) |
 				(1 << 9) |
+				(1 << 1) |
 				(1 << 13) |
 				(1 << 19) |
 				(1 << 20) |
 				(1 << 23) |
-				(1 << 26);
+				(1 << 22) |
+				(1 << 25) |
+				(1 << 26) |
+				(1 << 30);
 			// EDX: FPU(0), VME(1), DE(2), PSE(3), TSC(4), MSR(5), PAE(6), MCE(7),
 			// CX8(8), APIC(9), SEP(11), MTRR(12), PGE(13), MCA(14), CMOV(15),
 			// PAT(16), PSE36(17), CLFSH(19), MMX(23), FXSR(24), SSE(25), SSE2(26)
@@ -466,15 +472,17 @@ export function execCpuid(leaf: number, subleaf = 0): CpuidResult {
 			return { eax: 0, ebx: 0, ecx: 0, edx: 0 };
 		case 0x00000007:
 			if (subleaf === 0) {
-				// EBX bit 0: FSGSBASE
-				return { eax: 0, ebx: 1, ecx: 0, edx: 0 };
+				// EBX: FSGSBASE(0), BMI1(3), BMI2(8), ERMS(9), INVPCID(10), RDSEED(18), ADX(19),
+				// CLFLUSHOPT(23), SHA(29)
+				const ebx = (1 << 0) | (1 << 3) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 18) | (1 << 19) | (1 << 23) | (1 << 29);
+				return { eax: 0, ebx: ebx >>> 0, ecx: 0, edx: 0 };
 			}
 			return { eax: 0, ebx: 0, ecx: 0, edx: 0 };
 		case 0x80000000:
 			return { eax: 0x80000008, ebx: 0, ecx: 0, edx: 0 };
 		case 0x80000001: {
-			// ECX: LAHF/SAHF(0), ABM/LZCNT(5)
-			const ecx = (1 << 0) | (1 << 5);
+			// ECX: LAHF/SAHF(0), ABM/LZCNT(5), PREFETCHW(8)
+			const ecx = (1 << 0) | (1 << 5) | (1 << 8);
 			// EDX: SYSCALL/SYSRET(11), NX(20), Page1GB(26), RDTSCP(27), LM(29)
 			const edx =
 				(1 << 11) |
