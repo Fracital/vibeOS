@@ -32,7 +32,7 @@ import {
 } from './cpuidMsr';
 import { SimdUnit } from './sse2';
 import { execSse2Opcode0F, type Sse2Host } from './sse2Decode';
-import { X87MmxUnit, type X87MemAccess } from './x87Mmx';
+import { X87MmxUnit, type X87MemAccess, type X87MmxState } from './x87Mmx';
 import { YmmBank } from './avxFmaCrypto';
 import { X64Engine, X64Fault, type X64PhysMemory } from './x64';
 import { vexExecute, legacyExecute, type VexHost } from './vexExec';
@@ -430,7 +430,7 @@ export class Cpu16 {
 			host.metaBase = x64MetaBase;
 		}
 		// one register file for both engines: 64-bit code and compatibility mode code share xmm and ymm
-		const eng = new X64Engine(phys, this.simd.xmmBytes);
+		const eng = new X64Engine(phys, this.simd.xmmBytes, this.x87);
 		eng.ymmHi = this.ymm.data;
 		eng.ymmHiBase = 16;
 		eng.ymmHiStride = 32;
@@ -469,29 +469,46 @@ export class Cpu16 {
 		if (fn === 1) {
 			const logicalCount = Math.max(1, this._cpuCount) & 0xFF;
 			ebx = (((this.apicId & 0xFF) << 24) | (logicalCount << 16) | (res.ebx & 0x0000FFFF)) >>> 0;
-			// Advertise only ECX features implemented in both Cpu16 and X64Engine:
-			// CMPXCHG16B (64-bit), POPCNT, XSAVE, OSXSAVE (dynamic from CR4), HYPERVISOR.
-			// Keep SSE3/SSSE3/SSE4/AVX/FMA/AES-NI/RDRAND masked so neither 32-bit nor 64-bit guests #UD.
+			// Advertise only ECX features that both Cpu16 and X64Engine execute (legacy and VEX
+			// forms through vexExec.ts). PCID stays masked: CR3 carries no PCID in either MMU;
+			// x2APIC and the TSC deadline timer stay masked as before.
 			const supportedEcx =
+				(1 << 0) |  // SSE3
+				(1 << 1) |  // PCLMULQDQ
+				(1 << 9) |  // SSSE3
+				(1 << 12) | // FMA
 				(1 << 13) | // CMPXCHG16B (CX16)
+				(1 << 19) | // SSE4.1
+				(1 << 20) | // SSE4.2
+				(1 << 22) | // MOVBE
 				(1 << 23) | // POPCNT
+				(1 << 25) | // AES
 				(1 << 26) | // XSAVE
 				(1 << 27) | // OSXSAVE (dynamic from CR4)
+				(1 << 28) | // AVX
+				(1 << 29) | // F16C
+				(1 << 30) | // RDRAND
 				(1 << 31);  // HYPERVISOR
 			ecx = (ecx & supportedEcx) >>> 0;
 			if (this._cpuCount <= 1) {
 				edx = (edx & ~(1 << 28)) >>> 0;
 			}
 		} else if (fn === 7) {
+			// EBX: FSGSBASE (0), BMI1 (3), AVX2 (5), BMI2 (8), ERMS (9), INVPCID (10), RDSEED (18), ADX (19),
+			// CLFLUSHOPT (23), SHA (29); ECX: RDPID (22). SMEP and SMAP stay masked (neither MMU
+			// enforces them), and so do the EDX speculation controls, which would make Windows
+			// write IA32_SPEC_CTRL on every kernel entry.
+			const supportedEbx =
+				(1 << 0) | (1 << 3) | (1 << 5) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 18) | (1 << 19) | (1 << 23) | (1 << 29);
 			eax = 0;
-			ebx = 0;
-			ecx = 0;
+			ebx = sub === 0 ? (ebx & supportedEbx) >>> 0 : 0;
+			ecx = sub === 0 ? (ecx & (1 << 22)) >>> 0 : 0;
 			edx = 0;
 		} else if (fn === 0x80000001) {
 			// Full x86-64 Long Mode features:
-			// ECX: LAHF/SAHF (0), LZCNT (5)
+			// ECX: LAHF/SAHF (0), LZCNT (5), PREFETCHW (8)
 			// EDX: SYSCALL/SYSRET (11), NX (20), Page1GB (26), RDTSCP (27), LM (29)
-			ecx = (ecx & ((1 << 0) | (1 << 5))) >>> 0;
+			ecx = (ecx & ((1 << 0) | (1 << 5) | (1 << 8))) >>> 0;
 			edx = (edx & ((1 << 11) | (1 << 20) | (1 << 26) | (1 << 27) | (1 << 29))) >>> 0;
 		}
 		return { eax, ebx, ecx, edx };
@@ -1085,6 +1102,11 @@ export class Cpu16 {
 			fsw: number;
 			ftw: number;
 		};
+		// optional: snapshots before 2026-12-11 kept only the FXSAVE image in simd, which goes
+		// stale between FXSAVEs, and no AVX upper halves
+		x87?: X87MmxState;
+		ymm?: number[];
+		ymmHi?: number[];
 		x64?: {
 			regs: string[];
 			rip: string;
@@ -1168,6 +1190,9 @@ export class Cpu16 {
 				fsw: this.simd.fsw & 0xFFFF,
 				ftw: this.simd.ftw & 0xFF,
 			},
+			x87: this.x87.exportState(),
+			ymm: Array.from(this.ymm.data),
+			ymmHi: Array.from(this.xsaveState.ymmHi),
 			x64: this.longMode64Active || (this.msrBank.efer & EFER_LMA) !== 0n
 				? {
 						regs: Array.from(x.regs, hex64),
@@ -1246,6 +1271,9 @@ export class Cpu16 {
 			fsw?: number;
 			ftw?: number;
 		};
+		x87?: X87MmxState;
+		ymm?: number[];
+		ymmHi?: number[];
 		x64?: {
 			regs: string[];
 			rip: string;
@@ -1390,6 +1418,24 @@ export class Cpu16 {
 			this.simd.reset();
 		}
 		if (typeof state.mxcsr === 'number') this.simd.mxcsr = state.mxcsr >>> 0;
+		if (state.x87) {
+			this.x87.importState(state.x87);
+		} else {
+			this.x87.reset();
+		}
+		this.fpuControlWord = this.x87.cw & 0xFFFF;
+		this.fpuStatusWord = this.x87.getStatusWord() & 0xFFFF;
+		this.fpuTagWord = this.x87.tw & 0xFFFF;
+		this.ymm.data.fill(0);
+		if (state.ymm) {
+			const len = Math.min(state.ymm.length, this.ymm.data.length);
+			for (let i = 0; i < len; i++) this.ymm.data[i] = state.ymm[i] & 0xFF;
+		}
+		this.xsaveState.ymmHi.fill(0);
+		if (state.ymmHi) {
+			const len = Math.min(state.ymmHi.length, this.xsaveState.ymmHi.length);
+			for (let i = 0; i < len; i++) this.xsaveState.ymmHi[i] = state.ymmHi[i] & 0xFF;
+		}
 		if (state.x64) {
 			const sx = state.x64;
 			const x = this.x64;
@@ -1889,8 +1935,10 @@ export class Cpu16 {
 		return this.op32 ? this.pop32() : this.pop16();
 	}
 
+	// a near branch target takes the operand size: a 0x66 prefixed jump, call or ret in 32-bit
+	// code truncates EIP to 16 bits
 	private maskIp(v: number): number {
-		if (this.pmode && !this.v86 && (this.op32 || this.segCache[SREG_CS].is32)) {
+		if (this.pmode && !this.v86 && this.op32) {
 			return v >>> 0;
 		}
 		return v & 0xFFFF;
@@ -2902,6 +2950,7 @@ export class Cpu16 {
 
 		const startEip = this.eip;
 		const startEsp = this.regs[REG_ESP];
+		const startEflags = this.eflags;
 		const default32 = (this.mmu.cr0 & CR0_PE) !== 0 && (this.eflags & FLAG_VM) === 0 && this.segCache[SREG_CS].is32;
 		this.segOverride = -1;
 		this.repPrefix = 0;
@@ -2935,7 +2984,10 @@ export class Cpu16 {
 			this.execOpcode(op);
 		} catch (err) {
 			if (err instanceof CpuException) {
+				// a fault leaves the flags as they were: ALU ops compute them before the write
+				// that faults (a CS override store, an unmapped page)
 				this.regs[REG_ESP] = startEsp;
+				this.eflags = startEflags;
 				this.raiseException(err, startEip);
 			} else {
 				throw err;
@@ -3560,16 +3612,17 @@ export class Cpu16 {
 				const m = this.decodeModRm();
 				// a register operand is #UD (EVEX would need AVX-512, which CPUID does not report)
 				if (m.mod === 3) throw new CpuException(EXC_UD);
+				// an index out of bounds is #BR, a fault: EIP stays on the BOUND
 				if (this.op32) {
 					const idx = sign32(this.regs[m.reg]);
 					const lo = sign32(this.readMem32(m.segIdx, m.off));
 					const hi = sign32(this.readMem32(m.segIdx, (m.off + 4) >>> 0));
-					if (idx < lo || idx > hi) this.softwareInterrupt(5);
+					if (idx < lo || idx > hi) throw new CpuException(5);
 				} else {
 					const idx = sign16(this.getReg16(m.reg));
 					const lo = sign16(this.readMem16(m.segIdx, m.off));
 					const hi = sign16(this.readMem16(m.segIdx, (m.off + 2) & 0xFFFF));
-					if (idx < lo || idx > hi) this.softwareInterrupt(5);
+					if (idx < lo || idx > hi) throw new CpuException(5);
 				}
 				return;
 			}
@@ -3892,20 +3945,28 @@ export class Cpu16 {
 			case 0xC8: { // ENTER
 				const alloc = this.fetch16();
 				const level = this.fetch8() & 0x1F;
+				const s32 = this.isStack32();
 				this.pushOp(this.getRegOp(REG_BP));
 				const frameTemp = this.getStackPtr();
 				const step = this.op32 ? 4 : 2;
 				if (level > 0) {
-					let bp = this.isStack32() ? this.ebp : this.bp;
+					let bp = s32 ? this.ebp : this.bp;
 					for (let i = 1; i < level; i++) {
-						bp = this.isStack32() ? ((bp - step) >>> 0) : ((bp - step) & 0xFFFF);
+						bp = s32 ? ((bp - step) >>> 0) : ((bp - step) & 0xFFFF);
 						this.pushOp(this.op32 ? this.readMem32(SREG_SS, bp) : this.readMem16(SREG_SS, bp));
 					}
 					this.pushOp(frameTemp);
 				}
+				const sp = s32 ? ((this.getStackPtr() - alloc) >>> 0) : ((this.getStackPtr() - alloc) & 0xFFFF);
+				// ENTER ends with a write check of the new top of stack, so a frame that runs into
+				// an unmapped page faults here (pushes already stored, ESP and EBP unchanged)
+				if (this.pmode && (this.mmu.cr0 & CR0_PG) !== 0) {
+					const user = this.v86 || this.cpl === 3;
+					const lin = this.v86 ? ((this.sregs[SREG_SS] << 4) + sp) >>> 0 : this.linearAddr(SREG_SS, sp);
+					this.mmu.translateLinear(lin, true, user);
+				}
 				this.setRegOp(REG_BP, frameTemp);
-				const sp = this.getStackPtr();
-				this.setStackPtr(this.isStack32() ? ((sp - alloc) >>> 0) : ((sp - alloc) & 0xFFFF));
+				this.setStackPtr(sp);
 				return;
 			}
 			case 0xC9: { // LEAVE
@@ -4023,7 +4084,7 @@ export class Cpu16 {
 						}
 					},
 				} : undefined;
-				this.x87.execX87(op, modrm, {
+				const res = this.x87.execX87(op, modrm, {
 					mem,
 					eflags: this.eflags,
 					is32Bit: this.op32,
@@ -4044,6 +4105,7 @@ export class Cpu16 {
 						this.ax = ax & 0xFFFF;
 					},
 				});
+				if (res.ud) throw new CpuException(6);
 				this.fpuControlWord = this.x87.cw & 0xFFFF;
 				this.fpuStatusWord = this.x87.getStatusWord() & 0xFFFF;
 				this.fpuTagWord = this.x87.tw & 0xFFFF;
@@ -4544,7 +4606,66 @@ export class Cpu16 {
 			memLinear: () => c.linearAddr(c.vexM!.segIdx, c.vexM!.off),
 			fault: (v: number): never => { throw new CpuException(v, v === EXC_GP ? 0 : null); },
 			simdFault: (): never => { throw new CpuException((c.mmu.cr4 & (1 << 10)) !== 0 ? 19 : EXC_UD); },
+			legacyUsable: (mmx: boolean) => (c.mmu.cr0 & 4) === 0 && (mmx || (c.mmu.cr4 & (1 << 9)) !== 0),
+			mm: this.x87.mmBytes,
+			// setMm64 makes the x87 to MMX switch; the value written back is unchanged
+			mmxEnter: () => { c.x87.setMm64(0, c.x87.getMm64(0)); },
 		};
+	}
+
+	// mandatory SSE prefix as VEX.pp: F3 and F2 win over 66
+	private legacySimdPrefix(): number {
+		return this.repPrefix === 0xF3 ? 2 : this.repPrefix === 0xF2 ? 3 : this.has66Prefix ? 1 : 0;
+	}
+
+	// 0F 38 opcodes on general registers; false leaves the opcode to the SSE executor
+	private exec38Gpr(op: number): boolean {
+		if (op === 0xF0 || op === 0xF1) {
+			const m = this.decodeModRm();
+			if (this.repPrefix === 0xF2) {
+				// CRC32 r32, r/m8 (F0) or r/m16/32 (F1)
+				const size = op === 0xF0 ? 1 : this.op32 ? 4 : 2;
+				const v = size === 1 ? this.readRm8(m) : size === 2 ? this.readRm16(m) : this.readRm32(m);
+				this.regs[m.reg] = crc32c(this.regs[m.reg] >>> 0, v, size);
+				return true;
+			}
+			// MOVBE
+			if (this.repPrefix !== 0 || m.mod === 3) throw new CpuException(EXC_UD);
+			const swap = (v: number): number => this.op32
+				? (((v & 0xFF) << 24) | ((v & 0xFF00) << 8) | ((v >>> 8) & 0xFF00) | (v >>> 24)) >>> 0
+				: ((v & 0xFF) << 8) | ((v >>> 8) & 0xFF);
+			if (op === 0xF0) this.setRegOp(m.reg, swap(this.readRmOp(m)));
+			else this.writeRmOp(m, swap(this.getRegOp(m.reg)));
+			return true;
+		}
+		if (op === 0xF6) {
+			// ADCX (66) / ADOX (F3): 32-bit outside 64-bit mode, the 66 is not an operand size
+			if (this.repPrefix === 0xF2 || (this.repPrefix === 0 && !this.has66Prefix)) throw new CpuException(EXC_UD);
+			const m = this.decodeModRm();
+			const flag = this.repPrefix === 0xF3 ? FLAG_OF : FLAG_CF;
+			const s = (this.regs[m.reg] >>> 0) + this.readRm32(m) + (this.getFlag(flag) ? 1 : 0);
+			this.regs[m.reg] = s >>> 0;
+			this.setFlag(flag, s > 0xFFFFFFFF);
+			return true;
+		}
+		if (op === 0x82) {
+			// INVPCID (66): the type register is 32 bits outside 64-bit mode
+			if (!this.has66Prefix || this.repPrefix !== 0) throw new CpuException(EXC_UD);
+			const m = this.decodeModRm();
+			if (m.mod === 3) throw new CpuException(EXC_UD);
+			this.requireCpl0();
+			const type = this.regs[m.reg] >>> 0;
+			const pcid = this.readMem32(m.segIdx, m.off);
+			const hi = this.readMem32(m.segIdx, (m.off + 4) >>> 0);
+			const lin = this.readMem32(m.segIdx, (m.off + 8) >>> 0);
+			if (type > 3 || (pcid & ~0xFFF) !== 0 || hi !== 0) throw new CpuException(EXC_GP, 0);
+			// without CR4.PCIDE only PCID 0 exists
+			if (type <= 1 && (pcid & 0xFFF) !== 0) throw new CpuException(EXC_GP, 0);
+			if (type === 0) this.mmu.invlpg(lin >>> 0);
+			else this.mmu.flushTlb(type === 2);
+			return true;
+		}
+		return false;
 	}
 
 	private execOpcode0F(): void {
@@ -4605,68 +4726,9 @@ export class Cpu16 {
 						return;
 					case 2: { // LLDT
 						this.requireCpl0();
-			legacyUsable: (mmx: boolean) => (c.mmu.cr0 & 4) === 0 && (mmx || (c.mmu.cr4 & (1 << 9)) !== 0),
-			mm: this.x87.mmBytes,
-			// setMm64 makes the x87 to MMX switch; the value written back is unchanged
-			mmxEnter: () => { c.x87.setMm64(0, c.x87.getMm64(0)); },
 						const sel = this.readRm16(m);
 						this.ldtr = loadLdtDescriptor(this.descMem, sel, this.gdtr);
 						return;
-	// mandatory SSE prefix as VEX.pp: F3 and F2 win over 66
-	private legacySimdPrefix(): number {
-		return this.repPrefix === 0xF3 ? 2 : this.repPrefix === 0xF2 ? 3 : this.has66Prefix ? 1 : 0;
-	}
-
-	// 0F 38 opcodes on general registers; false leaves the opcode to the SSE executor
-	private exec38Gpr(op: number): boolean {
-		if (op === 0xF0 || op === 0xF1) {
-			const m = this.decodeModRm();
-			if (this.repPrefix === 0xF2) {
-				// CRC32 r32, r/m8 (F0) or r/m16/32 (F1)
-				const size = op === 0xF0 ? 1 : this.op32 ? 4 : 2;
-				const v = size === 1 ? this.readRm8(m) : size === 2 ? this.readRm16(m) : this.readRm32(m);
-				this.regs[m.reg] = crc32c(this.regs[m.reg] >>> 0, v, size);
-				return true;
-			}
-			// MOVBE
-			if (this.repPrefix !== 0 || m.mod === 3) throw new CpuException(EXC_UD);
-			const swap = (v: number): number => this.op32
-				? (((v & 0xFF) << 24) | ((v & 0xFF00) << 8) | ((v >>> 8) & 0xFF00) | (v >>> 24)) >>> 0
-				: ((v & 0xFF) << 8) | ((v >>> 8) & 0xFF);
-			if (op === 0xF0) this.setRegOp(m.reg, swap(this.readRmOp(m)));
-			else this.writeRmOp(m, swap(this.getRegOp(m.reg)));
-			return true;
-		}
-		if (op === 0xF6) {
-			// ADCX (66) / ADOX (F3): 32-bit outside 64-bit mode, the 66 is not an operand size
-			if (this.repPrefix === 0xF2 || (this.repPrefix === 0 && !this.has66Prefix)) throw new CpuException(EXC_UD);
-			const m = this.decodeModRm();
-			const flag = this.repPrefix === 0xF3 ? FLAG_OF : FLAG_CF;
-			const s = (this.regs[m.reg] >>> 0) + this.readRm32(m) + (this.getFlag(flag) ? 1 : 0);
-			this.regs[m.reg] = s >>> 0;
-			this.setFlag(flag, s > 0xFFFFFFFF);
-			return true;
-		}
-		if (op === 0x82) {
-			// INVPCID (66): the type register is 32 bits outside 64-bit mode
-			if (!this.has66Prefix || this.repPrefix !== 0) throw new CpuException(EXC_UD);
-			const m = this.decodeModRm();
-			if (m.mod === 3) throw new CpuException(EXC_UD);
-			this.requireCpl0();
-			const type = this.regs[m.reg] >>> 0;
-			const pcid = this.readMem32(m.segIdx, m.off);
-			const hi = this.readMem32(m.segIdx, (m.off + 4) >>> 0);
-			const lin = this.readMem32(m.segIdx, (m.off + 8) >>> 0);
-			if (type > 3 || (pcid & ~0xFFF) !== 0 || hi !== 0) throw new CpuException(EXC_GP, 0);
-			// without CR4.PCIDE only PCID 0 exists
-			if (type <= 1 && (pcid & 0xFFF) !== 0) throw new CpuException(EXC_GP, 0);
-			if (type === 0) this.mmu.invlpg(lin >>> 0);
-			else this.mmu.flushTlb(type === 2);
-			return true;
-		}
-		return false;
-	}
-
 					}
 					case 3: { // LTR
 						this.requireCpl0();
@@ -5053,6 +5115,8 @@ export class Cpu16 {
 				if (m.reg === 2) {
 					// LDMXCSR m32
 					const val = this.readMem32(m.segIdx, m.off) >>> 0;
+					// bits outside MXCSR_MASK (the value FXSAVE reports) raise #GP(0)
+					if ((val & ~this.simd.mxcsrMask) !== 0) throw new CpuException(EXC_GP, 0);
 					this.simd.mxcsr = val;
 					this.xsaveState.mxcsr = val;
 					return;
@@ -5088,6 +5152,7 @@ export class Cpu16 {
 							// FXRSTOR m512byte: requires 16-byte alignment and restores XMM0..XMM7 + x87 + MXCSR directly into SimdUnit.
 							if (opts.cr0Ts) throw new CpuException(7);
 							if ((m.off & 0x0F) !== 0) throw new CpuException(EXC_GP, 0);
+							if ((this.readMem32(m.segIdx, (m.off + 24) >>> 0) & ~this.simd.mxcsrMask) !== 0) throw new CpuException(EXC_GP, 0);
 							this.simd.fxrstor(
 								(a) => this.readMem8(m.segIdx, a >>> 0),
 								(a) => this.readMem16(m.segIdx, a >>> 0),
@@ -5261,6 +5326,16 @@ export class Cpu16 {
 			case 0xBC: {
 				const m = this.decodeModRm();
 				const v = this.readRmOp(m);
+				if (this.repPrefix === 0xF3) {
+					// TZCNT (BMI1): the operand width for a zero source, CF = source zero, ZF = result zero
+					let idx = 0;
+					if (v === 0) idx = this.op32 ? 32 : 16;
+					else while (((v >>> idx) & 1) === 0) idx++;
+					this.setRegOp(m.reg, idx);
+					this.setFlag(FLAG_CF, v === 0);
+					this.setFlag(FLAG_ZF, idx === 0);
+					return;
+				}
 				if (v === 0) {
 					this.setFlag(FLAG_ZF, true);
 				} else {
@@ -5339,6 +5414,17 @@ export class Cpu16 {
 			// CMPXCHG8B (0F C7 /1), XRSTORS (/3), XSAVEC (/4), XSAVES (/5)
 			case 0xC7: {
 				const m = this.decodeModRm();
+				if (m.mod === 3 && m.reg === 7 && this.repPrefix === 0xF3) {
+					// RDPID
+					this.regs[m.rm] = Number(this.msrBank.tscAux & 0xFFFFFFFFn) >>> 0;
+					return;
+				}
+				if (m.mod === 3 && (m.reg === 6 || m.reg === 7) && this.repPrefix === 0) {
+					// RDRAND / RDSEED: always deliver, CF=1 and OF SF ZF AF PF clear
+					this.setRegOp(m.rm, (Math.random() * 0x100000000) >>> 0);
+					this.eflags = ((this.eflags & ~0x8D5) | FLAG_CF) >>> 0;
+					return;
+				}
 				if (m.mod === 3) throw new CpuException(EXC_UD);
 				if (m.reg === 3 || m.reg === 4 || m.reg === 5) {
 					const xmem = this.createXsaveMemory(m.segIdx);
@@ -5398,12 +5484,52 @@ export class Cpu16 {
 				return;
 			}
 
+			// SSSE3, SSE4.1, SSE4.2, AES-NI, SHA, CRC32, MOVBE, ADX, INVPCID (0F 38) and
+			// SSSE3, SSE4.1, SSE4.2, PCLMULQDQ, AES-NI, SHA (0F 3A)
+			case 0x38: {
+				const op3 = this.fetch8();
+				if (this.exec38Gpr(op3)) return;
+				legacyExecute(this.vexHost ??= this.makeVexHost(), 2, op3, this.legacySimdPrefix(), 0);
+				return;
+			}
+			case 0x3A:
+				legacyExecute(this.vexHost ??= this.makeVexHost(), 3, this.fetch8(), this.legacySimdPrefix(), 0);
+				return;
+
+			// PREFETCH / PREFETCHW and the reserved 0F 0D hints: NOPs on a memory operand
+			case 0x0D: {
+				const m = this.decodeModRm();
+				if (m.mod === 3) throw new CpuException(EXC_UD);
+				return;
+			}
+
+			// RDPMC: CPL 0, or any CPL with CR4.PCE; the counters read as zero
+			case 0x33: {
+				if (this.pmode && this.cpl !== 0 && (this.mmu.cr4 & (1 << 8)) === 0) throw new CpuException(EXC_GP, 0);
+				if ((this.ecx >>> 0) > 5) throw new CpuException(EXC_GP, 0);
+				this.eax = 0;
+				this.edx = 0;
+				return;
+			}
+
 			default: {
 				const simdPrefix: 0 | 0x66 | 0xF2 | 0xF3 =
 					this.repPrefix === 0xF2 ? 0xF2 :
 					this.repPrefix === 0xF3 ? 0xF3 :
 					this.has66Prefix ? 0x66 : 0;
 				if (simdPrefix === 0 && this.execMmx0F(op2)) {
+					return;
+				}
+				// SSE3 (MOVSLDUP, MOVSHDUP, MOVDDUP, HADDPS/PD, HSUBPS/PD, ADDSUBPS/PD, LDDQU) and the
+				// MMX/SSE conversions (CVTPI2PS/PD, CVT(T)PS2PI, CVT(T)PD2PI)
+				const sse3 =
+					(op2 === 0x12 && (simdPrefix === 0xF2 || simdPrefix === 0xF3)) ||
+					(op2 === 0x16 && simdPrefix === 0xF3) ||
+					((op2 === 0x7C || op2 === 0x7D || op2 === 0xD0) && (simdPrefix === 0x66 || simdPrefix === 0xF2)) ||
+					(op2 === 0xF0 && simdPrefix === 0xF2) ||
+					((op2 === 0x2A || op2 === 0x2C || op2 === 0x2D) && (simdPrefix === 0 || simdPrefix === 0x66));
+				if (sse3) {
+					legacyExecute(this.vexHost ??= this.makeVexHost(), 1, op2, this.legacySimdPrefix(), 0);
 					return;
 				}
 				if (execSse2Opcode0F(this.sse2Host, op2, simdPrefix)) {
@@ -5413,17 +5539,6 @@ export class Cpu16 {
 			}
 		}
 	}
-				if (m.mod === 3 && m.reg === 7 && this.repPrefix === 0xF3) {
-					// RDPID
-					this.regs[m.rm] = Number(this.msrBank.tscAux & 0xFFFFFFFFn) >>> 0;
-					return;
-				}
-				if (m.mod === 3 && (m.reg === 6 || m.reg === 7) && this.repPrefix === 0) {
-					// RDRAND / RDSEED: always deliver, CF=1 and OF SF ZF AF PF clear
-					this.setRegOp(m.rm, (Math.random() * 0x100000000) >>> 0);
-					this.eflags = ((this.eflags & ~0x8D5) | FLAG_CF) >>> 0;
-					return;
-				}
 
 	private execMmx0F(op2: number): boolean {
 		const isMmx =
@@ -5494,34 +5609,6 @@ export class Cpu16 {
 		}
 	}
 
-			// SSSE3, SSE4.1, SSE4.2, AES-NI, SHA, CRC32, MOVBE, ADX, INVPCID (0F 38) and
-			// SSSE3, SSE4.1, SSE4.2, PCLMULQDQ, AES-NI, SHA (0F 3A)
-			case 0x38: {
-				const op3 = this.fetch8();
-				if (this.exec38Gpr(op3)) return;
-				legacyExecute(this.vexHost ??= this.makeVexHost(), 2, op3, this.legacySimdPrefix(), 0);
-				return;
-			}
-			case 0x3A:
-				legacyExecute(this.vexHost ??= this.makeVexHost(), 3, this.fetch8(), this.legacySimdPrefix(), 0);
-				return;
-
-			// PREFETCH / PREFETCHW and the reserved 0F 0D hints: NOPs on a memory operand
-			case 0x0D: {
-				const m = this.decodeModRm();
-				if (m.mod === 3) throw new CpuException(EXC_UD);
-				return;
-			}
-
-			// RDPMC: CPL 0, or any CPL with CR4.PCE; the counters read as zero
-			case 0x33: {
-				if (this.pmode && this.cpl !== 0 && (this.mmu.cr4 & (1 << 8)) === 0) throw new CpuException(EXC_GP, 0);
-				if ((this.ecx >>> 0) > 5) throw new CpuException(EXC_GP, 0);
-				this.eax = 0;
-				this.edx = 0;
-				return;
-			}
-
 	// mode: 0 = BT, 1 = BTS, 2 = BTR, 3 = BTC, -1 = read from m.reg (4..7)
 	private execBitTest(mode: number, isImm: boolean): void {
 		const m = this.decodeModRm();
@@ -5530,18 +5617,6 @@ export class Cpu16 {
 
 		const width = this.op32 ? 32 : 16;
 		let bitIndex: number;
-				// SSE3 (MOVSLDUP, MOVSHDUP, MOVDDUP, HADDPS/PD, HSUBPS/PD, ADDSUBPS/PD, LDDQU) and the
-				// MMX/SSE conversions (CVTPI2PS/PD, CVT(T)PS2PI, CVT(T)PD2PI)
-				const sse3 =
-					(op2 === 0x12 && (simdPrefix === 0xF2 || simdPrefix === 0xF3)) ||
-					(op2 === 0x16 && simdPrefix === 0xF3) ||
-					((op2 === 0x7C || op2 === 0x7D || op2 === 0xD0) && (simdPrefix === 0x66 || simdPrefix === 0xF2)) ||
-					(op2 === 0xF0 && simdPrefix === 0xF2) ||
-					((op2 === 0x2A || op2 === 0x2C || op2 === 0x2D) && (simdPrefix === 0 || simdPrefix === 0x66));
-				if (sse3) {
-					legacyExecute(this.vexHost ??= this.makeVexHost(), 1, op2, this.legacySimdPrefix(), 0);
-					return;
-				}
 		let targetOff = m.off;
 
 		if (isImm) {
@@ -5625,8 +5700,10 @@ export class Cpu16 {
 					cf = (dst >>> (c - 1)) & 1;
 					res = ((dst >>> c) | (src << (16 - c))) & 0xFFFF;
 				} else {
-					cf = (src >>> (c - 17)) & 1;
-					res = (src >>> (c - 16)) & 0xFFFF;
+					// counts 17..31 are undefined for 16 bits; the reference CPU shifts the
+					// zero-extended destination with the 32-bit formula, leaving src << (32 - c)
+					cf = 0;
+					res = (src << (32 - c)) & 0xFFFF;
 				}
 				this.setFlag(FLAG_OF, c === 1 && (((res >>> 15) ^ (dst >>> 15)) & 1) !== 0);
 			}
@@ -5647,13 +5724,14 @@ export class Cpu16 {
 		const srcSegIdx = this.dataSegIdx(SREG_DS);
 		const dstSegIdx = SREG_ES;
 
-		let cnt = isRep ? (addr32 ? (this.regs[REG_ECX] >>> 0) : (this.regs[REG_ECX] & 0xFFFF)) : 1;
-		if (isRep && cnt === 0) return;
-
+		// the I/O permission check comes first: a REP INS or OUTS with a zero count still faults
 		if (op >= 0x6C && op <= 0x6F) {
 			const width = (op === 0x6C || op === 0x6E) ? 1 : (op32 ? 4 : 2);
 			this.checkIoPermission(this.dx, width);
 		}
+
+		let cnt = isRep ? (addr32 ? (this.regs[REG_ECX] >>> 0) : (this.regs[REG_ECX] & 0xFFFF)) : 1;
+		if (isRep && cnt === 0) return;
 
 		let si = addr32 ? (this.regs[REG_ESI] >>> 0) : (this.regs[REG_ESI] & 0xFFFF);
 		let di = addr32 ? (this.regs[REG_EDI] >>> 0) : (this.regs[REG_EDI] & 0xFFFF);
