@@ -1801,6 +1801,7 @@ export class VibeBoxStore {
 		this.suspendedStates.delete(id);
 		this.persist();
 		this.notify();
+		emitVmMountsChanged({ vmId: id, state: 'powered-off' });
 	}
 
 	cloneVm(id: string): VmConfig | undefined {
@@ -1868,6 +1869,7 @@ export class VibeBoxStore {
 		if (this.states.get(vmId) === state) return;
 		this.states.set(vmId, state);
 		this.notify();
+		emitVmMountsChanged({ vmId, state });
 	}
 
 	isSavedStateDiscarded(vmId: string): boolean {
@@ -1886,6 +1888,7 @@ export class VibeBoxStore {
 		}
 		this.states.set(vmId, 'powered-off');
 		this.notify();
+		emitVmMountsChanged({ vmId, state: 'powered-off' });
 	}
 
 	clearDiscardedSavedState(vmId: string): void {
@@ -1902,6 +1905,7 @@ export class VibeBoxStore {
 		}
 		this.states.set(vmId, 'saved');
 		this.notify();
+		emitVmMountsChanged({ vmId, state: 'saved' });
 	}
 
 	getSuspendedState(vmId: string): { stateBytes: ArrayBuffer; previewDataUrl?: string; savedAt: number } | undefined {
@@ -1973,7 +1977,24 @@ export class VibeBoxStore {
 		this.sortMode = 'default';
 		this.persist();
 		this.notify();
+		emitVmMountsChanged();
 	}
+}
+
+export const VIBEBOX_VM_MOUNTS_EVENT = 'vibeos:vm-mounts-changed';
+export const VIBEBOX_VM_MOUNTS_LEGACY_EVENT = 'vibebox-vm-mounts';
+
+export interface VmMountsChangedDetail {
+	vmId?: string;
+	state?: VmState;
+}
+
+export function emitVmMountsChanged(detail: VmMountsChangedDetail = {}): void {
+	if (typeof CustomEvent !== 'function') return;
+	const target = typeof window !== 'undefined' ? window : globalThis;
+	if (typeof target.dispatchEvent !== 'function') return;
+	target.dispatchEvent(new CustomEvent<VmMountsChangedDetail>(VIBEBOX_VM_MOUNTS_EVENT, { detail }));
+	target.dispatchEvent(new CustomEvent<VmMountsChangedDetail>(VIBEBOX_VM_MOUNTS_LEGACY_EVENT, { detail }));
 }
 
 // the VirtualBox OS type icon in public/vibebox-icons for a VM

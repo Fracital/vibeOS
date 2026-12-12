@@ -598,6 +598,10 @@ export async function createThunarWindowWorker(rawContext:WorkerContext,setTitle
 					shortcuts.setGVfsMounts(next);
 					for(const page of tabs.getPages()){
 						const cur=page.view.getCurrentDirectory()?.uri??'';
+						if(cur==='file:///mnt/vm'){
+							void page.view.reload();
+							continue;
+						}
 						if(cur.startsWith('file:///run/user/1000/gvfs/')||cur.startsWith('file:///mnt/vm/')){
 							const stillMounted=[...mountedPaths].some(base=>cur===base||cur.startsWith(base+'/'));
 							if(!stillMounted)void page.view.navigate(localLocation(home).uri);

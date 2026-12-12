@@ -18,7 +18,14 @@
 // it and never claims the guest sees those files.
 
 import type { DesktopAPI } from './types';
-import { vibeBoxStore, type VmConfig, type VmOsFamily, type VmStorageSlot } from './vibebox/model';
+import {
+	emitVmMountsChanged,
+	vibeBoxStore,
+	type VmConfig,
+	type VmOsFamily,
+	type VmState,
+	type VmStorageSlot,
+} from './vibebox/model';
 import type { VmSession } from './vibebox/session';
 import type { BlockDevice, DiskFilesystem, DiskStat, DiskStatfs } from '../storage/fs/blockDevice';
 import type { CatalogExtentBlockDevice } from '../dos/catalogExtentBlockDevice';
@@ -1553,6 +1560,7 @@ function notifyListeners(): void {
 			// Listener errors must not break registry updates.
 		}
 	}
+	emitVmMountsChanged();
 }
 
 function emitVmDiskWriteEvent(event: VmDiskWriteEvent): void {
@@ -2271,19 +2279,26 @@ export function registerRunningVmDisk(
 		readOnly: true,
 		friendlyMountPath: mountPath,
 		get metadata() {
+			const vmState = vibeBoxStore.getState(vm.id);
+			const isLive = Boolean(session) || vmState === 'running' || vmState === 'paused';
 			return {
 				vmId: vm.id,
 				vmName: cleanName,
 				volume: volume.label,
 				osFamily: vm.osFamily,
 				osLabel: vm.osLabel,
+				vmState,
+				isLive,
+				protocol: 'mtp',
 				engine: session?.engine ?? vm.engine ?? 'vibedos',
 				bridgeMode:
 					usingLiveBridge || hasLiveBridge
 						? 'Live VM Kernel Bridge'
-						: slot?.url && isVextUrl(slot.url)
-							? 'Lazy Extent Catalog Bridge'
-							: 'Disk Image Bridge',
+						: isLive
+							? 'Live VM MTP Bridge'
+							: slot?.url && isVextUrl(slot.url)
+								? 'Lazy Extent Catalog Bridge'
+								: 'Disk Image Bridge',
 				fsType: mount.fsType ?? 'Auto',
 			};
 		},
@@ -2635,6 +2650,53 @@ export async function readVmPresetFile(vmId: string, relPath: string): Promise<U
 // every readable VM disk appears under /mnt/vm the first time anything looks there
 gvfsManager.registerLazyMountRoot(VM_MOUNT_ROOT, () => {
 	registerAllWindowsVmDisks();
+});
+
+const trackedVmStates = new Map<string, VmState>();
+
+// Ensure every running or paused vibeBox VM is live-mounted in GVfsManager
+// and refresh mount metadata so open Thunar Devices sidebars stay in sync.
+export function syncLiveVmMounts(): void {
+	const vms = vibeBoxStore.getVms();
+	let mountedNew = false;
+	for (const vm of vms) {
+		const state = vibeBoxStore.getState(vm.id);
+		trackedVmStates.set(vm.id, state);
+		if (state !== 'running' && state !== 'paused') continue;
+		if (!isOfflineBrowsableVm(vm)) continue;
+		const existingMount = gvfsManager.getMount(`vm:${vm.id}`);
+		if (!mountedDisks.has(vm.id) || !existingMount) {
+			registerPresetVmDisk(vm);
+			mountedNew = true;
+		}
+	}
+	if (!mountedNew) {
+		gvfsManager.refreshMounts();
+	}
+}
+
+vibeBoxStore.subscribe(() => {
+	const vms = vibeBoxStore.getVms();
+	const currentIds = new Set<string>();
+	let stateChanged = false;
+	for (const vm of vms) {
+		currentIds.add(vm.id);
+		const nextState = vibeBoxStore.getState(vm.id);
+		const prevState = trackedVmStates.get(vm.id);
+		if (prevState !== nextState) {
+			trackedVmStates.set(vm.id, nextState);
+			stateChanged = true;
+		}
+	}
+	for (const id of [...trackedVmStates.keys()]) {
+		if (!currentIds.has(id)) {
+			trackedVmStates.delete(id);
+			stateChanged = true;
+		}
+	}
+	if (stateChanged) {
+		syncLiveVmMounts();
+	}
 });
 
 export function clearMountedVmDisks(): void {

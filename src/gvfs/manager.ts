@@ -423,6 +423,10 @@ export class GVfsManager {
 		return lines;
 	}
 
+	refreshMounts(): void {
+		this.emitMounts();
+	}
+
 	subscribeMounts(listener: (mounts: GVfsMount[]) => void): () => void {
 		this.mountListeners.add(listener);
 		return () => {

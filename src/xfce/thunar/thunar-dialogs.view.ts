@@ -622,7 +622,9 @@ export function showVmMountPropertiesDialog(
 
 	const syncUi=()=>{
 		const mountedNow=mount.mounted;
-		statusValue.setProperty('label',mountedNow?'Mounted (running VM)':'Unmounted (VM still running)');
+		const vmState=typeof mount.metadata?.vmState==='string'?mount.metadata.vmState:'';
+		const stateDesc=vmState==='paused'?'paused VM':vmState==='running'?'running VM':vmState==='saved'?'saved VM':'VM disk';
+		statusValue.setProperty('label',mountedNow?`Mounted (${stateDesc})`:`Unmounted (${stateDesc})`);
 		openBtn.setSensitive(mountedNow);
 		toggleBtn.setProperty('label',mountedNow?'Unmount':'Mount');
 		const nextIcon=mountedNow?(mount.iconUrl||''):(mount.dimmedIconUrl||mount.iconUrl||'');

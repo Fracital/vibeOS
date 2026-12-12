@@ -7,6 +7,7 @@ import { listLiveWin32Processes } from '../win32ProcessRegistry';
 import { prefetchSelectedVm } from './vmBootPrefetch';
 import { createGtkMenubar } from '../gtkMenubar';
 import { openFileManager } from '../fileManager';
+import { registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
 import * as fs from '../fsPromises';
 import {
 	openRealExplorerDesktop,
@@ -618,13 +619,44 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 		const displayName = cleanVmDisplayName(vm.name);
 		const wlx = createWinlogonController({ era: target.winlogonEra });
 		const init = wlx.fastAutoLogon();
+		let desktopWin: DesktopWindow;
 		if (target.kind === 'progman' && target.progmanEdition) {
-			openRealProgmanDesktop(api, target.progmanEdition, target.icon);
+			desktopWin = openRealProgmanDesktop(api, target.progmanEdition, target.icon);
 		} else if (target.explorerProfile) {
-			openRealExplorerDesktop(api, target.explorerProfile, target.icon);
+			desktopWin = openRealExplorerDesktop(api, target.explorerProfile, target.icon);
 		} else {
 			return false;
 		}
+		vibeBoxStore.setState(vm.id, 'running');
+		registerRunningVmDisk(vm);
+		let mountCleanedUp = false;
+		const cleanupFastDesktopMount = (): void => {
+			if (mountCleanedUp) return;
+			mountCleanedUp = true;
+			observer?.disconnect();
+			unregisterRunningVmDisk(vm.id);
+			if (vibeBoxStore.getState(vm.id) === 'running') {
+				vibeBoxStore.setState(vm.id, 'powered-off');
+			}
+		};
+		let observer: MutationObserver | null = null;
+		const parent = desktopWin.element.parentElement;
+		if (parent && typeof MutationObserver === 'function') {
+			observer = new MutationObserver(() => {
+				if (!desktopWin.element.isConnected) {
+					cleanupFastDesktopMount();
+				}
+			});
+			observer.observe(parent, { childList: true });
+		}
+		const origClose = desktopWin.close.bind(desktopWin);
+		desktopWin.close = () => {
+			try {
+				origClose();
+			} finally {
+				cleanupFastDesktopMount();
+			}
+		};
 		const durationLabel = init.bootDurationMs < 1 ? `${init.bootDurationMs.toFixed(2)}ms` : `${init.bootDurationMs.toFixed(1)}ms`;
 		showStatusMessage(
 			`Booted "${displayName}" via Winlogon HLE desktop (WinSta0\\${init.activeDesktopName}) in ${durationLabel}.`
@@ -649,6 +681,31 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 		options?.startVm(api, vmId, opts);
 	};
 
+	const computeCenteredManagerPosition = (winWidth: number, winHeight: number): { x: number; y: number } => {
+		const rootEl = document.getElementById('vibeos-root') ?? document.documentElement;
+		const cs = typeof getComputedStyle === 'function' ? getComputedStyle(rootEl) : null;
+		const px = (name: string, fallback: number): number => {
+			const raw = cs?.getPropertyValue(name)?.trim() ?? '';
+			const parsed = Number.parseFloat(raw);
+			return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+		};
+		const workTop = px('--vo-workarea-top', 26);
+		const workRight = px('--vo-workarea-right', 0);
+		const workBottom = px('--vo-workarea-bottom', 0);
+		const workLeft = px('--vo-workarea-left', 0);
+		const workW = Math.max(540, window.innerWidth - workLeft - workRight);
+		const workH = Math.max(360, window.innerHeight - workTop - workBottom);
+		// desktop.ts openWindow adds 20px of frame chrome to spec.height
+		const outerW = Math.min(winWidth, workW);
+		const outerH = Math.min(winHeight + 20, workH);
+		const maxX = workLeft + Math.max(0, workW - outerW);
+		const maxY = workTop + Math.max(0, workH - outerH);
+		const x = Math.max(workLeft, Math.min(maxX, workLeft + Math.round((workW - outerW) / 2)));
+		const y = Math.max(workTop, Math.min(maxY, workTop + Math.round((workH - outerH) / 2)));
+		return { x, y };
+	};
+
+	const managerPos = computeCenteredManagerPosition(760, 500);
 	const win = api.openWindow({
 		appId: 'emulator',
 		title: 'vibeBox Manager',
@@ -657,6 +714,9 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 		height: 500,
 		minWidth: 540,
 		minHeight: 360,
+		position: 'center',
+		x: managerPos.x,
+		y: managerPos.y,
 		resizable: true,
 		render: (w) => {
 			let activeTool: GlobalTool | null = options?.selectVmId ? null : 'welcome';

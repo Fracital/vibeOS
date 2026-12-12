@@ -181,23 +181,51 @@ export class ThunarShortcutsModel {
 			(await this.icons.lookup('media-eject-symbolic',16,scale).catch(()=>undefined))??
 			(await this.icons.lookup('media-eject',16,scale).catch(()=>undefined));
 		const gvfsEjectIconUrl=ejectIconResolved?.url??'';
-		for(const mount of this.gvfsMounts){
+		const vmMountRank=(mount:GVfsShortcutMount):number=>{
+			if(mount.scheme!=='vm')return 3;
+			const state=typeof mount.metadata?.vmState==='string'?mount.metadata.vmState:'';
+			const isLive=mount.metadata?.isLive===true||state==='running'||state==='paused';
+			if(mount.mounted&&(state==='running'||(isLive&&state!=='paused')))return 0;
+			if(mount.mounted&&state==='paused')return 1;
+			if(mount.mounted&&state==='saved')return 2;
+			return mount.mounted?4:5;
+		};
+		const sortedMounts=[...this.gvfsMounts].sort((a,b)=>vmMountRank(a)-vmMountRank(b)||a.label.localeCompare(b.label));
+		for(const mount of sortedMounts){
 			if(mount.scheme==='trash'||mount.scheme==='gdrive')continue;
 			if(!mount.mounted&&mount.scheme!=='vm')continue;
 			const targetPath=mount.friendlyPath??mount.mountPath;
 			const mountUri=mount.mounted?localLocation(targetPath).uri:`${mount.scheme}://${encodeURIComponent(mount.id)}/unmounted`;
 			const hiddenKey='gvfs://'+mount.key;
-			allRows.push({group:'devices-mounts',name:mount.label,visible:!hidden.has(hiddenKey),uri:hiddenKey});
+			const vmState=mount.scheme==='vm'&&typeof mount.metadata?.vmState==='string'?mount.metadata.vmState:'';
+			const isLiveVm=mount.scheme==='vm'&&(mount.metadata?.isLive===true||vmState==='running'||vmState==='paused');
+			const stateTag=mount.scheme==='vm'
+				?(vmState==='paused'
+					?' (Paused)'
+					:vmState==='running'||isLiveVm
+						?' (Running)'
+						:vmState==='saved'
+							?' (Saved)'
+							:'')
+				:'';
+			const displayLabel=mount.label+stateTag;
+			allRows.push({group:'devices-mounts',name:displayLabel,visible:!hidden.has(hiddenKey),uri:hiddenKey});
 			if(hidden.has(hiddenKey))continue;
 			const chosenIcon=mount.mounted?(mount.iconUrl||''):(mount.dimmedIconUrl||mount.iconUrl||'');
 			const iconUrl=chosenIcon||(await this.icons.lookup(mount.iconName||'drive-removable-media',size,scale).catch(()=>undefined))?.url||'';
 			const tooltip=mount.mounted
 				?(mount.scheme==='vm'
-					?`${mount.label} (Live VM) - ${targetPath}`
+					?(vmState==='paused'
+						?`${mount.label} (Paused) - ${targetPath}`
+						:vmState==='running'||isLiveVm
+							?`${mount.label} (Running) - ${targetPath}`
+							:vmState==='saved'
+								?`${mount.label} (Saved) - ${targetPath}`
+								:`${mount.label} (VM disk) - ${targetPath}`)
 					:`${mount.label} (${mount.scheme}://${mount.id}) - ${targetPath}${mount.readOnly?' [Read-only]':''}`)
 				:`${mount.label} (unmounted) - click to mount at ${targetPath}`;
 			deviceRows.push({
-				label:mount.label,
+				label:displayLabel,
 				uri:mountUri,
 				iconUrl,
 				tooltip,
