@@ -87,6 +87,7 @@ import {
 	createReactOsDriveFs,
 	loadReactOsShellImages,
 	activateReactOsVisualStyle,
+	loadReactOsVisualStyleChrome,
 	mountReactOsHives,
 	REACTOS_SESSION_ENV,
 	type ReactOsShellImages,
@@ -9303,7 +9304,17 @@ export function openRealExplorerDesktop(
 						cwd: cfg.windowsDir,
 						env: reactos ? REACTOS_SESSION_ENV : undefined,
 					});
-					if (reactos) await activateReactOsVisualStyle(hleKernel);
+					if (reactos) {
+						await activateReactOsVisualStyle(hleKernel);
+						const chrome = await loadReactOsVisualStyleChrome(ntKernel, '[data-w32-visual-style="reactos"]');
+						if (chrome && !disposed) {
+							stage.dataset.w32VisualStyle = 'reactos';
+							const style = document.createElement('style');
+							style.textContent = chrome.css;
+							stage.appendChild(style);
+							hleKernel.win32.setNonClientMetricsOverride({ captionHeight: chrome.captionHeight });
+						}
+					}
 					if (disposed || !renderer) return;
 
 					detachRenderer = renderer.attachToKernel(hleKernel);

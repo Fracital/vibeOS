@@ -3157,6 +3157,20 @@ export class Win32HleSubsystem {
 		return out;
 	}
 
+	private ncMetricsOverride: Partial<Win32NonClientMetrics> | null = null;
+
+	// the active visual style's caption and frame sizes (the ReactOS session: Mizu's
+	// CaptionBarHeight 24) in place of the profile's defaults, for GetSystemMetrics,
+	// SPI_GETNONCLIENTMETRICS and the window rectangles alike
+	setNonClientMetricsOverride(metrics: Partial<Win32NonClientMetrics> | null): void {
+		this.ncMetricsOverride = metrics;
+	}
+
+	private get ncMetrics(): Win32NonClientMetrics {
+		const base = WIN32_NC_METRICS[this.compatProfile];
+		return this.ncMetricsOverride ? { ...base, ...this.ncMetricsOverride } : base;
+	}
+
 	private themeChangedPending = false;
 
 	// a visual style the session activated after the process started (the ReactOS uxtheme,
@@ -12495,7 +12509,7 @@ export class Win32HleSubsystem {
 				// overlapped and sizable top-level windows are held to the minimum tracking size
 				// (SM_CXMINTRACK by SM_CYMINTRACK), so a requested height of 0 still leaves the caption
 				const minTrack = !isChild && hWndParent === 0 && ((style & WS_POPUP) === 0 || (style & WS_THICKFRAME) !== 0);
-				const trackNcm = WIN32_NC_METRICS[this.compatProfile];
+				const trackNcm = this.ncMetrics;
 				const outerW = minTrack ? Math.max(askedW, 112) : askedW;
 				const outerH = minTrack ? Math.max(askedH, trackNcm.captionHeight + 1 + 2 * (trackNcm.borderWidth + trackNcm.dlgFrame)) : askedH;
 				const nc = this.computeNonClientInsets(style, hMenu !== 0, isChild || hWndParent !== 0);
@@ -15110,7 +15124,7 @@ export class Win32HleSubsystem {
 				const idx = this.readArg(cpu, 0);
 				const argCount = fn === 'GetSystemMetricsForDpi' ? 2 : 1;
 				const taskbarH = this.getDefaultTaskbarHeight();
-				const ncm = WIN32_NC_METRICS[this.compatProfile];
+				const ncm = this.ncMetrics;
 				let val = 0;
 				if (idx === 0 || idx === 78) val = this.screenWidth; // SM_CXSCREEN / SM_CXVIRTUALSCREEN
 				else if (idx === 1 || idx === 79) val = this.screenHeight; // SM_CYSCREEN / SM_CYVIRTUALSCREEN
@@ -15180,7 +15194,7 @@ export class Win32HleSubsystem {
 							: this.compatProfile === 'win2k' || this.compatProfile === 'winme' || this.compatProfile === 'winxp'
 								? 'Tahoma'
 								: 'Segoe UI';
-					const ncm = WIN32_NC_METRICS[this.compatProfile];
+					const ncm = this.ncMetrics;
 					this.mem.writeU32(pvParam + 4, ncm.borderWidth); // iBorderWidth
 					this.mem.writeU32(pvParam + 8, ncm.scrollWidth); // iScrollWidth
 					this.mem.writeU32(pvParam + 12, ncm.scrollWidth); // iScrollHeight
@@ -17542,7 +17556,7 @@ export class Win32HleSubsystem {
 		if (isChild) {
 			return { left: 0, top: 0, right: 0, bottom: 0 };
 		}
-		const ncm = WIN32_NC_METRICS[this.compatProfile];
+		const ncm = this.ncMetrics;
 		const hasCaption = (style & WS_CAPTION) === WS_CAPTION;
 		const hasThickFrame = (style & WS_THICKFRAME) !== 0;
 		const hasDlgFrame = (style & WS_DLGFRAME) !== 0;

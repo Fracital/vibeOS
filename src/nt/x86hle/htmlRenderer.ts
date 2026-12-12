@@ -65,6 +65,13 @@ const HTML_STAND_IN_CONTROL_CLASSES = new Set([
 	'rebarwindow32',
 ]);
 
+// a top-level window that becomes the active window when it is shown: not a tool window,
+// a WS_EX_NOACTIVATE window or a captionless popup (combo box lists, tooltips, menus)
+function isActivatingWindow(snap: Win32WindowSnapshot): boolean {
+	if ((snap.exStyle & 0x0800_0080) !== 0) return false; // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+	return (snap.style & WS_POPUP) === 0 || (snap.style & WS_CAPTION) === WS_CAPTION;
+}
+
 function isGuestDrawnControl(snap: Win32WindowSnapshot): boolean {
 	return !snap.isStandardControl && HTML_STAND_IN_CONTROL_CLASSES.has(snap.className.toLowerCase());
 }
@@ -327,6 +334,8 @@ interface ChildCanvasRecord {
 
 interface WindowDomRecord {
 	hwnd: number;
+	// set the first time the window is shown; a window activates then, not when created hidden
+	everShown?: boolean;
 	isPrimaryEmbedded: boolean;
 	externalHost: Win32SecondaryWindowHost | null;
 	lastExternalTitle: string;
@@ -7105,7 +7114,10 @@ export class Win32HtmlRenderer {
 				} else {
 					this.desktopEl.appendChild(rec.root);
 				}
-				this.focusWindow(winSnap.hwnd);
+				if (fillContainer || (winSnap.visible && isActivatingWindow(winSnap))) {
+					rec.everShown = winSnap.visible;
+					this.focusWindow(winSnap.hwnd);
+				}
 				if (fillContainer) {
 					rec.root.focus({ preventScroll: true });
 				}
@@ -7878,6 +7890,10 @@ export class Win32HtmlRenderer {
 		const nextDisplay = snap.visible ? 'flex' : 'none';
 		if (rec.root.style.display !== nextDisplay) {
 			rec.root.style.display = nextDisplay;
+		}
+		if (snap.visible && !rec.everShown) {
+			rec.everShown = true;
+			if (isActivatingWindow(snap)) this.focusWindow(snap.hwnd);
 		}
 
 		if (rec.titleText) {

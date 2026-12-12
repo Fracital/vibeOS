@@ -476,6 +476,11 @@ export function findPeIconGroupResource(bytes: Uint8Array, index: number): PeIco
 	return { count: names.length, images };
 }
 
+// raw data of one resource of a PE module (a visual style's TEXTFILE INI, for one), null when absent
+export function findPeResourceData(bytes: Uint8Array, type: number | string, name: number | string): Uint8Array | null {
+	return parsePeResourceTable(bytes)?.findResource(type, name)?.data ?? null;
+}
+
 // Icon groups of any Windows module, NE (Windows 1.x to 3.x) or PE (9x, NT and later).
 export function extractWinIconGroups(bytes: Uint8Array): WinIconGroup[] {
 	if (isNeBinary(bytes)) return extractNeIconGroups(bytes);
