@@ -8,6 +8,7 @@ import { brotliDecode } from './brotliDecode';
 import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from '../dom/vibebox/snapshotGuard';
 import { classifyBootFrame, type WindowsBootSplashKind } from '../dom/vibebox/osBootSplash';
 import { GuestKernelMouseSync } from './guestMouseSync';
+import { XpGuestCursorState } from './guestCursorState';
 import { GuestWindowSync, type GuestWindowEra, type GuestWindowInfo } from './guestWindowSync';
 import { GuestCursorSpriteTracker } from './guestCursorSprite';
 import {
@@ -596,6 +597,9 @@ export type VibeDosWorkerOutMessage =
 		// stable per learned shape so the host can cache its image
 		id?: number;
 	}
+	// the XP guest's system cursor by name (public/vibedos-boot/cursors-xp), null for an
+	// application cursor or when win32k's cursor state is not found; hidden: its show count < 0
+	| { type: 'guest-cursor-shape'; name: string | null; hidden: boolean }
 	// the guest's windows front to back (see guestWindowSync.ts); era null: no window list found
 	| { type: 'guest-windows'; era: GuestWindowEra | null; windows: GuestWindowInfo[] }
 	| { type: 'state'; state: 'running' | 'paused' | 'stopped' | 'terminated'; exitCode?: number }
@@ -669,6 +673,9 @@ export class VibeDosDedicatedWorker {
 	private lastMouseScreenH = 0;
 	private sandboXpMouseActive = false;
 	private readonly guestMouseSync = new GuestKernelMouseSync();
+	// the XP guest's current system cursor, read from win32k (see guestCursorState.ts)
+	private readonly xpCursorState = new XpGuestCursorState();
+	private lastCursorShapeKey = '';
 	private readonly guestWindowSync = new GuestWindowSync();
 	private guestWindowsWatch: { children: boolean; hideCursor: boolean; intervalMs: number } | null = null;
 	private guestWindowsAtMs = 0;
@@ -1121,6 +1128,8 @@ export class VibeDosDedicatedWorker {
 					this.lastMouseScreenH = 0;
 					this.sandboXpMouseActive = false;
 					this.guestMouseSync.reset();
+					this.xpCursorState.reset();
+					this.lastCursorShapeKey = '';
 					this.guestWindowSync.reset();
 					this.guestWindowsKey = '';
 					this.machine.setHostDomCursorActive(this.hostDomCursorActive);
@@ -1441,6 +1450,8 @@ export class VibeDosDedicatedWorker {
 			this.lastMouseScreenH = 0;
 			this.sandboXpMouseActive = false;
 			this.guestMouseSync.reset();
+			this.xpCursorState.reset();
+			this.lastCursorShapeKey = '';
 			this.guestWindowSync.reset();
 			this.guestWindowsKey = '';
 			machine.setHostDomCursorActive(this.hostDomCursorActive);
@@ -1638,6 +1649,22 @@ export class VibeDosDedicatedWorker {
 		machine.cpu.halted = false;
 	}
 
+	// XP draws no cursor into the Bochs framebuffer, so the host takes its shape from win32k:
+	// a CR3 seen while win32k or user code runs maps the session space it lives in
+	private reportXpCursorShape(machine: VibeDosMachine): void {
+		const target = this.guestMouseSync.getTarget();
+		if (target?.kind !== 'winxp-win32k') return;
+		const eip = machine.cpu.eip >>> 0;
+		if (eip >= 0xbf800000 || eip < 0x80000000) this.xpCursorState.noteCr3(machine.cpu.mmu.cr3);
+		const shape = this.xpCursorState.read(machine.memory.ram, machine.cpu.mmu.cr4, target.addr);
+		const name = shape?.name ?? null;
+		const hidden = shape !== null && shape.level < 0;
+		const key = `${name}|${hidden}`;
+		if (key === this.lastCursorShapeKey) return;
+		this.lastCursorShapeKey = key;
+		this.post({ type: 'guest-cursor-shape', name, hidden });
+	}
+
 	private applyMouseDelta(dx: number, dy: number, buttons: number): void {
 		const machine = this.machine;
 		if (!machine) return;
@@ -1701,6 +1728,7 @@ export class VibeDosDedicatedWorker {
 		const kernelMouseActive =
 			this.guestMouseSync.isActive() ||
 			this.guestMouseSync.detect(machine.memory.ram, screen.width, screen.height) !== null;
+		this.reportXpCursorShape(machine);
 		const active = this.sandboXpMouseActive || kernelMouseActive || machine.isGuestMouseActive();
 		const absolute = this.sandboXpMouseActive || kernelMouseActive || machine.isAbsoluteMouseActive();
 		const rawCapture = !this.sandboXpMouseActive && !kernelMouseActive && machine.isGuestRawCaptureActive();

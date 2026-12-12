@@ -457,6 +457,26 @@ const AERO_ARROW_CURSOR: PixelCursorBitmap = {
 	hotX: 0,
 	hotY: 0,
 };
+// XP's system cursors from its user32.dll (tooling/extract-windows-boot-assets.mjs cursors):
+// 32x32 each, drawn around (10, 10) except the pen
+const XP_SYSTEM_CURSOR_HOT: Readonly<Record<string, [number, number]>> = {
+	arrow: [10, 10],
+	ibeam: [10, 10],
+	wait: [10, 10],
+	cross: [10, 10],
+	uparrow: [10, 10],
+	sizenwse: [10, 10],
+	sizenesw: [10, 10],
+	sizewe: [10, 10],
+	sizens: [10, 10],
+	sizeall: [10, 10],
+	no: [10, 10],
+	appstarting: [10, 10],
+	help: [10, 10],
+	nwpen: [5, 5],
+	hand: [10, 10],
+};
+
 // a guest that paints its own cursor gets this long to have it learned before the fallback
 // arrow shows, so two cursors never sit on top of each other
 const FALLBACK_CURSOR_DELAY_MS = 700;
@@ -653,6 +673,10 @@ class VibeDosHostApp {
 	// shape at all: XP on the Bochs display has no hardware cursor and paints none into the
 	// framebuffer, which left no cursor on screen
 	private fallbackCursor: PixelCursorBitmap = CLASSIC_ARROW_CURSOR;
+	// the system cursor the guest shows, read from its window manager (XP), and whether the guest
+	// hides its cursor (show count below 0)
+	private guestSystemCursor: PixelCursorBitmap | null = null;
+	private guestCursorHidden = false;
 	private fallbackCursorReady = false;
 	private fallbackCursorTimer = 0;
 	// guest cursor shapes as CSS cursor values, scaled to the guest's pixel scale on screen
@@ -1223,6 +1247,8 @@ class VibeDosHostApp {
 				this.guestSoftwareCursor = false;
 				this.guestCursorBitmap = null;
 				this.guestSpriteBitmap = null;
+				this.guestSystemCursor = null;
+				this.guestCursorHidden = false;
 				this.resetMouseSync();
 				this.syncHostCursorState();
 				if (this.gpuActive) {
@@ -1598,6 +1624,8 @@ class VibeDosHostApp {
 				this.guestSoftwareCursor = false;
 				this.guestCursorBitmap = null;
 				this.guestSpriteBitmap = null;
+				this.guestSystemCursor = null;
+				this.guestCursorHidden = false;
 				this.resetMouseSync();
 				this.syncHostCursorState();
 				this.postToWorker(
@@ -1650,6 +1678,8 @@ class VibeDosHostApp {
 		this.guestSoftwareCursor = false;
 		this.guestCursorBitmap = null;
 		this.guestSpriteBitmap = null;
+		this.guestSystemCursor = null;
+		this.guestCursorHidden = false;
 		this.fallbackCursor = /win7|tiny7|win81|tiny81|win10(?!\d)|tiny10|win11|tiny11/.test(
 			(msg.hdaRemote?.url ?? '').toLowerCase()
 		)
@@ -2055,6 +2085,16 @@ class VibeDosHostApp {
 					hasHardwareCursor: this.guestHasHardwareCursor,
 					softwareCursor: this.guestSoftwareCursor,
 				});
+				return;
+			}
+
+			case 'guest-cursor-shape': {
+				const hot = msg.name ? XP_SYSTEM_CURSOR_HOT[msg.name] : undefined;
+				this.guestSystemCursor = hot
+					? { dataUrl: `/vibedos-boot/cursors-xp/${msg.name}.png`, width: 32, height: 32, hotX: hot[0], hotY: hot[1] }
+					: null;
+				this.guestCursorHidden = msg.hidden;
+				this.updateCanvasCursor();
 				return;
 			}
 
@@ -2583,6 +2623,7 @@ class VibeDosHostApp {
 		if (this.guestHasHardwareCursor && this.guestCursorBitmap) {
 			return { bitmap: this.guestCursorBitmap, kind: 'hardware' };
 		}
+		if (this.guestSystemCursor) return { bitmap: this.guestSystemCursor, kind: 'system' };
 		if (this.guestSpriteBitmap) return { bitmap: this.guestSpriteBitmap, kind: 'sprite' };
 		if (this.fallbackCursorReady) return { bitmap: this.fallbackCursor, kind: 'fallback' };
 		return null;
@@ -2725,8 +2766,9 @@ class VibeDosHostApp {
 	private updateCanvasCursor(): void {
 		const locked = this.isPointerLocked();
 		const live = this.running && !this.paused && this.mouseEnabled;
-		const picked = this.pickCursorBitmap();
 		const over = locked ? !this.guestRawCapture : this.mouseIntegration && this.pointerInsideVideo;
+		// a guest that hides its cursor (a game, a full-screen video) shows none
+		const picked = this.guestCursorHidden && this.guestSystemCursor ? null : this.pickCursorBitmap();
 		const showDom = live && this.hostDomCursorActive && over && picked !== null;
 		// without a guest pointer driver the host pointer stays visible, as in VirtualBox
 		const guestDrawsOwn = live && over && picked === null && this.guestMouseActive;
