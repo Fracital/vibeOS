@@ -136,6 +136,15 @@ export function defBoth(
 	register(dll, fn, { argc, cdecl: false, handler, x64: true });
 }
 
+// cdecl export whose handler is also valid for x64 callers
+export function defCdeclBoth(
+	dll: string | readonly string[],
+	fn: string | readonly string[],
+	handler: CoverageHandler
+): void {
+	register(dll, fn, { argc: 0, cdecl: true, handler, x64: true });
+}
+
 // export with the same arguments as another one (a wrapper or an ordinal alias)
 export function defForward(dll: string, fn: string, toDll: string, toFn: string): void {
 	register(dll, fn, { argc: 0, cdecl: false, forward: true, handler: (c) => c.tailCall(toDll, toFn) });
@@ -178,9 +187,13 @@ export function setCoverageEnabled(on: boolean): void {
 
 export function lookupCoverage(dll: string, fn: string): CoverageEntry | undefined {
 	if (!coverageEnabled) return undefined;
-	const byDll = TABLE.get(fn);
-	if (byDll === undefined) return undefined;
-	return byDll.get(dll);
+	const hit = TABLE.get(fn)?.get(dll);
+	if (hit !== undefined || !(dll === 'msvcrt.dll' || dll.startsWith('ucrtbase'))) return hit;
+	// api-ms-win-crt-* resolve to msvcrt.dll and share its dispatcher with ucrtbase; the
+	// private set's _o_<name> exports are the plain functions, and the UCRT-only ones
+	// (__stdio_common_*, _seh_filter_*) are registered under ucrtbase.dll
+	const m = TABLE.get(fn.startsWith('_o_') ? fn.slice(3) : fn);
+	return m?.get('ucrtbase.dll') ?? m?.get('msvcrt.dll');
 }
 
 export function listCoverage(): Array<{ dll: string; fn: string; argc: number; cdecl: boolean }> {

@@ -340,7 +340,11 @@ def(ATL, names('AtlModuleRegisterWndClassInfoW').concat(names('AtlModuleRegister
 });
 
 defConst(ATL, names('DllCanUnloadNow'), 0, S_FALSE);
-defConst(ATL, names('DllGetClassObject'), 3, CLASS_E_CLASSNOTAVAILABLE);
+// the by-name export already has a handler with this answer; only the ordinal import needs one here
+def(ATL, 'Ordinal#2', 3, (c) => {
+	if (c.arg(2) !== 0) c.mem.writeU32(c.arg(2), 0);
+	c.ret(CLASS_E_CLASSNOTAVAILABLE);
+});
 defConst(ATL, names('DllRegisterServer'), 0, S_OK);
 defConst(ATL, names('DllUnregisterServer'), 0, S_OK);
 defConst(ATL, names('AtlGetVersion'), 1, 0x0300);
