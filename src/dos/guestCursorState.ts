@@ -45,6 +45,19 @@ export const OCR_CURSOR_NAMES: Readonly<Record<number, string>> = {
 	32649: 'hand',
 	32650: 'appstarting',
 	32651: 'help',
+	32641: 'icon',
+	// the wheel panning cursors (OCR_RDR*), system cursors on 2000 and later
+	32652: 'rdrvert',
+	32653: 'rdrhorz',
+	32654: 'rdr2dim',
+	32655: 'rdrnorth',
+	32656: 'rdrsouth',
+	32657: 'rdrwest',
+	32658: 'rdreast',
+	32659: 'rdrnorthwest',
+	32660: 'rdrnortheast',
+	32661: 'rdrsouthwest',
+	32662: 'rdrsoutheast',
 };
 
 export interface GuestCursorShape {
@@ -196,6 +209,390 @@ export class NtGuestCursorState {
 			}
 		}
 		return null;
+	}
+}
+
+// NT 4.0 and 2000 paint the cursor themselves: the Bochs display has no hardware pointer, so GDI
+// draws a software pointer into the framebuffer, a second cursor behind the host's. These guests
+// are read through gpcurLogCurrent, the CURSOR win32k shows after its own choices (the app
+// starting cursor over the arrow, NULL while the owning queue's show count is below 0), and the
+// pointer GDI draws is made invisible by blanking the system cursors' mask bitmaps (AND all ones,
+// XOR all zeros) in guest RAM. win32k's state stays as the guest left it: every queue keeps its
+// own ShowCursor count and SetCursor still picks the shape, so the host follows the guest exactly.
+//
+// The system cursor table (gasyscur: {WORD id, WORD, PCURSOR} per entry, arrow first) and
+// gpcurLogCurrent, followed by gpcurPhysCurrent, are win32k .data globals a few KiB in front of
+// gptCursorAsync; the distances in the shipped states are tried first, then a search by shape.
+export interface NtLogicalCursorLayout {
+	// CURSOR fields: name (an OCR_ id for a system cursor), rt (RT_CURSOR), hbmMask, hbmColor
+	curName: number;
+	curRt: number;
+	curMask: number;
+	curColor: number;
+	// gasyscur, gpcurLogCurrent and gpqCursor relative to gptCursorAsync in the shipped states
+	tableHint: number;
+	logHint: number;
+	gpqHint: number;
+	// spcurCurrent in the queue
+	qSpcur: number;
+}
+export const NT4_LOGICAL_CURSOR_LAYOUT: NtLogicalCursorLayout = {
+	curName: 0x24,
+	curRt: 0x2a,
+	curMask: 0x3c,
+	curColor: 0x40,
+	tableHint: -13932,
+	logHint: -14184,
+	gpqHint: -14212,
+	qSpcur: 0xdc,
+};
+export const WIN2K_LOGICAL_CURSOR_LAYOUT: NtLogicalCursorLayout = {
+	curName: 0x18,
+	curRt: 0x1e,
+	curMask: 0x28,
+	curColor: 0x2c,
+	tableHint: -5196,
+	logHint: -5068,
+	gpqHint: -5328,
+	qSpcur: 0xd4,
+};
+const SYSCUR_TABLE_MIN = 5;
+const SYSCUR_TABLE_MAX = 32;
+const TABLE_SEARCH = 0x8000;
+const LOG_SEARCH = 0x400;
+// win32k's image on NT 4.0 and 2000 (gptCursorAsync was at 0xa0125660 and 0xa01839e8)
+const WIN32K_LO = 0xa0000000;
+const WIN32K_HI = 0xa1000000;
+
+interface GuestBitmap {
+	scan0: number;
+	delta: number;
+	height: number;
+}
+
+interface BlankedBitmap extends GuestBitmap {
+	original: Uint8Array;
+}
+
+export class NtLogicalCursorState {
+	private layout: NtLogicalCursorLayout = NT4_LOGICAL_CURSOR_LAYOUT;
+	private readonly cr3s: number[] = [];
+	private cr3 = 0;
+	private tableVa = 0;
+	private tableCount = 0;
+	private logVa = 0;
+	private asyncVa = 0;
+	private failedSearches = 0;
+	private lastName: string | null = null;
+	// GDI handle table, physical, found by votes over the system cursors' mask handles
+	private gdiTablePa = -1;
+	private gdiSearched = false;
+	// per system CURSOR: the mask handle blanked and the bytes it replaced
+	private readonly blanked = new Map<number, { mask: number; saved: BlankedBitmap[] }>();
+	// set while win32k has not yet handed GDI the blank shape (see forceReshape)
+	private reshapePending = false;
+
+	setLayout(layout: NtLogicalCursorLayout): void {
+		if (layout === this.layout) return;
+		this.layout = layout;
+		this.reset();
+	}
+
+	reset(): void {
+		this.cr3s.length = 0;
+		this.cr3 = 0;
+		this.tableVa = 0;
+		this.tableCount = 0;
+		this.logVa = 0;
+		this.asyncVa = 0;
+		this.failedSearches = 0;
+		this.lastName = null;
+		this.reshapePending = false;
+		this.gdiTablePa = -1;
+		this.gdiSearched = false;
+		this.blanked.clear();
+	}
+
+	noteCr3(cr3: number): void {
+		const v = cr3 >>> 0;
+		if (v === 0 || this.cr3s.includes(v)) return;
+		this.cr3s.push(v);
+		if (this.cr3s.length > 8) this.cr3s.shift();
+	}
+
+	isLocated(): boolean {
+		return this.logVa !== 0;
+	}
+
+	private pa(ram: Uint8Array, cr4: number, va: number): number {
+		return walkGuestPageTables(ram, this.cr3, cr4, va >>> 0);
+	}
+
+	private rv(ram: Uint8Array, cr4: number, va: number): number {
+		const p = this.pa(ram, cr4, va);
+		if (p < 0) return -1;
+		return (p & 0xfff) > 0xffc ? this.rvSlow(ram, cr4, va) : rd32(ram, p);
+	}
+
+	// a dword that crosses a page boundary
+	private rvSlow(ram: Uint8Array, cr4: number, va: number): number {
+		let v = 0;
+		for (let k = 0; k < 4; k++) {
+			const p = this.pa(ram, cr4, va + k);
+			if (p < 0) return -1;
+			v |= ram[p] << (k * 8);
+		}
+		return v >>> 0;
+	}
+
+	// the OCR_ id of the CURSOR at VA, 0 for an application cursor, -1 when VA is no CURSOR
+	private cursorId(ram: Uint8Array, cr4: number, va: number): number {
+		if (va < 0x80000000) return -1;
+		const p = this.pa(ram, cr4, va);
+		if (p < 0 || (p & 0xfff) > 0xfc0) return -1;
+		const L = this.layout;
+		if ((ram[p + L.curRt] | (ram[p + L.curRt + 1] << 8)) !== RT_CURSOR) return -1;
+		const name = rd32(ram, p + L.curName);
+		return name < 0x10000 ? name : 0;
+	}
+
+	// gasyscur at VA: entries {WORD id, WORD, PCURSOR}, ids 32512, 32513 ... and each CURSOR named so
+	private tableAt(ram: Uint8Array, cr4: number, va: number): number {
+		let n = 0;
+		for (; n < SYSCUR_TABLE_MAX; n++) {
+			const id = this.rv(ram, cr4, va + n * 8);
+			const cur = this.rv(ram, cr4, va + n * 8 + 4);
+			if (id < 0 || cur < 0) break;
+			if (n < SYSCUR_TABLE_MIN && (id & 0xffff) !== 32512 + n) return 0;
+			if (this.cursorId(ram, cr4, cur) !== (id & 0xffff)) break;
+		}
+		return n >= SYSCUR_TABLE_MIN ? n : 0;
+	}
+
+	// gpcurLogCurrent at VA: a system or application CURSOR, with gpcurPhysCurrent after it
+	private logAt(ram: Uint8Array, cr4: number, va: number): boolean {
+		const log = this.rv(ram, cr4, va);
+		const phys = this.rv(ram, cr4, va + 4);
+		if (log <= 0 || phys !== log) return false;
+		return this.cursorId(ram, cr4, log) >= 0;
+	}
+
+	private virtualOf(ram: Uint8Array, cr4: number, pa: number): number {
+		for (let va = WIN32K_LO; va < WIN32K_HI; va += 0x1000) {
+			if (this.pa(ram, cr4, va) >>> 12 === pa >>> 12) return (va + (pa & 0xfff)) >>> 0;
+		}
+		return 0;
+	}
+
+	private locate(ram: Uint8Array, cr4: number, cursorAsyncPa: number): boolean {
+		const L = this.layout;
+		for (const cr3 of this.cr3s) {
+			this.cr3 = cr3;
+			const asyncVa = this.virtualOf(ram, cr4, cursorAsyncPa);
+			if (asyncVa === 0) continue;
+			let table = asyncVa + L.tableHint;
+			let count = this.tableAt(ram, cr4, table);
+			for (let va = asyncVa - TABLE_SEARCH; count === 0 && va < asyncVa + TABLE_SEARCH; va += 4) {
+				if ((this.rv(ram, cr4, va) & 0xffff) !== 32512) continue;
+				count = this.tableAt(ram, cr4, va);
+				table = va;
+			}
+			if (count === 0) continue;
+			const tableEnd = table + count * 8;
+			let log = asyncVa + L.logHint;
+			let found = this.logAt(ram, cr4, log);
+			for (let va = table - LOG_SEARCH; !found && va < tableEnd + LOG_SEARCH; va += 4) {
+				if (va >= table - 4 && va < tableEnd) continue;
+				found = this.logAt(ram, cr4, va);
+				log = va;
+			}
+			// the pair is NULL while the cursor is hidden, so a failed search is tried again later
+			if (!found) continue;
+			this.tableVa = table >>> 0;
+			this.tableCount = count;
+			this.logVa = log >>> 0;
+			this.asyncVa = asyncVa;
+			return true;
+		}
+		return false;
+	}
+
+	read(ram: Uint8Array, cr4: number, cursorAsyncPa: number): GuestCursorShape | null {
+		if (this.logVa === 0) {
+			if (this.cr3s.length === 0 || this.failedSearches > 40) return null;
+			if (!this.locate(ram, cr4, cursorAsyncPa)) {
+				this.failedSearches++;
+				return null;
+			}
+		}
+		const log = this.rv(ram, cr4, this.logVa);
+		if (log < 0) return null;
+		if (this.reshapePending && this.rv(ram, cr4, this.logVa + 4) > 0) this.reshapePending = false;
+		// NULL: the queue that owns the cursor has a show count below 0; the last shape is kept so
+		// the host knows which cursor the guest hid. While a reshape is pending, an update that ran
+		// before the queue's next SetCursor also reads NULL, which is no hide.
+		if (log === 0) return { resourceId: 0, name: this.lastName, level: this.reshapePending ? 0 : -1 };
+		const id = this.cursorId(ram, cr4, log);
+		if (id < 0) return null;
+		const name = OCR_CURSOR_NAMES[id] ?? null;
+		this.lastName = name;
+		return { resourceId: id, name, level: 0 };
+	}
+
+	// GDI keeps {pobj, owner, FullUnique | objt << 16 | flags << 24, pUser} per handle; the base
+	// several mask handles agree on is the handle table
+	private findGdiTable(ram: Uint8Array, handles: number[]): number {
+		if (ram.length < 64 || (ram.byteOffset & 3) !== 0) return -1;
+		const want = new Map<number, number>();
+		for (const h of handles) want.set(((h >>> 16) & 0xffff) | (5 << 16), h & 0xffff);
+		const i32 = new Int32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2);
+		const votes = new Map<number, number>();
+		for (let k = 2; k < i32.length; k++) {
+			const w = i32[k] & 0xffffff;
+			if (((w >>> 16) & 0xff) !== 5) continue;
+			const idx = want.get(w);
+			if (idx === undefined || i32[k - 2] >= 0) continue;
+			const base = ((k - 2) << 2) - idx * 16;
+			if (base >= 0) votes.set(base, (votes.get(base) ?? 0) + 1);
+		}
+		let best = -1;
+		let bestVotes = 1;
+		for (const [base, n] of votes) {
+			if (n > bestVotes) {
+				best = base;
+				bestVotes = n;
+			}
+		}
+		return best;
+	}
+
+	// pvScan0, lDelta and height of the bitmap behind HANDLE, read from its SURFOBJ
+	private bitmapOf(ram: Uint8Array, cr4: number, handle: number): GuestBitmap | null {
+		const ent = this.gdiTablePa + (handle & 0xffff) * 16;
+		if (this.gdiTablePa < 0 || ent + 16 > ram.length) return null;
+		if ((rd32(ram, ent + 8) & 0xffffff) !== (((handle >>> 16) & 0xffff) | (5 << 16))) return null;
+		const surf = rd32(ram, ent);
+		if (surf < 0x80000000 || this.rv(ram, cr4, surf) !== handle >>> 0) return null;
+		// SURFOBJ: sizlBitmap {cx, cy}, cjBits, pvBits, pvScan0, lDelta
+		for (let o = 0x10; o < 0x60; o += 4) {
+			const cx = this.rv(ram, cr4, surf + o);
+			const cy = this.rv(ram, cr4, surf + o + 4);
+			const cj = this.rv(ram, cr4, surf + o + 8);
+			const delta = this.rv(ram, cr4, surf + o + 20) | 0;
+			if (cx < 8 || cx > 256 || cy < 8 || cy > 512) continue;
+			if (delta === 0 || Math.abs(delta) < cx / 8 || cj !== Math.abs(delta) * cy) continue;
+			const scan0 = this.rv(ram, cr4, surf + o + 16);
+			if (scan0 < 0x80000000) continue;
+			return { scan0, delta, height: cy };
+		}
+		return null;
+	}
+
+	// the physical byte of every row of a bitmap, top row first; null while a page is not present
+	private bitmapBytes(ram: Uint8Array, cr4: number, bm: GuestBitmap): number[] | null {
+		const width = Math.abs(bm.delta);
+		const pas: number[] = [];
+		for (let y = 0; y < bm.height; y++) {
+			for (let x = 0; x < width; x++) {
+				const p = this.pa(ram, cr4, bm.scan0 + y * bm.delta + x);
+				if (p < 0) return null;
+				pas.push(p);
+			}
+		}
+		return pas;
+	}
+
+	// overwrite a bitmap: rows above SPLIT get A, the rest B; returns what it replaced
+	private fill(ram: Uint8Array, cr4: number, bm: GuestBitmap, split: number, a: number, b: number): BlankedBitmap | null {
+		const pas = this.bitmapBytes(ram, cr4, bm);
+		if (!pas) return null;
+		const width = Math.abs(bm.delta);
+		const original = new Uint8Array(pas.length);
+		pas.forEach((p, i) => {
+			original[i] = ram[p];
+			ram[p] = Math.floor(i / width) < split ? a : b;
+		});
+		return { ...bm, original };
+	}
+
+	// Makes every system cursor the guest draws invisible (see the top of this class). A cursor
+	// that gets new bitmaps later (NT 4.0 reloads the scheme into the same CURSOR objects at
+	// logon, SetSystemCursor, a new scheme) is blanked again on a later call. Returns how many
+	// cursors are blank.
+	blankSystemCursors(ram: Uint8Array, cr4: number): number {
+		if (this.logVa === 0 || this.tableVa === 0) return 0;
+		const L = this.layout;
+		const pending: { cur: number; mask: number; color: number }[] = [];
+		for (let i = 0; i < this.tableCount; i++) {
+			const cur = this.rv(ram, cr4, this.tableVa + i * 8 + 4);
+			if (cur <= 0 || this.cursorId(ram, cr4, cur) <= 0) continue;
+			const p = this.pa(ram, cr4, cur);
+			const mask = rd32(ram, p + L.curMask);
+			if (this.blanked.get(cur)?.mask === mask) continue;
+			pending.push({ cur, mask, color: rd32(ram, p + L.curColor) });
+		}
+		if (pending.length > 0 && this.gdiTablePa < 0 && !this.gdiSearched) {
+			this.gdiSearched = true;
+			this.gdiTablePa = this.findGdiTable(ram, pending.map((c) => c.mask));
+		}
+		let changed = false;
+		for (const c of pending) {
+			const mask = this.bitmapOf(ram, cr4, c.mask);
+			if (!mask) continue;
+			const saved: BlankedBitmap[] = [];
+			if (c.color === 0) {
+				// monochrome: the AND mask on top of the XOR mask, both cy / 2 rows
+				const s = this.fill(ram, cr4, mask, mask.height >> 1, 0xff, 0x00);
+				if (s) saved.push(s);
+			} else {
+				const color = this.bitmapOf(ram, cr4, c.color);
+				const s1 = this.fill(ram, cr4, mask, mask.height, 0xff, 0xff);
+				const s2 = color ? this.fill(ram, cr4, color, color.height, 0x00, 0x00) : null;
+				if (s1) saved.push(s1);
+				if (s2) saved.push(s2);
+			}
+			if (saved.length === 0) continue;
+			// the old bitmaps of a reloaded cursor are freed, so they are not put back later
+			this.blanked.set(c.cur, { mask: c.mask, saved });
+			changed = true;
+		}
+		if (changed) this.forceReshape(ram, cr4);
+		return this.blanked.size;
+	}
+
+	// GDI draws from its own copy of the pointer shape, taken when win32k last changed it, so a
+	// blanked or restored bitmap shows only after win32k's next cursor update. gpcurPhysCurrent
+	// NULL makes that update hand GDI the shape again (win32k does the same after a full-screen
+	// switch), and a NULL spcurCurrent in gpqCursor makes the queue's next SetCursor, which the
+	// next mouse move's WM_SETCURSOR brings, run the update. Only a system cursor is dropped that
+	// way: its lock count stays one higher, and system cursors are never freed.
+	private forceReshape(ram: Uint8Array, cr4: number): void {
+		const L = this.layout;
+		for (const va of [this.logVa, this.logVa + 4]) {
+			const p = this.pa(ram, cr4, va);
+			if (p >= 0 && (p & 0xfff) <= 0xffc) ram[p] = ram[p + 1] = ram[p + 2] = ram[p + 3] = 0;
+		}
+		this.reshapePending = true;
+		const gpq = this.rv(ram, cr4, this.asyncVa + L.gpqHint);
+		if (gpq <= 0x80000000) return;
+		const at = this.pa(ram, cr4, gpq + L.qSpcur);
+		if (at < 0 || (at & 0xfff) > 0xffc) return;
+		const spcur = rd32(ram, at);
+		if (this.cursorId(ram, cr4, spcur) <= 0) return;
+		ram[at] = ram[at + 1] = ram[at + 2] = ram[at + 3] = 0;
+	}
+
+	// puts the guest's own cursor images back (the host stops drawing the cursor)
+	restoreSystemCursors(ram: Uint8Array, cr4: number): void {
+		if (this.blanked.size === 0) return;
+		for (const { saved } of this.blanked.values()) {
+			for (const s of saved) {
+				const pas = this.bitmapBytes(ram, cr4, s);
+				if (pas) pas.forEach((p, i) => (ram[p] = s.original[i]));
+			}
+		}
+		this.blanked.clear();
+		this.forceReshape(ram, cr4);
 	}
 }
 

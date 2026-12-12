@@ -9,9 +9,11 @@ import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from '../dom/vib
 import { classifyBootFrame, type WindowsBootSplashKind } from '../dom/vibebox/osBootSplash';
 import { GuestKernelMouseSync } from './guestMouseSync';
 import {
+	NT4_LOGICAL_CURSOR_LAYOUT,
 	NtGuestCursorState,
+	NtLogicalCursorState,
+	WIN2K_LOGICAL_CURSOR_LAYOUT,
 	Win16GuestCursorState,
-	WIN2K_CURSOR_LAYOUT,
 	XP_CURSOR_LAYOUT,
 	decodeWin16CursorShape,
 } from './guestCursorState';
@@ -697,6 +699,8 @@ export class VibeDosDedicatedWorker {
 	private readonly guestMouseSync = new GuestKernelMouseSync();
 	// the XP guest's current system cursor, read from win32k (see guestCursorState.ts)
 	private readonly xpCursorState = new NtGuestCursorState();
+	// NT 4.0 and 2000: the cursor win32k shows, and the blanking of the pointer GDI draws
+	private readonly ntCursorState = new NtLogicalCursorState();
 	private lastCursorShapeKey = '';
 	// Windows 3.1 and 98: the cursor handle in USER's data segment and the shape it points at
 	private readonly win16CursorState = new Win16GuestCursorState();
@@ -1156,6 +1160,7 @@ export class VibeDosDedicatedWorker {
 					this.sandboXpMouseActive = false;
 					this.guestMouseSync.reset();
 					this.xpCursorState.reset();
+					this.ntCursorState.reset();
 					this.lastCursorShapeKey = '';
 					this.win16CursorState.reset();
 					this.lastWin16CursorHandle = -1;
@@ -1536,6 +1541,7 @@ export class VibeDosDedicatedWorker {
 			this.sandboXpMouseActive = false;
 			this.guestMouseSync.reset();
 			this.xpCursorState.reset();
+			this.ntCursorState.reset();
 			this.lastCursorShapeKey = '';
 			this.win16CursorState.reset();
 			this.lastWin16CursorHandle = -1;
@@ -1745,8 +1751,12 @@ export class VibeDosDedicatedWorker {
 			this.reportWin16CursorImage(machine, target.addr);
 			return;
 		}
-		if (target?.kind !== 'winxp-win32k' && target?.kind !== 'winnt-win32k') return;
-		this.xpCursorState.setLayout(target.kind === 'winxp-win32k' ? XP_CURSOR_LAYOUT : WIN2K_CURSOR_LAYOUT);
+		if (target?.kind === 'winnt4-user' || target?.kind === 'winnt-win32k') {
+			this.reportNtLogicalCursor(machine, target.kind, target.addr);
+			return;
+		}
+		if (target?.kind !== 'winxp-win32k') return;
+		this.xpCursorState.setLayout(XP_CURSOR_LAYOUT);
 		const eip = machine.cpu.eip >>> 0;
 		// session space (win32k: 0xa0000000 on 2000, 0xbf800000 on XP) or user mode
 		if ((eip >= 0xa0000000 && eip < 0xc0000000) || eip < 0x80000000) this.xpCursorState.noteCr3(machine.cpu.mmu.cr3);
@@ -1757,6 +1767,29 @@ export class VibeDosDedicatedWorker {
 		if (key === this.lastCursorShapeKey) return;
 		this.lastCursorShapeKey = key;
 		this.post({ type: 'guest-cursor-shape', name, hidden });
+	}
+
+	// NT 4.0 and 2000 paint a software pointer into the framebuffer; while the host draws the
+	// cursor their system cursor images are blanked in guest RAM (see NtLogicalCursorState) and
+	// put back when the guest has to draw its own again
+	private reportNtLogicalCursor(machine: VibeDosMachine, kind: 'winnt4-user' | 'winnt-win32k', cursorAsyncPa: number): void {
+		const state = this.ntCursorState;
+		state.setLayout(kind === 'winnt4-user' ? NT4_LOGICAL_CURSOR_LAYOUT : WIN2K_LOGICAL_CURSOR_LAYOUT);
+		const eip = machine.cpu.eip >>> 0;
+		// win32k sits at 0xa0000000 on both
+		if ((eip >= 0xa0000000 && eip < 0xc0000000) || eip < 0x80000000) state.noteCr3(machine.cpu.mmu.cr3);
+		const ram = machine.memory.ram;
+		const cr4 = machine.cpu.mmu.cr4;
+		const shape = state.read(ram, cr4, cursorAsyncPa);
+		if (shape && this.hostDomCursorActive) state.blankSystemCursors(ram, cr4);
+		else if (!this.hostDomCursorActive) state.restoreSystemCursors(ram, cr4);
+		const name = shape?.name ?? null;
+		const hidden = shape !== null && shape.level < 0;
+		const set = kind === 'winnt4-user' ? 'nt4' : 'win2k';
+		const key = `${set}|${name}|${hidden}`;
+		if (key === this.lastCursorShapeKey) return;
+		this.lastCursorShapeKey = key;
+		this.post({ type: 'guest-cursor-shape', name, hidden, set });
 	}
 
 	// a new handle is decoded and posted once; the host keeps the image per handle
