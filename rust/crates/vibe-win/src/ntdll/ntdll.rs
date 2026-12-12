@@ -1,7 +1,7 @@
 //! `ntdll.dll` native runtime: virtual memory arena, section objects, `Ldr`
 //! module loader table, `RtlHeap` allocator, and `NtQuerySystemInformation`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{Handle, NtStatus};
 
@@ -151,9 +151,32 @@ pub struct LdrModuleEntry {
     pub ordinals: BTreeMap<u16, u64>,
 }
 
+/// Segregated small-block size classes for `RtlHeap` (16 B through 4 KiB).
+const HEAP_SIZE_CLASSES: [usize; 9] = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
+
+#[inline]
+fn size_class_index(size: usize) -> Option<usize> {
+    if size <= 16 {
+        return Some(0);
+    }
+    if size > 4096 {
+        return None;
+    }
+    let bits = (usize::BITS - (size - 1).leading_zeros()) as usize;
+    Some(bits - 4)
+}
+
 #[derive(Debug, Clone)]
 struct HeapBlock {
     size: usize,
+    capacity: usize,
+    data: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+struct FreeSlot {
+    addr: u64,
+    capacity: usize,
     data: Vec<u8>,
 }
 
@@ -163,7 +186,100 @@ struct RtlHeap {
     max_size: usize,
     next_addr: u64,
     allocated_bytes: usize,
-    blocks: BTreeMap<u64, HeapBlock>,
+    blocks: HashMap<u64, HeapBlock>,
+    /// O(1) LIFO segregated free-lists for size classes 16..=4096 bytes.
+    small_bins: [Vec<FreeSlot>; 9],
+    /// Address-ordered large free blocks (> 4096 bytes) with adjacent coalescing.
+    large_free: BTreeMap<u64, usize>,
+}
+
+impl RtlHeap {
+    fn new(flags: u32, max_size: usize, next_addr: u64) -> Self {
+        Self {
+            flags,
+            max_size,
+            next_addr,
+            allocated_bytes: 0,
+            blocks: HashMap::new(),
+            small_bins: std::array::from_fn(|_| Vec::new()),
+            large_free: BTreeMap::new(),
+        }
+    }
+
+    /// Return a freed block's slot to its segregated bin or coalesce into `large_free`.
+    fn recycle_slot(&mut self, addr: u64, capacity: usize, data: Vec<u8>) {
+        if let Some(bin) = size_class_index(capacity) {
+            if capacity == HEAP_SIZE_CLASSES[bin] {
+                self.small_bins[bin].push(FreeSlot {
+                    addr,
+                    capacity,
+                    data,
+                });
+                return;
+            }
+        }
+        // Large block: coalesce with adjacent previous and next free blocks.
+        let mut merged_addr = addr;
+        let mut merged_cap = capacity;
+
+        if let Some((&prev_addr, &prev_cap)) = self.large_free.range(..addr).next_back() {
+            if prev_addr.saturating_add(prev_cap as u64) == merged_addr {
+                self.large_free.remove(&prev_addr);
+                merged_addr = prev_addr;
+                merged_cap += prev_cap;
+            }
+        }
+
+        let after_addr = merged_addr.saturating_add(merged_cap as u64);
+        if let Some(next_cap) = self.large_free.remove(&after_addr) {
+            merged_cap += next_cap;
+        }
+
+        self.large_free.insert(merged_addr, merged_cap);
+    }
+
+    /// Acquire `(addr, capacity, data)` for a logical `size` filled with `fill`.
+    fn acquire_slot(&mut self, size: usize, fill: u8) -> (u64, usize, Vec<u8>) {
+        let alloc_size = size.max(1);
+        if let Some(bin) = size_class_index(alloc_size) {
+            let class_cap = HEAP_SIZE_CLASSES[bin];
+            if let Some(mut slot) = self.small_bins[bin].pop() {
+                slot.data.resize(size, fill);
+                slot.data.fill(fill);
+                return (slot.addr, slot.capacity, slot.data);
+            }
+            let addr = self.next_addr;
+            self.next_addr = self.next_addr.saturating_add(class_cap as u64);
+            let mut data = Vec::with_capacity(class_cap);
+            data.resize(size, fill);
+            return (addr, class_cap, data);
+        }
+
+        // Large allocation (> 4096 bytes): search coalesced free list first.
+        let aligned_cap = align_up(alloc_size, 16);
+        let candidate = self
+            .large_free
+            .iter()
+            .find(|&(_, &cap)| cap >= aligned_cap)
+            .map(|(&addr, &cap)| (addr, cap));
+
+        if let Some((addr, free_cap)) = candidate {
+            self.large_free.remove(&addr);
+            let remainder = free_cap - aligned_cap;
+            let used_cap = if remainder > 4096 {
+                self.large_free
+                    .insert(addr.saturating_add(aligned_cap as u64), remainder);
+                aligned_cap
+            } else {
+                free_cap
+            };
+            return (addr, used_cap, vec![fill; size]);
+        }
+
+        let addr = self.next_addr;
+        self.next_addr = self.next_addr.saturating_add(aligned_cap as u64);
+        (addr, aligned_cap, vec![fill; size])
+    }
 }
 
 /// `SYSTEM_INFORMATION_CLASS` values supported by `NtQuerySystemInformation`.
@@ -214,14 +330,17 @@ pub enum SystemInformation {
 
 /// Core `ntdll.dll` runtime.
 pub struct NtRuntime {
-    allocations: BTreeMap<u64, VmAllocation>,
+    allocations: HashMap<u64, VmAllocation>,
+    allocation_bases: BTreeSet<u64>,
+    /// O(1) page-number (`addr >> 12`) to allocation-base lookup cache.
+    page_index: HashMap<u64, u64>,
     next_vm_cursor: u64,
     next_handle: u64,
     sections: BTreeMap<Handle, SectionObject>,
     named_sections: BTreeMap<String, Handle>,
     modules: BTreeMap<u64, LdrModuleEntry>,
     next_module_base: u64,
-    heaps: BTreeMap<Handle, RtlHeap>,
+    heaps: HashMap<Handle, RtlHeap>,
     next_heap_base: u64,
     default_process_heap: Handle,
     boot_time_100ns: i64,
@@ -238,14 +357,16 @@ impl Default for NtRuntime {
 impl NtRuntime {
     pub fn new() -> Self {
         let mut rt = Self {
-            allocations: BTreeMap::new(),
+            allocations: HashMap::new(),
+            allocation_bases: BTreeSet::new(),
+            page_index: HashMap::new(),
             next_vm_cursor: VM_DEFAULT_BASE,
             next_handle: 0x0000_0100,
             sections: BTreeMap::new(),
             named_sections: BTreeMap::new(),
             modules: BTreeMap::new(),
             next_module_base: 0x7000_0000,
-            heaps: BTreeMap::new(),
+            heaps: HashMap::new(),
             next_heap_base: 0x0200_0000,
             default_process_heap: Handle::NULL,
             // 2026-01-01T00:00:00Z in Windows FILETIME (100ns ticks since 1601-01-01).
@@ -274,12 +395,39 @@ impl NtRuntime {
         h
     }
 
+    fn insert_vm_allocation(&mut self, alloc: VmAllocation) {
+        let base = alloc.base;
+        let first_page = base >> 12;
+        let page_count = alloc.pages.len() as u64;
+        self.page_index.reserve(alloc.pages.len());
+        for i in 0..page_count {
+            self.page_index.insert(first_page + i, base);
+        }
+        self.allocation_bases.insert(base);
+        self.allocations.insert(base, alloc);
+    }
+
+    fn remove_vm_allocation(&mut self, base: u64) -> Option<VmAllocation> {
+        let alloc = self.allocations.remove(&base)?;
+        self.allocation_bases.remove(&base);
+        let first_page = base >> 12;
+        let page_count = alloc.pages.len() as u64;
+        for i in 0..page_count {
+            self.page_index.remove(&(first_page + i));
+        }
+        Some(alloc)
+    }
+
     fn range_overlaps(&self, start: u64, size: usize) -> bool {
         let end = start.saturating_add(size as u64);
-        for alloc in self.allocations.values() {
-            let a_end = alloc.base.saturating_add(alloc.size as u64);
-            if start < a_end && alloc.base < end {
-                return true;
+        if self.allocation_bases.range(start..end).next().is_some() {
+            return true;
+        }
+        if let Some(&prev_base) = self.allocation_bases.range(..start).next_back() {
+            if let Some(alloc) = self.allocations.get(&prev_base) {
+                if prev_base.saturating_add(alloc.size as u64) > start {
+                    return true;
+                }
             }
         }
         false
@@ -301,15 +449,9 @@ impl NtRuntime {
         None
     }
 
+    #[inline]
     fn find_allocation_containing(&self, address: u64) -> Option<u64> {
-        for (&base, alloc) in self.allocations.range(..=address).rev() {
-            let end = base.saturating_add(alloc.size as u64);
-            if address >= base && address < end {
-                return Some(base);
-            }
-            break;
-        }
-        None
+        self.page_index.get(&(address >> 12)).copied()
     }
 
     /// `NtAllocateVirtualMemory`: reserve and/or commit pages in the arena.
@@ -387,18 +529,15 @@ impl NtRuntime {
             });
         }
 
-        self.allocations.insert(
+        self.insert_vm_allocation(VmAllocation {
             base,
-            VmAllocation {
-                base,
-                size: region_size,
-                allocation_protect: protect,
-                mem_type: MEM_PRIVATE,
-                pages,
-                section_handle: None,
-                section_offset: 0,
-            },
-        );
+            size: region_size,
+            allocation_protect: protect,
+            mem_type: MEM_PRIVATE,
+            pages,
+            section_handle: None,
+            section_offset: 0,
+        });
         Ok((base, region_size))
     }
 
@@ -446,7 +585,7 @@ impl NtRuntime {
             if size != 0 {
                 return Err(NtStatus::STATUS_INVALID_PARAMETER);
             }
-            if self.allocations.remove(&base_address).is_some() {
+            if self.remove_vm_allocation(base_address).is_some() {
                 return Ok(());
             }
             return Err(NtStatus::STATUS_MEMORY_NOT_ALLOCATED);
@@ -505,10 +644,10 @@ impl NtRuntime {
 
         // Unallocated (MEM_FREE) region up to the next allocation or VM_LIMIT.
         let next_base = self
-            .allocations
+            .allocation_bases
             .range(page_addr..)
             .next()
-            .map(|(&b, _)| b)
+            .copied()
             .unwrap_or(VM_LIMIT);
         let region_size = next_base.saturating_sub(page_addr) as usize;
         Ok(MemoryBasicInformation {
@@ -688,26 +827,22 @@ impl NtRuntime {
             });
         }
 
-        self.allocations.insert(
+        self.insert_vm_allocation(VmAllocation {
             base,
-            VmAllocation {
-                base,
-                size: map_size,
-                allocation_protect: protect,
-                mem_type,
-                pages,
-                section_handle: Some(section),
-                section_offset,
-            },
-        );
+            size: map_size,
+            allocation_protect: protect,
+            mem_type,
+            pages,
+            section_handle: Some(section),
+            section_offset,
+        });
         Ok((base, map_size))
     }
 
     /// `NtUnmapViewOfSection`: flush mapped pages back to the section and unmap the view.
     pub fn nt_unmap_view_of_section(&mut self, base_address: u64) -> Result<(), NtStatus> {
         let alloc = self
-            .allocations
-            .remove(&base_address)
+            .remove_vm_allocation(base_address)
             .ok_or(NtStatus::STATUS_MEMORY_NOT_ALLOCATED)?;
         if let Some(sec_handle) = alloc.section_handle {
             if let Some(sec) = self.sections.get_mut(&sec_handle) {
@@ -854,16 +989,8 @@ impl NtRuntime {
     ) -> Result<Handle, NtStatus> {
         let handle = Handle(self.next_heap_base);
         self.next_heap_base += 0x0100_0000;
-        self.heaps.insert(
-            handle,
-            RtlHeap {
-                flags,
-                max_size: maximum_size,
-                next_addr: handle.0 + 0x100,
-                allocated_bytes: 0,
-                blocks: BTreeMap::new(),
-            },
-        );
+        self.heaps
+            .insert(handle, RtlHeap::new(flags, maximum_size, handle.0 + 0x100));
         Ok(handle)
     }
 
@@ -878,7 +1005,8 @@ impl NtRuntime {
             .ok_or(NtStatus::STATUS_INVALID_HANDLE)
     }
 
-    /// `RtlAllocateHeap`: allocate a block from a heap.
+    /// `RtlAllocateHeap`: allocate a block from a heap using O(1) segregated
+    /// size-class free-lists (16..=4096 B) and a coalescing large-block list.
     pub fn rtl_allocate_heap(
         &mut self,
         heap: Handle,
@@ -893,18 +1021,18 @@ impl NtRuntime {
         if h.max_size > 0 && h.allocated_bytes + alloc_size > h.max_size {
             return Err(NtStatus::STATUS_NO_MEMORY);
         }
-        let addr = h.next_addr;
-        let stride = align_up(alloc_size, 16) as u64;
-        h.next_addr = h.next_addr.saturating_add(stride);
-        h.allocated_bytes += alloc_size;
 
         let zero_mem = ((h.flags | flags) & HEAP_ZERO_MEMORY) != 0;
         let fill = if zero_mem { 0x00 } else { 0xCD };
+        let (addr, capacity, data) = h.acquire_slot(size, fill);
+        h.allocated_bytes += alloc_size;
+
         h.blocks.insert(
             addr,
             HeapBlock {
                 size,
-                data: vec![fill; size],
+                capacity,
+                data,
             },
         );
         Ok(addr)
@@ -922,11 +1050,11 @@ impl NtRuntime {
             .heaps
             .get_mut(&heap)
             .ok_or(NtStatus::STATUS_INVALID_HANDLE)?;
-        let old_block = h
+        let (old_size, old_cap) = h
             .blocks
             .get(&ptr)
+            .map(|b| (b.size, b.capacity))
             .ok_or(NtStatus::STATUS_INVALID_PARAMETER)?;
-        let old_size = old_block.size;
         let old_alloc = old_size.max(1);
         let new_alloc = new_size.max(1);
         if h.max_size > 0 && h.allocated_bytes - old_alloc + new_alloc > h.max_size {
@@ -936,37 +1064,45 @@ impl NtRuntime {
         let zero_mem = ((h.flags | flags) & HEAP_ZERO_MEMORY) != 0;
         let fill = if zero_mem { 0x00 } else { 0xCD };
 
-        if (flags & HEAP_REALLOC_IN_PLACE_ONLY) != 0 && new_size > old_size {
+        if new_size <= old_cap {
+            if (flags & HEAP_REALLOC_IN_PLACE_ONLY) != 0 && new_size > old_size && new_size > old_cap {
+                return Err(NtStatus::STATUS_NO_MEMORY);
+            }
+            let block = h.blocks.get_mut(&ptr).unwrap();
+            if new_size > block.data.len() {
+                block.data.resize(new_size, fill);
+            } else {
+                block.data.truncate(new_size);
+            }
+            block.size = new_size;
+            h.allocated_bytes = h.allocated_bytes - old_alloc + new_alloc;
+            return Ok(ptr);
+        }
+
+        if (flags & HEAP_REALLOC_IN_PLACE_ONLY) != 0 {
             return Err(NtStatus::STATUS_NO_MEMORY);
         }
 
-        let mut old_data = h.blocks.remove(&ptr).unwrap().data;
+        let old_block = h.blocks.remove(&ptr).unwrap();
+        let (new_addr, new_cap, mut new_data) = h.acquire_slot(new_size, fill);
+        let copy_len = old_block.size.min(new_size);
+        new_data[..copy_len].copy_from_slice(&old_block.data[..copy_len]);
+        h.recycle_slot(ptr, old_block.capacity, old_block.data);
         h.allocated_bytes = h.allocated_bytes - old_alloc + new_alloc;
-        if new_size > old_data.len() {
-            old_data.resize(new_size, fill);
-        } else {
-            old_data.truncate(new_size);
-        }
-
-        let target_addr = if new_size <= old_size {
-            ptr
-        } else {
-            let a = h.next_addr;
-            h.next_addr = h.next_addr.saturating_add(align_up(new_alloc, 16) as u64);
-            a
-        };
 
         h.blocks.insert(
-            target_addr,
+            new_addr,
             HeapBlock {
                 size: new_size,
-                data: old_data,
+                capacity: new_cap,
+                data: new_data,
             },
         );
-        Ok(target_addr)
+        Ok(new_addr)
     }
 
-    /// `RtlFreeHeap`: free a block previously allocated from `heap`.
+    /// `RtlFreeHeap`: free a block previously allocated from `heap`, recycling
+    /// its slot into the O(1) segregated bin or coalescing large-block list.
     pub fn rtl_free_heap(&mut self, heap: Handle, ptr: u64) -> Result<(), NtStatus> {
         let h = self
             .heaps
@@ -980,6 +1116,7 @@ impl NtRuntime {
             .remove(&ptr)
             .ok_or(NtStatus::STATUS_INVALID_PARAMETER)?;
         h.allocated_bytes = h.allocated_bytes.saturating_sub(block.size.max(1));
+        h.recycle_slot(ptr, block.capacity, block.data);
         Ok(())
     }
 
@@ -1270,5 +1407,97 @@ mod tests {
             SystemInformation::TimeOfDay(t) => assert_eq!(t.current_time - t.boot_time, 10_000_000),
             _ => panic!("expected TimeOfDay"),
         }
+    }
+
+    #[test]
+    fn rtl_heap_segregated_bins_in_place_realloc_and_large_coalescing() {
+        let mut rt = NtRuntime::new();
+        let heap = rt.process_heap();
+
+        // 1. Small size classes recycle exact addresses in O(1).
+        for &sz in &[1usize, 16, 24, 32, 64, 128, 256, 512, 1024, 2048, 4096] {
+            let p1 = rt.rtl_allocate_heap(heap, HEAP_ZERO_MEMORY, sz).unwrap();
+            rt.rtl_heap_write(heap, p1, 0, &[0x5A]).unwrap();
+            rt.rtl_free_heap(heap, p1).unwrap();
+            let p2 = rt.rtl_allocate_heap(heap, HEAP_ZERO_MEMORY, sz).unwrap();
+            assert_eq!(p1, p2, "expected O(1) bin reuse for size {sz}");
+            assert_eq!(rt.rtl_heap_read(heap, p2).unwrap()[0], 0);
+            rt.rtl_free_heap(heap, p2).unwrap();
+        }
+
+        // 2. Realloc within the same size class stays in-place.
+        let p = rt.rtl_allocate_heap(heap, HEAP_ZERO_MEMORY, 40).unwrap();
+        rt.rtl_heap_write(heap, p, 0, b"inplace").unwrap();
+        let p_grown = rt
+            .rtl_reallocate_heap(heap, HEAP_ZERO_MEMORY | HEAP_REALLOC_IN_PLACE_ONLY, p, 64)
+            .unwrap();
+        assert_eq!(p_grown, p);
+        assert_eq!(&rt.rtl_heap_read(heap, p_grown).unwrap()[..7], b"inplace");
+        rt.rtl_free_heap(heap, p_grown).unwrap();
+
+        // 3. Adjacent large blocks (> 4096 B) coalesce on free and satisfy a larger alloc.
+        let big1 = rt.rtl_allocate_heap(heap, 0, 8192).unwrap();
+        let big2 = rt.rtl_allocate_heap(heap, 0, 8192).unwrap();
+        assert_eq!(big2, big1 + 8192);
+        rt.rtl_free_heap(heap, big2).unwrap();
+        rt.rtl_free_heap(heap, big1).unwrap();
+        let merged = rt.rtl_allocate_heap(heap, HEAP_ZERO_MEMORY, 16384).unwrap();
+        assert_eq!(merged, big1);
+        assert_eq!(rt.rtl_size_heap(heap, merged).unwrap(), 16384);
+        rt.rtl_free_heap(heap, merged).unwrap();
+    }
+
+    #[test]
+    fn vm_page_index_cache_consistency_and_bench() {
+        let mut rt = NtRuntime::new();
+        let mut bases = Vec::with_capacity(64);
+        for _ in 0..64 {
+            let (b, _) = rt
+                .nt_allocate_virtual_memory(None, 4 * PAGE_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+                .unwrap();
+            bases.push(b);
+        }
+        // Release even-indexed allocations and verify page_index stays consistent.
+        for (i, &b) in bases.iter().enumerate() {
+            if i % 2 == 0 {
+                rt.nt_free_virtual_memory(b, 0, MEM_RELEASE).unwrap();
+            }
+        }
+        for (i, &b) in bases.iter().enumerate() {
+            let mbi = rt.nt_query_virtual_memory(b + PAGE_SIZE as u64).unwrap();
+            if i % 2 == 0 {
+                assert_eq!(mbi.state, MEM_FREE);
+            } else {
+                assert_eq!(mbi.state, MEM_COMMIT);
+                assert_eq!(mbi.allocation_base, b);
+            }
+        }
+
+        // Throughput benchmark: 50,000 RtlHeap alloc+free ops + 10,000 NtQueryVirtualMemory ops.
+        let heap = rt.process_heap();
+        let sizes = [16usize, 32, 64, 128, 256, 512, 1024, 2048, 4096];
+        let t0 = std::time::Instant::now();
+        for i in 0..50_000usize {
+            let sz = sizes[i % sizes.len()];
+            let p = rt.rtl_allocate_heap(heap, 0, sz).unwrap();
+            rt.rtl_free_heap(heap, p).unwrap();
+        }
+        let dt_heap = t0.elapsed();
+
+        let live_addr = bases[1] + 2 * PAGE_SIZE as u64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..10_000usize {
+            let mbi = rt.nt_query_virtual_memory(live_addr).unwrap();
+            assert_eq!(mbi.state, MEM_COMMIT);
+        }
+        let dt_vm = t1.elapsed();
+
+        eprintln!(
+            "[bench] RtlHeap: 50,000 alloc+free ops in {:?} ({:.2} M ops/s), NtQueryVirtualMemory: 10,000 queries in {:?} ({:.2} M ops/s)",
+            dt_heap,
+            50_000.0 / dt_heap.as_secs_f64() / 1e6,
+            dt_vm,
+            10_000.0 / dt_vm.as_secs_f64() / 1e6,
+        );
     }
 }

@@ -817,21 +817,8 @@ impl GdiSubsystem {
         let Some(bmp) = self.get_bitmap_mut(hbitmap) else {
             return false;
         };
-        let bounds = Rect::from_xywh(0, 0, bmp.width as i32, bmp.height as i32);
-        let Some(draw) = dp_rect.intersect(bounds) else {
-            return true;
-        };
         let rgba = brush.color.to_rgba(255);
-        for y in draw.top..draw.bottom {
-            for x in draw.left..draw.right {
-                if let Some(ref rgn) = clip {
-                    if !rgn.contains_point(Point::new(x, y)) {
-                        continue;
-                    }
-                }
-                bmp.set_rgba(x, y, rgba);
-            }
-        }
+        fill_bitmap_rect_clipped(bmp, dp_rect, clip.as_ref(), rgba);
         true
     }
 
@@ -1020,6 +1007,93 @@ impl GdiSubsystem {
             Some(GdiObject::Brush(b)) => b.color.to_rgba(255),
             _ => [255, 255, 255, 255],
         };
+
+        let dst_rect = Rect::from_xywh(dst_origin.x, dst_origin.y, w, h);
+
+        // Fast row-slice paths for solid fill ROPs (BLACKNESS, WHITENESS, PATCOPY).
+        match rop {
+            BLACKNESS => {
+                let Some(dst_bmp) = self.get_bitmap_mut(dst_bmp_h) else {
+                    return false;
+                };
+                fill_bitmap_rect_clipped(dst_bmp, dst_rect, clip.as_ref(), [0, 0, 0, 255]);
+                return true;
+            }
+            WHITENESS => {
+                let Some(dst_bmp) = self.get_bitmap_mut(dst_bmp_h) else {
+                    return false;
+                };
+                fill_bitmap_rect_clipped(dst_bmp, dst_rect, clip.as_ref(), [255, 255, 255, 255]);
+                return true;
+            }
+            PATCOPY => {
+                let Some(dst_bmp) = self.get_bitmap_mut(dst_bmp_h) else {
+                    return false;
+                };
+                fill_bitmap_rect_clipped(
+                    dst_bmp,
+                    dst_rect,
+                    clip.as_ref(),
+                    [pat_rgba[0], pat_rgba[1], pat_rgba[2], 255],
+                );
+                return true;
+            }
+            SRCCOPY => {
+                let Some((src_bmp_h, src_origin)) = self
+                    .dcs
+                    .get(&src_hdc)
+                    .map(|dc| (dc.state.selected_bitmap, dc.lp_to_dp(Point::new(sx, sy))))
+                else {
+                    return false;
+                };
+                if dst_bmp_h != src_bmp_h {
+                    // Temporarily take dst bitmap out of the handle map so we can
+                    // borrow src immutably and blit row-by-row with zero cloning.
+                    let Some(GdiObject::Bitmap(mut dst_bmp)) = self.objects.remove(&dst_bmp_h)
+                    else {
+                        return false;
+                    };
+                    let ok = if let Some(GdiObject::Bitmap(src_bmp)) = self.objects.get(&src_bmp_h)
+                    {
+                        copy_bitmap_rect_clipped(
+                            &mut dst_bmp,
+                            dst_rect,
+                            src_bmp,
+                            dst_origin,
+                            src_origin,
+                            clip.as_ref(),
+                        );
+                        true
+                    } else {
+                        false
+                    };
+                    self.objects.insert(dst_bmp_h, GdiObject::Bitmap(dst_bmp));
+                    return ok;
+                }
+                // Same-bitmap SRCCOPY fast path using copy_within when unclipped or single clip rect.
+                let simple_clip = match &clip {
+                    None => Some(None),
+                    Some(rgn) if rgn.rects.is_empty() => return true,
+                    Some(rgn) if rgn.rects.len() == 1 => Some(Some(rgn.rects[0])),
+                    _ => None,
+                };
+                if let Some(opt_clip) = simple_clip {
+                    let Some(dst_bmp) = self.get_bitmap_mut(dst_bmp_h) else {
+                        return false;
+                    };
+                    let bounds = Rect::from_xywh(0, 0, dst_bmp.width as i32, dst_bmp.height as i32);
+                    let vis = match opt_clip {
+                        Some(cr) => dst_rect.intersect(bounds).and_then(|r| r.intersect(cr)),
+                        None => dst_rect.intersect(bounds),
+                    };
+                    if let Some(vis) = vis {
+                        copy_bitmap_self_unclipped(dst_bmp, vis, dst_origin, src_origin);
+                    }
+                    return true;
+                }
+            }
+            _ => {}
+        }
 
         let rop_code = ((rop >> 16) & 0xFF) as u8;
         let uses_src = rop3_uses_src(rop_code);
@@ -1363,23 +1437,216 @@ fn draw_line_bresenham(
     }
 }
 
+/// Fill a rectangle in `bmp` with a solid RGBA color using row-slice writes
+/// and `copy_within` (compiles to memset/memcpy).
+fn fill_bitmap_rect_unclipped(bmp: &mut Bitmap, rect: Rect, rgba: [u8; 4]) {
+    let bounds = Rect::from_xywh(0, 0, bmp.width as i32, bmp.height as i32);
+    let Some(vis) = rect.intersect(bounds) else {
+        return;
+    };
+    let span_px = (vis.right - vis.left) as usize;
+    let span_bytes = span_px * 4;
+    let stride = (bmp.width as usize) * 4;
+    let x_off = (vis.left as usize) * 4;
+
+    if rgba[0] == rgba[1] && rgba[1] == rgba[2] && rgba[2] == rgba[3] {
+        let byte = rgba[0];
+        for y in vis.top..vis.bottom {
+            let row_off = (y as usize) * stride + x_off;
+            bmp.pixels[row_off..row_off + span_bytes].fill(byte);
+        }
+        return;
+    }
+
+    let first_off = (vis.top as usize) * stride + x_off;
+    for px in bmp.pixels[first_off..first_off + span_bytes].chunks_exact_mut(4) {
+        px.copy_from_slice(&rgba);
+    }
+    for y in (vis.top + 1)..vis.bottom {
+        let row_off = (y as usize) * stride + x_off;
+        bmp.pixels
+            .copy_within(first_off..first_off + span_bytes, row_off);
+    }
+}
+
+fn fill_bitmap_rect_clipped(
+    bmp: &mut Bitmap,
+    rect: Rect,
+    clip: Option<&Region>,
+    rgba: [u8; 4],
+) {
+    match clip {
+        None => fill_bitmap_rect_unclipped(bmp, rect, rgba),
+        Some(rgn) => {
+            for &cr in &rgn.rects {
+                if let Some(sub) = rect.intersect(cr) {
+                    fill_bitmap_rect_unclipped(bmp, sub, rgba);
+                }
+            }
+        }
+    }
+}
+
+/// Fast row-slice `SRCCOPY` between two distinct bitmaps. Out-of-bounds source
+/// pixels are filled with opaque black `[0, 0, 0, 255]` to match `get_rgba`.
+fn copy_bitmap_rect_unclipped(
+    dst: &mut Bitmap,
+    dst_rect: Rect,
+    src: &Bitmap,
+    dst_origin: Point,
+    src_origin: Point,
+) {
+    let dst_bounds = Rect::from_xywh(0, 0, dst.width as i32, dst.height as i32);
+    let Some(vis) = dst_rect.intersect(dst_bounds) else {
+        return;
+    };
+    let mapped_src = Rect::from_xywh(
+        dst_origin.x - src_origin.x,
+        dst_origin.y - src_origin.y,
+        src.width as i32,
+        src.height as i32,
+    );
+    let in_src = vis.intersect(mapped_src);
+    if in_src != Some(vis) {
+        fill_bitmap_rect_unclipped(dst, vis, [0, 0, 0, 255]);
+    }
+    let Some(copy_rect) = in_src else {
+        return;
+    };
+    let dst_stride = (dst.width as usize) * 4;
+    let src_stride = (src.width as usize) * 4;
+    let span_bytes = ((copy_rect.right - copy_rect.left) as usize) * 4;
+    let dst_x_off = (copy_rect.left as usize) * 4;
+    let src_x_off = ((copy_rect.left - dst_origin.x + src_origin.x) as usize) * 4;
+    for y in copy_rect.top..copy_rect.bottom {
+        let sy = (y - dst_origin.y + src_origin.y) as usize;
+        let dst_off = (y as usize) * dst_stride + dst_x_off;
+        let src_off = sy * src_stride + src_x_off;
+        dst.pixels[dst_off..dst_off + span_bytes]
+            .copy_from_slice(&src.pixels[src_off..src_off + span_bytes]);
+    }
+}
+
+fn copy_bitmap_rect_clipped(
+    dst: &mut Bitmap,
+    dst_rect: Rect,
+    src: &Bitmap,
+    dst_origin: Point,
+    src_origin: Point,
+    clip: Option<&Region>,
+) {
+    match clip {
+        None => copy_bitmap_rect_unclipped(dst, dst_rect, src, dst_origin, src_origin),
+        Some(rgn) => {
+            for &cr in &rgn.rects {
+                if let Some(sub) = dst_rect.intersect(cr) {
+                    copy_bitmap_rect_unclipped(dst, sub, src, dst_origin, src_origin);
+                }
+            }
+        }
+    }
+}
+
+/// Fast overlap-safe row-slice `SRCCOPY` within the same bitmap.
+fn copy_bitmap_self_unclipped(bmp: &mut Bitmap, vis: Rect, dst_origin: Point, src_origin: Point) {
+    let mapped_src = Rect::from_xywh(
+        dst_origin.x - src_origin.x,
+        dst_origin.y - src_origin.y,
+        bmp.width as i32,
+        bmp.height as i32,
+    );
+    let in_src = vis.intersect(mapped_src);
+    let Some(copy_rect) = in_src else {
+        fill_bitmap_rect_unclipped(bmp, vis, [0, 0, 0, 255]);
+        return;
+    };
+    let stride = (bmp.width as usize) * 4;
+    let span_bytes = ((copy_rect.right - copy_rect.left) as usize) * 4;
+    let dst_x_off = (copy_rect.left as usize) * 4;
+    let src_x_off = ((copy_rect.left - dst_origin.x + src_origin.x) as usize) * 4;
+    let dy = dst_origin.y - src_origin.y;
+    if dy > 0 {
+        for y in (copy_rect.top..copy_rect.bottom).rev() {
+            let sy = (y - dy) as usize;
+            let dst_off = (y as usize) * stride + dst_x_off;
+            let src_off = sy * stride + src_x_off;
+            bmp.pixels
+                .copy_within(src_off..src_off + span_bytes, dst_off);
+        }
+    } else {
+        for y in copy_rect.top..copy_rect.bottom {
+            let sy = (y - dy) as usize;
+            let dst_off = (y as usize) * stride + dst_x_off;
+            let src_off = sy * stride + src_x_off;
+            bmp.pixels
+                .copy_within(src_off..src_off + span_bytes, dst_off);
+        }
+    }
+    if copy_rect != vis {
+        // Fill any out-of-bounds strips around copy_rect with opaque black.
+        if copy_rect.top > vis.top {
+            fill_bitmap_rect_unclipped(
+                bmp,
+                Rect::new(vis.left, vis.top, vis.right, copy_rect.top),
+                [0, 0, 0, 255],
+            );
+        }
+        if copy_rect.bottom < vis.bottom {
+            fill_bitmap_rect_unclipped(
+                bmp,
+                Rect::new(vis.left, copy_rect.bottom, vis.right, vis.bottom),
+                [0, 0, 0, 255],
+            );
+        }
+        if copy_rect.left > vis.left {
+            fill_bitmap_rect_unclipped(
+                bmp,
+                Rect::new(vis.left, copy_rect.top, copy_rect.left, copy_rect.bottom),
+                [0, 0, 0, 255],
+            );
+        }
+        if copy_rect.right < vis.right {
+            fill_bitmap_rect_unclipped(
+                bmp,
+                Rect::new(copy_rect.right, copy_rect.top, vis.right, copy_rect.bottom),
+                [0, 0, 0, 255],
+            );
+        }
+    }
+}
+
 #[inline]
 fn rop3_uses_src(rop_code: u8) -> bool {
     ((rop_code >> 2) & 0x33) != (rop_code & 0x33)
 }
 
-/// Evaluate any of the 256 Win32 ternary ROP3 codes bitwise on an 8-bit channel.
+/// Evaluate any of the 256 Win32 ternary ROP3 codes bitwise across all 8 bits in parallel.
 #[inline]
 pub fn eval_rop3_channel(rop_code: u8, pat: u8, src: u8, dst: u8) -> u8 {
     let mut out = 0u8;
-    for bit in 0..8 {
-        let p = (pat >> bit) & 1;
-        let s = (src >> bit) & 1;
-        let d = (dst >> bit) & 1;
-        let idx = (p << 2) | (s << 1) | d;
-        if ((rop_code >> idx) & 1) != 0 {
-            out |= 1 << bit;
-        }
+    if (rop_code & 0x01) != 0 {
+        out |= !pat & !src & !dst;
+    }
+    if (rop_code & 0x02) != 0 {
+        out |= !pat & !src & dst;
+    }
+    if (rop_code & 0x04) != 0 {
+        out |= !pat & src & !dst;
+    }
+    if (rop_code & 0x08) != 0 {
+        out |= !pat & src & dst;
+    }
+    if (rop_code & 0x10) != 0 {
+        out |= pat & !src & !dst;
+    }
+    if (rop_code & 0x20) != 0 {
+        out |= pat & !src & dst;
+    }
+    if (rop_code & 0x40) != 0 {
+        out |= pat & src & !dst;
+    }
+    if (rop_code & 0x80) != 0 {
+        out |= pat & src & dst;
     }
     out
 }
@@ -1517,5 +1784,83 @@ mod tests {
         assert!(gdi.alpha_blend(dst_dc, 0, 0, 16, 16, src_dc, 0, 0, 16, 16, 128, AC_SRC_OVER));
         let blended = gdi.get_pixel(dst_dc, 4, 4);
         assert!(blended.r() < 60 && blended.g() > 140 && blended.b() > 170);
+    }
+
+    #[test]
+    fn fast_path_blits_and_rop3_bit_exactness() {
+        // 1. Verify all 256 ROP3 codes against the reference 8-bit loop.
+        fn ref_rop3(rop_code: u8, pat: u8, src: u8, dst: u8) -> u8 {
+            let mut out = 0u8;
+            for bit in 0..8 {
+                let idx = (((pat >> bit) & 1) << 2) | (((src >> bit) & 1) << 1) | ((dst >> bit) & 1);
+                if ((rop_code >> idx) & 1) != 0 {
+                    out |= 1 << bit;
+                }
+            }
+            out
+        }
+        for rop in 0u8..=255 {
+            for &(p, s, d) in &[(0xA5, 0x3C, 0xF0), (0x00, 0xFF, 0x55), (0x12, 0x34, 0x56)] {
+                assert_eq!(eval_rop3_channel(rop, p, s, d), ref_rop3(rop, p, s, d));
+            }
+        }
+
+        // 2. Verify overlapping self-blit SRCCOPY in all 4 shift directions.
+        let mut gdi = GdiSubsystem::new();
+        let (dc, bmp_h) = setup_dc(&mut gdi, 32, 32);
+        {
+            let bmp = gdi.get_bitmap_mut(bmp_h).unwrap();
+            for y in 0..32i32 {
+                for x in 0..32i32 {
+                    bmp.set_rgba(x, y, [(x * 7) as u8, (y * 7) as u8, ((x + y) * 3) as u8, 255]);
+                }
+            }
+        }
+        for &(dx, dy, sx, sy) in &[(6, 6, 2, 2), (2, 2, 6, 6), (6, 2, 2, 6), (2, 6, 6, 2)] {
+            let before = gdi.get_bitmap(bmp_h).unwrap().clone();
+            let mut expected = before.clone();
+            for row in 0..16 {
+                for col in 0..16 {
+                    let s = before.get_rgba(sx + col, sy + row).unwrap_or([0, 0, 0, 255]);
+                    expected.set_rgba(dx + col, dy + row, s);
+                }
+            }
+            assert!(gdi.bit_blt(dc, dx, dy, 16, 16, dc, sx, sy, SRCCOPY));
+            assert_eq!(gdi.get_bitmap(bmp_h).unwrap().pixels, expected.pixels);
+        }
+    }
+
+    #[test]
+    fn bench_gdi_fullscreen_1080p_srccopy_and_fill() {
+        let mut gdi = GdiSubsystem::new();
+        let (src_dc, src_bmp) = setup_dc(&mut gdi, 1920, 1080);
+        let (dst_dc, _) = setup_dc(&mut gdi, 1920, 1080);
+        let brush = gdi.create_solid_brush(ColorRef::rgb(32, 96, 192));
+        gdi.select_object(dst_dc, brush);
+        gdi.get_bitmap_mut(src_bmp)
+            .unwrap()
+            .fill_rgba([12, 34, 56, 255]);
+
+        let iters = 20u32;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            assert!(gdi.fill_rect(dst_dc, Rect::from_xywh(0, 0, 1920, 1080), brush));
+        }
+        let dt_fill = t0.elapsed();
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            assert!(gdi.bit_blt(dst_dc, 0, 0, 1920, 1080, src_dc, 0, 0, SRCCOPY));
+        }
+        let dt_blit = t1.elapsed();
+
+        let bytes = (iters as f64) * 1920.0 * 1080.0 * 4.0;
+        eprintln!(
+            "[bench] GDI 1080p ({iters} frames): fill_rect {:?} ({:.2} GB/s), SRCCOPY {:?} ({:.2} GB/s)",
+            dt_fill,
+            bytes / dt_fill.as_secs_f64() / 1e9,
+            dt_blit,
+            bytes / dt_blit.as_secs_f64() / 1e9,
+        );
     }
 }

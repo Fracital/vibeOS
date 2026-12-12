@@ -8,6 +8,204 @@ use alloc::vec::Vec;
 
 use super::status::*;
 
+/// 64-bit FNV-1a hash folded to ASCII lowercase with zero heap allocation.
+#[inline]
+pub(crate) fn fnv1a_ascii_lower(s: &str) -> u64 {
+	const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+	const PRIME: u64 = 0x0000_0100_0000_01b3;
+	let mut h = OFFSET_BASIS;
+	for &b in s.as_bytes() {
+		h ^= b.to_ascii_lowercase() as u64;
+		h = h.wrapping_mul(PRIME);
+	}
+	h
+}
+
+#[derive(Debug, Clone)]
+struct MapSlot<V> {
+	hash: u64,
+	key: String,
+	value: V,
+}
+
+/// Zero-allocation lookup ASCII case-insensitive hash map using FNV-1a
+/// ASCII-folded hashing, linear probing, and backward-shift deletion.
+#[derive(Debug, Clone)]
+pub struct AsciiInsensitiveMap<V> {
+	slots: Vec<Option<MapSlot<V>>>,
+	len: usize,
+}
+
+impl<V> Default for AsciiInsensitiveMap<V> {
+	fn default() -> Self {
+		Self::new()
+	}
+}
+
+impl<V: PartialEq> PartialEq for AsciiInsensitiveMap<V> {
+	fn eq(&self, other: &Self) -> bool {
+		if self.len != other.len {
+			return false;
+		}
+		self.slots
+			.iter()
+			.flatten()
+			.all(|slot| other.get(&slot.key) == Some(&slot.value))
+	}
+}
+
+impl<V: Eq> Eq for AsciiInsensitiveMap<V> {}
+
+impl<V> AsciiInsensitiveMap<V> {
+	pub const fn new() -> Self {
+		Self {
+			slots: Vec::new(),
+			len: 0,
+		}
+	}
+
+	#[inline]
+	pub fn len(&self) -> usize {
+		self.len
+	}
+
+	#[inline]
+	pub fn is_empty(&self) -> bool {
+		self.len == 0
+	}
+
+	#[inline]
+	fn find_slot(&self, key: &str, hash: u64) -> Option<usize> {
+		let cap = self.slots.len();
+		if cap == 0 {
+			return None;
+		}
+		let mask = cap - 1;
+		let mut idx = (hash as usize) & mask;
+		loop {
+			match self.slots[idx].as_ref() {
+				Some(slot) => {
+					if slot.hash == hash && slot.key.eq_ignore_ascii_case(key) {
+						return Some(idx);
+					}
+					idx = (idx + 1) & mask;
+				}
+				None => return None,
+			}
+		}
+	}
+
+	#[inline]
+	pub fn get(&self, key: &str) -> Option<&V> {
+		let hash = fnv1a_ascii_lower(key);
+		let idx = self.find_slot(key, hash)?;
+		self.slots[idx].as_ref().map(|s| &s.value)
+	}
+
+	#[inline]
+	pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+		let hash = fnv1a_ascii_lower(key);
+		let idx = self.find_slot(key, hash)?;
+		self.slots[idx].as_mut().map(|s| &mut s.value)
+	}
+
+	fn grow(&mut self) {
+		let new_cap = if self.slots.is_empty() {
+			8
+		} else {
+			self.slots.len() * 2
+		};
+		let mask = new_cap - 1;
+		let mut new_slots: Vec<Option<MapSlot<V>>> = (0..new_cap).map(|_| None).collect();
+		for slot in self.slots.drain(..).flatten() {
+			let mut idx = (slot.hash as usize) & mask;
+			while new_slots[idx].is_some() {
+				idx = (idx + 1) & mask;
+			}
+			new_slots[idx] = Some(slot);
+		}
+		self.slots = new_slots;
+	}
+
+	pub fn insert(&mut self, key: String, value: V) -> Option<V> {
+		if (self.len + 1) * 4 > self.slots.len() * 3 {
+			self.grow();
+		}
+		let hash = fnv1a_ascii_lower(&key);
+		let mask = self.slots.len() - 1;
+		let mut idx = (hash as usize) & mask;
+		loop {
+			match self.slots[idx].as_mut() {
+				Some(slot) => {
+					if slot.hash == hash && slot.key.eq_ignore_ascii_case(&key) {
+						slot.key = key;
+						return Some(core::mem::replace(&mut slot.value, value));
+					}
+					idx = (idx + 1) & mask;
+				}
+				None => {
+					self.slots[idx] = Some(MapSlot { hash, key, value });
+					self.len += 1;
+					return None;
+				}
+			}
+		}
+	}
+
+	/// Lookup by borrowed `&str` with zero allocation on hit; only allocates
+	/// `key.to_string()` when inserting a new entry.
+	pub fn get_or_insert_with<F: FnOnce() -> V>(&mut self, key: &str, f: F) -> &mut V {
+		let hash = fnv1a_ascii_lower(key);
+		if let Some(idx) = self.find_slot(key, hash) {
+			return &mut self.slots[idx].as_mut().unwrap().value;
+		}
+		if (self.len + 1) * 4 > self.slots.len() * 3 {
+			self.grow();
+		}
+		let mask = self.slots.len() - 1;
+		let mut idx = (hash as usize) & mask;
+		while self.slots[idx].is_some() {
+			idx = (idx + 1) & mask;
+		}
+		self.slots[idx] = Some(MapSlot {
+			hash,
+			key: key.to_string(),
+			value: f(),
+		});
+		self.len += 1;
+		&mut self.slots[idx].as_mut().unwrap().value
+	}
+
+	pub fn remove(&mut self, key: &str) -> Option<V> {
+		let hash = fnv1a_ascii_lower(key);
+		let mut hole = self.find_slot(key, hash)?;
+		let removed = self.slots[hole].take().map(|s| s.value);
+		self.len -= 1;
+
+		let mask = self.slots.len() - 1;
+		let mut cur = (hole + 1) & mask;
+		while let Some(slot) = self.slots[cur].as_ref() {
+			let ideal = (slot.hash as usize) & mask;
+			let dist_cur = cur.wrapping_sub(ideal) & mask;
+			let dist_hole = hole.wrapping_sub(ideal) & mask;
+			if dist_hole < dist_cur {
+				self.slots[hole] = self.slots[cur].take();
+				hole = cur;
+			}
+			cur = (cur + 1) & mask;
+		}
+		removed
+	}
+
+	pub fn values(&self) -> impl Iterator<Item = &V> {
+		self.slots.iter().flatten().map(|s| &s.value)
+	}
+
+	pub fn iter(&self) -> impl Iterator<Item = (&str, &V)> {
+		self.slots.iter().flatten().map(|s| (s.key.as_str(), &s.value))
+	}
+}
+
 pub const MAX_SYMLINK_DEPTH: usize = 16;
 
 pub const OBJ_INHERIT: u32 = 0x0000_0002;
@@ -54,7 +252,7 @@ pub struct AlpcPortBody {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NtObjectBody {
-	Directory(BTreeMap<String, ObjectId>),
+	Directory(AsciiInsensitiveMap<ObjectId>),
 	SymbolicLink(String),
 	Event { manual_reset: bool, signaled: bool },
 	Mutant { owner_tid: u32, count: u32 },
@@ -90,17 +288,32 @@ pub struct NtProcessHandleEntry {
 #[derive(Debug, Default)]
 pub struct NtProcessHandleTable {
 	pub pid: u32,
-	next_handle: NtHandle,
-	entries: BTreeMap<NtHandle, NtProcessHandleEntry>,
+	slots: Vec<Option<NtProcessHandleEntry>>,
+	free_list: Vec<u32>,
+	live_count: usize,
 }
 
 impl NtProcessHandleTable {
 	pub fn new(pid: u32) -> Self {
 		Self {
 			pid,
-			next_handle: 0x4,
-			entries: BTreeMap::new(),
+			slots: Vec::new(),
+			free_list: Vec::new(),
+			live_count: 0,
 		}
+	}
+
+	#[inline]
+	fn slot_to_handle(slot: usize) -> NtHandle {
+		((slot as u32) + 1) << 2
+	}
+
+	#[inline]
+	fn handle_to_slot(handle: NtHandle) -> Option<usize> {
+		if handle == 0 || (handle & 3) != 0 {
+			return None;
+		}
+		Some(((handle >> 2) - 1) as usize)
 	}
 
 	pub fn allocate(
@@ -110,44 +323,67 @@ impl NtProcessHandleTable {
 		inherit: bool,
 		protect_from_close: bool,
 	) -> NtHandle {
-		let handle = self.next_handle;
-		self.next_handle = self.next_handle.wrapping_add(4);
-		self.entries.insert(
+		let slot = if let Some(recycled) = self.free_list.pop() {
+			recycled as usize
+		} else {
+			let idx = self.slots.len();
+			self.slots.push(None);
+			idx
+		};
+		let handle = Self::slot_to_handle(slot);
+		self.slots[slot] = Some(NtProcessHandleEntry {
 			handle,
-			NtProcessHandleEntry {
-				handle,
-				pid: self.pid,
-				object_id,
-				access_mask,
-				inherit,
-				protect_from_close,
-			},
-		);
+			pid: self.pid,
+			object_id,
+			access_mask,
+			inherit,
+			protect_from_close,
+		});
+		self.live_count += 1;
 		handle
 	}
 
+	#[inline]
 	pub fn get(&self, handle: NtHandle) -> Option<&NtProcessHandleEntry> {
-		self.entries.get(&handle)
+		let slot = Self::handle_to_slot(handle)?;
+		self.slots.get(slot)?.as_ref()
 	}
 
+	#[inline]
 	pub fn get_mut(&mut self, handle: NtHandle) -> Option<&mut NtProcessHandleEntry> {
-		self.entries.get_mut(&handle)
+		let slot = Self::handle_to_slot(handle)?;
+		self.slots.get_mut(slot)?.as_mut()
 	}
 
 	pub fn remove(&mut self, handle: NtHandle) -> Option<NtProcessHandleEntry> {
-		self.entries.remove(&handle)
+		let slot = Self::handle_to_slot(handle)?;
+		let entry = self.slots.get_mut(slot)?.take()?;
+		self.free_list.push(slot as u32);
+		self.live_count -= 1;
+		Some(entry)
 	}
 
+	#[inline]
 	pub fn len(&self) -> usize {
-		self.entries.len()
+		self.live_count
 	}
 
+	#[inline]
 	pub fn is_empty(&self) -> bool {
-		self.entries.is_empty()
+		self.live_count == 0
+	}
+
+	#[inline]
+	pub fn slot_capacity(&self) -> usize {
+		self.slots.len()
 	}
 
 	pub fn handles(&self) -> Vec<NtHandle> {
-		self.entries.keys().copied().collect()
+		let mut out = Vec::with_capacity(self.live_count);
+		for entry in self.slots.iter().flatten() {
+			out.push(entry.handle);
+		}
+		out
 	}
 }
 
@@ -270,7 +506,7 @@ impl NtObjectManager {
 				attributes: OBJ_PERMANENT | OBJ_CASE_INSENSITIVE,
 				pointer_count: 1,
 				handle_count: 0,
-				body: NtObjectBody::Directory(BTreeMap::new()),
+				body: NtObjectBody::Directory(AsciiInsensitiveMap::new()),
 			},
 		);
 		om.seed_standard_namespace();
@@ -364,36 +600,43 @@ impl NtObjectManager {
 		follow_final_symlink: bool,
 		max_depth: usize,
 	) -> NtResolveResult {
-		let mut current_path = normalize_nt_path(raw_path);
-		if current_path == "\\" {
-			return NtResolveResult {
-				status: STATUS_SUCCESS,
-				object_id: Some(self.root_id),
-				resolved_path: "\\".to_string(),
-				remaining_path: String::new(),
-				symlinks_followed: 0,
-			};
-		}
+		let trimmed = raw_path.trim();
+		let needs_norm = trimmed.contains('/')
+			|| trimmed
+				.split('\\')
+				.any(|s| s == "." || s == "..");
+		let mut owned_path: Option<String> = if needs_norm {
+			Some(normalize_nt_path(trimmed))
+		} else {
+			None
+		};
 
 		let mut symlinks_followed = 0usize;
 
 		loop {
-			let segments: Vec<&str> = current_path[1..]
-				.split('\\')
-				.filter(|s| !s.is_empty())
-				.collect();
+			let cur_str: &str = owned_path.as_deref().unwrap_or(trimmed);
+			let mut seg_iter = cur_str.split('\\').filter(|s| !s.is_empty()).peekable();
+			if seg_iter.peek().is_none() {
+				return NtResolveResult {
+					status: STATUS_SUCCESS,
+					object_id: Some(self.root_id),
+					resolved_path: "\\".to_string(),
+					remaining_path: String::new(),
+					symlinks_followed,
+				};
+			}
 
 			let mut cur_id = self.root_id;
-			let mut traversed = String::new();
+			let mut traversed = String::with_capacity(cur_str.len());
 			let mut restarted = false;
 
-			for (idx, seg) in segments.iter().enumerate() {
-				let is_last = idx + 1 == segments.len();
+			while let Some(seg) = seg_iter.next() {
+				let is_last = seg_iter.peek().is_none();
 				let Some(cur_obj) = self.objects.get(&cur_id) else {
 					return NtResolveResult {
 						status: STATUS_OBJECT_PATH_NOT_FOUND,
 						object_id: None,
-						resolved_path: current_path,
+						resolved_path: owned_path.unwrap_or_else(|| normalize_nt_path(trimmed)),
 						remaining_path: String::new(),
 						symlinks_followed,
 					};
@@ -401,8 +644,10 @@ impl NtObjectManager {
 
 				let NtObjectBody::Directory(children) = &cur_obj.body else {
 					// Reached a non-directory object (e.g. \Device\HarddiskVolume1) with trailing path.
-					let mut rem = String::new();
-					for r in &segments[idx..] {
+					let mut rem = String::with_capacity(seg.len() + 1);
+					rem.push('\\');
+					rem.push_str(seg);
+					for r in seg_iter {
 						rem.push('\\');
 						rem.push_str(r);
 					}
@@ -415,8 +660,7 @@ impl NtObjectManager {
 					};
 				};
 
-				let key = seg.to_ascii_lowercase();
-				let Some(&child_id) = children.get(&key) else {
+				let Some(&child_id) = children.get(seg) else {
 					let status = if is_last {
 						STATUS_OBJECT_NAME_NOT_FOUND
 					} else {
@@ -425,7 +669,7 @@ impl NtObjectManager {
 					return NtResolveResult {
 						status,
 						object_id: None,
-						resolved_path: current_path,
+						resolved_path: owned_path.unwrap_or_else(|| normalize_nt_path(trimmed)),
 						remaining_path: String::new(),
 						symlinks_followed,
 					};
@@ -435,7 +679,7 @@ impl NtObjectManager {
 					return NtResolveResult {
 						status: STATUS_OBJECT_NAME_NOT_FOUND,
 						object_id: None,
-						resolved_path: current_path,
+						resolved_path: owned_path.unwrap_or_else(|| normalize_nt_path(trimmed)),
 						remaining_path: String::new(),
 						symlinks_followed,
 					};
@@ -449,21 +693,21 @@ impl NtObjectManager {
 						return NtResolveResult {
 							status: STATUS_TOO_MANY_LINKS,
 							object_id: None,
-							resolved_path: current_path,
+							resolved_path: owned_path.unwrap_or_else(|| normalize_nt_path(trimmed)),
 							remaining_path: String::new(),
 							symlinks_followed,
 						};
 					}
 					let mut rebuilt = normalize_nt_path(target);
 					if !is_last {
-						for r in &segments[idx + 1..] {
+						for r in seg_iter {
 							if !rebuilt.ends_with('\\') {
 								rebuilt.push('\\');
 							}
 							rebuilt.push_str(r);
 						}
 					}
-					current_path = normalize_nt_path(&rebuilt);
+					owned_path = Some(normalize_nt_path(&rebuilt));
 					restarted = true;
 					break;
 				}
@@ -495,7 +739,7 @@ impl NtObjectManager {
 		self.create_object(
 			NtObjectType::Directory,
 			Some(path),
-			NtObjectBody::Directory(BTreeMap::new()),
+			NtObjectBody::Directory(AsciiInsensitiveMap::new()),
 			pid,
 			0x000f_000f,
 			attributes,
@@ -569,7 +813,7 @@ impl NtObjectManager {
 				Some(NtObjectHeader {
 					body: NtObjectBody::Directory(children),
 					..
-				}) => children.get(&leaf.to_ascii_lowercase()).copied(),
+				}) => children.get(&leaf).copied(),
 				_ => {
 					return NtObjectOpResult {
 						status: STATUS_OBJECT_PATH_NOT_FOUND,
@@ -640,7 +884,7 @@ impl NtObjectManager {
 			&& let Some(parent) = self.objects.get_mut(&pid_obj)
 			&& let NtObjectBody::Directory(children) = &mut parent.body
 		{
-			children.insert(name.to_ascii_lowercase(), id);
+			children.insert(name, id);
 		}
 
 		let handle = self.allocate_handle_for_object(pid, id, access_mask, inherit, false);
@@ -751,7 +995,7 @@ impl NtObjectManager {
 			&& let Some(parent) = self.objects.get_mut(&parent_id)
 			&& let NtObjectBody::Directory(children) = &mut parent.body
 		{
-			children.remove(&removed.name.to_ascii_lowercase());
+			children.remove(&removed.name);
 		}
 	}
 
@@ -797,7 +1041,7 @@ impl NtObjectManager {
 			return 0;
 		};
 		let mut count = 0usize;
-		for entry in table.entries.values() {
+		for entry in table.slots.into_iter().flatten() {
 			self.release_object_ref(entry.object_id, true);
 			count += 1;
 		}
@@ -987,5 +1231,101 @@ mod tests {
 		assert_eq!(res.status, STATUS_SUCCESS);
 		assert_eq!(res.resolved_path, "\\Device\\HarddiskVolume1");
 		assert_eq!(res.remaining_path, "\\Windows\\System32\\ntdll.dll");
+	}
+
+	#[test]
+	fn handle_table_o1_freelist_recycling_and_ascii_map_delete() {
+		let mut table = NtProcessHandleTable::new(42);
+		for i in 0..10_000u64 {
+			let h = table.allocate(i + 1, 0x1F0003, false, false);
+			assert_eq!(h, 0x4);
+			assert_eq!(table.get(h).unwrap().object_id, i + 1);
+			assert!(table.remove(h).is_some());
+		}
+		assert_eq!(table.len(), 0);
+		assert_eq!(table.slot_capacity(), 1);
+
+		// Verify AsciiInsensitiveMap backward-shift deletion under collisions.
+		let mut map = AsciiInsensitiveMap::new();
+		for i in 0..64u64 {
+			map.insert(format!("ObjEntry_{i:02}"), i);
+		}
+		assert_eq!(map.len(), 64);
+		for i in (0..64u64).step_by(2) {
+			assert_eq!(map.remove(&format!("OBJENTRY_{i:02}")), Some(i));
+		}
+		assert_eq!(map.len(), 32);
+		for i in 0..64u64 {
+			let key = format!("objentry_{i:02}");
+			if i % 2 == 0 {
+				assert_eq!(map.get(&key), None);
+			} else {
+				assert_eq!(map.get(&key), Some(&i));
+			}
+		}
+	}
+
+	#[test]
+	fn bench_object_manager_10k_lookups_and_handle_churn() {
+		extern crate std;
+		let mut om = NtObjectManager::new();
+		for i in 0..32u32 {
+			let res = om.create_object(
+				NtObjectType::Event,
+				Some(&format!("\\BaseNamedObjects\\BenchEvent_{i:02}")),
+				NtObjectBody::Event {
+					manual_reset: true,
+					signaled: false,
+				},
+				1,
+				0x1F0003,
+				OBJ_PERMANENT | OBJ_CASE_INSENSITIVE,
+				true,
+				false,
+			);
+			assert_eq!(res.status, STATUS_SUCCESS);
+			let _ = om.close_handle(1, res.handle);
+		}
+
+		let paths = [
+			"\\BaseNamedObjects\\benchevent_00",
+			"\\BASENAMEDOBJECTS\\BenchEvent_15",
+			"\\Sessions\\0\\BaseNamedObjects",
+			"\\??\\C:\\Windows\\System32\\ntdll.dll",
+		];
+
+		let t0 = std::time::Instant::now();
+		let mut hits = 0usize;
+		for i in 0..10_000usize {
+			let res = om.resolve_path(paths[i & 3], true, MAX_SYMLINK_DEPTH);
+			if res.status == STATUS_SUCCESS {
+				hits += 1;
+			}
+		}
+		let dt_resolve = t0.elapsed();
+		assert_eq!(hits, 10_000);
+
+		let t1 = std::time::Instant::now();
+		for _ in 0..10_000usize {
+			let op = om.open_object(
+				"\\BaseNamedObjects\\benchevent_15",
+				Some(NtObjectType::Event),
+				77,
+				0x1F0003,
+				true,
+			);
+			assert_eq!(op.status, STATUS_SUCCESS);
+			assert_eq!(op.handle, 0x4);
+			assert_eq!(om.close_handle(77, op.handle), STATUS_SUCCESS);
+		}
+		let dt_churn = t1.elapsed();
+
+		std::eprintln!(
+			"[bench] ObjectManager: 10,000 resolve_path in {:?} ({:.2} M ops/s), 10,000 open+close in {:?} ({:.2} M ops/s)",
+			dt_resolve,
+			10_000.0 / dt_resolve.as_secs_f64() / 1e6,
+			dt_churn,
+			10_000.0 / dt_churn.as_secs_f64() / 1e6,
+		);
 	}
 }

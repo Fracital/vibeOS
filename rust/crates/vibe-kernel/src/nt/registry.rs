@@ -1,10 +1,11 @@
 //! Windows Registry Hive tree (`HKLM`, `HKCU`, `HKCR`, `HKU`) with NT kernel path
 //! translation (`\Registry\Machine\...`, `\Registry\User\...`) and `.reg` text persistence.
 
-use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+
+use super::object_manager::AsciiInsensitiveMap;
 
 pub const REG_NONE: u32 = 0;
 pub const REG_SZ: u32 = 1;
@@ -42,12 +43,26 @@ impl RegHive {
 	}
 
 	pub fn from_alias(s: &str) -> Option<Self> {
-		match s.to_ascii_uppercase().as_str() {
-			"HKLM" | "HKEY_LOCAL_MACHINE" => Some(RegHive::Hklm),
-			"HKCU" | "HKEY_CURRENT_USER" => Some(RegHive::Hkcu),
-			"HKCR" | "HKEY_CLASSES_ROOT" => Some(RegHive::Hkcr),
-			"HKU" | "HKEY_USERS" => Some(RegHive::Hku),
-			_ => None,
+		if s.eq_ignore_ascii_case("HKLM") || s.eq_ignore_ascii_case("HKEY_LOCAL_MACHINE") {
+			Some(RegHive::Hklm)
+		} else if s.eq_ignore_ascii_case("HKCU") || s.eq_ignore_ascii_case("HKEY_CURRENT_USER") {
+			Some(RegHive::Hkcu)
+		} else if s.eq_ignore_ascii_case("HKCR") || s.eq_ignore_ascii_case("HKEY_CLASSES_ROOT") {
+			Some(RegHive::Hkcr)
+		} else if s.eq_ignore_ascii_case("HKU") || s.eq_ignore_ascii_case("HKEY_USERS") {
+			Some(RegHive::Hku)
+		} else {
+			None
+		}
+	}
+
+	#[inline]
+	const fn index(self) -> usize {
+		match self {
+			RegHive::Hklm => 0,
+			RegHive::Hkcu => 1,
+			RegHive::Hkcr => 2,
+			RegHive::Hku => 3,
 		}
 	}
 }
@@ -219,29 +234,35 @@ fn hex_csv_to_bytes(csv: &str) -> Vec<u8> {
 	out
 }
 
-/// Normalizes a Windows or NT kernel registry path into `(RegHive, Vec<String>)`.
-pub fn normalize_registry_path(raw_path: &str) -> Option<(RegHive, Vec<String>)> {
-	let replaced = raw_path.trim().replace('/', "\\");
-	let trimmed = replaced.trim_matches('\\');
+/// Zero-allocation parser for Windows or NT kernel registry paths.
+#[inline]
+fn parse_registry_path_borrowed<'a>(
+	raw_path: &'a str,
+) -> Option<(RegHive, impl Iterator<Item = &'a str> + Clone)> {
+	let trimmed = raw_path.trim().trim_matches(['\\', '/']);
 	if trimmed.is_empty() {
 		return None;
 	}
-	let lower = trimmed.to_ascii_lowercase();
-	let rewritten = if lower == "registry\\machine" {
-		"HKLM".to_string()
-	} else if lower.starts_with("registry\\machine\\") {
-		format!("HKLM{}", &trimmed["registry\\machine".len()..])
-	} else if lower == "registry\\user" {
-		"HKCU".to_string()
-	} else if lower.starts_with("registry\\user\\") {
-		format!("HKCU{}", &trimmed["registry\\user".len()..])
-	} else {
-		trimmed.to_string()
-	};
-
-	let mut parts = rewritten.split('\\').filter(|s| !s.is_empty());
+	let mut parts = trimmed.split(['\\', '/']).filter(|s| !s.is_empty());
 	let first = parts.next()?;
+	if first.eq_ignore_ascii_case("registry") {
+		let second = parts.next()?;
+		let hive = if second.eq_ignore_ascii_case("machine") {
+			RegHive::Hklm
+		} else if second.eq_ignore_ascii_case("user") {
+			RegHive::Hkcu
+		} else {
+			return None;
+		};
+		return Some((hive, parts));
+	}
 	let hive = RegHive::from_alias(first)?;
+	Some((hive, parts))
+}
+
+/// Normalizes a Windows or NT kernel registry path into `(RegHive, Vec<String>)`.
+pub fn normalize_registry_path(raw_path: &str) -> Option<(RegHive, Vec<String>)> {
+	let (hive, parts) = parse_registry_path_borrowed(raw_path)?;
 	let segments: Vec<String> = parts.map(|s| s.to_string()).collect();
 	Some((hive, segments))
 }
@@ -249,23 +270,23 @@ pub fn normalize_registry_path(raw_path: &str) -> Option<(RegHive, Vec<String>)>
 #[derive(Debug, Clone)]
 struct RegKeyNode {
 	name: String,
-	subkeys: BTreeMap<String, RegKeyNode>,
-	values: BTreeMap<String, (String, RegValue)>,
+	subkeys: AsciiInsensitiveMap<RegKeyNode>,
+	values: AsciiInsensitiveMap<(String, RegValue)>,
 }
 
 impl RegKeyNode {
 	fn new(name: &str) -> Self {
 		Self {
 			name: name.to_string(),
-			subkeys: BTreeMap::new(),
-			values: BTreeMap::new(),
+			subkeys: AsciiInsensitiveMap::new(),
+			values: AsciiInsensitiveMap::new(),
 		}
 	}
 }
 
 #[derive(Debug, Clone)]
 pub struct NtRegistry {
-	hives: BTreeMap<RegHive, RegKeyNode>,
+	hives: [RegKeyNode; 4],
 }
 
 impl Default for NtRegistry {
@@ -276,11 +297,12 @@ impl Default for NtRegistry {
 
 impl NtRegistry {
 	pub fn new() -> Self {
-		let mut hives = BTreeMap::new();
-		hives.insert(RegHive::Hklm, RegKeyNode::new("HKLM"));
-		hives.insert(RegHive::Hkcu, RegKeyNode::new("HKCU"));
-		hives.insert(RegHive::Hkcr, RegKeyNode::new("HKCR"));
-		hives.insert(RegHive::Hku, RegKeyNode::new("HKU"));
+		let hives = [
+			RegKeyNode::new("HKLM"),
+			RegKeyNode::new("HKCU"),
+			RegKeyNode::new("HKCR"),
+			RegKeyNode::new("HKU"),
+		];
 		let mut reg = Self { hives };
 		reg.seed_defaults();
 		reg
@@ -300,126 +322,151 @@ impl NtRegistry {
 		self.create_key("HKCU\\Environment");
 	}
 
-	fn get_node(&self, hive: RegHive, segments: &[String]) -> Option<&RegKeyNode> {
-		let mut cur = self.hives.get(&hive)?;
+	#[inline]
+	fn get_node<'a>(&self, hive: RegHive, segments: impl Iterator<Item = &'a str>) -> Option<&RegKeyNode> {
+		let mut cur = &self.hives[hive.index()];
 		for seg in segments {
-			cur = cur.subkeys.get(&seg.to_ascii_lowercase())?;
+			cur = cur.subkeys.get(seg)?;
 		}
 		Some(cur)
 	}
 
-	fn get_node_mut(&mut self, hive: RegHive, segments: &[String]) -> Option<&mut RegKeyNode> {
-		let mut cur = self.hives.get_mut(&hive)?;
+	#[inline]
+	fn get_node_mut<'a>(
+		&mut self,
+		hive: RegHive,
+		segments: impl Iterator<Item = &'a str>,
+	) -> Option<&mut RegKeyNode> {
+		let mut cur = &mut self.hives[hive.index()];
 		for seg in segments {
-			cur = cur.subkeys.get_mut(&seg.to_ascii_lowercase())?;
+			cur = cur.subkeys.get_mut(seg)?;
 		}
 		Some(cur)
 	}
 
-	fn ensure_node_mut(&mut self, hive: RegHive, segments: &[String]) -> &mut RegKeyNode {
-		let mut cur = self.hives.get_mut(&hive).expect("hive exists");
+	#[inline]
+	fn ensure_node_mut<'a>(
+		&mut self,
+		hive: RegHive,
+		segments: impl Iterator<Item = &'a str>,
+	) -> &mut RegKeyNode {
+		let mut cur = &mut self.hives[hive.index()];
 		for seg in segments {
-			let key = seg.to_ascii_lowercase();
-			cur = cur.subkeys.entry(key).or_insert_with(|| RegKeyNode::new(seg));
+			cur = cur.subkeys.get_or_insert_with(seg, || RegKeyNode::new(seg));
 		}
 		cur
 	}
 
 	pub fn create_key(&mut self, path: &str) -> bool {
-		let Some((hive, segments)) = normalize_registry_path(path) else {
+		let Some((hive, segments)) = parse_registry_path_borrowed(path) else {
 			return false;
 		};
-		let _ = self.ensure_node_mut(hive, &segments);
+		let _ = self.ensure_node_mut(hive, segments);
 		true
 	}
 
 	pub fn key_exists(&self, path: &str) -> bool {
-		let Some((hive, segments)) = normalize_registry_path(path) else {
+		let Some((hive, segments)) = parse_registry_path_borrowed(path) else {
 			return false;
 		};
-		self.get_node(hive, &segments).is_some()
+		self.get_node(hive, segments).is_some()
 	}
 
 	pub fn delete_key(&mut self, path: &str) -> bool {
-		let Some((hive, segments)) = normalize_registry_path(path) else {
+		let Some((hive, mut segments)) = parse_registry_path_borrowed(path) else {
 			return false;
 		};
-		let Some((last, parent_segs)) = segments.split_last() else {
+		let Some(mut prev) = segments.next() else {
 			return false;
 		};
-		let Some(parent) = self.get_node_mut(hive, parent_segs) else {
-			return false;
-		};
-		parent.subkeys.remove(&last.to_ascii_lowercase()).is_some()
+		let mut cur = &mut self.hives[hive.index()];
+		for next in segments {
+			let Some(child) = cur.subkeys.get_mut(prev) else {
+				return false;
+			};
+			cur = child;
+			prev = next;
+		}
+		cur.subkeys.remove(prev).is_some()
 	}
 
 	pub fn set_value(&mut self, path: &str, name: &str, value: RegValue) -> bool {
-		let Some((hive, segments)) = normalize_registry_path(path) else {
+		let Some((hive, segments)) = parse_registry_path_borrowed(path) else {
 			return false;
 		};
-		let node = self.ensure_node_mut(hive, &segments);
-		let key = name.to_ascii_lowercase();
-		node.values.insert(key, (name.to_string(), value));
+		let node = self.ensure_node_mut(hive, segments);
+		if let Some(existing) = node.values.get_mut(name) {
+			if existing.0 != name {
+				existing.0.clear();
+				existing.0.push_str(name);
+			}
+			existing.1 = value;
+		} else {
+			node.values.insert(name.to_string(), (name.to_string(), value));
+		}
 		true
 	}
 
 	pub fn get_value(&self, path: &str, name: &str) -> Option<&RegValue> {
-		let (hive, segments) = normalize_registry_path(path)?;
-		let node = self.get_node(hive, &segments)?;
-		node.values.get(&name.to_ascii_lowercase()).map(|(_, v)| v)
+		let (hive, segments) = parse_registry_path_borrowed(path)?;
+		let node = self.get_node(hive, segments)?;
+		node.values.get(name).map(|(_, v)| v)
 	}
 
 	pub fn delete_value(&mut self, path: &str, name: &str) -> bool {
-		let Some((hive, segments)) = normalize_registry_path(path) else {
+		let Some((hive, segments)) = parse_registry_path_borrowed(path) else {
 			return false;
 		};
-		let Some(node) = self.get_node_mut(hive, &segments) else {
+		let Some(node) = self.get_node_mut(hive, segments) else {
 			return false;
 		};
-		node.values.remove(&name.to_ascii_lowercase()).is_some()
+		node.values.remove(name).is_some()
 	}
 
 	pub fn enum_subkeys(&self, path: &str) -> Option<Vec<String>> {
-		let (hive, segments) = normalize_registry_path(path)?;
-		let node = self.get_node(hive, &segments)?;
+		let (hive, segments) = parse_registry_path_borrowed(path)?;
+		let node = self.get_node(hive, segments)?;
 		Some(node.subkeys.values().map(|n| n.name.clone()).collect())
 	}
 
 	pub fn enum_values(&self, path: &str) -> Option<Vec<(String, RegValue)>> {
-		let (hive, segments) = normalize_registry_path(path)?;
-		let node = self.get_node(hive, &segments)?;
+		let (hive, segments) = parse_registry_path_borrowed(path)?;
+		let node = self.get_node(hive, segments)?;
 		Some(node.values.values().cloned().collect())
 	}
 
 	/// Exports one hive in standard Windows Registry Editor Version 5.00 text format.
 	pub fn export_reg(&self, hive: RegHive) -> String {
 		let mut out = String::from("Windows Registry Editor Version 5.00\r\n\r\n");
-		if let Some(root) = self.hives.get(&hive) {
-			fn walk(node: &RegKeyNode, prefix: &str, out: &mut String) {
-				if !node.values.is_empty() {
-					out.push('[');
-					out.push_str(prefix);
-					out.push_str("]\r\n");
-					for (name, val) in node.values.values() {
-						if name.is_empty() {
-							out.push_str("@=");
-						} else {
-							out.push('"');
-							out.push_str(&escape_reg_string(name));
-							out.push_str("\"=");
-						}
-						out.push_str(&val.format_reg());
-						out.push_str("\r\n");
+		let root = &self.hives[hive.index()];
+		fn walk(node: &RegKeyNode, prefix: &str, out: &mut String) {
+			if !node.values.is_empty() {
+				out.push('[');
+				out.push_str(prefix);
+				out.push_str("]\r\n");
+				let mut vals: Vec<&(String, RegValue)> = node.values.values().collect();
+				vals.sort_unstable_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+				for (name, val) in vals {
+					if name.is_empty() {
+						out.push_str("@=");
+					} else {
+						out.push('"');
+						out.push_str(&escape_reg_string(name));
+						out.push_str("\"=");
 					}
+					out.push_str(&val.format_reg());
 					out.push_str("\r\n");
 				}
-				for child in node.subkeys.values() {
-					let next = format!("{prefix}\\{}", child.name);
-					walk(child, &next, out);
-				}
+				out.push_str("\r\n");
 			}
-			walk(root, hive.full_name(), &mut out);
+			let mut children: Vec<&RegKeyNode> = node.subkeys.values().collect();
+			children.sort_unstable_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+			for child in children {
+				let next = format!("{prefix}\\{}", child.name);
+				walk(child, &next, out);
+			}
 		}
+		walk(root, hive.full_name(), &mut out);
 		out
 	}
 
@@ -545,5 +592,32 @@ mod tests {
 		assert!(reg2.get_value(p, "Dw").is_none());
 		assert!(reg2.delete_key(p));
 		assert!(!reg2.key_exists(p));
+	}
+
+	#[test]
+	fn bench_registry_10k_zero_alloc_lookups() {
+		extern crate std;
+		let reg = NtRegistry::new();
+		let queries = [
+			("\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "systemroot"),
+			("HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion", "ProductName"),
+			("HKEY_LOCAL_MACHINE\\software\\microsoft\\windows nt\\currentversion", "CurrentBuild"),
+			("\\registry\\machine\\Software\\Microsoft\\Windows NT\\CurrentVersion", "CurrentMajorVersionNumber"),
+		];
+		let t0 = std::time::Instant::now();
+		let mut found = 0usize;
+		for i in 0..10_000usize {
+			let (path, val) = queries[i & 3];
+			if reg.get_value(path, val).is_some() {
+				found += 1;
+			}
+		}
+		let dt = t0.elapsed();
+		assert_eq!(found, 10_000);
+		std::eprintln!(
+			"[bench] NtRegistry: 10,000 get_value lookups in {:?} ({:.2} M ops/s)",
+			dt,
+			10_000.0 / dt.as_secs_f64() / 1e6,
+		);
 	}
 }
