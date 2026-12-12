@@ -217,27 +217,47 @@ export function readNtfsVolume(read: SectorReader, partitionLba: number): NtfsVo
 
 	const rec0 = parseRecord(read(lbaOfLcn(mftLcn), sectorsPerRecord).slice(), 0);
 	if (!rec0) throw new Error('ntfs: unreadable $MFT record 0');
-	const mftRuns = rec0.runs.filter((r) => r[1] >= 0);
 	const parsed: ParsedRecord[] = [];
-	let index = 0;
 	const batchRecords = 256;
-	for (const [, lcn, len] of mftRuns) {
-		const runRecords = (len * clusterBytes) / recordBytes;
-		for (let r = 0; r < runRecords; r += batchRecords) {
-			const n = Math.min(batchRecords, runRecords - r);
-			const bytes = read(lbaOfLcn(lcn) + r * sectorsPerRecord, n * sectorsPerRecord);
-			for (let i = 0; i < n; i++) {
-				const rec = bytes.slice(i * recordBytes, (i + 1) * recordBytes);
-				const p = parseRecord(rec, index + i);
-				if (p && p.inUse) parsed.push(p);
+	const readRuns = (runs: [number, number, number][]): void => {
+		for (const [vcn, lcn, len] of runs) {
+			if (lcn < 0) continue;
+			const index = (vcn * clusterBytes) / recordBytes;
+			const runRecords = (len * clusterBytes) / recordBytes;
+			for (let r = 0; r < runRecords; r += batchRecords) {
+				const n = Math.min(batchRecords, runRecords - r);
+				const bytes = read(lbaOfLcn(lcn) + r * sectorsPerRecord, n * sectorsPerRecord);
+				for (let i = 0; i < n; i++) {
+					const rec = bytes.slice(i * recordBytes, (i + 1) * recordBytes);
+					const p = parseRecord(rec, index + r + i);
+					if (p && p.inUse) parsed.push(p);
+				}
 			}
 		}
-		index += runRecords;
+	};
+	readRuns(rec0.runs);
+	// a fragmented $MFT keeps the runs past its first ones in extension records (base reference 0,
+	// no $FILE_NAME), which record 0 names through an $ATTRIBUTE_LIST; without them the scan
+	// stopped at the first fragment (256 of about 3,500 files on the XP image)
+	const isMftExtension = (p: ParsedRecord): boolean => p.record !== 0 && p.base === 0 && p.name === null && p.runs.length > 0 && p.runs[0][0] > 0;
+	const known = new Set(rec0.runs.map((r) => r[0]));
+	for (let pass = 0; pass < 8; pass++) {
+		const extra: [number, number, number][] = [];
+		for (const p of parsed) {
+			if (!isMftExtension(p)) continue;
+			for (const r of p.runs) {
+				if (known.has(r[0])) continue;
+				known.add(r[0]);
+				extra.push(r);
+			}
+		}
+		if (extra.length === 0) break;
+		readRuns(extra);
 	}
 
 	const files = new Map<number, NtfsFile>();
 	for (const p of parsed) {
-		if (p.base !== 0) continue;
+		if (p.base !== 0 || isMftExtension(p)) continue;
 		files.set(p.record, {
 			record: p.record,
 			parent: p.parent,

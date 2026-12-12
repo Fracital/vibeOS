@@ -127,6 +127,28 @@ export class RegistryHive {
 		return out;
 	}
 
+	// raw data of a value (REG_SZ is UTF-16LE with its NUL); null when the key or value is missing.
+	// Data past 16 KiB sits in a big-data (db) list that this reader does not follow.
+	getValueData(keyPath: string, valueName: string): { type: number; data: Uint8Array } | null {
+		const key = this.findKey(keyPath);
+		if (key === null) return null;
+		const v = this.values(key).find((x) => x.name.toLowerCase() === valueName.toLowerCase());
+		if (!v) return null;
+		const vk = this.payload(v.cell);
+		if (v.inline) return { type: v.type, data: this.bytes.slice(vk + 8, vk + 8 + Math.min(4, v.size)) };
+		if (v.size > 16344) return null;
+		const at = this.payload(u32(this.bytes, vk + 8));
+		return { type: v.type, data: this.bytes.slice(at, at + v.size) };
+	}
+
+	getString(keyPath: string, valueName: string): string | null {
+		const v = this.getValueData(keyPath, valueName);
+		if (!v || (v.type !== 1 && v.type !== 2 && v.type !== 7)) return null;
+		let s = '';
+		for (let i = 0; i + 1 < v.data.length; i += 2) s += String.fromCharCode(u16(v.data, i));
+		return s.replace(/\0+$/, '').replace(/\0/g, '|');
+	}
+
 	getDword(keyPath: string, valueName: string): number | null {
 		const key = this.findKey(keyPath);
 		if (key === null) return null;
