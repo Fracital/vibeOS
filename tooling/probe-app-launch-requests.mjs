@@ -117,6 +117,34 @@ async function launchOnce(page, appId, net) {
 }
 
 const browserResults = [];
+// merges the traced launches into the trace file; called after every app, so a long
+// catalog run keeps what it has if it stops early
+function writeTraces(results) {
+	if (!tracePath) return;
+	const file = existsSync(tracePath) ? JSON.parse(readFileSync(tracePath, 'utf8')) : { schemaVersion: 1, launches: {} };
+	for (const r of results) {
+		const t = r.cold?.traced;
+		if (!t) continue;
+		// a launch that shows no window in the time limit still keeps what it fetched
+		if (r.cold.ttfwMs === null) console.log(`${r.appId}: no first window, keeping what it fetched in ${timeoutMs} ms`);
+		for (const [key, rec] of Object.entries(t.records)) {
+			const uniq = (list, f) => [...new Map(list.map((x) => [f(x), x])).values()];
+			const prev = traceAdd ? file.launches[key] : null;
+			// extraUrls: fetched past a built bundle, kept by the builder as they are
+			file.launches[key] = {
+				appId: r.appId,
+				bins: uniq([...(prev?.bins ?? []), ...rec.bins], (b) => `${b.osId}:${b.name.toLowerCase()}:${b.preferArch ?? ''}`),
+				urls: traceAdd ? (prev?.urls ?? []) : uniq(rec.urls, (u) => u),
+				extraUrls: uniq([...(prev?.extraUrls ?? []), ...(traceAdd ? rec.urls : [])], (u) => u),
+			};
+		}
+	}
+	file.generatedAt = new Date().toISOString();
+	file.launches = Object.fromEntries(Object.entries(file.launches).sort(([a], [b]) => a.localeCompare(b)));
+	writeFileSync(tracePath, JSON.stringify(file, null, '\t') + '\n');
+	for (const r of results) delete r.cold?.traced;
+}
+
 for (const appId of apps) {
 	const browser = await launchBrowser(cdpPort, 'app-launch');
 	const net = [];
@@ -168,32 +196,9 @@ for (const appId of apps) {
 	}
 	await browser.close();
 	browserResults.push(out);
+	writeTraces([out]);
 	const fmt = (r) => (r ? `${r.ttfwMs ?? 'none'} ms, app ${r.appNetworkRequests} req ${(r.appBytes / 1024).toFixed(0)} KiB, all ${r.networkRequests} net + ${r.cachedRequests} cached data req, ${(r.bytes / 1024).toFixed(0)} KiB, ${r.moduleRequests} module req${r.error ? ` (${r.error})` : ''}` : '-');
 	console.log(`${appId.padEnd(18)} cold ${fmt(out.cold)} | warm ${fmt(out.warm)}${out.error ? ` | ERROR ${out.error}` : ''}`);
-}
-if (tracePath) {
-	const file = existsSync(tracePath) ? JSON.parse(readFileSync(tracePath, 'utf8')) : { schemaVersion: 1, launches: {} };
-	for (const r of browserResults) {
-		const t = r.cold?.traced;
-		if (!t) continue;
-		// a launch that shows no window in the time limit still keeps what it fetched
-		if (r.cold.ttfwMs === null) console.log(`${r.appId}: no first window, keeping what it fetched in ${timeoutMs} ms`);
-		for (const [key, rec] of Object.entries(t.records)) {
-			const uniq = (list, f) => [...new Map(list.map((x) => [f(x), x])).values()];
-			const prev = traceAdd ? file.launches[key] : null;
-			// extraUrls: fetched past a built bundle, kept by the builder as they are
-			file.launches[key] = {
-				appId: r.appId,
-				bins: uniq([...(prev?.bins ?? []), ...rec.bins], (b) => `${b.osId}:${b.name.toLowerCase()}:${b.preferArch ?? ''}`),
-				urls: traceAdd ? (prev?.urls ?? []) : uniq(rec.urls, (u) => u),
-				extraUrls: uniq([...(prev?.extraUrls ?? []), ...(traceAdd ? rec.urls : [])], (u) => u),
-			};
-		}
-	}
-	file.generatedAt = new Date().toISOString();
-	file.launches = Object.fromEntries(Object.entries(file.launches).sort(([a], [b]) => a.localeCompare(b)));
-	writeFileSync(tracePath, JSON.stringify(file, null, '\t') + '\n');
-	for (const r of browserResults) delete r.cold?.traced;
 }
 const jsonPath = argValue('json', '');
 if (jsonPath) writeFileSync(jsonPath, JSON.stringify(browserResults, null, 1));

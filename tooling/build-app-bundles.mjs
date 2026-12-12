@@ -338,6 +338,19 @@ async function collectEntries(key, launch) {
 			}
 		}
 	}
+	// a program pack the launch reads (programs/desk-cpl.vpack.br for the desktop's Display
+	// applet): the PE files a bundled release catalog places in it get their AOT modules too
+	const packUrls = new Set(urls.filter((u) => /\.vpack\.br$/.test(u)));
+	for (const u of urls.filter((x) => /\/catalog\.json\.br$/.test(x))) {
+		try {
+			const catalog = JSON.parse(brotliDecompressSync(await fetchBody(u)).toString('utf8'));
+			for (const e of catalog.entries ?? []) {
+				if (packUrls.has(e.packUrl) && e.sha256 && /^(x86|x64)$/.test(e.arch ?? '')) peShas.add(e.sha256);
+			}
+		} catch {
+			// not a release catalog
+		}
+	}
 	for (const sha of peShas) {
 		for (const { url, body } of await aotFilesFor(sha)) {
 			const id = `aot:${url}`;
