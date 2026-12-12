@@ -200,8 +200,8 @@ export function discoverBootStartDrivers(systemHiveBytes: Uint8Array): NtDirectB
 	const selectKey = findChild(root, 'Select');
 	if (selectKey) {
 		const curVal = findVal(selectKey, 'Current');
-		if (curVal && typeof curVal.data === 'number' && curVal.data >= 1 && curVal.data <= 999) {
-			currentSet = curVal.data;
+		if (curVal && curVal.value.type === 4 && curVal.value.data >= 1 && curVal.value.data <= 999) {
+			currentSet = curVal.value.data as number;
 		}
 	}
 
@@ -213,8 +213,8 @@ export function discoverBootStartDrivers(systemHiveBytes: Uint8Array): NtDirectB
 	const controlKey = findChild(csKey, 'Control');
 	const sgoKey = controlKey ? findChild(controlKey, 'ServiceGroupOrder') : null;
 	const listVal = sgoKey ? findVal(sgoKey, 'List') : null;
-	if (listVal && Array.isArray(listVal.data)) {
-		listVal.data.forEach((g, idx) => {
+	if (listVal && 'data' in listVal.value && Array.isArray(listVal.value.data)) {
+		(listVal.value.data as string[]).forEach((g, idx) => {
 			if (typeof g === 'string' && g.length > 0) {
 				groupOrder.set(g.toLowerCase(), idx);
 			}
@@ -227,16 +227,16 @@ export function discoverBootStartDrivers(systemHiveBytes: Uint8Array): NtDirectB
 	const drivers: NtDirectBootDriverSpec[] = [];
 	for (const svc of servicesKey.subkeys) {
 		const startVal = findVal(svc, 'Start');
-		if (!startVal || startVal.data !== 0) continue; // 0 = SERVICE_BOOT_START
+		if (!startVal || startVal.value.type !== 4 || startVal.value.data !== 0) continue; // REG_DWORD, SERVICE_BOOT_START // 0 = SERVICE_BOOT_START
 		const imageVal = findVal(svc, 'ImagePath');
 		const groupVal = findVal(svc, 'Group');
 		const tagVal = findVal(svc, 'Tag');
 		const imagePath =
-			imageVal && typeof imageVal.data === 'string' && imageVal.data.length > 0
-				? imageVal.data
+			imageVal && imageVal.value.type === 1 && typeof imageVal.value.data === 'string' && imageVal.value.data.length > 0
+				? imageVal.value.data
 				: `System32\\Drivers\\${svc.name}.sys`;
-		const group = groupVal && typeof groupVal.data === 'string' ? groupVal.data : '';
-		const tag = tagVal && typeof tagVal.data === 'number' ? tagVal.data >>> 0 : 0xffffffff;
+		const group = groupVal && 'data' in groupVal.value && typeof groupVal.value.data === 'string' ? groupVal.value.data : '';
+		const tag = tagVal && 'data' in tagVal.value && typeof tagVal.value.data === 'number' ? (tagVal.value.data as number) >>> 0 : 0xffffffff;
 		drivers.push({
 			serviceName: svc.name,
 			imagePath,
