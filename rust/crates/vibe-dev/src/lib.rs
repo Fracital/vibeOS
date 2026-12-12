@@ -14,6 +14,7 @@ pub mod display;
 pub mod dma;
 pub mod dos_extenders;
 pub mod dos_kernel;
+pub mod guest_windows;
 pub mod hpet;
 pub mod hyperv;
 pub mod ide;
