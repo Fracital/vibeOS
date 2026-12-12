@@ -8,7 +8,7 @@
 // fail closed.
 import { createHash } from 'node:crypto';
 
-export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v10-host-binary-spawn-dpm-npm-cli';
+export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v11-host-binary-spawn-dpm-npm-cli-vlan-listen';
 // The @nightnetwork/dpm version npm --version reports; stage-dusk refuses an
 // installed dpm of any other version.
 export const DPM_VERSION = '1.0.0';
@@ -175,6 +175,12 @@ export const patchDuskBackend = (source) => {
 	// new Worker(file) from worker_threads loads its file the same way.
 	replace('              body = `(new Function(__fs.readFile(${JSON.stringify(filename)})))();`;',
 		'              body = `(new Function(__fs.readFile(${JSON.stringify(filename)}).replace(/^\\\\uFEFF?(?:#![^\\\\n]*)?/, "")))();`;');
+	// net.listen(port) binds 0.0.0.0, and Dusk only hands a named address to the host relay. vibeOS's
+	// relay is the vLAN (src/dom/duskVlanRelay.ts): a wildcard bind must listen on the vLAN address
+	// too, so a Node server started with listen(3000) is reachable by other vibeOS members. Loopback
+	// binds stay in the page.
+	replace('          const relayEligible = this.relay && boundHost !== "0.0.0.0" && boundHost !== "127.0.0.1" && boundHost !== "localhost" && boundHost !== "::1";',
+		'          const relayEligible = this.relay && boundHost !== "127.0.0.1" && boundHost !== "localhost" && boundHost !== "::1";');
 
 	if (patched.length > 25 * 1024 * 1024 || patched === source)
 		throw Error('Patched Dusk bundle failed safety checks.');

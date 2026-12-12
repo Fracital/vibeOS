@@ -812,6 +812,14 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		net: makeNetworking() as never,
 	});
 	const manager = runtime.processManager;
+	// Node servers (net.createServer().listen) also listen on the vLAN address through the relay
+	if (typeof document !== 'undefined') {
+		void Promise.all([import('./duskVlanRelay'), import('../nt/x86hle/wispStream')]).then(([relay, wisp]) => {
+			(manager as unknown as { setRelay?: (r: unknown) => void }).setRelay?.(
+				relay.createDuskVlanRelay((proto, port, onAccept) => wisp.hostMux().vlanListen(proto, port, onAccept)),
+			);
+		});
+	}
 	const fs = (manager as unknown as { fs?: FSBackend }).fs;
 	if (!fs) throw Error('Dusk booted without a filesystem backend');
 	const vfs = installGuestVfs(manager, fs, persistent);

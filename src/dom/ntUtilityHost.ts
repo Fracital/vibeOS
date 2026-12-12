@@ -282,7 +282,7 @@ export function openNtCommandPrompt(ctx: NtUtilityContext, argsString = ''): Des
 			let historyIndex = 0;
 
 			const write = (text: string): void => {
-				output.textContent += text.replace(/\r\n/g, '\n');
+				appendVtText(output, text.replace(/\r\n/g, '\n'));
 				root.scrollTop = root.scrollHeight;
 			};
 			const updatePrompt = (): void => {
@@ -376,6 +376,7 @@ export function openNtCommandPrompt(ctx: NtUtilityContext, argsString = ''): Des
 					cwd: info.cwd,
 					host: { osName: info.osName, osVersion: info.osVersion, osBuild: info.osBuild },
 					onLaunchApp: (target, args) => ctx.launch(target, args.join(' ')),
+					vt: true,
 				});
 				if (!switches.initial) write(`${info.banner}\n\n`);
 				if (switches.initial) {
@@ -400,6 +401,51 @@ export function openNtCommandPrompt(ctx: NtUtilityContext, argsString = ''): Des
 			};
 		},
 	});
+}
+
+// the 16 console colours of the Windows 10 Campbell scheme, for SGR 30-37 and 90-97
+const VT_COLORS = ['#0c0c0c', '#c50f1f', '#13a10e', '#c19c00', '#0037da', '#881798', '#3a96dd', '#cccccc', '#767676', '#e74856', '#16c60c', '#f9f1a5', '#3b78ff', '#b4009e', '#61d6d6', '#f2f2f2'];
+
+// appends text to the console, turning SGR colour sequences (ESC [ n m) into coloured spans; any
+// other escape is dropped instead of printed
+function appendVtText(output: HTMLElement, text: string): void {
+	if (!text.includes('\x1b')) {
+		output.append(text);
+		return;
+	}
+	let color = '';
+	let bold = false;
+	const re = /\x1b\[([0-9;]*)([A-Za-z])/g;
+	let last = 0;
+	const flush = (chunk: string): void => {
+		if (!chunk) return;
+		if (!color && !bold) {
+			output.append(chunk);
+			return;
+		}
+		const span = document.createElement('span');
+		span.textContent = chunk;
+		if (color) span.style.color = color;
+		if (bold) span.style.fontWeight = 'bold';
+		output.append(span);
+	};
+	for (let m = re.exec(text); m; m = re.exec(text)) {
+		flush(text.slice(last, m.index));
+		last = re.lastIndex;
+		if (m[2] !== 'm') continue;
+		for (const part of (m[1] || '0').split(';')) {
+			const n = Number(part);
+			if (n === 0) {
+				color = '';
+				bold = false;
+			} else if (n === 1) bold = true;
+			else if (n === 22) bold = false;
+			else if (n === 39) color = '';
+			else if (n >= 30 && n <= 37) color = VT_COLORS[n - 30];
+			else if (n >= 90 && n <= 97) color = VT_COLORS[n - 90 + 8];
+		}
+	}
+	flush(text.slice(last));
 }
 
 function splitCommand(commandLine: string): { target: string; rest: string } {

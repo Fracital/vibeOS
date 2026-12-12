@@ -21,6 +21,8 @@ import {
 	prefetchDefaultWallpaper,
 	readBuiltinWallpaperBytes,
 } from './builtinWallpapers.mjs';
+import { getNetworkState } from './networkState';
+import { procNetFiles, sysClassNet } from '../userland/net-tools/netinfo';
 import type { FSBackend, ProcessManager } from '@nightnetwork/dusk';
 import {
 	fsError,
@@ -186,7 +188,7 @@ const sysTree = (): Record<string, string | null> => {
 		'/sys/kernel/vibeos_runtime': 'browser-worker\n',
 		'/sys/power': null,
 	};
-	return {...tree,...blockSnapshot().sys};
+	return {...tree,...sysClassNet(getNetworkState()),...blockSnapshot().sys};
 };
 
 export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, persistent: GuestFsBackend): GuestVfs => {
@@ -498,12 +500,16 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		version: () => 'vibeOS version 0.1.0 (browser worker userspace, not a Linux kernel) #1\n',
 	});
 	const procSys: Record<string, () => string> = {
-		'/proc/sys/kernel/hostname': () => 'vibeos\n',
+		'/proc/sys/kernel/hostname': () => getNetworkState().hostname + '\n',
 		'/proc/sys/kernel/ostype': () => 'vibeOS\n',
 		'/proc/sys/kernel/osrelease': () => '0.1.0\n',
 		'/proc/sys/kernel/pid_max': () => '4194304\n',
 	};
-	const procDirs = new Set(['/proc', '/proc/sys', '/proc/sys/kernel']);
+	const procDirs = new Set(['/proc', '/proc/sys', '/proc/sys/kernel', '/proc/net']);
+	// /proc/net/{dev,route,if_inet6,arp,tcp,udp,...} from the page network state (src/dom/networkState.ts)
+	const procNet = procNetFiles(getNetworkState);
+	const procNetOf = (path: string): (() => string) | undefined =>
+		path.startsWith('/proc/net/') && Object.hasOwn(procNet, path.slice('/proc/net/'.length)) ? procNet[path.slice('/proc/net/'.length)] : undefined;
 	const pidFiles: Record<string, (pid: number, caller?: FSCaller) => string> = {
 		cmdline: (pid) => {
 			const record = manager.getProcessRecord(pid);
@@ -651,6 +657,8 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		const top = procTop()[path.slice('/proc/'.length)];
 		if (top) return top();
 		if (procSys[path]) return procSys[path]();
+		const net = procNetOf(path);
+		if (net) return net();
 		const entry = procPid(path);
 		const file = entry && pidFiles[entry.rest];
 		if (file) return file(entry.pid, caller);
@@ -663,7 +671,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		if (path === '/proc/self' && callerPid(caller) > 0)
 			return synthetic(path, S_IFLNK, 0o777, String(callerPid(caller)).length);
 		if (path === '/proc/mounts') return synthetic(path, S_IFLNK, 0o777, 11);
-		if (procTop()[path.slice('/proc/'.length)] || procSys[path]) return synthetic(path, S_IFREG, 0o444);
+		if (procTop()[path.slice('/proc/'.length)] || procSys[path] || procNetOf(path)) return synthetic(path, S_IFREG, 0o444);
 		const entry = procPid(path);
 		if (entry && entry.rest === '') return synthetic(path, S_IFDIR, 0o555, 0, 0, GUEST_UID);
 		if (entry && (entry.rest === 'cwd' || entry.rest === 'exe'))
@@ -678,11 +686,12 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				...manager.activePids().map(String),
 				...listHostProcesses().map((host) => String(host.pid)),
 			]);
-			return [...Object.keys(procTop()), 'self', 'sys', ...pids].sort((a, b) =>
+			return [...Object.keys(procTop()), 'net', 'self', 'sys', ...pids].sort((a, b) =>
 				a.localeCompare(b, 'en', { numeric: true })
 			);
 		}
 		if (path === '/proc/sys') return ['kernel'];
+		if (path === '/proc/net') return Object.keys(procNet).sort();
 		if (path === '/proc/sys/kernel') return Object.keys(procSys).map(baseOf).sort();
 		const entry = procPid(path);
 		if (entry && entry.rest === '') return [...Object.keys(pidFiles), 'cwd', 'exe'].sort();

@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { Script, runInNewContext } from 'node:vm';
 
-export const PATCH_REVISION = 'node-path-posix-join-v2+posix-metadata-signals-stdin-v4+bom-hashbang-import-cwd-v2';
+export const PATCH_REVISION = 'node-path-posix-join-v2+posix-metadata-signals-stdin-v4+bom-hashbang-import-cwd-v2+listen-port-string-v1';
 export const WORLD_CHUNK = 'world-BkznAZzk.js';
 const expectedSha256 = '9c6d6301de57a651397d32fb1364e58a60150b8e5482475eb7fa3e23d4450aed';
 const oldJoin = String.raw`join=(...paths)=>paths.filter(Boolean).map((p,i)=>i===0?p.replace(/\\/+$/,""):p.replace(/^\\/+|\\/+$/g,"")).join("/")`;
@@ -14,6 +14,12 @@ const replacement = String.raw`join=(...paths)=>{for(let p of paths)if(typeof p!
 // IPC (src/dom/guestVfs.ts, src/dom/jobControl.ts). The guest source is a
 // single-quoted string literal, so replacements contain no quote or backslash.
 const metadataPatches = [
+	// net.Server.listen took a numeric string (listen(process.env.PORT), Express apps) as the host
+	// and bound port 0; Node reads it as the port
+	[
+		'typeof a=="number"?port=a:typeof a=="string"?host=a:',
+		'typeof a==typeof 0?port=a:typeof a==typeof host?(String(Number(a))===a&&+a>=0&&+a<65536?port=+a:host=a):',
+	],
 	[
 		'makeFallbackReadable=()=>{let stream=new EventEmitter;return stream.read=()=>{try{let v=__call3("proc.readStdin");return v===null?null:new Uint8Array(v)}catch{return null}},stream.resume=()=>stream,stream.pause=()=>stream,stream}',
 		'makeFallbackReadable=()=>{let stream=new ReadStream(0);stream.isTTY=!1;return stream}',

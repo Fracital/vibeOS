@@ -14,6 +14,16 @@ import {
 	ServiceType,
 } from './services';
 import type { NtFsLike, NtProcessRecord, RegValue } from './types';
+import {
+	getNetworkState,
+	hasVlanController,
+	ipToString,
+	linkLocalFromMac,
+	prefixMask,
+	requestVlan,
+	vlanIsUp,
+	vlanMac,
+} from '../dom/networkState';
 import { RegValueType } from './types';
 
 export interface CmdFsEntry {
@@ -72,7 +82,44 @@ export interface CmdProcessorOptions {
 	env?: Record<string, string>;
 	host?: CmdHostConfig;
 	onLaunchApp?: (target: string, args: string[]) => Promise<boolean> | boolean;
+	// the console renders VT colour (SGR) sequences; off for tests and plain-text hosts
+	vt?: boolean;
 }
+
+const IPCONFIG_USAGE = [
+	'',
+	'USAGE:',
+	'    ipconfig [/allcompartments] [/? | /all |',
+	'                                 /renew [adapter] | /release [adapter] |',
+	'                                 /renew6 [adapter] | /release6 [adapter] |',
+	'                                 /flushdns | /displaydns | /registerdns ]',
+	'',
+	'where',
+	'    adapter             Connection name',
+	'                       (wildcard characters * and ? allowed, see examples)',
+	'',
+	'    Options:',
+	'       /?               Display this help message',
+	'       /all             Display full configuration information.',
+	'       /release         Release the IPv4 address for the specified adapter.',
+	'       /release6        Release the IPv6 address for the specified adapter.',
+	'       /renew           Renew the IPv4 address for the specified adapter.',
+	'       /renew6          Renew the IPv6 address for the specified adapter.',
+	'       /flushdns        Purges the DNS Resolver cache.',
+	'       /registerdns     Refreshes all DHCP leases and re-registers DNS names',
+	'       /displaydns      Display the contents of the DNS Resolver Cache.',
+	'',
+	'The default is to display only the IP address, subnet mask and',
+	'default gateway for each adapter bound to TCP/IP.',
+	'',
+	'Examples:',
+	'    > ipconfig                       ... Show information',
+	'    > ipconfig /all                  ... Show detailed information',
+	'    > ipconfig /renew                ... renew all adapters',
+	'    > ipconfig /renew vLAN           ... renew the vLAN adapter: a new ASSIGN from the relay',
+	'    > ipconfig /release vLAN         ... leave the virtual LAN',
+	'',
+].join('\r\n');
 
 export interface CmdExecutionResult {
 	stdout: string;
@@ -892,6 +939,7 @@ export class CmdProcessor {
 	private readonly registry: NtRegistry;
 	private readonly host: Required<Omit<CmdHostConfig, 'now'>> & { now: () => Date };
 	private readonly onLaunchApp?: (target: string, args: string[]) => Promise<boolean> | boolean;
+	private readonly vt: boolean;
 	private readonly env = new Map<string, { name: string; value: string }>();
 
 	private cwd: string;
@@ -904,6 +952,7 @@ export class CmdProcessor {
 		this.scm = options.scm ?? new ServiceControlManager({ era: 'win10' });
 		this.registry = options.registry ?? new NtRegistry();
 		this.onLaunchApp = options.onLaunchApp;
+		this.vt = options.vt ?? false;
 
 		const h = options.host ?? {};
 		this.host = {
@@ -1447,6 +1496,8 @@ export class CmdProcessor {
 		for (let i = 0; i < pipeline.commands.length; i++) {
 			const cmd = pipeline.commands[i];
 			const res = await this.executeSimpleCommand(cmd, stdin, batchArgs);
+			// colour is for the console only: a pipe or a file gets the text alone
+			if (this.vt && (cmd.redirection || i < pipeline.commands.length - 1)) res.stdout = res.stdout.replace(/\x1b\[[0-9;]*m/g, '');
 			stderr += res.stderr;
 			if (res.cleared) cleared = true;
 
@@ -1528,9 +1579,21 @@ export class CmdProcessor {
 					cleared: false,
 					exited: false,
 				};
-			case 'hostname':
+			case 'hostname': {
+				// hostname.exe takes no arguments: it answers these two lines, as on Windows
+				if (args.length > 0) {
+					this.errorLevel = 1;
+					const msg = args[0].startsWith('-') ? `hostname ${args[0]} is not supported.` : 'sethostname: Use the Network Control Panel Applet to set hostname.';
+					return { stdout: '', stderr: `${msg}\r\n`, cleared: false, exited: false };
+				}
 				this.errorLevel = 0;
-				return { stdout: `${this.host.computerName}\r\n`, stderr: '', cleared: false, exited: false };
+				const name = this.registry.queryString(
+					'HKLM\\System\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName',
+					'ComputerName',
+					this.registry.queryString('HKLM\\System\\CurrentControlSet\\Control\\ComputerName\\ComputerName', 'ComputerName', this.host.computerName),
+				);
+				return { stdout: `${name}\r\n`, stderr: '', cleared: false, exited: false };
+			}
 			case 'date':
 				this.errorLevel = 0;
 				return { stdout: `The current date is: ${this.formatDate()}\r\n`, stderr: '', cleared: false, exited: false };
@@ -2532,41 +2595,154 @@ export class CmdProcessor {
 		return { stdout: '', stderr: `ERROR: Invalid REG operation "${op}".\r\n`, cleared: false, exited: false };
 	}
 
-	private cmdIpconfig(args: string[]): { stdout: string; stderr: string; cleared: boolean; exited: boolean } {
-		const showAll = args.some((a) => a.toLowerCase() === '/all');
-		const lines = [
-			'',
-			'Windows IP Configuration',
-			'',
-		];
-		if (showAll) {
+	// ipconfig with the two adapters every vibeOS session has: Ethernet0 (the NIC behind the Wisp
+	// relay) and vLAN (the address the relay's virtual LAN assigned this page). Layout follows the
+	// Windows 10 resource strings: three spaces, the label, alternating " ." leaders with the dots
+	// on odd columns, and the colon at column 37. With vt on, headers are bright white and values
+	// bright, as a Windows Terminal theme shows them; pipes and redirects get plain text
+	private async cmdIpconfig(args: string[]): Promise<{ stdout: string; stderr: string; cleared: boolean; exited: boolean }> {
+		const opts = args.map((a) => a.toLowerCase());
+		const op = opts.find((a) => a.startsWith('/') || a.startsWith('-'))?.replace(/^-/, '/') ?? '';
+		const target = args.find((a) => !a.startsWith('/') && !a.startsWith('-'))?.toLowerCase() ?? '';
+		const wantsVlan = target === '' || target === '*' || 'vlan'.startsWith(target.replace(/\*/g, '')) || target.includes('vlan');
+		const ok = (stdout: string): { stdout: string; stderr: string; cleared: boolean; exited: boolean } => {
+			this.errorLevel = 0;
+			return { stdout, stderr: '', cleared: false, exited: false };
+		};
+		if (op === '/?' || op === '/help') return ok(IPCONFIG_USAGE);
+		if (op === '/flushdns') {
+			return ok('\r\nWindows IP Configuration\r\n\r\nSuccessfully flushed the DNS Resolver Cache.\r\n');
+		}
+		if (op === '/registerdns') {
+			return ok('\r\nWindows IP Configuration\r\n\r\nRegistration of the DNS resource records for all adapters of this computer has been initiated. Any errors will be reported in the Event Viewer in 15 minutes.\r\n');
+		}
+		if (op === '/displaydns') return ok('\r\nWindows IP Configuration\r\n\r\n');
+		const known = ['', '/all', '/release', '/renew', '/release6', '/renew6', '/allcompartments'];
+		if (!known.includes(op)) {
+			this.errorLevel = 1;
+			return { stdout: `\r\nError: unrecognized or incomplete command line.\r\n${IPCONFIG_USAGE}`, stderr: '', cleared: false, exited: false };
+		}
+		if (op === '/release6' || op === '/renew6') {
+			// no IPv6 stack behind the relay: Windows says the same for an adapter without one
+			this.errorLevel = 1;
+			return { stdout: '\r\nWindows IP Configuration\r\n\r\nThe operation failed as no adapter is in the state permissible for\r\nthis operation.\r\n', stderr: '', cleared: false, exited: false };
+		}
+		if ((op === '/release' || op === '/renew') && target && !wantsVlan && !'ethernet0'.startsWith(target.replace(/\*/g, ''))) {
+			this.errorLevel = 1;
+			return { stdout: `\r\nWindows IP Configuration\r\n\r\nThe operation failed as no adapter is in the state permissible for\r\nthis operation.\r\n`, stderr: '', cleared: false, exited: false };
+		}
+		if (op === '/release' && wantsVlan) await requestVlan('release');
+		else if (op === '/renew' && wantsVlan) await requestVlan('renew');
+		else if (op !== '/release' && hasVlanController() && !getNetworkState().vlan) await requestVlan('ensure', 1500);
+
+		const all = op === '/all';
+		const s = getNetworkState();
+		const vlan = s.vlan ?? s.vmVlan;
+		const vt = this.vt;
+		const hi = (t: string): string => (vt ? `\x1b[97m${t}\x1b[0m` : t);
+		const val = (t: string): string => (vt && t ? `\x1b[96m${t}\x1b[0m` : t);
+		const warn = (t: string): string => (vt ? `\x1b[93m${t}\x1b[0m` : t);
+		const row = (label: string, value: string, plain = false): string => {
+			let line = '   ' + label;
+			for (let col = line.length; col < 36; col++) line += col % 2 === 1 ? '.' : ' ';
+			return `${line} : ${plain ? value : val(value)}`;
+		};
+		const dashMac = (mac: string): string => mac.replace(/:/g, '-').toUpperCase();
+		const now = this.host.now();
+		const lease = (d: Date): string =>
+			d.toLocaleString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }).replace(' at ', ' ');
+		const ethIp = s.eth.ip || this.host.ipAddress;
+		const ethMask = s.eth.mask || this.host.subnetMask;
+		const ethMac = s.eth.mac ? dashMac(s.eth.mac) : this.host.macAddress;
+		const ethLink = linkLocalFromMac(s.eth.mac || this.host.macAddress.replace(/-/g, ':')).text;
+
+		const lines: string[] = ['', hi('Windows IP Configuration'), ''];
+		if (all) {
 			lines.push(
-				`   Host Name . . . . . . . . . . . . : ${this.host.computerName}`,
-				'   Primary Dns Suffix  . . . . . . . : ',
-				'   Node Type . . . . . . . . . . . . : Hybrid',
-				'   IP Routing Enabled. . . . . . . . : No',
+				row('Host Name', this.host.computerName),
+				row('Primary Dns Suffix  ', ''),
+				row('Node Type', 'Hybrid'),
+				row('IP Routing Enabled', 'No'),
+				row('WINS Proxy Enabled', 'No'),
 				'',
 			);
 		}
-		lines.push('Ethernet adapter Ethernet0:', '');
-		if (showAll) {
+
+		lines.push(hi('Ethernet adapter Ethernet0:'), '');
+		lines.push(row('Connection-specific DNS Suffix  ', 'local'));
+		if (all) {
 			lines.push(
-				'   Description . . . . . . . . . . . : NE2000 Compatible PCI Ethernet Adapter',
-				`   Physical Address. . . . . . . . . : ${this.host.macAddress}`,
-				'   DHCP Enabled. . . . . . . . . . . : Yes',
+				row('Description', 'NE2000 Compatible PCI Ethernet Adapter'),
+				row('Physical Address', ethMac),
+				row('DHCP Enabled', 'Yes'),
+				row('Autoconfiguration Enabled ', 'Yes'),
 			);
 		}
-		lines.push(
-			'   Connection-specific DNS Suffix  . : local',
-			`   IPv4 Address. . . . . . . . . . . : ${this.host.ipAddress}`,
-			`   Subnet Mask . . . . . . . . . . . : ${this.host.subnetMask}`,
-			`   Default Gateway . . . . . . . . . : ${this.host.gateway}`,
-		);
-		if (showAll) {
-			lines.push(`   DNS Servers . . . . . . . . . . . : ${this.host.dnsServer}`);
+		lines.push(row('Link-local IPv6 Address ', `${ethLink}%2${all ? '(Preferred) ' : ''}`));
+		lines.push(row('IPv4 Address', `${ethIp}${all ? '(Preferred) ' : ''}`));
+		lines.push(row('Subnet Mask', ethMask));
+		if (all) {
+			lines.push(row('Lease Obtained', lease(new Date(now.getTime() - 3600_000))), row('Lease Expires', lease(new Date(now.getTime() + 86400_000))));
 		}
-		this.errorLevel = 0;
-		return { stdout: lines.join('\r\n') + '\r\n', stderr: '', cleared: false, exited: false };
+		lines.push(row('Default Gateway', s.eth.gateway || this.host.gateway));
+		if (all) {
+			lines.push(
+				row('DHCP Server', s.eth.gateway || this.host.gateway),
+				row('DHCPv6 IAID', '50331648'),
+				row('DHCPv6 Client DUID', `00-01-00-01-2C-5A-10-00-${ethMac}`),
+				row('DNS Servers', s.eth.dns || this.host.dnsServer),
+				row('NetBIOS over Tcpip', 'Enabled'),
+			);
+		}
+
+		lines.push('', hi('Ethernet adapter vLAN:'), '');
+		const vlanError = vlan?.lastError ?? '';
+		if (!vlanIsUp(vlan)) {
+			lines.push(row('Media State', warn('Media disconnected'), true));
+			lines.push(row('Connection-specific DNS Suffix  ', ''));
+			if (all) {
+				lines.push(
+					row('Description', 'vibeOS Virtual LAN Adapter'),
+					row('Physical Address', vlan ? dashMac(vlanMac(vlan)) : '02-76-00-00-00-00'),
+					row('DHCP Enabled', 'Yes'),
+					row('Autoconfiguration Enabled ', 'Yes'),
+				);
+				if (vlanError) lines.push(row('Status', warn(vlanError), true));
+			}
+		} else {
+			const mask = ipToString(prefixMask(vlan.prefixLen));
+			lines.push(row('Connection-specific DNS Suffix  ', 'vlan'));
+			if (all) {
+				lines.push(
+					row('Description', 'vibeOS Virtual LAN Adapter'),
+					row('Physical Address', dashMac(vlanMac(vlan))),
+					row('DHCP Enabled', 'Yes'),
+					row('Autoconfiguration Enabled ', 'Yes'),
+				);
+			}
+			lines.push(row('Link-local IPv6 Address ', `${linkLocalFromMac(vlanMac(vlan)).text}%3${all ? '(Preferred) ' : ''}`));
+			lines.push(row('IPv4 Address', `${ipToString(vlan.vip)}${all ? '(Preferred) ' : ''}`));
+			lines.push(row('Subnet Mask', mask));
+			// a virtual network: members reach each other directly, nothing routes beyond the prefix
+			lines.push(row('Default Gateway', ''));
+			if (all) {
+				const owner = vlan.ownerMemberId !== 0 && vlan.ownerMemberId === vlan.memberId;
+				lines.push(
+					row('DHCP Server', vlan.relayUrl.replace(/^wss?:\/\//, '').replace(/\/$/, '') || 'Wisp relay'),
+					row('Member Name', vlan.name),
+					row('Room', vlan.room || '(lobby)'),
+					row('Member ID', String(vlan.memberId)),
+					row('Player ID', vlan.playerId || '0000000000000000'),
+					row('Room Owner', owner ? 'Yes' : 'No'),
+					row('Members', `${vlan.members.length + 1} of ${vlan.membersMax || '?'}`),
+				);
+				for (const m of vlan.members.slice(0, 16)) lines.push(row('Peer', `${ipToString(m.vip)} ${m.name}`));
+				if (vlan.listeners.length > 0) lines.push(row('Listening', vlan.listeners.map((l) => `${l.proto.toUpperCase()} ${l.port}`).join(', ')));
+				lines.push(row('NetBIOS over Tcpip', 'Disabled'));
+			}
+		}
+		lines.push('');
+		return ok(lines.join('\r\n'));
 	}
 
 	private cmdSysteminfo(): { stdout: string; stderr: string; cleared: boolean; exited: boolean } {
@@ -2593,8 +2769,17 @@ export class CmdProcessor {
 			'System Directory:          C:\\Windows\\System32',
 			`Total Physical Memory:     ${this.host.totalMemoryMb.toLocaleString('en-US')} MB`,
 			`Available Physical Memory: ${this.host.availableMemoryMb.toLocaleString('en-US')} MB`,
-			'Network Card(s):           1 NIC(s) Installed.',
-			`                           [01]: NE2000 Compatible PCI Ethernet Adapter (${this.host.ipAddress})`,
+			'Network Card(s):           2 NIC(s) Installed.',
+			'                           [01]: NE2000 Compatible PCI Ethernet Adapter',
+			'                                 Connection Name: Ethernet0',
+			'                                 DHCP Enabled:    Yes',
+			'                                 IP address(es)',
+			`                                 [01]: ${getNetworkState().eth.ip || this.host.ipAddress}`,
+			'                           [02]: vibeOS Virtual LAN Adapter',
+			'                                 Connection Name: vLAN',
+			...(vlanIsUp(getNetworkState().vlan)
+				? ['                                 DHCP Enabled:    Yes', '                                 IP address(es)', `                                 [01]: ${ipToString(getNetworkState().vlan!.vip)}`]
+				: ['                                 Status:          Media disconnected']),
 		];
 		this.errorLevel = 0;
 		return { stdout: lines.join('\r\n') + '\r\n', stderr: '', cleared: false, exited: false };
