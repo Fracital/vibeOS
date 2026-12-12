@@ -9,7 +9,10 @@ import {
 	nan32, nan64, round32, round64, halfToF32Bits, f32ToHalfBits, rcp32Bits, rsqrt32Bits,
 	FP_ADD, FP_SUB, FP_MUL, FP_DIV, FP_MIN, FP_MAX, FP_SQRT, REL_LT, REL_EQ, REL_UN,
 } from './simdFp.ts';
-import { aesenc, aesenclast, aesdec, aesdeclast, aesimc, aeskeygenassist, pclmulqdq } from './avxFmaCrypto.ts';
+import {
+	aesenc, aesenclast, aesdec, aesdeclast, aesimc, aeskeygenassist, pclmulqdq,
+	sha1rnds4, sha1nexte, sha1msg1, sha1msg2, sha256rnds2, sha256msg1, sha256msg2,
+} from './avxFmaCrypto.ts';
 
 export interface VexHost {
 	// xmm low halves, 16 bytes per register at r * 16
@@ -47,6 +50,12 @@ export interface VexHost {
 	fault(vector: number): never;
 	// #XM, or #UD when CR4.OSXMMEXCPT is clear
 	simdFault(): never;
+	// legacyExecute only: false (#UD) when CR0.EM is set or, for an SSE form, CR4.OSFXSR is clear
+	legacyUsable?(mmx: boolean): boolean;
+	// MMX registers, 8 bytes each, and the x87 to MMX switch (TOP = 0, every tag valid); an
+	// engine without them gets #UD for the MMX forms
+	readonly mm?: Uint8Array;
+	mmxEnter?(): void;
 }
 
 const VEC_UD = 6;
@@ -91,6 +100,10 @@ let rm = 0;
 let isMem = false;
 let imm = 0;
 let nb = 16;
+// legacy (non-VEX) encodings: the destination is also the first source, a 128-bit write keeps
+// bits 255:128, and a 16-byte memory operand must be 16-byte aligned (alignReq)
+let legacy = false;
+let alignReq = false;
 
 function ud(): never {
 	return H.fault(VEC_UD);
@@ -113,7 +126,7 @@ function st(r: number, off: number, wide: boolean): void {
 	const hi = H.vhi;
 	const hb = H.vhiBase + r * H.vhiStride;
 	if (wide) for (let i = 0; i < 16; i++) hi[hb + i] = U8[off + 16 + i];
-	else hi.fill(0, hb, hb + 16);
+	else if (!legacy) hi.fill(0, hb, hb + 16);
 }
 
 function clear(off: number, len: number): void {
@@ -126,8 +139,10 @@ function copy(dst: number, src: number, len: number): void {
 
 // second source: register rm (all 32 bytes) or len bytes of memory
 function loadB(len: number): void {
-	if (isMem) H.memRead(0, U8, SB, len);
-	else ld(rm, SB);
+	if (isMem) {
+		if (alignReq && len === 16 && (H.memLinear() & 15) !== 0) H.fault(VEC_GP);
+		H.memRead(0, U8, SB, len);
+	} else ld(rm, SB);
 }
 
 function loadAligned(len: number, slot: number): void {
@@ -143,7 +158,7 @@ function storeAligned(len: number, slot: number): void {
 }
 
 function noV(): void {
-	if (vv !== 0) ud();
+	if (vv !== 0 && !legacy) ud();
 }
 
 function memOnly(): void {
@@ -195,6 +210,8 @@ function isGprOp(map: number, op: number): boolean {
 // preceding 66, F2, F3, LOCK or REX prefix and, outside 64-bit mode, a b1 with ModRM.mod != 3
 export function vexExecute(h: VexHost, b0: number, b1: number): void {
 	H = h;
+	legacy = false;
+	alignReq = false;
 	let map = 1;
 	let R = 0;
 	let X = 0;
@@ -1914,4 +1931,219 @@ function gather(op: number, idx: number, scale: number): void {
 		st(reg, SD, wide);
 		st(vv, SA, wide);
 	}
+}
+
+// ---------------------------------------------------------------- legacy SSE and MMX forms
+
+// 1: SSE, 16-byte memory operands aligned; 2: MMX register form; 3: SSE, memory unaligned
+function legacyKind(map: number, op: number): number {
+	if (map === 1) {
+		switch (op) {
+			case 0x12: return pp >= 2 ? 1 : 0;
+			case 0x16: return pp === 2 ? 1 : 0;
+			case 0x7C: case 0x7D: case 0xD0: return pp === 1 || pp === 3 ? 1 : 0;
+			case 0xF0: return pp === 3 ? 3 : 0;
+			case 0x2A: case 0x2C: case 0x2D: return pp <= 1 ? 1 : 0;
+			default: return 0;
+		}
+	}
+	if (map === 2) {
+		if (pp === 0) {
+			if (op <= 0x0B || (op >= 0x1C && op <= 0x1E)) return 2;
+			return op >= 0xC8 && op <= 0xCD ? 1 : 0;
+		}
+		if (pp !== 1) return 0;
+		if (op <= 0x0B || op === 0x10 || op === 0x14 || op === 0x15 || op === 0x17) return 1;
+		if ((op >= 0x1C && op <= 0x1E) || (op >= 0x20 && op <= 0x25) || (op >= 0x28 && op <= 0x2B)) return 1;
+		if ((op >= 0x30 && op <= 0x35) || (op >= 0x37 && op <= 0x41) || (op >= 0xDB && op <= 0xDF)) return 1;
+		return 0;
+	}
+	if (pp === 0) return op === 0x0F ? 2 : op === 0xCC ? 1 : 0;
+	if (pp !== 1) return 0;
+	if ((op >= 0x08 && op <= 0x0F) || (op >= 0x14 && op <= 0x17) || (op >= 0x20 && op <= 0x22)) return 1;
+	if ((op >= 0x40 && op <= 0x42) || op === 0x44 || op === 0xDF) return 1;
+	return op >= 0x60 && op <= 0x63 ? 3 : 0;
+}
+
+// Legacy (66/F2/F3/no prefix) forms of the SSE3, SSSE3, SSE4.1, SSE4.2, AES-NI, PCLMULQDQ and
+// SHA instructions, and the MMX forms of SSSE3 and the MMX/SSE conversions, on the VEX lane
+// code. map is 1 (0F), 2 (0F 38) or 3 (0F 3A) and op the opcode byte, already fetched; pfx is
+// the mandatory prefix as VEX.pp (0 none, 1 66, 2 F3, 3 F2) and rex the REX bits WRXB.
+export function legacyExecute(h: VexHost, map: number, op: number, pfx: number, rex: number): void {
+	H = h;
+	legacy = true;
+	L = 0;
+	nb = 16;
+	pp = pfx;
+	W = (rex >>> 3) & 1;
+	const kind = legacyKind(map, op);
+	if (kind === 0) ud();
+	const modrm = h.fetch8();
+	const bx = rex & 1;
+	reg = ((modrm >>> 3) & 7) | (((rex >>> 2) & 1) << 3);
+	rm = (modrm & 7) | (bx << 3);
+	isMem = (modrm >>> 6) !== 3;
+	if (isMem) h.decodeMem(modrm, (rex >>> 1) & 1, bx);
+	imm = map === 3 ? h.fetch8() : 0;
+	vv = reg;
+	alignReq = kind === 1;
+	const mmx = kind === 2;
+	if (h.legacyUsable && !h.legacyUsable(mmx)) ud();
+	if (h.cr0Ts()) h.fault(VEC_NM);
+	if (mmx) {
+		mmxOp(map, op);
+		return;
+	}
+	if (map === 1) {
+		if (op === 0x2A || op === 0x2C || op === 0x2D) cvtPi(op);
+		else exec0F(op);
+		return;
+	}
+	if (map === 2) {
+		if (pp === 0) shaOp(op);
+		else if (op === 0x10 || op === 0x14 || op === 0x15) blendvX0(op);
+		else exec38(op);
+		return;
+	}
+	if (pp === 0) shaOp(0x100 | op);
+	else exec3A(op);
+}
+
+function mmReg(): Uint8Array {
+	const mm = H.mm;
+	if (!mm || !H.mmxEnter) return ud();
+	return mm;
+}
+
+// result of an MMX form in SD (8 bytes) to mm(reg); the switch to MMX state comes after every
+// check that can fault
+function mmStore(r: number): void {
+	const mm = mmReg();
+	H.mmxEnter!();
+	const d = (r & 7) * 8;
+	for (let i = 0; i < 8; i++) mm[d + i] = U8[SD + i];
+}
+
+function mmLoad(r: number, off: number): void {
+	const mm = mmReg();
+	const s = (r & 7) * 8;
+	for (let i = 0; i < 8; i++) U8[off + i] = mm[s + i];
+}
+
+// 64-bit MMX forms of SSSE3 (0F 38 00..0B, 1C..1E) and PALIGNR (0F 3A 0F)
+function mmxOp(map: number, op: number): void {
+	mmLoad(reg, SA);
+	if (isMem) H.memRead(0, U8, SB, 8);
+	else mmLoad(rm, SB);
+	nb = 8;
+	if (map === 3) {
+		for (let i = 0; i < 8; i++) {
+			const s = i + imm;
+			U8[SD + i] = s < 8 ? U8[SB + s] : s < 16 ? U8[SA + s - 8] : 0;
+		}
+		mmStore(reg);
+		return;
+	}
+	switch (op) {
+		case 0x00:
+			for (let i = 0; i < 8; i++) {
+				const c = U8[SB + i];
+				U8[SD + i] = (c & 0x80) !== 0 ? 0 : U8[SA + (c & 7)];
+			}
+			break;
+		case 0x01: case 0x02: case 0x03: case 0x05: case 0x06: case 0x07: {
+			const sub = op >= 5;
+			if ((op & 3) === 2) {
+				I32[SD / 4] = sub ? I32[SA / 4] - I32[SA / 4 + 1] : I32[SA / 4] + I32[SA / 4 + 1];
+				I32[SD / 4 + 1] = sub ? I32[SB / 4] - I32[SB / 4 + 1] : I32[SB / 4] + I32[SB / 4 + 1];
+				break;
+			}
+			const sat = (op & 3) === 3;
+			for (let i = 0; i < 4; i++) {
+				const s = (i < 2 ? SA : SB) / 2 + 2 * (i & 1);
+				const v = sub ? I16[s] - I16[s + 1] : I16[s] + I16[s + 1];
+				I16[SD / 2 + i] = sat ? s16(v) : v;
+			}
+			break;
+		}
+		case 0x04:
+			for (let i = 0; i < 4; i++) {
+				I16[SD / 2 + i] = s16(U8[SA + 2 * i] * I8[SB + 2 * i] + U8[SA + 2 * i + 1] * I8[SB + 2 * i + 1]);
+			}
+			break;
+		case 0x08: ew(1, true, (a, b) => (b < 0 ? -a : b === 0 ? 0 : a)); break;
+		case 0x09: ew(2, true, (a, b) => (b < 0 ? -a : b === 0 ? 0 : a)); break;
+		case 0x0A: ew(4, true, (a, b) => (b < 0 ? -a : b === 0 ? 0 : a)); break;
+		case 0x0B: ew(2, true, (a, b) => (((a * b) >> 14) + 1) >> 1); break;
+		case 0x1C: for (let i = 0; i < 8; i++) U8[SD + i] = Math.abs(I8[SB + i]); break;
+		case 0x1D: for (let i = 0; i < 4; i++) U16[SD / 2 + i] = Math.abs(I16[SB / 2 + i]); break;
+		case 0x1E: for (let i = 0; i < 2; i++) U32[SD / 4 + i] = Math.abs(I32[SB / 4 + i]); break;
+		default: ud();
+	}
+	mmStore(reg);
+}
+
+// CVTPI2PS/CVTPI2PD (0F 2A), CVTTPS2PI/CVTTPD2PI (0F 2C), CVTPS2PI/CVTPD2PI (0F 2D); a register
+// operand on the MMX side switches the x87 unit to MMX state
+function cvtPi(op: number): void {
+	const pd = pp === 1;
+	if (op === 0x2A) {
+		const fromMm = !isMem;
+		if (isMem) H.memRead(0, U8, SB, 8);
+		else mmLoad(rm, SB);
+		ld(reg, SD);
+		fpStart();
+		if (pd) {
+			F64[SD / 8] = I32[SB / 4];
+			F64[SD / 8 + 1] = I32[SB / 4 + 1];
+		} else {
+			F32[SD / 4] = intToF32(I32[SB / 4]);
+			F32[SD / 4 + 1] = intToF32(I32[SB / 4 + 1]);
+		}
+		fpDone();
+		if (fromMm) H.mmxEnter!();
+		st(reg, SD, false);
+		return;
+	}
+	mmReg();
+	loadB(pd ? 16 : 8);
+	fpStart();
+	for (let i = 0; i < 2; i++) {
+		if (pd) U32[SD / 4 + i] = fToI32(f64ForInt(U32, F64, SB / 8 + i), nan64(U32, SB / 8 + i), op === 0x2C);
+		else U32[SD / 4 + i] = fToI32(f32ForInt(U32[SB / 4 + i]), nan32(U32[SB / 4 + i]), op === 0x2C);
+	}
+	fpDone();
+	mmStore(reg);
+}
+
+// PBLENDVB, BLENDVPS, BLENDVPD (66 0F 38 10/14/15): the mask is XMM0
+function blendvX0(op: number): void {
+	ab();
+	ld(0, SC);
+	const size = op === 0x10 ? 1 : op === 0x14 ? 4 : 8;
+	for (let i = 0; i < 16; i += size) copy(SD + i, (U8[SC + i + size - 1] & 0x80 ? SB : SA) + i, size);
+	st(reg, SD, false);
+}
+
+// SHA1NEXTE..SHA256MSG2 (0F 38 C8..CD) and SHA1RNDS4 (0F 3A CC, passed as 0x1CC); SHA256RNDS2
+// takes its message plus round constants from XMM0
+function shaOp(op: number): void {
+	ab();
+	const a = U8.slice(SA, SA + 16);
+	const b = U8.slice(SB, SB + 16);
+	let r: Uint8Array;
+	switch (op) {
+		case 0xC8: r = sha1nexte(a, b); break;
+		case 0xC9: r = sha1msg1(a, b); break;
+		case 0xCA: r = sha1msg2(a, b); break;
+		case 0xCB:
+			ld(0, SC);
+			r = sha256rnds2(a, b, U8.slice(SC, SC + 16));
+			break;
+		case 0xCC: r = sha256msg1(a, b); break;
+		case 0xCD: r = sha256msg2(a, b); break;
+		default: r = sha1rnds4(a, b, imm);
+	}
+	U8.set(r, SD);
+	st(reg, SD, false);
 }
