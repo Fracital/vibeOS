@@ -408,7 +408,7 @@ export class VibeDosMachine {
 		installRealModeVbeRom(this.memory, VBE_MODES, this.svga);
 		this.dos = new DosKernel(this.memory, this.bios);
 		this.bios.attachDosExtenders(this.dosExtenders);
-		this.guestKernelHle = new GuestKernelHle(this.memory, { enabled: options?.guestKernelHle ?? false });
+		this.guestKernelHle = new GuestKernelHle(this.memory, { enabled: options?.guestKernelHle ?? false, win32k: { lfb: this.svga } });
 
 		if (options?.hdaBytes) {
 			this.attachHda(options.hdaBytes);
@@ -1014,7 +1014,31 @@ export class VibeDosMachine {
 	}
 
 	isAbsoluteMouseActive(): boolean {
-		return this.vmmouse.isAbsoluteActive() || this.usbTablet.isActive();
+		return this.vmmouse.isAbsoluteActive() || this.usbTablet.isActive() || this.isWin32kMouseActive();
+	}
+
+	// win32k's ProcessMouseInput is trapped (win32kHle.ts): the host's absolute records replace what
+	// the PS/2 mouse delivers, so the PS/2 driver must be reading for its packets to ring the guest
+	isWin32kMouseActive(): boolean {
+		return (
+			this.guestKernelHle.isEnabled() &&
+			this.guestKernelHle.win32k.isInputTrapped() &&
+			this.memory.isAuxEnabled() &&
+			this.memory.isAuxReporting()
+		);
+	}
+
+	// wheel through win32k's input path, in WHEEL_DELTA units (120 per notch, positive up)
+	pushWin32kMouseWheel(delta: number): void {
+		const screen = this.getScreenSize();
+		this.guestKernelHle.win32k.pushMouse(this.lastMouseX ?? 0, this.lastMouseY ?? 0, this.lastMouseButtons, delta, screen.width, screen.height);
+		this.ringWin32kMouse();
+	}
+
+	// one zero PS/2 packet completes win32k's pending mouse read; its records are replaced
+	private ringWin32kMouse(): void {
+		if (!this.memory.hasPendingAuxBytes()) this.memory.pushPs2MousePacket(0, 0, 0);
+		this.cpu.halted = false;
 	}
 
 	isGuestMouseActive(): boolean {
@@ -1072,6 +1096,16 @@ export class VibeDosMachine {
 		this.lastMouseX = nx;
 		this.lastMouseY = ny;
 		this.lastMouseButtons = btn;
+
+		if (this.isWin32kMouseActive()) {
+			if (changed) {
+				const screen = this.getScreenSize();
+				this.guestKernelHle.win32k.pushMouse(nx, ny, btn, 0, screen.width, screen.height);
+				this.ringWin32kMouse();
+			}
+			this.bios.setMouseState(nx, ny, btn, this.cpu);
+			return;
+		}
 
 		if (this.vmmouse.isAbsoluteActive()) {
 			const screen = this.getScreenSize();

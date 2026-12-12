@@ -1737,6 +1737,8 @@ export class VibeDosDedicatedWorker {
 			machine.usbTablet.setAbsolutePosition(x, y, screen.width, screen.height, buttons, n);
 		} else if (machine.vmmouse.isAbsoluteActive()) {
 			machine.vmmouse.pushRelativePacket(0, 0, buttons, -n);
+		} else if (machine.isWin32kMouseActive()) {
+			machine.pushWin32kMouseWheel(n * 120);
 		} else if (!machine.memory.pushPs2WheelPacket(-n, buttons)) {
 			return;
 		}
@@ -1781,8 +1783,10 @@ export class VibeDosDedicatedWorker {
 		const ram = machine.memory.ram;
 		const cr4 = machine.cpu.mmu.cr4;
 		const shape = state.read(ram, cr4, cursorAsyncPa);
-		if (shape && this.hostDomCursorActive) state.blankSystemCursors(ram, cr4);
-		else if (!this.hostDomCursorActive) state.restoreSystemCursors(ram, cr4);
+		// a trapped pointer (win32kHle.ts) is never drawn by the guest, and the host needs its real shape
+		const trapped = machine.guestKernelHle.isEnabled() && machine.guestKernelHle.win32k.isPointerTrapped();
+		if (shape && this.hostDomCursorActive && !trapped) state.blankSystemCursors(ram, cr4);
+		else if (!this.hostDomCursorActive || trapped) state.restoreSystemCursors(ram, cr4);
 		const name = shape?.name ?? null;
 		const hidden = shape !== null && shape.level < 0;
 		const set = kind === 'winnt4-user' ? 'nt4' : 'win2k';
@@ -1899,7 +1903,10 @@ export class VibeDosDedicatedWorker {
 		const absolute = this.sandboXpMouseActive || kernelMouseActive || machine.isAbsoluteMouseActive();
 		const rawCapture = !this.sandboXpMouseActive && !kernelMouseActive && machine.isGuestRawCaptureActive();
 
-		const hwCursor = machine.svga.getHardwareCursorBitmap();
+		// while win32k's software pointer is trapped (win32kHle.ts) the guest draws no cursor and its
+		// shape arrives here instead of from the adapter
+		const win32k = machine.guestKernelHle.isEnabled() ? machine.guestKernelHle.win32k : null;
+		const hwCursor = win32k !== null && win32k.isPointerTrapped() ? win32k.hardwareCursorBitmap() : machine.svga.getHardwareCursorBitmap();
 		const hasHardwareCursor =
 			hwCursor.visible &&
 			hwCursor.width > 0 &&

@@ -32,6 +32,7 @@ import { CpuException, EXC_GP, EXC_UD } from './pmode';
 import { X64Fault } from './x64';
 import { decompressLznt1 } from '../nt/ntdll/rtl';
 import { sha1Blocks, sha256Blocks } from './shaBlocks';
+import { Win32kHle, type Win32kHleOptions } from './win32kHle';
 
 export const CB_GUEST_HLE = 0xC0;
 export const TRAP_BYTES = 3;
@@ -110,6 +111,10 @@ export interface GuestHleTrapSpec {
 	mayDecline?: boolean;
 	// accept hits at CPL 3 (user-mode images)
 	userMode?: boolean;
+	// the target lies in session space (win32k.sys and display drivers): it is revalidated only
+	// through an address space of the session (win32kHle.ts), never through the CR3 it was
+	// installed with, whose process may have exited
+	sessionSpace?: boolean;
 }
 
 export interface GuestHleTrapStats {
@@ -861,8 +866,9 @@ export class GuestTrapManager {
 	// Re-checks every trap against the current page tables of its address space: a pageable
 	// code page that was discarded and read back from the image loses its trap, and the trap
 	// is armed again once the original bytes are back.
-	revalidate(spaceFor: (cr3: bigint, is64: boolean) => GuestAddressSpace | null): void {
+	revalidate(spaceFor: (cr3: bigint, is64: boolean) => GuestAddressSpace | null, only?: (t: GuestHleTrap) => boolean): void {
 		for (const trap of this.traps) {
+			if (only !== undefined && !only(trap)) continue;
 			const space = spaceFor(trap.cr3, trap.is64);
 			if (space === null) continue;
 			const phys: number[] = [];
@@ -1478,7 +1484,13 @@ export interface GuestKernelHleOptions {
 	// guest instructions between discovery polls while ntoskrnl/hal are not trapped yet
 	pollInterval?: number;
 	log?: (msg: string) => void;
+	// win32k.sys cursor and GDI traps (win32kHle.ts)
+	win32k?: Win32kHleOptions & { enabled?: boolean };
 }
+
+// guest instructions between win32k polls: discovery and pending traps, then revalidation
+const WIN32K_POLL_PENDING = 2_000_000;
+const WIN32K_POLL_ARMED = 20_000_000;
 
 // Exports trapped in one module, so a module is processed once per load address.
 export function installExportTraps(
@@ -1590,6 +1602,9 @@ export function installScannedTraps(
 // guest time.
 export class GuestKernelHle {
 	readonly traps: GuestTrapManager;
+	readonly win32k: Win32kHle;
+	private win32kEnabled: boolean;
+	private sinceWin32kPoll = 0;
 	private enabled: boolean;
 	private readonly exclude: Set<string>;
 	private readonly only: Set<string> | null;
@@ -1612,6 +1627,8 @@ export class GuestKernelHle {
 		this.only = options?.targets ? new Set(options.targets) : null;
 		this.pollInterval = options?.pollInterval ?? 20_000_000;
 		this.log = options?.log ?? null;
+		this.win32kEnabled = options?.win32k?.enabled ?? true;
+		this.win32k = new Win32kHle(this.traps, { log: this.log ?? undefined, ...options?.win32k });
 	}
 
 	selectedTargets(): KernelTarget[] {
@@ -1645,6 +1662,8 @@ export class GuestKernelHle {
 	// RAM was replaced by a snapshot: forget traps and rediscover.
 	onRestore(): void {
 		this.traps.forgetAll();
+		this.win32k.reset();
+		this.sinceWin32kPoll = WIN32K_POLL_PENDING;
 		this.kernelBase = -1n;
 		this.pendingExports.clear();
 		this.discoveryDone = false;
@@ -1669,6 +1688,17 @@ export class GuestKernelHle {
 		}
 		if (!this.enabled) return;
 		this.sincePoll += executed;
+		this.sinceWin32kPoll += executed;
+		if (this.win32kEnabled && this.sinceWin32kPoll >= (this.win32k.allArmed() ? WIN32K_POLL_ARMED : WIN32K_POLL_PENDING)) {
+			// only while the session's address space is current, so a later poll retries
+			if (((cpu.mmu.cr0 & 0x80000001) >>> 0) === 0x80000001 && !cpu.isLongMode64()) {
+				const space = this.spaceFor(cpu);
+				if (this.win32k.mapsWin32kOrUnknown(space)) {
+					this.win32k.poll(space, this.sinceWin32kPoll, () => discoverKernelModules(space, idtBaseFor(cpu)));
+					this.sinceWin32kPoll = 0;
+				}
+			}
+		}
 		const interval = this.discoveryDone ? this.pollInterval * 10 : this.pollInterval;
 		if (this.sincePoll < interval) return;
 		this.sincePoll = 0;
@@ -1676,8 +1706,9 @@ export class GuestKernelHle {
 		this.polls++;
 		const space = this.spaceFor(cpu);
 		if (this.traps.installed.length > 0) {
-			this.traps.revalidate((cr3, is64) =>
-				!is64 || space.paging.longMode ? this.spaceFor(cpu, cr3, is64 ? 8 : 4) : null,
+			this.traps.revalidate(
+				(cr3, is64) => (!is64 || space.paging.longMode ? this.spaceFor(cpu, cr3, is64 ? 8 : 4) : null),
+				(t) => t.spec.sessionSpace !== true,
 			);
 		}
 		if (this.discoveryDone) return;
