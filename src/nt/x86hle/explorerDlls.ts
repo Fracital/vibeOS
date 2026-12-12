@@ -1094,9 +1094,10 @@ function dispatchShlwapiExplorer(
 			returnStdcall(cpu, S_OK, 2);
 			return true;
 		case 'AssocCreate': {
-			const ppv = readArg(cpu, 2);
+			// AssocCreate(CLSID clsid, REFIID riid, void **ppv): the CLSID is passed by value in four slots
+			const ppv = readArg(cpu, 5);
 			if (ppv !== 0) mem.writeU32(ppv, 0);
-			returnStdcall(cpu, E_NOINTERFACE, 3);
+			returnStdcall(cpu, E_NOINTERFACE, 6);
 			return true;
 		}
 		case 'AssocQueryKeyA':
