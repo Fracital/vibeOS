@@ -195,3 +195,99 @@ test('pack cache keys change with the extent map bytes', () => {
 	assert.notEqual(a, b);
 	assert.equal(packCacheKey('https://x/p.vpack.br', a), `https://x/p.vpack.br#vext-${a}`);
 });
+
+test('boot fetches start at most bootConcurrencyUnderDemand while a guest read fetches', async () => {
+	const f = controlledFetch();
+	const s = new VmAssetScheduler({ fetchImpl: f.fetchImpl, bootConcurrency: 4, bootConcurrencyUnderDemand: 1 });
+	const need = s.request('need');
+	const boot = [0, 1, 2, 3].map((i) => s.prefetch(`b${i}`, { priority: PRIORITY_BOOT }));
+	await tick();
+	assert.deepEqual(f.started(), ['need', 'b0']);
+	f.calls[0].resolve();
+	await need;
+	await tick();
+	assert.deepEqual(f.started(), ['need', 'b0', 'b1', 'b2', 'b3']);
+	for (const c of f.calls.slice(1)) c.resolve();
+	await Promise.all(boot);
+});
+
+const manifestEntry = () => ({
+	extentMap: 'https://e.example/vibedos/catalogs/extents/winxp.vext.br',
+	resume: {
+		packs: ['winxp-base-000.vpack.br', '../programs/calc.vpack.br', 'winxp-base-003.vpack.br', 'winxp-base-007.vpack.br'],
+		bytes: [100, 50, 400, 30],
+		firstUseMs: [0, 1500, 9000, 20000],
+	},
+	manifest: {
+		files: 12,
+		packs: ['winxp-base-001.vpack.br', 'winxp-base-000.vpack.br', 'winxp-base-007.vpack.br', '../winxp/packs/registry-hives.vpack.br'],
+		bytes: [200, 100, 30, 80],
+	},
+});
+const short = (plan) => plan.map((p) => [p.url.replace('https://e.example/vibedos/catalogs/', ''), p.stage, p.source]);
+
+test('planWorkingSet merges the manifest on resume: union by URL, manifest packs after the first frame', () => {
+	const plan = planWorkingSet(manifestEntry(), 'resume', 10_000);
+	assert.deepEqual(short(plan), [
+		['extents/winxp-base-000.vpack.br', 'boot', 'recorded'],
+		['programs/calc.vpack.br', 'boot', 'recorded'],
+		['extents/winxp-base-003.vpack.br', 'background', 'recorded'],
+		['extents/winxp-base-007.vpack.br', 'background', 'recorded'],
+		['extents/winxp-base-001.vpack.br', 'background', 'manifest'],
+		['winxp/packs/registry-hives.vpack.br', 'background', 'manifest'],
+	]);
+	assert.equal(new Set(plan.map((p) => p.url)).size, plan.length);
+});
+
+test('planWorkingSet keeps recorded packs ahead of manifest packs under the byte cap', () => {
+	// 100 + 50 + 400 + 30 recorded = 580; the manifest adds 200 and 80, of which only 80 fits in 700
+	const plan = planWorkingSet(manifestEntry(), 'resume', 700);
+	assert.deepEqual(
+		short(plan).map((r) => r[0]),
+		['extents/winxp-base-000.vpack.br', 'programs/calc.vpack.br', 'extents/winxp-base-003.vpack.br', 'extents/winxp-base-007.vpack.br', 'winxp/packs/registry-hives.vpack.br']
+	);
+	assert.equal(plan.reduce((s, p) => s + p.bytes, 0), 660);
+});
+
+test('planWorkingSet fetches the whole union at boot priority for a cold boot', () => {
+	const withCold = { ...manifestEntry(), cold: { packs: ['winxp-base-009.vpack.br', 'winxp-base-000.vpack.br'], bytes: [70, 100], firstUseMs: [10, 900] } };
+	assert.deepEqual(short(planWorkingSet(withCold, 'cold', 10_000)), [
+		['extents/winxp-base-009.vpack.br', 'boot', 'recorded'],
+		['extents/winxp-base-000.vpack.br', 'boot', 'recorded'],
+		['extents/winxp-base-001.vpack.br', 'boot', 'manifest'],
+		['extents/winxp-base-007.vpack.br', 'boot', 'manifest'],
+		['winxp/packs/registry-hives.vpack.br', 'boot', 'manifest'],
+	]);
+	// no recorded cold list: the manifest alone
+	const plan = planWorkingSet(manifestEntry(), 'cold', 10_000);
+	assert.deepEqual(short(plan), [
+		['extents/winxp-base-001.vpack.br', 'boot', 'manifest'],
+		['extents/winxp-base-000.vpack.br', 'boot', 'manifest'],
+		['extents/winxp-base-007.vpack.br', 'boot', 'manifest'],
+		['winxp/packs/registry-hives.vpack.br', 'boot', 'manifest'],
+	]);
+});
+
+test('planWorkingSet without the manifest matches the recorded-only plan', () => {
+	const entry = manifestEntry();
+	const off = planWorkingSet(entry, 'resume', 10_000, { manifest: false });
+	delete entry.manifest;
+	assert.deepEqual(off, planWorkingSet(entry, 'resume', 10_000));
+	assert.deepEqual(short(off).map((r) => r[1]), ['boot', 'boot', 'background', 'background']);
+	assert.equal(planWorkingSet(entry, 'cold', 10_000, { manifest: false }).length, 0);
+});
+
+test('the shipped working sets catalog parses and every manifest list has a size per pack', async () => {
+	const { readFileSync } = await import('node:fs');
+	const doc = JSON.parse(readFileSync(new URL('../../../public/catalogs/vm-working-sets.json', import.meta.url), 'utf8'));
+	for (const [key, entry] of Object.entries(doc.sets)) {
+		for (const mode of ['resume', 'cold', 'manifest']) {
+			const list = entry[mode];
+			if (!list) continue;
+			assert.equal(list.bytes.length, list.packs.length, `${key} ${mode}`);
+			assert.ok(list.bytes.every((b) => b > 0), `${key} ${mode} has a pack without a size`);
+		}
+		const plan = planWorkingSet(entry, 'cold', 192 * 1048576);
+		assert.ok(plan.every((p) => p.url.startsWith('https://')), key);
+	}
+});

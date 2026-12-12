@@ -10,6 +10,7 @@
 //     [--os winxp,winnt4,win98,tiny10] [--mode resume|cold] [--throttle 50]
 //     [--window 60] [--warm 1] [--cdp-port 9712] [--json out.json]
 //     [--working-sets public/catalogs/vm-working-sets.json] [--waterfall]
+//     [--no-manifest]
 //
 // Each OS gets a fresh browser profile: the first run is cold (empty HTTP
 // cache and CacheStorage), then --warm more runs reuse the profile.
@@ -27,6 +28,13 @@
 //
 // --working-sets FILE merges each cold-cache run's pack first-use order into
 // FILE under the preset key and mode (the manifest the bridge prefetches).
+// hit rate: of the packs guest disk reads touched, the share that was already
+// decoded in memory, had a fetch in flight or finished (prefetch, read-ahead,
+// a decode still running) or came from CacheStorage when the read arrived;
+// the rest waited on a network fetch the read itself started. "first" counts
+// each pack once, at the first guest read that touched it; "all" counts every
+// read and pack pair. --no-manifest leaves the static boot manifest out of the
+// prefetch plan (localStorage vibebox.bootManifest=off) for A/B runs.
 // Run under /home/dev/.cache/vibeos-coord/slot browser.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -52,6 +60,7 @@ const printWaterfall = args.includes('--waterfall');
 const readyTimeoutMs = Number(option('--ready-timeout', '240')) * 1000;
 const coldTimeoutMs = Number(option('--cold-timeout', '600')) * 1000;
 const shotDir = option('--screenshots', null);
+const noManifest = args.includes('--no-manifest');
 if (cdpPort === 9357) throw Error('CDP port 9357 is reserved');
 
 const category = (url) => {
@@ -246,6 +255,49 @@ const collectScript = `(()=>{
 	return {bench:window.__bench,trace:traces[traces.length-1]??null,instructions:s?s.getInstructionCounter():0};
 })()`;
 
+function packHitRate(trace) {
+	const fetches = new Map();
+	for (const f of trace?.fetches ?? []) {
+		if (!fetches.has(f.url)) fetches.set(f.url, []);
+		fetches.get(f.url).push(f);
+	}
+	const classify = (d, id) => {
+		if (!d.fetchedPacks.includes(id)) return 'memory';
+		const list = fetches.get(trace.packUrls[id]) ?? [];
+		if (list.some((f) => f.start < d.start)) return 'inflight';
+		if (list.some((f) => f.source === 'cache')) return 'cache';
+		return 'miss';
+	};
+	const empty = () => ({ memory: 0, inflight: 0, cache: 0, miss: 0, total: 0, rate: null });
+	const first = empty();
+	const all = empty();
+	const seen = new Set();
+	for (const d of trace?.demands ?? []) {
+		if (d.ahead) continue;
+		for (const id of d.packs ?? d.fetchedPacks) {
+			const kind = classify(d, id);
+			all[kind]++;
+			all.total++;
+			if (seen.has(id)) continue;
+			seen.add(id);
+			first[kind]++;
+			first.total++;
+		}
+	}
+	for (const r of [first, all]) r.rate = r.total ? (r.total - r.miss) / r.total : null;
+	// prefetched packs no read of any kind touched by the end of the run
+	const touched = new Set((trace?.packs ?? []).map((p) => trace.packUrls[p.id]));
+	const packFetches = (trace?.fetches ?? []).filter((f) => /\.vpack(\.br)?$/.test(f.url));
+	const unused = packFetches.filter((f) => !touched.has(f.url));
+	return {
+		first,
+		all,
+		packFetches: packFetches.length,
+		unusedPacks: unused.length,
+		unusedBytes: unused.reduce((s, f) => s + f.bytes, 0),
+	};
+}
+
 async function runOnce(cdp, net, preset, label) {
 	const evaluate = async (expression) => {
 		const r = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
@@ -391,6 +443,7 @@ async function runOnce(cdp, net, preset, label) {
 		totalBytes: sum(rows),
 		assetBytes,
 		requests: rows.length,
+		hitRate: packHitRate(trace),
 		blockingReads: (trace?.demands ?? []).filter((d) => !d.ahead && d.end - d.start >= 50).length,
 		demandReads: (trace?.demands ?? []).filter((d) => !d.ahead).length,
 		byCategory: byCat,
@@ -405,6 +458,12 @@ async function runOnce(cdp, net, preset, label) {
 			`${result.blockingReads}/${result.demandReads} guest reads waited${bench.errors.length ? ', errors: ' + bench.errors.join('; ') : ''}`
 	);
 	console.log('   marks ' + Object.entries(result.marks).map(([k, v]) => `${k}=${Math.round(v)}`).join(' '));
+	const hr = result.hitRate;
+	const pct = (r) => (r.rate === null ? 'n/a' : `${(r.rate * 100).toFixed(1)}%`);
+	console.log(
+		`   pack hit rate first ${pct(hr.first)} (${hr.first.total - hr.first.miss}/${hr.first.total}: memory ${hr.first.memory} inflight ${hr.first.inflight} cache ${hr.first.cache} miss ${hr.first.miss}), ` +
+			`all ${pct(hr.all)} (${hr.all.total - hr.all.miss}/${hr.all.total}); ${hr.packFetches} pack fetches, ${hr.unusedPacks} unused (${mb(hr.unusedBytes)} MB)`
+	);
 	for (const [c, v] of Object.entries(byCat).sort((a, b) => b[1].bytes - a[1].bytes))
 		console.log(`   ${c.padEnd(11)} ${String(v.requests).padStart(4)} req ${mb(v.bytes).padStart(7)} MB  ${String(v.first).padStart(6)}..${String(v.last).padStart(6)} ms  blocking ${v.blocking}`);
 	if (printWaterfall)
@@ -462,6 +521,9 @@ for (const name of oses) {
 		await cdp.send('Network.enable');
 		await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
 		await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: noHmr });
+		await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+			source: `try{localStorage.${noManifest ? "setItem('vibebox.bootManifest','off')" : "removeItem('vibebox.bootManifest')"}}catch(e){}`,
+		});
 		if (throttleMbps > 0)
 			await cdp.send('Network.emulateNetworkConditions', {
 				offline: false,

@@ -1,11 +1,15 @@
 // Starts every download a vibeDOS VM will need the moment it is selected or
-// started: the saved state, the extent map, and the guest's recorded disk
-// working set (public/catalogs/vm-working-sets.json, written by
-// tooling/probe-vm-boot-waterfall.mjs). Packs the guest reads in the first
-// moments after a resume, and the whole set for a cold boot, start at boot
-// priority beside the snapshot; the rest of a resume set waits for the first
-// frame and then fills in at background priority. Everything lands in
-// CacheStorage, so the next boot of the same VM makes no requests at all.
+// started: the saved state, the extent map, and the guest's disk working set
+// from public/catalogs/vm-working-sets.json. Each preset there can carry two
+// kinds of pack lists: recorded ones (resume, cold), the packs one boot of the
+// VM read in first-use order (tooling/probe-vm-boot-waterfall.mjs), and a
+// static manifest (tooling/build-vm-boot-manifests.mjs), the packs holding
+// every file the boot chain, the shell's import tree, the hives, fonts,
+// wallpaper and Start menu need, read from the guest disk itself. A VM start
+// fetches their union in one burst at boot priority beside the snapshot; only
+// recorded resume packs first read well after the first frame wait for it and
+// fill in at background priority. Everything lands in CacheStorage, so the
+// next boot of the same VM makes no requests at all.
 import { assetUrl } from '../types';
 import type { VmConfig } from './model';
 import {
@@ -23,6 +27,8 @@ export const RESUME_BOOT_WINDOW_MS = 2000;
 export const DEFAULT_PREFETCH_CAP_MB = 192;
 export const SELECT_PREFETCH_CAP_MB = 48;
 const CAP_STORAGE_KEY = 'vibebox.prefetchCapMb';
+// 'off' leaves the static manifest out of the plan (recorded lists only), for A/B timing
+const MANIFEST_STORAGE_KEY = 'vibebox.bootManifest';
 
 export interface WorkingSetList {
 	recorded?: string;
@@ -32,12 +38,15 @@ export interface WorkingSetList {
 	bytes?: number[];
 	firstUseMs?: number[];
 	complete?: boolean;
+	// manifest lists: guest files the packs hold
+	files?: number;
 }
 
 export interface WorkingSetEntry {
 	extentMap: string;
 	resume?: WorkingSetList;
 	cold?: WorkingSetList;
+	manifest?: WorkingSetList;
 }
 
 export interface WorkingSetsDocument {
@@ -50,41 +59,62 @@ export interface PlannedPack {
 	bytes: number;
 	firstUseMs: number;
 	stage: 'boot' | 'background';
+	source: 'recorded' | 'manifest';
 }
 
-// splits a recorded list into what starts with the snapshot and what waits for the first frame
+export interface PlanOptions {
+	bootWindowMs?: number;
+	// merge the static manifest (default true)
+	manifest?: boolean;
+}
+
+// The union of the recorded list for this mode and the static manifest, deduplicated by URL.
+// Under the byte cap, recorded packs are kept first (a boot actually read them, in that
+// order), then manifest packs in boot-chain order. A cold boot fetches the whole union at boot
+// priority. A resume starts past the boot chain the manifest describes, so only recorded packs
+// first read within the boot window go at boot priority and everything else, manifest packs
+// included, waits for the first frame: with the manifest at boot priority the winxp resume
+// snapshot arrived at 1,348 ms instead of 677 and the first frame at 1,950 ms instead of 1,163
+// (tooling/probe-vm-boot-waterfall.mjs, 2026-12-11), with every guest pack read a hit either
+// way. Boot packs come out first, recorded ones ahead of manifest ones.
 export function planWorkingSet(
 	entry: WorkingSetEntry,
 	mode: 'resume' | 'cold',
 	capBytes: number,
-	bootWindowMs = RESUME_BOOT_WINDOW_MS
+	options: PlanOptions | number = {}
 ): PlannedPack[] {
-	const list = mode === 'cold' ? entry.cold ?? null : entry.resume ?? entry.cold ?? null;
-	if (!list) return [];
-	const out: PlannedPack[] = [];
+	const opts: PlanOptions = typeof options === 'number' ? { bootWindowMs: options } : options;
+	const bootWindowMs = opts.bootWindowMs ?? RESUME_BOOT_WINDOW_MS;
+	const recorded = mode === 'cold' ? entry.cold ?? null : entry.resume ?? entry.cold ?? null;
+	const manifest = opts.manifest === false ? null : entry.manifest ?? null;
+	const resolve = (rel: string): string | null => {
+		try {
+			return new URL(rel, entry.extentMap).href;
+		} catch {
+			return null;
+		}
+	};
+	const picked: PlannedPack[] = [];
 	const seen = new Set<string>();
 	let total = 0;
-	list.packs.forEach((rel, i) => {
-		let url: string;
-		try {
-			url = new URL(rel, entry.extentMap).href;
-		} catch {
-			return;
-		}
-		if (seen.has(url)) return;
-		const bytes = list.bytes?.[i] ?? 0;
-		if (total + bytes > capBytes) return;
-		seen.add(url);
-		total += bytes;
-		const firstUseMs = list.firstUseMs?.[i] ?? 0;
-		out.push({
-			url,
-			bytes,
-			firstUseMs,
-			stage: mode === 'cold' || firstUseMs <= bootWindowMs ? 'boot' : 'background',
+	const take = (list: WorkingSetList | null, source: PlannedPack['source']): void => {
+		list?.packs.forEach((rel, i) => {
+			const url = resolve(rel);
+			if (url === null || seen.has(url)) return;
+			const bytes = list.bytes?.[i] ?? 0;
+			if (total + bytes > capBytes) return;
+			seen.add(url);
+			total += bytes;
+			const firstUseMs = source === 'recorded' ? list.firstUseMs?.[i] ?? 0 : 0;
+			const stage = mode === 'cold' || (source === 'recorded' && firstUseMs <= bootWindowMs) ? 'boot' : 'background';
+			picked.push({ url, bytes, firstUseMs, stage, source });
 		});
-	});
-	return out;
+	};
+	take(recorded, 'recorded');
+	take(manifest, 'manifest');
+	const rank = (p: PlannedPack): number => (p.stage === 'boot' ? 0 : 2) + (p.source === 'manifest' ? 1 : 0);
+	// Array.prototype.sort is stable, so each group keeps its list order
+	return picked.sort((a, b) => rank(a) - rank(b));
 }
 
 // FNV-1a over the extent map: packs are cached under the map they belong to, so
@@ -100,6 +130,14 @@ export function extentMapVersion(bytes: Uint8Array): string {
 
 export function packCacheKey(packUrl: string, mapVersion: string): string {
 	return `${packUrl}#vext-${mapVersion}`;
+}
+
+function manifestEnabled(): boolean {
+	try {
+		return globalThis.localStorage?.getItem(MANIFEST_STORAGE_KEY) !== 'off';
+	} catch {
+		return true;
+	}
 }
 
 function readCapMb(fallback: number): number {
@@ -270,7 +308,7 @@ export function startVmAssetPrefetch(vm: VmConfig, options: VmPrefetchOptions): 
 		if (aborted || !mapBytes) return;
 		const entry = doc?.sets[workingSetKey(vm)];
 		if (!entry || entry.extentMap !== extentMap) return;
-		const plan = planWorkingSet(entry, options.mode, capBytes);
+		const plan = planWorkingSet(entry, options.mode, capBytes, { manifest: manifestEnabled() });
 		if (plan.length === 0) return;
 		haveSet = true;
 		const version = extentMapVersion(mapBytes);

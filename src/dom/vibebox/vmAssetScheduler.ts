@@ -2,7 +2,8 @@
 // .vpack.br packs, working-set manifests), so a guest read that blocks the
 // emulator never waits behind speculative prefetch:
 //   blocking (0)   a guest read is waiting: starts at once, no limit
-//   boot (1)       needed before or right at the first frame: up to bootConcurrency
+//   boot (1)       needed before or right at the first frame: up to bootConcurrency,
+//                  bootConcurrencyUnderDemand while a guest read is fetching
 //   background (2) disk working set after the first frame: up to
 //                  backgroundConcurrency, only while no blocking fetch runs
 // Prefetches (not guest reads) stay within their group's byte cap.
@@ -38,6 +39,7 @@ export interface AssetSchedulerOptions {
 	fetchImpl: AssetFetch;
 	openCache?: () => Promise<AssetCacheLike | null>;
 	bootConcurrency?: number;
+	bootConcurrencyUnderDemand?: number;
 	backgroundConcurrency?: number;
 	now?: () => number;
 	onRecord?: (record: AssetFetchRecord) => void;
@@ -104,6 +106,7 @@ export class VmAssetScheduler {
 	private readonly fetchImpl: AssetFetch;
 	private readonly openCache: () => Promise<AssetCacheLike | null>;
 	private readonly bootConcurrency: number;
+	private readonly bootConcurrencyUnderDemand: number;
 	private readonly backgroundConcurrency: number;
 	private readonly now: () => number;
 	private readonly onRecord: ((record: AssetFetchRecord) => void) | null;
@@ -118,6 +121,12 @@ export class VmAssetScheduler {
 		this.fetchImpl = options.fetchImpl;
 		this.openCache = options.openCache ?? (async () => null);
 		this.bootConcurrency = Math.max(1, options.bootConcurrency ?? 6);
+		// a VM start queues its whole boot manifest (70 packs, 177 MB on winxp) at once; a guest
+		// read that misses it shares the link with fewer streams while it runs
+		this.bootConcurrencyUnderDemand = Math.max(
+			1,
+			Math.min(this.bootConcurrency, options.bootConcurrencyUnderDemand ?? Math.ceil(this.bootConcurrency / 2))
+		);
 		this.backgroundConcurrency = Math.max(1, options.backgroundConcurrency ?? 3);
 		this.now = options.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
 		this.onRecord = options.onRecord ?? null;
@@ -326,7 +335,10 @@ export class VmAssetScheduler {
 
 	private canStart(task: Task): boolean {
 		if (task.priority === PRIORITY_BLOCKING) return true;
-		if (task.priority === PRIORITY_BOOT) return this.running[PRIORITY_BOOT] < this.bootConcurrency;
+		if (task.priority === PRIORITY_BOOT) {
+			const limit = this.running[PRIORITY_BLOCKING] > 0 ? this.bootConcurrencyUnderDemand : this.bootConcurrency;
+			return this.running[PRIORITY_BOOT] < limit;
+		}
 		if (this.running[PRIORITY_BLOCKING] > 0) return false;
 		if (this.queue.some((t) => t.priority < PRIORITY_BACKGROUND)) return false;
 		return this.running[PRIORITY_BACKGROUND] < this.backgroundConcurrency;

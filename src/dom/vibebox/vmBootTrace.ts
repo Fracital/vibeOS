@@ -2,7 +2,8 @@
 // disk read that reached the parent page, and the extent packs those reads
 // touched. tooling/probe-vm-boot-waterfall.mjs reads it through
 // window.__vibeboxBootTraces to report first frame and time to interactive,
-// and to write the per-OS disk working-set manifests.
+// the pack prefetch hit rate, and to write the per-OS disk working-set manifests.
+import { onVmAssetFetch } from './vmBootPrefetch';
 
 export interface VmDiskDemand {
 	chunk: number;
@@ -11,6 +12,8 @@ export interface VmDiskDemand {
 	end: number;
 	// packs that had to come over the network (or from CacheStorage) for this read
 	fetchedPacks: number[];
+	// every pack the read touched; the ones not in fetchedPacks were already decoded in memory
+	packs?: number[];
 	// read-ahead hint from the worker rather than a read the guest waits on
 	ahead: boolean;
 }
@@ -119,6 +122,7 @@ export class VmBootTrace {
 }
 
 const MAX_KEPT_TRACES = 8;
+let fetchHookInstalled = false;
 
 export function createBootTrace(
 	vmId: string,
@@ -129,6 +133,12 @@ export function createBootTrace(
 	const host = globalThis as { __vibeboxBootTraces?: VmBootTrace[] };
 	const list = (host.__vibeboxBootTraces ??= []);
 	list.push(trace);
+	// scheduler fetches go to the newest trace (one VM boots at a time); the probe reads their
+	// start times to tell a guest read that found its pack already in flight from one that missed
+	if (!fetchHookInstalled) {
+		fetchHookInstalled = true;
+		onVmAssetFetch((record) => list[list.length - 1]?.addFetch(record));
+	}
 	if (list.length > MAX_KEPT_TRACES) list.splice(0, list.length - MAX_KEPT_TRACES);
 	return trace;
 }

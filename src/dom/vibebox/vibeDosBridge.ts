@@ -635,7 +635,8 @@ class RemoteDiskChunkStream {
 	// while the guest runs, and a read that arrives first waits on the same task.
 	adoptPrefetchedPack(url: string, bytes: Uint8Array): void {
 		const dev = this.vextDevice;
-		if (!dev) return;
+		// a pack from CacheStorage can land before the stream has parsed the extent map
+		if (!dev) return void this.vextInitPromise?.then(() => this.adoptPrefetchedPack(url, bytes)).catch(() => {});
 		if (!this.vextPackIndex) {
 			this.vextPackIndex = new Map();
 			dev.packUrls.forEach((u, i) => this.vextPackIndex!.set(new URL(u, this.url).href, i));
@@ -1882,11 +1883,11 @@ export class VibeDosSession implements VmSession {
 				if (before) trace.touchPacks(before.packs, ahead);
 				void read
 					.then(() => {
-						if (!before) {
-							const after = stream.describeChunk(index);
-							if (after) trace.touchPacks(after.packs, ahead);
-						}
-						trace.addDemand({ chunk: index, start, end: trace.now(), fetchedPacks: before?.missing ?? [], ahead });
+						// a read that came before the extent map loaded found none of its packs in memory
+						const after = before ?? stream.describeChunk(index);
+						if (!before && after) trace.touchPacks(after.packs, ahead);
+						const packs = after?.packs ?? [];
+						trace.addDemand({ chunk: index, start, end: trace.now(), fetchedPacks: before?.missing ?? packs, packs, ahead });
 					})
 					.catch(() => {});
 			};
