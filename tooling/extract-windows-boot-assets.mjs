@@ -80,6 +80,8 @@ const GUEST_FILES = [
 	['win11', 0, '/Windows/Boot/Resources/bootres.dll', 'win11/bootres.dll'],
 	['winxp', 0, '/WINDOWS/system32/ntkrnlpa.exe', 'winxp/ntkrnlpa.exe'],
 	['winxp', 0, '/WINDOWS/system32/user32.dll', 'winxp/user32.dll'],
+	['win7', 1, '/Windows/Cursors/aero_arrow.cur', 'win7/aero_arrow.cur'],
+	['win7', 1, '/Windows/Cursors/aero_link.cur', 'win7/aero_link.cur'],
 ];
 
 // ---------------------------------------------------------------- disk access
@@ -253,16 +255,20 @@ open(sys.argv[5], 'wb').write(out)
 async function commandFiles() {
 	const byGuest = new Map();
 	const only = argOf('--os', '');
+	const match = argOf('--match', '');
 	for (const [osKey, part, path, local] of GUEST_FILES) {
 		if (only && osKey !== only) continue;
+		if (match && !path.includes(match)) continue;
 		if (!byGuest.has(osKey)) byGuest.set(osKey, await openPartitions(osKey));
 		const bytes = await readGuestFile(byGuest.get(osKey)[part], path);
 		const dest = join(work, 'files', local);
 		mkdirSync(dirname(dest), { recursive: true });
 		writeFileSync(dest, bytes);
-		const unpacked = `${dest}.x`;
-		mkdirSync(unpacked, { recursive: true });
-		execFileSync('7z', ['x', '-y', `-o${unpacked}`, dest], { stdio: 'ignore' });
+		if (!/\.(cur|ani)$/i.test(dest)) {
+			const unpacked = `${dest}.x`;
+			mkdirSync(unpacked, { recursive: true });
+			execFileSync('7z', ['x', '-y', `-o${unpacked}`, dest], { stdio: 'ignore' });
+		}
 		console.log(`${osKey}:${path} -> ${dest} (${bytes.byteLength} bytes)`);
 	}
 }
@@ -765,7 +771,7 @@ function buildWinXp(files) {
 
 // ---------------------------------------------------------------- cursors
 
-// vibeDosHost.ts draws this arrow while an XP guest has no cursor shape to copy (no hardware
+// vibeDosHost.ts draws these arrows while a guest has no cursor shape to copy (no hardware
 // cursor on the Bochs display and nothing painted into the framebuffer): user32.dll
 // GROUP_CURSOR 100, the IDC_ARROW the XP default scheme loads, a 32x32 monochrome
 // AND/XOR cursor with its hot spot at (10, 10). Written as an indexed PNG with a tRNS entry
@@ -815,7 +821,66 @@ function encodeCursorPng(c) {
 	]);
 }
 
+// a .cur file's 32x32 32 bpp entry (Vista and later cursors: BGRA with straight alpha, rows
+// bottom up, the AND mask after it) as RGBA with its hot spot
+function decodeCur32(bytes) {
+	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const count = dv.getUint16(4, true);
+	for (let i = 0; i < count; i++) {
+		const e = 6 + i * 16;
+		const width = bytes[e] || 256;
+		const height = bytes[e + 1] || 256;
+		if (width !== 32 || height !== 32) continue;
+		const hotX = dv.getUint16(e + 4, true);
+		const hotY = dv.getUint16(e + 6, true);
+		const off = dv.getUint32(e + 12, true);
+		if (dv.getUint16(off + 14, true) !== 32) throw new Error('only 32 bpp cursor entries are handled');
+		const pixels = off + dv.getUint32(off, true);
+		const rgba = new Uint8Array(width * height * 4);
+		for (let y = 0; y < height; y++) {
+			const src = pixels + (height - 1 - y) * width * 4;
+			for (let x = 0; x < width; x++) {
+				const s = src + x * 4;
+				const d = (y * width + x) * 4;
+				rgba[d] = bytes[s + 2];
+				rgba[d + 1] = bytes[s + 1];
+				rgba[d + 2] = bytes[s];
+				rgba[d + 3] = bytes[s + 3];
+			}
+		}
+		return { width, height, hotX, hotY, rgba };
+	}
+	throw new Error('no 32x32 entry');
+}
+
+// RGBA (color type 6), so pixels outside the cursor stay transparent
+function encodeRgbaPng(c) {
+	const ihdr = Buffer.alloc(13);
+	ihdr.writeUInt32BE(c.width, 0);
+	ihdr.writeUInt32BE(c.height, 4);
+	ihdr[8] = 8;
+	ihdr[9] = 6;
+	const stride = c.width * 4;
+	const raw = Buffer.alloc((stride + 1) * c.height);
+	for (let y = 0; y < c.height; y++) Buffer.from(c.rgba.subarray(y * stride, (y + 1) * stride)).copy(raw, y * (stride + 1) + 1);
+	return Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		pngChunk('IHDR', ihdr),
+		pngChunk('IDAT', deflateSync(raw, { level: 9 })),
+		pngChunk('IEND', Buffer.alloc(0)),
+	]);
+}
+
 function commandCursors() {
+	// Tiny 7 C:\Windows\Cursors: the Aero arrow and link select the host draws for Windows 7 to 11
+	for (const [file, out] of [
+		['win7/aero_arrow.cur', 'cursor-aero-arrow.png'],
+		['win7/aero_link.cur', 'cursor-aero-link.png'],
+	]) {
+		const cur = decodeCur32(new Uint8Array(readFileSync(join(work, 'files', file))));
+		writeFileSync(join(outDir, out), encodeRgbaPng(cur));
+		console.log(`${out} ${cur.width}x${cur.height} hot ${cur.hotX},${cur.hotY}`);
+	}
 	const res = join(work, 'files', 'winxp/user32.dll.x/.rsrc');
 	const group = readFileSync(join(res, 'GROUP_CURSOR/100'));
 	const id = group.readUInt16LE(6 + 12);
