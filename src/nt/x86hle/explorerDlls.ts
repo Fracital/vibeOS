@@ -1129,10 +1129,6 @@ function dispatchShlwapiExplorer(
 		case 'SHCopyKeyW':
 			returnStdcall(cpu, ERROR_SUCCESS, 4);
 			return true;
-		case 'SHOpenRegStream2A':
-		case 'SHOpenRegStream2W':
-			returnStdcall(cpu, 0, 4);
-			return true;
 		case 'PathIsURLW':
 		case 'PathIsURLA': {
 			const psz = readArg(cpu, 0);
