@@ -49,16 +49,30 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 }
 
 /// Rebuilds the UI bundle when it is missing or older than one of its inputs (inputs.txt lists
-/// them; stat-ing about 80 files costs well under a millisecond).
+/// them; stat-ing short-circuits on the first newer file without allocating a `Vec<PathBuf>`).
 fn ensure_bundle() -> Result<(PathBuf, PathBuf), String> {
 	let dir = bundle_dir();
 	let (js, css) = (dir.join("vibebox-ui.mjs"), dir.join("vibebox-ui.css"));
-	let inputs: Vec<PathBuf> = std::fs::read_to_string(dir.join("inputs.txt")).map(|s| s.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()).unwrap_or_default();
 	let built = mtime(&js).min(mtime(&css));
-	let newest = inputs.iter().chain([ui_js().join("bundle.mjs"), ui_js().join("shell.html")].iter()).filter_map(|p| mtime(p)).max();
-	let stale = match (built, newest) {
-		(Some(b), Some(n)) => n > b,
-		_ => true,
+	let stale = match built {
+		None => true,
+		Some(b) => {
+			let ui = ui_js();
+			let meta_stale = [ui.join("bundle.mjs"), ui.join("shell.html")]
+				.iter()
+				.any(|p| mtime(p).map(|m| m > b).unwrap_or(true));
+			meta_stale
+				|| std::fs::read_to_string(dir.join("inputs.txt"))
+					.map(|s| {
+						let mut any_input = false;
+						let newer = s.lines().filter(|l| !l.is_empty()).any(|l| {
+							any_input = true;
+							mtime(Path::new(l)).map(|m| m > b).unwrap_or(true)
+						});
+						!any_input || newer
+					})
+					.unwrap_or(true)
+		}
 	};
 	if stale {
 		let t = std::time::Instant::now();
@@ -76,10 +90,25 @@ fn ensure_bundle() -> Result<(PathBuf, PathBuf), String> {
 /// desktop GTK/XFCE theme with a transparent root canvas and native GTK4 window chrome.
 fn document(css: &Path, theme: &crate::theme::ThemeInfo) -> Result<String, String> {
 	let shell = std::fs::read_to_string(ui_js().join("shell.html")).map_err(|e| format!("ui-js/shell.html: {e}"))?;
+	// Apply theme replacements on the tiny shell.html first so we do not scan the ~430 KB CSS 5 times.
+	let themed_shell = crate::theme::apply_to_shell_html(&shell, theme, true);
 	let sheet = std::fs::read_to_string(css).map_err(|e| format!("{}: {e}", css.display()))?;
-	// a "</style" inside the CSS would end the element early; the page's sheets have none
-	let html = shell.replace("<link rel=\"stylesheet\" href=\"{{CSS}}\">", &format!("<style>\n{}\n</style>", sheet.replace("</style", "<\\/style")));
-	Ok(crate::theme::apply_to_shell_html(&html, theme, true))
+	const PLACEHOLDER: &str = "<link rel=\"stylesheet\" href=\"{{CSS}}\">";
+	if let Some(pos) = themed_shell.find(PLACEHOLDER) {
+		let mut out = String::with_capacity(themed_shell.len() + sheet.len() + 32);
+		out.push_str(&themed_shell[..pos]);
+		out.push_str("<style>\n");
+		if sheet.contains("</style") {
+			out.push_str(&sheet.replace("</style", "<\\/style"));
+		} else {
+			out.push_str(&sheet);
+		}
+		out.push_str("\n</style>");
+		out.push_str(&themed_shell[pos + PLACEHOLDER.len()..]);
+		Ok(out)
+	} else {
+		Ok(themed_shell)
+	}
 }
 
 /// `fs.*` host calls: the manager's Show in File Manager and Create Shortcut on Desktop, on the

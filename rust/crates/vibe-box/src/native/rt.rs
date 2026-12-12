@@ -80,7 +80,11 @@ fn try_rt() -> Option<Rc<Rt>> {
 }
 
 fn c(s: &str) -> CString {
-	CString::new(s.replace('\0', "")).unwrap()
+	if s.as_bytes().contains(&0) {
+		CString::new(s.replace('\0', "")).unwrap()
+	} else {
+		CString::new(s).unwrap()
+	}
 }
 
 fn init_v8() {
@@ -1389,17 +1393,83 @@ fn call_global(r: &Rt, which: &RefCell<Option<v8::Global<v8::Function>>>, args: 
 	out.flatten()
 }
 
+enum PendingCodeCache {
+	Script(PathBuf, usize, v8::Global<v8::UnboundScript>),
+	Module(PathBuf, usize, v8::Global<v8::UnboundModuleScript>),
+}
+
+fn flush_code_caches(r: &Rt, pending: &mut Vec<PendingCodeCache>) -> Option<std::thread::JoinHandle<()>> {
+	if pending.is_empty() {
+		return None;
+	}
+	let items = std::mem::take(pending);
+	let mut to_write: Vec<(PathBuf, usize, Vec<u8>)> = Vec::new();
+	with_js(r, |s| {
+		for item in items {
+			match item {
+				PendingCodeCache::Script(path, len, g) => {
+					let ub = v8::Local::new(s, &g);
+					if let Some(cd) = ub.create_code_cache() {
+						to_write.push((path, len, cd.to_vec()));
+					}
+				}
+				PendingCodeCache::Module(path, len, g) => {
+					let ub = v8::Local::new(s, &g);
+					if let Some(cd) = ub.create_code_cache() {
+						to_write.push((path, len, cd.to_vec()));
+					}
+				}
+			}
+		}
+	});
+	if to_write.is_empty() {
+		return None;
+	}
+	Some(std::thread::spawn(move || {
+		for (path, len, data) in to_write {
+			crate::legacy::write_code_cache(&path, len, &data);
+		}
+	}))
+}
+
 fn run_source(r: &Rt, name: &str, code: &str, module: bool) -> Result<(), String> {
+	run_source_cached(r, name, code, module, None, None).map(|_| ())
+}
+
+fn run_source_cached(r: &Rt, name: &str, code: &str, module: bool, cache_path: Option<&Path>, preloaded_cache: Option<Vec<u8>>) -> Result<Option<PendingCodeCache>, String> {
 	let mut err: Option<String> = None;
+	let mut pending: Option<PendingCodeCache> = None;
+	let cache_buf = match (cache_path, preloaded_cache) {
+		(Some(_), Some(buf)) => Some(buf),
+		(Some(p), None) => crate::legacy::read_code_cache(p, code.len()),
+		(None, _) => None,
+	};
 	with_js(r, |s| {
 		let src = v8::String::new(s, code).unwrap();
 		let nm = v8::String::new(s, name).unwrap();
 		if module {
 			let origin = v8::ScriptOrigin::new(s, nm.into(), 0, 0, false, 0, None, false, false, true, None);
-			let mut source = v8::script_compiler::Source::new(src, Some(&origin));
-			let Some(m) = v8::script_compiler::compile_module(s, &mut source) else {
-				err = Some(format!("{name}: syntax error"));
-				return;
+			let (m, cache_hit) = if let Some(ref buf) = cache_buf {
+				let cached = v8::script_compiler::CachedData::new(&buf[crate::legacy::V8_CACHE_PAYLOAD_OFFSET..]);
+				let mut source = v8::script_compiler::Source::new_with_cached_data(src, Some(&origin), cached);
+				let Some(m) = v8::script_compiler::compile_module2(
+					s,
+					&mut source,
+					v8::script_compiler::CompileOptions::ConsumeCodeCache,
+					v8::script_compiler::NoCacheReason::NoReason,
+				) else {
+					err = Some(format!("{name}: syntax error"));
+					return;
+				};
+				let hit = !source.get_cached_data().map(|d| d.rejected()).unwrap_or(true);
+				(m, hit)
+			} else {
+				let mut source = v8::script_compiler::Source::new(src, Some(&origin));
+				let Some(m) = v8::script_compiler::compile_module(s, &mut source) else {
+					err = Some(format!("{name}: syntax error"));
+					return;
+				};
+				(m, false)
 			};
 			MODULES.with(|mm| mm.borrow_mut().insert(m.get_identity_hash().get(), PathBuf::from(name)));
 			if m.instantiate_module(s, resolve_module) != Some(true) {
@@ -1410,17 +1480,48 @@ fn run_source(r: &Rt, name: &str, code: &str, module: bool) -> Result<(), String
 			if m.get_status() == v8::ModuleStatus::Errored {
 				let e = m.get_exception().to_rust_string_lossy(s);
 				err = Some(format!("{name}: {e}"));
+			} else if let Some(path) = cache_path.filter(|_| !cache_hit) {
+				let ub = m.get_unbound_module_script(s);
+				pending = Some(PendingCodeCache::Module(path.to_path_buf(), code.len(), v8::Global::new(s, ub)));
 			}
 		} else {
 			let origin = v8::ScriptOrigin::new(s, nm.into(), 0, 0, false, 0, None, false, false, false, None);
-			if let Some(sc) = v8::Script::compile(s, src, Some(&origin)) {
+			let (sc, cache_hit) = if let Some(ref buf) = cache_buf {
+				let cached = v8::script_compiler::CachedData::new(&buf[crate::legacy::V8_CACHE_PAYLOAD_OFFSET..]);
+				let mut source = v8::script_compiler::Source::new_with_cached_data(src, Some(&origin), cached);
+				let sc = v8::script_compiler::compile(
+					s,
+					&mut source,
+					v8::script_compiler::CompileOptions::ConsumeCodeCache,
+					v8::script_compiler::NoCacheReason::NoReason,
+				);
+				let hit = !source.get_cached_data().map(|d| d.rejected()).unwrap_or(true);
+				(sc, hit)
+			} else {
+				let mut source = v8::script_compiler::Source::new(src, Some(&origin));
+				let sc = v8::script_compiler::compile(
+					s,
+					&mut source,
+					v8::script_compiler::CompileOptions::NoCompileOptions,
+					v8::script_compiler::NoCacheReason::NoReason,
+				);
+				(sc, false)
+			};
+			if let Some(sc) = sc {
 				sc.run(s);
+				if let Some(path) = cache_path.filter(|_| !cache_hit) {
+					let ub = sc.get_unbound_script(s);
+					pending = Some(PendingCodeCache::Script(path.to_path_buf(), code.len(), v8::Global::new(s, ub)));
+				}
 			}
 		}
 	})
 	.ok_or_else(|| format!("{name}: uncaught exception"))?;
 	microtasks(r);
-	err.map_or(Ok(()), Err)
+	match err {
+		Some(e) => Err(e),
+		None => Ok(pending),
+	}
 }
 
 fn resolve_module<'s>(context: v8::Local<'s, v8::Context>, specifier: v8::Local<'s, v8::String>, _attrs: v8::Local<'s, v8::FixedArray>, referrer: v8::Local<'s, v8::Module>) -> Option<v8::Local<'s, v8::Module>> {
@@ -1732,24 +1833,42 @@ fn deliver_input(r: &Rt, i: Input, pending_input: &mut Option<Instant>) -> bool 
 	true
 }
 
+struct SendDoc(*mut ffi::VibeHtmlDoc);
+unsafe impl Send for SendDoc {}
+
 pub(super) fn run(spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -> Result<(), String> {
-	init_v8();
-	let mut isolate = v8::Isolate::new(v8::CreateParams::default());
-	isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+	let t_boot = Instant::now();
 	let root = std::fs::canonicalize(&spec.root).unwrap_or(spec.root.clone());
 	let dir = c(&root.to_string_lossy());
 	let html = c(&spec.html);
-	let doc = {
+	let (doc_w, doc_h, doc_dpr) = (spec.width as c_int, spec.height as c_int, spec.dpr);
+	let doc_name = spec.name.clone();
+	// Parse HTML/CSS in vibe-html and pre-read JS bundles + V8 code caches in parallel with
+	// V8 isolate/context initialization so cold startup overlaps all three.
+	let doc_thread = std::thread::spawn(move || -> Result<SendDoc, String> {
 		let d = with_doc(std::ptr::null_mut(), || {
 			unsafe { ffi::vibe_html_set_event_hook(Some(event_hook), std::ptr::null_mut()) };
 			unsafe { ffi::vibe_html_set_remote_fetcher(Some(remote_fetch)) };
-			unsafe { ffi::vibe_html_doc_open_html(dir.as_ptr(), html.as_ptr(), spec.width as c_int, spec.height as c_int, spec.dpr) }
+			unsafe { ffi::vibe_html_doc_open_html(dir.as_ptr(), html.as_ptr(), doc_w, doc_h, doc_dpr) }
 		});
 		if d.is_null() {
-			return Err(format!("vibe-html cannot open the document of {}", spec.name));
+			return Err(format!("vibe-html cannot open the document of {doc_name}"));
 		}
-		d
-	};
+		Ok(SendDoc(d))
+	});
+	let script_paths = spec.scripts.clone();
+	let scripts_thread = std::thread::spawn(move || -> Result<Vec<(PathBuf, String, Option<Vec<u8>>)>, String> {
+		let mut out = Vec::with_capacity(script_paths.len());
+		for p in script_paths {
+			let code = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+			let cache = crate::legacy::read_code_cache(&p, code.len());
+			out.push((p, code, cache));
+		}
+		Ok(out)
+	});
+	init_v8();
+	let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+	isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
 	let context = {
 		v8::scope!(let hs, &mut isolate);
 		let context = v8::Context::new(hs, Default::default());
@@ -1761,6 +1880,8 @@ pub(super) fn run(spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -> Re
 		global.set(cs, k.into(), host.into());
 		v8::Global::new(cs, context)
 	};
+	let doc = doc_thread.join().map_err(|_| "vibe-html doc open thread panicked".to_string())??.0;
+	let setup_ms = t_boot.elapsed().as_secs_f64() * 1e3;
 	let iso_ptr: *mut v8::Isolate = &mut *isolate;
 	let safe_name: String = spec.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
 	let r = Rc::new(Rt {
@@ -1804,19 +1925,26 @@ pub(super) fn run(spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -> Re
 		*r.js_message.borrow_mut() = get_fn(&r, "__vnMessage");
 		*r.js_state.borrow_mut() = get_fn(&r, "__vnState");
 		let prelude_ms = t0.elapsed().as_secs_f64() * 1e3;
-		for p in &spec.scripts {
-			let code = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+		let loaded_scripts = scripts_thread.join().map_err(|_| "script preload thread panicked".to_string())??;
+		let mut pending_caches = Vec::new();
+		for (p, code, cache) in loaded_scripts {
 			let module = p.extension().map(|e| e == "mjs").unwrap_or(false);
 			// an uncaught exception at load is reported and the app keeps running, as in a browser
-			if let Err(e) = run_source(&r, &p.display().to_string(), &code, module) {
-				eprintln!("[{}] {e}", spec.name);
+			match run_source_cached(&r, &p.display().to_string(), &code, module, Some(&p), cache) {
+				Ok(Some(pc)) => pending_caches.push(pc),
+				Ok(None) => {}
+				Err(e) => eprintln!("[{}] {e}", spec.name),
 			}
 		}
 		call_global(&r, &r.js_state, |s| vec![v8::String::new(s, "loaded").unwrap().into()]);
 		if std::env::var_os("VIBENATIVE_VERBOSE").is_some() {
-			eprintln!("[{}] prelude {prelude_ms:.1} ms, scripts {:.1} ms", spec.name, t0.elapsed().as_secs_f64() * 1e3 - prelude_ms);
+			eprintln!("[{}] setup {setup_ms:.1} ms, prelude {prelude_ms:.1} ms, scripts {:.1} ms", spec.name, t0.elapsed().as_secs_f64() * 1e3 - prelude_ms);
 		}
-		event_loop(&r, &rx, spec.refresh_hz.max(1.0));
+		let cache_writer = event_loop(&r, &rx, spec.refresh_hz.max(1.0), &mut pending_caches);
+		pending_caches.clear();
+		if let Some(h) = cache_writer {
+			let _ = h.join();
+		}
 		Ok(())
 	})();
 	// globals and the document go before the isolate
@@ -1829,23 +1957,24 @@ pub(super) fn run(spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -> Re
 	result
 }
 
-fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64) {
+fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64, pending_caches: &mut Vec<PendingCodeCache>) -> Option<std::thread::JoinHandle<()>> {
 	let period = Duration::from_secs_f64(1.0 / hz);
 	let mut next_frame = Instant::now();
 	let mut pending_input: Option<Instant> = None;
 	let mut lat_n = 0u64;
+	let mut cache_writer: Option<std::thread::JoinHandle<()>> = None;
 	loop {
 		// input first: everything queued since the last turn
 		loop {
 			match rx.try_recv() {
 				Ok(i) => {
 					if !deliver_input(r, i, &mut pending_input) {
-						return;
+						return cache_writer;
 					}
 					microtasks(r);
 				}
 				Err(std::sync::mpsc::TryRecvError::Empty) => break,
-				Err(_) => return,
+				Err(_) => return cache_writer,
 			}
 		}
 		// timers
@@ -1858,6 +1987,12 @@ fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64) {
 				call_global(r, &r.js_raf, |s| vec![v8::Number::new(s, now_ms()).into()]);
 			}
 			if render(r, false) {
+				if !pending_caches.is_empty() {
+					// Persist V8 code caches after the first frame is published so functions
+					// compiled during loaded / first tick / first rAF are cached too without
+					// delaying first paint.
+					cache_writer = flush_code_caches(r, pending_caches);
+				}
 				if let Some(t) = pending_input.take() {
 					let ms = t.elapsed().as_secs_f64() * 1e3;
 					lat_n += 1;
@@ -1890,12 +2025,12 @@ fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64) {
 		match rx.recv_timeout(wait) {
 			Ok(i) => {
 				if !deliver_input(r, i, &mut pending_input) {
-					return;
+					return cache_writer;
 				}
 				microtasks(r);
 			}
 			Err(RecvTimeoutError::Timeout) => {}
-			Err(RecvTimeoutError::Disconnected) => return,
+			Err(RecvTimeoutError::Disconnected) => return cache_writer,
 		}
 	}
 }

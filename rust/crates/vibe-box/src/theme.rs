@@ -360,21 +360,105 @@ pub fn parse_gtk_settings_ini(contents: &str) -> Option<String> {
 	theme.map(|t| if prefer_dark && !t.to_ascii_lowercase().contains("dark") { format!("{t}:dark") } else { t })
 }
 
+fn config_dir() -> Option<PathBuf> {
+	if let Some(d) = std::env::var_os("XDG_CONFIG_HOME") {
+		if !d.is_empty() {
+			return Some(PathBuf::from(d));
+		}
+	}
+	Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"))
+}
+
+fn unescape_xml_attr(s: &str) -> String {
+	if !s.contains('&') {
+		return s.to_string();
+	}
+	s.replace("&amp;", "&")
+		.replace("&lt;", "<")
+		.replace("&gt;", ">")
+		.replace("&quot;", "\"")
+		.replace("&apos;", "'")
+}
+
+fn xml_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+	let bytes = tag.as_bytes();
+	let ab = attr.as_bytes();
+	let mut i = 0;
+	while i + ab.len() + 2 <= bytes.len() {
+		if &bytes[i..i + ab.len()] == ab
+			&& (i == 0 || bytes[i - 1].is_ascii_whitespace())
+			&& bytes[i + ab.len()] == b'='
+		{
+			let q = bytes[i + ab.len() + 1];
+			if q == b'"' || q == b'\'' {
+				let start = i + ab.len() + 2;
+				if let Some(rel_end) = bytes[start..].iter().position(|&b| b == q) {
+					return Some(&tag[start..start + rel_end]);
+				}
+			}
+		}
+		i += 1;
+	}
+	None
+}
+
+/// Parses `<property name="prop_name" ... value="..."/>` from an xfconf per-channel XML file.
+pub fn parse_xfconf_xml_property(contents: &str, prop_name: &str) -> Option<String> {
+	let mut rest = contents;
+	while let Some(pos) = rest.find("<property") {
+		rest = &rest[pos + 9..];
+		if !rest.as_bytes().first().is_some_and(|b| b.is_ascii_whitespace()) {
+			continue;
+		}
+		let Some(end) = rest.find('>') else { break };
+		let tag = &rest[..end];
+		rest = &rest[end + 1..];
+		if xml_attr(tag, "name") == Some(prop_name) {
+			if let Some(val) = xml_attr(tag, "value") {
+				let unescaped = unescape_xml_attr(val);
+				let trimmed = unescaped.trim();
+				if !trimmed.is_empty() {
+					return Some(trimmed.to_string());
+				}
+			}
+		}
+	}
+	None
+}
+
+fn read_xfconf_xml(rel: &str, prop_name: &str) -> Option<String> {
+	let path = config_dir()?.join(rel);
+	let text = std::fs::read_to_string(path).ok()?;
+	parse_xfconf_xml_property(&text, prop_name)
+}
+
 fn read_settings_ini(rel: &str) -> Option<String> {
-	let home = std::env::var_os("HOME")?;
-	let path = PathBuf::from(home).join(rel);
+	let path = config_dir()?.join(rel);
 	let text = std::fs::read_to_string(path).ok()?;
 	parse_gtk_settings_ini(&text)
 }
 
 /// Detects the live Linux desktop GTK / XFCE theme.
-/// Priority: `GTK_THEME` -> `xfconf-query` (xsettings) -> `xfconf-query` (xfwm4) -> `gsettings`
-/// -> `~/.config/gtk-4.0/settings.ini` -> `~/.config/gtk-3.0/settings.ini` -> `Adwaita`.
+/// Priority: `GTK_THEME` -> direct pure-Rust config reads (`xfce4/xfconf/.../xsettings.xml`,
+/// `xfwm4.xml`, `gtk-4.0/settings.ini`, `gtk-3.0/settings.ini`) -> subprocess fallback
+/// (`xfconf-query`, `gsettings`) only when no config file yielded a theme -> `Adwaita`.
 pub fn detect_desktop_theme() -> ThemeInfo {
 	if let Ok(v) = std::env::var("GTK_THEME") {
 		if !v.trim().is_empty() {
 			return resolve_theme_name(&v);
 		}
+	}
+	if let Some(v) = read_xfconf_xml("xfce4/xfconf/xfce-perchannel-xml/xsettings.xml", "ThemeName") {
+		return resolve_theme_name(&v);
+	}
+	if let Some(v) = read_xfconf_xml("xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml", "theme") {
+		return resolve_theme_name(&v);
+	}
+	if let Some(v) = read_settings_ini("gtk-4.0/settings.ini") {
+		return resolve_theme_name(&v);
+	}
+	if let Some(v) = read_settings_ini("gtk-3.0/settings.ini") {
+		return resolve_theme_name(&v);
 	}
 	if let Some(v) = cmd_stdout("xfconf-query", &["-c", "xsettings", "-p", "/Net/ThemeName"]) {
 		return resolve_theme_name(&v);
@@ -383,12 +467,6 @@ pub fn detect_desktop_theme() -> ThemeInfo {
 		return resolve_theme_name(&v);
 	}
 	if let Some(v) = cmd_stdout("gsettings", &["get", "org.gnome.desktop.interface", "gtk-theme"]) {
-		return resolve_theme_name(&v);
-	}
-	if let Some(v) = read_settings_ini(".config/gtk-4.0/settings.ini") {
-		return resolve_theme_name(&v);
-	}
-	if let Some(v) = read_settings_ini(".config/gtk-3.0/settings.ini") {
 		return resolve_theme_name(&v);
 	}
 	resolve_theme_name("Adwaita")
@@ -740,6 +818,29 @@ mod tests {
 		assert_eq!(parse_gtk_settings_ini(ini).as_deref(), Some("Arc-Dark"));
 		let ini_light = "[Settings]\ngtk-theme-name=Arc\ngtk-application-prefer-dark-theme=true\n";
 		assert_eq!(parse_gtk_settings_ini(ini_light).as_deref(), Some("Arc:dark"));
+	}
+
+	#[test]
+	fn parses_xfconf_xml_properties() {
+		let xsettings = r#"<?xml version="1.1" encoding="UTF-8"?>
+<channel name="xsettings" version="1.0">
+  <property name="Net" type="empty">
+    <property name="ThemeName" type="string" value="Arc-Dark"/>
+    <property name="IconThemeName" type="string" value="Tango"/>
+  </property>
+</channel>"#;
+		assert_eq!(parse_xfconf_xml_property(xsettings, "ThemeName").as_deref(), Some("Arc-Dark"));
+		assert_eq!(parse_xfconf_xml_property(xsettings, "Missing"), None);
+
+		let xfwm4 = r#"<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property value='Arc-Darker' name='theme' type='string'/>
+  </property>
+</channel>"#;
+		assert_eq!(parse_xfconf_xml_property(xfwm4, "theme").as_deref(), Some("Arc-Darker"));
+
+		let empty_val = r#"<property name="ThemeName" type="string" value=""/>"#;
+		assert_eq!(parse_xfconf_xml_property(empty_val, "ThemeName"), None);
 	}
 
 	#[test]

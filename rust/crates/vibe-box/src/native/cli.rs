@@ -170,10 +170,31 @@ fn run(args: &[String]) -> Result<(), String> {
 		}
 	}
 	let link_refs: Vec<&str> = links.iter().map(String::as_str).collect();
-	let mut html = shell_html(&link_refs, &body);
-	if !inline.is_empty() {
-		html = html.replacen("</head>", &format!("<style>{}</style></head>", inline.replace("</style", "<\\/style")), 1);
-	}
+	let html = if inline.is_empty() {
+		shell_html(&link_refs, &body)
+	} else {
+		let mut s = String::with_capacity(inline.len() + body.len() + 256);
+		s.push_str("<!doctype html><html><head><meta charset=\"utf-8\">");
+		for c in &link_refs {
+			s.push_str("<link rel=\"stylesheet\" href=\"");
+			if c.contains('"') {
+				s.push_str(&c.replace('"', "&quot;"));
+			} else {
+				s.push_str(c);
+			}
+			s.push_str("\">");
+		}
+		s.push_str("<style>");
+		if inline.contains("</style") {
+			s.push_str(&inline.replace("</style", "<\\/style"));
+		} else {
+			s.push_str(&inline);
+		}
+		s.push_str("</style></head><body>");
+		s.push_str(&body);
+		s.push_str("</body></html>");
+		s
+	};
 	if window {
 		return super::window_run(AppSpec { scripts, width: w, height: h, ..AppSpec::new("native", root, html) });
 	}

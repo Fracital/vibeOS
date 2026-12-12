@@ -71,15 +71,24 @@ pub fn inputs_stamp(inputs: &[PathBuf]) -> Option<SystemTime> {
 	inputs.iter().filter_map(|p| mtime(p)).max()
 }
 
-/// Rebuilds the bundle when it is missing or older than any input. Stat-ing the 47 inputs costs
-/// well under a millisecond, so a warm start pays nothing.
+/// Rebuilds the bundle when it is missing or older than any input. Stat-ing the inputs
+/// short-circuits on the first newer file without allocating a `Vec<PathBuf>`.
 pub fn ensure_bundle(force: bool) -> Result<PathBuf, String> {
 	let dir = bundle_dir();
 	let bundle = dir.join("vibedos.mjs");
 	let stale = force
-		|| match (mtime(&bundle), inputs_stamp(&bundle_inputs())) {
-			(Some(b), Some(i)) => i > b,
-			_ => true,
+		|| match mtime(&bundle) {
+			None => true,
+			Some(b) => std::fs::read_to_string(dir.join("inputs.txt"))
+				.map(|s| {
+					let mut any_input = false;
+					let newer = s.lines().filter(|l| !l.is_empty()).any(|l| {
+						any_input = true;
+						mtime(Path::new(l)).map(|m| m > b).unwrap_or(true)
+					});
+					!any_input || newer
+				})
+				.unwrap_or(true),
 		};
 	if stale {
 		let script = crate::repo_root().join("rust/crates/vibe-box/legacy/bundle.mjs");
@@ -90,6 +99,66 @@ pub fn ensure_bundle(force: bool) -> Result<PathBuf, String> {
 		eprint!("vibebox: {}", String::from_utf8_lossy(&out.stdout));
 	}
 	Ok(bundle)
+}
+
+const V8_CACHE_MAGIC: &[u8; 4] = b"V8CC";
+const V8_CACHE_HDR: usize = 16;
+
+fn code_cache_path(script_path: &Path) -> Option<PathBuf> {
+	let name = script_path.file_name()?.to_string_lossy();
+	Some(script_path.with_file_name(format!("{name}.v8cache")))
+}
+
+/// Reads a fresh V8 bytecode cache for `script_path` if it is at least as new as the script
+/// and matches the current V8 version tag and source byte length. Returns `(buf, payload_offset)`.
+pub(crate) fn read_code_cache(script_path: &Path, src_len: usize) -> Option<Vec<u8>> {
+	let cache = code_cache_path(script_path)?;
+	let src_mt = mtime(script_path)?;
+	let cache_mt = mtime(&cache)?;
+	if cache_mt < src_mt {
+		return None;
+	}
+	let buf = std::fs::read(&cache).ok()?;
+	if buf.len() <= V8_CACHE_HDR || &buf[0..4] != V8_CACHE_MAGIC {
+		return None;
+	}
+	let tag = u32::from_le_bytes(buf[4..8].try_into().ok()?);
+	if tag != v8::script_compiler::cached_data_version_tag() {
+		return None;
+	}
+	let len = u64::from_le_bytes(buf[8..16].try_into().ok()?);
+	if len != src_len as u64 {
+		return None;
+	}
+	Some(buf)
+}
+
+pub(crate) const V8_CACHE_PAYLOAD_OFFSET: usize = V8_CACHE_HDR;
+
+/// Atomically writes a V8 bytecode cache next to `script_path`. Failures are ignored so
+/// read-only script directories still run normally.
+pub(crate) fn write_code_cache(script_path: &Path, src_len: usize, data: &[u8]) {
+	if data.is_empty() {
+		return;
+	}
+	let Some(cache) = code_cache_path(script_path) else { return };
+	let tmp = cache.with_file_name(format!(
+		"{}.{}.tmp",
+		cache.file_name().unwrap_or_default().to_string_lossy(),
+		std::process::id()
+	));
+	let mut buf = Vec::with_capacity(V8_CACHE_HDR + data.len());
+	buf.extend_from_slice(V8_CACHE_MAGIC);
+	buf.extend_from_slice(&v8::script_compiler::cached_data_version_tag().to_le_bytes());
+	buf.extend_from_slice(&(src_len as u64).to_le_bytes());
+	buf.extend_from_slice(data);
+	if std::fs::write(&tmp, &buf).is_ok() {
+		if std::fs::rename(&tmp, &cache).is_err() {
+			let _ = std::fs::remove_file(&tmp);
+		}
+	} else {
+		let _ = std::fs::remove_file(&tmp);
+	}
 }
 
 pub(crate) fn init_v8() {
@@ -202,23 +271,40 @@ fn resolve_module<'s>(context: v8::Local<'s, v8::Context>, specifier: v8::Local<
 	let base = MODULE_PATHS.with(|m| m.borrow().get(&referrer.get_identity_hash().get()).cloned())?;
 	let path = base.parent()?.join(&spec);
 	let path = std::fs::canonicalize(&path).unwrap_or(path);
-	compile_module_file(scope, &path).ok()
+	compile_module_file(scope, &path).ok().map(|(m, _, _)| m)
 }
 
-fn compile_module_file<'s>(scope: &mut v8::PinScope<'s, '_>, path: &Path) -> Result<v8::Local<'s, v8::Module>, String> {
+fn compile_module_file<'s>(scope: &mut v8::PinScope<'s, '_>, path: &Path) -> Result<(v8::Local<'s, v8::Module>, usize, bool), String> {
 	if let Some(g) = MODULES.with(|m| m.borrow().get(path).cloned()) {
-		return Ok(v8::Local::new(scope, &g));
+		return Ok((v8::Local::new(scope, &g), 0, true));
 	}
 	let code = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+	let code_len = code.len();
 	let src = v8::String::new(scope, &code).ok_or("module source too large")?;
 	let name = v8::String::new(scope, &path.display().to_string()).unwrap();
 	let origin = v8::ScriptOrigin::new(scope, name.into(), 0, 0, false, 0, None, false, false, true, None);
-	let mut source = v8::script_compiler::Source::new(src, Some(&origin));
-	let module = v8::script_compiler::compile_module(scope, &mut source).ok_or_else(|| format!("{}: syntax error", path.display()))?;
+	let cache_buf = read_code_cache(path, code_len);
+	let (module, cache_hit) = if let Some(ref buf) = cache_buf {
+		let cached = v8::script_compiler::CachedData::new(&buf[V8_CACHE_PAYLOAD_OFFSET..]);
+		let mut source = v8::script_compiler::Source::new_with_cached_data(src, Some(&origin), cached);
+		let m = v8::script_compiler::compile_module2(
+			scope,
+			&mut source,
+			v8::script_compiler::CompileOptions::ConsumeCodeCache,
+			v8::script_compiler::NoCacheReason::NoReason,
+		)
+		.ok_or_else(|| format!("{}: syntax error", path.display()))?;
+		let hit = !source.get_cached_data().map(|d| d.rejected()).unwrap_or(true);
+		(m, hit)
+	} else {
+		let mut source = v8::script_compiler::Source::new(src, Some(&origin));
+		let m = v8::script_compiler::compile_module(scope, &mut source).ok_or_else(|| format!("{}: syntax error", path.display()))?;
+		(m, false)
+	};
 	MODULE_PATHS.with(|m| m.borrow_mut().insert(module.get_identity_hash().get(), path.to_path_buf()));
 	let g = v8::Global::new(scope, module);
 	MODULES.with(|m| m.borrow_mut().insert(path.to_path_buf(), g));
-	Ok(module)
+	Ok((module, code_len, cache_hit))
 }
 
 fn exception_text(tc: &mut v8::PinnedRef<'_, v8::TryCatch<v8::HandleScope>>) -> String {
@@ -285,7 +371,7 @@ impl Legacy {
 			if script.run(tc).is_none() {
 				return Err(format!("prelude: {}", exception_text(tc)));
 			}
-			let module = match compile_module_file(tc, &bundle) {
+			let (module, bundle_len, cache_hit) = match compile_module_file(tc, &bundle) {
 				Ok(m) => m,
 				Err(e) => return Err(format!("{e}: {}", exception_text(tc))),
 			};
@@ -295,6 +381,11 @@ impl Legacy {
 			if module.evaluate(tc).is_none() || module.get_status() == v8::ModuleStatus::Errored {
 				let e = if tc.has_caught() { exception_text(tc) } else { module.get_exception().to_rust_string_lossy(tc) };
 				return Err(format!("evaluate: {e}"));
+			}
+			if !cache_hit && bundle_len > 0 {
+				if let Some(cd) = module.get_unbound_module_script(tc).create_code_cache() {
+					write_code_cache(&bundle, bundle_len, &cd);
+				}
 			}
 			let ns: v8::Local<v8::Object> = module.get_module_namespace().try_into().map_err(|_| "module namespace is not an object")?;
 			let mut exports = HashMap::new();
