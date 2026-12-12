@@ -25,6 +25,7 @@ registerHooks({
 const { DosMemory } = await import('./memory.ts');
 const { Cpu16 } = await import('./cpu16.ts');
 const x64mod = await import('./x64.ts');
+const { writeFloat80 } = await import('./x87Mmx.ts');
 
 type Cpu16T = InstanceType<typeof Cpu16>;
 type X64T = InstanceType<typeof x64mod.X64Engine>;
@@ -157,9 +158,8 @@ function f64HexToNumber(h: string): number {
 	return dv.getFloat64(0, false);
 }
 
-// big-endian hex of an 80-bit register image (the x87 unit keeps NaN payloads and
-// loaded images that a double cannot hold)
-function f80Hex(b: Uint8Array): string {
+function f80Hex(val: number): string {
+	const b = writeFloat80(val);
 	let s = '';
 	for (let i = 9; i >= 0; i--) s += HEX[b[i]];
 	return s;
@@ -403,7 +403,7 @@ class Cpu16Runner {
 			let ftw = 0;
 			for (let p = 0; p < 8; p++) if (x87.getTag(p) !== 3) ftw |= 1 << p;
 			const sts: string[] = [];
-			for (let i = 0; i < 8; i++) sts.push(f80Hex(x87.stBytes80(i)));
+			for (let i = 0; i < 8; i++) sts.push(f80Hex(x87.getSt(i)));
 			st.f = { cw: x87.cw & 0xFFFF, sw: x87.getStatusWord() & 0xFFFF, tw: ftw, st: sts };
 			st.mm = bytesToHex(x87.mmBytes);
 		}
