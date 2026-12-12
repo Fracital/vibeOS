@@ -871,6 +871,53 @@ function encodeRgbaPng(c) {
 	]);
 }
 
+// a CURSOR resource (hot spot words, then a DIB with doubled height: 1, 4 or 8 bpp color
+// with its palette, then the AND mask) as RGBA. AND 1 and color 0 is transparent; AND 1 with
+// another color inverts the screen, which a CSS cursor cannot do, so it is drawn black.
+function decodeDibCursor(bytes) {
+	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const hotX = dv.getUint16(0, true);
+	const hotY = dv.getUint16(2, true);
+	const headerSize = dv.getUint32(4, true);
+	const width = dv.getInt32(8, true);
+	const height = dv.getInt32(12, true) / 2;
+	const bpp = dv.getUint16(18, true);
+	if (bpp !== 1 && bpp !== 4 && bpp !== 8) throw new Error(`${bpp} bpp cursors are not handled`);
+	const used = dv.getUint32(36, true) || 1 << bpp;
+	const palette = 4 + headerSize;
+	const xorAt = palette + used * 4;
+	const xorStride = Math.ceil((width * bpp) / 32) * 4;
+	const andAt = xorAt + xorStride * height;
+	const andStride = Math.ceil(width / 32) * 4;
+	const rgba = new Uint8Array(width * height * 4);
+	for (let y = 0; y < height; y++) {
+		const row = height - 1 - y;
+		for (let x = 0; x < width; x++) {
+			const bit = (x * bpp) & 7;
+			const index = (bytes[xorAt + row * xorStride + ((x * bpp) >> 3)] >> (8 - bpp - bit)) & ((1 << bpp) - 1);
+			const and = (bytes[andAt + row * andStride + (x >> 3)] >> (7 - (x & 7))) & 1;
+			const d = (y * width + x) * 4;
+			const p = palette + index * 4;
+			const colored = bytes[p] | bytes[p + 1] | bytes[p + 2];
+			if (and && !colored) continue;
+			if (!and) {
+				rgba[d] = bytes[p + 2];
+				rgba[d + 1] = bytes[p + 1];
+				rgba[d + 2] = bytes[p];
+			}
+			rgba[d + 3] = 255;
+		}
+	}
+	return { width, height, hotX, hotY, rgba };
+}
+
+// user32.dll CURSOR groups 100 to 116 (OCR_ARROW_DEFAULT to OCR_AUTORUN_DEFAULT), the images
+// win32k loads as the system cursors of the default scheme, in that order
+const XP_SYSTEM_CURSORS = [
+	'arrow', 'ibeam', 'wait', 'cross', 'uparrow', 'sizenwse', 'sizenesw', 'sizewe', 'sizens',
+	'sizeall', 'no', 'appstarting', 'help', 'nwpen', 'hand', 'icon', 'autorun',
+];
+
 function commandCursors() {
 	// Tiny 7 C:\Windows\Cursors: the Aero arrow and link select the host draws for Windows 7 to 11
 	for (const [file, out] of [
@@ -882,6 +929,17 @@ function commandCursors() {
 		console.log(`${out} ${cur.width}x${cur.height} hot ${cur.hotX},${cur.hotY}`);
 	}
 	const res = join(work, 'files', 'winxp/user32.dll.x/.rsrc');
+	mkdirSync(join(outDir, 'cursors-xp'), { recursive: true });
+	const manifest = {};
+	XP_SYSTEM_CURSORS.forEach((name, i) => {
+		const groupId = 100 + i;
+		const grp = readFileSync(join(res, `GROUP_CURSOR/${groupId}`));
+		const cur = decodeDibCursor(new Uint8Array(readFileSync(join(res, `CURSOR/${grp.readUInt16LE(6 + 12)}`))));
+		writeFileSync(join(outDir, 'cursors-xp', `${name}.png`), encodeRgbaPng(cur));
+		manifest[name] = { resource: groupId, width: cur.width, height: cur.height, hotX: cur.hotX, hotY: cur.hotY };
+	});
+	writeFileSync(join(outDir, 'cursors-xp', 'cursors.json'), JSON.stringify(manifest, null, '\t') + '\n');
+	console.log(`cursors-xp: ${XP_SYSTEM_CURSORS.length} system cursors`);
 	const group = readFileSync(join(res, 'GROUP_CURSOR/100'));
 	const id = group.readUInt16LE(6 + 12);
 	const arrow = decodeMonoCursor(new Uint8Array(readFileSync(join(res, `CURSOR/${id}`))));
