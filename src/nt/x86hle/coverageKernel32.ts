@@ -1295,7 +1295,7 @@ def(K32, 'FindStringOrdinal', 6, (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// profile (ini) sections, written through WritePrivateProfileString
+// environment, computer and machine information
 
 const readMultiSz = (c: CoverageCall, p: number, wide: boolean): string[] => {
 	const out: string[] = [];
