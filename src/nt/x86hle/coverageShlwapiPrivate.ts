@@ -3191,3 +3191,27 @@ reg(581, 'SHScaleRectToFit', 3, (c) => {
 	r.forEach((v, i) => c.mem.writeU32(prc + i * 4, v >>> 0));
 	c.ret(rw > rh ? r[3] : r[2]);
 });
+
+// Windows 7 #633/#634: the shell's numbered global counters (SHGLOBALCOUNTER ids
+// below 0x35, kept in a section every process maps); each returns the new value
+const globalCounters = new Map<number, number>();
+let badCounterHits = 0;
+const SHGLOBALCOUNTER_LAST = 0x35;
+// by name these are the XP handle-based counters, which have their own handler
+def(SH, 'Ordinal#633', 1, (c) => {
+	const id = c.argI(0);
+	if (id < 0 || id >= SHGLOBALCOUNTER_LAST) return c.ret(0);
+	const v = ((globalCounters.get(id) ?? 0) + 1) | 0;
+	globalCounters.set(id, v);
+	c.ret(v >>> 0);
+});
+def(SH, 'Ordinal#634', 1, (c) => {
+	const id = c.argI(0);
+	if (id < 0 || id >= SHGLOBALCOUNTER_LAST) {
+		badCounterHits = (badCounterHits + 1) | 0;
+		return c.ret(badCounterHits >>> 0);
+	}
+	const v = ((globalCounters.get(id) ?? 0) - 1) | 0;
+	globalCounters.set(id, v);
+	c.ret(v >>> 0);
+});

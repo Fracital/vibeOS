@@ -359,3 +359,11 @@ test('shlwapi private: security descriptor and URL file contents', async () => {
 	await call(S, 'Ordinal#581', [sz, 1, rc]);
 	assert.deepEqual([0, 1, 2, 3].map((i) => mem.readU32(rc + i * 4)), [0, 25, 100, 75]);
 });
+
+test('shlwapi private: Windows 7 numbered global counters', async () => {
+	const { call } = await createSubsystem();
+	const a = (await call(S, 'Ordinal#633', [5])).eax;
+	assert.equal((await call(S, 'Ordinal#633', [5])).eax, a + 1);
+	assert.equal((await call(S, 'Ordinal#634', [5])).eax, a);
+	assert.equal((await call(S, 'Ordinal#633', [0x40])).eax, 0);
+});
