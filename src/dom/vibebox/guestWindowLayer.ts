@@ -131,6 +131,7 @@ export class GuestWindowLayer {
 		plan.update.forEach((r) => {
 			const e = this.entries.get(r.hwnd);
 			if (!e) return;
+			const moved = e.rect.x !== r.x || e.rect.y !== r.y || e.rect.width !== r.width || e.rect.height !== r.height;
 			e.rect = r;
 			this.rects.set(r.hwnd, r);
 			this.place(e);
