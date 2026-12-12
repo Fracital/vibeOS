@@ -253,7 +253,7 @@ export interface X86HleRunOptions {
 	maxMemoryMb?: number;
 	sharedMemory?: boolean;
 	enableJit?: boolean;
-	// 'background' (default): both JITs and the AOT modules are on from the first instruction.
+	// 'background': both JITs and the AOT modules are on from the first instruction.
 	// Wasm modules over 4 KiB (regions, long blocks) compile with WebAssembly.compile off the
 	// main thread and install when it resolves while the interpreter keeps running the block;
 	// small blocks compile synchronously (about 0.1 ms with Liftoff, cheaper than an async job);
@@ -264,6 +264,7 @@ export interface X86HleRunOptions {
 	// runs AOT modules from the first instruction and interprets what they do not cover; the
 	// JS JIT compiles only blocks that reach 64 executions and the wasm JIT starts once
 	// start-up is over (the first-window rule), so run-once start-up code is never compiled.
+	// 'aot-first' is the default (see the constructor).
 	jitTiering?: 'background' | 'first-window' | 'eager' | 'interp-only' | 'aot-first';
 	// how long the first slice waits for the exe's and its DLLs' AOT modules before running
 	// (default 250 ms): warm modules come from CacheStorage and bind within it, so the image
@@ -460,14 +461,18 @@ export class X86HleKernel {
 			cooperativeRunner: (thread, stopWhen) => this.runGuestThreadCooperative(thread, stopWhen),
 		});
 		this.cpu = new X86Cpu(this.mem);
-		const tiering = options.jitTiering ?? 'background';
+		// 2026-12-12, 8 catalog targets, 3 paired rotated rounds with the full AOT build (load
+		// 31 to 48): sum of median time to first window aot-first 7.45 s, first-window 7.71 s,
+		// background 9.02 s, background without AOT 8.45 s; MIPS 9.8, 8.7, 7.7, 6.8; AOT ran 77%
+		// of instructions under aot-first
+		const tiering = options.jitTiering ?? 'aot-first';
 		const jitEnabled = (options.enableJit ?? true) && tiering !== 'interp-only';
 		if (options.jitThreshold !== undefined) {
 			this.cpu.jit.hotThreshold = options.jitThreshold;
 		}
 		// synchronous compiles of start-up code that runs once made time to first window 1.3x
-		// slower at the median on the 2026-12-11 catalog bench, so the default compiles off the
-		// hot path instead ('background'); 'first-window' keeps the older deferral
+		// slower at the median on the 2026-12-11 catalog bench, so no mode compiles start-up code
+		// on the hot path except 'eager'
 		const deferJit = jitEnabled && (tiering === 'first-window' || tiering === 'aot-first');
 		const aotFirst = jitEnabled && tiering === 'aot-first';
 		this.backgroundJit = jitEnabled && tiering === 'background';
