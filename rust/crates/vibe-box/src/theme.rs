@@ -437,7 +437,7 @@ pub fn gtk4_css_for_theme(theme: &ThemeInfo, native_gtk4_installed: bool) -> Str
 			\tbox-shadow: {shadow};\n\
 			}}\n\
 			headerbar.vb-headerbar {{\n\
-			\tmin-height: 32px;\n\
+			\tmin-height: 28px;\n\
 			\tpadding: 0 6px;\n\
 			\tbackground-color: {hbg};\n\
 			\tbackground-image: none;\n\
@@ -474,6 +474,34 @@ pub fn gtk4_css_for_theme(theme: &ThemeInfo, native_gtk4_installed: bool) -> Str
 	css
 }
 
+/// Compact Arc/XFCE-proportioned GTK4 HeaderBar CSS applied at `STYLE_PROVIDER_PRIORITY_USER`
+/// so native titlebars stay 28-30px tall instead of GNOME's ~46px default.
+pub fn compact_headerbar_css() -> &'static str {
+	"headerbar, headerbar.titlebar, headerbar.vb-headerbar {\n\
+	\tmin-height: 28px;\n\
+	\tpadding: 0 6px;\n\
+	\tmargin: 0;\n\
+	}\n\
+	headerbar > windowhandle > box, headerbar.titlebar > windowhandle > box {\n\
+	\tmin-height: 28px;\n\
+	\tpadding: 0;\n\
+	}\n\
+	headerbar .title, headerbar label.title {\n\
+	\tfont-size: 12px;\n\
+	\tfont-weight: 600;\n\
+	\tpadding: 0 4px;\n\
+	}\n\
+	headerbar windowcontrols {\n\
+	\tborder-spacing: 2px;\n\
+	}\n\
+	headerbar windowcontrols button {\n\
+	\tmin-height: 20px;\n\
+	\tmin-width: 20px;\n\
+	\tpadding: 0;\n\
+	\tmargin: 0 1px;\n\
+	}\n"
+}
+
 /// Syncs `gtk::Settings` to the detected desktop theme and installs vibeBox's GTK4 CSS provider.
 pub fn apply_gtk_theme(display: &gdk::Display, theme: &ThemeInfo) {
 	let installed = has_native_gtk4_theme(&theme.name);
@@ -487,6 +515,10 @@ pub fn apply_gtk_theme(display: &gdk::Display, theme: &ThemeInfo) {
 	let provider = gtk::CssProvider::new();
 	provider.load_from_string(&gtk4_css_for_theme(theme, installed));
 	gtk::style_context_add_provider_for_display(display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+	let hb_provider = gtk::CssProvider::new();
+	hb_provider.load_from_string(compact_headerbar_css());
+	gtk::style_context_add_provider_for_display(display, &hb_provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
 }
 
 /// Builds a native GTK4 `HeaderBar` with system window buttons (min, max, close) and returns

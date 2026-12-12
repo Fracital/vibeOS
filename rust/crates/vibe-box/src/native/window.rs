@@ -180,14 +180,14 @@ pub fn run(mut spec: AppSpec) -> Result<(), String> {
 	let erx = std::rc::Rc::new(std::cell::RefCell::new(erx));
 	let _ = wake;
 	gapp.connect_activate(move |gapp| {
-		let win = gtk::ApplicationWindow::builder().application(gapp).decorated(true).title(&title).default_width(w as i32).default_height(h as i32).build();
+		let win = gtk::ApplicationWindow::builder().application(gapp).decorated(true).title(&title).default_width(w as i32).default_height(h as i32 + 28).build();
 		win.add_css_class("vb-window");
 		let (header, title_label) = crate::theme::build_headerbar(&title);
 		win.set_titlebar(Some(&header));
 		crate::theme::apply_gtk_theme(&gtk::prelude::WidgetExt::display(&win), &desktop_theme);
 		let pic = gtk::Picture::new();
 		pic.add_css_class("vb-content");
-		pic.set_content_fit(gtk::ContentFit::Fill);
+		pic.set_content_fit(gtk::ContentFit::Contain);
 		pic.set_can_shrink(true);
 		pic.set_hexpand(true);
 		pic.set_vexpand(true);
@@ -273,7 +273,7 @@ pub fn run(mut spec: AppSpec) -> Result<(), String> {
 			}
 			glib::ControlFlow::Continue
 		});
-		crate::theme::center_window_on_monitor(&win, w as i32, h as i32);
+		crate::theme::center_window_on_monitor(&win, w as i32, h as i32 + 28);
 		win.present();
 	});
 	gapp.run_with_args::<&str>(&[]);

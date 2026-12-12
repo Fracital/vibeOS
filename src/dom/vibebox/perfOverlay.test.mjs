@@ -258,7 +258,6 @@ test('createPerfOverlay toggles cleanly, switches VirtualBox tabs, updates SVG g
 		let instr = 0;
 		let cpuMs = 1000;
 		let pauseClicks = 0;
-		let closeClicks = 0;
 
 		const overlay = createPerfOverlay(
 			host,
@@ -301,10 +300,6 @@ test('createPerfOverlay toggles cleanly, switches VirtualBox tabs, updates SVG g
 				onTogglePause: () => {
 					pauseClicks++;
 				},
-				onClose: () => {
-					closeClicks++;
-					overlay.setEnabled(false);
-				},
 			}
 		);
 
@@ -317,9 +312,21 @@ test('createPerfOverlay toggles cleanly, switches VirtualBox tabs, updates SVG g
 		assert.equal(overlay.isEnabled(), true);
 		assert.equal(overlay.getHistory().length, 1);
 
-		// Expand and take additional samples
-		overlay.setExpanded(true);
+		// No glowing status dots and no redundant close button (toggleable via F12/View/status bar)
+		assert.equal(overlay.element.querySelector('.vb-perf-status-dot'), null);
+		assert.equal(overlay.element.querySelector('.vb-perf-close-btn'), null);
+
+		// Toggle button renders bracketless SVG '+' when collapsed and single '-' when expanded
+		const expandBtn = overlay.element.querySelector('.vb-perf-expand-btn');
+		assert.ok(expandBtn);
+		assert.equal(expandBtn.textContent, '');
+		assert.equal(expandBtn.querySelector('.vb-perf-toggle-icon')?.children.length, 2);
+
+		// Expand via toggle button and take additional samples
+		expandBtn.click();
 		assert.equal(overlay.isExpanded(), true);
+		assert.equal(expandBtn.textContent, '');
+		assert.equal(expandBtn.querySelector('.vb-perf-toggle-icon')?.children.length, 1);
 		overlay.sampleNow();
 		overlay.sampleNow();
 		assert.equal(overlay.getHistory().length, 3);
@@ -348,18 +355,17 @@ test('createPerfOverlay toggles cleanly, switches VirtualBox tabs, updates SVG g
 		assert.equal(overlay.element.querySelector('.vb-perf-pane-runtime').hidden, false);
 		assert.equal(overlay.element.querySelector('.vb-perf-pane-graphs').hidden, true);
 
-		// Pause and Close controls invoke callbacks
+		// Pause control invokes callback
 		const buttons = overlay.element.querySelectorAll('.vb-perf-btn');
 		const pauseBtn = buttons.find((b) => b.textContent === 'Pause');
 		assert.ok(pauseBtn);
 		pauseBtn.click();
 		assert.equal(pauseClicks, 1);
 
-		const closeBtn = overlay.element.querySelector('.vb-perf-close-btn');
-		assert.ok(closeBtn);
-		closeBtn.click();
-		assert.equal(closeClicks, 1);
-		assert.equal(overlay.isEnabled(), false);
+		// Toggle button collapses back cleanly
+		expandBtn.click();
+		assert.equal(overlay.isExpanded(), false);
+		assert.equal(expandBtn.querySelector('.vb-perf-toggle-icon')?.children.length, 2);
 
 		overlay.destroy();
 		assert.equal(host.children.length, 0);

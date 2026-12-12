@@ -653,135 +653,118 @@ fn draw_mono(cr: &cairo::Context, x: f64, y: f64, size: f64, bold: bool, color: 
 }
 
 fn draw_panel_frame(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64) {
-	// Drop shadow
-	rounded_rect(cr, x + 2.0, y + 3.0, w, h, 8.0);
-	cr.set_source_rgba(0.0, 0.0, 0.0, 0.42);
-	let _ = cr.fill();
-
-	// Main VirtualBox dark-slate panel body
-	rounded_rect(cr, x, y, w, h, 7.0);
-	cr.set_source_rgba(0.09, 0.11, 0.15, 0.92);
+	// Flat dark engineering HUD panel with crisp 1px border (no drop shadow)
+	rounded_rect(cr, x, y, w, h, 2.0);
+	cr.set_source_rgba(0.08, 0.10, 0.13, 0.94);
 	let _ = cr.fill_preserve();
-	cr.set_source_rgba(0.28, 0.36, 0.48, 0.85);
+	cr.set_source_rgba(0.24, 0.29, 0.37, 0.95);
 	cr.set_line_width(1.0);
 	let _ = cr.stroke();
 }
 
 fn draw_header_bar(cr: &cairo::Context, x: f64, y: f64, w: f64, state: &ProfileState, hint: &str) -> f64 {
-	let hh = 26.0;
+	let hh = 22.0;
 	let _ = cr.save();
-	rounded_rect(cr, x, y, w, hh, 7.0);
+	rounded_rect(cr, x, y, w, hh, 2.0);
 	cr.clip();
-	let grad = cairo::LinearGradient::new(x, y, x, y + hh);
-	grad.add_color_stop_rgba(0.0, 0.15, 0.22, 0.33, 0.98);
-	grad.add_color_stop_rgba(1.0, 0.10, 0.15, 0.23, 0.98);
-	let _ = cr.set_source(&grad);
+	cr.set_source_rgba(0.11, 0.13, 0.17, 0.98);
 	cr.rectangle(x, y, w, hh);
 	let _ = cr.fill();
 	let _ = cr.restore();
 
 	// Bottom hairline separator
-	cr.set_source_rgba(0.25, 0.34, 0.48, 0.7);
+	cr.set_source_rgba(0.22, 0.27, 0.35, 0.9);
 	cr.set_line_width(1.0);
 	cr.move_to(x + 1.0, y + hh);
 	cr.line_to(x + w - 1.0, y + hh);
 	let _ = cr.stroke();
 
-	// Status LED dot
-	let (lr, lg, lb) = if state.paused { (0.98, 0.75, 0.18) } else { (0.25, 0.86, 0.48) };
-	cr.arc(x + 13.0, y + hh * 0.5, 4.0, 0.0, std::f64::consts::TAU);
-	cr.set_source_rgba(lr, lg, lb, 1.0);
-	let _ = cr.fill();
-
-	// VM title + engine pill
-	let title = format!("{} - Session Information", truncate_str(&state.vm_title, 22));
-	draw_text(cr, x + 23.0, y + 16.5, 11.5, true, (0.93, 0.96, 1.0, 1.0), &title);
+	// VM title (no status LED dot)
+	let title = if state.paused {
+		format!("{} (PAUSED)", truncate_str(&state.vm_title, 22))
+	} else {
+		format!("{} - Profile", truncate_str(&state.vm_title, 22))
+	};
+	draw_text(cr, x + 8.0, y + 14.5, 10.5, true, (0.93, 0.96, 1.0, 1.0), &title);
 
 	// Right-aligned meta + F12 hint
-	let meta = format!("{}  |  {}x{}  |  {} vCPU  |  {}", state.engine_name, state.width, state.height, state.cpus, hint);
-	let right_x = (x + w - (meta.len() as f64 * 5.8).min(w * 0.52) - 8.0).max(x + 210.0);
-	draw_mono(cr, right_x, y + 16.0, 9.5, false, (0.68, 0.77, 0.89, 0.95), &truncate_str(&meta, 46));
+	let meta = format!("{} | {}x{} | {} vCPU | {}", state.engine_name, state.width, state.height, state.cpus, hint);
+	let right_x = (x + w - (meta.len() as f64 * 5.6).min(w * 0.56) - 8.0).max(x + 170.0);
+	draw_mono(cr, right_x, y + 14.5, 9.0, false, (0.68, 0.75, 0.85, 0.95), &truncate_str(&meta, 48));
 	hh
 }
 
 fn draw_status_strip(cr: &cairo::Context, x: f64, y: f64, w: f64, state: &ProfileState) -> f64 {
-	let sh = 28.0;
+	let sh = 26.0;
 	let s = state.history.latest().copied().unwrap_or_default();
-	let pills: [(&str, String, (f64, f64, f64)); 5] = [
-		("CPU", format!("{:.0}%", s.cpu_pct), (0.31, 0.65, 1.00)),
-		("MIPS", format!("{:.1}", s.mips), (0.22, 0.85, 0.66)),
-		("FPS", format!("{:.0}", s.fps), (0.38, 0.84, 0.44)),
-		("RENDER", format!("{:.1}ms", s.render_ms), (0.99, 0.77, 0.10)),
-		("RSS", format!("{:.0}MB", s.rss_mb), (0.70, 0.59, 0.99)),
+	let cells: [(&str, String); 5] = [
+		("CPU", format!("{:.0}%", s.cpu_pct)),
+		("MIPS", format!("{:.1}", s.mips)),
+		("FPS", format!("{:.0}", s.fps)),
+		("RENDER", format!("{:.1}ms", s.render_ms)),
+		("RAM", format!("{:.0}MB", s.rss_mb)),
 	];
-	let leds_w = 88.0;
-	let gap = 5.0;
-	let pills_area = (w - leds_w - gap * 5.0).max(160.0);
-	let pw = pills_area / pills.len() as f64;
+	let io_w = 84.0;
+	let gap = 4.0;
+	let cells_area = (w - io_w - gap * 5.0).max(160.0);
+	let pw = cells_area / cells.len() as f64;
 
-	for (i, (label, val, col)) in pills.iter().enumerate() {
+	for (i, (label, val)) in cells.iter().enumerate() {
 		let px = x + i as f64 * (pw + gap);
-		rounded_rect(cr, px, y, pw, sh, 4.0);
-		cr.set_source_rgba(0.13, 0.17, 0.23, 0.95);
+		rounded_rect(cr, px, y, pw, sh, 2.0);
+		cr.set_source_rgba(0.11, 0.14, 0.18, 0.96);
 		let _ = cr.fill_preserve();
-		cr.set_source_rgba(col.0, col.1, col.2, 0.45);
+		cr.set_source_rgba(0.22, 0.27, 0.35, 0.9);
 		cr.set_line_width(1.0);
 		let _ = cr.stroke();
 
-		// Left accent bar
-		cr.set_source_rgba(col.0, col.1, col.2, 0.95);
-		cr.rectangle(px + 1.0, y + 4.0, 2.5, sh - 8.0);
-		let _ = cr.fill();
-
-		draw_mono(cr, px + 7.0, y + 11.0, 8.2, true, (0.64, 0.73, 0.85, 0.95), label);
-		draw_mono(cr, px + 7.0, y + 23.0, 10.5, true, (0.95, 0.97, 1.0, 1.0), val);
+		draw_mono(cr, px + 5.0, y + 10.0, 7.8, true, (0.58, 0.66, 0.77, 0.95), label);
+		draw_mono(cr, px + 5.0, y + 21.5, 10.0, true, (0.94, 0.96, 0.99, 1.0), val);
 	}
 
-	// VirtualBox Disk & Net activity LED pill
-	let lx = x + pills.len() as f64 * (pw + gap);
-	rounded_rect(cr, lx, y, leds_w, sh, 4.0);
-	cr.set_source_rgba(0.13, 0.17, 0.23, 0.95);
-	let _ = cr.fill_preserve();
-	cr.set_source_rgba(0.28, 0.36, 0.48, 0.6);
-	cr.set_line_width(1.0);
-	let _ = cr.stroke();
-
-	draw_led(cr, lx + 11.0, y + 14.0, "HD", state.consumers.disk_active, (0.28, 0.90, 0.45));
-	draw_led(cr, lx + 51.0, y + 14.0, "NET", state.consumers.net_active, (0.31, 0.72, 1.00));
+	// Flat DISK / NET activity tags (no glowing dots)
+	let lx = x + cells.len() as f64 * (pw + gap);
+	let tag_w = (io_w - 4.0) * 0.5;
+	draw_io_tag(cr, lx, y, tag_w, sh, "DISK", state.consumers.disk_active);
+	draw_io_tag(cr, lx + tag_w + 4.0, y, tag_w, sh, "NET", state.consumers.net_active);
 	sh
 }
 
-fn draw_led(cr: &cairo::Context, cx: f64, cy: f64, label: &str, active: bool, col: (f64, f64, f64)) {
+fn draw_io_tag(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, label: &str, active: bool) {
+	rounded_rect(cr, x, y, w, h, 2.0);
 	if active {
-		cr.arc(cx, cy, 6.0, 0.0, std::f64::consts::TAU);
-		cr.set_source_rgba(col.0, col.1, col.2, 0.25);
-		let _ = cr.fill();
-	}
-	cr.arc(cx, cy, 3.5, 0.0, std::f64::consts::TAU);
-	if active {
-		cr.set_source_rgba(col.0, col.1, col.2, 1.0);
+		cr.set_source_rgba(0.10, 0.18, 0.14, 0.98);
 	} else {
-		cr.set_source_rgba(0.30, 0.36, 0.44, 0.85);
+		cr.set_source_rgba(0.10, 0.12, 0.16, 0.96);
 	}
-	let _ = cr.fill();
-	draw_mono(cr, cx + 6.5, cy + 3.2, 8.5, true, (0.78, 0.84, 0.92, 0.95), label);
+	let _ = cr.fill_preserve();
+	if active {
+		cr.set_source_rgba(0.24, 0.68, 0.42, 0.95);
+	} else {
+		cr.set_source_rgba(0.22, 0.27, 0.35, 0.85);
+	}
+	cr.set_line_width(1.0);
+	let _ = cr.stroke();
+
+	let txt_col = if active { (0.55, 0.92, 0.68, 1.0) } else { (0.48, 0.55, 0.65, 0.95) };
+	draw_mono(cr, x + 5.0, y + 16.5, 8.2, true, txt_col, label);
 }
 
 fn draw_compact_hud(cr: &cairo::Context, view_w: f64, _view_h: f64, state: &ProfileState) {
 	let pad = 10.0;
 	let w = (view_w - pad * 2.0).clamp(320.0, 560.0);
-	let h = 84.0;
+	let h = 76.0;
 	let (x, y) = (pad, pad);
 	draw_panel_frame(cr, x, y, w, h);
 	let hh = draw_header_bar(cr, x, y, w, state, "F12: Graphs");
 	let inner_x = x + 8.0;
 	let inner_w = w - 16.0;
-	let sy = y + hh + 6.0;
+	let sy = y + hh + 5.0;
 	let sh = draw_status_strip(cr, inner_x, sy, inner_w, state);
 
 	// Compact inline consumer block strip at bottom of HUD
-	let by = sy + sh + 6.0;
-	draw_consumer_bar(cr, inner_x, by, inner_w, 12.0, &state.consumers, false);
+	let by = sy + sh + 5.0;
+	draw_consumer_bar(cr, inner_x, by, inner_w, 11.0, &state.consumers, false);
 }
 
 fn draw_full_viewer(cr: &cairo::Context, view_w: f64, view_h: f64, state: &ProfileState) {
@@ -923,10 +906,10 @@ fn draw_usage_chart(
 	readout: &str,
 ) {
 	// Chart well background
-	rounded_rect(cr, x, y, w, h, 5.0);
-	cr.set_source_rgba(0.06, 0.08, 0.12, 0.96);
+	rounded_rect(cr, x, y, w, h, 2.0);
+	cr.set_source_rgba(0.06, 0.08, 0.11, 0.96);
 	let _ = cr.fill_preserve();
-	cr.set_source_rgba(0.22, 0.29, 0.40, 0.8);
+	cr.set_source_rgba(0.20, 0.25, 0.33, 0.9);
 	cr.set_line_width(1.0);
 	let _ = cr.stroke();
 
@@ -989,10 +972,7 @@ fn draw_series_curve(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, values
 		let (xl, _) = point(values.len() - 1, values[values.len() - 1]);
 		cr.line_to(xl, y + h);
 		cr.close_path();
-		let grad = cairo::LinearGradient::new(x, y, x, y + h);
-		grad.add_color_stop_rgba(0.0, color.0, color.1, color.2, 0.35);
-		grad.add_color_stop_rgba(1.0, color.0, color.1, color.2, 0.03);
-		let _ = cr.set_source(&grad);
+		cr.set_source_rgba(color.0, color.1, color.2, 0.14);
 		let _ = cr.fill();
 	}
 
@@ -1008,15 +988,15 @@ fn draw_series_curve(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, values
 }
 
 fn draw_consumer_bar(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, snap: &ConsumerSnapshot, show_labels: bool) {
-	rounded_rect(cr, x, y, w, h, 4.0);
-	cr.set_source_rgba(0.06, 0.08, 0.12, 0.96);
+	rounded_rect(cr, x, y, w, h, 2.0);
+	cr.set_source_rgba(0.06, 0.08, 0.11, 0.96);
 	let _ = cr.fill_preserve();
-	cr.set_source_rgba(0.24, 0.31, 0.42, 0.85);
+	cr.set_source_rgba(0.22, 0.27, 0.35, 0.9);
 	cr.set_line_width(1.0);
 	let _ = cr.stroke();
 
 	let pad = 2.0;
-	let segments = snap.layout_segments((w - pad * 2.0).max(0.0), 2.0);
+	let segments = snap.layout_segments((w - pad * 2.0).max(0.0), 1.5);
 	for seg in segments {
 		let c = &snap.consumers[seg.index];
 		if seg.width < 1.5 {
@@ -1025,13 +1005,8 @@ fn draw_consumer_bar(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, snap: 
 		let sx = x + pad + seg.x;
 		let sy = y + pad;
 		let sh = (h - pad * 2.0).max(2.0);
-		rounded_rect(cr, sx, sy, seg.width, sh, 2.5);
-		cr.set_source_rgba(c.color.0, c.color.1, c.color.2, 0.88);
-		let _ = cr.fill();
-
-		// Subtle top highlight for VirtualBox block feel
-		cr.set_source_rgba(1.0, 1.0, 1.0, 0.18);
-		cr.rectangle(sx + 1.0, sy + 1.0, (seg.width - 2.0).max(0.0), 2.0);
+		cr.rectangle(sx, sy, seg.width, sh);
+		cr.set_source_rgba(c.color.0, c.color.1, c.color.2, 0.85);
 		let _ = cr.fill();
 
 		if show_labels && seg.width >= 58.0 {
@@ -1062,23 +1037,17 @@ fn draw_consumer_tiles(cr: &cairo::Context, x: f64, y: f64, w: f64, avail_h: f64
 			break;
 		}
 
-		// Tile card
-		rounded_rect(cr, tx, ty, tile_w, tile_h, 4.0);
-		cr.set_source_rgba(0.12, 0.16, 0.22, 0.94);
+		// Flat consumer tile
+		rounded_rect(cr, tx, ty, tile_w, tile_h, 2.0);
+		cr.set_source_rgba(0.10, 0.13, 0.17, 0.96);
 		let _ = cr.fill_preserve();
-		cr.set_source_rgba(c.color.0, c.color.1, c.color.2, 0.45);
+		cr.set_source_rgba(0.22, 0.27, 0.35, 0.9);
 		cr.set_line_width(1.0);
 		let _ = cr.stroke();
 
-		// Proportional fill tint behind tile
-		let fill_w = ((tile_w - 2.0) * c.block_load).max(2.0);
-		rounded_rect(cr, tx + 1.0, ty + 1.0, fill_w, tile_h - 2.0, 3.0);
-		cr.set_source_rgba(c.color.0, c.color.1, c.color.2, 0.14);
-		let _ = cr.fill();
-
-		// Left solid color bar
-		cr.set_source_rgba(c.color.0, c.color.1, c.color.2, 0.98);
-		cr.rectangle(tx + 1.0, ty + 3.0, 3.0, tile_h - 6.0);
+		// Left solid color swatch bar
+		cr.set_source_rgba(c.color.0, c.color.1, c.color.2, 0.95);
+		cr.rectangle(tx + 1.0, ty + 1.0, 2.5, tile_h - 2.0);
 		let _ = cr.fill();
 
 		// Kind badge pill

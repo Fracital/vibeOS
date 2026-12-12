@@ -776,6 +776,34 @@ function createConsumerCard(): ConsumerCardRefs {
 	return { root, swatch, nameEl, pidEl, stateEl, cpuEl, memEl, subEl, thrCountEl, thrBlocksEl };
 }
 
+function createToggleIconSvg(expanded: boolean): SVGSVGElement {
+	const svg = createSvgElement('svg');
+	svg.setAttribute('class', 'vb-perf-toggle-icon');
+	svg.setAttribute('viewBox', '0 0 10 10');
+	svg.setAttribute('width', '10');
+	svg.setAttribute('height', '10');
+	svg.setAttribute('aria-hidden', 'true');
+	const hLine = createSvgElement('line');
+	hLine.setAttribute('x1', '2');
+	hLine.setAttribute('y1', '5');
+	hLine.setAttribute('x2', '8');
+	hLine.setAttribute('y2', '5');
+	hLine.setAttribute('stroke', 'currentColor');
+	hLine.setAttribute('stroke-width', '1.5');
+	svg.appendChild(hLine);
+	if (!expanded) {
+		const vLine = createSvgElement('line');
+		vLine.setAttribute('x1', '5');
+		vLine.setAttribute('y1', '2');
+		vLine.setAttribute('x2', '5');
+		vLine.setAttribute('y2', '8');
+		vLine.setAttribute('stroke', 'currentColor');
+		vLine.setAttribute('stroke-width', '1.5');
+		svg.appendChild(vLine);
+	}
+	return svg;
+}
+
 export function createPerfOverlay(
 	host: HTMLElement,
 	read: () => PerfCounters | null,
@@ -796,23 +824,20 @@ export function createPerfOverlay(
 	el.hidden = true;
 	host.appendChild(el);
 
-	// 1. Compact VirtualBox Status Strip (always shown when overlay is enabled)
+	// 1. Compact Status Strip (always shown when overlay is enabled)
 	const strip = document.createElement('div');
 	strip.className = 'vb-perf-strip';
 
-	const stripDot = document.createElement('span');
-	stripDot.className = 'vb-perf-status-dot vb-perf-dot-run';
-
 	const stripMetrics = document.createElement('span');
 	stripMetrics.className = 'vb-perf-strip-metrics';
-	stripMetrics.textContent = 'CPU --% (-- MIPS) | -- fps | RAM -- MB';
+	stripMetrics.textContent = 'CPU --% | -- MIPS | -- fps | RAM --M';
 
 	const stripLeds = document.createElement('span');
 	stripLeds.className = 'vb-perf-strip-leds';
 	const diskLed = document.createElement('span');
 	diskLed.className = 'vb-perf-mini-led';
 	diskLed.title = 'Disk I/O Activity';
-	diskLed.textContent = 'HD';
+	diskLed.textContent = 'DISK';
 	const netLed = document.createElement('span');
 	netLed.className = 'vb-perf-mini-led';
 	netLed.title = 'Network / Wisp Activity';
@@ -825,18 +850,11 @@ export function createPerfOverlay(
 	const expandBtn = document.createElement('button');
 	expandBtn.type = 'button';
 	expandBtn.className = 'vb-perf-btn vb-perf-expand-btn';
-	expandBtn.title = 'Expand / Collapse VirtualBox Profile Viewer';
-
-	const stripCloseBtn = document.createElement('button');
-	stripCloseBtn.type = 'button';
-	stripCloseBtn.className = 'vb-perf-btn vb-perf-close-btn';
-	stripCloseBtn.textContent = 'x';
-	stripCloseBtn.title = 'Hide Profile Viewer Overlay (F12)';
 
 	if (!embedded) {
-		stripActions.append(expandBtn, stripCloseBtn);
+		stripActions.append(expandBtn);
 	}
-	strip.append(stripDot, stripMetrics, stripLeds, stripActions);
+	strip.append(stripMetrics, stripLeds, stripActions);
 
 	// 2. Expanded VirtualBox Session Information & Profile Viewer Panel
 	const panel = document.createElement('div');
@@ -988,7 +1006,10 @@ export function createPerfOverlay(
 	const syncChrome = (): void => {
 		panel.hidden = !expanded;
 		el.classList.toggle('vb-perf-expanded', expanded);
-		expandBtn.textContent = expanded ? '[-]' : '[+] Profile';
+		expandBtn.replaceChildren(createToggleIconSvg(expanded));
+		const toggleLabel = expanded ? 'Collapse Profile Viewer' : 'Expand Profile Viewer';
+		expandBtn.setAttribute('aria-label', toggleLabel);
+		expandBtn.title = toggleLabel;
 		for (const [id, btn] of tabButtons) {
 			btn.classList.toggle('vb-perf-tab-active', id === activeTab);
 		}
@@ -1016,15 +1037,6 @@ export function createPerfOverlay(
 	expandBtn.addEventListener('click', (ev) => {
 		ev.stopPropagation();
 		setExpanded(!expanded);
-	});
-
-	stripCloseBtn.addEventListener('click', (ev) => {
-		ev.stopPropagation();
-		if (options.onClose) {
-			options.onClose();
-		} else {
-			setEnabled(false);
-		}
 	});
 
 	pauseVmBtn.addEventListener('click', (ev) => {
@@ -1108,14 +1120,14 @@ export function createPerfOverlay(
 
 		const paused = Boolean(counters.paused);
 		const stateText = counters.stateLabel || (paused ? 'Paused' : 'Running');
-		stripDot.className = paused ? 'vb-perf-status-dot vb-perf-dot-pause' : 'vb-perf-status-dot vb-perf-dot-run';
 		diskLed.classList.toggle('vb-perf-mini-led-on', latest.diskOpsPerSec > 0);
 		netLed.classList.toggle('vb-perf-mini-led-on', latest.netPktsPerSec > 0 || latest.netBytesPerSec > 0);
 
 		const hostFpsStr = counters.hostFps === null ? '--' : String(Math.round(counters.hostFps));
 		const ipsStr = formatIps(latest.mips * 1_000_000);
 		const ramStr = latest.guestRamMb > 0 ? `${Math.round(latest.guestRamMb)}M` : `${Math.round(latest.jsHeapMb)}M`;
-		stripMetrics.textContent = `CPU ${Math.round(latest.cpuPct)}% (${ipsStr}) | ${hostFpsStr}/${Math.round(latest.guestFps)} fps | RAM ${ramStr}`;
+		const pausePrefix = paused ? 'PAUSED | ' : '';
+		stripMetrics.textContent = `${pausePrefix}CPU ${Math.round(latest.cpuPct)}% | ${ipsStr} | ${hostFpsStr} fps | RAM ${ramStr}`;
 
 		if (!expanded) return;
 

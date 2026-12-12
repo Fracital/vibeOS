@@ -281,7 +281,7 @@ fn wire_keys(widget: &impl IsA<gtk::Widget>, app: &AppHandle) {
 
 fn new_picture() -> gtk::Picture {
 	let p = gtk::Picture::new();
-	p.set_content_fit(gtk::ContentFit::Fill);
+	p.set_content_fit(gtk::ContentFit::Contain);
 	p.set_can_shrink(true);
 	p.set_hexpand(true);
 	p.set_vexpand(true);
@@ -320,7 +320,9 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			wire_keys(&pop, &ui.app);
 			(Shell::Popup(pop), None)
 		} else {
-			let win = gtk::ApplicationWindow::builder().application(&ui.gtk_app).decorated(true).default_width(w as i32).default_height(h as i32).build();
+			let win_w = w.ceil() as i32;
+			let win_h = h.ceil() as i32 + 28;
+			let win = gtk::ApplicationWindow::builder().application(&ui.gtk_app).decorated(true).default_width(win_w).default_height(win_h).build();
 			win.add_css_class("vb-window");
 			picture.add_css_class("vb-content");
 			let (title, _center) = ui.pending.remove(id).unwrap_or_else(|| ("vibeBox".into(), false));
@@ -357,19 +359,30 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 				let (app, id) = (ui.app.clone(), id.to_string());
 				win.connect_fullscreened_notify(move |w| post_win(&app, &id, "fullscreen", &format!(",\"value\":{}", w.is_fullscreen())));
 			}
-			// the window manager resized the window (an edge drag, maximize, tiling): the section
-			// follows, and with it the view
-			for prop in ["default-width", "default-height"] {
+			// Sync the exact live client-area Picture allocation (excluding the GTK4 HeaderBar)
+			// back to vibe-html so dialogs and windows always render 1:1 with zero stretching.
+			{
 				let (app, id) = (ui.app.clone(), id.to_string());
-				win.connect_notify_local(Some(prop), move |w, _| {
-					let (nw, nh) = (w.default_width(), w.default_height());
-					let same = with_ui(|ui| ui.views.get(&id).map(|v| v.w as i32 == nw && v.h as i32 == nh)).flatten().unwrap_or(true);
-					if !same && nw > 0 && nh > 0 {
-						post_win(&app, &id, "resize", &format!(",\"width\":{nw},\"height\":{nh}"));
+				let last_sent = std::cell::Cell::new((0i32, 0i32));
+				picture.add_tick_callback(move |pic, _| {
+					let (pw, ph) = (pic.width(), pic.height());
+					if pw > 0 && ph > 0 {
+						let same = with_ui(|ui| {
+							ui.views.get(&id).map(|v| (v.w.round() as i32 - pw).abs() <= 1 && (v.h.round() as i32 - ph).abs() <= 1)
+						})
+						.flatten()
+						.unwrap_or(true);
+						if same {
+							last_sent.set((pw, ph));
+						} else if (pw, ph) != last_sent.get() {
+							last_sent.set((pw, ph));
+							post_win(&app, &id, "resize", &format!(",\"width\":{pw},\"height\":{ph}"));
+						}
 					}
+					glib::ControlFlow::Continue
 				});
 			}
-			crate::theme::center_window_on_monitor(&win, w as i32, h as i32);
+			crate::theme::center_window_on_monitor(&win, win_w, win_h);
 			win.present();
 			(Shell::Window(win), Some(title_label))
 		};
@@ -391,9 +404,14 @@ fn move_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 		(v.x, v.y, v.w, v.h) = (x, y, w, h);
 		match &v.shell {
 			Shell::Window(win) => {
-				let (cw, ch) = (win.width().max(win.default_width()), win.height().max(win.default_height()));
-				if resized && (cw != w as i32 || ch != h as i32) {
-					resize_window(win, &v.picture, w as i32, h as i32);
+				let (cw, ch) = if v.picture.width() > 0 && v.picture.height() > 0 {
+					(v.picture.width(), v.picture.height())
+				} else {
+					(win.default_width(), (win.default_height() - 28).max(1))
+				};
+				let (tw, th) = (w.round() as i32, h.round() as i32);
+				if resized && ((cw - tw).abs() > 1 || (ch - th).abs() > 1) {
+					resize_window(win, &v.picture, tw, th);
 				}
 			}
 			Shell::Popup(pop) => {
@@ -410,11 +428,16 @@ fn move_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 /// Growing goes through the picture's size request (the window grows to fit, then the request is
 /// dropped so the user can shrink it again); shrinking remaps the window at the new default size.
 fn resize_window(win: &gtk::ApplicationWindow, picture: &gtk::Picture, w: i32, h: i32) {
-	win.set_default_size(w, h);
+	let header_h = if win.is_mapped() && picture.height() > 0 && win.height() > picture.height() {
+		win.height() - picture.height()
+	} else {
+		28
+	};
+	win.set_default_size(w, h + header_h);
 	if !win.is_mapped() {
 		return;
 	}
-	if w >= win.width() && h >= win.height() {
+	if w >= picture.width() && h >= picture.height() {
 		picture.set_size_request(w, h);
 		let p = picture.clone();
 		glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || p.set_size_request(-1, -1));

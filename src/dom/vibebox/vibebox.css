@@ -2268,29 +2268,28 @@
 	display: none;
 }
 
-/* View > Profile Viewer Overlay (F12): VirtualBox-styled Session Information & Profile HUD */
+/* View > Profile Viewer Overlay (F12): compact engineering HUD */
 .vb-perf-overlay {
 	position: absolute;
 	top: 6px;
 	right: 6px;
 	z-index: 12;
-	max-width: min(460px, calc(100% - 12px));
+	max-width: min(440px, calc(100% - 12px));
 	max-height: calc(100% - 12px);
 	display: flex;
 	flex-direction: column;
-	border: 1px solid #3c4758;
-	border-radius: 4px;
-	background: rgba(18, 22, 29, 0.92);
+	border: 1px solid #353f4f;
+	border-radius: 2px;
+	background: rgba(16, 19, 24, 0.94);
 	color: #e2e8f0;
-	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
-	font: 11px/1.35 'Segoe UI', 'Open Sans', system-ui, sans-serif;
+	font: 11px/1.3 'Segoe UI', 'Open Sans', system-ui, sans-serif;
 	pointer-events: auto;
 	user-select: none;
 	overflow: hidden;
 }
 
 .vb-perf-overlay.vb-perf-expanded {
-	width: min(444px, calc(100% - 12px));
+	width: min(432px, calc(100% - 12px));
 }
 
 .vb-perf-overlay.vb-perf-embedded {
@@ -2302,8 +2301,7 @@
 	max-width: none;
 	max-height: none;
 	margin-bottom: 10px;
-	box-shadow: none;
-	background: #171c24;
+	background: #14181f;
 }
 
 .vb-perf-overlay[hidden] {
@@ -2315,8 +2313,8 @@
 	align-items: center;
 	gap: 6px;
 	padding: 3px 6px;
-	background: linear-gradient(180deg, #27303f 0%, #1c232f 100%);
-	border-bottom: 1px solid #2e3847;
+	background: #1a2029;
+	border-bottom: 1px solid #2b3342;
 	white-space: nowrap;
 }
 
@@ -2324,31 +2322,14 @@
 	border-bottom: none;
 }
 
-.vb-perf-status-dot {
-	width: 7px;
-	height: 7px;
-	border-radius: 50%;
-	flex: 0 0 auto;
-}
-
-.vb-perf-dot-run {
-	background: #22c55e;
-	box-shadow: 0 0 5px rgba(34, 197, 94, 0.75);
-}
-
-.vb-perf-dot-pause {
-	background: #f59e0b;
-	box-shadow: 0 0 5px rgba(245, 158, 11, 0.75);
-}
-
 .vb-perf-strip-metrics {
 	flex: 1 1 auto;
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
-	font: 11px/1.3 'Roboto Mono', 'Inconsolata', monospace;
+	font: 10.5px/1.3 'Roboto Mono', 'Inconsolata', monospace;
 	font-variant-numeric: tabular-nums;
-	color: #cbd5e1;
+	color: #d6dee9;
 }
 
 .vb-perf-strip-leds {
@@ -2360,17 +2341,18 @@
 
 .vb-perf-mini-led {
 	padding: 0 4px;
-	border: 1px solid #394456;
-	border-radius: 2px;
-	background: #141922;
+	border: 1px solid #2f3847;
+	border-radius: 1px;
+	background: #13171e;
 	color: #64748b;
-	font: 600 9px/1.4 'Roboto Mono', monospace;
-	letter-spacing: 0.03em;
+	font: 600 9px/1.35 'Roboto Mono', monospace;
+	font-variant-numeric: tabular-nums;
+	letter-spacing: 0.02em;
 }
 
 .vb-perf-mini-led-on {
-	border-color: #22c55e;
-	background: rgba(34, 197, 94, 0.18);
+	border-color: #38a169;
+	background: #182b22;
 	color: #86efac;
 }
 
@@ -2383,29 +2365,38 @@
 
 .vb-perf-btn {
 	appearance: none;
-	border: 1px solid #435064;
+	border: 1px solid #394455;
 	border-radius: 2px;
-	background: linear-gradient(180deg, #323d4e 0%, #252e3c 100%);
+	background: #232a36;
 	color: #e2e8f0;
 	padding: 1px 6px;
-	font: 600 10px/1.4 'Segoe UI', 'Open Sans', sans-serif;
+	font: 600 10px/1.35 'Segoe UI', 'Open Sans', sans-serif;
 	cursor: pointer;
 }
 
 .vb-perf-btn:hover {
-	border-color: #60a5fa;
-	background: linear-gradient(180deg, #3b495e 0%, #2c3748 100%);
+	border-color: #5b8fd9;
+	background: #2b3444;
+}
+
+.vb-perf-expand-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+}
+
+.vb-perf-toggle-icon {
+	display: block;
+	flex: 0 0 auto;
 }
 
 .vb-perf-btn-active {
-	border-color: #f59e0b;
-	background: rgba(245, 158, 11, 0.22);
+	border-color: #d97706;
+	background: #332512;
 	color: #fde68a;
-}
-
-.vb-perf-close-btn {
-	padding: 1px 5px;
-	color: #cbd5e1;
 }
 
 .vb-perf-panel {
@@ -2424,9 +2415,9 @@
 	align-items: center;
 	justify-content: space-between;
 	gap: 6px;
-	padding: 5px 8px;
-	background: #1f2734;
-	border-bottom: 1px solid #2e3847;
+	padding: 4px 6px;
+	background: #171c24;
+	border-bottom: 1px solid #2b3342;
 }
 
 .vb-perf-header-title-wrap {
@@ -2512,10 +2503,10 @@
 }
 
 .vb-perf-body {
-	padding: 8px;
-	background: #131820;
+	padding: 6px;
+	background: #11151c;
 	overflow-y: auto;
-	max-height: 340px;
+	max-height: 320px;
 }
 
 .vb-perf-pane[hidden] {
@@ -2579,13 +2570,13 @@
 }
 
 .vb-perf-graph-card {
-	border: 1px solid #293343;
-	border-radius: 3px;
-	background: #0e131a;
-	padding: 5px 6px;
+	border: 1px solid #27303f;
+	border-radius: 2px;
+	background: #0d1117;
+	padding: 4px 5px;
 	display: flex;
 	flex-direction: column;
-	gap: 3px;
+	gap: 2px;
 }
 
 .vb-perf-graph-head {
@@ -2718,13 +2709,13 @@
 }
 
 .vb-perf-consumer-card {
-	border: 1px solid #293343;
-	border-radius: 3px;
-	background: #171d27;
-	padding: 5px 6px;
+	border: 1px solid #27303f;
+	border-radius: 2px;
+	background: #151a23;
+	padding: 4px 5px;
 	display: flex;
 	flex-direction: column;
-	gap: 3px;
+	gap: 2px;
 }
 
 .vb-perf-consumer-card[hidden] {
