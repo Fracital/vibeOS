@@ -1218,6 +1218,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						rows: () => [
 							{
 								label: '_Tools: Welcome',
+								icon: vbIconUrl('welcome_screen_24px.png'),
 								activate: () => {
 									activeTool = 'welcome';
 									renderAll();
@@ -1225,6 +1226,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							},
 							{
 								label: 'Tools: Virtual _Media Manager',
+								icon: vbIconUrl('media_manager_16px.png'),
+								icon2x: vbIconUrl('media_manager_32px.png'),
 								activate: () => {
 									activeTool = 'media';
 									renderAll();
@@ -1232,6 +1235,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							},
 							{
 								label: 'Tools: _Network Manager',
+								icon: vbIconUrl('nw_16px.png'),
+								icon2x: vbIconUrl('nw_32px.png'),
 								activate: () => {
 									activeTool = 'network';
 									renderAll();
@@ -1239,6 +1244,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							},
 							{
 								label: 'Tools: VM _Activity Overview',
+								icon: vbIconUrl('performance_monitor_16px.png'),
+								icon2x: vbIconUrl('performance_monitor_32px.png'),
 								activate: () => {
 									activeTool = 'activity';
 									renderAll();
@@ -1247,20 +1254,27 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							'separator',
 							{
 								label: '_Import Appliance...',
+								icon: vbIconUrl('import_16px.png'),
+								icon2x: vbIconUrl('import_32px.png'),
 								activate: () => importInput.click(),
 							},
 							{
 								label: '_Export Appliance...',
+								icon: vbIconUrl('export_16px.png'),
+								icon2x: vbIconUrl('export_32px.png'),
 								sensitive: Boolean(selectedVm()),
 								activate: () => exportSelectedVm(),
 							},
 							'separator',
 							{
 								label: '_Preferences...',
+								icon: vbIconUrl('global_settings_16px.png'),
+								icon2x: vbIconUrl('global_settings_32px.png'),
 								activate: () => openPreferencesDialog(api, w, childDialogs),
 							},
 							{
 								label: '_Reset Default VMs',
+								icon: vbIconUrl('vm_reset_16px.png'),
 								activate: () => {
 									vibeBoxStore.resetDefaults();
 									selectedVmId = null;
@@ -1272,6 +1286,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							'separator',
 							{
 								label: 'E_xit',
+								icon: vbIconUrl('exit_16px.png'),
 								activate: () => w.close(),
 							},
 						],
@@ -1288,14 +1303,20 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							return [
 								{
 									label: '_New...',
+									icon: vbIconUrl('vm_new_16px.png'),
+									icon2x: vbIconUrl('vm_new_32px.png'),
 									activate: () => openWizard(),
 								},
 								{
 									label: '_Add...',
+									icon: vbIconUrl('vm_add_16px.png'),
+									icon2x: vbIconUrl('vm_add_32px.png'),
 									activate: () => importInput.click(),
 								},
 								{
 									label: '_Settings...',
+									icon: vbIconUrl('vm_settings_16px.png'),
+									icon2x: vbIconUrl('vm_settings_32px.png'),
 									sensitive: Boolean(vm),
 									activate: () => {
 										if (vm) openVmSettings(api, vm.id, 'general', w);
@@ -1303,6 +1324,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: '_Clone...',
+									icon: vbIconUrl('vm_clone_16px.png'),
+									icon2x: vbIconUrl('vm_clone_32px.png'),
 									sensitive: Boolean(vm && !isRunning),
 									activate: () => {
 										if (vm) handleCloneVm(vm.id);
@@ -1310,6 +1333,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: '_Remove...',
+									icon: vbIconUrl('vm_delete_16px.png'),
+									icon2x: vbIconUrl('vm_delete_32px.png'),
 									sensitive: Boolean(vm && !isRunning),
 									activate: () => {
 										if (vm) handleRemoveVm(vm.id);
@@ -1317,6 +1342,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: '_Group...',
+									icon: vbIconUrl('vm_group_create_16px.png'),
 									sensitive: Boolean(vm),
 									activate: () => {
 										if (vm) handleGroupVm(vm.id);
@@ -1325,6 +1351,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								'separator',
 								{
 									label: isRunning ? '_Show' : '_Start',
+									icon: vbIconUrl('vm_start_16px.png'),
+									icon2x: vbIconUrl('vm_start_32px.png'),
 									sensitive: Boolean(vm),
 									activate: () => {
 										if (vm) startVm(vm.id);
@@ -1332,6 +1360,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: 'Start: Fast _Desktop (Winlogon HLE)',
+									icon: vbIconUrl('vm_start_separate_16px.png'),
 									sensitive: Boolean(vm && resolveWinlogonFastDesktopTarget(vm)),
 									activate: () => {
 										if (vm) startFastDesktop(vm);
@@ -1339,6 +1368,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: 'Start: Full _VM (vibeDOS)',
+									icon: vbIconUrl('vm_start_16px.png'),
+									icon2x: vbIconUrl('vm_start_32px.png'),
 									sensitive: Boolean(vm && !isRunning),
 									activate: () => {
 										if (vm) startVm(vm.id, { fullVm: true });
@@ -1346,6 +1377,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: 'Start: _Headless Start',
+									icon: vbIconUrl('vm_start_headless_16px.png'),
 									sensitive: Boolean(vm && !isRunning),
 									activate: () => {
 										if (vm) startVm(vm.id, { headless: true });
@@ -1353,6 +1385,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: 'Start: _Cold Boot (Skip Snapshot)',
+									icon: vbIconUrl('vm_reset_16px.png'),
 									sensitive: Boolean(vm && !isRunning),
 									activate: () => {
 										if (vm) startVm(vm.id, { cold: true });
@@ -1360,6 +1393,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: isPaused ? 'Resu_me' : '_Pause',
+									icon: vbIconUrl(isPaused ? 'vm_pause_on_16px.png' : 'vm_pause_16px.png'),
 									sensitive: isRunning,
 									activate: () => {
 										if (vm) handlePauseResumeVm(vm.id);
@@ -1367,6 +1401,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: 'R_eset',
+									icon: vbIconUrl('vm_reset_16px.png'),
 									sensitive: isRunning,
 									activate: () => {
 										if (vm) handleResetVm(vm.id);
@@ -1374,6 +1409,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: 'Close: Sa_ve State',
+									icon: vbIconUrl('vm_save_state_16px.png'),
 									sensitive: isRunning,
 									activate: () => {
 										if (vm) handleSaveStateVm(vm.id);
@@ -1381,6 +1417,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: 'Close: A_CPI Shutdown',
+									icon: vbIconUrl('vm_shutdown_16px.png'),
 									sensitive: isRunning,
 									activate: () => {
 										if (vm) handleAcpiShutdownVm(vm.id);
@@ -1388,6 +1425,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: 'Close: _Power Off',
+									icon: vbIconUrl('vm_poweroff_16px.png'),
 									sensitive: isRunning,
 									activate: () => {
 										if (vm) handlePowerOffVm(vm.id);
@@ -1396,6 +1434,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								'separator',
 								{
 									label: '_Discard Saved State...',
+									icon: vbIconUrl('vm_discard_16px.png'),
+									icon2x: vbIconUrl('vm_discard_32px.png'),
 									sensitive: canDiscard,
 									activate: () => {
 										if (vm) handleDiscardVm(vm.id);
@@ -1403,6 +1443,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: 'Show _Log...',
+									icon: vbIconUrl('vm_show_logs_16px.png'),
+									icon2x: vbIconUrl('vm_show_logs_32px.png'),
 									sensitive: Boolean(vm),
 									activate: () => {
 										if (vm) openShowLogDialog(api, w, vm, childDialogs);
@@ -1410,6 +1452,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: 'Show in _File Manager',
+									icon: vbIconUrl('vm_open_filemanager_16px.png'),
 									sensitive: Boolean(vm),
 									activate: () => {
 										if (vm) handleShowInFileManager(vm.id);
@@ -1417,6 +1460,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: 'Create Shor_tcut on Desktop',
+									icon: vbIconUrl('vm_create_shortcut_16px.png'),
 									sensitive: Boolean(vm),
 									activate: () => {
 										if (vm) handleCreateDesktopShortcut(vm.id);
@@ -1424,6 +1468,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: 'Sor_t',
+									icon: vbIconUrl('tools_menu_24px.png'),
 									activate: () => handleSortVms(),
 								},
 							];
@@ -1434,11 +1479,13 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						rows: () => [
 							{
 								label: '_Contents...',
+								icon: vbIconUrl('help_16px.png'),
 								activate: () => openHelpContentsDialog(api, w, childDialogs),
 							},
 							'separator',
 							{
 								label: '_Reset All Warnings',
+								icon: vbIconUrl('vm_reset_16px.png'),
 								activate: () => {
 									resetAllWarnings();
 									statusBar.showMessage('All warning dialogs have been reset.');
@@ -1447,6 +1494,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							'separator',
 							{
 								label: '_About vibeBox...',
+								icon: vbIconUrl('VirtualBox_16px.png'),
+								icon2x: vbIconUrl('VirtualBox_32px.png'),
 								activate: () => openAboutWindowDialog(api, w, { tracker: childDialogs }),
 							},
 						],

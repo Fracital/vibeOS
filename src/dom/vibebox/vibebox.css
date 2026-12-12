@@ -2339,7 +2339,8 @@
 }
 
 .vb-splash-4x3-frame.vb-splash-screen-down .vb-splash-4x3-img,
-.vb-splash-win31-img.vb-splash-screen-down {
+.vb-splash-win31-img.vb-splash-screen-down,
+.vb-splash-card-img.vb-splash-screen-down {
 	image-rendering: auto;
 }
 
@@ -2444,17 +2445,12 @@
 	background: #3c94b8;
 }
 
-.vb-splash-win31-img {
+.vb-splash-win31-img,
+.vb-splash-card-img {
 	display: block;
 	flex: none;
 	max-width: 82%;
 	max-height: 88%;
 	object-fit: contain;
 	image-rendering: pixelated;
-}
-
-/* --- Windows 3.0: Real VGALOGO.RLE on authentic 1990 navy --- */
-
-.vb-os-boot-splash-win30 {
-	background: #000055;
 }

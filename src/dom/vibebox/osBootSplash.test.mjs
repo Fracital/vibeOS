@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
 const {
@@ -212,6 +214,15 @@ test('createWindowsBootSplash creates non-BSOD splashes with pointer-events none
 			'win10',
 			'win11',
 		];
+		const collectImgs = (node, out = []) => {
+			if (!node) return out;
+			if (node.tagName === 'IMG') out.push(node);
+			for (const c of node.children ?? []) collectImgs(c, out);
+			return out;
+		};
+		const bootAssetDir = resolve(process.cwd(), 'public/vibedos-boot');
+		const canvasKinds = new Set(['winxp', 'win7', 'win81', 'win10', 'win11']);
+
 		for (const kind of allKinds) {
 			const ctrl = createWindowsBootSplash(kind);
 			assert.equal(ctrl.kind, kind);
@@ -227,6 +238,17 @@ test('createWindowsBootSplash creates non-BSOD splashes with pointer-events none
 					'#0000aa',
 					`${kind} must not render a #0000aa bluescreen`
 				);
+			}
+			// Every non-canvas splash must reference a real extracted PNG asset in public/vibedos-boot/
+			if (!canvasKinds.has(kind)) {
+				const imgs = collectImgs(stage);
+				assert.ok(imgs.length >= 1, `${kind} must render a real extracted PNG <img>`);
+				for (const img of imgs) {
+					assert.ok(String(img.src).startsWith('/vibedos-boot/'), `${kind} img src must be in /vibedos-boot/`);
+					const rel = String(img.src).replace(/^\/vibedos-boot\//, '');
+					assert.ok(existsSync(join(bootAssetDir, rel)), `${kind} asset must exist on disk: ${rel}`);
+					assert.equal(img.loading, 'eager', `${kind} img must preload eagerly`);
+				}
 			}
 			ctrl.dispose();
 		}

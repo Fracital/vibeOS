@@ -581,254 +581,6 @@ function attachResponsiveSplashFit(stage: HTMLElement, box: HTMLElement, width: 
 	};
 }
 
-// Draws an immediate synchronous fallback boot screen for XP/7/8.1/10/11 on frame 0 so the
-// splash is never pitch-black while PNG assets download over a busy connection.
-function drawBootScreenFallback(
-	ctx: CanvasRenderingContext2D,
-	kind: WindowsBootSplashKind,
-	width: number,
-	height: number,
-	step: number
-): void {
-	ctx.fillStyle = '#000000';
-	ctx.fillRect(0, 0, width, height);
-
-	if (kind === 'win10' || kind === 'win81') {
-		// Exact Windows 8.1/10 perspective 4-pane cyan logo (#00adef) centered at (463, 236, 98x115)
-		ctx.fillStyle = '#00adef';
-		// Top-left pane
-		ctx.beginPath();
-		ctx.moveTo(463, 250);
-		ctx.lineTo(506, 244);
-		ctx.lineTo(506, 290);
-		ctx.lineTo(463, 290);
-		ctx.closePath();
-		ctx.fill();
-		// Top-right pane
-		ctx.beginPath();
-		ctx.moveTo(512, 243);
-		ctx.lineTo(561, 236);
-		ctx.lineTo(561, 290);
-		ctx.lineTo(512, 290);
-		ctx.closePath();
-		ctx.fill();
-		// Bottom-left pane
-		ctx.beginPath();
-		ctx.moveTo(463, 296);
-		ctx.lineTo(506, 296);
-		ctx.lineTo(506, 342);
-		ctx.lineTo(463, 336);
-		ctx.closePath();
-		ctx.fill();
-		// Bottom-right pane
-		ctx.beginPath();
-		ctx.moveTo(512, 296);
-		ctx.lineTo(561, 296);
-		ctx.lineTo(561, 351);
-		ctx.lineTo(512, 343);
-		ctx.closePath();
-		ctx.fill();
-
-		// 5-dot circular white spinner at (512, 602)
-		const cx = 512;
-		const cy = 602;
-		const radius = 14;
-		ctx.fillStyle = '#ffffff';
-		for (let i = 0; i < 5; i++) {
-			const angle = ((step * 0.22 - i * 0.42) % (Math.PI * 2)) - Math.PI / 2;
-			const dx = cx + Math.cos(angle) * radius;
-			const dy = cy + Math.sin(angle) * radius;
-			ctx.beginPath();
-			ctx.arc(dx, dy, 2.3, 0, Math.PI * 2);
-			ctx.fill();
-		}
-		return;
-	}
-
-	if (kind === 'win11') {
-		// Windows 11 flat 4-square blue logo (#0078d4) centered at (468, 236)
-		ctx.fillStyle = '#0078d4';
-		const sz = 41;
-		const gap = 5;
-		const x0 = 468;
-		const y0 = 250;
-		ctx.fillRect(x0, y0, sz, sz);
-		ctx.fillRect(x0 + sz + gap, y0, sz, sz);
-		ctx.fillRect(x0, y0 + sz + gap, sz, sz);
-		ctx.fillRect(x0 + sz + gap, y0 + sz + gap, sz, sz);
-
-		// Smooth white ring spinner at (512, 602)
-		const cx = 512;
-		const cy = 602;
-		const a0 = (step * 0.24) % (Math.PI * 2);
-		ctx.strokeStyle = '#ffffff';
-		ctx.lineWidth = 3;
-		ctx.lineCap = 'round';
-		ctx.beginPath();
-		ctx.arc(cx, cy, 13, a0, a0 + Math.PI * 1.35);
-		ctx.stroke();
-		return;
-	}
-
-	if (kind === 'win7') {
-		// Windows 7 glowing 4-pane flag + "Starting Windows" + copyright on 1024x768
-		drawClassicWindowsFlag(ctx, 456, 336, 1.15);
-		ctx.textBaseline = 'top';
-		ctx.fillStyle = '#e8e8e8';
-		ctx.font = '24px "Segoe UI", "Liberation Sans", Arial, sans-serif';
-		const msg = 'Starting Windows';
-		ctx.fillText(msg, Math.round((width - ctx.measureText(msg).width) / 2), 525);
-		ctx.fillStyle = '#8c8c8c';
-		ctx.font = '13px "Segoe UI", "Liberation Sans", Arial, sans-serif';
-		const copy = '© Microsoft Corporation';
-		ctx.fillText(copy, Math.round((width - ctx.measureText(copy).width) / 2), 720);
-		return;
-	}
-
-	if (kind === 'winxp') {
-		// Clean Windows XP fallback while winxp-boot.png decodes
-		drawClassicWindowsFlag(ctx, 294, 118, 1.15);
-		ctx.textBaseline = 'top';
-		ctx.fillStyle = '#ffffff';
-		ctx.font = '18px "Liberation Sans", Arial, sans-serif';
-		ctx.fillText('Microsoft®', 208, 208);
-		ctx.font = 'bold 48px "Liberation Sans", Arial, sans-serif';
-		ctx.fillText('Windows', 208, 228);
-		const ww = ctx.measureText('Windows').width;
-		ctx.fillStyle = '#f26522';
-		ctx.font = 'bold 34px "Liberation Sans", Arial, sans-serif';
-		ctx.fillText('xp', 214 + ww, 224);
-
-		// Clean unbroken rounded progress bar track
-		ctx.strokeStyle = '#9e9e9e';
-		ctx.lineWidth = 1.5;
-		ctx.strokeRect(256, 351, 124, 15);
-		const pos = step % 18;
-		ctx.fillStyle = '#3366ee';
-		for (let i = 0; i < 3; i++) {
-			const bx = 259 + (pos - 2 + i) * 8;
-			if (bx >= 259 && bx + 6 <= 377) {
-				ctx.fillRect(bx, 354, 6, 9);
-			}
-		}
-		ctx.fillStyle = '#d0d0d0';
-		ctx.font = '12px "Liberation Sans", Arial, sans-serif';
-		ctx.fillText('Copyright © Microsoft Corporation', 24, 444);
-		ctx.font = 'bold italic 16px "Liberation Sans", Arial, sans-serif';
-		ctx.fillText('Microsoft', 542, 442);
-	}
-}
-
-// Draws the classic 4-color waving Windows flag with trailing black-outlined pixel squares
-// used on Windows NT 3.1/3.51/4.0, Windows 98 and Windows Me.
-function drawClassicWindowsFlag(ctx: CanvasRenderingContext2D, x: number, y: number, scale = 1): void {
-	ctx.save();
-	ctx.translate(x, y);
-	ctx.scale(scale, scale);
-
-	// Trailing motion squares on the left side of the flag
-	const trail: Array<[number, number, number, string]> = [
-		[0, 14, 6, '#1a1a1a'],
-		[9, 10, 7, '#e52b20'],
-		[3, 28, 6, '#1a1a1a'],
-		[11, 25, 7, '#0072c6'],
-		[1, 42, 6, '#1a1a1a'],
-		[10, 40, 7, '#0072c6'],
-		[19, 8, 8, '#e52b20'],
-		[19, 20, 8, '#e52b20'],
-		[19, 34, 8, '#0072c6'],
-		[19, 46, 8, '#0072c6'],
-	];
-	for (const [tx, ty, sz, color] of trail) {
-		ctx.fillStyle = color;
-		ctx.fillRect(tx, ty, sz, sz);
-		ctx.strokeStyle = '#111111';
-		ctx.lineWidth = 1.5;
-		ctx.strokeRect(tx, ty, sz, sz);
-	}
-
-	// Four waving panes inside black frame
-	const drawPane = (
-		p0: [number, number],
-		c1: [number, number],
-		p1: [number, number],
-		p2: [number, number],
-		c2: [number, number],
-		p3: [number, number],
-		fill: string
-	): void => {
-		ctx.beginPath();
-		ctx.moveTo(p0[0], p0[1]);
-		ctx.quadraticCurveTo(c1[0], c1[1], p1[0], p1[1]);
-		ctx.lineTo(p2[0], p2[1]);
-		ctx.quadraticCurveTo(c2[0], c2[1], p3[0], p3[1]);
-		ctx.closePath();
-		ctx.fillStyle = fill;
-		ctx.fill();
-		ctx.strokeStyle = '#111111';
-		ctx.lineWidth = 2.5;
-		ctx.stroke();
-	};
-
-	// Top-left red pane
-	drawPane([31, 9], [46, 3], [61, 8], [58, 30], [43, 25], [29, 31], '#e52b20');
-	// Top-right green pane
-	drawPane([64, 9], [79, 14], [94, 9], [91, 31], [76, 36], [61, 31], '#4ca929');
-	// Bottom-left blue pane
-	drawPane([28, 35], [43, 29], [57, 34], [54, 56], [39, 51], [25, 57], '#0072c6');
-	// Bottom-right yellow pane
-	drawPane([60, 35], [75, 40], [90, 35], [87, 57], [72, 62], [57, 57], '#f9c513');
-
-	ctx.restore();
-}
-
-// Draws a classic 3D sunken Win95/NT4 beveled progress trough with marching navy blocks.
-function drawClassicProgressBar(
-	ctx: CanvasRenderingContext2D,
-	x: number,
-	y: number,
-	w: number,
-	h: number,
-	step: number,
-	blockColor = '#000080'
-): void {
-	// Outer sunken bevel
-	ctx.fillStyle = '#808080';
-	ctx.fillRect(x, y, w, 1);
-	ctx.fillRect(x, y, 1, h);
-	ctx.fillStyle = '#ffffff';
-	ctx.fillRect(x, y + h - 1, w, 1);
-	ctx.fillRect(x + w - 1, y, 1, h);
-
-	// Inner sunken bevel
-	ctx.fillStyle = '#404040';
-	ctx.fillRect(x + 1, y + 1, w - 2, 1);
-	ctx.fillRect(x + 1, y + 1, 1, h - 2);
-	ctx.fillStyle = '#d4d0c8';
-	ctx.fillRect(x + 1, y + h - 2, w - 2, 1);
-	ctx.fillRect(x + w - 2, y + 1, 1, h - 2);
-
-	// Trough interior
-	const ix = x + 3;
-	const iy = y + 3;
-	const iw = w - 6;
-	const ih = h - 6;
-	ctx.fillStyle = '#e8e8e8';
-	ctx.fillRect(ix, iy, iw, ih);
-
-	const blockW = 10;
-	const gap = 3;
-	const stride = blockW + gap;
-	const totalSlots = Math.max(1, Math.floor((iw + gap) / stride));
-	const filled = (step % (totalSlots + 2)) + 1;
-	ctx.fillStyle = blockColor;
-	for (let i = 0; i < Math.min(filled, totalSlots); i++) {
-		const bx = ix + i * stride;
-		const bw = Math.min(blockW, ix + iw - bx);
-		if (bw > 0) ctx.fillRect(bx, iy, bw, ih);
-	}
-}
-
 function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): SplashBuildResult {
 	const stage = document.createElement('div');
 	stage.className = `vb-splash-stage vb-splash-${kind}`;
@@ -875,6 +627,11 @@ function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): Spl
 		]).then(([layers, sheet, fade]) => ({ layers, sheet, fade }));
 		return assets;
 	};
+	// Preload real Microsoft boot bitmaps immediately on construction so they are ready
+	// before .show() is called, avoiding any color jump or blank delay.
+	if (typeof Image === 'function') {
+		void loadAssets().catch(() => {});
+	}
 
 	// palette index of every screen pixel plus the per-step palettes, so a fade step
 	// repaints the screen the way a VGA DAC write does
@@ -992,39 +749,21 @@ function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): Spl
 		}
 	};
 
-	const startFallbackAnim = (gen: number): void => {
-		if (!ctx) return;
-		let fbStep = 0;
-		drawBootScreenFallback(ctx, kind, spec.width, spec.height, fbStep);
-		const fbTick = (): void => {
-			if (gen !== generation) return;
-			fbStep++;
-			drawBootScreenFallback(ctx, kind, spec.width, spec.height, fbStep);
-			timerId = window.setTimeout(fbTick, 60);
-		};
-		timerId = window.setTimeout(fbTick, 60);
-	};
-
 	return {
 		node: stage,
 		startAnim(): void {
 			stop();
+			clear();
 			fit();
 			const gen = generation;
-			// Render synchronous era fallback immediately so the screen is never pitch-black
-			// while PNG assets download over a busy connection.
-			startFallbackAnim(gen);
+			if (typeof Image !== 'function') return;
 			loadAssets()
 				.then((loaded) => {
 					if (gen !== generation) return;
-					if (timerId) {
-						window.clearTimeout(timerId);
-						timerId = 0;
-					}
 					run(loaded);
 				})
 				.catch(() => {
-					// Keep the synchronous fallback + spinner running if a PNG asset fails to load.
+					// Stay solid #000000 CRT black if an asset fails to load.
 				});
 		},
 		stopAnim: stop,
@@ -1035,488 +774,70 @@ function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): Spl
 	};
 }
 
-// Authentic graphical Windows NT Workstation splash screen (NT 4.0, NT 3.51, NT 3.1):
-// crisp white/silver Workstation banner with classic Windows flag, era header band,
-// 4-color accent stripe and animated sunken navy progress bar (never a blue text screen).
-function buildWinNtContent(kind: 'winnt31' | 'winnt35' | 'winnt4'): SplashBuildResult {
+// Real 4:3 640x480 Microsoft bitmap splash (Win 1.01, Win 2.03, Win 3.0, Win 95, Win 98, Win ME)
+// with optional classic bottom palette-cycling wave bar for Windows 9x.
+function buildFullFrameSplash(
+	kind: WindowsBootSplashKind,
+	src: string,
+	alt: string,
+	withWin9xWave = false
+): SplashBuildResult {
 	const stage = document.createElement('div');
 	stage.className = `vb-splash-stage vb-splash-${kind}`;
 
-	const width = 640;
-	const height = 480;
-	const canvas = document.createElement('canvas');
-	canvas.className = 'vb-splash-screen';
-	canvas.width = width;
-	canvas.height = height;
-	canvas.setAttribute('aria-hidden', 'true');
-	stage.appendChild(canvas);
+	const frame = document.createElement('div');
+	frame.className = 'vb-splash-4x3-frame';
 
-	const ctx = canvas.getContext('2d', { alpha: false });
-	const editionLabel =
-		kind === 'winnt4' ? 'Workstation 4.0' : kind === 'winnt35' ? 'Workstation 3.51' : 'Version 3.1';
-	const subtitle =
-		kind === 'winnt4'
-			? 'Built on NT Technology'
-			: kind === 'winnt35'
-				? '32-Bit Operating System'
-				: '32-Bit Operating System';
-	const copyright =
-		kind === 'winnt4'
-			? 'Copyright (C) 1985-1996 Microsoft Corporation.'
-			: kind === 'winnt35'
-				? 'Copyright (C) 1985-1995 Microsoft Corporation.'
-				: 'Copyright (C) 1985-1993 Microsoft Corporation.';
-	const headerTop = kind === 'winnt4' ? '#1c5a9c' : kind === 'winnt35' ? '#1b6478' : '#007575';
-	const headerBottom = kind === 'winnt4' ? '#8abae6' : kind === 'winnt35' ? '#7ab2c2' : '#58a8a8';
-	const accentBlue = kind === 'winnt4' ? '#003399' : kind === 'winnt35' ? '#004d66' : '#005e5e';
+	const img = document.createElement('img');
+	img.className = 'vb-splash-4x3-img';
+	img.loading = 'eager';
+	img.decoding = 'sync';
+	img.src = BOOT_ASSET_BASE + src;
+	img.alt = alt;
+	img.draggable = false;
 
-	const drawStatic = (): void => {
-		if (!ctx) return;
-		// Crisp white Workstation card
-		ctx.fillStyle = '#ffffff';
-		ctx.fillRect(0, 0, width, height);
-
-		// Era sky/teal top banner band
-		const grad = ctx.createLinearGradient(0, 0, width, 108);
-		grad.addColorStop(0, headerTop);
-		grad.addColorStop(0.65, headerBottom);
-		grad.addColorStop(1, '#dcebf7');
-		ctx.fillStyle = grad;
-		ctx.fillRect(0, 0, width, 104);
-
-		// Soft cloud silhouettes in the NT 4.0 / 3.51 sky header
-		ctx.fillStyle = 'rgba(255, 255, 255, 0.32)';
-		ctx.beginPath();
-		ctx.ellipse(110, 82, 95, 26, 0, 0, Math.PI * 2);
-		ctx.ellipse(240, 74, 110, 30, 0, 0, Math.PI * 2);
-		ctx.ellipse(420, 86, 125, 24, 0, 0, Math.PI * 2);
-		ctx.ellipse(560, 68, 90, 28, 0, 0, Math.PI * 2);
-		ctx.fill();
-
-		// 4-color Windows horizontal accent bar under header
-		const stripeY = 104;
-		ctx.fillStyle = '#e52b20';
-		ctx.fillRect(0, stripeY, 160, 5);
-		ctx.fillStyle = '#4ca929';
-		ctx.fillRect(160, stripeY, 160, 5);
-		ctx.fillStyle = '#0072c6';
-		ctx.fillRect(320, stripeY, 160, 5);
-		ctx.fillStyle = '#f9c513';
-		ctx.fillRect(480, stripeY, 160, 5);
-
-		// Subtle cool light-gray lower panel band
-		ctx.fillStyle = '#f0f3f7';
-		ctx.fillRect(0, 344, width, height - 344);
-		ctx.fillStyle = '#c8d2de';
-		ctx.fillRect(0, 344, width, 1);
-
-		// Classic Windows flag on the left of the logo lockup
-		drawClassicWindowsFlag(ctx, 88, 174, 1.32);
-
-		// Crisp Workstation typography
-		ctx.textBaseline = 'top';
-		ctx.fillStyle = '#333b48';
-		ctx.font = 'bold 21px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		ctx.fillText('Microsoft', 238, 166);
-
-		ctx.fillStyle = '#111111';
-		ctx.font = 'bold 48px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		ctx.fillText('Windows', 236, 190);
-		const winWidth = ctx.measureText('Windows').width;
-		ctx.fillStyle = accentBlue;
-		ctx.fillText('NT', 244 + winWidth, 190);
-
-		ctx.fillStyle = '#444444';
-		ctx.font = 'bold 12px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		ctx.fillText('TM', 246 + winWidth + ctx.measureText('NT').width, 196);
-
-		ctx.fillStyle = accentBlue;
-		ctx.font = 'bold 25px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		ctx.fillText(editionLabel, 238, 248);
-
-		ctx.fillStyle = '#526072';
-		ctx.font = '14px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		ctx.fillText(subtitle, 238, 282);
-
-		// Starting status & copyright
-		ctx.fillStyle = '#2c3440';
-		ctx.font = '13px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		ctx.fillText('Starting Windows NT...', 190, 368);
-
-		ctx.fillStyle = '#555d68';
-		ctx.font = '11px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		const copyW = ctx.measureText(copyright).width;
-		ctx.fillText(copyright, Math.round((width - copyW) / 2), 446);
-
-		// Outer 1px crisp border
-		ctx.strokeStyle = '#9aa6b4';
-		ctx.lineWidth = 2;
-		ctx.strokeRect(1, 1, width - 2, height - 2);
-	};
-
-	let timerId = 0;
-	let step = 0;
-	drawStatic();
-	if (ctx) drawClassicProgressBar(ctx, 190, 392, 260, 18, 2, accentBlue);
-
-	const fit = (): void => {
-		fitSplashCanvas(stage, canvas, width, height);
-	};
-	const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
-	observer?.observe(stage);
-
-	const stop = (): void => {
-		if (timerId) {
-			window.clearTimeout(timerId);
-			timerId = 0;
-		}
-	};
-
-	const tick = (): void => {
-		timerId = 0;
-		step++;
-		if (ctx) drawClassicProgressBar(ctx, 190, 392, 260, 18, step, accentBlue);
-		timerId = window.setTimeout(tick, 140);
-	};
-
+	frame.appendChild(img);
+	if (withWin9xWave) {
+		const wave = document.createElement('div');
+		wave.className = 'vb-splash-win9x-wave';
+		frame.appendChild(wave);
+	}
+	stage.appendChild(frame);
+	const fitter = attachResponsiveSplashFit(stage, frame, 640, 480);
 	return {
 		node: stage,
-		startAnim(): void {
-			stop();
-			step = 1;
-			drawStatic();
-			if (ctx) drawClassicProgressBar(ctx, 190, 392, 260, 18, step, accentBlue);
-			fit();
-			timerId = window.setTimeout(tick, 140);
-		},
-		stopAnim: stop,
-		dispose(): void {
-			stop();
-			observer?.disconnect();
-		},
+		startAnim: fitter.fit,
+		dispose: fitter.dispose,
 	};
 }
 
-// Authentic Windows 98 cloud splash (640x480) + bottom animated blue wave bar.
-function buildWin98Content(): SplashBuildResult {
-	const stage = document.createElement('div');
-	stage.className = 'vb-splash-stage vb-splash-win98';
-
-	const width = 640;
-	const height = 480;
-	const canvas = document.createElement('canvas');
-	canvas.className = 'vb-splash-screen';
-	canvas.width = width;
-	canvas.height = height;
-	canvas.setAttribute('aria-hidden', 'true');
-	stage.appendChild(canvas);
-
-	const ctx = canvas.getContext('2d', { alpha: false });
-	const waveH = 18;
-
-	const drawStatic = (): void => {
-		if (!ctx) return;
-		const sky = ctx.createLinearGradient(0, 0, 0, height - waveH);
-		sky.addColorStop(0, '#5a9be0');
-		sky.addColorStop(0.55, '#9bc8f5');
-		sky.addColorStop(1, '#d8ecfc');
-		ctx.fillStyle = sky;
-		ctx.fillRect(0, 0, width, height - waveH);
-
-		// Soft cloud banks
-		ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-		ctx.beginPath();
-		ctx.ellipse(90, 110, 120, 42, 0, 0, Math.PI * 2);
-		ctx.ellipse(260, 80, 150, 48, 0, 0, Math.PI * 2);
-		ctx.ellipse(510, 120, 140, 45, 0, 0, Math.PI * 2);
-		ctx.ellipse(160, 350, 170, 52, 0, 0, Math.PI * 2);
-		ctx.ellipse(470, 360, 180, 56, 0, 0, Math.PI * 2);
-		ctx.fill();
-
-		// Centered Windows 98 logo lockup
-		drawClassicWindowsFlag(ctx, 250, 124, 1.4);
-
-		ctx.textBaseline = 'top';
-		ctx.fillStyle = '#1c2b3a';
-		ctx.font = 'bold 22px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		ctx.fillText('Microsoft', 176, 240);
-
-		ctx.fillStyle = '#000000';
-		ctx.font = 'bold 54px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		ctx.fillText('Windows', 174, 264);
-		const winW = ctx.measureText('Windows').width;
-		ctx.fillStyle = '#144c9e';
-		ctx.font = 'bold 54px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		ctx.fillText('98', 184 + winW, 264);
-
-		ctx.fillStyle = '#2c3d4f';
-		ctx.font = '12px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		const copy = 'Copyright (C) 1981-1999 Microsoft Corp.';
-		ctx.fillText(copy, Math.round((width - ctx.measureText(copy).width) / 2), 426);
-	};
-
-	const drawWave = (phase: number): void => {
-		if (!ctx) return;
-		const offset = (phase * 16) % width;
-		const g = ctx.createLinearGradient(-offset, 0, width * 2 - offset, 0);
-		g.addColorStop(0, '#4b8fe8');
-		g.addColorStop(0.125, '#8bc6ff');
-		g.addColorStop(0.25, '#d6eeff');
-		g.addColorStop(0.375, '#8bc6ff');
-		g.addColorStop(0.5, '#4b8fe8');
-		g.addColorStop(0.625, '#8bc6ff');
-		g.addColorStop(0.75, '#d6eeff');
-		g.addColorStop(0.875, '#8bc6ff');
-		g.addColorStop(1, '#4b8fe8');
-		ctx.fillStyle = g;
-		ctx.fillRect(0, height - waveH, width, waveH);
-	};
-
-	let timerId = 0;
-	let phase = 0;
-	drawStatic();
-	drawWave(0);
-
-	const fit = (): void => {
-		fitSplashCanvas(stage, canvas, width, height);
-	};
-	const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
-	observer?.observe(stage);
-
-	const stop = (): void => {
-		if (timerId) {
-			window.clearTimeout(timerId);
-			timerId = 0;
-		}
-	};
-
-	const tick = (): void => {
-		timerId = 0;
-		phase++;
-		drawWave(phase);
-		timerId = window.setTimeout(tick, 50);
-	};
-
-	return {
-		node: stage,
-		startAnim(): void {
-			stop();
-			phase = 0;
-			drawStatic();
-			drawWave(0);
-			fit();
-			timerId = window.setTimeout(tick, 50);
-		},
-		stopAnim: stop,
-		dispose(): void {
-			stop();
-			observer?.disconnect();
-		},
-	};
-}
-
-// Authentic Windows Millennium Edition (2000) crisp white 640x480 splash + bottom blue wave bar.
-function buildWinMeContent(): SplashBuildResult {
-	const stage = document.createElement('div');
-	stage.className = 'vb-splash-stage vb-splash-winme';
-
-	const width = 640;
-	const height = 480;
-	const canvas = document.createElement('canvas');
-	canvas.className = 'vb-splash-screen';
-	canvas.width = width;
-	canvas.height = height;
-	canvas.setAttribute('aria-hidden', 'true');
-	stage.appendChild(canvas);
-
-	const ctx = canvas.getContext('2d', { alpha: false });
-	const waveH = 18;
-
-	const drawStatic = (): void => {
-		if (!ctx) return;
-		ctx.fillStyle = '#ffffff';
-		ctx.fillRect(0, 0, width, height - waveH);
-
-		// Subtle pale blue-gray diagonal wash in top-right
-		const wash = ctx.createLinearGradient(340, 0, width, 200);
-		wash.addColorStop(0, 'rgba(180, 212, 246, 0)');
-		wash.addColorStop(1, 'rgba(180, 212, 246, 0.35)');
-		ctx.fillStyle = wash;
-		ctx.fillRect(340, 0, width - 340, 220);
-
-		drawClassicWindowsFlag(ctx, 254, 120, 1.38);
-
-		ctx.textBaseline = 'top';
-		ctx.fillStyle = '#333b48';
-		ctx.font = 'bold 21px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		ctx.fillText('Microsoft', 174, 238);
-
-		ctx.fillStyle = '#000000';
-		ctx.font = 'bold 52px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		ctx.fillText('Windows', 172, 262);
-		const winW = ctx.measureText('Windows').width;
-		ctx.fillStyle = '#0054a6';
-		ctx.fillText('Me', 182 + winW, 262);
-
-		ctx.fillStyle = '#4e5d6e';
-		ctx.font = '19px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		ctx.fillText('Millennium Edition', 174, 326);
-
-		ctx.fillStyle = '#666f7a';
-		ctx.font = '11px "Liberation Sans", "DejaVu Sans", Arial, sans-serif';
-		const copy = 'Copyright (C) 1981-2000 Microsoft Corporation.';
-		ctx.fillText(copy, Math.round((width - ctx.measureText(copy).width) / 2), 426);
-	};
-
-	const drawWave = (phase: number): void => {
-		if (!ctx) return;
-		const offset = (phase * 16) % width;
-		const g = ctx.createLinearGradient(-offset, 0, width * 2 - offset, 0);
-		g.addColorStop(0, '#1e6bd6');
-		g.addColorStop(0.125, '#68b0ff');
-		g.addColorStop(0.25, '#d0e8ff');
-		g.addColorStop(0.375, '#68b0ff');
-		g.addColorStop(0.5, '#1e6bd6');
-		g.addColorStop(0.625, '#68b0ff');
-		g.addColorStop(0.75, '#d0e8ff');
-		g.addColorStop(0.875, '#68b0ff');
-		g.addColorStop(1, '#1e6bd6');
-		ctx.fillStyle = g;
-		ctx.fillRect(0, height - waveH, width, waveH);
-	};
-
-	let timerId = 0;
-	let phase = 0;
-	drawStatic();
-	drawWave(0);
-
-	const fit = (): void => {
-		fitSplashCanvas(stage, canvas, width, height);
-	};
-	const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
-	observer?.observe(stage);
-
-	const stop = (): void => {
-		if (timerId) {
-			window.clearTimeout(timerId);
-			timerId = 0;
-		}
-	};
-
-	const tick = (): void => {
-		timerId = 0;
-		phase++;
-		drawWave(phase);
-		timerId = window.setTimeout(tick, 50);
-	};
-
-	return {
-		node: stage,
-		startAnim(): void {
-			stop();
-			phase = 0;
-			drawStatic();
-			drawWave(0);
-			fit();
-			timerId = window.setTimeout(tick, 50);
-		},
-		stopAnim: stop,
-		dispose(): void {
-			stop();
-			observer?.disconnect();
-		},
-	};
-}
-
-// Authentic early Windows 1.01 (1985) and Windows 2.03 (1987) 640x480 startup splash:
-// classic 4-pane rectangular window logo on deep teal-slate backdrop (never a BSOD blue screen).
-function buildWin1x2xContent(kind: 'win1' | 'win2'): SplashBuildResult {
+// Real centered Microsoft logo bitmap splash (Win 3.1 VGALOGO.RLE, Win NT 3.1 WINNT.BMP,
+// Win NT 3.51 LANMA256.BMP, Win NT 4.0 WINNT256.BMP) at its exact native aspect ratio.
+function buildCenteredBitmapSplash(
+	kind: WindowsBootSplashKind,
+	src: string,
+	alt: string,
+	width: number,
+	height: number,
+	imgClass = 'vb-splash-card-img'
+): SplashBuildResult {
 	const stage = document.createElement('div');
 	stage.className = `vb-splash-stage vb-splash-${kind}`;
 
-	const width = 640;
-	const height = 480;
-	const canvas = document.createElement('canvas');
-	canvas.className = 'vb-splash-screen';
-	canvas.width = width;
-	canvas.height = height;
-	canvas.setAttribute('aria-hidden', 'true');
-	stage.appendChild(canvas);
+	const img = document.createElement('img');
+	img.className = imgClass;
+	img.loading = 'eager';
+	img.decoding = 'sync';
+	img.src = BOOT_ASSET_BASE + src;
+	img.alt = alt;
+	img.draggable = false;
 
-	const ctx = canvas.getContext('2d', { alpha: false });
-	const bg = kind === 'win1' ? '#004f6e' : '#005a78';
-	const versionLabel = kind === 'win1' ? 'Version 1.01' : 'Version 2.03';
-	const copyright =
-		kind === 'win1'
-			? 'Copyright (C) Microsoft Corp. 1985'
-			: 'Copyright (C) 1985-1987 Microsoft Corp.';
-
-	const draw = (): void => {
-		if (!ctx) return;
-		ctx.fillStyle = bg;
-		ctx.fillRect(0, 0, width, height);
-
-		// Classic 1985/1987 4-pane rectangular Windows frame emblem
-		const lx = 266;
-		const ly = 114;
-		const lw = 108;
-		const lh = 84;
-		ctx.fillStyle = '#ffffff';
-		ctx.fillRect(lx, ly, lw, lh);
-		ctx.strokeStyle = '#111111';
-		ctx.lineWidth = 3;
-		ctx.strokeRect(lx, ly, lw, lh);
-
-		// Inner 4 window panes
-		ctx.fillStyle = '#7ad4e6';
-		ctx.fillRect(lx + 8, ly + 8, 42, 30);
-		ctx.fillRect(lx + 58, ly + 8, 42, 30);
-		ctx.fillRect(lx + 8, ly + 46, 42, 30);
-		ctx.fillRect(lx + 58, ly + 46, 42, 30);
-		ctx.strokeStyle = '#111111';
-		ctx.lineWidth = 2;
-		ctx.strokeRect(lx + 8, ly + 8, 42, 30);
-		ctx.strokeRect(lx + 58, ly + 8, 42, 30);
-		ctx.strokeRect(lx + 8, ly + 46, 42, 30);
-		ctx.strokeRect(lx + 58, ly + 46, 42, 30);
-
-		ctx.textBaseline = 'top';
-		ctx.fillStyle = '#e0f4fa';
-		ctx.font = 'bold 20px "DejaVu Sans", Arial, sans-serif';
-		const ms = 'Microsoft';
-		ctx.fillText(ms, Math.round((width - ctx.measureText(ms).width) / 2), 224);
-
-		ctx.fillStyle = '#ffffff';
-		ctx.font = 'bold 46px "DejaVu Sans", Arial, sans-serif';
-		const title = 'Windows';
-		ctx.fillText(title, Math.round((width - ctx.measureText(title).width) / 2), 252);
-
-		ctx.fillStyle = '#bfe8f2';
-		ctx.font = '18px "DejaVu Sans", Arial, sans-serif';
-		ctx.fillText(versionLabel, Math.round((width - ctx.measureText(versionLabel).width) / 2), 312);
-
-		ctx.fillStyle = '#a4d4e0';
-		ctx.font = '12px "DejaVu Sans Mono", "Courier New", monospace';
-		ctx.fillText(copyright, Math.round((width - ctx.measureText(copyright).width) / 2), 426);
-	};
-
-	draw();
-
-	const fit = (): void => {
-		fitSplashCanvas(stage, canvas, width, height);
-	};
-	const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
-	observer?.observe(stage);
-
+	stage.appendChild(img);
+	const fitter = attachResponsiveSplashFit(stage, img, width, height);
 	return {
 		node: stage,
-		startAnim(): void {
-			draw();
-			fit();
-		},
-		dispose(): void {
-			observer?.disconnect();
-		},
+		startAnim: fitter.fit,
+		dispose: fitter.dispose,
 	};
 }
 
@@ -1530,7 +851,9 @@ function buildWin2kContent(): SplashBuildResult {
 
 	const img = document.createElement('img');
 	img.className = 'vb-splash-4x3-img';
-	img.src = '/vibedos-boot/win2k-logo.png';
+	img.loading = 'eager';
+	img.decoding = 'sync';
+	img.src = BOOT_ASSET_BASE + 'win2k-logo.png';
 	img.alt = 'Microsoft Windows 2000 Professional';
 	img.draggable = false;
 
@@ -1544,77 +867,6 @@ function buildWin2kContent(): SplashBuildResult {
 	progress.appendChild(fill);
 
 	frame.append(img, ribbon, progress);
-	stage.appendChild(frame);
-	const fitter = attachResponsiveSplashFit(stage, frame, 640, 480);
-	return {
-		node: stage,
-		startAnim: fitter.fit,
-		dispose: fitter.dispose,
-	};
-}
-
-// Real Windows 95 640x480 cloud splash + classic bottom palette-cycling blue wave bar.
-function buildWin95Content(): SplashBuildResult {
-	const stage = document.createElement('div');
-	stage.className = 'vb-splash-stage vb-splash-win95';
-
-	const frame = document.createElement('div');
-	frame.className = 'vb-splash-4x3-frame';
-
-	const img = document.createElement('img');
-	img.className = 'vb-splash-4x3-img';
-	img.src = '/vibedos-boot/win95-logo.png';
-	img.alt = 'Microsoft Windows 95';
-	img.draggable = false;
-
-	const wave = document.createElement('div');
-	wave.className = 'vb-splash-win9x-wave';
-
-	frame.append(img, wave);
-	stage.appendChild(frame);
-	const fitter = attachResponsiveSplashFit(stage, frame, 640, 480);
-	return {
-		node: stage,
-		startAnim: fitter.fit,
-		dispose: fitter.dispose,
-	};
-}
-
-// Real Windows 3.1 / 3.11 VGALOGO.RLE (355x425) centered on authentic 1992 Windows 3.1 teal backdrop.
-function buildWin31Content(): SplashBuildResult {
-	const stage = document.createElement('div');
-	stage.className = 'vb-splash-stage vb-splash-win31';
-
-	const img = document.createElement('img');
-	img.className = 'vb-splash-win31-img';
-	img.src = '/vibedos-boot/win31-logo.png';
-	img.alt = 'Microsoft Windows 3.1';
-	img.draggable = false;
-
-	stage.appendChild(img);
-	const fitter = attachResponsiveSplashFit(stage, img, 355, 425);
-	return {
-		node: stage,
-		startAnim: fitter.fit,
-		dispose: fitter.dispose,
-	};
-}
-
-// Real Windows 3.0 VGALOGO.RLE (640x480) on authentic 1990 navy backdrop.
-function buildWin30Content(): SplashBuildResult {
-	const stage = document.createElement('div');
-	stage.className = 'vb-splash-stage vb-splash-win30';
-
-	const frame = document.createElement('div');
-	frame.className = 'vb-splash-4x3-frame';
-
-	const img = document.createElement('img');
-	img.className = 'vb-splash-4x3-img';
-	img.src = '/vibedos-boot/win30-logo.png';
-	img.alt = 'Microsoft Windows 3.0';
-	img.draggable = false;
-
-	frame.appendChild(img);
 	stage.appendChild(frame);
 	const fitter = attachResponsiveSplashFit(stage, frame, 640, 480);
 	return {
@@ -1638,13 +890,27 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 	else if (kind === 'win7') built = buildBootScreen(kind, WIN7_SCREEN);
 	else if (kind === 'winxp') built = buildBootScreen(kind, WINXP_SCREEN);
 	else if (kind === 'win2k') built = buildWin2kContent();
-	else if (kind === 'winnt4' || kind === 'winnt35' || kind === 'winnt31') built = buildWinNtContent(kind);
-	else if (kind === 'winme') built = buildWinMeContent();
-	else if (kind === 'win98') built = buildWin98Content();
-	else if (kind === 'win95') built = buildWin95Content();
-	else if (kind === 'win31') built = buildWin31Content();
-	else if (kind === 'win30') built = buildWin30Content();
-	else built = buildWin1x2xContent(kind);
+	else if (kind === 'winnt4') {
+		built = buildCenteredBitmapSplash(kind, 'winnt4-logo.png', 'Microsoft Windows NT Workstation 4.0', 489, 317);
+	} else if (kind === 'winnt35') {
+		built = buildCenteredBitmapSplash(kind, 'winnt35-logo.png', 'Microsoft Windows NT Server 3.51', 425, 337);
+	} else if (kind === 'winnt31') {
+		built = buildCenteredBitmapSplash(kind, 'winnt31-logo.png', 'Microsoft Windows NT 3.1', 355, 425);
+	} else if (kind === 'winme') {
+		built = buildFullFrameSplash(kind, 'winme-logo.png', 'Microsoft Windows Millennium Edition', true);
+	} else if (kind === 'win98') {
+		built = buildFullFrameSplash(kind, 'win98-logo.png', 'Microsoft Windows 98', true);
+	} else if (kind === 'win95') {
+		built = buildFullFrameSplash(kind, 'win95-logo.png', 'Microsoft Windows 95', true);
+	} else if (kind === 'win31') {
+		built = buildCenteredBitmapSplash(kind, 'win31-logo.png', 'Microsoft Windows 3.1', 355, 425, 'vb-splash-win31-img');
+	} else if (kind === 'win30') {
+		built = buildFullFrameSplash(kind, 'win30-logo.png', 'Microsoft Windows 3.0', false);
+	} else if (kind === 'win2') {
+		built = buildFullFrameSplash(kind, 'win203-logo.png', 'Microsoft Windows 2.03', false);
+	} else {
+		built = buildFullFrameSplash(kind, 'win101-logo.png', 'Microsoft Windows 1.01', false);
+	}
 
 	built.node.style.pointerEvents = 'none';
 	built.node.style.cursor = 'inherit';
