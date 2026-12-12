@@ -209,6 +209,14 @@ export class NtGuestCursorState {
 export const WIN16_CURSOR_OFFSETS: readonly number[] = [
 	63069, // Windows 3.1 (win31.vds.br)
 	3912, // Windows 98 SE (win98.vds.br)
+	12104, // Windows ME (winme.vds.br)
+];
+
+// Windows 3.0 runs USER in real mode: the word holds a fixed block's segment, or a moveable
+// handle, an offset into KERNEL's handle table whose word is the block's current segment
+// (table at physical 0x325f0 in win30.vds.br, found per boot)
+export const WIN16_REAL_MODE_CURSOR_OFFSETS: readonly number[] = [
+	13687, // Windows 3.0 (win30.vds.br)
 ];
 
 export interface Win16CursorImage {
@@ -256,6 +264,18 @@ export function win16CursorShapeAt(ram: Uint8Array, cpu: Win16CpuLike, handle: n
 	return p;
 }
 
+function validShapeAt(ram: Uint8Array, p: number): boolean {
+	if (p < 0 || p + 12 > ram.length) return false;
+	const hx = rd16(ram, p);
+	const hy = rd16(ram, p + 2);
+	const cx = rd16(ram, p + 4);
+	const cy = rd16(ram, p + 6);
+	const wb = rd16(ram, p + 8);
+	if (cx < 8 || cx > 64 || cy < 8 || cy > 64 || hx >= cx || hy >= cy) return false;
+	if (wb < cx / 8 || wb > cx / 8 + 2 || ram[p + 10] !== 1 || ram[p + 11] !== 1) return false;
+	return p + 12 + wb * cy * 2 <= ram.length;
+}
+
 export function decodeWin16CursorShape(ram: Uint8Array, p: number, handle: number): Win16CursorImage {
 	const hotX = rd16(ram, p);
 	const hotY = rd16(ram, p + 2);
@@ -284,25 +304,54 @@ export function decodeWin16CursorShape(ram: Uint8Array, p: number, handle: numbe
 
 export class Win16GuestCursorState {
 	private offset: number | null = null;
+	private handleTable = -1;
 
 	reset(): void {
 		this.offset = null;
+		this.handleTable = -1;
+	}
+
+	// real mode: a segment, or a handle looked up in KERNEL's handle table. The arena header in
+	// the paragraph before a moveable block keeps its handle at +10, so the table is the
+	// paragraph whose word at the handle is a segment whose arena points back at that handle.
+	private realModeShape(ram: Uint8Array, value: number): number {
+		if (value === 0 || value === 0xffff) return -1;
+		if (validShapeAt(ram, value * 16)) return value * 16;
+		const limit = Math.min(ram.length, 0x110000) - 2;
+		const segFor = (base: number): number => {
+			if (base + value > limit) return -1;
+			const seg = rd16(ram, base + value);
+			if (seg < 2 || seg * 16 > limit || rd16(ram, (seg - 1) * 16 + 10) !== value) return -1;
+			return validShapeAt(ram, seg * 16) ? seg : -1;
+		};
+		if (this.handleTable >= 0) {
+			const seg = segFor(this.handleTable);
+			if (seg >= 0) return seg * 16;
+		}
+		for (let base = 0; base + value <= limit; base += 16) {
+			const seg = segFor(base);
+			if (seg < 0) continue;
+			this.handleTable = base;
+			return seg * 16;
+		}
+		return -1;
 	}
 
 	// the handle and shape shown now, or null when no known offset holds a cursor handle
 	read(ram: Uint8Array, cpu: Win16CpuLike, ptCursorPa: number): { handle: number; shapePa: number } | null {
+		const realMode = (cpu.mmu.cr0 & 1) === 0;
 		const tryAt = (off: number): { handle: number; shapePa: number } | null => {
 			const pa = ptCursorPa + off;
 			if (pa < 0 || pa + 2 > ram.length) return null;
 			const handle = rd16(ram, pa);
-			const shapePa = win16CursorShapeAt(ram, cpu, handle);
+			const shapePa = realMode ? this.realModeShape(ram, handle) : win16CursorShapeAt(ram, cpu, handle);
 			return shapePa >= 0 ? { handle, shapePa } : null;
 		};
 		if (this.offset !== null) {
 			const hit = tryAt(this.offset);
 			if (hit) return hit;
 		}
-		for (const off of WIN16_CURSOR_OFFSETS) {
+		for (const off of realMode ? WIN16_REAL_MODE_CURSOR_OFFSETS : WIN16_CURSOR_OFFSETS) {
 			const hit = tryAt(off);
 			if (hit) {
 				this.offset = off;
