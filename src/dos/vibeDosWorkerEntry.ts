@@ -1757,11 +1757,14 @@ export class VibeDosDedicatedWorker {
 		if (handle === this.lastWin16CursorHandle) return;
 		this.lastWin16CursorHandle = handle;
 		if (!hit) {
+			this.cursorSprites.setCurrentKnown(0);
 			this.post({ type: 'guest-cursor-image', id: 0, width: 0, height: 0, hotX: 0, hotY: 0, rgba: null });
 			return;
 		}
 		const img = decodeWin16CursorShape(ram, hit.shapePa, hit.handle);
-		this.cursorSprites.addKnownSprite(img.width, img.height, img.hotX, img.hotY, img.rgba.slice(), img.inverts);
+		this.cursorSprites.setCurrentKnown(
+			this.cursorSprites.addKnownSprite(img.width, img.height, img.hotX, img.hotY, img.rgba.slice(), img.inverts)
+		);
 		this.post(
 			{ type: 'guest-cursor-image', id: img.handle, width: img.width, height: img.height, hotX: img.hotX, hotY: img.hotY, rgba: img.rgba },
 			[img.rgba.buffer as ArrayBuffer]
