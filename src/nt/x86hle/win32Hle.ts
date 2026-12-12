@@ -975,6 +975,8 @@ export interface Win32ModuleLookup {
 	getModuleFileName?(hModule: number): string | null;
 	findResource?(hModule: number, type: number | string, name: number | string): Win32ResourceLookupResult | null;
 	loadString?(hModule: number, id: number): string | null;
+	// true once the module's en-US .mui satellite is mapped (its strings then answer loadString)
+	hasMuiSatellite?(hModule: number): boolean;
 	loadMessage?(hModule: number, messageId: number): string | null;
 }
 
@@ -4010,6 +4012,73 @@ export class Win32HleSubsystem {
 		this.activeHwnd = dlgHwnd;
 		this.emitWindowTree();
 		return dlgHwnd;
+	}
+
+	// windows inside destroyWindowWithMessages: a WM_DESTROY or WM_NCDESTROY handler that calls
+	// DestroyWindow on the same window again must not resend the messages
+	private readonly destroyingHwnds = new Set<number>();
+
+	// DestroyWindow as USER does it: the window is hidden, WM_DESTROY goes to it and then down
+	// through its children (each child list read after the parent's handler ran, because handlers
+	// destroy children themselves), then WM_NCDESTROY goes bottom-up and each window is freed once
+	// its WM_NCDESTROY returns. The window stays valid inside both handlers. MFC's
+	// CWnd::OnNcDestroy unhooks a view from its document there; without it
+	// CDocument::OnCloseDocument walked a stale view list and called through a NULL frame.
+	private async destroyWindowWithMessages(hwnd: number): Promise<boolean> {
+		const root = this.windows.get(hwnd);
+		if (!root) return false;
+		if (this.destroyingHwnds.has(hwnd)) return true;
+		const invoke = this.callbacks.onInvokeWndProc;
+		if (!invoke) return this.destroyWindowTree(hwnd);
+		const send = async (h: number, msg: number): Promise<void> => {
+			const w = this.windows.get(h);
+			if (w && w.wndProc !== 0) await invoke(w.wndProc, h, msg, 0, 0);
+		};
+		const childrenOf = (h: number): number[] => {
+			const out: number[] = [];
+			for (const w of this.windows.values()) if (w.parentHwnd === h) out.push(w.hwnd);
+			return out;
+		};
+		if (root.visible) {
+			root.visible = false;
+			root.style &= ~WS_VISIBLE;
+			this.emitWindowTree();
+		}
+		const marked: number[] = [];
+		const sendDestroy = async (h: number): Promise<void> => {
+			if (this.destroyingHwnds.has(h) || !this.windows.has(h)) return;
+			this.destroyingHwnds.add(h);
+			marked.push(h);
+			await send(h, WM_DESTROY);
+			for (const c of childrenOf(h)) await sendDestroy(c);
+		};
+		const free = async (h: number): Promise<void> => {
+			for (const c of childrenOf(h)) await free(c);
+			if (!this.windows.has(h)) return;
+			await send(h, 0x0082 /* WM_NCDESTROY */);
+			this.windows.delete(h);
+			if (this.captureHwnd === h) this.captureHwnd = 0;
+			if (this.focusHwnd === h) this.focusHwnd = 0;
+			if (this.activeHwnd === h) this.activeHwnd = 0;
+		};
+		try {
+			await sendDestroy(hwnd);
+			await free(hwnd);
+		} finally {
+			for (const h of marked) this.destroyingHwnds.delete(h);
+		}
+		this.emitWindowTree();
+		return true;
+	}
+
+	// lpfnWndProc as GetClassInfo reports it. The built-in control classes have no guest proc
+	// (wndProc 0, the HLE draws them); programs that superclass one (Task Manager's
+	// DavesFrameClass over BUTTON) call the saved proc for every message they do not handle,
+	// and a 0 sent their first WM_DESTROY to address 0. The DefWindowProc thunk reaches the
+	// same HLE control handling a direct message does.
+	private classProcForGuest(wndProc: number, wide: boolean): number {
+		if (wndProc !== 0) return wndProc >>> 0;
+		return this.imports.register('user32.dll', wide ? 'DefWindowProcW' : 'DefWindowProcA').thunkAddr >>> 0;
 	}
 
 	private destroyWindowTree(hwnd: number): boolean {
@@ -12641,7 +12710,7 @@ export class Win32HleSubsystem {
 
 			case 'DestroyWindow': {
 				const hwnd = this.readArg(cpu, 0);
-				const existed = this.destroyWindowTree(hwnd);
+				const existed = await this.destroyWindowWithMessages(hwnd);
 				this.returnStdcall(cpu, existed ? 1 : 0, 1);
 				return;
 			}
@@ -13282,6 +13351,11 @@ export class Win32HleSubsystem {
 				if (win) {
 					ret = await this.handleStandardControlMessage(win, msg, wParam, lParam, isWide);
 				}
+				if (ret === null && msg === WM_CLOSE) {
+					// DefWindowProc(WM_CLOSE) is DestroyWindow, with its WM_DESTROY/WM_NCDESTROY
+					await this.destroyWindowWithMessages(hwnd);
+					ret = 0;
+				}
 				if (ret === null) {
 					ret = this.defaultWindowProc(hwnd, msg, wParam, lParam, isWide);
 				}
@@ -13496,6 +13570,15 @@ export class Win32HleSubsystem {
 					if (message === WM_KEYDOWN) {
 						const hwnd = this.readPtr(cpu, lpMsg + 0);
 						const vk = isX64 ? this.readPtr(cpu, lpMsg + 16) : this.mem.readU32(lpMsg + 8);
+						// the host posts the WM_CHAR it decoded from the browser key (case, layout and
+						// shift applied) right behind the WM_KEYDOWN; a second one made from the VK
+						// doubled every character typed into a guest-code edit (Win95 WordPad's
+						// riched32 got "HHeElLlLoO")
+						const next = this.messageQueue[0];
+						if (next && next.hwnd === hwnd && (next.message === WM_CHAR || next.message === 0x0106 /* WM_SYSCHAR */)) {
+							this.returnStdcall(cpu, 1, 1);
+							return;
+						}
 						if ((vk >= 0x20 && vk <= 0x7e) || vk === 0x08 || vk === 0x0d || vk === 0x1b) {
 							this.messageQueue.unshift({
 								hwnd,
@@ -14281,7 +14364,7 @@ export class Win32HleSubsystem {
 						str = this.extractStringFromResourceBlock(res.data, uID & 0x0f);
 					}
 				}
-				if (str === null && this.moduleLookup?.findResource?.(hInstance, 'MUI', 1)) {
+				if (str === null && this.moduleLookup?.findResource?.(hInstance, 'MUI', 1) && !this.moduleLookup.hasMuiSatellite?.(hInstance)) {
 					// Modern Windows Vista/7/10/11 binaries split RT_STRING into sidecar .mui files.
 					// Synthesize a clean fallback string so MUI-split inbox apps (regedit, calc, etc.)
 					// do not abort initialization when the .mui sidecar is absent.
@@ -16078,7 +16161,7 @@ export class Win32HleSubsystem {
 						this.mem.zero(lpWndClassEx, 48);
 						this.mem.writeU32(lpWndClassEx + 0, 48);
 						this.mem.writeU32(lpWndClassEx + 4, cls.style >>> 0);
-						this.mem.writeU32(lpWndClassEx + 8, cls.wndProc >>> 0);
+						this.mem.writeU32(lpWndClassEx + 8, this.classProcForGuest(cls.wndProc, fn.endsWith('W')));
 						this.mem.writeU32(lpWndClassEx + 12, cls.cbClsExtra >>> 0);
 						this.mem.writeU32(lpWndClassEx + 16, cls.cbWndExtra >>> 0);
 						this.mem.writeU32(lpWndClassEx + 20, this.mainModuleBase >>> 0);
@@ -16130,7 +16213,7 @@ export class Win32HleSubsystem {
 				if (lpWndClass !== 0) {
 					this.mem.zero(lpWndClass, 40);
 					this.mem.writeU32(lpWndClass + 0, cls.style >>> 0);
-					this.mem.writeU32(lpWndClass + 4, cls.wndProc >>> 0);
+					this.mem.writeU32(lpWndClass + 4, this.classProcForGuest(cls.wndProc, isWide));
 					this.mem.writeU32(lpWndClass + 8, cls.cbClsExtra >>> 0);
 					this.mem.writeU32(lpWndClass + 12, cls.cbWndExtra >>> 0);
 					this.mem.writeU32(lpWndClass + 16, this.mainModuleBase >>> 0);
@@ -17340,14 +17423,19 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, 0, 2);
 					return;
 				}
+				// parentHwnd also holds the owner of a popup; only a WS_CHILD has a parent window.
+				// A top-level window's GA_PARENT is the desktop: UIRibbon's IUIFramework::Initialize
+				// compares it with GetDesktopWindow() and fails with ERROR_INVALID_WINDOW_HANDLE
+				// otherwise, which left Win7 WordPad unable to create its frame.
+				const isChild = (w: GuestWindow): boolean => (w.style & 0x4000_0000) /* WS_CHILD */ !== 0 && w.parentHwnd !== 0;
 				if (gaFlags === 1 /* GA_PARENT */) {
-					this.returnStdcall(cpu, win.parentHwnd >>> 0, 2);
+					this.returnStdcall(cpu, isChild(win) ? win.parentHwnd >>> 0 : 0x0001_0000, 2);
 					return;
 				}
-				// GA_ROOT (2) or GA_ROOTOWNER (3)
+				// GA_ROOT (2) climbs parents only, GA_ROOTOWNER (3) owners as well
 				let cur = win;
 				let guard = 0;
-				while (cur.parentHwnd !== 0 && guard++ < 64) {
+				while (cur.parentHwnd !== 0 && (gaFlags !== 2 || isChild(cur)) && guard++ < 64) {
 					const parent = this.windows.get(cur.parentHwnd);
 					if (!parent) break;
 					cur = parent;
@@ -19185,6 +19273,9 @@ export class Win32HleSubsystem {
 		if (cls === 'msctls_statusbar32') {
 			if (!win.statusParts) win.statusParts = [];
 			if (msg === WM_SIZE) {
+				// CCS_NORESIZE: the owner places the bar itself (MFC's CStatusBar does, through
+				// RepositionBars), so WM_SIZE must not snap it to the parent's bottom edge
+				if ((win.style & 0x0004) !== 0) return 0;
 				const parent = this.windows.get(win.parentHwnd);
 				if (parent) {
 					const sbH = Math.max(18, win.height || 20);
@@ -19252,6 +19343,18 @@ export class Win32HleSubsystem {
 			}
 			if (msg === 0x0406 /* SB_GETPARTS */) {
 				return Math.max(1, win.statusParts.length);
+			}
+			if (msg === 0x0407 /* SB_GETBORDERS */) {
+				// horizontal border 0, vertical border 2, gap between parts 2 (comctl32's defaults).
+				// MFC's CStatusBar::CalcFixedLayout adds rgBorders[1] * 2 to the font height; left
+				// unanswered it summed stack garbage, the bar took the whole client area and
+				// RecalcLayout left WordPad's view 2 px tall
+				if (lParam !== 0) {
+					this.mem.writeU32(lParam + 0, 0);
+					this.mem.writeU32(lParam + 4, 2);
+					this.mem.writeU32(lParam + 8, 2);
+				}
+				return 1;
 			}
 		}
 

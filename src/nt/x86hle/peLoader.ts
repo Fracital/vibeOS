@@ -407,6 +407,23 @@ function mapPeSections(
 	}
 }
 
+// A resource-only image (an en-US\<module>.mui satellite) mapped as LoadLibraryEx with
+// LOAD_LIBRARY_AS_DATAFILE maps it: sections in place at a fresh image range, no imports, no
+// relocations, no entry point. FindResource on the owning module returns pointers into it.
+export function mapResourceDataFile(bytes: Uint8Array, mem: GuestMemory): { base: number; resources: ResourceTable } | null {
+	let info: PeImageInfo;
+	try {
+		info = parsePeImage(bytes);
+	} catch {
+		return null;
+	}
+	const size = alignUp(Math.max(info.sizeOfImage, PAGE_SIZE), PAGE_SIZE);
+	const base = mem.allocateImageBase(size);
+	mapPeSections(bytes, info, mem, base, size);
+	const resources = ResourceTable.fromPeImage(mem, base, info);
+	return resources ? { base, resources } : null;
+}
+
 function applyRelocations(
 	mem: GuestMemory,
 	loadBase: number,

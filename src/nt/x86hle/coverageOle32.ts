@@ -969,6 +969,15 @@ let serverRefs = 0;
 def(OLE, 'CoAddRefServerProcess', 0, (c) => c.ret(++serverRefs));
 def(OLE, 'CoReleaseServerProcess', 0, (c) => c.ret((serverRefs = Math.max(0, serverRefs - 1))));
 def(OLE, 'CoResumeClassObjects', 0, (c) => c.ret(S_OK));
+// Windows 8 and later: WordPad registers an IActivationFilter right after OleInitialize and quits
+// when it fails. Activation here never consults it (every in-process server is allowed, as the
+// filter would allow the ones WordPad embeds); the reference is held for the process lifetime.
+def(OLE, 'CoRegisterActivationFilter', 1, async (c) => {
+	const filter = c.arg(0);
+	if (filter === 0) return c.ret(E_INVALIDARG);
+	await callComMethod(c, filter, 1, []); // AddRef
+	c.ret(S_OK);
+});
 def(OLE, 'CoRegisterInitializeSpy', 2, (c) => {
 	if (c.arg(1) !== 0) c.mem.writeU64(c.arg(1), 1n);
 	c.ret(S_OK);

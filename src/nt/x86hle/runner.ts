@@ -13,11 +13,13 @@ import {
 	type DllMainEntry,
 	type LoadedPeImage,
 	type LoadPeOptions,
+	mapResourceDataFile,
 } from './peLoader';
 import { X86Cpu } from './cpu';
 import { X64HleCpu } from './x64Hle';
 import { WasmJitCache, type WasmJitStats } from './wasmJit';
 import { prefetchImportClosure, wantsRealImportDll } from './importPrefetch';
+import type { ResourceTable } from './resources';
 import { SharedGuestMemory, Win32ThreadManager, type ManagedThread } from './threading';
 import type { WinNetTransport } from './winNet';
 import type { LiberNtSystemProvider } from './liberntDlls';
@@ -391,6 +393,10 @@ export class X86HleKernel {
 	loadedImage: LoadedPeImage | null = null;
 	readonly mountedBundleFiles = new Map<string, Uint8Array>();
 	private readonly modulePaths = new Map<number, string>();
+	// module base -> resources of its en-US\<name>.mui satellite (Vista and later keep string
+	// tables, menus and dialogs there; the module itself has only a 'MUI' configuration resource)
+	private readonly muiResources = new Map<number, { base: number; resources: ResourceTable }>();
+	private readonly muiChecked = new Set<number>();
 	private readonly initializedDlls = new Set<number>();
 	private readonly pendingDllMains: DllMainEntry[] = [];
 	private readonly initializedTlsModules = new Set<number>();
@@ -619,6 +625,49 @@ export class X86HleKernel {
 			if (!this.modulePaths.has(mod.loadBase)) {
 				this.modulePaths.set(mod.loadBase, `${dirPrefix}\\${mod.name}`);
 			}
+		}
+	}
+
+	// Maps the en-US\<name>.mui satellite of every loaded module that has a 'MUI' configuration
+	// resource, from the module's own directory and then System32. Win7 WordPad has no string
+	// table of its own: without this every LoadString failed and it quit with MFC's
+	// AFX_IDP_FAILED_TO_CREATE_DOC box. Fetches go through the VFS, then the host resolver.
+	private async attachMuiSatellites(dirHints: Map<number, string> = new Map()): Promise<void> {
+		for (const mod of this.moduleLoader.listModules()) {
+			if (this.muiChecked.has(mod.loadBase)) continue;
+			this.muiChecked.add(mod.loadBase);
+			if (!mod.resources?.findResource('MUI', 1)) continue;
+			const name = `${mod.name.replace(/^.*[/\\]/, '')}.mui`;
+			const dirs = [dirHints.get(mod.loadBase), mod.isDll ? null : this.mountedCwdWin, 'C:\\Windows\\System32'];
+			const seen = new Set<string>();
+			for (const dir of dirs) {
+				if (!dir) continue;
+				const winPath = `${dir.replace(/\\+$/, '')}\\en-US\\${name}`;
+				if (seen.has(winPath.toLowerCase())) continue;
+				seen.add(winPath.toLowerCase());
+				const bytes = await this.readMuiBytes(winPath);
+				if (!bytes) continue;
+				const mapped = mapResourceDataFile(bytes, this.mem);
+				if (mapped) this.muiResources.set(mod.loadBase, mapped);
+				break;
+			}
+		}
+	}
+
+	private async readMuiBytes(winPath: string): Promise<Uint8Array | null> {
+		try {
+			const posix = this.kernel.objectManager.windowsToPosix(winPath);
+			if (await this.kernel.fs.exists(posix)) return await this.kernel.fs.readFileBytes(posix);
+		} catch {
+			// not in the prefix
+		}
+		if (!this.customDllResolver) return null;
+		try {
+			// catalog paths are drive-relative with forward slashes
+			const bytes = await this.customDllResolver(winPath.replace(/^[a-zA-Z]:\\/, '').replace(/\\/g, '/'));
+			return bytes && bytes.byteLength >= 0x40 ? bytes : null;
+		} catch {
+			return null;
 		}
 	}
 
@@ -877,6 +926,7 @@ export class X86HleKernel {
 				this.cpu.prefetchAotForPe(bytes, res.module.loadBase);
 				this.setupStaticTlsForLoadedModules();
 				this.recordLoadedModules(this.mountedCwdWin);
+				await this.attachMuiSatellites(slashIdx >= 0 ? new Map([[res.module.loadBase, name.slice(0, slashIdx)]]) : undefined);
 				this.enqueueDllMains(res.dllMains);
 				await this.flushPendingDllMains();
 				return res.module.loadBase;
@@ -898,25 +948,34 @@ export class X86HleKernel {
 			findResource: (hModule: number, type: number | string, name: number | string) => {
 				const targetHandle = hModule !== 0 ? hModule >>> 0 : (this.loadedImage?.loadBase ?? 0);
 				const mod = this.moduleLoader.getModule(targetHandle);
-				if (!mod || !mod.resources) return null;
-				const res = mod.resources.findResource(type, name);
-				if (!res) return null;
-				return {
-					data: res.data,
-					guestAddr: (mod.loadBase + res.dataRva) >>> 0,
-				};
+				if (!mod) return null;
+				const res = mod.resources?.findResource(type, name);
+				if (res) {
+					return {
+						data: res.data,
+						guestAddr: (mod.loadBase + res.dataRva) >>> 0,
+					};
+				}
+				const mui = this.muiResources.get(mod.loadBase);
+				const muiRes = mui?.resources.findResource(type, name);
+				if (!mui || !muiRes) return null;
+				return { data: muiRes.data, guestAddr: (mui.base + muiRes.dataRva) >>> 0 };
 			},
 			loadString: (hModule: number, id: number) => {
 				const targetHandle = hModule !== 0 ? hModule >>> 0 : (this.loadedImage?.loadBase ?? 0);
 				const mod = this.moduleLoader.getModule(targetHandle);
-				if (!mod || !mod.resources) return null;
-				return mod.resources.loadString(id);
+				if (!mod) return null;
+				return mod.resources?.loadString(id) ?? this.muiResources.get(mod.loadBase)?.resources.loadString(id) ?? null;
+			},
+			hasMuiSatellite: (hModule: number) => {
+				const targetHandle = hModule !== 0 ? hModule >>> 0 : (this.loadedImage?.loadBase ?? 0);
+				return this.muiResources.has(targetHandle);
 			},
 			loadMessage: (hModule: number, messageId: number) => {
 				const targetHandle = hModule !== 0 ? hModule >>> 0 : (this.loadedImage?.loadBase ?? 0);
 				const mod = this.moduleLoader.getModule(targetHandle);
-				if (!mod || !mod.resources) return null;
-				return mod.resources.loadMessage(messageId);
+				if (!mod) return null;
+				return mod.resources?.loadMessage(messageId) ?? this.muiResources.get(mod.loadBase)?.resources.loadMessage(messageId) ?? null;
 			},
 		};
 	}
@@ -996,6 +1055,7 @@ export class X86HleKernel {
 		}
 		const loaded = this.loadExe(bundle.exeName, exeBytes, loadOptions);
 		this.modulePaths.set(loaded.loadBase, mounted.exeWinPath);
+		await this.attachMuiSatellites();
 		await this.flushPendingDllMains();
 
 		if (bundle.args && bundle.args.length > 0) {
