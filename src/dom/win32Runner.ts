@@ -53,6 +53,7 @@ import { openWin32HtmlHelp } from '../nt/x86hle/htmlHelpViewer';
 import { peSubsystem, Win32SessionWorker, win32SessionWorkersEnabled } from './win32SessionWorker';
 import {
 	getWindowsEraIcon,
+	UNIVERSAL_WINDOWS_PROGRAMS,
 	type WindowsEraIconRole,
 	type WindowsIconEra,
 } from '../nt/x86hle/kernelDesktop';
@@ -6435,6 +6436,30 @@ function getEraChromePalette(era: WindowsIconEra): {
 	}
 }
 
+function createClassicFloatingDragOutline(rect: {
+	left: number;
+	top: number;
+	width: number;
+	height: number;
+}): HTMLDivElement | null {
+	if (typeof document === 'undefined' || !document.body) return null;
+	const outline = document.createElement('div');
+	outline.className = 'w32-dwm-classic-drag-outline';
+	outline.style.position = 'fixed';
+	outline.style.left = `${Math.round(rect.left)}px`;
+	outline.style.top = `${Math.round(rect.top)}px`;
+	outline.style.width = `${Math.max(40, Math.round(rect.width))}px`;
+	outline.style.height = `${Math.max(24, Math.round(rect.height))}px`;
+	outline.style.zIndex = '2147483000';
+	outline.style.pointerEvents = 'none';
+	outline.style.boxSizing = 'border-box';
+	outline.style.border = '3px dotted rgba(255, 255, 255, 0.95)';
+	outline.style.outline = '1px solid rgba(0, 0, 0, 0.85)';
+	outline.style.mixBlendMode = 'difference';
+	document.body.appendChild(outline);
+	return outline;
+}
+
 function createInSessionDesktopApi(
 	outerApi: DesktopAPI,
 	stage: HTMLElement,
@@ -6701,20 +6726,51 @@ function createInSessionDesktopApi(
 					const sy = ev.clientY;
 					const ol = winEl.offsetLeft;
 					const ot = winEl.offsetTop;
+					const useOutline = palette.isWin31 || palette.isClassic;
+					const startRect = winEl.getBoundingClientRect();
+					let outlineEl: HTMLDivElement | null = null;
+					let pendingLeft = ol;
+					let pendingTop = ot;
+					let didMove = false;
 					const onMove = (me: PointerEvent): void => {
 						const curW = Math.max(320, stage.clientWidth);
 						const curH = Math.max(200, stage.clientHeight - bottomInsetPx);
 						const nl = Math.max(-winEl.offsetWidth + 80, Math.min(curW - 80, ol + (me.clientX - sx)));
 						const nt = Math.max(0, Math.min(curH - 28, ot + (me.clientY - sy)));
-						winEl.style.left = `${nl}px`;
-						winEl.style.top = `${nt}px`;
+						pendingLeft = nl;
+						pendingTop = nt;
+						didMove = true;
+						if (useOutline) {
+							if (!outlineEl) {
+								outlineEl = createClassicFloatingDragOutline(startRect);
+							}
+							if (outlineEl) {
+								outlineEl.style.left = `${Math.round(startRect.left + (nl - ol))}px`;
+								outlineEl.style.top = `${Math.round(startRect.top + (nt - ot))}px`;
+							}
+						} else {
+							winEl.style.left = `${nl}px`;
+							winEl.style.top = `${nt}px`;
+						}
 					};
 					const onUp = (): void => {
+						if (outlineEl) {
+							outlineEl.remove();
+							outlineEl = null;
+						}
+						if (useOutline && didMove) {
+							winEl.style.left = `${pendingLeft}px`;
+							winEl.style.top = `${pendingTop}px`;
+						}
 						window.removeEventListener('pointermove', onMove);
 						window.removeEventListener('pointerup', onUp);
+						window.removeEventListener('pointercancel', onUp);
+						window.removeEventListener('blur', onUp);
 					};
 					window.addEventListener('pointermove', onMove);
 					window.addEventListener('pointerup', onUp);
+					window.addEventListener('pointercancel', onUp);
+					window.addEventListener('blur', onUp);
 				};
 				handle.addEventListener('pointerdown', onDown);
 				return () => handle.removeEventListener('pointerdown', onDown);
@@ -7148,7 +7204,7 @@ const REAL_EXPLORER_DESKTOP_CONFIGS: Readonly<Record<Win32CompatProfile, RealExp
 
 const REMOTE_EXPLORER_EDITIONS = new Set<Win32CompatProfile>(['win7', 'win81', 'win10', 'win11']);
 
-export type RealProgmanDesktopEdition = 'win20' | 'win30' | 'win31' | 'winnt31' | 'winnt351';
+export type RealProgmanDesktopEdition = 'win101' | 'win20' | 'win30' | 'win31' | 'winnt31' | 'winnt351';
 
 interface ProgmanAppItem {
 	label: string;
@@ -7179,8 +7235,24 @@ interface RealProgmanDesktopConfig {
 
 function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): readonly ProgmanGroupDef[] {
 	const isNt = edition === 'winnt31' || edition === 'winnt351';
-	const isWin30OrEarlier = edition === 'win20' || edition === 'win30';
+	const isWin30OrEarlier = edition === 'win101' || edition === 'win20' || edition === 'win30';
 	const w31 = (role: WindowsEraIconRole): string => getWindowsEraIcon('win31', role);
+	const appendUnique = (target: ProgmanAppItem[], items: readonly ProgmanAppItem[]): void => {
+		const seen = new Set(target.map((it) => it.command.toLowerCase()));
+		for (const item of items) {
+			const key = item.command.toLowerCase();
+			if (seen.has(key)) continue;
+			seen.add(key);
+			target.push(item);
+		}
+	};
+	const universalByCategory = (cat: 'accessories' | 'games' | 'system' | 'applications'): ProgmanAppItem[] =>
+		UNIVERSAL_WINDOWS_PROGRAMS.filter((p) => p.category === cat).map((p) => ({
+			label: edition === 'win101' || edition === 'win20' ? `${p.exeName} (${p.label})` : p.label,
+			command: p.command,
+			icon: w31(p.iconRole),
+			portableAppId: p.portableAppId,
+		}));
 
 	const mainItems: ProgmanAppItem[] = [
 		{ label: 'File Manager', command: 'winfile.exe', win31Applet: 'winfile', icon: w31('file-manager') },
@@ -7195,12 +7267,7 @@ function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): reado
 		{ label: 'Windows Setup', command: 'winver.exe', icon: w31('setup') },
 		{ label: 'Read Me', command: 'notepad.exe C:\\WINDOWS\\README.WRI', icon: w31('notepad') },
 	];
-	if (isNt) {
-		mainItems.push(
-			{ label: 'Registry Editor', command: 'regedit.exe', icon: w31('regedit') },
-			{ label: 'Task Manager', command: 'taskmgr.exe', icon: w31('taskmgr') },
-		);
-	}
+	appendUnique(mainItems, universalByCategory('system'));
 
 	const accessoriesItems: ProgmanAppItem[] = [
 		{ label: 'Write', command: 'wordpad.exe', icon: w31('write') },
@@ -7212,6 +7279,7 @@ function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): reado
 		{ label: 'Clock', command: 'clock.exe', win31Applet: 'clock', icon: w31('clock') },
 		{ label: 'Character Map', command: 'charmap.exe', icon: w31('charmap') },
 	];
+	appendUnique(accessoriesItems, universalByCategory('accessories'));
 
 	const gamesItems: ProgmanAppItem[] = [
 		{ label: 'Solitaire', command: 'sol.exe', icon: w31('solitaire') },
@@ -7226,6 +7294,13 @@ function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): reado
 			icon: w31('skifree'),
 		},
 	];
+	appendUnique(gamesItems, universalByCategory('games'));
+
+	const applicationsItems: ProgmanAppItem[] = [];
+	appendUnique(applicationsItems, universalByCategory('applications'));
+	appendUnique(applicationsItems, universalByCategory('accessories'));
+	appendUnique(applicationsItems, universalByCategory('games'));
+	appendUnique(applicationsItems, universalByCategory('system'));
 
 	const startupItems: ProgmanAppItem[] = [
 		{ label: 'Clock', command: 'clock.exe', win31Applet: 'clock', icon: w31('clock') },
@@ -7238,7 +7313,8 @@ function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): reado
 	];
 
 	return [
-		{ id: 'main', title: 'Main', grpFile: 'MAIN.GRP', openByDefault: true, items: mainItems },
+		{ id: 'main', title: edition === 'win101' ? 'MS-DOS Executive' : 'Main', grpFile: 'MAIN.GRP', openByDefault: true, items: mainItems },
+		{ id: 'applications', title: 'Applications', grpFile: 'APPS.GRP', items: applicationsItems },
 		{ id: 'accessories', title: 'Accessories', grpFile: 'ACCESSOR.GRP', items: accessoriesItems },
 		{ id: 'games', title: 'Games', grpFile: 'GAMES.GRP', items: gamesItems },
 		{ id: 'startup', title: 'StartUp', grpFile: 'STARTUP.GRP', items: startupItems },
@@ -7246,6 +7322,15 @@ function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): reado
 }
 
 const REAL_PROGMAN_DESKTOP_CONFIGS: Readonly<Record<RealProgmanDesktopEdition, RealProgmanDesktopConfig>> = {
+	win101: {
+		title: 'Windows 1.01',
+		desktopColor: '#008080',
+		desktopPattern: 'repeating-linear-gradient(45deg, rgba(255,255,255,0.03) 0 2px, transparent 2px 4px)',
+		windowsDir: 'C:\\WINDOWS',
+		catalogOsId: 'winnt31',
+		compatProfile: 'winnt4',
+		groups: buildProgmanGroupsForEdition('win101'),
+	},
 	win20: {
 		title: 'Windows 2.0',
 		desktopColor: '#008080',
@@ -8184,7 +8269,7 @@ export function openRealProgmanDesktop(
 			});
 			pmTitleBar.addEventListener('dblclick', () => toggleMaximize());
 
-			// Dragging Program Manager window inside the desktop stage.
+			// Dragging Program Manager window with authentic Win3.1 outline floating over the vibeOS desktop.
 			pmTitleBar.addEventListener('pointerdown', (ev) => {
 				if ((ev.target as HTMLElement)?.tagName === 'BUTTON' || pmMaximized) return;
 				ev.preventDefault();
@@ -8192,20 +8277,45 @@ export function openRealProgmanDesktop(
 				const startY = ev.clientY;
 				const origLeft = pmFrame.offsetLeft;
 				const origTop = pmFrame.offsetTop;
+				const startRect = pmFrame.getBoundingClientRect();
+				let outlineEl: HTMLDivElement | null = null;
+				let pendingLeft = origLeft;
+				let pendingTop = origTop;
+				let didMove = false;
 				const onMove = (moveEv: PointerEvent): void => {
 					const maxLeft = Math.max(0, stage.clientWidth - 120);
 					const maxTop = Math.max(0, stage.clientHeight - 60);
 					const nextLeft = Math.max(0, Math.min(maxLeft, origLeft + (moveEv.clientX - startX)));
 					const nextTop = Math.max(0, Math.min(maxTop, origTop + (moveEv.clientY - startY)));
-					pmFrame.style.left = `${nextLeft}px`;
-					pmFrame.style.top = `${nextTop}px`;
+					pendingLeft = nextLeft;
+					pendingTop = nextTop;
+					didMove = true;
+					if (!outlineEl) {
+						outlineEl = createClassicFloatingDragOutline(startRect);
+					}
+					if (outlineEl) {
+						outlineEl.style.left = `${Math.round(startRect.left + (nextLeft - origLeft))}px`;
+						outlineEl.style.top = `${Math.round(startRect.top + (nextTop - origTop))}px`;
+					}
 				};
 				const onUp = (): void => {
+					if (outlineEl) {
+						outlineEl.remove();
+						outlineEl = null;
+					}
+					if (didMove) {
+						pmFrame.style.left = `${pendingLeft}px`;
+						pmFrame.style.top = `${pendingTop}px`;
+					}
 					window.removeEventListener('pointermove', onMove);
 					window.removeEventListener('pointerup', onUp);
+					window.removeEventListener('pointercancel', onUp);
+					window.removeEventListener('blur', onUp);
 				};
 				window.addEventListener('pointermove', onMove);
 				window.addEventListener('pointerup', onUp);
+				window.addEventListener('pointercancel', onUp);
+				window.addEventListener('blur', onUp);
 			});
 
 			// Resize grip at bottom-right of Program Manager window.
@@ -9633,11 +9743,17 @@ function buildPortableStartMenuTreeFromIndex(index: PortableAppIndex): PortableS
 	return root;
 }
 
+const portableStartMenuTreeCache = new WeakMap<PortableAppIndex, PortableStartMenuFolder>();
+
 export async function getPortableStartMenuTree(
 	options?: PortableAppClientOptions,
 ): Promise<PortableStartMenuFolder> {
 	const index = await fetchPortableAppIndex(options);
-	return buildPortableStartMenuTreeFromIndex(index);
+	const cached = portableStartMenuTreeCache.get(index);
+	if (cached) return cached;
+	const built = buildPortableStartMenuTreeFromIndex(index);
+	portableStartMenuTreeCache.set(index, built);
+	return built;
 }
 
 const VALID_WIN32_COMPAT_PROFILES = new Set<Win32CompatProfile>([

@@ -573,6 +573,60 @@ const RENDERER_CSS = `
 	font-size: 11px;
 	user-select: none;
 	overflow: hidden;
+	contain: layout style;
+	will-change: transform, opacity;
+	transform: translate3d(0, 0, 0);
+	opacity: 1;
+	visibility: visible;
+}
+.w32-start-menu.w32-sm-xp,
+.w32-start-menu.w32-sm-aero,
+.w32-start-menu.w32-sm-win81,
+.w32-start-menu.w32-sm-win10,
+.w32-start-menu.w32-sm-win11 {
+	transition:
+		transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
+		opacity 110ms ease-out,
+		visibility 0s linear 0s;
+}
+.w32-start-menu.w32-sm-classic {
+	transition: none;
+}
+.w32-start-menu.w32-sm-hidden {
+	display: block !important;
+	visibility: hidden !important;
+	opacity: 0 !important;
+	pointer-events: none !important;
+	backdrop-filter: none !important;
+	-webkit-backdrop-filter: none !important;
+}
+.w32-start-menu.w32-sm-xp.w32-sm-hidden,
+.w32-start-menu.w32-sm-aero.w32-sm-hidden,
+.w32-start-menu.w32-sm-win10.w32-sm-hidden,
+.w32-start-menu.w32-sm-win11.w32-sm-hidden {
+	transform: translate3d(0, 12px, 0);
+	transition:
+		transform 90ms ease-in,
+		opacity 90ms ease-in,
+		visibility 0s linear 90ms;
+}
+.w32-start-menu.w32-sm-win81.w32-sm-hidden {
+	transform: translate3d(0, 10px, 0) scale(0.985);
+	transition:
+		transform 90ms ease-in,
+		opacity 90ms ease-in,
+		visibility 0s linear 90ms;
+}
+.w32-start-menu.w32-sm-classic.w32-sm-hidden,
+.w32-start-menu.w32-sm-win81.w32-sm-hidden,
+.w32-start-menu.w32-sm-win10.w32-sm-hidden,
+.w32-start-menu.w32-sm-win11.w32-sm-hidden {
+	display: flex !important;
+}
+.w32-tray-flyout.w32-flyout-hidden {
+	display: none !important;
+	backdrop-filter: none !important;
+	-webkit-backdrop-filter: none !important;
 }
 .w32-start-menu.w32-sm-xp {
 	width: 380px;
@@ -690,8 +744,8 @@ const RENDERER_CSS = `
 	border-radius: 7px 7px 0 0;
 	border: 1px solid rgba(255, 255, 255, 0.65);
 	background: linear-gradient(180deg, rgba(44, 88, 138, 0.84) 0%, rgba(18, 44, 76, 0.88) 100%);
-	backdrop-filter: blur(22px) saturate(1.55);
-	-webkit-backdrop-filter: blur(22px) saturate(1.55);
+	backdrop-filter: blur(14px) saturate(1.45);
+	-webkit-backdrop-filter: blur(14px) saturate(1.45);
 	box-shadow: 0 10px 30px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.6);
 	padding: 8px;
 	color: #ffffff;
@@ -1117,8 +1171,8 @@ const RENDERER_CSS = `
 	height: 468px;
 	max-height: calc(100% - 52px);
 	background: rgba(24, 24, 28, 0.92);
-	backdrop-filter: blur(28px) saturate(1.35);
-	-webkit-backdrop-filter: blur(28px) saturate(1.35);
+	backdrop-filter: blur(14px) saturate(1.3);
+	-webkit-backdrop-filter: blur(14px) saturate(1.3);
 	border: 1px solid rgba(255, 255, 255, 0.14);
 	border-radius: 0;
 	box-shadow: 0 12px 38px rgba(0, 0, 0, 0.6);
@@ -1266,8 +1320,8 @@ const RENDERER_CSS = `
 	width: min(560px, calc(100% - 16px));
 	max-height: calc(100% - 64px);
 	background: rgba(243, 246, 250, 0.9);
-	backdrop-filter: blur(36px) saturate(1.5);
-	-webkit-backdrop-filter: blur(36px) saturate(1.5);
+	backdrop-filter: blur(16px) saturate(1.45);
+	-webkit-backdrop-filter: blur(16px) saturate(1.45);
 	border: 1px solid rgba(0, 0, 0, 0.1);
 	border-radius: 12px;
 	box-shadow:
@@ -1479,6 +1533,8 @@ const RENDERER_CSS = `
 /* Edition-Accurate Taskbars (WinXP Luna, Win7 Aero, Win8.1 Metro, Win10 Acrylic, Win11 Mica) */
 .w32-window.w32-shell-taskbar {
 	z-index: 9000;
+	contain: layout style;
+	transform: translateZ(0);
 }
 .w32-desktop[data-w32-os="winxp"] .w32-window.w32-shell-taskbar > .w32-client,
 .w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar > .w32-client,
@@ -1649,11 +1705,12 @@ const RENDERER_CSS = `
 	box-shadow: none !important;
 	filter: brightness(1.16) drop-shadow(0 0 8px rgba(102, 204, 255, 0.92));
 }
-.w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar .w32-shell-start-btn:active:not(:disabled) {
+.w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar .w32-shell-start-btn:active:not(:disabled),
+.w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar .w32-shell-start-btn.is-open {
 	background: transparent url("/icons/windows-modern/brand/win7-orb.svg") center / 38px 38px no-repeat !important;
 	border: none !important;
 	box-shadow: none !important;
-	filter: brightness(0.92);
+	filter: brightness(0.92) drop-shadow(0 0 6px rgba(90, 185, 255, 0.72));
 	transform: scale(0.95);
 }
 .w32-desktop[data-w32-os="win7"] .w32-tb-tray {
@@ -1703,8 +1760,8 @@ const RENDERER_CSS = `
 /* Windows 10 Acrylic Taskbar & Start Button */
 .w32-desktop[data-w32-os="win10"] .w32-window.w32-shell-taskbar {
 	background: rgba(18, 18, 22, 0.88);
-	backdrop-filter: blur(22px) saturate(1.35);
-	-webkit-backdrop-filter: blur(22px) saturate(1.35);
+	backdrop-filter: blur(14px) saturate(1.3);
+	-webkit-backdrop-filter: blur(14px) saturate(1.3);
 	border-top: 1px solid rgba(255, 255, 255, 0.1);
 	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
@@ -1732,8 +1789,8 @@ const RENDERER_CSS = `
 /* Windows 11 Mica Taskbar */
 .w32-desktop[data-w32-os="win11"] .w32-window.w32-shell-taskbar {
 	background: rgba(243, 246, 250, 0.86);
-	backdrop-filter: blur(28px) saturate(1.5);
-	-webkit-backdrop-filter: blur(28px) saturate(1.5);
+	backdrop-filter: blur(16px) saturate(1.45);
+	-webkit-backdrop-filter: blur(16px) saturate(1.45);
 	border-top: 1px solid rgba(0, 0, 0, 0.08);
 	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
 }
@@ -5165,6 +5222,21 @@ export class Win32HtmlRenderer {
 	private readonly pendingBlits = new Set<number>();
 	private blitFrame = 0;
 	private activeContextMenuEl: HTMLElement | null = null;
+	private cachedStartMenu: {
+		profile: Win32CompatProfile;
+		el: HTMLDivElement;
+		setHwnd: (hwnd: number) => void;
+		reset: () => void;
+		applySearch: (query: string) => void;
+		focusSearch: () => void;
+		position: () => void;
+	} | null = null;
+	private cachedQuickFlyout: {
+		profile: Win32CompatProfile;
+		el: HTMLDivElement;
+	} | null = null;
+	private lastClockTimeStr = '';
+	private lastClockDateStr = '';
 	private activeTrayFlyoutEl: HTMLElement | null = null;
 	private activeTrayFlyoutKind: 'clock' | 'quick' | null = null;
 	private trayFlyoutClockTimer: ReturnType<typeof setInterval> | null = null;
@@ -5247,7 +5319,12 @@ export class Win32HtmlRenderer {
 			}
 			if (this.activeContextMenuEl && !this.activeContextMenuEl.contains(target)) {
 				const el = target as HTMLElement | null;
-				if (!el?.closest('.w32-tb-win10-search') && !el?.closest('.w32-tb-win11-center') && !el?.closest('.w32-tb-win81-start')) {
+				if (
+					!el?.closest('.w32-shell-start-btn') &&
+					!el?.closest('.w32-tb-win10-search') &&
+					!el?.closest('.w32-tb-win11-center') &&
+					!el?.closest('.w32-tb-win81-start')
+				) {
 					this.closeContextMenu();
 				}
 			}
@@ -5339,9 +5416,38 @@ export class Win32HtmlRenderer {
 		this.emitHostMessage(msg);
 	}
 
+	private preDecodeElementIcons(root: HTMLElement): void {
+		if (typeof root.querySelectorAll !== 'function') return;
+		for (const node of root.querySelectorAll('img')) {
+			const img = node as HTMLImageElement;
+			img.decoding = 'async';
+			img.loading = 'eager';
+			if (typeof img.decode === 'function') {
+				img.decode().catch(() => {});
+			}
+		}
+	}
+
+	private setStartButtonsExpanded(expanded: boolean): void {
+		if (typeof this.desktopEl.querySelectorAll !== 'function') return;
+		const selector = '.w32-shell-start-btn, .w32-tb-win81-start, .w32-tb-win11-btn[title="Start"]';
+		for (const node of this.desktopEl.querySelectorAll(selector)) {
+			const btn = node as HTMLElement;
+			btn.classList.toggle('is-open', expanded);
+			btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+		}
+	}
+
 	private closeContextMenu(): void {
 		if (this.activeContextMenuEl) {
-			this.activeContextMenuEl.remove();
+			if (this.cachedStartMenu && this.activeContextMenuEl === this.cachedStartMenu.el) {
+				this.cachedStartMenu.el.hidden = true;
+				this.cachedStartMenu.el.classList.add('w32-sm-hidden');
+				this.cachedStartMenu.reset();
+				this.setStartButtonsExpanded(false);
+			} else {
+				this.activeContextMenuEl.remove();
+			}
 			this.activeContextMenuEl = null;
 		}
 	}
@@ -5352,7 +5458,12 @@ export class Win32HtmlRenderer {
 			this.trayFlyoutClockTimer = null;
 		}
 		if (this.activeTrayFlyoutEl) {
-			this.activeTrayFlyoutEl.remove();
+			if (this.cachedQuickFlyout && this.activeTrayFlyoutEl === this.cachedQuickFlyout.el) {
+				this.cachedQuickFlyout.el.hidden = true;
+				this.cachedQuickFlyout.el.classList.add('w32-flyout-hidden');
+			} else {
+				this.activeTrayFlyoutEl.remove();
+			}
 			this.activeTrayFlyoutEl = null;
 		}
 		this.activeTrayFlyoutKind = null;
@@ -5436,18 +5547,57 @@ export class Win32HtmlRenderer {
 		return `/icons/windows-real/${era}/${name}-32.png`;
 	}
 
+	private prewarmStartMenu(): void {
+		if (!this.desktopShell) return;
+		const profile = this.osProfile ?? 'winxp';
+		this.ensureCachedFlagshipStartMenu(profile, this.shellTaskbarHwnd || this.activeHwnd || 0);
+	}
+
 	private renderFlagshipStartMenu(
 		cm: Win32ContextMenuSnapshot,
 		options: { initialSearchQuery?: string; focusSearch?: boolean } = {},
 	): void {
 		this.closeTrayFlyout();
 		const profile = this.osProfile ?? 'winxp';
+		const cached = this.ensureCachedFlagshipStartMenu(profile, cm.hwnd);
+		cached.setHwnd(cm.hwnd);
+		cached.reset();
+		cached.position();
+		cached.el.hidden = false;
+		cached.el.classList.remove('w32-sm-hidden');
+		this.activeContextMenuEl = cached.el;
+		this.setStartButtonsExpanded(true);
+		if (options.initialSearchQuery) {
+			cached.applySearch(options.initialSearchQuery);
+		}
+		if (options.focusSearch) {
+			cached.focusSearch();
+		}
+	}
+
+	private ensureCachedFlagshipStartMenu(
+		profile: Win32CompatProfile,
+		initialHwnd: number,
+	): NonNullable<Win32HtmlRenderer['cachedStartMenu']> {
+		if (this.cachedStartMenu && this.cachedStartMenu.profile === profile) {
+			return this.cachedStartMenu;
+		}
+		if (this.cachedStartMenu) {
+			this.cachedStartMenu.el.remove();
+			this.cachedStartMenu = null;
+		}
+		let activeMenuHwnd = initialHwnd;
+		let resetHook = (): void => {};
+		let applySearchHook = (_query: string): void => {};
+		let focusSearchHook = (): void => {};
+		let positionHook = (): void => {};
+
 		const menu = this.doc.createElement('div');
 		const dispatchCmd = (cmdId: number): void => {
 			this.closeContextMenu();
 			this.emitHostMessage({
 				type: 'command',
-				hwnd: cm.hwnd,
+				hwnd: activeMenuHwnd,
 				id: cmdId,
 				notifyCode: 0,
 				controlHwnd: 0,
@@ -5461,6 +5611,8 @@ export class Win32HtmlRenderer {
 			const img = this.doc.createElement('img');
 			img.src = this.resolveDesktopRealIcon(iconName ?? label);
 			img.alt = '';
+			img.decoding = 'async';
+			img.loading = 'eager';
 			const span = this.doc.createElement('span');
 			span.textContent = label;
 			btn.append(img, span);
@@ -5493,7 +5645,6 @@ export class Win32HtmlRenderer {
 		};
 
 		const hostEl = this.desktopEl;
-		const hostW = hostEl.clientWidth || 1024;
 		const taskbarH = this.getShellTaskbarHeight(profile);
 
 		const allModernApps: Array<{ label: string; cmdId: number; icon: string }> = [
@@ -5721,13 +5872,23 @@ export class Win32HtmlRenderer {
 			menu.append(body, ftr);
 			menu.style.left = '0px';
 			menu.style.bottom = `${taskbarH}px`;
-			if (options.initialSearchQuery) {
-				search.value = options.initialSearchQuery;
-				renderWin7Left(search.value);
-			}
-			if (options.focusSearch) {
-				setTimeout(() => search.focus(), 0);
-			}
+			resetHook = () => {
+				if (powerPop) {
+					powerPop.remove();
+					powerPop = null;
+				}
+				const dirty = search.value.length > 0 || showAllPrograms;
+				search.value = '';
+				showAllPrograms = false;
+				if (dirty) renderWin7Left('');
+			};
+			applySearchHook = (q: string) => {
+				search.value = q;
+				renderWin7Left(q);
+			};
+			focusSearchHook = () => {
+				search.focus();
+			};
 		} else if (profile === 'win81') {
 			menu.className = 'w32-start-menu w32-sm-win81';
 			const hdr = this.doc.createElement('div');
@@ -5756,7 +5917,7 @@ export class Win32HtmlRenderer {
 			searchInput.type = 'text';
 			searchInput.className = 'w32-sm-win81-search';
 			searchInput.placeholder = 'Search apps...';
-			searchInput.style.display = options.focusSearch || options.initialSearchQuery ? '' : 'none';
+			searchInput.style.display = 'none';
 
 			const searchToggle = this.doc.createElement('button');
 			searchToggle.type = 'button';
@@ -5901,17 +6062,26 @@ export class Win32HtmlRenderer {
 				}
 			});
 
-			renderWin81Content(options.initialSearchQuery ?? '');
+			renderWin81Content('');
 			menu.append(hdr, content, ftr);
 			menu.style.left = '0px';
 			menu.style.bottom = `${taskbarH}px`;
-			if (options.initialSearchQuery) {
-				searchInput.value = options.initialSearchQuery;
-				renderWin81Content(searchInput.value);
-			}
-			if (options.focusSearch) {
-				setTimeout(() => searchInput.focus(), 0);
-			}
+			resetHook = () => {
+				searchInput.style.display = 'none';
+				if (searchInput.value.length > 0) {
+					searchInput.value = '';
+					renderWin81Content('');
+				}
+			};
+			applySearchHook = (q: string) => {
+				searchInput.style.display = '';
+				searchInput.value = q;
+				renderWin81Content(q);
+			};
+			focusSearchHook = () => {
+				searchInput.style.display = '';
+				searchInput.focus();
+			};
 		} else if (profile === 'win10') {
 			menu.className = 'w32-start-menu w32-sm-win10';
 
@@ -6020,7 +6190,7 @@ export class Win32HtmlRenderer {
 					}
 				}
 			});
-			renderWin10Apps(options.initialSearchQuery ?? '');
+			renderWin10Apps('');
 			appsPane.append(searchInput, appList);
 
 			// Pane 3: Right Live Tiles grid (Productivity / Explore)
@@ -6081,13 +6251,19 @@ export class Win32HtmlRenderer {
 			menu.append(rail, appsPane, tilesPane);
 			menu.style.left = '0px';
 			menu.style.bottom = `${taskbarH}px`;
-			if (options.initialSearchQuery) {
-				searchInput.value = options.initialSearchQuery;
-				renderWin10Apps(searchInput.value);
-			}
-			if (options.focusSearch) {
-				setTimeout(() => searchInput.focus(), 0);
-			}
+			resetHook = () => {
+				if (searchInput.value.length > 0) {
+					searchInput.value = '';
+					renderWin10Apps('');
+				}
+			};
+			applySearchHook = (q: string) => {
+				searchInput.value = q;
+				renderWin10Apps(q);
+			};
+			focusSearchHook = () => {
+				searchInput.focus();
+			};
 		} else if (profile === 'win11') {
 			menu.className = 'w32-start-menu w32-sm-win11';
 			const top = this.doc.createElement('div');
@@ -6260,7 +6436,7 @@ export class Win32HtmlRenderer {
 					}
 				}
 			});
-			renderWin11Body(options.initialSearchQuery ?? '');
+			renderWin11Body('');
 			top.append(searchWrap, bodyContainer);
 
 			const ftr = this.doc.createElement('div');
@@ -6297,16 +6473,33 @@ export class Win32HtmlRenderer {
 			});
 			ftr.append(userBtn, pwrBtn);
 			menu.append(top, ftr);
-			const menuW = Math.min(560, Math.max(300, hostW - 16));
-			menu.style.left = `${Math.max(8, Math.round((hostW - menuW) / 2))}px`;
+			let lastPositionedHostW = -1;
+			positionHook = () => {
+				const curHostW = hostEl.clientWidth || 1024;
+				if (curHostW === lastPositionedHostW) return;
+				lastPositionedHostW = curHostW;
+				const menuW = Math.min(560, Math.max(300, curHostW - 16));
+				menu.style.left = `${Math.max(8, Math.round((curHostW - menuW) / 2))}px`;
+			};
+			positionHook();
 			menu.style.bottom = `${taskbarH + 10}px`;
-			if (options.initialSearchQuery) {
-				searchInput.value = options.initialSearchQuery;
-				renderWin11Body(searchInput.value);
-			}
-			if (options.focusSearch) {
-				setTimeout(() => searchInput.focus(), 0);
-			}
+			resetHook = () => {
+				if (powerPop) {
+					powerPop.remove();
+					powerPop = null;
+				}
+				const dirty = searchInput.value.length > 0 || showAllApps;
+				searchInput.value = '';
+				showAllApps = false;
+				if (dirty) renderWin11Body('');
+			};
+			applySearchHook = (q: string) => {
+				searchInput.value = q;
+				renderWin11Body(q);
+			};
+			focusSearchHook = () => {
+				searchInput.focus();
+			};
 		} else {
 			menu.className = 'w32-start-menu w32-sm-classic';
 			const banner = this.doc.createElement('div');
@@ -6338,8 +6531,23 @@ export class Win32HtmlRenderer {
 			menu.style.bottom = `${taskbarH}px`;
 		}
 
+		menu.hidden = true;
+		menu.classList.add('w32-sm-hidden');
+		this.preDecodeElementIcons(menu);
 		hostEl.appendChild(menu);
-		this.activeContextMenuEl = menu;
+		const entry = {
+			profile,
+			el: menu,
+			setHwnd: (hwnd: number) => {
+				activeMenuHwnd = hwnd;
+			},
+			reset: resetHook,
+			applySearch: applySearchHook,
+			focusSearch: focusSearchHook,
+			position: positionHook,
+		};
+		this.cachedStartMenu = entry;
+		return entry;
 	}
 
 	private toggleShellStartMenu(options: { initialSearchQuery?: string; focusSearch?: boolean } = {}): void {
@@ -6366,9 +6574,16 @@ export class Win32HtmlRenderer {
 		const now = new Date();
 		const timeStr = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 		const dateStr = now.toLocaleDateString([], { month: 'numeric', day: 'numeric', year: 'numeric' });
+		const unchanged = timeStr === this.lastClockTimeStr && dateStr === this.lastClockDateStr;
+		this.lastClockTimeStr = timeStr;
+		this.lastClockDateStr = dateStr;
 		for (const entry of this.taskbarClockEls) {
-			entry.timeEl.textContent = timeStr;
-			entry.dateEl.textContent = dateStr;
+			if (!unchanged || entry.timeEl.textContent !== timeStr) {
+				entry.timeEl.textContent = timeStr;
+			}
+			if (!unchanged || entry.dateEl.textContent !== dateStr) {
+				entry.dateEl.textContent = dateStr;
+			}
 		}
 	}
 
@@ -6485,6 +6700,18 @@ export class Win32HtmlRenderer {
 		this.closeContextMenu();
 		this.closeTrayFlyout();
 		const profile = this.osProfile ?? 'win10';
+		if (this.cachedQuickFlyout && this.cachedQuickFlyout.profile === profile) {
+			const el = this.cachedQuickFlyout.el;
+			el.hidden = false;
+			el.classList.remove('w32-flyout-hidden');
+			this.activeTrayFlyoutEl = el;
+			this.activeTrayFlyoutKind = 'quick';
+			return;
+		}
+		if (this.cachedQuickFlyout) {
+			this.cachedQuickFlyout.el.remove();
+			this.cachedQuickFlyout = null;
+		}
 		const taskbarH = this.getShellTaskbarHeight(profile);
 		const flyout = this.doc.createElement('div');
 		flyout.className = 'w32-tray-flyout w32-flyout-quick';
@@ -6613,6 +6840,7 @@ export class Win32HtmlRenderer {
 		flyout.appendChild(ftr);
 
 		this.desktopEl.appendChild(flyout);
+		this.cachedQuickFlyout = { profile, el: flyout };
 		this.activeTrayFlyoutEl = flyout;
 		this.activeTrayFlyoutKind = 'quick';
 	}
@@ -6620,8 +6848,9 @@ export class Win32HtmlRenderer {
 	private ensureTaskbarShellOverlay(rec: WindowDomRecord, snap: Win32WindowSnapshot): void {
 		const profile = this.osProfile;
 		if (!this.desktopShell || !profile) return;
-		if (profile !== 'winxp' && profile !== 'win7' && profile !== 'win81' && profile !== 'win10' && profile !== 'win11') return;
 		this.shellTaskbarHwnd = snap.hwnd;
+		this.prewarmStartMenu();
+		if (profile !== 'winxp' && profile !== 'win7' && profile !== 'win81' && profile !== 'win10' && profile !== 'win11') return;
 		if (rec.root.dataset.shellOverlayAttached === profile) return;
 		rec.root.dataset.shellOverlayAttached = profile;
 		rec.root.querySelector('.w32-tb-overlay')?.remove();
@@ -6827,6 +7056,7 @@ export class Win32HtmlRenderer {
 		}
 		overlay.appendChild(tray);
 		rec.root.appendChild(overlay);
+		this.prewarmStartMenu();
 	}
 
 	private handleStartMenuCommand(kernel: X86HleKernel, cmdId: number): boolean {
@@ -7852,33 +8082,44 @@ export class Win32HtmlRenderer {
 	}
 
 	private focusWindow(hwnd: number): void {
+		if (this.activeHwnd === hwnd) {
+			const cur = this.windows.get(hwnd);
+			if (cur?.externalHost) {
+				cur.externalHost.focus();
+			}
+			return;
+		}
+		const prevHwnd = this.activeHwnd;
 		this.activeHwnd = hwnd;
 		this.zCounter += 1;
-		for (const [id, rec] of this.windows.entries()) {
+		const applyWindowFocusState = (rec: WindowDomRecord, isActive: boolean): void => {
 			if (rec.externalHost) {
-				rec.root.style.zIndex = '1';
-				rec.root.classList.toggle('w32-inactive', id !== hwnd);
-				if (id === hwnd) {
-					rec.externalHost.focus();
-				}
-			} else if (rec.isPrimaryEmbedded) {
-				rec.root.style.zIndex = '1';
-				rec.root.classList.toggle('w32-inactive', id !== hwnd);
-			} else if (rec.root.classList.contains('w32-shell-progman')) {
-				rec.root.style.zIndex = '1';
-				rec.root.classList.toggle('w32-inactive', id !== hwnd);
+				if (rec.root.style.zIndex !== '1') rec.root.style.zIndex = '1';
+				rec.root.classList.toggle('w32-inactive', !isActive);
+				if (isActive) rec.externalHost.focus();
+			} else if (rec.isPrimaryEmbedded || rec.root.classList.contains('w32-shell-progman')) {
+				if (rec.root.style.zIndex !== '1') rec.root.style.zIndex = '1';
+				rec.root.classList.toggle('w32-inactive', !isActive);
 			} else if (rec.root.classList.contains('w32-shell-taskbar')) {
-				rec.root.style.zIndex = '9000';
-				rec.root.classList.toggle('w32-inactive', id !== hwnd);
+				if (rec.root.style.zIndex !== '9000') rec.root.style.zIndex = '9000';
+				rec.root.classList.toggle('w32-inactive', !isActive);
 			} else if (rec.root.classList.contains('w32-shell-popup')) {
-				rec.root.style.zIndex = '9500';
-				rec.root.classList.toggle('w32-inactive', id !== hwnd);
-			} else if (id === hwnd) {
+				if (rec.root.style.zIndex !== '9500') rec.root.style.zIndex = '9500';
+				rec.root.classList.toggle('w32-inactive', !isActive);
+			} else if (isActive) {
 				rec.root.classList.remove('w32-inactive');
 				rec.root.style.zIndex = String(this.zCounter);
 			} else {
 				rec.root.classList.add('w32-inactive');
 			}
+		};
+		if (prevHwnd !== 0) {
+			const prevRec = this.windows.get(prevHwnd);
+			if (prevRec) applyWindowFocusState(prevRec, false);
+		}
+		const nextRec = this.windows.get(hwnd);
+		if (nextRec) {
+			applyWindowFocusState(nextRec, true);
 		}
 	}
 
@@ -9145,14 +9386,6 @@ export class Win32HtmlRenderer {
 		setStyleIfChanged(el, 'width', `${width}px`);
 		setStyleIfChanged(el, 'height', `${effectiveHeight}px`);
 		setStyleIfChanged(el, 'display', effectiveVisible ? '' : 'none');
-		if (el.classList.contains('w32-guest-control')) {
-			const childRec = this.childCanvases.get(snap.hwnd);
-			const cached = this.fbCache.get(snap.hwnd);
-			if (childRec && cached && cached.revision !== childRec.lastBlittedRevision) {
-				this.blitToChildCanvas(childRec, cached.width, cached.height, cached.rgba, cached.revision);
-			}
-			return;
-		}
 		if (this.desktopShell && el.closest('.w32-shell-taskbar')) {
 			const isStartBtn =
 				cls === 'start' ||
@@ -9163,7 +9396,28 @@ export class Win32HtmlRenderer {
 			if (isStartBtn && !el.dataset.shellStartBound) {
 				el.dataset.shellStartBound = '1';
 				el.title = 'Start';
+				el.setAttribute('aria-haspopup', 'true');
+				el.setAttribute('aria-expanded', 'false');
+				el.addEventListener(
+					'click',
+					(ev) => {
+						ev.stopImmediatePropagation();
+						ev.stopPropagation();
+						ev.preventDefault();
+						this.toggleShellStartMenu();
+					},
+					true,
+				);
+				this.prewarmStartMenu();
 			}
+		}
+		if (el.classList.contains('w32-guest-control')) {
+			const childRec = this.childCanvases.get(snap.hwnd);
+			const cached = this.fbCache.get(snap.hwnd);
+			if (childRec && cached && cached.revision !== childRec.lastBlittedRevision) {
+				this.blitToChildCanvas(childRec, cached.width, cached.height, cached.rgba, cached.revision);
+			}
+			return;
 		}
 		if (cls === 'button') {
 			const btnType = snap.style & BS_TYPEMASK;
@@ -10031,7 +10285,15 @@ export class Win32HtmlRenderer {
 			rec.externalHost?.close();
 		}
 		this.closeContextMenu();
+		if (this.cachedStartMenu) {
+			this.cachedStartMenu.el.remove();
+			this.cachedStartMenu = null;
+		}
 		this.closeTrayFlyout();
+		if (this.cachedQuickFlyout) {
+			this.cachedQuickFlyout.el.remove();
+			this.cachedQuickFlyout = null;
+		}
 		if (this.taskbarClockTimer !== null) {
 			clearInterval(this.taskbarClockTimer);
 			this.taskbarClockTimer = null;

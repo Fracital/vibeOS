@@ -91,6 +91,179 @@ export const KERNEL_OS_PROFILES: readonly KernelOsProfileId[] = [
 	'win11',
 ];
 
+export type UniversalWindowsEra =
+	| 'win1'
+	| 'win2'
+	| 'win30'
+	| 'win31'
+	| 'winnt31'
+	| 'winnt351'
+	| KernelOsProfileId;
+
+export const ALL_WINDOWS_DESKTOP_ERAS: readonly UniversalWindowsEra[] = [
+	'win1',
+	'win2',
+	'win30',
+	'win31',
+	'winnt31',
+	'winnt351',
+	...KERNEL_OS_PROFILES,
+];
+
+export type UniversalProgramCategory = 'accessories' | 'games' | 'system' | 'applications';
+
+export interface UniversalWindowsProgramSpec {
+	id: string;
+	label: string;
+	exeName: string;
+	appId: string;
+	command: string;
+	category: UniversalProgramCategory;
+	iconRole: WindowsEraIconRole;
+	portableAppId?: string;
+}
+
+export const UNIVERSAL_WINDOWS_PROGRAMS: readonly UniversalWindowsProgramSpec[] = [
+	// Accessories
+	{ id: 'univ-notepad', label: 'Notepad', exeName: 'NOTEPAD.EXE', appId: 'win2k-notepad', command: 'notepad.exe', category: 'accessories', iconRole: 'notepad' },
+	{ id: 'univ-calc', label: 'Calculator', exeName: 'CALC.EXE', appId: 'win2k-calc', command: 'calc.exe', category: 'accessories', iconRole: 'calc' },
+	{ id: 'univ-paint', label: 'Paint', exeName: 'MSPAINT.EXE', appId: 'winxp-mspaint', command: 'mspaint.exe', category: 'accessories', iconRole: 'paint' },
+	{ id: 'univ-wordpad', label: 'WordPad', exeName: 'WORDPAD.EXE', appId: 'winxp-wordpad', command: 'wordpad.exe', category: 'accessories', iconRole: 'write' },
+	{ id: 'univ-cmd', label: 'Command Prompt', exeName: 'CMD.EXE', appId: 'terminal', command: 'cmd.exe', category: 'accessories', iconRole: 'terminal' },
+	{ id: 'univ-charmap', label: 'Character Map', exeName: 'CHARMAP.EXE', appId: 'winxp-charmap', command: 'charmap.exe', category: 'accessories', iconRole: 'charmap' },
+	{ id: 'univ-media', label: 'Media Player', exeName: 'MPLAY32.EXE', appId: 'winxp-mplay32', command: 'mplay32.exe', category: 'accessories', iconRole: 'media' },
+	{ id: 'univ-volume', label: 'Volume Control', exeName: 'SNDVOL32.EXE', appId: 'winxp-sndvol32', command: 'sndvol32.exe', category: 'accessories', iconRole: 'volume' },
+	// Games
+	{ id: 'univ-sol', label: 'Solitaire', exeName: 'SOL.EXE', appId: 'win2k-sol', command: 'sol.exe', category: 'games', iconRole: 'solitaire' },
+	{ id: 'univ-winmine', label: 'Minesweeper', exeName: 'WINMINE.EXE', appId: 'win2k-winmine', command: 'winmine.exe', category: 'games', iconRole: 'minesweeper' },
+	{ id: 'univ-freecell', label: 'FreeCell', exeName: 'FREECELL.EXE', appId: 'win2k-freecell', command: 'freecell.exe', category: 'games', iconRole: 'games' },
+	{ id: 'univ-hearts', label: 'Hearts', exeName: 'MSHEARTS.EXE', appId: 'winxp-mshearts', command: 'mshearts.exe', category: 'games', iconRole: 'hearts' },
+	{ id: 'univ-spider', label: 'Spider Solitaire', exeName: 'SPIDER.EXE', appId: 'winxp-spider', command: 'spider.exe', category: 'games', iconRole: 'solitaire' },
+	{ id: 'univ-pinball', label: '3D Pinball', exeName: 'PINBALL.EXE', appId: 'winxp-pinball', command: 'pinball.exe', category: 'games', iconRole: 'games' },
+	{ id: 'univ-skifree', label: 'SkiFree', exeName: 'SKIFREE.EXE', appId: 'win31-skifree', command: 'skifree', category: 'games', iconRole: 'skifree', portableAppId: 'skifree' },
+	// System Tools
+	{ id: 'univ-taskmgr', label: 'Task Manager', exeName: 'TASKMGR.EXE', appId: 'win2k-taskmgr', command: 'taskmgr.exe', category: 'system', iconRole: 'taskmgr' },
+	{ id: 'univ-regedit', label: 'Registry Editor', exeName: 'REGEDIT.EXE', appId: 'win2k-regedit', command: 'regedit.exe', category: 'system', iconRole: 'regedit' },
+	{ id: 'univ-dxdiag', label: 'DirectX Diagnostic', exeName: 'DXDIAG.EXE', appId: 'winxp-dxdiag', command: 'dxdiag.exe', category: 'system', iconRole: 'system-tools' },
+	{ id: 'univ-winver', label: 'About Windows', exeName: 'WINVER.EXE', appId: 'winxp-winver', command: 'winver.exe', category: 'system', iconRole: 'info' },
+	// Applications
+	{ id: 'univ-explorer', label: 'File Explorer', exeName: 'EXPLORER.EXE', appId: 'winxp-explorer', command: 'explorer.exe', category: 'applications', iconRole: 'file-manager' },
+	{ id: 'univ-browser', label: 'Web Browser', exeName: 'IEXPLORE.EXE', appId: 'winxp-supermium', command: 'iexplore.exe', category: 'applications', iconRole: 'browser' },
+];
+
+export interface UniversalExecutiveEntry {
+	exeName: string;
+	label: string;
+	appId: string;
+	command: string;
+	iconUrl: string;
+	category: UniversalProgramCategory;
+}
+
+export interface UniversalProgramManagerGroup {
+	id: string;
+	title: string;
+	grpFile: string;
+	items: readonly {
+		id: string;
+		label: string;
+		appId: string;
+		command: string;
+		iconUrl: string;
+		portableAppId?: string;
+	}[];
+}
+
+export interface UniversalDesktopPopulation {
+	era: UniversalWindowsEra;
+	shellMode: 'msdos-executive' | 'program-manager' | 'explorer';
+	programs: readonly UniversalWindowsProgramSpec[];
+	executiveEntries?: readonly UniversalExecutiveEntry[];
+	programManagerGroups?: readonly UniversalProgramManagerGroup[];
+	desktopIcons?: readonly KernelDesktopIconSpec[];
+	startMenuPrograms?: readonly KernelStartMenuEntry[];
+}
+
+function resolveUniversalIconEra(era: UniversalWindowsEra): WindowsIconEra {
+	if (era === 'win1' || era === 'win2' || era === 'win30' || era === 'win31' || era === 'winnt31' || era === 'winnt351') {
+		return 'win31';
+	}
+	return era;
+}
+
+function appendUniversalDesktopIcons(
+	profile: KernelOsProfileId,
+	baseIcons: readonly KernelDesktopIconSpec[],
+): KernelDesktopIconSpec[] {
+	const out: KernelDesktopIconSpec[] = [...baseIcons];
+	const seenAppIds = new Set<string>(baseIcons.map((i) => i.appId));
+	for (const prog of UNIVERSAL_WINDOWS_PROGRAMS) {
+		if (seenAppIds.has(prog.appId)) continue;
+		seenAppIds.add(prog.appId);
+		out.push({
+			id: `icon-${prog.id}`,
+			label: prog.label,
+			appId: prog.appId,
+			iconUrl: getWindowsEraIcon(profile, prog.iconRole),
+		});
+	}
+	return out;
+}
+
+export function getUniversalDesktopPopulation(era: UniversalWindowsEra): UniversalDesktopPopulation {
+	const iconEra = resolveUniversalIconEra(era);
+	if (era === 'win1' || era === 'win2') {
+		const executiveEntries: UniversalExecutiveEntry[] = UNIVERSAL_WINDOWS_PROGRAMS.map((prog) => ({
+			exeName: prog.exeName,
+			label: prog.label,
+			appId: prog.appId,
+			command: prog.command,
+			iconUrl: getWindowsEraIcon(iconEra, prog.iconRole),
+			category: prog.category,
+		}));
+		return {
+			era,
+			shellMode: 'msdos-executive',
+			programs: UNIVERSAL_WINDOWS_PROGRAMS,
+			executiveEntries,
+		};
+	}
+
+	if (era === 'win30' || era === 'win31' || era === 'winnt31' || era === 'winnt351') {
+		const toGroupItems = (cat: UniversalProgramCategory) =>
+			UNIVERSAL_WINDOWS_PROGRAMS.filter((p) => p.category === cat).map((p) => ({
+				id: p.id,
+				label: p.label,
+				appId: p.appId,
+				command: p.command,
+				iconUrl: getWindowsEraIcon(iconEra, p.iconRole),
+				portableAppId: p.portableAppId,
+			}));
+		const programManagerGroups: UniversalProgramManagerGroup[] = [
+			{ id: 'main', title: 'Main', grpFile: 'MAIN.GRP', items: toGroupItems('system') },
+			{ id: 'accessories', title: 'Accessories', grpFile: 'ACCESSOR.GRP', items: toGroupItems('accessories') },
+			{ id: 'games', title: 'Games', grpFile: 'GAMES.GRP', items: toGroupItems('games') },
+			{ id: 'applications', title: 'Applications', grpFile: 'APPS.GRP', items: toGroupItems('applications') },
+		];
+		return {
+			era,
+			shellMode: 'program-manager',
+			programs: UNIVERSAL_WINDOWS_PROGRAMS,
+			programManagerGroups,
+		};
+	}
+
+	const theme = getKernelOsTheme(era);
+	const programsNode = theme.startMenu.find((e) => e.id === 'start-programs');
+	return {
+		era,
+		shellMode: 'explorer',
+		programs: UNIVERSAL_WINDOWS_PROGRAMS,
+		desktopIcons: theme.desktopIcons,
+		startMenuPrograms: programsNode?.children ?? [],
+	};
+}
+
 export function resolveWin32CompatProfile(profile: KernelOsProfileId): Win32CompatProfileId {
 	return profile;
 }
@@ -286,14 +459,13 @@ import {
 	xpIcon,
 	getWindowsEraIcon,
 	type WindowsEraIconRole,
+	type WindowsIconEra,
 } from './windowsEraIcons';
 export { WIN_MODERN_ICON_BASE_URL, WIN_REAL_ICON_BASE_URL, getWindowsEraIcon } from './windowsEraIcons';
 export type { RealWindowsIconSet, WindowsEraIconRole, WindowsEraIconSize, WindowsIconEra } from './windowsEraIcons';
 
 function buildProgramsSubmenu(profile: Win32CompatProfileId): KernelStartMenuEntry[] {
 	const isDosPrompt = profile === 'win95' || profile === 'win98' || profile === 'winme';
-	const hasSpider = profile === 'winme' || profile === 'win2k' || profile === 'winxp';
-	const hasPinball = profile !== 'win95' && profile !== 'win98';
 	const eraIcon = (role: WindowsEraIconRole): string => getWindowsEraIcon(profile, role);
 
 	const accessories: KernelStartMenuEntry[] = [
@@ -372,25 +544,25 @@ function buildProgramsSubmenu(profile: Win32CompatProfileId): KernelStartMenuEnt
 			appId: 'winxp-mshearts',
 			iconUrl: eraIcon('hearts'),
 		},
-	];
-
-	if (hasSpider) {
-		games.push({
+		{
 			id: 'game-spider',
 			label: 'Spider Solitaire',
 			appId: 'winxp-spider',
 			iconUrl: eraIcon('solitaire'),
-		});
-	}
-
-	if (hasPinball) {
-		games.push({
+		},
+		{
 			id: 'game-pinball',
 			label: '3D Pinball',
 			appId: 'winxp-pinball',
 			iconUrl: eraIcon('games'),
-		});
-	}
+		},
+		{
+			id: 'game-skifree',
+			label: 'SkiFree',
+			appId: 'win31-skifree',
+			iconUrl: eraIcon('skifree'),
+		},
+	];
 
 	const systemTools: KernelStartMenuEntry[] = [
 		{
@@ -1096,7 +1268,18 @@ function buildMica11Config(): KernelMica11Config {
 	};
 }
 
-function collectSearchableEntries(theme: KernelOsTheme): KernelStartMenuEntry[] {
+interface IndexedStartSearchEntry {
+	entry: KernelStartMenuEntry;
+	labelLower: string;
+	appIdLower: string;
+}
+
+const searchableEntriesCache = new WeakMap<KernelOsTheme, readonly IndexedStartSearchEntry[]>();
+
+function getIndexedSearchableEntries(theme: KernelOsTheme): readonly IndexedStartSearchEntry[] {
+	const cached = searchableEntriesCache.get(theme);
+	if (cached) return cached;
+
 	const results: KernelStartMenuEntry[] = [];
 	const seen = new Set<string>();
 
@@ -1133,21 +1316,41 @@ function collectSearchableEntries(theme: KernelOsTheme): KernelStartMenuEntry[] 
 	}
 
 	results.sort((a, b) => a.label.localeCompare(b.label));
-	return results;
+	const indexed: IndexedStartSearchEntry[] = results.map((entry) => ({
+		entry,
+		labelLower: entry.label.toLowerCase(),
+		appIdLower: entry.appId ? entry.appId.toLowerCase() : '',
+	}));
+	searchableEntriesCache.set(theme, indexed);
+	return indexed;
+}
+
+function collectSearchableEntries(theme: KernelOsTheme): KernelStartMenuEntry[] {
+	return getIndexedSearchableEntries(theme).map((item) => item.entry);
 }
 
 export function searchKernelStartApps(theme: KernelOsTheme, query: string): KernelStartMenuEntry[] {
-	const all = collectSearchableEntries(theme);
+	const indexed = getIndexedSearchableEntries(theme);
 	const q = query.trim().toLowerCase();
-	if (!q) return all;
-	return all.filter(
-		(entry) =>
-			entry.label.toLowerCase().includes(q) ||
-			(entry.appId ? entry.appId.toLowerCase().includes(q) : false),
-	);
+	if (!q) return indexed.map((item) => item.entry);
+	const matches: KernelStartMenuEntry[] = [];
+	for (const item of indexed) {
+		if (item.labelLower.includes(q) || (item.appIdLower.length > 0 && item.appIdLower.includes(q))) {
+			matches.push(item.entry);
+		}
+	}
+	return matches;
 }
 
 export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
+	const theme = buildKernelOsThemeBase(profile);
+	return {
+		...theme,
+		desktopIcons: appendUniversalDesktopIcons(profile, theme.desktopIcons),
+	};
+}
+
+function buildKernelOsThemeBase(profile: KernelOsProfileId): KernelOsTheme {
 	const compatProfile = resolveWin32CompatProfile(profile);
 	const versionInfo =
 		profile === 'win7' || profile === 'win81' || profile === 'win10' || profile === 'win11'
@@ -1991,6 +2194,18 @@ export class KernelDesktopSession {
 	private quickSettingsOpen = false;
 	private win11SearchOpen = false;
 	private win11WidgetsOpen = false;
+	private win11SearchMounted = false;
+	private win11WidgetsMounted = false;
+	private openSubmenuWraps = new Set<HTMLElement>();
+	private taskButtonMap = new Map<
+		string,
+		{
+			btn: HTMLButtonElement;
+			img: HTMLImageElement | null;
+			lbl: HTMLSpanElement;
+			task: KernelDesktopTaskItem;
+		}
+	>();
 	private win11Wv2Host: WebView2HostAdapter | null = null;
 	private win11Wv2Containers = new Map<number, HTMLElement>();
 	private win11Wv2Controllers: number[] = [];
@@ -2728,6 +2943,12 @@ export class KernelDesktopSession {
 	closeStartMenu(): void {
 		if (this.disposed || !this.startMenuOpen) return;
 		this.startMenuOpen = false;
+		if (this.openSubmenuWraps.size > 0) {
+			for (const wrap of this.openSubmenuWraps) {
+				wrap.classList.remove('is-subopen');
+			}
+			this.openSubmenuWraps.clear();
+		}
 		if (this.startMenuEl) this.startMenuEl.hidden = true;
 		if (this.startButtonEl) {
 			this.startButtonEl.classList.remove('is-open');
@@ -2834,6 +3055,17 @@ export class KernelDesktopSession {
 		this.closeStartMenu();
 		this.closeQuickSettings();
 		this.closeWin11Widgets();
+		if (!this.win11SearchMounted && this._theme.mica11) {
+			this.win11SearchMounted = true;
+			this.mountWin11WebViewPanel(
+				this.win11SearchFlyoutEl,
+				1102,
+				0x1102,
+				580,
+				460,
+				this.buildWin11SearchWebViewHtml(this._theme, this._theme.mica11),
+			);
+		}
 		this.win11SearchOpen = true;
 		this.win11SearchFlyoutEl.hidden = false;
 		this.win11Wv2Host?.postWebMessage(1102, JSON.stringify({ type: 'focus-search' }), true);
@@ -2858,6 +3090,17 @@ export class KernelDesktopSession {
 		this.closeStartMenu();
 		this.closeQuickSettings();
 		this.closeWin11Search();
+		if (!this.win11WidgetsMounted) {
+			this.win11WidgetsMounted = true;
+			this.mountWin11WebViewPanel(
+				this.win11WidgetsFlyoutEl,
+				1103,
+				0x1103,
+				380,
+				480,
+				this.buildWin11WidgetsWebViewHtml(this._theme),
+			);
+		}
 		this.win11WidgetsOpen = true;
 		this.win11WidgetsFlyoutEl.hidden = false;
 	}
@@ -2942,12 +3185,18 @@ export class KernelDesktopSession {
 		this.seamlessPillWrapEl = null;
 		this.iconElements.clear();
 		this.selectedIconIds.clear();
+		this.openSubmenuWraps.clear();
+		this.taskButtonMap.clear();
+		this.lastTasksSignature = '';
 	}
 
 	private mount(): void {
 		const theme = this._theme;
 		this.teardownWin11WebViews();
 		this.iconElements.clear();
+		this.openSubmenuWraps.clear();
+		this.taskButtonMap.clear();
+		this.lastTasksSignature = '';
 
 		const root = document.createElement('div');
 		root.className = `w32-kdesk w32-kdesk--${theme.profile} w32-kdesk--${theme.chromeStyle}`;
@@ -3982,6 +4231,8 @@ export class KernelDesktopSession {
 		this.win11Wv2Controllers = [];
 		this.win11Wv2Containers.clear();
 		this.win11Wv2Host = null;
+		this.win11SearchMounted = false;
+		this.win11WidgetsMounted = false;
 	}
 
 	private handleWin11WebViewMessage(raw: string): void {
@@ -4598,34 +4849,18 @@ html, body {
 </html>`;
 	}
 
-	private buildWin11SearchOverlay(theme: KernelOsTheme, cfg: KernelMica11Config): HTMLDivElement {
+	private buildWin11SearchOverlay(_theme: KernelOsTheme, _cfg: KernelMica11Config): HTMLDivElement {
 		const panel = document.createElement('div');
 		panel.className = 'w32-kdesk-win11-searchflyout';
 		panel.hidden = true;
-		this.mountWin11WebViewPanel(
-			panel,
-			1102,
-			0x1102,
-			580,
-			460,
-			this.buildWin11SearchWebViewHtml(theme, cfg),
-		);
 		this.win11SearchFlyoutEl = panel;
 		return panel;
 	}
 
-	private buildWin11WidgetsOverlay(theme: KernelOsTheme): HTMLDivElement {
+	private buildWin11WidgetsOverlay(_theme: KernelOsTheme): HTMLDivElement {
 		const panel = document.createElement('div');
 		panel.className = 'w32-kdesk-win11-widgets';
 		panel.hidden = true;
-		this.mountWin11WebViewPanel(
-			panel,
-			1103,
-			0x1103,
-			380,
-			480,
-			this.buildWin11WidgetsWebViewHtml(theme),
-		);
 		this.win11WidgetsFlyoutEl = panel;
 		return panel;
 	}
@@ -4946,7 +5181,20 @@ html, body {
 				itemWrap.classList.add('has-children');
 				btn.addEventListener('click', (ev) => {
 					ev.stopPropagation();
-					itemWrap.classList.toggle('is-subopen');
+					const opening = !itemWrap.classList.contains('is-subopen');
+					if (opening) {
+						for (const prev of this.openSubmenuWraps) {
+							if (prev !== itemWrap && prev.parentNode === parent) {
+								prev.classList.remove('is-subopen');
+								this.openSubmenuWraps.delete(prev);
+							}
+						}
+						itemWrap.classList.add('is-subopen');
+						this.openSubmenuWraps.add(itemWrap);
+					} else {
+						itemWrap.classList.remove('is-subopen');
+						this.openSubmenuWraps.delete(itemWrap);
+					}
 				});
 				itemWrap.append(btn, submenu);
 			} else {
@@ -5568,17 +5816,32 @@ html, body {
 	private updateClock(): void {
 		const now = new Date();
 		if (this.clockEl) {
-			this.clockEl.textContent = formatTrayClock(now);
-			this.clockEl.title = now.toDateString();
+			const nextTime = formatTrayClock(now);
+			if (this.clockEl.textContent !== nextTime) {
+				this.clockEl.textContent = nextTime;
+			}
+			const nextTitle = now.toDateString();
+			if (this.clockEl.title !== nextTitle) {
+				this.clockEl.title = nextTitle;
+			}
 		}
 		if (this.clockDateEl) {
-			this.clockDateEl.textContent = formatTrayDate(now);
+			const nextDate = formatTrayDate(now);
+			if (this.clockDateEl.textContent !== nextDate) {
+				this.clockDateEl.textContent = nextDate;
+			}
 		}
 		if (this.metroClockTimeEl) {
-			this.metroClockTimeEl.textContent = formatMetroClockTime(now);
+			const nextMetroTime = formatMetroClockTime(now);
+			if (this.metroClockTimeEl.textContent !== nextMetroTime) {
+				this.metroClockTimeEl.textContent = nextMetroTime;
+			}
 		}
 		if (this.metroClockDateEl) {
-			this.metroClockDateEl.textContent = formatMetroClockDate(now);
+			const nextMetroDate = formatMetroClockDate(now);
+			if (this.metroClockDateEl.textContent !== nextMetroDate) {
+				this.metroClockDateEl.textContent = nextMetroDate;
+			}
 		}
 	}
 
@@ -5603,8 +5866,12 @@ html, body {
 				onFocus: () => {
 					if (s.minimized) {
 						this.dwm.updateWindow(hwnd, { minimized: false, active: true });
+						this.dwm.focusWindow(hwnd);
+					} else if (s.active) {
+						this.dwm.updateWindow(hwnd, { minimized: true, active: false });
+					} else {
+						this.dwm.focusWindow(hwnd);
 					}
-					this.dwm.focusWindow(hwnd);
 					this.renderTasks();
 				},
 				onClose: () => {
@@ -5636,44 +5903,57 @@ html, body {
 		}
 		this.lastTasksSignature = sig;
 
-		this.tasksEl.innerHTML = '';
+		// Reconcile taskbar buttons in place to avoid DOM thrashing and icon re-decoding on focus switches.
+		const nextIds = new Set<string>();
 		for (const task of merged) {
-			const btn = document.createElement('button');
-			btn.type = 'button';
-			btn.className = 'w32-kdesk-taskbtn';
-			if (task.active) btn.classList.add('is-active');
-			btn.title = task.title;
-
-			if (task.iconUrl) {
-				const img = document.createElement('img');
-				img.className = 'w32-kdesk-taskbtn-icon';
-				img.src = task.iconUrl;
-				img.alt = '';
-				img.draggable = false;
-				btn.appendChild(img);
+			nextIds.add(task.id);
+		}
+		for (const [id, rec] of this.taskButtonMap) {
+			if (!nextIds.has(id)) {
+				if (rec.btn.parentNode === this.tasksEl) {
+					this.tasksEl.removeChild(rec.btn);
+				}
+				this.taskButtonMap.delete(id);
 			}
+		}
 
-			const lbl = document.createElement('span');
-			lbl.className = 'w32-kdesk-taskbtn-label';
-			lbl.textContent = task.title;
-			btn.appendChild(lbl);
+		for (let i = 0; i < merged.length; i++) {
+			const task = merged[i];
+			let rec = this.taskButtonMap.get(task.id);
+			if (!rec) {
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.className = 'w32-kdesk-taskbtn';
+				btn.title = task.title;
 
-			if (task.onFocus) {
-				btn.addEventListener('click', () => task.onFocus?.());
-			}
-			if (task.onClose || typeof task.hwnd === 'number') {
+				let img: HTMLImageElement | null = null;
+				if (task.iconUrl) {
+					img = createIconImg(task.iconUrl, 'w32-kdesk-taskbtn-icon');
+					btn.appendChild(img);
+				}
+
+				const lbl = document.createElement('span');
+				lbl.className = 'w32-kdesk-taskbtn-label';
+				lbl.textContent = task.title;
+				btn.appendChild(lbl);
+
+				rec = { btn, img, lbl, task };
+				const record = rec;
+				btn.addEventListener('click', () => record.task.onFocus?.());
 				btn.addEventListener('contextmenu', (ev) => {
+					const curTask = record.task;
+					if (!curTask.onClose && typeof curTask.hwnd !== 'number') return;
 					ev.preventDefault();
 					ev.stopPropagation();
 					const surfRect = this.surfaceEl?.getBoundingClientRect();
 					const x = surfRect ? ev.clientX - surfRect.left : 12;
 					const y = surfRect ? Math.max(8, surfRect.height - 140) : 12;
-					const hwnd = task.hwnd;
+					const hwnd = curTask.hwnd;
 					const entry = typeof hwnd === 'number' ? this.framedWindows.get(hwnd) : undefined;
 					this.openContextMenuItems(x, y, [
 						{
 							label: entry?.surface.minimized ? 'Restore' : 'Focus',
-							onClick: () => task.onFocus?.(),
+							onClick: () => curTask.onFocus?.(),
 						},
 						...(entry && typeof hwnd === 'number'
 							? [
@@ -5701,12 +5981,33 @@ html, body {
 						{
 							label: 'Close window',
 							shortcut: 'Alt+F4',
-							onClick: () => task.onClose?.(),
+							onClick: () => curTask.onClose?.(),
 						},
 					]);
 				});
+				this.taskButtonMap.set(task.id, rec);
+				this.tasksEl.appendChild(btn);
+			} else {
+				rec.task = task;
+				if (rec.btn.title !== task.title) rec.btn.title = task.title;
+				if (rec.lbl.textContent !== task.title) rec.lbl.textContent = task.title;
+				if (task.iconUrl) {
+					if (!rec.img) {
+						rec.img = createIconImg(task.iconUrl, 'w32-kdesk-taskbtn-icon');
+						rec.btn.insertBefore(rec.img, rec.lbl);
+					} else if (rec.img.getAttribute?.('src') !== task.iconUrl && rec.img.src !== task.iconUrl) {
+						rec.img.src = task.iconUrl;
+					}
+				} else if (rec.img) {
+					rec.img.remove();
+					rec.img = null;
+				}
 			}
-			this.tasksEl.appendChild(btn);
+
+			rec.btn.classList.toggle('is-active', Boolean(task.active));
+			if (this.tasksEl.children && this.tasksEl.children[i] !== rec.btn) {
+				this.tasksEl.appendChild(rec.btn);
+			}
 		}
 	}
 }

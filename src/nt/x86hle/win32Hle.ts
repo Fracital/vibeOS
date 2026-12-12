@@ -1892,6 +1892,16 @@ export class Win32HleSubsystem {
 	private readonly accelTables = new Map<number, Array<{ fVirt: number; key: number; cmd: number }>>();
 	private activeContextMenu: { id: number; hwnd: number; screenX: number; screenY: number; menu: Win32MenuSnapshot } | null = null;
 	private nextContextMenuId = 1;
+	private shellTrayHwnd = 0;
+	private shellProgmanHwnd = 0;
+	private shellDefViewHwnd = 0;
+	private shellFolderViewHwnd = 0;
+	private shellStartBtnHwnd = 0;
+	private shellNotifyHwnd = 0;
+	private shellClockHwnd = 0;
+	private shellTaskSwHwnd = 0;
+	private shellDesktopReadyKey = '';
+	private readonly shellPaintedBuffers = new WeakSet<Uint8ClampedArray>();
 	private activeDialogResult: number | null = null;
 	private activeDialogHwnd = 0;
 	private registeredShellHwnd = 0;
@@ -27328,21 +27338,49 @@ export class Win32HleSubsystem {
 		return n;
 	}
 
+	private findCachedWindow(
+		cachedHwnd: number,
+		predicate: (w: GuestWindow) => boolean,
+	): GuestWindow | undefined {
+		if (cachedHwnd !== 0) {
+			const hit = this.windows.get(cachedHwnd);
+			if (hit && predicate(hit)) return hit;
+		}
+		for (const w of this.windows.values()) {
+			if (predicate(w)) return w;
+		}
+		return undefined;
+	}
+
 	private ensureShellDesktopAndTaskbar(): void {
 		// a real shell32.dll mapped into the process (the ReactOS shell) builds and paints its
 		// own desktop and taskbar; the stand-ins below are only for the HLE shell32
 		if (this.moduleLookup?.findModule?.('shell32.dll')) return;
-		const tray = [...this.windows.values()].find((w) => w.className.toLowerCase() === 'shell_traywnd');
-		if (!tray) return;
-
 		const sw = this.screenWidth;
 		const sh = this.screenHeight;
+		const readyKey = `${sw}x${sh}:${this.windows.size}`;
+		if (this.shellDesktopReadyKey === readyKey && this.shellTrayHwnd !== 0) {
+			const cachedTray = this.windows.get(this.shellTrayHwnd);
+			if (
+				cachedTray &&
+				cachedTray.visible &&
+				cachedTray.width >= sw - 16 &&
+				this.shellPaintedBuffers.has(cachedTray.framebuffer)
+			) {
+				return;
+			}
+		}
+
+		const tray = this.findCachedWindow(this.shellTrayHwnd, (w) => w.className.toLowerCase() === 'shell_traywnd');
+		if (!tray) return;
+		this.shellTrayHwnd = tray.hwnd;
+
 		const trayH = this.getDefaultTaskbarHeight();
 		const workH = Math.max(120, sh - trayH);
 		let changed = false;
 
 		// 1. Ensure Progman desktop + SHELLDLL_DefView + SysListView32 exist and fill the screen.
-		let progman = [...this.windows.values()].find((w) => w.className.toLowerCase() === 'progman');
+		let progman = this.findCachedWindow(this.shellProgmanHwnd, (w) => w.className.toLowerCase() === 'progman');
 		if (!progman) {
 			const hwndProg = this.nextHwnd;
 			this.nextHwnd += 4;
@@ -27385,7 +27423,9 @@ export class Win32HleSubsystem {
 			changed = true;
 		}
 
-		let defView = [...this.windows.values()].find(
+		this.shellProgmanHwnd = progman.hwnd;
+		let defView = this.findCachedWindow(
+			this.shellDefViewHwnd,
 			(w) => w.parentHwnd === progman!.hwnd && w.className.toLowerCase() === 'shelldll_defview',
 		);
 		if (!defView) {
@@ -27422,7 +27462,9 @@ export class Win32HleSubsystem {
 			changed = true;
 		}
 
-		let folderView = [...this.windows.values()].find(
+		this.shellDefViewHwnd = defView.hwnd;
+		let folderView = this.findCachedWindow(
+			this.shellFolderViewHwnd,
 			(w) => w.parentHwnd === defView!.hwnd && w.className.toLowerCase() === 'syslistview32',
 		);
 		if (!folderView) {
@@ -27467,6 +27509,7 @@ export class Win32HleSubsystem {
 			changed = true;
 		}
 
+		this.shellFolderViewHwnd = folderView.hwnd;
 		// 2. Ensure Shell_TrayWnd is docked cleanly at the bottom with authentic height and painted pixels.
 		const trayBadGeom =
 			tray.height < 24 ||
@@ -27480,13 +27523,17 @@ export class Win32HleSubsystem {
 			this.resizeWindowSurface(tray, 0, sh - trayH, sw, trayH);
 			changed = true;
 		}
-		if (this.countNonUniformPixels(tray.framebuffer) === 0) {
-			this.paintShellTaskbarSurface(tray);
-			changed = true;
+		if (!this.shellPaintedBuffers.has(tray.framebuffer)) {
+			if (this.countNonUniformPixels(tray.framebuffer) === 0) {
+				this.paintShellTaskbarSurface(tray);
+				changed = true;
+			}
+			this.shellPaintedBuffers.add(tray.framebuffer);
 		}
 
 		// 3. Ensure Start button, TrayNotifyWnd, TrayClockWClass, and MSTaskSwWClass have clean geometry and pixels.
-		const startBtn = [...this.windows.values()].find(
+		const startBtn = this.findCachedWindow(
+			this.shellStartBtnHwnd,
 			(w) => w.className.toLowerCase() === 'start' || (w.className.toLowerCase() === 'button' && w.parentHwnd === tray.hwnd),
 		);
 		const isClassic =
@@ -27498,6 +27545,7 @@ export class Win32HleSubsystem {
 		const startW = isClassic ? 58 : this.compatProfile === 'winxp' ? 96 : trayH;
 		const startH = isClassic ? Math.max(22, trayH - 6) : trayH;
 		if (startBtn) {
+			this.shellStartBtnHwnd = startBtn.hwnd;
 			if (startBtn.width < 32 || startBtn.height < 20 || startBtn.height > trayH) {
 				startBtn.visible = true;
 				startBtn.style |= WS_VISIBLE;
@@ -27510,23 +27558,28 @@ export class Win32HleSubsystem {
 			} else if (isClassic && !startBtn.text) {
 				startBtn.text = 'Start';
 			}
-			if (this.countNonUniformPixels(startBtn.framebuffer) === 0) {
-				this.paintStartButtonSurface(startBtn);
-				changed = true;
+			if (!this.shellPaintedBuffers.has(startBtn.framebuffer)) {
+				if (this.countNonUniformPixels(startBtn.framebuffer) === 0) {
+					this.paintStartButtonSurface(startBtn);
+					changed = true;
+				}
+				this.shellPaintedBuffers.add(startBtn.framebuffer);
 			}
 		}
 
-		const notify = [...this.windows.values()].find((w) => w.className.toLowerCase() === 'traynotifywnd');
+		const notify = this.findCachedWindow(this.shellNotifyHwnd, (w) => w.className.toLowerCase() === 'traynotifywnd');
 		const notifyW = 92;
 		if (notify) {
+			this.shellNotifyHwnd = notify.hwnd;
 			if (notify.width < 48 || notify.height < 20 || notify.height > trayH || notify.x + notify.width > sw + 4) {
 				notify.visible = true;
 				notify.style |= WS_VISIBLE;
 				this.resizeWindowSurface(notify, sw - notifyW, isClassic ? 2 : 0, notifyW, isClassic ? trayH - 4 : trayH);
 				changed = true;
 			}
-			const clock = [...this.windows.values()].find((w) => w.className.toLowerCase() === 'trayclockwclass');
+			const clock = this.findCachedWindow(this.shellClockHwnd, (w) => w.className.toLowerCase() === 'trayclockwclass');
 			if (clock) {
+				this.shellClockHwnd = clock.hwnd;
 				if (clock.width < 40 || clock.height < 16 || clock.height > trayH) {
 					clock.visible = true;
 					clock.style |= WS_VISIBLE;
@@ -27538,23 +27591,30 @@ export class Win32HleSubsystem {
 				if (!clock.text || !clock.text.trim()) {
 					clock.text = this.formatLiveShellClock();
 				}
-				if (this.countNonUniformPixels(clock.framebuffer) === 0) {
-					this.paintShellClockSurface(clock);
-					changed = true;
+				if (!this.shellPaintedBuffers.has(clock.framebuffer)) {
+					if (this.countNonUniformPixels(clock.framebuffer) === 0) {
+						this.paintShellClockSurface(clock);
+						changed = true;
+					}
+					this.shellPaintedBuffers.add(clock.framebuffer);
 				}
 			}
 		}
 
-		const taskSw = [...this.windows.values()].find((w) => w.className.toLowerCase() === 'mstaskswwclass');
-		if (taskSw && (taskSw.width < 64 || taskSw.height < 18 || taskSw.height > trayH)) {
-			const bandX = startW + 6;
-			const bandW = Math.max(100, sw - bandX - notifyW - 6);
-			taskSw.visible = true;
-			taskSw.style |= WS_VISIBLE;
-			this.resizeWindowSurface(taskSw, bandX, isClassic ? 2 : 0, bandW, isClassic ? trayH - 4 : trayH);
-			changed = true;
+		const taskSw = this.findCachedWindow(this.shellTaskSwHwnd, (w) => w.className.toLowerCase() === 'mstaskswwclass');
+		if (taskSw) {
+			this.shellTaskSwHwnd = taskSw.hwnd;
+			if (taskSw.width < 64 || taskSw.height < 18 || taskSw.height > trayH) {
+				const bandX = startW + 6;
+				const bandW = Math.max(100, sw - bandX - notifyW - 6);
+				taskSw.visible = true;
+				taskSw.style |= WS_VISIBLE;
+				this.resizeWindowSurface(taskSw, bandX, isClassic ? 2 : 0, bandW, isClassic ? trayH - 4 : trayH);
+				changed = true;
+			}
 		}
 
+		this.shellDesktopReadyKey = `${sw}x${sh}:${this.windows.size}`;
 		if (changed) {
 			this.emitWindowTree();
 		}

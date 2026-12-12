@@ -13,12 +13,17 @@ registerHooks({
 
 const { WIN32_COMPAT_PROFILES } = await import('./win32Hle.ts');
 const {
+	ALL_WINDOWS_DESKTOP_ERAS,
 	KERNEL_OS_PROFILES,
+	UNIVERSAL_WINDOWS_PROGRAMS,
 	createKernelDesktop,
 	getKernelOsTheme,
+	getUniversalDesktopPopulation,
 	resolveWin32CompatProfile,
 	searchKernelStartApps,
 } = await import('./kernelDesktop.ts');
+const { DwmCompositor } = await import('./dwmCompositor.ts');
+const { Win32HtmlRenderer } = await import('./htmlRenderer.ts');
 
 test('all 10 Windows OS profiles return distinct authentic themes and version specs', () => {
 	assert.deepEqual(KERNEL_OS_PROFILES, [
@@ -193,8 +198,12 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 		}
 
 		assert.deepEqual(
-			theme.desktopIcons.map((i) => i.label),
+			theme.desktopIcons.slice(0, exp.icons.length).map((i) => i.label),
 			exp.icons,
+		);
+		assert.ok(
+			theme.desktopIcons.length > exp.icons.length,
+			`${profile} desktop is universally populated beyond base system icons`,
 		);
 		for (const icon of theme.desktopIcons) {
 			assert.ok(icon.appId.length > 0, `${profile} icon ${icon.label} has appId`);
@@ -632,5 +641,736 @@ test('clicking the close button on a framed window invokes onClose, removes the 
 	} finally {
 		globalThis.document = prevDoc;
 		globalThis.window = prevWin;
+	}
+});
+
+test('KernelDesktopSession reconciles taskbar buttons in place, defers Win11 iframes, and resets submenus on Start close', () => {
+	class MockElement {
+		constructor(tag) {
+			this.tagName = tag.toUpperCase();
+			this.children = [];
+			this.parentNode = null;
+			this.style = {
+				setProperty(k, v) {
+					this[k] = v;
+				},
+				getPropertyValue(k) {
+					return this[k] ?? '';
+				},
+				removeProperty(k) {
+					delete this[k];
+				},
+			};
+			this.dataset = {};
+			this.attributes = new Map();
+			this.listeners = new Map();
+			this._className = '';
+			this.textContent = '';
+			this.hidden = false;
+			this.title = '';
+			this.src = '';
+			this.classList = {
+				add: (...cls) => {
+					const set = new Set(this._className.split(/\s+/).filter(Boolean));
+					for (const c of cls) set.add(c);
+					this._className = Array.from(set).join(' ');
+				},
+				remove: (...cls) => {
+					const set = new Set(this._className.split(/\s+/).filter(Boolean));
+					for (const c of cls) set.delete(c);
+					this._className = Array.from(set).join(' ');
+				},
+				toggle: (c, force) => {
+					const set = new Set(this._className.split(/\s+/).filter(Boolean));
+					const has = set.has(c);
+					const next = force !== undefined ? Boolean(force) : !has;
+					if (next) set.add(c);
+					else set.delete(c);
+					this._className = Array.from(set).join(' ');
+					return next;
+				},
+				contains: (c) => this._className.split(/\s+/).filter(Boolean).includes(c),
+			};
+		}
+		get className() {
+			return this._className;
+		}
+		set className(v) {
+			this._className = String(v);
+		}
+		get childElementCount() {
+			return this.children.length;
+		}
+		set innerHTML(v) {
+			if (v === '') {
+				for (const c of this.children) c.parentNode = null;
+				this.children = [];
+			}
+		}
+		appendChild(node) {
+			if (node.parentNode) node.parentNode.removeChild(node);
+			node.parentNode = this;
+			this.children.push(node);
+			return node;
+		}
+		append(...nodes) {
+			for (const n of nodes) this.appendChild(n);
+		}
+		insertBefore(node, ref) {
+			if (node.parentNode) node.parentNode.removeChild(node);
+			const idx = this.children.indexOf(ref);
+			node.parentNode = this;
+			if (idx >= 0) this.children.splice(idx, 0, node);
+			else this.children.push(node);
+			return node;
+		}
+		removeChild(node) {
+			const idx = this.children.indexOf(node);
+			if (idx >= 0) {
+				this.children.splice(idx, 1);
+				node.parentNode = null;
+			}
+			return node;
+		}
+		remove() {
+			if (this.parentNode) this.parentNode.removeChild(this);
+		}
+		setAttribute(k, v) {
+			this.attributes.set(k, String(v));
+		}
+		getAttribute(k) {
+			return this.attributes.get(k) ?? null;
+		}
+		removeAttribute(k) {
+			this.attributes.delete(k);
+		}
+		addEventListener(type, fn) {
+			if (!this.listeners.has(type)) this.listeners.set(type, []);
+			this.listeners.get(type).push(fn);
+		}
+		removeEventListener(type, fn) {
+			const list = this.listeners.get(type);
+			if (!list) return;
+			const idx = list.indexOf(fn);
+			if (idx >= 0) list.splice(idx, 1);
+		}
+		dispatchEvent(type, ev = {}) {
+			const event = {
+				type,
+				target: this,
+				stopPropagation() {},
+				preventDefault() {},
+				...ev,
+			};
+			for (const fn of this.listeners.get(type) ?? []) {
+				fn(event);
+			}
+		}
+		contains(node) {
+			if (node === this) return true;
+			for (const c of this.children) {
+				if (c.contains(node)) return true;
+			}
+			return false;
+		}
+		closest() {
+			return null;
+		}
+		getBoundingClientRect() {
+			return { left: 0, top: 0, right: 1024, bottom: 768, width: 1024, height: 768 };
+		}
+		querySelector(selector) {
+			return this.querySelectorAll(selector)[0] ?? null;
+		}
+		querySelectorAll(selector) {
+			const out = [];
+			const stack = [...this.children];
+			while (stack.length > 0) {
+				const node = stack.shift();
+				if (selector.startsWith('.')) {
+					const cls = selector.slice(1);
+					if (node.className.split(/\s+/).filter(Boolean).includes(cls)) out.push(node);
+				} else if (selector === 'iframe') {
+					if (node.tagName === 'IFRAME') out.push(node);
+				} else if (selector === 'img') {
+					if (node.tagName === 'IMG') out.push(node);
+				}
+				stack.unshift(...node.children);
+			}
+			return out;
+		}
+	}
+
+	const prevDoc = globalThis.document;
+	const prevWin = globalThis.window;
+	globalThis.document = {
+		createElement(tag) {
+			return new MockElement(tag);
+		},
+		addEventListener() {},
+		removeEventListener() {},
+		body: new MockElement('body'),
+	};
+	globalThis.window = {
+		addEventListener() {},
+		removeEventListener() {},
+	};
+
+	let session = null;
+	try {
+		const host = new MockElement('div');
+		session = createKernelDesktop({ container: host, profile: 'win11' });
+
+		// Win11 Search and Widgets WebView2 iframes should be lazily deferred on initial boot
+		assert.equal(host.querySelectorAll('iframe').length, 0, 'Win11 boot mounts zero hidden WebView2 iframes');
+
+		// Open two framed windows and verify taskbar buttons are reconciled in place (same DOM refs)
+		const w1 = session.openFramedWindow({ title: 'Notepad', width: 400, height: 300 });
+		const w2 = session.openFramedWindow({ title: 'Paint', width: 400, height: 300 });
+		const [btn1Before, btn2Before] = host.querySelectorAll('.w32-kdesk-taskbtn');
+		assert.ok(btn1Before && btn2Before, 'two taskbar buttons rendered');
+		assert.equal(btn1Before.classList.contains('is-active'), false);
+		assert.equal(btn2Before.classList.contains('is-active'), true);
+
+		// Click first taskbar button -> switches focus without recreating DOM buttons
+		btn1Before.dispatchEvent('click');
+		const [btn1After, btn2After] = host.querySelectorAll('.w32-kdesk-taskbtn');
+		assert.strictEqual(btn1After, btn1Before, 'taskbar button 1 DOM node reused on focus switch');
+		assert.strictEqual(btn2After, btn2Before, 'taskbar button 2 DOM node reused on focus switch');
+		assert.equal(btn1After.classList.contains('is-active'), true, 'window 1 marked active');
+		assert.equal(btn2After.classList.contains('is-active'), false, 'window 2 marked inactive');
+
+		// Clicking active taskbar button minimizes, clicking again restores
+		btn1After.dispatchEvent('click');
+		assert.equal(w1.minimized, true, 'clicking active taskbar button minimizes window');
+		assert.equal(btn1After.classList.contains('is-active'), false);
+		btn1After.dispatchEvent('click');
+		assert.equal(w1.minimized, false, 'clicking minimized taskbar button restores window');
+		assert.equal(btn1After.classList.contains('is-active'), true);
+
+		// Submenu state cleanup on classic Start Menu close
+		session.setProfile('win98');
+		session.openStartMenu();
+		const subWrap = host.querySelector('.has-children');
+		assert.ok(subWrap, 'Win98 classic Start Menu has submenu wrap');
+		const subBtn = subWrap.querySelector('.w32-kdesk-menuitem');
+		subBtn.dispatchEvent('click');
+		assert.equal(subWrap.classList.contains('is-subopen'), true, 'clicking submenu opens it');
+		session.closeStartMenu();
+		assert.equal(subWrap.classList.contains('is-subopen'), false, 'closing Start Menu clears open submenu state');
+
+	} finally {
+		session?.dispose();
+		globalThis.document = prevDoc;
+		globalThis.window = prevWin;
+	}
+});
+
+test('Win32HtmlRenderer caches Start Menu DOM and toggles instantly without HLE round-trips across all 10 profiles', () => {
+	class MockEl {
+		constructor(tag, doc) {
+			this.tagName = tag.toUpperCase();
+			this.ownerDocument = doc;
+			this.children = [];
+			this.parentNode = null;
+			this.parentElement = null;
+			this.style = {
+				setProperty(k, v) {
+					this[k] = v;
+				},
+				getPropertyValue(k) {
+					return this[k] ?? '';
+				},
+				removeProperty(k) {
+					delete this[k];
+				},
+			};
+			this.dataset = {};
+			this.attributes = new Map();
+			this.listeners = new Map();
+			this._className = '';
+			this.textContent = '';
+			this.hidden = false;
+			this.title = '';
+			this.value = '';
+			this.clientWidth = 1024;
+			this.clientHeight = 768;
+			this.offsetWidth = 200;
+			this.offsetHeight = 200;
+			this.classList = {
+				add: (...cls) => {
+					const set = new Set(this._className.split(/\s+/).filter(Boolean));
+					for (const c of cls) set.add(c);
+					this._className = Array.from(set).join(' ');
+				},
+				remove: (...cls) => {
+					const set = new Set(this._className.split(/\s+/).filter(Boolean));
+					for (const c of cls) set.delete(c);
+					this._className = Array.from(set).join(' ');
+				},
+				toggle: (c, force) => {
+					const set = new Set(this._className.split(/\s+/).filter(Boolean));
+					const has = set.has(c);
+					const next = force !== undefined ? Boolean(force) : !has;
+					if (next) set.add(c);
+					else set.delete(c);
+					this._className = Array.from(set).join(' ');
+					return next;
+				},
+				contains: (c) => this._className.split(/\s+/).filter(Boolean).includes(c),
+			};
+		}
+		get className() {
+			return this._className;
+		}
+		set className(v) {
+			this._className = String(v);
+		}
+		get childElementCount() {
+			return this.children.length;
+		}
+		set innerHTML(v) {
+			if (v === '') {
+				for (const c of this.children) {
+					c.parentNode = null;
+					c.parentElement = null;
+				}
+				this.children = [];
+			}
+		}
+		appendChild(node) {
+			if (node.parentNode) node.parentNode.removeChild(node);
+			node.parentNode = this;
+			node.parentElement = this;
+			this.children.push(node);
+			return node;
+		}
+		append(...nodes) {
+			for (const n of nodes) this.appendChild(n);
+		}
+		removeChild(node) {
+			const idx = this.children.indexOf(node);
+			if (idx >= 0) {
+				this.children.splice(idx, 1);
+				node.parentNode = null;
+				node.parentElement = null;
+			}
+			return node;
+		}
+		remove() {
+			if (this.parentNode) this.parentNode.removeChild(this);
+		}
+		setAttribute(k, v) {
+			this.attributes.set(k, String(v));
+		}
+		getAttribute(k) {
+			return this.attributes.get(k) ?? null;
+		}
+		focus() {}
+		addEventListener(type, fn, capture = false) {
+			if (!this.listeners.has(type)) this.listeners.set(type, []);
+			this.listeners.get(type).push({ fn, capture: Boolean(capture) });
+		}
+		removeEventListener(type, fn) {
+			const list = this.listeners.get(type);
+			if (!list) return;
+			const idx = list.findIndex((entry) => entry.fn === fn);
+			if (idx >= 0) list.splice(idx, 1);
+		}
+		dispatchEvent(type, ev = {}) {
+			let immediateStopped = false;
+			const event = {
+				type,
+				target: this,
+				stopPropagation() {},
+				stopImmediatePropagation() {
+					immediateStopped = true;
+				},
+				preventDefault() {},
+				...ev,
+			};
+			const list = this.listeners.get(type) ?? [];
+			const ordered = [...list.filter((e) => e.capture), ...list.filter((e) => !e.capture)];
+			for (const entry of ordered) {
+				entry.fn(event);
+				if (immediateStopped) break;
+			}
+		}
+		contains(node) {
+			if (node === this) return true;
+			for (const c of this.children) {
+				if (c.contains(node)) return true;
+			}
+			return false;
+		}
+		closest(selector) {
+			let cur = this;
+			const cls = selector.startsWith('.') ? selector.slice(1) : null;
+			while (cur) {
+				if (cls && cur.classList.contains(cls)) return cur;
+				cur = cur.parentNode;
+			}
+			return null;
+		}
+		querySelector(selector) {
+			return this.querySelectorAll(selector)[0] ?? null;
+		}
+		querySelectorAll(selector) {
+			const out = [];
+			const parts = selector.split(',').map((s) => s.trim());
+			const matchesOne = (node, sel) => {
+				if (sel === 'img') return node.tagName === 'IMG';
+				if (sel.includes('[title="Start"]')) {
+					const cls = sel.split('[')[0].slice(1);
+					return node.classList.contains(cls) && node.title === 'Start';
+				}
+				if (sel.startsWith('.')) return node.classList.contains(sel.slice(1));
+				return false;
+			};
+			const stack = [...this.children];
+			while (stack.length > 0) {
+				const node = stack.shift();
+				if (parts.some((p) => matchesOne(node, p))) out.push(node);
+				stack.unshift(...node.children);
+			}
+			return out;
+		}
+	}
+
+	for (const profile of KERNEL_OS_PROFILES) {
+		const doc = {
+			head: null,
+			defaultView: null,
+			createElement(tag) {
+				return new MockEl(tag, doc);
+			},
+			createTextNode(text) {
+				const n = new MockEl('#text', doc);
+				n.textContent = text;
+				return n;
+			},
+			getElementById() {
+				return null;
+			},
+			addEventListener() {},
+			removeEventListener() {},
+		};
+		doc.head = new MockEl('head', doc);
+		const container = new MockEl('div', doc);
+		const hostMessages = [];
+		const renderer = new Win32HtmlRenderer(container, {
+			osProfile: profile,
+			desktopShell: true,
+			autoInjectStyles: false,
+			onHostMessage(msg) {
+				hostMessages.push(msg);
+			},
+		});
+		try {
+
+		const trayH = profile === 'win11' ? 48 : profile === 'win7' || profile === 'win81' || profile === 'win10' ? 40 : profile === 'winxp' ? 30 : 28;
+		renderer.renderWindowTree({
+			windows: [
+				{
+					hwnd: 0x100,
+					parentHwnd: 0,
+					className: 'Shell_TrayWnd',
+					text: '',
+					visible: true,
+					enabled: true,
+					style: 0x90000000,
+					exStyle: 0,
+					controlId: 0,
+					rect: { left: 0, top: 768 - trayH, right: 1024, bottom: 768 },
+					clientRect: { left: 0, top: 0, right: 1024, bottom: trayH },
+					menu: null,
+					children: [
+						{
+							hwnd: 0x104,
+							parentHwnd: 0x100,
+							className: 'Button',
+							text: 'Start',
+							visible: true,
+							enabled: true,
+							style: 0x50000000,
+							exStyle: 0,
+							controlId: 0x130,
+							rect: { left: 2, top: 2, right: 64, bottom: trayH - 2 },
+							clientRect: { left: 0, top: 0, right: 62, bottom: trayH - 4 },
+							menu: null,
+							children: [],
+						},
+					],
+				},
+			],
+		});
+
+		const startMenuEl = container.querySelector('.w32-start-menu');
+		assert.ok(startMenuEl, `${profile}: Start Menu is pre-warmed and cached in DOM`);
+		assert.equal(startMenuEl.hidden, true, `${profile}: pre-warmed Start Menu starts hidden`);
+
+		const startTrigger =
+			profile === 'win81'
+				? container.querySelector('.w32-tb-win81-start')
+				: profile === 'win11'
+					? container.querySelector('.w32-tb-win11-btn[title="Start"]')
+					: container.querySelector('.w32-shell-start-btn');
+		assert.ok(startTrigger, `${profile}: Start trigger button exists`);
+
+		// First click opens cached Start Menu synchronously with 0 HLE host messages
+		startTrigger.dispatchEvent('click');
+		assert.equal(startMenuEl.hidden, false, `${profile}: Start Menu opens immediately on click`);
+		assert.equal(hostMessages.length, 0, `${profile}: Start click needs zero HLE round-trip messages`);
+
+		// Second click closes cached Start Menu without removing its DOM node
+		startTrigger.dispatchEvent('click');
+		assert.equal(startMenuEl.hidden, true, `${profile}: second Start click toggles Start Menu closed`);
+		assert.strictEqual(
+			container.querySelector('.w32-start-menu'),
+			startMenuEl,
+			`${profile}: Start Menu DOM node stays cached across open/close cycles`,
+		);
+
+		// Third click reopens the exact same cached DOM node
+		startTrigger.dispatchEvent('click');
+		assert.equal(startMenuEl.hidden, false, `${profile}: Start Menu reopens cleanly`);
+		assert.strictEqual(
+			container.querySelector('.w32-start-menu'),
+			startMenuEl,
+			`${profile}: exact same cached Start Menu DOM node reused`,
+		);
+
+		} finally {
+			renderer.destroy();
+		}
+	}
+});
+
+test('universal program population covers every Windows era from win1 and win31 through win11', () => {
+	assert.ok(UNIVERSAL_WINDOWS_PROGRAMS.length >= 18, 'universal catalog includes full suite of apps and games');
+	const requiredAppIds = [
+		'win2k-notepad',
+		'win2k-calc',
+		'winxp-mspaint',
+		'win2k-sol',
+		'win2k-winmine',
+		'winxp-spider',
+		'winxp-pinball',
+		'win31-skifree',
+		'win2k-taskmgr',
+		'win2k-regedit',
+		'winxp-explorer',
+	];
+
+	for (const era of ['win1', 'win2', 'win30', 'win31', 'winnt31', 'winnt351', 'win95', 'winnt4', 'win98', 'winme', 'win2k', 'winxp', 'win7', 'win81', 'win10', 'win11']) {
+		assert.ok(ALL_WINDOWS_DESKTOP_ERAS.includes(era), `${era} listed in ALL_WINDOWS_DESKTOP_ERAS`);
+		const pop = getUniversalDesktopPopulation(era);
+		assert.equal(pop.programs.length, UNIVERSAL_WINDOWS_PROGRAMS.length, `${era} sees all universal programs`);
+
+		if (era === 'win1' || era === 'win2') {
+			assert.equal(pop.shellMode, 'msdos-executive', `${era} uses MS-DOS Executive launcher`);
+			assert.ok(pop.executiveEntries && pop.executiveEntries.length === UNIVERSAL_WINDOWS_PROGRAMS.length);
+			const appIds = new Set(pop.executiveEntries.map((e) => e.appId));
+			for (const id of requiredAppIds) {
+				assert.ok(appIds.has(id), `${era} MS-DOS Executive includes ${id}`);
+			}
+			assert.ok(pop.executiveEntries.some((e) => e.exeName === 'NOTEPAD.EXE'), `${era} exposes 8.3 NOTEPAD.EXE`);
+			assert.ok(pop.executiveEntries.some((e) => e.exeName === 'SKIFREE.EXE'), `${era} exposes 8.3 SKIFREE.EXE`);
+		} else if (era === 'win30' || era === 'win31' || era === 'winnt31' || era === 'winnt351') {
+			assert.equal(pop.shellMode, 'program-manager', `${era} uses Program Manager groups`);
+			const titles = pop.programManagerGroups.map((g) => g.title);
+			assert.ok(titles.includes('Main') && titles.includes('Accessories') && titles.includes('Games') && titles.includes('Applications'));
+			const groupedAppIds = new Set(pop.programManagerGroups.flatMap((g) => g.items.map((i) => i.appId)));
+			for (const id of requiredAppIds) {
+				assert.ok(groupedAppIds.has(id), `${era} Program Manager includes ${id}`);
+			}
+		} else {
+			assert.equal(pop.shellMode, 'explorer', `${era} uses Explorer desktop`);
+			const desktopAppIds = new Set(pop.desktopIcons.map((i) => i.appId));
+			for (const id of requiredAppIds) {
+				assert.ok(desktopAppIds.has(id), `${era} desktop icons include ${id}`);
+			}
+			const startAppIds = new Set();
+			const walk = (entries) => {
+				for (const e of entries) {
+					if (e.appId) startAppIds.add(e.appId);
+					if (e.children) walk(e.children);
+				}
+			};
+			walk(pop.startMenuPrograms);
+			for (const id of requiredAppIds) {
+				assert.ok(startAppIds.has(id), `${era} Start Menu Programs includes ${id}`);
+			}
+		}
+	}
+});
+
+test('DwmCompositor mounts classic wireframe drag outline on document.body above desktop elements and commits on pointerup', () => {
+	const docListeners = new Map();
+	class MockNode {
+		constructor(tag) {
+			this.tagName = tag.toUpperCase();
+			this.children = [];
+			this.parentNode = null;
+			this.dataset = {};
+			this.attributes = new Map();
+			this.listeners = new Map();
+			this._className = '';
+			this.textContent = '';
+			this.style = {
+				setProperty(k, v) {
+					this[k] = v;
+				},
+				getPropertyValue(k) {
+					return this[k] ?? '';
+				},
+				removeProperty(k) {
+					delete this[k];
+				},
+			};
+			this.classList = {
+				add: (...cls) => {
+					const s = new Set(this._className.split(/\s+/).filter(Boolean));
+					for (const c of cls) s.add(c);
+					this._className = Array.from(s).join(' ');
+				},
+				remove: (...cls) => {
+					const s = new Set(this._className.split(/\s+/).filter(Boolean));
+					for (const c of cls) s.delete(c);
+					this._className = Array.from(s).join(' ');
+				},
+				toggle: (c, f) => {
+					const s = new Set(this._className.split(/\s+/).filter(Boolean));
+					const next = f !== undefined ? Boolean(f) : !s.has(c);
+					if (next) s.add(c);
+					else s.delete(c);
+					this._className = Array.from(s).join(' ');
+					return next;
+				},
+				contains: (c) => this._className.split(/\s+/).filter(Boolean).includes(c),
+			};
+		}
+		get className() {
+			return this._className;
+		}
+		set className(v) {
+			this._className = String(v);
+		}
+		appendChild(node) {
+			if (node.parentNode) node.parentNode.removeChild(node);
+			node.parentNode = this;
+			this.children.push(node);
+			return node;
+		}
+		append(...nodes) {
+			for (const n of nodes) this.appendChild(n);
+		}
+		removeChild(node) {
+			const idx = this.children.indexOf(node);
+			if (idx >= 0) {
+				this.children.splice(idx, 1);
+				node.parentNode = null;
+			}
+			return node;
+		}
+		remove() {
+			if (this.parentNode) this.parentNode.removeChild(this);
+		}
+		setAttribute(k, v) {
+			this.attributes.set(k, String(v));
+		}
+		getAttribute(k) {
+			return this.attributes.get(k) ?? null;
+		}
+		addEventListener(type, fn) {
+			if (!this.listeners.has(type)) this.listeners.set(type, []);
+			this.listeners.get(type).push(fn);
+		}
+		removeEventListener(type, fn) {
+			const list = this.listeners.get(type);
+			if (!list) return;
+			const idx = list.indexOf(fn);
+			if (idx >= 0) list.splice(idx, 1);
+		}
+		dispatchEvent(type, ev = {}) {
+			const event = { type, target: this, stopPropagation() {}, preventDefault() {}, ...ev };
+			for (const fn of this.listeners.get(type) ?? []) fn(event);
+		}
+		getBoundingClientRect() {
+			return { left: 100, top: 80, right: 500, bottom: 380, width: 400, height: 300 };
+		}
+		closest() {
+			return null;
+		}
+		querySelector(sel) {
+			const cls = sel.startsWith('.') ? sel.slice(1) : '';
+			const stack = [...this.children];
+			while (stack.length > 0) {
+				const n = stack.shift();
+				if (cls && n.classList.contains(cls)) return n;
+				stack.unshift(...n.children);
+			}
+			return null;
+		}
+	}
+
+	const body = new MockNode('body');
+	const doc = {
+		body,
+		defaultView: { addEventListener() {}, removeEventListener() {} },
+		createElement(tag) {
+			const el = new MockNode(tag);
+			el.ownerDocument = doc;
+			return el;
+		},
+		addEventListener(type, fn) {
+			if (!docListeners.has(type)) docListeners.set(type, []);
+			docListeners.get(type).push(fn);
+		},
+		removeEventListener(type, fn) {
+			const list = docListeners.get(type);
+			if (!list) return;
+			const idx = list.indexOf(fn);
+			if (idx >= 0) list.splice(idx, 1);
+		},
+		dispatch(type, ev) {
+			for (const fn of [...(docListeners.get(type) ?? [])]) fn(ev);
+		},
+	};
+	const container = doc.createElement('div');
+	body.appendChild(container);
+
+	const prevDoc = globalThis.document;
+	globalThis.document = doc;
+	try {
+		const dwm = new DwmCompositor({ profile: 'classic95', container });
+		const surface = dwm.createWindow({ hwnd: 1, title: 'Program Manager', x: 50, y: 40, width: 400, height: 300 });
+		const titlebar = surface.frameElement.querySelector('.w32-dwm-titlebar');
+		assert.ok(titlebar, 'classic window has titlebar');
+
+		// Start drag on titlebar
+		titlebar.dispatchEvent('pointerdown', { clientX: 120, clientY: 90, button: 0 });
+		doc.dispatch('pointermove', { clientX: 200, clientY: 140 });
+
+		const outline = body.children.find((n) => n.classList.contains('w32-dwm-classic-drag-outline'));
+		assert.ok(outline, 'classic drag outline mounted directly on document.body');
+		assert.equal(outline.style.position, 'fixed', 'outline uses fixed viewport positioning');
+		assert.equal(outline.style.zIndex, '2147483000', 'outline floats above all vibeOS desktop elements');
+		assert.equal(outline.style.pointerEvents, 'none', 'outline does not intercept pointer events');
+		assert.equal(outline.style.left, '180px', 'outline tracks pointer delta in viewport coordinates');
+		assert.equal(outline.style.top, '130px', 'outline tracks vertical pointer delta');
+		assert.equal(surface.x, 50, 'window stays stationary while classic wireframe outline drags');
+
+		// Release commits position and removes outline
+		doc.dispatch('pointerup', { clientX: 200, clientY: 140 });
+		assert.equal(
+			body.children.some((n) => n.classList.contains('w32-dwm-classic-drag-outline')),
+			false,
+			'outline removed from document.body on pointerup',
+		);
+		assert.equal(surface.x, 130, 'window X committed on pointerup');
+		assert.equal(surface.y, 90, 'window Y committed on pointerup');
+	} finally {
+		globalThis.document = prevDoc;
 	}
 });

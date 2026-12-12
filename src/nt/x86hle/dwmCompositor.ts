@@ -1970,6 +1970,8 @@ export class DwmCompositor {
 	private thumbnails = new Map<number, DwmThumbnailRecord>();
 	private nextThumbnailHandle = 0x5000_0001;
 	private nextZIndex = 10;
+	private activeHwnd: number | null = null;
+	private dragOutlineEl: HTMLDivElement | null = null;
 
 	// 60 Hz QPC timing state
 	private startTimeMs: number;
@@ -2149,12 +2151,16 @@ export class DwmCompositor {
 		};
 
 		if (surface.active) {
-			for (const other of this.windows.values()) {
-				other.active = false;
-				if (other.frameElement) {
-					other.frameElement.dataset.active = 'false';
+			if (this.activeHwnd !== null && this.activeHwnd !== surface.hwnd) {
+				const prev = this.windows.get(this.activeHwnd);
+				if (prev) {
+					prev.active = false;
+					if (prev.frameElement) {
+						prev.frameElement.dataset.active = 'false';
+					}
 				}
 			}
+			this.activeHwnd = surface.hwnd;
 		}
 
 		this.windows.set(surface.hwnd, surface);
@@ -2181,6 +2187,20 @@ export class DwmCompositor {
 			return undefined;
 		}
 		Object.assign(surface, patch);
+		if (patch.active === true) {
+			if (this.activeHwnd !== null && this.activeHwnd !== hwnd) {
+				const prev = this.windows.get(this.activeHwnd);
+				if (prev) {
+					prev.active = false;
+					if (prev.frameElement) {
+						prev.frameElement.dataset.active = 'false';
+					}
+				}
+			}
+			this.activeHwnd = hwnd;
+		} else if (patch.active === false && this.activeHwnd === hwnd) {
+			this.activeHwnd = null;
+		}
 		if (patch.glassMargins) {
 			surface.glassMargins = { ...patch.glassMargins };
 		}
@@ -2195,13 +2215,25 @@ export class DwmCompositor {
 		if (!target) {
 			return;
 		}
-		target.zIndex = this.nextZIndex++;
-		for (const win of this.windows.values()) {
-			win.active = win.hwnd === hwnd;
-			if (win.frameElement) {
-				win.frameElement.dataset.active = win.active ? 'true' : 'false';
-				win.frameElement.style.zIndex = String(win.zIndex);
+		if (this.activeHwnd === hwnd && target.active) {
+			this.onWindowFocus?.(hwnd);
+			return;
+		}
+		if (this.activeHwnd !== null && this.activeHwnd !== hwnd) {
+			const prev = this.windows.get(this.activeHwnd);
+			if (prev) {
+				prev.active = false;
+				if (prev.frameElement) {
+					prev.frameElement.dataset.active = 'false';
+				}
 			}
+		}
+		target.active = true;
+		target.zIndex = this.nextZIndex++;
+		this.activeHwnd = hwnd;
+		if (target.frameElement) {
+			target.frameElement.dataset.active = 'true';
+			target.frameElement.style.zIndex = String(target.zIndex);
 		}
 		this.onWindowFocus?.(hwnd);
 	}
@@ -2214,6 +2246,7 @@ export class DwmCompositor {
 		if (this.activePointerHwnd === hwnd && this.activePointerCleanup) {
 			this.activePointerCleanup();
 		}
+		this.hideClassicDragOutline();
 		if (this.snapLayoutsHoverTimer) {
 			clearTimeout(this.snapLayoutsHoverTimer);
 			this.snapLayoutsHoverTimer = null;
@@ -2224,6 +2257,9 @@ export class DwmCompositor {
 		const frame = surface.frameElement;
 		surface.frameElement = null;
 		this.windows.delete(hwnd);
+		if (this.activeHwnd === hwnd) {
+			this.activeHwnd = null;
+		}
 
 		for (const [handle, thumb] of this.thumbnails.entries()) {
 			if (thumb.hwndSource === hwnd || thumb.hwndDestination === hwnd) {
@@ -3543,10 +3579,13 @@ export class DwmCompositor {
 				return;
 			}
 			this.hideSnapLayouts();
+			const useOutline = this.isClassicOutlineProfile(win.styleProfile ?? this.profile);
 			let startX = pe.clientX;
 			let startY = pe.clientY;
 			let origX = win.x;
 			let origY = win.y;
+			let pendingX = win.x;
+			let pendingY = win.y;
 			const preDragBounds: DwmRect = win.preSnapBounds
 				? { ...win.preSnapBounds }
 				: { x: win.x, y: win.y, width: win.width, height: win.height };
@@ -3602,10 +3641,18 @@ export class DwmCompositor {
 					}
 				}
 
-				win.x = origX + (me.clientX - startX);
-				win.y = origY + (me.clientY - startY);
-				frame.style.transform = `translate3d(${Math.round(win.x)}px, ${Math.round(win.y)}px, 0)`;
-				this.onWindowMove?.(hwnd, win.x, win.y);
+				pendingX = origX + (me.clientX - startX);
+				pendingY = origY + (me.clientY - startY);
+				if (useOutline) {
+					const outlineLeft = frameRect.left + (pendingX - origX);
+					const outlineTop = frameRect.top + (pendingY - origY);
+					this.showClassicDragOutline(outlineLeft, outlineTop, frameRect.width || win.width, frameRect.height || win.height);
+				} else {
+					win.x = pendingX;
+					win.y = pendingY;
+					frame.style.transform = `translate3d(${Math.round(win.x)}px, ${Math.round(win.y)}px, 0)`;
+					this.onWindowMove?.(hwnd, win.x, win.y);
+				}
 
 				if (win.resizable && bounds.width > 0 && bounds.height > 0) {
 					const relX = me.clientX - bounds.left;
@@ -3630,7 +3677,14 @@ export class DwmCompositor {
 					this.activePointerHwnd = null;
 				}
 				delete frame.dataset.dragging;
+				this.hideClassicDragOutline();
 				this.hideSnapPreview();
+				if (didDrag && useOutline && this.windows.has(hwnd)) {
+					win.x = pendingX;
+					win.y = pendingY;
+					frame.style.transform = `translate3d(${Math.round(win.x)}px, ${Math.round(win.y)}px, 0)`;
+					this.onWindowMove?.(hwnd, win.x, win.y);
+				}
 				if (didDrag && activeSnapZone && this.windows.has(hwnd)) {
 					if (!win.preSnapBounds) {
 						win.preSnapBounds = preDragBounds;
@@ -3661,6 +3715,7 @@ export class DwmCompositor {
 			}
 			ev.stopPropagation();
 			this.hideSnapLayouts();
+			const useOutline = this.isClassicOutlineProfile(win.styleProfile ?? this.profile);
 			frame.dataset.resizing = 'true';
 			const startX = pe.clientX;
 			const startY = pe.clientY;
@@ -3668,6 +3723,15 @@ export class DwmCompositor {
 			const origY = win.y;
 			const origW = win.width;
 			const origH = win.height;
+			const frameRect =
+				typeof frame.getBoundingClientRect === 'function'
+					? frame.getBoundingClientRect()
+					: { left: origX, top: origY, width: origW, height: origH };
+			let pendingX = origX;
+			let pendingY = origY;
+			let pendingW = origW;
+			let pendingH = origH;
+			let didResize = false;
 			const minW = 160;
 			const minH = 100;
 
@@ -3698,17 +3762,42 @@ export class DwmCompositor {
 					win.preSnapBounds = null;
 					frame.dataset.snapped = 'false';
 				}
-				win.x = nx;
-				win.y = ny;
-				win.width = nw;
-				win.height = nh;
-				frame.style.transform = `translate3d(${Math.round(nx)}px, ${Math.round(ny)}px, 0)`;
-				frame.style.width = `${Math.round(nw)}px`;
-				frame.style.height = `${Math.round(nh)}px`;
-				this.onWindowResize?.(hwnd, nx, ny, nw, nh);
+				didResize = true;
+				pendingX = nx;
+				pendingY = ny;
+				pendingW = nw;
+				pendingH = nh;
+				if (useOutline) {
+					this.showClassicDragOutline(
+						frameRect.left + (nx - origX),
+						frameRect.top + (ny - origY),
+						nw,
+						nh,
+					);
+				} else {
+					win.x = nx;
+					win.y = ny;
+					win.width = nw;
+					win.height = nh;
+					frame.style.transform = `translate3d(${Math.round(nx)}px, ${Math.round(ny)}px, 0)`;
+					frame.style.width = `${Math.round(nw)}px`;
+					frame.style.height = `${Math.round(nh)}px`;
+					this.onWindowResize?.(hwnd, nx, ny, nw, nh);
+				}
 			};
 			const onUp = (): void => {
 				delete frame.dataset.resizing;
+				this.hideClassicDragOutline();
+				if (didResize && useOutline && this.windows.has(hwnd)) {
+					win.x = pendingX;
+					win.y = pendingY;
+					win.width = pendingW;
+					win.height = pendingH;
+					frame.style.transform = `translate3d(${Math.round(pendingX)}px, ${Math.round(pendingY)}px, 0)`;
+					frame.style.width = `${Math.round(pendingW)}px`;
+					frame.style.height = `${Math.round(pendingH)}px`;
+					this.onWindowResize?.(hwnd, pendingX, pendingY, pendingW, pendingH);
+				}
 				this.documentRef?.removeEventListener('pointermove', onMove);
 				this.documentRef?.removeEventListener('pointerup', onUp);
 				this.documentRef?.removeEventListener('pointercancel', onUp);
@@ -3726,5 +3815,38 @@ export class DwmCompositor {
 			this.documentRef?.addEventListener('pointercancel', onUp);
 			this.documentRef?.defaultView?.addEventListener('blur', onUp);
 		});
+	}
+
+	private isClassicOutlineProfile(profile: DwmStyleProfile): boolean {
+		return profile === 'classic95' || profile === 'classic98' || profile === 'classic2k';
+	}
+
+	private showClassicDragOutline(left: number, top: number, width: number, height: number): void {
+		const doc = this.documentRef;
+		if (!doc || !doc.body) return;
+		if (!this.dragOutlineEl) {
+			const outline = doc.createElement('div');
+			outline.className = 'w32-dwm-classic-drag-outline';
+			outline.style.position = 'fixed';
+			outline.style.zIndex = '2147483000';
+			outline.style.pointerEvents = 'none';
+			outline.style.boxSizing = 'border-box';
+			outline.style.border = '3px dotted rgba(255, 255, 255, 0.95)';
+			outline.style.outline = '1px solid rgba(0, 0, 0, 0.85)';
+			outline.style.mixBlendMode = 'difference';
+			doc.body.appendChild(outline);
+			this.dragOutlineEl = outline;
+		}
+		this.dragOutlineEl.style.left = `${Math.round(left)}px`;
+		this.dragOutlineEl.style.top = `${Math.round(top)}px`;
+		this.dragOutlineEl.style.width = `${Math.max(40, Math.round(width))}px`;
+		this.dragOutlineEl.style.height = `${Math.max(24, Math.round(height))}px`;
+	}
+
+	private hideClassicDragOutline(): void {
+		if (this.dragOutlineEl) {
+			this.dragOutlineEl.remove();
+			this.dragOutlineEl = null;
+		}
 	}
 }
