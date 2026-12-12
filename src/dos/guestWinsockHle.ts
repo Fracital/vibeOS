@@ -52,6 +52,7 @@ const SOCKET_ERROR = 0xffffffff;
 const WSAEALREADY = 10037;
 const WSAENOBUFS = 10055;
 const WSAHOST_NOT_FOUND = 11001;
+const WSASYSNOTREADY = 10091;
 const PM_NOREMOVE = 0;
 const QS_ALLINPUT = 0xff;
 const WAIT_OBJECT_0 = 0;
@@ -326,6 +327,7 @@ export class GuestWinsockHle {
 	private readonly walked = new Map<string, number>();
 	private gate: 'unknown' | 'on' | 'off' = 'unknown';
 	private gateMisses = 0;
+	private sysFns: ProcFns | null = null;
 	private user32Armed = false;
 	// set by the engine's yieldThread hook during a call
 	private parkRequested = false;
@@ -368,6 +370,7 @@ export class GuestWinsockHle {
 		this.walked.clear();
 		this.gate = 'unknown';
 		this.gateMisses = 0;
+		this.sysFns = null;
 		this.mine.clear();
 		this.user32Armed = false;
 		this.since = POLL_PENDING;
@@ -428,10 +431,7 @@ export class GuestWinsockHle {
 		const osMajor = verBytes[0] | (verBytes[1] << 8);
 		const cr = this.host.in8 ? this.host.in8(NE2000_ISA_CR) & 0xff : 0xff;
 		const nicStarted = cr !== 0xff && (cr & NE2000_CR_STA) !== 0;
-		// the engine's host hooks (thread parking, message posting) are what makes blocking and
-		// asynchronous calls work; without them a trapped call could not finish
-		const hooks = typeof (Win32NetEngine.prototype as { setHostHooks?: unknown }).setHostHooks === 'function';
-		this.gate = osMajor === 4 && !nicStarted && hooks ? 'on' : 'off';
+		this.gate = osMajor === 4 && !nicStarted ? 'on' : 'off';
 		this.log?.(`guest winsock: ${this.gate} (kernel32 OS version ${osMajor}, NE2000 ${nicStarted ? 'started' : 'idle'})`);
 	}
 
@@ -455,6 +455,7 @@ export class GuestWinsockHle {
 		const mods = walkLoadedModuleList(space, BigInt(ldr + LDR_LOAD_ORDER));
 		this.decideGate(space, mods);
 		if (this.gate !== 'on') return;
+		if (this.sysFns === null) this.fnsFrom(mods, null);
 		const ws2 = mods.find((m) => m.name === 'ws2_32.dll');
 		const user32 = mods.find((m) => m.name === 'user32.dll');
 		const kernel32 = mods.find((m) => m.name === 'kernel32.dll');
@@ -643,6 +644,11 @@ export class GuestWinsockHle {
 	// kernel32 and user32 entry points of the calling process, from its PEB module list
 	private resolveFns(ctx: GuestHleCallContext, proc: GuestProc): ProcFns | null {
 		if (proc.fns !== null) return proc.fns;
+		// kernel32 and user32 sit at the same base in every NT 4.0 process
+		if (this.sysFns !== null) {
+			proc.fns = this.sysFns;
+			return proc.fns;
+		}
 		const cpu = this.cpu16;
 		if (cpu === null) return null;
 		const space = new GuestAddressSpace(this.host, pagingOf(cpu), 4);
@@ -652,6 +658,13 @@ export class GuestWinsockHle {
 		const ldr = u32(space, proc.peb + PEB_LDR);
 		if (ldr <= 0) return null;
 		const mods = walkLoadedModuleList(space, BigInt(ldr + LDR_LOAD_ORDER));
+		return this.fnsFrom(mods, proc);
+	}
+
+	// The entry points from one process's module list; cached for every process once kernel32 and
+	// user32 are both there. The early PEB walk of a starting process can come back empty (loader
+	// data not paged in), so the cache from any earlier scan is what most calls use.
+	private fnsFrom(mods: GuestModule[], proc: GuestProc | null): ProcFns | null {
 		const at = (mod: string, name: string): number => {
 			const m = mods.find((x) => x.name === mod);
 			const e = m?.image.exports.get(name);
@@ -667,7 +680,10 @@ export class GuestWinsockHle {
 		};
 		if (fns.sleep === 0 || fns.virtualAlloc === 0) return null;
 		// user32 may load after the first Winsock call; resolve again until it is there
-		if (fns.postMessageA !== 0) proc.fns = fns;
+		if (fns.postMessageA !== 0) {
+			this.sysFns ??= fns;
+			if (proc !== null) proc.fns = fns;
+		}
 		return fns;
 	}
 
@@ -792,8 +808,11 @@ export class GuestWinsockHle {
 		}
 		const fns = this.resolveFns(ctx, proc);
 		if (fns === null) {
-			// the poll's CPU is not in this process yet (another CPU took the call): run it again
-			return 'retry';
+			// kernel32 not found yet: fail the call (a retry here would spin this thread at the
+			// trap without guest time passing)
+			ctx.writeU32((Number(ctx.cpu.fsBase()) + TEB_LAST_ERROR) >>> 0, WSASYSNOTREADY);
+			ctx.ret(SOCKET_ERROR);
+			return 'return';
 		}
 		const posted = this.flushPost(ctx, proc, id.tid, fns);
 		if (posted !== null) return posted;
@@ -809,7 +828,10 @@ export class GuestWinsockHle {
 
 	private park(ctx: GuestHleCallContext, proc: GuestProc, tid: number, resume: Resume, ms: number): GuestHleResult {
 		const fns = proc.fns ?? this.resolveFns(ctx, proc);
-		if (fns === null) return 'retry';
+		if (fns === null) {
+			ctx.ret(SOCKET_ERROR);
+			return 'return';
+		}
 		this.stats.parks++;
 		return this.inject(ctx, proc, tid, fns.sleep, [ms], resume);
 	}

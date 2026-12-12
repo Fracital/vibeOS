@@ -265,3 +265,18 @@ test('fetchForGuest: http is upgraded to https, falls back to http, and Google g
 		'Google answers old UAs with an upgrade notice'
 	);
 });
+
+test('pre-CSS browsers: IE 2 gets <style> blocks removed, IE 4 keeps them', () => {
+	assert.equal(rp.isPreCssUserAgent(IE2_NT), true);
+	assert.equal(rp.isPreCssUserAgent('Mozilla/1.22 (compatible; MSIE 2.0d; Windows NT)'), true);
+	assert.equal(rp.isPreCssUserAgent(IE4), false);
+	assert.equal(rp.isPreCssUserAgent('Mozilla/3.01 (Win95; I)'), true);
+	assert.equal(rp.isPreCssUserAgent('Mozilla/4.08 [en] (Win98; I)'), false);
+	const html = '<html><head><style>body{font:16px system-ui}</style></head><body>Example</body></html>';
+	const resp = { status: 200, statusText: 'OK', headers: { 'content-type': 'text/html; charset=utf-8' }, body: enc(html) };
+	const ie2 = latin1(rp.transformResponse(resp, { requestUrl: 'http://example.com/', retro: true, preCss: true }).body);
+	assert.ok(!ie2.includes('system-ui'));
+	assert.ok(ie2.includes('Example'));
+	const ie4 = latin1(rp.transformResponse(resp, { requestUrl: 'http://example.com/', retro: true }).body);
+	assert.ok(ie4.includes('system-ui'));
+});

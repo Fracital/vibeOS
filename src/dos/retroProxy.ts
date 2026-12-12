@@ -42,6 +42,16 @@ export function isRetroUserAgent(ua: string | undefined): boolean {
 	return false;
 }
 
+// Browsers from before CSS (Internet Explorer 2, Netscape 1 to 3, Mosaic) print the text of a
+// <style> block as page content.
+export function isPreCssUserAgent(ua: string | undefined): boolean {
+	if (!ua) return true;
+	const m = /MSIE (\d+)\./.exec(ua);
+	if (m) return Number(m[1]) < 3;
+	if (/Mosaic|NCSA|Cello|Lynx/i.test(ua)) return true;
+	return /^Mozilla\/[1-3]\./.test(ua) && !/compatible|Gecko|AppleWebKit|Opera/.test(ua);
+}
+
 export function upgradeToHttps(url: string): string {
 	return /^http:\/\//i.test(url) ? 'https://' + url.slice(7) : url;
 }
@@ -307,8 +317,9 @@ function encodeLatin1(text: string): Uint8Array {
 
 // Removes markup old browsers render as garbage or that pops script error dialogs, and makes
 // noscript fallbacks visible since scripts no longer run.
-export function downgradeHtml(html: string): string {
+export function downgradeHtml(html: string, preCss = false): string {
 	let s = html;
+	if (preCss) s = s.replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '');
 	s = s.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '');
 	s = s.replace(/<script\b[^>]*\/>/gi, '');
 	s = s.replace(/<template\b[^>]*>[\s\S]*?<\/template\s*>/gi, '');
@@ -355,6 +366,8 @@ export interface RetroTransformOptions {
 	requestUrl: string;
 	finalUrl?: string;
 	retro: boolean;
+	// the client predates CSS: <style> blocks are removed
+	preCss?: boolean;
 }
 
 // Rewrites response headers and body for the guest browser.
@@ -396,7 +409,7 @@ export function transformResponse(resp: RetroFetchResponse, opts: RetroTransform
 
 	text = rewriteHttpsLinks(text);
 	if (kind === 'html' && opts.retro) {
-		text = downgradeHtml(text);
+		text = downgradeHtml(text, opts.preCss === true);
 		const base = opts.finalUrl && opts.finalUrl !== opts.requestUrl ? rewriteHttpsUrl(opts.finalUrl) : null;
 		if (base) text = injectBaseHref(text, base);
 	}
@@ -504,5 +517,6 @@ export async function fetchForGuest(req: RetroFetchRequest, fetcher: RetroFetche
 		requestUrl: req.url,
 		finalUrl: rewriteHttpsUrl(finalUrl) === req.url ? req.url : finalUrl,
 		retro,
+		preCss: retro && isPreCssUserAgent(clientUa),
 	});
 }
