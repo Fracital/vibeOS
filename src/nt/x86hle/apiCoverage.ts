@@ -21,6 +21,7 @@ import './coverageShell32';
 import './coverageGdiMeta';
 import './coverageAtl';
 import './coverageForwards';
+import './coverageSechost';
 import './coverageWin9xThunks';
 import './coverageX64Unwind';
 import './coverageShellOrdinals';
