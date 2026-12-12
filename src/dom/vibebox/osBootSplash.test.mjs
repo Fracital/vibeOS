@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
 
 const {
 	detectWindowsBootSplashKind,
@@ -10,6 +20,7 @@ const {
 	isNormalNtBootText,
 	createWindowsBootSplash,
 } = await import('./osBootSplash.ts');
+const { getBugcheckEra, mapBootErrorToBugcheck } = await import('./windowsBugcheck.ts');
 
 function makeFrame(width, height, r, g, b) {
 	const rgba = new Uint8ClampedArray(width * height * 4);
@@ -250,6 +261,200 @@ test('createWindowsBootSplash creates non-BSOD splashes with pointer-events none
 					assert.equal(img.loading, 'eager', `${kind} img must preload eagerly`);
 				}
 			}
+			ctrl.dispose();
+		}
+	} finally {
+		globalThis.document = prevDoc;
+		globalThis.window = prevWin;
+	}
+});
+
+test('mapBootErrorToBugcheck maps real boot, restore, memory, worker and explicit STOP errors', () => {
+	const diskErr = mapBootErrorToBugcheck('Boot error: HTTP 404 loading winxp.vpack disk image');
+	assert.equal(diskErr.stopCodeName, 'INACCESSIBLE_BOOT_DEVICE');
+	assert.equal(diskErr.stopCodeHex, '0x0000007B');
+	assert.equal(diskErr.detail, 'HTTP 404 loading winxp.vpack disk image');
+
+	const restoreErr = mapBootErrorToBugcheck('Restore failed: VDS1 snapshot checksum mismatch');
+	assert.equal(restoreErr.stopCodeName, 'KERNEL_DATA_INPAGE_ERROR');
+	assert.equal(restoreErr.stopCodeHex, '0x0000007A');
+
+	const oomErr = mapBootErrorToBugcheck('WebAssembly.Memory allocation failed: out of memory');
+	assert.equal(oomErr.stopCodeName, 'MEMORY_MANAGEMENT');
+	assert.equal(oomErr.stopCodeHex, '0x0000001A');
+
+	const wasmErr = mapBootErrorToBugcheck('WASM worker panic: unreachable instruction');
+	assert.equal(wasmErr.stopCodeName, 'KMODE_EXCEPTION_NOT_HANDLED');
+	assert.equal(wasmErr.stopCodeHex, '0x0000001E');
+
+	const timeoutErr = mapBootErrorToBugcheck('Boot watchdog timed out waiting for worker');
+	assert.equal(timeoutErr.stopCodeName, 'CLOCK_WATCHDOG_TIMEOUT');
+	assert.equal(timeoutErr.stopCodeHex, '0x00000101');
+
+	const explicitErr = mapBootErrorToBugcheck('Guest crashed with CRITICAL_PROCESS_DIED in lsass.exe');
+	assert.equal(explicitErr.stopCodeName, 'CRITICAL_PROCESS_DIED');
+	assert.equal(explicitErr.stopCodeHex, '0x000000EF');
+});
+
+test('osBootSplash.setError renders era-accurate Windows BugCheck screens for all 16 editions', () => {
+	const prevDoc = globalThis.document;
+	const prevWin = globalThis.window;
+
+	const makeEl = (tag) => {
+		const attrs = new Map();
+		const el = {
+			tagName: tag.toUpperCase(),
+			className: '',
+			hidden: false,
+			textContent: '',
+			style: {},
+			children: [],
+			classList: { toggle() {} },
+			setAttribute(name, value) {
+				attrs.set(name, String(value));
+			},
+			getAttribute(name) {
+				return attrs.get(name) ?? null;
+			},
+			append(...nodes) {
+				this.children.push(...nodes);
+			},
+			appendChild(node) {
+				this.children.push(node);
+				return node;
+			},
+			replaceChildren(...nodes) {
+				this.children = [...nodes];
+			},
+			remove() {},
+			getContext() {
+				return null;
+			},
+			clientWidth: 640,
+			clientHeight: 480,
+		};
+		return el;
+	};
+
+	globalThis.document = {
+		createElement: makeEl,
+		createElementNS: (_ns, tag) => makeEl(tag),
+	};
+	globalThis.window = {
+		devicePixelRatio: 1,
+		setTimeout: () => 1,
+		clearTimeout: () => {},
+	};
+
+	const collectText = (node) => {
+		if (!node) return '';
+		const parts = [];
+		if (node.textContent) parts.push(node.textContent);
+		for (const c of node.children ?? []) {
+			const t = collectText(c);
+			if (t) parts.push(t);
+		}
+		return parts.join('\n');
+	};
+
+	const findByTag = (node, tag, out = []) => {
+		if (!node) return out;
+		if (node.tagName === tag) out.push(node);
+		for (const c of node.children ?? []) findByTag(c, tag, out);
+		return out;
+	};
+
+	try {
+		const expectedEras = [
+			['win1', 'win9x'],
+			['win2', 'win9x'],
+			['win30', 'win9x'],
+			['win31', 'win9x'],
+			['win95', 'win9x'],
+			['win98', 'win9x'],
+			['winme', 'win9x'],
+			['winnt31', 'winnt'],
+			['winnt35', 'winnt'],
+			['winnt4', 'winnt'],
+			['win2k', 'win2k'],
+			['winxp', 'winxp'],
+			['win7', 'winxp'],
+			['win81', 'win81'],
+			['win10', 'win10'],
+			['win11', 'win11'],
+		];
+
+		const sampleError = 'Boot error: Failed to fetch boot disk image (HTTP 404)';
+
+		for (const [kind, expectedEra] of expectedEras) {
+			assert.equal(getBugcheckEra(kind), expectedEra, `era for ${kind}`);
+			const ctrl = createWindowsBootSplash(kind);
+			ctrl.setError(sampleError);
+
+			assert.equal(ctrl.isVisible(), true, `${kind} splash becomes visible on error`);
+			assert.equal(ctrl.element.hidden, false, `${kind} root unhidden on error`);
+			const stage = ctrl.element.children[0];
+			const errorEl = ctrl.element.children[1];
+			assert.equal(stage.hidden, true, `${kind} normal splash stage hidden during BugCheck`);
+			assert.equal(errorEl.hidden, false, `${kind} error container visible`);
+			assert.equal(errorEl.children.length, 1, `${kind} renders one BugCheck root`);
+
+			const bsodRoot = errorEl.children[0];
+			assert.equal(bsodRoot.getAttribute('data-era'), expectedEra, `${kind} data-era`);
+			assert.equal(bsodRoot.getAttribute('data-kind'), kind, `${kind} data-kind`);
+			assert.equal(bsodRoot.getAttribute('data-stop-code'), 'INACCESSIBLE_BOOT_DEVICE', `${kind} stop code`);
+			assert.equal(bsodRoot.getAttribute('data-stop-hex'), '0x0000007B', `${kind} stop hex`);
+
+			const fullText = collectText(bsodRoot);
+			assert.ok(fullText.includes('Failed to fetch boot disk image (HTTP 404)'), `${kind} includes error detail`);
+			assert.ok(fullText.includes('INACCESSIBLE_BOOT_DEVICE'), `${kind} includes symbolic stop code`);
+			assert.equal(isFatalBsodText(fullText), true, `${kind} BugCheck text matches isFatalBsodText`);
+
+			const svgs = findByTag(bsodRoot, 'SVG');
+			if (expectedEra === 'win9x') {
+				assert.ok(fullText.includes('Windows'), `${kind} has Windows badge`);
+				assert.ok(fullText.includes('A fatal exception 0E has occurred at 0028:'), `${kind} has fatal exception line`);
+				assert.ok(fullText.includes('Press any key to continue'), `${kind} has continue prompt`);
+				assert.equal(svgs.length, 0, `${kind} has no QR SVG`);
+			} else if (expectedEra === 'winnt') {
+				assert.ok(fullText.includes('*** STOP: 0x0000007B'), `${kind} has NT STOP header`);
+				assert.ok(fullText.includes('CPUID:GenuineIntel'), `${kind} has CPUID line`);
+				assert.ok(fullText.includes('ntoskrnl.exe') && fullText.includes('hal.dll') && fullText.includes('atapi.sys'), `${kind} has driver table`);
+				assert.equal(svgs.length, 0, `${kind} has no QR SVG`);
+			} else if (expectedEra === 'win2k') {
+				assert.ok(fullText.includes('*** STOP: 0x0000007B'), `${kind} has Win2k STOP header`);
+				assert.ok(fullText.includes('Beginning dump of physical memory'), `${kind} has Win2k dump line`);
+				assert.equal(svgs.length, 0, `${kind} has no QR SVG`);
+			} else if (expectedEra === 'winxp') {
+				assert.ok(fullText.includes('A problem has been detected and Windows has been shut down'), `${kind} has XP/7 headline`);
+				assert.ok(fullText.includes('Technical information:'), `${kind} has Technical information`);
+				assert.ok(fullText.includes('*** STOP: 0x0000007B'), `${kind} has XP/7 STOP hex`);
+				assert.ok(fullText.includes('Collecting data for crash dump ...'), `${kind} has crash dump line`);
+				assert.equal(svgs.length, 0, `${kind} has no QR SVG`);
+			} else if (expectedEra === 'win81') {
+				assert.ok(fullText.includes(':('), `${kind} has sad emoticon`);
+				assert.ok(fullText.includes('Your PC ran into a problem and needs to restart.'), `${kind} has Win8.1 headline`);
+				assert.ok(fullText.includes('search online later for this error: INACCESSIBLE_BOOT_DEVICE'), `${kind} has Win8.1 search text`);
+				assert.equal(svgs.length, 0, `${kind} has no QR code (authentic Win8.1)`);
+			} else if (expectedEra === 'win10') {
+				assert.ok(fullText.includes(':('), `${kind} has sad emoticon`);
+				assert.ok(fullText.includes('Your PC ran into a problem and needs to restart.'), `${kind} has Win10 headline`);
+				assert.ok(fullText.includes('Stop code: INACCESSIBLE_BOOT_DEVICE'), `${kind} has Win10 stop code`);
+				assert.ok(fullText.includes('What failed: Failed to fetch boot disk image (HTTP 404)'), `${kind} has Win10 What failed`);
+				assert.equal(svgs.length, 1, `${kind} renders crisp SVG QR code`);
+			} else if (expectedEra === 'win11') {
+				assert.ok(fullText.includes(':('), `${kind} has sad emoticon`);
+				assert.ok(fullText.includes('Your device ran into a problem and needs to restart.'), `${kind} has Win11 headline`);
+				assert.ok(fullText.includes('Stop code: INACCESSIBLE_BOOT_DEVICE'), `${kind} has Win11 stop code`);
+				assert.ok(fullText.includes('What failed: Failed to fetch boot disk image (HTTP 404)'), `${kind} has Win11 What failed`);
+				assert.equal(svgs.length, 1, `${kind} renders crisp SVG QR code`);
+			}
+
+			// Clearing the error restores the normal splash stage
+			ctrl.setError('');
+			assert.equal(errorEl.hidden, true, `${kind} hides error container when cleared`);
+			assert.equal(stage.hidden, false, `${kind} restores normal splash stage when cleared`);
+
 			ctrl.dispose();
 		}
 	} finally {

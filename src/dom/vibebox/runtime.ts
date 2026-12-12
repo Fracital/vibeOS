@@ -906,6 +906,20 @@ export function launchVmRuntime(
 	);
 	const defaultWinWidth = Math.max(420, Math.round(initGuestW * initFitScale) + initChromeW);
 	const defaultWinHeight = Math.max(320, Math.round(initGuestH * initFitScale) + initChromeH - 20);
+	// Center inside the desktop workarea with a +28px cascade when multiple VM windows are open.
+	const initOuterW = Math.min(defaultWinWidth, initWork.width);
+	const initOuterH = Math.min(defaultWinHeight + 20, initWork.height);
+	const cascadeOffset = (runtimeWindows.size % 6) * 28;
+	const maxInitX = initWork.left + Math.max(0, initWork.width - initOuterW);
+	const maxInitY = initWork.top + Math.max(0, initWork.height - initOuterH);
+	const initX = Math.max(
+		initWork.left,
+		Math.min(maxInitX, initWork.left + Math.round((initWork.width - initOuterW) / 2) + cascadeOffset)
+	);
+	const initY = Math.max(
+		initWork.top,
+		Math.min(maxInitY, initWork.top + Math.round((initWork.height - initOuterH) / 2) + cascadeOffset)
+	);
 
 	const win = api.openWindow({
 		title: `${cleanVmDisplayName(vm.name)} [Running] - vibeBox`,
@@ -915,11 +929,14 @@ export function launchVmRuntime(
 		height: defaultWinHeight,
 		minWidth: 420,
 		minHeight: 320,
+		position: 'center',
+		x: initX,
+		y: initY,
 		resizable: true,
 		beforeClose: () => {
 			if (allowClose) return true;
 			const st = vibeBoxStore.getState(vmId);
-			if (st === 'running' || st === 'paused') {
+			if (st === 'running' || st === 'paused' || session.isRunning() || session.isPaused()) {
 				requestCloseDialog?.();
 				return false;
 			}
@@ -1868,16 +1885,14 @@ export function launchVmRuntime(
 
 			// Real VirtualBox dims/desaturates the guest screen when paused or while Close Virtual Machine dialog is open
 			const syncPauseOverlay = (): void => {
-				if (closeDialogOpen) {
-					screenEl.style.filter = 'grayscale(100%) brightness(0.65)';
-					biosOverlay.style.filter = 'grayscale(100%) brightness(0.65)';
-				} else if (session.isPaused()) {
-					screenEl.style.filter = 'grayscale(1)';
-					biosOverlay.style.filter = '';
-				} else {
-					screenEl.style.filter = '';
-					biosOverlay.style.filter = '';
-				}
+				const paused = !closeDialogOpen && session.isPaused();
+				screenEl.style.filter = '';
+				biosOverlay.style.filter = '';
+				screenEl.classList.toggle('vibebox-close-dimmed', closeDialogOpen);
+				screenEl.classList.toggle('vibebox-paused-dimmed', paused);
+				biosOverlay.classList.toggle('vibebox-close-dimmed', closeDialogOpen);
+				restoreOverlay.classList.toggle('vibebox-close-dimmed', closeDialogOpen);
+				osBootSplash?.element.classList.toggle('vibebox-close-dimmed', closeDialogOpen);
 			};
 
 			// Authentic VirtualBox 7.x UIMiniToolBar for Full-screen and Seamless Modes
@@ -3753,12 +3768,15 @@ export function launchVmRuntime(
 				const latestSnap = snaps.length > 0 ? snaps[snaps.length - 1] : null;
 
 				closeDialogOpen = true;
+				const wasPausedBeforeClose = session.isPaused();
 				pausedByCloseDialog = false;
-				if (session.isRunning() && !session.isPaused()) {
-					session.pause();
+				if (!wasPausedBeforeClose) {
+					void session.pause();
 					pausedByCloseDialog = true;
-					updateWindowTitle();
 				}
+				showStatus('Paused');
+				updateWindowTitle();
+				syncLeds();
 				syncPauseOverlay();
 
 				closeDialogWin = openRuntimeDialogWindow({
@@ -3875,20 +3893,26 @@ export function launchVmRuntime(
 							okBtn.disabled = true;
 							void (async () => {
 								if (selected === 'save') {
+									closeDialogOpen = false;
+									syncPauseOverlay();
 									const saved = await performSaveStateAndClose();
 									if (!saved) {
+										closeDialogOpen = true;
+										syncPauseOverlay();
 										okBtn.disabled = false;
 									}
 									return;
 								}
 
 								if (selected === 'acpi') {
-									if (pausedByCloseDialog && session.isPaused()) {
-										pausedByCloseDialog = false;
+									closeDialogOpen = false;
+									pausedByCloseDialog = false;
+									if (session.isPaused()) {
 										session.resume();
-										updateWindowTitle();
-										syncPauseOverlay();
 									}
+									updateWindowTitle();
+									syncLeds();
+									syncPauseOverlay();
 									w.close();
 									triggerAcpiShutdown(true);
 									return;
@@ -3903,6 +3927,8 @@ export function launchVmRuntime(
 								}
 
 								pausedByCloseDialog = false;
+								closeDialogOpen = false;
+								syncPauseOverlay();
 								allowClose = true;
 								w.close();
 								windowHandle.close();
@@ -3922,15 +3948,16 @@ export function launchVmRuntime(
 							rootClass: 'vibebox-close-window',
 							onCleanup: () => {
 								if (closeDialogWin === w) closeDialogWin = null;
-								if (pausedByCloseDialog && !allowClose && !closed && session.isPaused()) {
-									session.resume();
-									updateWindowTitle();
-								}
+								const shouldResume = !wasPausedBeforeClose && pausedByCloseDialog && !allowClose && !closed;
 								pausedByCloseDialog = false;
-								if (closeDialogOpen) {
-									closeDialogOpen = false;
-									syncPauseOverlay();
+								closeDialogOpen = false;
+								if (shouldResume && session.isPaused()) {
+									session.resume();
+									showStatus(osBootSplash?.isVisible() ? bootProgressStatusText : 'Running');
+									updateWindowTitle();
+									syncLeds();
 								}
+								syncPauseOverlay();
 							},
 						};
 					},
@@ -5151,6 +5178,18 @@ export function launchVmRuntime(
 				syncLeds();
 			}, 1000);
 
+			const showWindowsBootBugcheck = (errorText: string): boolean => {
+				if (!osBootSplash) return false;
+				hideRestoreOverlay();
+				stopOsSplashRevealTimer();
+				syncBootTelemetry(false);
+				splashPhase = 'hidden';
+				biosOverlay.hidden = true;
+				osBootSplash.setError(errorText);
+				syncPauseOverlay();
+				return true;
+			};
+
 			// Session lifecycle
 			const startSession = async (cold = false): Promise<void> => {
 				const isRestoringSaved =
@@ -5170,6 +5209,7 @@ export function launchVmRuntime(
 				requestAnimationFrame(() => {
 					if (!closed) focusVmDisplay();
 				});
+				try {
 				await session.start(
 					screenEl,
 					{
@@ -5222,13 +5262,20 @@ export function launchVmRuntime(
 									})
 									.catch((err) => {
 										if (!closed) {
-											showStatus(`Restore failed: ${err instanceof Error ? err.message : String(err)}`);
-											maybeDismissSplash();
+											const msg = err instanceof Error ? err.message : String(err);
+											showStatus(`Restore failed: ${msg}`);
+											if (!showWindowsBootBugcheck(`Restore failed: ${msg}`)) {
+												maybeDismissSplash();
+											}
 										}
 									});
 							} else {
 								showStatus(osBootSplash?.isVisible() ? bootProgressStatusText : 'Running');
 								maybeDismissSplash();
+							}
+							if (closeDialogOpen && !session.isPaused()) {
+								void session.pause();
+								pausedByCloseDialog = true;
 							}
 							updateWindowTitle();
 							syncPauseOverlay();
@@ -5242,18 +5289,14 @@ export function launchVmRuntime(
 						onError: (msg) => {
 							if (closed) return;
 							splashErrorText = `Boot error: ${msg}`;
-							if (restoreOverlayActive) {
-								hideRestoreOverlay();
-								biosOverlay.hidden = false;
-								renderBiosCanvas();
-							} else if (osBootSplash?.isVisible()) {
-								if (emulatorReady && session.isRunning()) {
-									dismissOsSplashImmediate();
-								} else {
-									osBootSplash.setError(splashErrorText);
+							if (!showWindowsBootBugcheck(msg)) {
+								if (restoreOverlayActive) {
+									hideRestoreOverlay();
+									biosOverlay.hidden = false;
+									renderBiosCanvas();
+								} else if (splashPhase === 'splash') {
+									renderBiosCanvas();
 								}
-							} else if (splashPhase === 'splash') {
-								renderBiosCanvas();
 							}
 							showStatus(`Error: ${msg}`);
 							updateWindowTitle();
@@ -5330,6 +5373,16 @@ export function launchVmRuntime(
 					},
 					{ cold }
 				);
+				} catch (err) {
+					if (closed) return;
+					const msg = err instanceof Error ? err.message : String(err);
+					splashErrorText = `Boot error: ${msg}`;
+					if (!showWindowsBootBugcheck(msg) && splashPhase === 'splash') {
+						renderBiosCanvas();
+					}
+					showStatus(`Error: ${msg}`);
+					updateWindowTitle();
+				}
 			};
 
 			let unsubSessionGpu: (() => void) | null = null;

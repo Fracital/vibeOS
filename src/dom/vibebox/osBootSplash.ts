@@ -5,6 +5,8 @@
 // bitmaps taken from the guest disks and match framebuffer captures of those guests pixel
 // for pixel (see buildBootScreen). They run on the page clock, independent of VM worker load.
 
+import { renderWindowsBugcheck } from './windowsBugcheck';
+
 export type WindowsBootSplashKind =
 	| 'win1'
 	| 'win2'
@@ -925,6 +927,18 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 
 	let visible = false;
 
+	const clearErrorNode = (): void => {
+		if (typeof errorEl.replaceChildren === 'function') {
+			errorEl.replaceChildren();
+		} else {
+			errorEl.textContent = '';
+			const kids = (errorEl as unknown as { children?: unknown[] }).children;
+			if (Array.isArray(kids)) {
+				kids.length = 0;
+			}
+		}
+	};
+
 	const hideNow = (): void => {
 		built.stopAnim?.();
 		visible = false;
@@ -936,8 +950,9 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 		element,
 		show(_statusText?: string): void {
 			visible = true;
+			built.node.hidden = false;
 			errorEl.hidden = true;
-			errorEl.textContent = '';
+			clearErrorNode();
 			element.hidden = false;
 			built.startAnim?.();
 		},
@@ -945,8 +960,18 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 			// Keep splash 1:1 with real Windows (no CLI status text).
 		},
 		setError(errorText: string): void {
-			errorEl.textContent = errorText;
-			errorEl.hidden = !errorText;
+			clearErrorNode();
+			if (!errorText) {
+				errorEl.hidden = true;
+				built.node.hidden = false;
+				return;
+			}
+			built.stopAnim?.();
+			built.node.hidden = true;
+			errorEl.appendChild(renderWindowsBugcheck(kind, errorText));
+			errorEl.hidden = false;
+			element.hidden = false;
+			visible = true;
 		},
 		fadeOutAndHide(): void {
 			// Crisp instant cut like real hardware, no invented fade transition.
