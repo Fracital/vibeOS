@@ -32,11 +32,26 @@ export class SerialMouse implements IoPortHandler {
 
 	private lastButtons = 0;
 	private initEpoch = 0;
+	private mouseAttached: boolean;
 	private readonly frac = new SubpixelDeltaAccumulator();
 
-	constructor(basePort = 0x3F8, irq = 4) {
+	constructor(basePort = 0x3F8, irq = 4, mouseAttached = true) {
 		this.basePort = basePort & 0xFFFF;
 		this.irq = irq;
+		this.mouseAttached = mouseAttached;
+	}
+
+	setMouseAttached(attached: boolean): void {
+		this.mouseAttached = attached;
+		if (!attached) {
+			this.rxQueue.length = 0;
+			this.frac.reset();
+			this.updateIrq();
+		}
+	}
+
+	isMouseAttached(): boolean {
+		return this.mouseAttached;
 	}
 
 	attachToMemory(memory: DosMemory): void {
@@ -70,7 +85,7 @@ export class SerialMouse implements IoPortHandler {
 	}
 
 	isListening(): boolean {
-		return (this.ier & 0x01) !== 0;
+		return this.mouseAttached && (this.ier & 0x01) !== 0;
 	}
 
 	hasPendingPacket(): boolean {
@@ -118,6 +133,7 @@ export class SerialMouse implements IoPortHandler {
 		buttons: number,
 		maxStep = MAX_UNACCEL_MOUSE_STEP,
 	): void {
+		if (!this.mouseAttached) return;
 		const prevButtons = this.lastButtons;
 		const btn = buttons & 0x03;
 		const { dx: ix, dy: iy } = this.frac.add(dx, dy);
@@ -190,7 +206,7 @@ export class SerialMouse implements IoPortHandler {
 				// LSR: THR empty (0x20), Transmitter empty (0x40), Data Ready (0x01)
 				return 0x60 | (this.rxQueue.length > 0 ? 0x01 : 0x00);
 			case 6: {
-				// MSR: reflect MCR in loopback mode, otherwise CTS + DSR asserted
+				// MSR: reflect MCR in loopback mode, otherwise CTS + DSR asserted only when a mouse is attached
 				if (this.mcr & 0x10) {
 					return (
 						((this.mcr & 0x02) ? 0x10 : 0) |
@@ -199,7 +215,7 @@ export class SerialMouse implements IoPortHandler {
 						((this.mcr & 0x08) ? 0x80 : 0)
 					);
 				}
-				return 0x30;
+				return this.mouseAttached ? 0x30 : 0x00;
 			}
 			case 7:
 				return this.scr;
@@ -255,7 +271,7 @@ export class SerialMouse implements IoPortHandler {
 				const nowPowered = (this.mcr & 0x03) === 0x03;
 				const rtsRose = (prevMcr & 0x02) === 0 && (this.mcr & 0x02) !== 0;
 				// Microsoft Serial Mouse emits 'M' (0x4D) when RTS/DTR transitions low->high
-				if ((!wasPowered && nowPowered) || rtsRose) {
+				if (this.mouseAttached && ((!wasPowered && nowPowered) || rtsRose)) {
 					this.rxQueue.length = 0;
 					this.frac.reset();
 					this.initEpoch++;

@@ -483,6 +483,8 @@ export type VibeDosWorkerHostMessage =
 		splashHold?: WindowsBootSplashKind | null;
 		// guest kernel HLE (guestKernelHle.ts, win32kHle.ts) on for this VM
 		guestKernelHle?: boolean;
+		// COM1 Microsoft Serial Mouse PnP device attached (false on NT-family/modern OSes)
+		serialMouseEnabled?: boolean;
 	}
 	// the page shows (kind) or removed (null) its Windows boot splash over the VM
 	| { type: 'splash-hold'; kind: WindowsBootSplashKind | null }
@@ -680,6 +682,8 @@ export class VibeDosDedicatedWorker {
 	private lastNicIrq: number | undefined;
 	private lastCpuidMaxBasicLeaf: number | undefined;
 	private lastGuestKernelHle = false;
+	private lastSerialMouseEnabled: boolean | undefined;
+	private pendingDisplayResize: { width: number; height: number } | null = null;
 	private remoteHdaDevice: ChunkedRemoteIdeBlockDevice | null = null;
 
 	private cyclesPerSlice = DEFAULT_CYCLES_PER_SLICE;
@@ -865,8 +869,11 @@ export class VibeDosDedicatedWorker {
 			}
 
 			case 'request-display-resize': {
-				if (!this.machine) return;
-				this.machine.requestDisplayResize(msg.width, msg.height);
+				if (!Number.isFinite(msg.width) || !Number.isFinite(msg.height) || msg.width <= 0 || msg.height <= 0) {
+					return;
+				}
+				this.pendingDisplayResize = { width: msg.width, height: msg.height };
+				this.flushPendingDisplayResize();
 				return;
 			}
 
@@ -939,6 +946,7 @@ export class VibeDosDedicatedWorker {
 					cpuidMaxBasicLeaf: this.lastCpuidMaxBasicLeaf,
 					splashHold: this.splashHoldKind,
 					guestKernelHle: this.lastGuestKernelHle,
+					serialMouseEnabled: this.lastSerialMouseEnabled,
 				});
 				return;
 			}
@@ -1285,6 +1293,7 @@ export class VibeDosDedicatedWorker {
 		this.running = false;
 		this.paused = false;
 		this.bootTurboEnded = false;
+		this.pendingDisplayResize = null;
 		this.setSplashHold(msg.splashHold ?? null);
 
 		this.lastDiskBytes = msg.diskBytes ?? null;
@@ -1347,6 +1356,15 @@ export class VibeDosDedicatedWorker {
 		this.lastCpuidMaxBasicLeaf = cpuidMaxBasicLeaf;
 		const guestKernelHle = msg.guestKernelHle === true;
 		this.lastGuestKernelHle = guestKernelHle;
+		// Disable COM1 Microsoft Serial Mouse PnP on NT-family and modern OSes that use PS/2,
+		// VMMouse, or USB tablet input; otherwise serenum/sermouse triggers "New Hardware Found:
+		// Microsoft Serial Mouse" and "Insert Disk" popups on boot (e.g. Windows NT 4.0).
+		const serialMouseEnabled =
+			msg.serialMouseEnabled ??
+			!/winnt(?:31|35|4)|win2k|winxp|xp\.img|win7|tiny7|win81|tiny81|win10|tiny10|win11|tiny11|reactos/i.test(
+				this.lastHdaRemote?.url ?? ''
+			);
+		this.lastSerialMouseEnabled = serialMouseEnabled;
 		this.cyclesPerSlice = Math.max(
 			10_000,
 			Math.min(32_000_000, msg.cyclesPerSlice ?? DEFAULT_CYCLES_PER_SLICE)
@@ -1388,6 +1406,7 @@ export class VibeDosDedicatedWorker {
 					nicIrq,
 					cpuidMaxBasicLeaf,
 					guestKernelHle,
+					serialMouseEnabled,
 				});
 			} else {
 				// Allocate a worker-private WebAssembly.Memory (shared when SMP AP workers are active)
@@ -1401,6 +1420,7 @@ export class VibeDosDedicatedWorker {
 					cpuidMaxBasicLeaf,
 					shared: canUseSmpWorkers,
 					guestKernelHle,
+					serialMouseEnabled,
 				});
 			}
 
@@ -1492,6 +1512,7 @@ export class VibeDosDedicatedWorker {
 						rawBytes,
 						bridge.isShared ? bridge.videoBytes : undefined
 					);
+					machine.serialMouse.setMouseAttached(serialMouseEnabled);
 					this.bootTurboEnded = true;
 					if (msg.vmAotBytes) this.attachVmAot(machine, msg.vmAotBytes);
 					// a restored machine is past boot: its frames go out, and the page's own
@@ -1513,6 +1534,7 @@ export class VibeDosDedicatedWorker {
 			}
 
 			this.machine = machine;
+			this.flushPendingDisplayResize();
 			const hostFetch = (req: ProxyHttpRequest): Promise<ProxyHttpResponse> =>
 				new Promise<ProxyHttpResponse>((resolve, reject) => {
 					const requestId = this.nextProxyReqId++;
@@ -2334,11 +2356,25 @@ export class VibeDosDedicatedWorker {
 		);
 	}
 
+	private flushPendingDisplayResize(): void {
+		if (!this.pendingDisplayResize || !this.machine) return;
+		// Never inject a VMMDev display change while the Windows boot splash is up or before
+		// the guest has reached graphics mode / finished boot turbo.
+		if (this.splashHoldKind !== null) return;
+		if (!this.bootTurboEnded && !this.machine.svga.isEnabled()) return;
+		const { width, height } = this.pendingDisplayResize;
+		this.pendingDisplayResize = null;
+		this.machine.requestDisplayResize(width, height);
+	}
+
 	private setSplashHold(kind: WindowsBootSplashKind | null): void {
 		this.splashHoldKind = kind;
 		this.splashHoldSinceMs = 0;
 		this.splashLastSampleMs = 0;
 		this.splashDesktopSamples = 0;
+		if (kind === null) {
+			this.flushPendingDisplayResize();
+		}
 	}
 
 	// classify the guest screen while the splash hides it. The sample renders into the
@@ -2393,6 +2429,9 @@ export class VibeDosDedicatedWorker {
 			this.maybePublishVideoFrame(now, true, halted, terminated, exitCode);
 			this.post({ type: 'splash-release', reason: released });
 			return;
+		}
+		if (this.pendingDisplayResize) {
+			this.flushPendingDisplayResize();
 		}
 
 		const bootTurbo = this.isBootTurboActive();

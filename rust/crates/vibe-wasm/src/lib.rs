@@ -47,6 +47,8 @@ pub struct Host {
 	text: String,
 	windows_root: Option<Root>,
 	windows_json: String,
+	host_dom_cursor_active: bool,
+	cursor_json: String,
 }
 
 thread_local! {
@@ -105,6 +107,8 @@ pub extern "C" fn vibe_create_machine(ram_mb: u32, cpu_count: u32) -> *mut Host 
 		text: String::new(),
 		windows_root: None,
 		windows_json: String::new(),
+		host_dom_cursor_active: true,
+		cursor_json: String::new(),
 	}))
 }
 
@@ -361,10 +365,12 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 		cfg.disks.push((drive, Disk::new(Box::new(src), drive, false)));
 	}
 	match Machine::restore(vds, cfg) {
-		Ok(m) => {
+		Ok(mut m) => {
+			m.set_host_dom_cursor_active(h.host_dom_cursor_active, None);
 			h.machine = Some(m);
 			h.display.invalidate();
 			h.windows_root = None;
+			h.cursor_json.clear();
 			h.error.clear();
 			0
 		}
@@ -573,27 +579,135 @@ pub unsafe extern "C" fn vibe_send_key(h: *mut Host, scancode: u32, pressed: u32
 	m.key(if pressed != 0 { code } else { code | 0x80 });
 }
 
-/// PS/2 mouse motion: `x` right and `y` down are relative counts since the last call, `buttons`
-/// bit 0 left, 1 right, 2 middle.
+/// Relative mouse motion routed through the unified Rust mouse engine: `x` right and `y` down
+/// are relative counts since the last call, `buttons` bit 0 left, 1 right, 2 middle.
 ///
 /// # Safety
 /// `h` from vibe_create_machine.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_send_mouse(h: *mut Host, x: i32, y: i32, buttons: u32) {
 	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return };
-	m.mouse(x, y, buttons as u8);
-	// as vibe_send_key: a guest idle at HLT handles the packet this slice, not at its next timer tick
-	m.cpu.sys.halted = false;
+	m.mouse_move_rel(x as f64, y as f64, buttons as u8);
 }
 
-/// 1 when the guest has PS/2 mouse reporting on, so vibe_send_mouse motion reaches it; 0 when the
-/// guest never enabled the aux port (motion is dropped, as on real hardware).
+/// Sets whether the host DOM cursor is active (1: suppress SVGA hw cursor and guest cursors)
+/// or inactive (0: raw capture / Pointer Lock, restore guest cursor bitmaps and SVGA hw cursor).
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_set_host_dom_cursor_active(h: *mut Host, active: u32) {
+	let Some(h) = (unsafe { host(h) }) else { return };
+	h.host_dom_cursor_active = active != 0;
+	let root = h.windows_root;
+	if let Some(m) = h.machine.as_mut() {
+		m.set_host_dom_cursor_active(h.host_dom_cursor_active, root.as_ref());
+	}
+}
+
+/// Unified absolute pointer move in guest pixels `(x, y)` with button mask `buttons` (bits 0..2).
+/// Returns the active `MouseTransport` code (0=None, 1=Win32kHle, 2=VBoxVmmDev, 3=VmMouse,
+/// 4=UsbTablet, 5=Ps2Aux, 6=SerialMouse, 7=InPortMouse, 8=Int33).
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_mouse_move_abs(h: *mut Host, x: f64, y: f64, buttons: u32) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
+	m.mouse_move_abs(x, y, buttons as u8) as u32
+}
+
+/// Unified relative mouse move `(dx, dy)` (right/down positive) with button mask `buttons`.
+/// Returns the active `MouseTransport` code.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_mouse_move_rel(h: *mut Host, dx: f64, dy: f64, buttons: u32) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
+	m.mouse_move_rel(dx, dy, buttons as u8) as u32
+}
+
+/// Unified mouse button state change (bits 0..2) without movement.
+/// Returns the active `MouseTransport` code.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_mouse_button(h: *mut Host, buttons: u32) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
+	m.mouse_button(buttons as u8) as u32
+}
+
+/// Unified mouse wheel notches (`notches` > 0 scrolls down toward the user).
+/// Returns 1 when delivered to the active transport, 0 otherwise.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_mouse_wheel(h: *mut Host, notches: i32) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
+	m.mouse_wheel(notches) as u32
+}
+
+/// Returns the active `MouseTransport` code chosen by priority.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_mouse_transport(h: *mut Host) -> u32 {
+	unsafe { host(h) }.and_then(|h| h.machine.as_ref()).map(|m| m.mouse_transport() as u32).unwrap_or(0)
+}
+
+/// Advances native Rust guest cursor suppression (modern Windows CURSOR+ACON blanking and legacy
+/// NT queue cursor hiding). Returns the byte length of `vibe_cursor_json` when a modern cursor
+/// shape is known, or 0 otherwise.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_poll_cursor_suppression(h: *mut Host) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let root = h.windows_root;
+	let Some(m) = h.machine.as_mut() else { return 0 };
+	if let Some(shape) = m.poll_cursor_suppression(root.as_ref()) {
+		h.cursor_json = serde_json::json!({
+			"resourceId": shape.resource_id,
+			"name": shape.name,
+			"hidden": shape.hidden,
+			"animated": shape.animated,
+		})
+		.to_string();
+		h.cursor_json.len() as u32
+	} else {
+		h.cursor_json.clear();
+		0
+	}
+}
+
+/// Pointer to the JSON produced by `vibe_poll_cursor_suppression`.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_cursor_json(h: *mut Host) -> *const u8 {
+	unsafe { host(h) }.map(|h| h.cursor_json.as_ptr()).unwrap_or(std::ptr::null())
+}
+
+/// 1 when any guest mouse transport (PS/2 AUX, SerialMouse, InPort, USB Tablet, VBoxVmmDev,
+/// win32k HLE) is active and listening, else 0.
 ///
 /// # Safety
 /// `h` from vibe_create_machine.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_mouse_reporting(h: *mut Host) -> u32 {
-	unsafe { host(h) }.and_then(|h| h.machine.as_ref()).map(|m| m.board.hw.chip.aux_reporting() as u32).unwrap_or(0)
+	unsafe { host(h) }
+		.and_then(|h| h.machine.as_ref())
+		.map(|m| {
+			let tr = m.mouse_transport();
+			(!matches!(tr, vibe_dev::mouse::MouseTransport::None | vibe_dev::mouse::MouseTransport::Int33)) as u32
+		})
+		.unwrap_or(0)
 }
 
 /// Address of guest physical RAM in this module's memory (contiguous), for the page's readers
@@ -708,20 +822,15 @@ pub unsafe extern "C" fn vibe_request_display_resize(h: *mut Host, width: u32, h
 	(w << 16) | hh
 }
 
-/// Mouse wheel notches through the IntelliMouse PS/2 protocol, `notches` > 0 scrolling down
-/// (toward the user). Returns 0 when the guest never enabled the wheel protocol.
+/// Mouse wheel notches through the unified mouse engine, `notches` > 0 scrolling down
+/// (toward the user). Returns 0 when the active transport does not support wheel input.
 ///
 /// # Safety
 /// `h` from vibe_create_machine.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn vibe_send_wheel(h: *mut Host, notches: i32, buttons: u32) -> u32 {
+pub unsafe extern "C" fn vibe_send_wheel(h: *mut Host, notches: i32, _buttons: u32) -> u32 {
 	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
-	let ok = m.board.hw.chip.push_mouse_wheel(notches.clamp(-127, 127), buttons as u8);
-	if ok {
-		m.board.hw.service();
-		m.cpu.sys.halted = false;
-	}
-	ok as u32
+	m.mouse_wheel(notches) as u32
 }
 
 /// The text screen as ASCII lines when the guest is in a text mode (empty otherwise); returns a

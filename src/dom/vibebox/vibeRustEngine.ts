@@ -24,7 +24,10 @@ import type { RustRenderStats, RustWorkerEvent, RustWorkerRequest } from './vibe
 
 type EngineWorkerRequest =
 	| RustWorkerRequest
-	| { type: 'splashHold'; kind: WindowsBootSplashKind | null };
+	| { type: 'splashHold'; kind: WindowsBootSplashKind | null }
+	| { type: 'hostDomCursor'; active: boolean }
+	| { type: 'mouseButton'; buttons: number }
+	| { type: 'cursorEra'; set: string | null };
 
 type EngineFrameEvent = Extract<RustWorkerEvent, { type: 'frame' }> & { isGraphical?: boolean };
 
@@ -219,6 +222,9 @@ export class VibeRustSession implements VmSession {
 	private seamlessFrame: { width: number; height: number; rgba: Uint8ClampedArray } | null = null;
 	private seamlessFrameAt = -1;
 	private readonly cursor: RustCursor;
+	private hostDomCursorActive = true;
+	private lastCursorSet: string | null = null;
+	private lastCursorName = 'arrow';
 	// one canvas per guest top-level window over the screen canvas, from the list the worker reads
 	private windowCanvases = true;
 	private lastWindows: GuestWindowInfo[] = [];
@@ -229,6 +235,25 @@ export class VibeRustSession implements VmSession {
 		this.vmId = config.id;
 		this.config = config;
 		this.cursor = new RustCursor(() => this.canvas, config.osFamily !== 'dos', /^(win7|win81|win10|win11)$/.test(config.osFamily));
+		this.lastCursorSet = this.defaultCursorSet();
+	}
+
+	private defaultCursorSet(): string | null {
+		const fam = this.config.osFamily;
+		if (fam === 'dos') return null;
+		if (fam === 'win11' || fam === 'win10' || fam === 'win81' || fam === 'win7') return fam;
+		if (fam === 'win2k') return 'win2k';
+		if (this.config.presetKey?.includes('winnt4')) return 'nt4';
+		return 'xp';
+	}
+
+	private syncHostDomCursor(active: boolean): void {
+		this.hostDomCursorActive = active;
+		if (this.worker) this.send({ type: 'hostDomCursor', active });
+		if (active && this.config.osFamily !== 'dos') {
+			const set = this.lastCursorSet ?? this.defaultCursorSet();
+			if (set) this.cursor.shape(set, this.lastCursorName || 'arrow', false);
+		}
 	}
 
 	async start(screenContainer: HTMLElement, callbacks: VmSessionCallbacks = {}, options?: { cold?: boolean }): Promise<void> {
@@ -288,9 +313,11 @@ export class VibeRustSession implements VmSession {
 		worker.onerror = (ev) => this.onWorker(worker, { type: 'error', message: ev.message || 'vibeRustWorker failed to load', panic: '' });
 		const want = mt ? poolThreads() : 1;
 		const ready = this.waitFor('ready');
-		this.send({ type: 'init', module, threads: want, ramMb: this.config.memoryMb, cpuCount: Math.max(1, this.config.cpuCount ?? 1) });
+		this.send({ type: 'init', module, threads: want, ramMb: this.config.memoryMb, cpuCount: Math.max(1, this.config.cpuCount ?? 2) });
 		const r = (await ready) as Extract<EngineWorkerEvent, { type: 'ready' }>;
 		console.info(`vibeDOS RS: ${this.config.name} on ${r.threaded ? `vibe-core-mt.wasm, ${r.threads} tile threads` : 'vibe-core.wasm, 1 thread'}`);
+		this.send({ type: 'cursorEra', set: this.defaultCursorSet() });
+		this.send({ type: 'hostDomCursor', active: this.hostDomCursorActive });
 		if (this.splashHoldKind !== null) {
 			this.send({ type: 'splashHold', kind: this.splashHoldKind });
 		}
@@ -376,11 +403,21 @@ export class VibeRustSession implements VmSession {
 				this.lastWindows = ev.windows;
 				if (this.windowCanvases) this.layer?.update(ev.windows, this.width, this.height, this.canvas ?? undefined);
 				break;
-			case 'cursorShape':
-				this.cursor.shape(ev.set, ev.name, ev.hidden);
+			case 'cursorShape': {
+				const set = ev.set || this.lastCursorSet || this.defaultCursorSet();
+				const name = ev.name || this.lastCursorName || 'arrow';
+				if (set) {
+					this.lastCursorSet = set;
+					if (ev.name) this.lastCursorName = ev.name;
+					this.cursor.shape(set, name, ev.hidden);
+				}
 				break;
+			}
 			case 'cursorImage':
-				this.cursor.image(ev.id, ev.width, ev.height, ev.hotX, ev.hotY, ev.rgba);
+				// Never clear to host vibeOS cursor on transient null Win16 frames.
+				if (ev.rgba && ev.width > 0 && ev.height > 0) {
+					this.cursor.image(ev.id, ev.width, ev.height, ev.hotX, ev.hotY, ev.rgba);
+				}
 				break;
 			case 'diskFetch':
 				this.host.streamedPacks += ev.packs;
@@ -475,6 +512,8 @@ export class VibeRustSession implements VmSession {
 		this.resizeObserver = new ResizeObserver(() => this.placeOverlay());
 		this.resizeObserver.observe(canvas);
 		this.placeOverlay();
+		// Apply the era-matched Windows cursor immediately so 1x viewports never show the host vibeOS cursor.
+		this.syncHostDomCursor(document.pointerLockElement !== canvas);
 		this.send({ type: 'invalidate' });
 
 		const onKey = (down: boolean) => (ev: KeyboardEvent): void => {
@@ -523,7 +562,7 @@ export class VibeRustSession implements VmSession {
 			if (ev.type === 'pointerdown') canvas.setPointerCapture?.(ev.pointerId);
 			const p = document.pointerLockElement === this.canvas ? null : guestXY(ev);
 			if (p) this.send({ type: 'pointer', x: p.x, y: p.y, buttons: this.buttons });
-			else this.send({ type: 'mouse', dx: 0, dy: 0, buttons: this.buttons });
+			else this.send({ type: 'mouseButton', buttons: this.buttons });
 		};
 		const onWheel = (ev: WheelEvent): void => {
 			if (!live()) return;
@@ -542,7 +581,12 @@ export class VibeRustSession implements VmSession {
 		const lockedMove = (ev: MouseEvent): void => {
 			if (document.pointerLockElement === this.canvas) onMove(ev);
 		};
+		const onPointerLockChange = (): void => {
+			const locked = Boolean(this.canvas) && document.pointerLockElement === this.canvas;
+			this.syncHostDomCursor(!locked);
+		};
 		document.addEventListener('mousemove', lockedMove);
+		document.addEventListener('pointerlockchange', onPointerLockChange);
 		const cv = canvas;
 		this.cleanup.push(() => {
 			container.removeEventListener('keydown', keydown);
@@ -553,6 +597,7 @@ export class VibeRustSession implements VmSession {
 			cv.removeEventListener('wheel', onWheel);
 			cv.removeEventListener('contextmenu', onContext);
 			document.removeEventListener('mousemove', lockedMove);
+			document.removeEventListener('pointerlockchange', onPointerLockChange);
 		});
 	}
 
@@ -702,7 +747,12 @@ export class VibeRustSession implements VmSession {
 	}
 
 	setMouseIntegration(enabled: boolean): void {
-		this.fb?.setMouseIntegration?.(enabled);
+		if (this.fb) {
+			this.fb.setMouseIntegration?.(enabled);
+			return;
+		}
+		const locked = Boolean(this.canvas) && document.pointerLockElement === this.canvas;
+		this.syncHostDomCursor(enabled && !locked);
 	}
 
 	lockMouse(): void {

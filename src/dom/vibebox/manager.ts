@@ -2089,14 +2089,21 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					hda: 'Hard Disk',
 				};
 				const rustEngine = vibeDosEngineOf(vm) === 'rust';
+				const cpuCount = Math.max(1, vm.cpuCount ?? 2);
+				const coreWord = cpuCount === 1 ? 'core' : 'cores';
 				const engineLabel = rustEngine
-					? `${VIBEDOS_ENGINE_LABELS.rust} (vibe-cpu interpreter, WASM32)`
-					: `${VIBEDOS_ENGINE_LABELS.ts} (${vm.cpuCount ?? 2} cores, WASM32 Arena JIT + WebGPU)`;
+					? `${VIBEDOS_ENGINE_LABELS.rust} (${cpuCount} ${coreWord}, vibe-cpu WASM32${cpuCount > 1 ? ' SMP' : ''})`
+					: `${VIBEDOS_ENGINE_LABELS.ts} (${cpuCount} ${coreWord}, WASM32 Arena JIT + WebGPU)`;
 				leftCol.appendChild(
 					makeDetailsCard(vm, 'system', 'System', 'chipset_24px.png', 'system', [
 						['Engine:', VIBEDOS_ENGINE_LABELS[vibeDosEngineOf(vm)]],
 						['Base Memory:', `${vm.memoryMb} MB`],
-						['Processors:', rustEngine ? '1 (machine Web Worker)' : `${vm.cpuCount ?? 2} (Multithreaded Web Workers)`],
+						[
+							'Processors:',
+							rustEngine
+								? `${cpuCount} (${cpuCount > 1 ? 'Rust WASM SMP Workers' : 'Rust WASM Worker'})`
+								: `${cpuCount} (Multithreaded Web Workers)`,
+						],
 						['Boot Order:', vm.bootOrder.map((b) => bootNames[b]).join(', ')],
 						['Acceleration:', `${engineLabel}${vm.acpi ? ', ACPI' : ''}${vm.fastBoot ? ', Fast Boot' : ''}`],
 					])

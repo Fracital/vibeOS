@@ -3314,7 +3314,9 @@ export class Win32HleSubsystem {
 		let best: PeIconGroupResource['images'][number] | null = null;
 		let bestScore = -Infinity;
 		for (const img of images) {
-			const score = (img.width === size && img.height === size ? 1000 : 0) - Math.abs(img.width - size) * 8 - Math.abs(img.height - size) * 8 + img.bitCount * 4;
+			const effectiveColors = img.colorCount > 0 ? img.colorCount : 1 << Math.min(img.bitCount || 4, 24);
+			const colorBonus = Math.min(effectiveColors, 256) / 256;
+			const score = (img.width === size && img.height === size ? 1000 : 0) - Math.abs(img.width - size) * 8 - Math.abs(img.height - size) * 8 + img.bitCount * 4 + colorBonus;
 			if (score > bestScore) {
 				bestScore = score;
 				best = img;
@@ -3356,12 +3358,14 @@ export class Win32HleSubsystem {
 			if (off + 14 > grp.data.byteLength) break;
 			const rawW = grp.data[off];
 			const rawH = grp.data[off + 1];
+			const colorCount = grp.data[off + 2];
 			const bitCount = view.getUint16(off + 6, true);
 			const iconId = view.getUint16(off + 12, true);
 			const w = rawW === 0 ? 256 : rawW;
 			const h = rawH === 0 ? 256 : rawH;
 			const sizePenalty = Math.abs(w - targetW) * 8 + Math.abs(h - targetH) * 8;
-			const score = (w === targetW && h === targetH ? 1000 : 0) - sizePenalty + bitCount * 4;
+			const effectiveColors = colorCount > 0 ? colorCount : 1 << Math.min(bitCount || 4, 24);
+			const score = (w === targetW && h === targetH ? 1000 : 0) - sizePenalty + bitCount * 4 + Math.min(effectiveColors, 256) / 256;
 			if (score > bestScore) {
 				bestScore = score;
 				bestId = iconId;
@@ -4316,7 +4320,8 @@ export class Win32HleSubsystem {
 			const w = rawW === 0 ? 256 : rawW;
 			const h = rawH === 0 ? 256 : rawH;
 			const sizePenalty = Math.abs(w - 32) * 8 + Math.abs(h - 32) * 8;
-			const score = (w === 32 && h === 32 ? 1000 : 0) - sizePenalty + bitCount * 4;
+			const effectiveColors = colorCount > 0 ? colorCount : 1 << Math.min(bitCount || 4, 24);
+			const score = (w === 32 && h === 32 ? 1000 : 0) - sizePenalty + bitCount * 4 + Math.min(effectiveColors, 256) / 256;
 			if (score > bestScore) {
 				bestScore = score;
 				bestIdx = i;

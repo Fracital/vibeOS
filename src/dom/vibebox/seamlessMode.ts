@@ -1,5 +1,24 @@
-// Authentic VirtualBox Seamless / Immersive Mode compositor, wallpaper alpha-punch
-// masking, taskbar preservation, and live pointer click-through hit-testing.
+// Authentic VirtualBox Seamless / Immersive Mode compositor, window-rect clipping,
+// wallpaper alpha-punch fallback masking, taskbar preservation, and live pointer
+// click-through hit-testing.
+
+import {
+	filterSeamlessGuestWindows,
+	isGuestDesktopShellWindow,
+	isGuestTaskbarWindow,
+	type FilterSeamlessGuestWindowsOptions,
+	type GuestWindowInfo,
+	type SeamlessWindowRect,
+} from '../../dos/guestWindowSync';
+
+export {
+	filterSeamlessGuestWindows,
+	isGuestDesktopShellWindow,
+	isGuestTaskbarWindow,
+	type FilterSeamlessGuestWindowsOptions,
+	type GuestWindowInfo,
+	type SeamlessWindowRect,
+};
 
 export const SEAMLESS_SKIP_CONFIRM_KEY = 'vibebox.seamless.skipConfirm';
 
@@ -55,6 +74,8 @@ export interface SeamlessFrameResult {
 	opaquePixelCount: number;
 	transparentPixelCount: number;
 	mode: SeamlessOverlayMode;
+	usedWindowRects: boolean;
+	windowRectCount: number;
 }
 
 export interface RectLike {
@@ -113,9 +134,12 @@ export function alignGuestDisplaySize(
 /**
  * Computes exact Seamless Mode display geometry comparing host container dimensions
  * against the live guest framebuffer dimensions.
- * - Dynamically resized guests (within 16px of host on both axes) fill 1:1.
- * - Fixed-resolution guests (e.g. Windows 1.x/2.x/3.x or 640x480/800x600) stay
- *   centered with native aspect ratio preserved and no stretching.
+ * - Never upscales or stretches the guest framebuffer (scale is clamped to <= 1).
+ * - Dynamically resized guests (within 16px of host on both axes) render at 1:1
+ *   native pixels anchored at (0, 0), downscaling only if larger than the host.
+ * - Fixed-resolution guests (e.g. Windows 1.x/2.x/3.x or 640x480/800x600 before
+ *   dynamic resize takes effect) stay centered at 1:1 native pixels (downscaling
+ *   uniformly only when the host viewport is smaller than the guest).
  */
 export function computeSeamlessDisplayGeometry(
 	hostWidth: number,
@@ -128,6 +152,10 @@ export function computeSeamlessDisplayGeometry(
 	const gw = Math.max(1, Math.round(Number.isFinite(guestWidth) ? guestWidth : hw));
 	const gh = Math.max(1, Math.round(Number.isFinite(guestHeight) ? guestHeight : hh));
 
+	const scale = Math.min(1, hw / gw, hh / gh);
+	const fitW = Math.max(1, Math.min(hw, Math.round(gw * scale)));
+	const fitH = Math.max(1, Math.min(hh, Math.round(gh * scale)));
+
 	const isDynamicMatch = Math.abs(gw - hw) <= 16 && Math.abs(gh - hh) <= 16;
 	if (isDynamicMatch) {
 		return {
@@ -138,19 +166,16 @@ export function computeSeamlessDisplayGeometry(
 			mode: 'dynamic-1to1',
 			isDynamicMatch: true,
 			letterboxed: false,
-			scale: Math.min(hw / gw, hh / gh),
+			scale,
 			renderedRect: {
 				left: 0,
 				top: 0,
-				width: hw,
-				height: hh,
+				width: fitW,
+				height: fitH,
 			},
 		};
 	}
 
-	const scale = Math.min(hw / gw, hh / gh);
-	const fitW = Math.max(1, Math.min(hw, Math.round(gw * scale)));
-	const fitH = Math.max(1, Math.min(hh, Math.round(gh * scale)));
 	const left = Math.max(0, Math.floor((hw - fitW) / 2));
 	const top = Math.max(0, Math.floor((hh - fitH) / 2));
 	const letterboxed = left > 0 || top > 0 || fitW < hw || fitH < hh;
@@ -171,6 +196,30 @@ export function computeSeamlessDisplayGeometry(
 			height: fitH,
 		},
 	};
+}
+
+/**
+ * Maps host pointer client coordinates into exact guest framebuffer pixel coordinates
+ * for the unstretched rendered display rect, or returns null when outside the rect.
+ */
+export function clientPointToGuestPixel(
+	clientX: number,
+	clientY: number,
+	rect: RectLike,
+	guestWidth: number,
+	guestHeight: number
+): { x: number; y: number } | null {
+	if (rect.width <= 0 || rect.height <= 0 || guestWidth <= 0 || guestHeight <= 0) {
+		return null;
+	}
+	const rx = clientX - rect.left;
+	const ry = clientY - rect.top;
+	if (rx < 0 || ry < 0 || rx >= rect.width || ry >= rect.height) {
+		return null;
+	}
+	const x = Math.min(guestWidth - 1, Math.max(0, Math.floor((rx * guestWidth) / rect.width)));
+	const y = Math.min(guestHeight - 1, Math.max(0, Math.floor((ry * guestHeight) / rect.height)));
+	return { x, y };
 }
 
 function clampTaskbarHeight(height: number, taskbarHeightPx: number): number {
@@ -290,6 +339,8 @@ export class SeamlessCompositor {
 	private visited = new Uint8Array(0);
 	private bfsQueue = new Int32Array(0);
 	private lastResult: SeamlessFrameResult | null = null;
+	private guestWindowRects: readonly SeamlessWindowRect[] | null = null;
+	private usingWindowRects = false;
 
 	constructor(options?: SeamlessCompositorOptions) {
 		this.tolerance = Math.max(0, options?.tolerance ?? 30);
@@ -330,6 +381,18 @@ export class SeamlessCompositor {
 		return this.alphaMask;
 	}
 
+	setGuestWindowRects(rects: readonly SeamlessWindowRect[] | null): void {
+		this.guestWindowRects = rects;
+	}
+
+	getGuestWindowRects(): readonly SeamlessWindowRect[] | null {
+		return this.guestWindowRects;
+	}
+
+	isUsingWindowRects(): boolean {
+		return this.usingWindowRects;
+	}
+
 	private ensureBuffers(pixelCount: number): void {
 		if (this.alphaMask.length !== pixelCount) {
 			this.alphaMask = new Uint8Array(pixelCount);
@@ -339,12 +402,21 @@ export class SeamlessCompositor {
 	}
 
 	/**
-	 * Processes a guest RGBA framebuffer in-place, setting alpha to 0 for punched-out
-	 * wallpaper pixels and 255 for opaque guest windows and the preserved taskbar strip.
+	 * Processes a guest RGBA framebuffer in-place.
+	 * When guest window rectangles are available (from guestWindowSync), only those
+	 * application window rectangles (plus optional taskbar) are kept opaque and all
+	 * guest desktop shell / icon pixels are made transparent (alpha = 0).
+	 * Otherwise falls back to edge flood-fill wallpaper masking with a bottom taskbar strip.
 	 */
-	processFrame(rgba: Uint8ClampedArray, width: number, height: number): SeamlessFrameResult {
+	processFrame(
+		rgba: Uint8ClampedArray,
+		width: number,
+		height: number,
+		windowRects?: readonly SeamlessWindowRect[] | null
+	): SeamlessFrameResult {
 		const pixelCount = width * height;
 		if (width <= 0 || height <= 0 || rgba.length < pixelCount * 4) {
+			this.usingWindowRects = false;
 			const empty: SeamlessFrameResult = {
 				width: Math.max(0, width),
 				height: Math.max(0, height),
@@ -353,6 +425,8 @@ export class SeamlessCompositor {
 				opaquePixelCount: 0,
 				transparentPixelCount: 0,
 				mode: this.mode,
+				usedWindowRects: false,
+				windowRectCount: 0,
 			};
 			this.lastResult = empty;
 			return empty;
@@ -366,9 +440,9 @@ export class SeamlessCompositor {
 		const taskbarTopY = Math.max(0, height - taskbarH);
 		this.taskbarTopY = taskbarTopY;
 
-		const wallpaperColor = detectWallpaperColor(rgba, width, height, taskbarH);
-
 		if (this.mode === 'full') {
+			this.usingWindowRects = false;
+			const wallpaperColor = detectWallpaperColor(rgba, width, height, taskbarH);
 			this.alphaMask.fill(255);
 			for (let i = 0; i < pixelCount; i++) {
 				rgba[i * 4 + 3] = 255;
@@ -381,10 +455,53 @@ export class SeamlessCompositor {
 				opaquePixelCount: pixelCount,
 				transparentPixelCount: 0,
 				mode: 'full',
+				usedWindowRects: false,
+				windowRectCount: 0,
 			};
 			this.lastResult = fullResult;
 			return fullResult;
 		}
+
+		const activeRects = windowRects !== undefined ? windowRects : this.guestWindowRects;
+		if (activeRects !== null) {
+			this.usingWindowRects = true;
+			this.taskbarTopY = height;
+			const mask = this.alphaMask;
+			mask.fill(0);
+			for (let rIdx = 0; rIdx < activeRects.length; rIdx++) {
+				const r = activeRects[rIdx];
+				const x0 = Math.max(0, Math.min(width, Math.floor(r.x)));
+				const y0 = Math.max(0, Math.min(height, Math.floor(r.y)));
+				const x1 = Math.max(x0, Math.min(width, Math.ceil(r.x + r.width)));
+				const y1 = Math.max(y0, Math.min(height, Math.ceil(r.y + r.height)));
+				if (x1 <= x0 || y1 <= y0) continue;
+				for (let py = y0; py < y1; py++) {
+					mask.fill(255, py * width + x0, py * width + x1);
+				}
+			}
+			let opaquePixelCount = 0;
+			for (let i = 0; i < pixelCount; i++) {
+				const a = mask[i];
+				rgba[i * 4 + 3] = a;
+				if (a > 0) opaquePixelCount++;
+			}
+			const rectResult: SeamlessFrameResult = {
+				width,
+				height,
+				taskbarTopY: height,
+				wallpaperColor: { r: 0, g: 0, b: 0, confidence: 0, sampleCount: 0 },
+				opaquePixelCount,
+				transparentPixelCount: pixelCount - opaquePixelCount,
+				mode: 'mask',
+				usedWindowRects: true,
+				windowRectCount: activeRects.length,
+			};
+			this.lastResult = rectResult;
+			return rectResult;
+		}
+
+		this.usingWindowRects = false;
+		const wallpaperColor = detectWallpaperColor(rgba, width, height, taskbarH);
 
 		const wr = wallpaperColor.r;
 		const wg = wallpaperColor.g;
@@ -496,6 +613,8 @@ export class SeamlessCompositor {
 			opaquePixelCount: pixelCount - transparentPixelCount,
 			transparentPixelCount,
 			mode: 'mask',
+			usedWindowRects: false,
+			windowRectCount: 0,
 		};
 		this.lastResult = result;
 		return result;
@@ -511,7 +630,7 @@ export class SeamlessCompositor {
 		const py = Math.floor(y);
 		if (px < 0 || py < 0 || px >= this.width || py >= this.height) return false;
 		if (this.mode === 'full') return true;
-		if (py >= this.taskbarTopY) return true;
+		if (!this.usingWindowRects && py >= this.taskbarTopY) return true;
 		return this.alphaMask[py * this.width + px] > 0;
 	}
 
@@ -530,10 +649,9 @@ export class SeamlessCompositor {
 	 * Hit-test using host pointer client coordinates against the rendered display rect.
 	 */
 	isOpaqueAtClientPoint(clientX: number, clientY: number, rect: RectLike): boolean {
-		if (rect.width <= 0 || rect.height <= 0) return false;
-		const nx = (clientX - rect.left) / rect.width;
-		const ny = (clientY - rect.top) / rect.height;
-		return this.isOpaqueAtNormalized(nx, ny);
+		const pt = clientPointToGuestPixel(clientX, clientY, rect, this.width, this.height);
+		if (!pt) return false;
+		return this.isOpaqueAt(pt.x, pt.y);
 	}
 
 	/**

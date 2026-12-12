@@ -134,6 +134,9 @@ export interface VibeDosOptions {
 	guestKernelHle?: boolean;
 	// boot NTLDR disks through the TypeScript NT loader (ntDirectBootDisk.ts), on unless false
 	directNtBoot?: boolean;
+	// attach Microsoft Serial Mouse PnP device on COM1 (default true for DOS/Win16/9x;
+	// disabled automatically on NT-family / modern guests that use PS/2, VMMouse, or USB tablet)
+	serialMouseEnabled?: boolean;
 }
 
 export type VibeDosMachineOptions = VibeDosOptions;
@@ -163,6 +166,7 @@ export class VibeDosMachine {
 	private ne2000PciDevice: PciDevice | null = null;
 	readonly pci: PciBus;
 	readonly serialMouse: SerialMouse;
+	private serialMouseExplicit = false;
 	readonly inPortMouse: InPortMouse;
 	readonly vmmouse: VmMouse;
 	readonly usbTablet: UsbHidTablet;
@@ -272,7 +276,8 @@ export class VibeDosMachine {
 		this.memory.out32(0xCF8, 0x80000940);
 		this.memory.out32(0xCFC, 0x80008000);
 
-		this.serialMouse = new SerialMouse();
+		this.serialMouseExplicit = options?.serialMouseEnabled !== undefined;
+		this.serialMouse = new SerialMouse(0x3F8, 4, options?.serialMouseEnabled ?? true);
 		this.serialMouse.attachToMemory(this.memory);
 
 		this.inPortMouse = new InPortMouse();
@@ -607,6 +612,10 @@ export class VibeDosMachine {
 				// under an older QEMU with 0000:0000 bridges (see PciBus.setQemuSubsystemIds)
 				if (this.bootProbe.loader === 'ntldr' || this.bootProbe.loader === 'bootmgr') {
 					this.pci.setQemuSubsystemIds(this.bootProbe.loader === 'ntldr');
+				}
+				if (!this.serialMouseExplicit) {
+					const isNtOrModern = this.bootProbe.loader === 'ntldr' || this.bootProbe.loader === 'bootmgr';
+					this.serialMouse.setMouseAttached(!isNtOrModern);
 				}
 			}
 		}
@@ -1269,8 +1278,17 @@ export class VibeDosMachine {
 	}
 
 	requestDisplayResize(width: number, height: number): { width: number; height: number } {
-		const size = this.svga.setPreferredDisplaySize(width, height);
-		this.vmmDev.setDisplayChangeRequest(size.width, size.height, 32);
+		if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+			return this.svga.getPreferredDisplaySize();
+		}
+		// Clamp to desktop-safe bounds and snap width to a multiple of 8 (scanline alignment)
+		// and height to a multiple of 2 so guest video drivers never reject the mode as invalid.
+		const alignedW = Math.max(640, Math.min(2560, Math.round(width / 8) * 8));
+		const alignedH = Math.max(480, Math.min(1600, Math.round(height / 2) * 2));
+		const size = this.svga.setPreferredDisplaySize(alignedW, alignedH);
+		const activeMode = this.svga.isEnabled() ? this.svga.getMode() : null;
+		const bpp = activeMode && activeMode.bpp >= 16 ? activeMode.bpp : 32;
+		this.vmmDev.setDisplayChangeRequest(size.width, size.height, bpp);
 		return size;
 	}
 

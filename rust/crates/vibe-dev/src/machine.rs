@@ -26,13 +26,18 @@ use crate::apic::{IoApic, LocalApic, APIC_DELIVERY_FIXED, APIC_SHORTHAND_ALL_INC
 use crate::bios::Bios;
 use crate::device::{DevCtx, Device, IrqEvent, IrqSink, PhysMem};
 use crate::disk::Disk;
+use crate::guest_windows::Root;
 use crate::hpet::{Hpet, HPET_BASE, HPET_SIZE};
 use crate::ide::{DriveOptions, IdeController};
 use crate::memory::Chipset;
+use crate::mouse::{ModernCursorShape, MouseEngine, MouseTargets, MouseTransport};
 use crate::pci::PciBus;
 use crate::ram::{Ram, RamBacking};
+use crate::serial_mouse::{InPortMouse, SerialMouse};
 use crate::snapshot::{self, flag, num};
 use crate::svga::Svga;
+use crate::usb_tablet::UsbTablet;
+use crate::vbox_vmmdev::VBoxVmmDev;
 use crate::vga::Vga;
 use crate::win32k_hle::{Win32kHle, CB_GUEST_HLE};
 
@@ -62,6 +67,16 @@ pub struct Hw {
 	pub ioapic: IoApic,
 	pub hpet: Hpet,
 	pub acpi_pm: AcpiPm,
+	/// COM1 Microsoft Serial Mouse (0x3F8-0x3FF, IRQ 4) for Windows 1.0/2.0/3.1/DOS.
+	pub serial_mouse: SerialMouse,
+	/// Microsoft Bus/InPort Mouse (0x23C-0x23F, IRQ 5).
+	pub inport_mouse: InPortMouse,
+	/// USB 1.1 UHCI controller with HID absolute tablet (BAR4 0xC200, IRQ 10).
+	pub usb_tablet: UsbTablet,
+	/// VirtualBox VMMDev PCI device (BAR0 0xC300, BAR1 0xFEBE0000, IRQ 9).
+	pub vmm_dev: VBoxVmmDev,
+	/// Nanosecond accumulator for 1 kHz UHCI frame processing.
+	usb_frame_ns: u64,
 	/// Interrupt events the devices above raised, routed by service().
 	pub irq: IrqSink,
 	/// Guest time in nanoseconds (the ACPI PM clock and DevCtx::now_ns).
@@ -108,7 +123,7 @@ impl Hw {
 		if (a as usize) < self.ram.len() {
 			return self.ram[a as usize];
 		}
-		if let Some((dev, off)) = Self::mmio_dev(a) {
+		if let Some((dev, off)) = self.mmio_dev(a) {
 			return self.mmio_dev_read(dev, off, 1) as u8;
 		}
 		let lfb = self.svga.lfb_base as u64;
@@ -139,7 +154,7 @@ impl Hw {
 			self.ram[a as usize] = v;
 			return;
 		}
-		if let Some((dev, off)) = Self::mmio_dev(a) {
+		if let Some((dev, off)) = self.mmio_dev(a) {
 			self.mmio_dev_write(dev, off, 1, v as u32);
 			return;
 		}
@@ -207,28 +222,74 @@ impl Hw {
 		(crate::acpi::ACPI_PM1A_EVT_BLK..crate::acpi::ACPI_PM_TMR_BLK + crate::acpi::ACPI_PM_TMR_LEN as u16).contains(&port) || port == crate::acpi::ACPI_SMI_CMD_PORT
 	}
 
+	fn serial_mouse_port(&self, port: u16) -> bool {
+		(self.serial_mouse.base_port..=self.serial_mouse.base_port + 7).contains(&port)
+	}
+
+	fn inport_mouse_port(&self, port: u16) -> bool {
+		(self.inport_mouse.base_port..=self.inport_mouse.base_port + 3).contains(&port)
+	}
+
+	fn usb_tablet_port(&self, port: u16) -> bool {
+		let base = self.usb_tablet.io_base();
+		(base..base.saturating_add(crate::usb_tablet::IO_SIZE)).contains(&port)
+	}
+
+	fn vmm_dev_port(&self, port: u16) -> bool {
+		let base = self.vmm_dev.io_base;
+		(base..base.saturating_add(crate::vbox_vmmdev::IO_SIZE)).contains(&port)
+	}
+
 	/// A port access on one of the Device-trait devices; None when no device decodes the
 	/// port at this width (the caller splits it, as memory.ts in16/in32 do).
 	fn dev_in(&mut self, port: u16, size: u8) -> Option<u32> {
-		let ide = self.ide_port(port);
-		let acpi = Self::acpi_port(port);
-		if !ide && !acpi {
+		let v = if self.ide_port(port) {
+			let (mut ctx, ide_dev, _) = self.ctx();
+			ide_dev.port_in(&mut ctx, port, size)
+		} else if Self::acpi_port(port) {
+			let (mut ctx, _, pm) = self.ctx();
+			pm.port_in(&mut ctx, port, size)
+		} else if self.serial_mouse_port(port) {
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.serial_mouse.port_in(&mut ctx, port, size)
+		} else if self.inport_mouse_port(port) {
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.inport_mouse.port_in(&mut ctx, port, size)
+		} else if self.usb_tablet_port(port) {
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.usb_tablet.port_in(&mut ctx, port, size)
+		} else if self.vmm_dev_port(port) {
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.vmm_dev.port_in(&mut ctx, port, size)
+		} else {
 			return None;
-		}
-		let (mut ctx, ide_dev, pm) = self.ctx();
-		let v = if ide { ide_dev.port_in(&mut ctx, port, size) } else { pm.port_in(&mut ctx, port, size) };
+		};
 		self.service();
 		v
 	}
 
 	fn dev_out(&mut self, port: u16, size: u8, v: u32) -> bool {
-		let ide = self.ide_port(port);
-		let acpi = Self::acpi_port(port);
-		if !ide && !acpi {
+		let taken = if self.ide_port(port) {
+			let (mut ctx, ide_dev, _) = self.ctx();
+			ide_dev.port_out(&mut ctx, port, size, v)
+		} else if Self::acpi_port(port) {
+			let (mut ctx, _, pm) = self.ctx();
+			pm.port_out(&mut ctx, port, size, v)
+		} else if self.serial_mouse_port(port) {
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.serial_mouse.port_out(&mut ctx, port, size, v)
+		} else if self.inport_mouse_port(port) {
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.inport_mouse.port_out(&mut ctx, port, size, v)
+		} else if self.usb_tablet_port(port) {
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.usb_tablet.port_out(&mut ctx, port, size, v)
+		} else if self.vmm_dev_port(port) {
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.vmm_dev.port_out(&mut ctx, port, size, v)
+		} else {
 			return false;
-		}
-		let (mut ctx, ide_dev, pm) = self.ctx();
-		let taken = if ide { ide_dev.port_out(&mut ctx, port, size, v) } else { pm.port_out(&mut ctx, port, size, v) };
+		};
 		self.service();
 		taken
 	}
@@ -340,12 +401,25 @@ impl Hw {
 		self.acpi_pm.clock_ns = self.now_ns as f64;
 		self.acpi_pm.advance_ns(&mut self.irq, ns as f64);
 		self.lapic.tick_cycles(apic_cycles);
+		if self.inport_mouse.is_listening() {
+			let isr = self.chip.pic[0].isr;
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.inport_mouse.tick_with_isr(&mut ctx, isr);
+		}
+		if self.usb_tablet.is_running() {
+			self.usb_frame_ns = self.usb_frame_ns.saturating_add(ns);
+			if self.usb_frame_ns >= 1_000_000 {
+				self.usb_frame_ns %= 1_000_000;
+				let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+				self.usb_tablet.process_frame(&mut ctx);
+			}
+		}
 		self.service();
 	}
 
 	/// The MMIO devices past the end of RAM: (region, offset).
 	#[inline]
-	fn mmio_dev(a: u64) -> Option<(u8, u32)> {
+	fn mmio_dev(&self, a: u64) -> Option<(u8, u32)> {
 		if a >= LOCAL_APIC_BASE && a < LOCAL_APIC_BASE + LOCAL_APIC_SIZE {
 			return Some((0, (a - LOCAL_APIC_BASE) as u32));
 		}
@@ -355,6 +429,10 @@ impl Hw {
 		if a >= HPET_BASE && a < HPET_BASE + HPET_SIZE {
 			return Some((2, (a - HPET_BASE) as u32));
 		}
+		let vmm_base = self.vmm_dev.mmio_base as u64;
+		if a >= vmm_base && a < vmm_base + crate::vbox_vmmdev::MMIO_SIZE as u64 {
+			return Some((3, (a - vmm_base) as u32));
+		}
 		None
 	}
 
@@ -362,7 +440,11 @@ impl Hw {
 		let v = match dev {
 			0 => self.lapic.read_sized(off, size),
 			1 => self.ioapic.read_sized(off, size),
-			_ => self.hpet.read_sized(&mut self.irq, off, size),
+			2 => self.hpet.read_sized(&mut self.irq, off, size),
+			_ => {
+				let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+				self.vmm_dev.read(&mut ctx, 0, off as u64, size).unwrap_or(0)
+			}
 		};
 		self.service();
 		v
@@ -372,20 +454,23 @@ impl Hw {
 		match dev {
 			0 => self.lapic.write_sized(&mut self.ram, off, size, v),
 			1 => self.ioapic.write_sized(off, size, v),
-			_ => self.hpet.write_sized(&mut self.irq, off, size, v),
+			2 => self.hpet.write_sized(&mut self.irq, off, size, v),
+			_ => {
+				let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+				self.vmm_dev.write(&mut ctx, 0, off as u64, size, v);
+			}
 		}
 		self.service();
 	}
 
-	/// A whole access of 1, 2, 4 or 8 bytes starting inside an APIC or HPET region. Wider
-	/// accesses go as 32-bit halves: the registers are 32 bits and a 64-bit HPET counter
-	/// read is two reads in the TS too.
+	/// A whole access of 1, 2, 4 or 8 bytes starting inside an APIC, HPET or VMMDev region.
 	fn mmio_dev_access(&mut self, a: u64, len: usize) -> Option<(u8, u32)> {
-		let (dev, off) = Self::mmio_dev(a)?;
+		let (dev, off) = self.mmio_dev(a)?;
 		let end = match dev {
 			0 => LOCAL_APIC_BASE + LOCAL_APIC_SIZE,
 			1 => IO_APIC_BASE + IO_APIC_SIZE,
-			_ => HPET_BASE + HPET_SIZE,
+			2 => HPET_BASE + HPET_SIZE,
+			_ => self.vmm_dev.mmio_base as u64 + crate::vbox_vmmdev::MMIO_SIZE as u64,
 		};
 		if !matches!(len, 1 | 2 | 4 | 8) || a + len as u64 > end {
 			return None;
@@ -424,11 +509,19 @@ impl Hw {
 			self.vga.set_mode(&mut self.ram, m);
 		}
 		for (slot, func, off, base) in std::mem::take(&mut self.pci.relocated) {
-			if (slot, func) == (2, 0) {
+			if (slot, func) == (1, 2) && off == 0x20 {
+				self.usb_tablet.relocate_io_base(base as u16);
+			} else if (slot, func) == (2, 0) {
 				if off == 0x10 {
 					self.svga.relocate_lfb(base);
 				} else if off == 0x18 {
 					self.svga.relocate_mmio(base);
+				}
+			} else if (slot, func) == (5, 0) {
+				if off == 0x10 {
+					self.vmm_dev.relocate_io_base(base as u16);
+				} else if off == 0x14 {
+					self.vmm_dev.relocate_mmio_base(base);
 				}
 			}
 		}
@@ -620,6 +713,8 @@ pub struct Machine {
 	pub trace_irq: bool,
 	/// Compiled-code runner used by every run loop (see run_slice_with), e.g. vibe-jit.
 	pub executor: Option<Box<dyn BlockExecutor>>,
+	/// Unified mouse router and guest cursor suppression engine.
+	pub mouse_engine: MouseEngine,
 }
 
 /// A runner for compiled guest blocks, installed with `Machine::executor`. `execute` has the
@@ -843,6 +938,10 @@ impl Machine {
 			"ioApic": hw.ioapic.export(),
 			"hpet": hw.hpet.export(),
 			"acpiPm": hw.acpi_pm.export(),
+			"serialMouse": hw.serial_mouse.export(),
+			"inPortMouse": hw.inport_mouse.export(),
+			"usbTablet": hw.usb_tablet.export(),
+			"vmmDev": hw.vmm_dev.export(),
 		});
 		snapshot::serialize(&meta, &hw.ram, &hw.svga.vram, &hw.vga.planes)
 	}
@@ -956,6 +1055,37 @@ impl Machine {
 		if meta["acpiPm"].is_object() {
 			acpi_pm.import(&meta["acpiPm"]);
 		}
+		let mut serial_mouse = SerialMouse::default();
+		if meta["serialMouse"].is_object() {
+			serial_mouse.import(&meta["serialMouse"]);
+		}
+		let mut inport_mouse = InPortMouse::default();
+		if meta["inPortMouse"].is_object() {
+			inport_mouse.import(&meta["inPortMouse"]);
+		}
+		let mut usb_tablet = UsbTablet::default();
+		if meta["usbTablet"].is_object() {
+			usb_tablet.import(&meta["usbTablet"]);
+		}
+		let mut vmm_dev = VBoxVmmDev::default();
+		if meta["vmmDev"].is_object() {
+			vmm_dev.import(&meta["vmmDev"]);
+		}
+		// Sync relocated PCI BARs for USB UHCI (1:2 BAR4) and VBoxVmmDev (5:0 BAR0/BAR1)
+		for dev in &pci.devices {
+			if (dev.slot, dev.func) == (1, 2) {
+				if let Some(base) = dev.bar_base(0x20) {
+					usb_tablet.relocate_io_base(base as u16);
+				}
+			} else if (dev.slot, dev.func) == (5, 0) {
+				if let Some(base) = dev.bar_base(0x10) {
+					vmm_dev.relocate_io_base(base as u16);
+				}
+				if let Some(base) = dev.bar_base(0x14) {
+					vmm_dev.relocate_mmio_base(base);
+				}
+			}
+		}
 
 		let mut hw = Hw {
 			ram,
@@ -973,11 +1103,17 @@ impl Machine {
 			ioapic,
 			hpet,
 			acpi_pm,
+			serial_mouse,
+			inport_mouse,
+			usb_tablet,
+			vmm_dev,
+			usb_frame_ns: 0,
 			irq: IrqSink::default(),
 			now_ns: 0,
 			wake: false,
 			powered_off: false,
 		};
+		hw.serial_mouse.attach_bda(&mut hw.ram);
 		// repairSnapshotInterruptState: a BSP halted with IF set and every AP idle is between
 		// interrupts, so stale in-service bits would block lower IRQs forever
 		let aps_idle = meta["apCpus"].as_array().map(|a| a.iter().all(|c| flag(c, "halted") || flag(c, "terminated"))).unwrap_or(true);
@@ -985,7 +1121,19 @@ impl Machine {
 		hw.chip.repair_after_restore(idle);
 		bios.refresh_rom_stubs(&mut hw.ram);
 		let now = Instant::now();
-		Ok(Machine { cpu, board: Board { hw, bios, win32k: Win32kHle::default() }, unimplemented: Vec::new(), pit_time: now, pit_frac: 0.0, start: now, total_instructions: 0, trace: std::env::var("VIBEBOX_TRACE").ok().and_then(|s| s.parse().ok()).unwrap_or(0), trace_irq: std::env::var_os("VIBEBOX_TRACE_IRQ").is_some(), executor: None })
+		Ok(Machine {
+			cpu,
+			board: Board { hw, bios, win32k: Win32kHle::default() },
+			unimplemented: Vec::new(),
+			pit_time: now,
+			pit_frac: 0.0,
+			start: now,
+			total_instructions: 0,
+			trace: std::env::var("VIBEBOX_TRACE").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
+			trace_irq: std::env::var_os("VIBEBOX_TRACE_IRQ").is_some(),
+			executor: None,
+			mouse_engine: MouseEngine::default(),
+		})
 	}
 
 	/// Advances the PIT (and the RTC and TSC with it) to host time `now`.
@@ -1333,11 +1481,154 @@ impl Machine {
 		true
 	}
 
-	/// Relative PS/2 mouse motion (dx right, dy down in host terms) and buttons (bit 0 left,
-	/// bit 1 right, bit 2 middle).
-	pub fn mouse(&mut self, dx: i32, dy: i32, buttons: u8) {
-		self.board.hw.chip.push_mouse(dx, -dy, buttons);
+	fn screen_dimensions(&self) -> (u32, u32) {
+		let hw = &self.board.hw;
+		if hw.svga.is_enabled() {
+			(hw.svga.xres.max(1), hw.svga.yres.max(1))
+		} else {
+			let w = (hw.vga.text_cols as u32 * 8).max(640);
+			let h = (hw.vga.text_rows as u32 * 16).max(400);
+			(w, h)
+		}
+	}
+
+	/// Sets whether the host DOM cursor is active (suppresses SVGA hw cursor and guest cursors)
+	/// or inactive (raw capture / Pointer Lock: restores guest cursor bitmaps and SVGA hw cursor).
+	pub fn set_host_dom_cursor_active(&mut self, active: bool, root: Option<&Root>) {
+		let hw = &mut self.board.hw;
+		self.mouse_engine.set_host_dom_cursor_active(active, &mut hw.svga, &mut hw.ram, root);
+	}
+
+	pub fn host_dom_cursor_active(&self) -> bool {
+		self.mouse_engine.host_dom_cursor_active()
+	}
+
+	/// Returns the single active mouse transport selected by priority.
+	pub fn mouse_transport(&self) -> MouseTransport {
+		let hw = &self.board.hw;
+		self.mouse_engine.router.select_transport(&hw.chip, &hw.serial_mouse, &hw.inport_mouse, &hw.usb_tablet, &hw.vmm_dev, &self.board.win32k)
+	}
+
+	/// Unified absolute mouse movement in guest pixels (x, y) with PS/2 button mask (bits 0..2).
+	pub fn mouse_move_abs(&mut self, x: f64, y: f64, buttons: u8) -> MouseTransport {
+		let (screen_w, screen_h) = self.screen_dimensions();
+		let tr = {
+			let hw = &mut self.board.hw;
+			let mut targets = MouseTargets {
+				ram: &mut hw.ram,
+				irq: &mut hw.irq,
+				now_ns: hw.now_ns,
+				chip: &mut hw.chip,
+				svga: &mut hw.svga,
+				serial_mouse: &mut hw.serial_mouse,
+				inport_mouse: &mut hw.inport_mouse,
+				usb_tablet: &mut hw.usb_tablet,
+				vmm_dev: &mut hw.vmm_dev,
+				bios: &mut self.board.bios,
+				win32k: &mut self.board.win32k,
+				screen_w,
+				screen_h,
+			};
+			self.mouse_engine.router.move_abs(&mut targets, x, y, buttons)
+		};
 		self.board.hw.service();
+		self.cpu.sys.halted = false;
+		tr
+	}
+
+	/// Unified relative mouse movement (dx right, dy down) with PS/2 button mask (bits 0..2).
+	pub fn mouse_move_rel(&mut self, dx: f64, dy: f64, buttons: u8) -> MouseTransport {
+		let (screen_w, screen_h) = self.screen_dimensions();
+		let tr = {
+			let hw = &mut self.board.hw;
+			let mut targets = MouseTargets {
+				ram: &mut hw.ram,
+				irq: &mut hw.irq,
+				now_ns: hw.now_ns,
+				chip: &mut hw.chip,
+				svga: &mut hw.svga,
+				serial_mouse: &mut hw.serial_mouse,
+				inport_mouse: &mut hw.inport_mouse,
+				usb_tablet: &mut hw.usb_tablet,
+				vmm_dev: &mut hw.vmm_dev,
+				bios: &mut self.board.bios,
+				win32k: &mut self.board.win32k,
+				screen_w,
+				screen_h,
+			};
+			self.mouse_engine.router.move_rel(&mut targets, dx, dy, buttons)
+		};
+		self.board.hw.service();
+		self.cpu.sys.halted = false;
+		tr
+	}
+
+	/// Unified button state change without movement.
+	pub fn mouse_button(&mut self, buttons: u8) -> MouseTransport {
+		let (screen_w, screen_h) = self.screen_dimensions();
+		let tr = {
+			let hw = &mut self.board.hw;
+			let mut targets = MouseTargets {
+				ram: &mut hw.ram,
+				irq: &mut hw.irq,
+				now_ns: hw.now_ns,
+				chip: &mut hw.chip,
+				svga: &mut hw.svga,
+				serial_mouse: &mut hw.serial_mouse,
+				inport_mouse: &mut hw.inport_mouse,
+				usb_tablet: &mut hw.usb_tablet,
+				vmm_dev: &mut hw.vmm_dev,
+				bios: &mut self.board.bios,
+				win32k: &mut self.board.win32k,
+				screen_w,
+				screen_h,
+			};
+			self.mouse_engine.router.set_buttons(&mut targets, buttons)
+		};
+		self.board.hw.service();
+		self.cpu.sys.halted = false;
+		tr
+	}
+
+	/// Unified mouse wheel notches (positive down toward user).
+	pub fn mouse_wheel(&mut self, notches: i32) -> bool {
+		let (screen_w, screen_h) = self.screen_dimensions();
+		let ok = {
+			let hw = &mut self.board.hw;
+			let mut targets = MouseTargets {
+				ram: &mut hw.ram,
+				irq: &mut hw.irq,
+				now_ns: hw.now_ns,
+				chip: &mut hw.chip,
+				svga: &mut hw.svga,
+				serial_mouse: &mut hw.serial_mouse,
+				inport_mouse: &mut hw.inport_mouse,
+				usb_tablet: &mut hw.usb_tablet,
+				vmm_dev: &mut hw.vmm_dev,
+				bios: &mut self.board.bios,
+				win32k: &mut self.board.win32k,
+				screen_w,
+				screen_h,
+			};
+			self.mouse_engine.router.wheel(&mut targets, notches)
+		};
+		if ok {
+			self.board.hw.service();
+			self.cpu.sys.halted = false;
+		}
+		ok
+	}
+
+	/// Polls guest cursor suppression (modern CURSOR+ACON blanking and legacy queue hiding).
+	pub fn poll_cursor_suppression(&mut self, root: Option<&Root>) -> Option<ModernCursorShape> {
+		let hw = &mut self.board.hw;
+		self.mouse_engine.poll_cursor_suppression(&mut hw.ram, root)
+	}
+
+	/// Relative mouse motion (dx right, dy down in host terms) and buttons (bit 0 left,
+	/// bit 1 right, bit 2 middle), routed through the unified single-device mouse engine.
+	pub fn mouse(&mut self, dx: i32, dy: i32, buttons: u8) {
+		self.mouse_move_rel(dx as f64, dy as f64, buttons);
 	}
 
 	/// The 80x25 (or current size) text screen as lines, for tests and logs.

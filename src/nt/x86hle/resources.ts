@@ -1070,6 +1070,7 @@ export class ResourceTable {
 			width: number;
 			height: number;
 			bitCount: number;
+			colorCount: number;
 			id: number;
 		}
 
@@ -1079,17 +1080,23 @@ export class ResourceTable {
 			if (off + 14 > view.byteLength) break;
 			const w = view.getUint8(off) || 256;
 			const h = view.getUint8(off + 1) || 256;
-			const bitCount = view.getUint16(off + 6, true);
+			const colorCount = view.getUint8(off + 2);
+			const rawBitCount = view.getUint16(off + 6, true);
+			const bitCount = rawBitCount || (colorCount > 0 ? Math.ceil(Math.log2(colorCount)) : 0);
 			const id = view.getUint16(off + 12, true);
-			candidates.push({ width: w, height: h, bitCount, id });
+			candidates.push({ width: w, height: h, bitCount, colorCount, id });
 		}
 
-		// Prefer 32x32 with highest color depth, otherwise largest non-PNG DIB up to 64x64.
+		// Prefer 32x32 with highest color depth and palette count, otherwise largest non-PNG DIB up to 64x64.
+		const colorsOf = (c: IconCandidate): number =>
+			c.colorCount > 0 ? c.colorCount : 1 << Math.min(c.bitCount, 24);
 		candidates.sort((a, b) => {
 			const aPref = a.width === 32 && a.height === 32 ? 1 : 0;
 			const bPref = b.width === 32 && b.height === 32 ? 1 : 0;
 			if (aPref !== bPref) return bPref - aPref;
 			if (a.bitCount !== b.bitCount) return b.bitCount - a.bitCount;
+			const colorDiff = colorsOf(b) - colorsOf(a);
+			if (colorDiff !== 0) return colorDiff;
 			return b.width * b.height - a.width * a.height;
 		});
 

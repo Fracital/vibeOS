@@ -992,8 +992,10 @@ def(U32, 'LookupIconIdFromDirectoryEx', 5, (c) => {
 		const e = p + 6 + i * 14;
 		const w = isIcon ? c.mem.readU8(e) || 256 : c.mem.readU16(e);
 		const h = isIcon ? c.mem.readU8(e + 1) || 256 : c.mem.readU16(e + 2);
+		const colorCount = isIcon ? c.mem.readU8(e + 2) : 0;
 		const bpp = isIcon ? c.mem.readU16(e + 6) || 8 : 1;
-		const score = Math.abs(w - want) * 100 + Math.abs(h - wantH) * 100 - bpp;
+		const colors = colorCount > 0 ? colorCount : 1 << Math.min(bpp, 24);
+		const score = Math.abs(w - want) * 100 + Math.abs(h - wantH) * 100 - bpp - Math.min(colors, 256) / 512;
 		if (score < bestScore) {
 			bestScore = score;
 			best = i;
@@ -1011,8 +1013,10 @@ def(U32, 'LookupIconIdFromDirectory', 2, (c) => {
 	for (let i = 0; i < count; i++) {
 		const e = p + 6 + i * 14;
 		const w = isIcon ? c.mem.readU8(e) || 256 : c.mem.readU16(e);
+		const colorCount = isIcon ? c.mem.readU8(e + 2) : 0;
 		const bpp = isIcon ? c.mem.readU16(e + 6) || 8 : 1;
-		const score = Math.abs(w - 32) * 100 - bpp;
+		const colors = colorCount > 0 ? colorCount : 1 << Math.min(bpp, 24);
+		const score = Math.abs(w - 32) * 100 - bpp - Math.min(colors, 256) / 512;
 		if (score < bestScore) {
 			bestScore = score;
 			best = i;

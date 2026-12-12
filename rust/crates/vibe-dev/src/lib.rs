@@ -21,6 +21,7 @@ pub mod hyperv;
 pub mod ide;
 pub mod machine;
 pub mod memory;
+pub mod mouse;
 pub mod ne2000;
 pub mod pci;
 pub mod pool;

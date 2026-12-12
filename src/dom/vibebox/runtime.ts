@@ -52,8 +52,13 @@ import {
 } from './dialogs';
 import {
 	SeamlessCompositor,
+	alignGuestDisplaySize,
+	computeSeamlessDisplayGeometry,
+	filterSeamlessGuestWindows,
 	isSeamlessConfirmSkipped,
 	setSeamlessConfirmSkipped,
+	type GuestWindowInfo,
+	type SeamlessWindowRect,
 } from './seamlessMode';
 
 export interface VmRuntimeCallbacks {
@@ -1046,8 +1051,29 @@ export function launchVmRuntime(
 			canvasScreen.className = 'vibebox-canvas';
 			const seamlessCanvas = document.createElement('canvas');
 			seamlessCanvas.className = 'vibebox-seamless-canvas';
+			seamlessCanvas.style.cursor = 'inherit';
+			seamlessCanvas.style.pointerEvents = 'none';
 			seamlessCanvas.hidden = true;
 			screenEl.append(textScreen, canvasScreen, seamlessCanvas);
+
+			// Keep the active guest cursor mirrored across the viewport, screen container, and
+			// overlays so hovering over any VM overlay or seamless surface never reverts to the
+			// host vibeOS cursor.
+			const syncGuestCursorToContainers = (): void => {
+				const cur = canvasScreen.style.cursor;
+				if (screenEl.style.cursor !== cur) screenEl.style.cursor = cur;
+				if (viewport.style.cursor !== cur) viewport.style.cursor = cur;
+				if (seamlessCanvas.style.cursor !== (cur || 'inherit')) {
+					seamlessCanvas.style.cursor = cur || 'inherit';
+				}
+				const guestOverlay = screenEl.querySelector<HTMLElement>('.vibebox-guest-windows');
+				if (guestOverlay) {
+					if (guestOverlay.style.cursor !== 'inherit') guestOverlay.style.cursor = 'inherit';
+					if (guestOverlay.style.pointerEvents !== 'none') guestOverlay.style.pointerEvents = 'none';
+				}
+			};
+			const cursorStyleObserver = new MutationObserver(syncGuestCursorToContainers);
+			cursorStyleObserver.observe(canvasScreen, { attributes: true, attributeFilter: ['style'] });
 
 			// Pure-black 640x480 VGA BIOS Splash & F12 Boot Menu Canvas
 			const biosOverlay = document.createElement('div');
@@ -1060,6 +1086,8 @@ export function launchVmRuntime(
 			biosOverlay.style.justifyContent = 'center';
 			biosOverlay.style.userSelect = 'none';
 			biosOverlay.style.overflow = 'hidden';
+			biosOverlay.style.cursor = 'inherit';
+			biosOverlay.style.pointerEvents = 'none';
 
 			const BIOS_W = 640;
 			const BIOS_H = 480;
@@ -1094,11 +1122,15 @@ export function launchVmRuntime(
 			restoreOverlay.style.alignItems = 'center';
 			restoreOverlay.style.justifyContent = 'center';
 			restoreOverlay.style.userSelect = 'none';
+			restoreOverlay.style.cursor = 'inherit';
+			restoreOverlay.style.pointerEvents = 'none';
 
 			// Pure-black pre-boot cover for non-Windows VMs: hides idle VGA blinking cursor
 			// until real boot output or graphical mode appears.
 			const preBootCover = document.createElement('div');
 			preBootCover.className = 'vb-preboot-cover';
+			preBootCover.style.cursor = 'inherit';
+			preBootCover.style.pointerEvents = 'none';
 			preBootCover.hidden = true;
 			let preBootCoverActive = false;
 			let preBootCoverTimer = 0;
@@ -1958,6 +1990,11 @@ export function launchVmRuntime(
 			fsToolbar.append(miniPinBtn, miniMenuHost, fsVmName, miniWinActions);
 			fsToolbarWrap.appendChild(fsToolbar);
 
+			if (osBootSplash) {
+				osBootSplash.element.style.cursor = 'inherit';
+				osBootSplash.element.style.pointerEvents = 'none';
+			}
+
 			viewport.append(
 				screenEl,
 				preBootCover,
@@ -2138,6 +2175,21 @@ export function launchVmRuntime(
 				const displayW = crt.width;
 				const displayH = crt.height;
 				const overflowsViewport = vpW > 0 && vpH > 0 && (displayW > vpW || displayH > vpH);
+
+				if (seamlessMode) {
+					viewport.style.overflow = 'hidden';
+					if (vpW > 0 && vpH > 0) {
+						const geom = computeSeamlessDisplayGeometry(vpW, vpH, displayW, displayH);
+						screenEl.style.width = `${geom.renderedRect.width}px`;
+						screenEl.style.height = `${geom.renderedRect.height}px`;
+					} else {
+						screenEl.style.width = `${displayW}px`;
+						screenEl.style.height = `${displayH}px`;
+					}
+					screenEl.style.transform = '';
+					syncSeamlessCanvasRect();
+					return;
+				}
 
 				if (fillWindow) {
 					viewport.style.overflow = 'hidden';
@@ -2415,6 +2467,11 @@ export function launchVmRuntime(
 			const SEAMLESS_COMPOSITE_MS = 40;
 			let seamlessTimer = 0;
 			let seamlessLastFrame: object | null = null;
+			let seamlessLastRectsKey = '';
+			let seamlessWatchedWindows: GuestWindowInfo[] | null = null;
+			let lastSeamlessResizeW = 0;
+			let lastSeamlessResizeH = 0;
+			let seamlessHostResizeTimer = 0;
 			let seamlessScratchCanvas: HTMLCanvasElement | null = null;
 			let seamlessScratchCtx: CanvasRenderingContext2D | null = null;
 			let seamlessOutImageData: ImageData | null = null;
@@ -2423,6 +2480,110 @@ export function launchVmRuntime(
 
 			const findActiveRunnerFrame = (): HTMLIFrameElement | null =>
 				screenEl.querySelector<HTMLIFrameElement>('iframe.vibebox-runner-frame');
+
+			const findGuestWindowsOverlay = (): HTMLElement | null =>
+				screenEl.querySelector<HTMLElement>('.vibebox-guest-windows');
+
+			const setGuestWindowsOverlayHidden = (hidden: boolean): void => {
+				const overlay = findGuestWindowsOverlay();
+				if (overlay) {
+					overlay.style.visibility = hidden ? 'hidden' : '';
+					overlay.style.cursor = 'inherit';
+					overlay.style.pointerEvents = 'none';
+				}
+			};
+
+			// Reads live guest top-level windows from either VibeDosSession.watchGuestWindows
+			// or VibeRustEngine's DOM .vibebox-guest-windows layer, filtering out the guest
+			// desktop shell (Progman / WorkerW / SHELLDLL_DefView / FolderView) so only real
+			// guest application windows and the optional taskbar strip are composited.
+			const readSeamlessGuestWindowRects = (
+				guestW: number,
+				guestH: number
+			): SeamlessWindowRect[] | null => {
+				if (seamlessWatchedWindows !== null) {
+					return filterSeamlessGuestWindows(seamlessWatchedWindows, guestW, guestH);
+				}
+				const overlay = findGuestWindowsOverlay();
+				if (!overlay) return null;
+				const canvases = overlay.querySelectorAll<HTMLCanvasElement>('canvas.vibebox-guest-window');
+				if (canvases.length === 0) return null;
+				const parsed: GuestWindowInfo[] = [];
+				for (let i = 0; i < canvases.length; i++) {
+					const c = canvases[i];
+					const w = c.width;
+					const h = c.height;
+					if (w <= 0 || h <= 0) continue;
+					const cssW = parseFloat(c.style.width);
+					const scale = Number.isFinite(cssW) && cssW > 0 ? cssW / w : 1;
+					const cssLeft = parseFloat(c.style.left);
+					const cssTop = parseFloat(c.style.top);
+					const x = Number.isFinite(cssLeft) ? Math.round(cssLeft / scale) : 0;
+					const y = Number.isFinite(cssTop) ? Math.round(cssTop / scale) : 0;
+					const zRaw = parseInt(c.style.zIndex || '0', 10);
+					parsed.push({
+						hwnd: parseInt(c.dataset.hwnd || '0', 16) || 0,
+						parent: 0,
+						owner: 0,
+						x,
+						y,
+						width: w,
+						height: h,
+						clientX: x,
+						clientY: y,
+						clientWidth: w,
+						clientHeight: h,
+						zOrder: Number.isFinite(zRaw) ? Math.max(0, canvases.length - zRaw) : i,
+						depth: 0,
+						visible: true,
+						minimized: false,
+						maximized: false,
+						popup: false,
+						child: false,
+						active: c.classList.contains('active'),
+						style: 0,
+						exStyle: 0,
+						title: c.title || '',
+						className: c.dataset.guestClass || '',
+					});
+				}
+				if (parsed.length === 0) return null;
+				return filterSeamlessGuestWindows(parsed, guestW, guestH);
+			};
+
+			const seamlessWindowRectsKey = (rects: readonly SeamlessWindowRect[] | null): string => {
+				if (rects === null) return 'null';
+				let key = '';
+				for (let i = 0; i < rects.length; i++) {
+					const r = rects[i];
+					key += `${r.x},${r.y},${r.width},${r.height};`;
+				}
+				return key;
+			};
+
+			const requestSeamlessHostDisplaySize = (): void => {
+				if (!seamlessMode || closed || typeof session.requestGuestResize !== 'function') return;
+				const aligned = alignGuestDisplaySize(
+					Math.floor(window.innerWidth),
+					Math.max(200, Math.floor(window.innerHeight) - 26)
+				);
+				if (!aligned) return;
+				if (aligned.width === lastSeamlessResizeW && aligned.height === lastSeamlessResizeH) return;
+				lastSeamlessResizeW = aligned.width;
+				lastSeamlessResizeH = aligned.height;
+				session.requestGuestResize(aligned.width, aligned.height);
+			};
+
+			const onSeamlessHostResize = (): void => {
+				if (!seamlessMode || closed) return;
+				applyDisplayScale();
+				syncSeamlessCanvasRect();
+				if (seamlessHostResizeTimer) window.clearTimeout(seamlessHostResizeTimer);
+				seamlessHostResizeTimer = window.setTimeout(() => {
+					seamlessHostResizeTimer = 0;
+					requestSeamlessHostDisplaySize();
+				}, 120);
+			};
 
 			const findActiveGuestCanvas = (): HTMLCanvasElement | null => {
 				if (canvasScreen.width > 0 && canvasScreen.height > 0 && canvasScreen.style.display !== 'none') {
@@ -2456,18 +2617,14 @@ export function launchVmRuntime(
 				const guest = getSeamlessGuestSize();
 				const gw = Math.max(1, guest.width);
 				const gh = Math.max(1, guest.height);
-				// Preserve native aspect ratio when a fixed-resolution guest (e.g. Windows 1.01 640x350/640x480)
-				// cannot auto-resize to the host desktop dimensions; fill 1:1 when aspect matches.
-				const scale = Math.min(cw / gw, ch / gh);
-				const fitW = Math.max(1, Math.round(gw * scale));
-				const fitH = Math.max(1, Math.round(gh * scale));
-				const offX = Math.max(0, Math.floor((cw - fitW) / 2));
-				const offY = Math.max(0, Math.floor((ch - fitH) / 2));
+				// Render at 1:1 native guest pixels without upscaling or stretching;
+				// downscale uniformly only if the host viewport is smaller than the guest.
+				const geom = computeSeamlessDisplayGeometry(cw, ch, gw, gh);
 				return {
-					left: offX,
-					top: offY,
-					width: fitW,
-					height: fitH,
+					left: geom.renderedRect.left,
+					top: geom.renderedRect.top,
+					width: geom.renderedRect.width,
+					height: geom.renderedRect.height,
 					containerLeft: containerRect.left,
 					containerTop: containerRect.top,
 				};
@@ -2516,26 +2673,34 @@ export function launchVmRuntime(
 
 				if (seamlessCompositor.getMode() === 'full' || !seamlessOutCtx) {
 					seamlessCanvas.hidden = true;
+					setGuestWindowsOverlayHidden(false);
 					canvasScreen.style.opacity = '';
 					if (runnerFrame) runnerFrame.style.opacity = '';
 					return;
 				}
 
-				// Path 1: Isolated runner sessions (vibeDOS WebGPU/WebGL2/OffscreenCanvas) via MessagePort RGBA transfer
+				syncGuestCursorToContainers();
+
+				// Path 1: Isolated runner sessions (vibeDOS WebGPU/WebGL2/OffscreenCanvas) or VibeRustEngine
 				if (typeof session.requestSeamlessFrame === 'function') {
 					const frame = session.requestSeamlessFrame();
 					if (!frame || frame.width <= 0 || frame.height <= 0) {
 						seamlessCanvas.hidden = true;
+						setGuestWindowsOverlayHidden(false);
 						if (runnerFrame) runnerFrame.style.opacity = '';
 						return;
 					}
-					// the runner answers an unchanged screen without a new frame object
-					if (frame === seamlessLastFrame) return;
 					const w = frame.width;
 					const h = frame.height;
 					const byteLen = w * h * 4;
 					if (frame.rgba.length < byteLen) return;
+
+					const windowRects = readSeamlessGuestWindowRects(w, h);
+					const rectsKey = seamlessWindowRectsKey(windowRects);
+					// Skip re-compositing only when both framebuffer pixels and guest window rects are unchanged.
+					if (frame === seamlessLastFrame && rectsKey === seamlessLastRectsKey) return;
 					seamlessLastFrame = frame;
+					seamlessLastRectsKey = rectsKey;
 
 					const resized = seamlessCanvas.width !== w || seamlessCanvas.height !== h;
 					if (resized) {
@@ -2546,17 +2711,18 @@ export function launchVmRuntime(
 						seamlessOutImageData = seamlessOutCtx.createImageData(w, h);
 					}
 
-					// one copy: the compositor keys the wallpaper out in place in the ImageData buffer
+					// one copy: the compositor clips to guest window rects (or keys out wallpaper fallback) in place
 					const out = seamlessOutImageData.data;
 					out.set(frame.rgba.subarray(0, byteLen));
 					const adaptiveTaskbarPx = Math.max(28, Math.min(44, Math.round(h * 0.06)));
 					seamlessCompositor.setTaskbarHeightPx(adaptiveTaskbarPx);
-					seamlessCompositor.processFrame(out, w, h);
+					seamlessCompositor.processFrame(out, w, h, windowRects);
 					seamlessOutCtx.putImageData(seamlessOutImageData, 0, 0);
-					// the ResizeObserver keeps the rect current; only a new guest size moves it here
+					if (resized) applyDisplayScale();
 					if (resized || seamlessCanvas.hidden) syncSeamlessCanvasRect();
 					seamlessCanvas.style.display = '';
 					seamlessCanvas.hidden = false;
+					setGuestWindowsOverlayHidden(true);
 					if (runnerFrame) runnerFrame.style.opacity = '0';
 					return;
 				}
@@ -2565,6 +2731,7 @@ export function launchVmRuntime(
 				const srcCanvas = findActiveGuestCanvas();
 				if (!srcCanvas) {
 					seamlessCanvas.hidden = true;
+					setGuestWindowsOverlayHidden(false);
 					canvasScreen.style.opacity = '';
 					return;
 				}
@@ -2584,7 +2751,8 @@ export function launchVmRuntime(
 						seamlessScratchCanvas.width = w;
 						seamlessScratchCanvas.height = h;
 					}
-					if (seamlessCanvas.width !== w || seamlessCanvas.height !== h) {
+					const resized = seamlessCanvas.width !== w || seamlessCanvas.height !== h;
+					if (resized) {
 						seamlessCanvas.width = w;
 						seamlessCanvas.height = h;
 					}
@@ -2595,17 +2763,21 @@ export function launchVmRuntime(
 
 					// Scale taskbar preservation height proportionally for hi-res guests.
 					const adaptiveTaskbarPx = Math.max(28, Math.min(44, Math.round(h * 0.06)));
+					const windowRects = readSeamlessGuestWindowRects(w, h);
 					seamlessCompositor.setTaskbarHeightPx(adaptiveTaskbarPx);
-					seamlessCompositor.processFrame(imgData.data, w, h);
+					seamlessCompositor.processFrame(imgData.data, w, h, windowRects);
 
 					seamlessOutCtx.putImageData(imgData, 0, 0);
+					if (resized) applyDisplayScale();
 					syncSeamlessCanvasRect();
 					seamlessCanvas.style.display = '';
 					seamlessCanvas.hidden = false;
+					setGuestWindowsOverlayHidden(true);
 					srcCanvas.style.opacity = '0';
 				} catch {
 					// Cross-origin or unreadable canvas: fall back to solid borderless display.
 					seamlessCanvas.hidden = true;
+					setGuestWindowsOverlayHidden(false);
 					srcCanvas.style.opacity = '';
 				}
 			};
@@ -2651,14 +2823,28 @@ export function launchVmRuntime(
 					window.clearTimeout(seamlessTimer);
 					seamlessTimer = 0;
 				}
+				if (seamlessHostResizeTimer) {
+					window.clearTimeout(seamlessHostResizeTimer);
+					seamlessHostResizeTimer = 0;
+				}
 				seamlessLastFrame = null;
+				seamlessLastRectsKey = '';
+				seamlessWatchedWindows = null;
+				lastSeamlessResizeW = 0;
+				lastSeamlessResizeH = 0;
+				seamlessCompositor.setGuestWindowRects(null);
+				if (session instanceof VibeDosSession) {
+					session.watchGuestWindows(null);
+				}
 				if (seamlessToolbarPeekTimer) {
 					window.clearTimeout(seamlessToolbarPeekTimer);
 					seamlessToolbarPeekTimer = 0;
 				}
 				window.removeEventListener('pointermove', onSeamlessPointerMove);
+				window.removeEventListener('resize', onSeamlessHostResize);
 				session.setSeamlessMode?.(false);
 				seamlessCanvas.hidden = true;
+				setGuestWindowsOverlayHidden(false);
 				canvasScreen.style.opacity = '';
 				for (const c of screenEl.querySelectorAll('canvas')) {
 					if (c !== seamlessCanvas) c.style.opacity = '';
@@ -2698,11 +2884,22 @@ export function launchVmRuntime(
 					screenEl.style.background = 'transparent';
 
 					// Ask SVGA/Guest Additions capable guests to resize to the host desktop area
-					// (the vibeOS desktop below its 26 px panel), the same size setSeamlessMode sends.
-					if (typeof session.requestGuestResize === 'function') {
-						session.requestGuestResize(Math.floor(window.innerWidth), Math.max(200, Math.floor(window.innerHeight) - 26));
-					}
+					// (the vibeOS desktop below its 26 px panel), aligned to 8px/2px boundaries.
+					lastSeamlessResizeW = 0;
+					lastSeamlessResizeH = 0;
+					requestSeamlessHostDisplaySize();
+					applyDisplayScale();
 					syncSeamlessCanvasRect();
+					syncGuestCursorToContainers();
+
+					if (session instanceof VibeDosSession) {
+						session.watchGuestWindows(
+							(era, windows) => {
+								seamlessWatchedWindows = era ? windows : null;
+							},
+							{ intervalMs: 100 }
+						);
+					}
 
 					session.setSeamlessMode?.(true, (normX, normY) => {
 						const rect = getSeamlessRenderedRect();
@@ -2714,7 +2911,9 @@ export function launchVmRuntime(
 					});
 
 					seamlessLastFrame = null;
+					seamlessLastRectsKey = '';
 					window.addEventListener('pointermove', onSeamlessPointerMove, { passive: true });
+					window.addEventListener('resize', onSeamlessHostResize, { passive: true });
 					scheduleSeamlessComposite();
 
 					// Briefly reveal the mini-toolbar so the user sees its top-edge hover location.
@@ -2762,6 +2961,7 @@ export function launchVmRuntime(
 						savedSeamlessGeometry = null;
 					}
 					showStatus('Exited seamless mode');
+					applyDisplayScale();
 				}
 				applyChromeVisibility();
 				syncLeds();
@@ -4719,7 +4919,7 @@ export function launchVmRuntime(
 									: pendingRestoreBytes.slice(0);
 								pendingRestoreBytes = null;
 								pendingRestoreOwned = false;
-								showStatus('Restoring saved state...');
+								showStatus(osBootSplash ? 'Starting up...' : 'Restoring saved state...');
 								if (restoreOverlayActive) {
 									restoreBarFill.style.width = '90%';
 									restoreSubEl.textContent = 'Restoring saved state...';
@@ -4929,6 +5129,7 @@ export function launchVmRuntime(
 				window.removeEventListener('keyup', onWindowKeyUp, true);
 				window.removeEventListener('blur', onWindowBlur);
 				viewportResizeObserver.disconnect();
+				cursorStyleObserver.disconnect();
 				perfOverlay.destroy();
 				unsubWindowState?.();
 				window.clearInterval(previewInterval);

@@ -151,13 +151,17 @@ export async function readExeIconImage(src: ExeIconSource): Promise<IconImageByt
 	const dir = await readRva(groupLeaf.rva, Math.min(groupLeaf.size, 6 + 14 * 64));
 	if (!dir || dir.length < 6) return null;
 	const count = Math.min(u16(dir, 4), Math.floor((dir.length - 6) / 14));
-	const cands: Array<{ size: number; bits: number; bytes: number; id: number }> = [];
+	const cands: Array<{ size: number; bits: number; colors: number; bytes: number; id: number }> = [];
 	for (let i = 0; i < count; i++) {
 		const o = 6 + i * 14;
-		cands.push({ size: dir[o] || 256, bits: u16(dir, o + 6) || 32, bytes: u32(dir, o + 8), id: u16(dir, o + 12) });
+		const colorCount = dir[o + 2];
+		const rawBits = u16(dir, o + 6);
+		const bits = rawBits || (colorCount > 0 ? Math.ceil(Math.log2(colorCount)) : 32);
+		const colors = colorCount > 0 ? colorCount : 1 << Math.min(bits, 24);
+		cands.push({ size: dir[o] || 256, bits, colors, bytes: u32(dir, o + 8), id: u16(dir, o + 12) });
 	}
 	const fit = (c: { size: number }): number => (c.size >= WANT_SIZE ? c.size - WANT_SIZE : 1000 + WANT_SIZE - c.size);
-	cands.sort((x, y) => fit(x) - fit(y) || y.bits - x.bits);
+	cands.sort((x, y) => fit(x) - fit(y) || y.bits - x.bits || y.colors - x.colors);
 	const icons = await dirEntries(iconType.off);
 	for (const c of cands) {
 		const entry = icons.find((e) => e.id === c.id);
@@ -228,8 +232,12 @@ const openDb = (): Promise<IDBDatabase | null> => {
 	dbPromise ??= new Promise((resolve) => {
 		try {
 			if (typeof indexedDB === 'undefined') return resolve(null);
-			const req = indexedDB.open(DB_NAME, 1);
-			req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+			const req = indexedDB.open(DB_NAME, 2);
+			req.onupgradeneeded = () => {
+				const db = req.result;
+				if (db.objectStoreNames.contains(STORE)) db.deleteObjectStore(STORE);
+				db.createObjectStore(STORE);
+			};
 			req.onsuccess = () => resolve(req.result);
 			req.onerror = () => resolve(null);
 			req.onblocked = () => resolve(null);

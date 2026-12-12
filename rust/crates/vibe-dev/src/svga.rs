@@ -228,6 +228,9 @@ pub struct Svga {
 	/// Base of the 4 KiB BAR2 block (EDID and DISPI registers).
 	pub mmio_base: u32,
 	pub hw_cursor: HwCursor,
+	/// True while the host DOM renders the cursor; suppresses hardware cursor compositing
+	/// into the rendered framebuffer while keeping `hw_cursor` metadata available to the host.
+	pub host_dom_cursor_active: bool,
 	pub xres: u32,
 	pub yres: u32,
 	pub bpp: u32,
@@ -263,6 +266,7 @@ impl Svga {
 			lfb_base: LFB_BASE_DEFAULT,
 			mmio_base: MMIO_BASE_DEFAULT,
 			hw_cursor: HwCursor::default(),
+			host_dom_cursor_active: true,
 			xres: 640,
 			yres: 480,
 			bpp: 32,
@@ -684,6 +688,103 @@ impl Svga {
 		&self.palette
 	}
 
+	/// Controls whether the host DOM draws the cursor. When true, the SVGA hardware cursor is
+	/// not composited into rendered frames, preventing duplicate cursors while preserving
+	/// `hw_cursor` shape/hotspot/visibility for host cursor rendering.
+	pub fn set_host_dom_cursor_active(&mut self, active: bool) {
+		if self.host_dom_cursor_active == active {
+			return;
+		}
+		self.host_dom_cursor_active = active;
+		if self.hw_cursor.visible && self.hw_cursor.rgba.is_some() {
+			self.mark_full_dirty();
+		}
+	}
+
+	pub fn is_host_dom_cursor_active(&self) -> bool {
+		self.host_dom_cursor_active
+	}
+
+	pub fn set_hw_cursor(&mut self, visible: bool, width: u32, height: u32, hot_x: i32, hot_y: i32, rgba: Option<Vec<u8>>) {
+		let had_visible = self.hw_cursor.visible && self.hw_cursor.rgba.is_some();
+		self.hw_cursor.visible = visible;
+		self.hw_cursor.width = width;
+		self.hw_cursor.height = height;
+		self.hw_cursor.hot_x = hot_x;
+		self.hw_cursor.hot_y = hot_y;
+		self.hw_cursor.rgba = rgba;
+		if !self.host_dom_cursor_active && (had_visible || (visible && self.hw_cursor.rgba.is_some())) {
+			self.mark_full_dirty();
+		}
+	}
+
+	pub fn move_hw_cursor(&mut self, x: i32, y: i32) {
+		if self.hw_cursor.x == x && self.hw_cursor.y == y {
+			return;
+		}
+		self.hw_cursor.x = x;
+		self.hw_cursor.y = y;
+		if !self.host_dom_cursor_active && self.hw_cursor.visible && self.hw_cursor.rgba.is_some() {
+			self.mark_full_dirty();
+		}
+	}
+
+	/// Alpha-blends `hw_cursor` into a rendered rectangle `out` covering (rx, ry, rw, rh).
+	/// No-op while `host_dom_cursor_active` is true so no duplicate cursor is drawn.
+	fn composite_hw_cursor_rect(&self, out: &mut [u32], rx: u32, ry: u32, rw: u32, rh: u32) {
+		if self.host_dom_cursor_active || !self.hw_cursor.visible || rw == 0 || rh == 0 {
+			return;
+		}
+		let Some(src) = self.hw_cursor.rgba.as_deref() else {
+			return;
+		};
+		let cw = self.hw_cursor.width as i32;
+		let ch = self.hw_cursor.height as i32;
+		if cw <= 0 || ch <= 0 || src.len() < (cw as usize) * (ch as usize) * 4 {
+			return;
+		}
+		let ox = self.hw_cursor.x - self.hw_cursor.hot_x;
+		let oy = self.hw_cursor.y - self.hw_cursor.hot_y;
+		let rx0 = rx as i32;
+		let ry0 = ry as i32;
+		let rx1 = rx0 + rw as i32;
+		let ry1 = ry0 + rh as i32;
+		let ix0 = ox.max(rx0);
+		let iy0 = oy.max(ry0);
+		let ix1 = (ox + cw).min(rx1);
+		let iy1 = (oy + ch).min(ry1);
+		if ix0 >= ix1 || iy0 >= iy1 {
+			return;
+		}
+		let stride = rw as usize;
+		for py in iy0..iy1 {
+			let cy = (py - oy) as usize;
+			let dy = (py - ry0) as usize;
+			for px in ix0..ix1 {
+				let cx = (px - ox) as usize;
+				let si = (cy * cw as usize + cx) * 4;
+				let a = src[si + 3] as u32;
+				if a == 0 {
+					continue;
+				}
+				let di = dy * stride + (px - rx0) as usize;
+				if a == 255 {
+					out[di] = rgba(src[si], src[si + 1], src[si + 2]);
+				} else {
+					let dst = out[di];
+					let dr = dst & 0xFF;
+					let dg = (dst >> 8) & 0xFF;
+					let db = (dst >> 16) & 0xFF;
+					let inv = 255 - a;
+					let rr = ((src[si] as u32 * a + dr * inv) / 255) as u8;
+					let gg = ((src[si + 1] as u32 * a + dg * inv) / 255) as u8;
+					let bb = ((src[si + 2] as u32 * a + db * inv) / 255) as u8;
+					out[di] = rgba(rr, gg, bb);
+				}
+			}
+		}
+	}
+
 	/// Renders the enabled mode into `out` (bytes R, G, B, A per pixel) and returns (w, h).
 	pub fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
 		self.render_rows(out, 0, self.yres)
@@ -702,6 +803,11 @@ impl Svga {
 		let y0 = y0.min(h);
 		let y1 = y1.clamp(y0, h);
 		self.convert_rows(out, y0, y1);
+		if y1 > y0 {
+			let start = (y0 * w) as usize;
+			let end = (y1 * w) as usize;
+			self.composite_hw_cursor_rect(&mut out[start..end], 0, y0, w, y1 - y0);
+		}
 		self.dirty = false;
 		self.dirty_y0 = h;
 		self.dirty_y1 = 0;
@@ -730,11 +836,12 @@ impl Svga {
 		let bpp = self.bytes_per_pixel() as usize;
 		let stride = self.xres.max(self.virt_width) as usize * bpp;
 		let x_off = (self.x_offset + x) as usize * bpp;
-		let w = w as usize;
+		let wu = w as usize;
 		for r in 0..h as usize {
 			let row = y as usize + r + self.y_offset as usize;
-			convert_line(self.bpp, bpp, &self.vram, &self.palette32, row * stride + x_off, &mut out[r * w..(r + 1) * w]);
+			convert_line(self.bpp, bpp, &self.vram, &self.palette32, row * stride + x_off, &mut out[r * wu..(r + 1) * wu]);
 		}
+		self.composite_hw_cursor_rect(out, x, y, w, h);
 	}
 
 	/// A 64-bit hash of the VRAM bytes convert_rect reads for this rectangle, so a display
@@ -749,6 +856,19 @@ impl Svga {
 			let s = (y as usize + r + self.y_offset as usize) * stride + x_off;
 			let row = self.vram.get(s..(s + len).min(self.vram.len())).unwrap_or(&[]);
 			hash = hash_bytes(hash ^ row.len() as u64, row);
+		}
+		if !self.host_dom_cursor_active && self.hw_cursor.visible && self.hw_cursor.rgba.is_some() {
+			let ox = self.hw_cursor.x - self.hw_cursor.hot_x;
+			let oy = self.hw_cursor.y - self.hw_cursor.hot_y;
+			let cw = self.hw_cursor.width as i32;
+			let ch = self.hw_cursor.height as i32;
+			if ox < (x + w) as i32 && oy < (y + h) as i32 && ox + cw > x as i32 && oy + ch > y as i32 {
+				let cursor_sig = ((ox as u64) & 0xFFFF)
+					| (((oy as u64) & 0xFFFF) << 16)
+					| (((self.hw_cursor.width as u64) & 0xFFFF) << 32)
+					| (((self.hw_cursor.height as u64) & 0xFFFF) << 48);
+				hash = hash.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ cursor_sig;
+			}
 		}
 		hash
 	}

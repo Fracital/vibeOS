@@ -406,8 +406,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Original 1985 Microsoft Windows 1.01 floppy booted natively on vibeDOS with Clock, Calendar, Cardfile, Notepad, Paint, Reversi, Write, Calculator, Terminal, Control Panel, and an attached C: extras disk (README, notes, Paint .MSP art, launcher).',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 16,
-		vgaMemoryMb: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		stateImageUrl: '/vibedos-states/win101.vds.br',
@@ -426,8 +426,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Microsoft Windows 2.03 overlapping-window desktop over MS-DOS 3.30 booted natively on vibeDOS with VGA graphics and Wisp networking.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 16,
-		vgaMemoryMb: 4,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		stateImageUrl: '/vibedos-states/win203.vds.br',
@@ -454,8 +454,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Microsoft Windows 3.0 with Program Manager, Accessories, Games, and CorelDRAW booted natively on vibeDOS over Wisp streaming.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 32,
-		vgaMemoryMb: 8,
+		memoryMb: 64,
+		vgaMemoryMb: 16,
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		stateImageUrl: '/vibedos-states/win30.vds.br',
@@ -482,8 +482,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Windows 3.1 hard disk image booted natively on vibeDOS with Bochs SVGA and SoundBlaster 16.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 64,
-		vgaMemoryMb: 8,
+		memoryMb: 128,
+		vgaMemoryMb: 16,
 		stateImageUrl: '/vibedos-states/win31.vds.br',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
@@ -507,8 +507,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Streamed Windows 95 hard disk image booted natively on vibeDOS with chunked IDE streaming and Bochs SVGA.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 256,
-		vgaMemoryMb: 8,
+		memoryMb: 512,
+		vgaMemoryMb: 16,
 		stateImageUrl: '/vibedos-states/win95.vds.br',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
@@ -530,11 +530,11 @@ const PRESET_SEEDS: PresetSeed[] = [
 		group: 'Windows',
 		osFamily: 'win98',
 		osLabel: 'Windows 98 (32-bit)',
-		description: 'Streamed Windows 98 SE hard disk image booted natively on vibeDOS with chunked IDE streaming and 256 MB RAM.',
+		description: 'Streamed Windows 98 SE hard disk image booted natively on vibeDOS with chunked IDE streaming and 512 MB RAM.',
 		engine: 'vibedos',
 		cpuCount: 2,
 		memoryMb: 512,
-		vgaMemoryMb: 16,
+		vgaMemoryMb: 32,
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		stateImageUrl: '/vibedos-states/win98.vds.br',
 		storage: {
@@ -556,11 +556,11 @@ const PRESET_SEEDS: PresetSeed[] = [
 		group: 'Windows',
 		osFamily: 'win98',
 		osLabel: 'Windows ME (32-bit)',
-		description: 'Streamed Windows ME hard disk image booted natively on vibeDOS with chunked IDE streaming and 256 MB RAM.',
+		description: 'Streamed Windows ME hard disk image booted natively on vibeDOS with chunked IDE streaming and 512 MB RAM.',
 		engine: 'vibedos',
 		cpuCount: 2,
 		memoryMb: 512,
-		vgaMemoryMb: 16,
+		vgaMemoryMb: 32,
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		stateImageUrl: '/vibedos-states/winme.vds.br',
 		storage: {
@@ -582,11 +582,11 @@ const PRESET_SEEDS: PresetSeed[] = [
 		group: 'Windows',
 		osFamily: 'win2k',
 		osLabel: 'Windows NT 4.0 (32-bit)',
-		description: 'Streamed Windows NT 4.0 hard disk image booted natively on vibeDOS with chunked IDE streaming and 256 MB RAM.',
+		description: 'Streamed Windows NT 4.0 hard disk image booted natively on vibeDOS with chunked IDE streaming and 1024 MB RAM.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 512,
-		vgaMemoryMb: 16,
+		memoryMb: 1024,
+		vgaMemoryMb: 32,
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		stateImageUrl: '/vibedos-states/winnt4.vds.br',
 		storage: {
@@ -608,11 +608,11 @@ const PRESET_SEEDS: PresetSeed[] = [
 		group: 'Windows',
 		osFamily: 'win2k',
 		osLabel: 'Windows 2000 (32-bit)',
-		description: 'Streamed Windows 2000 Professional hard disk image booted natively on vibeDOS with chunked IDE streaming and 256 MB RAM.',
+		description: 'Streamed Windows 2000 Professional hard disk image booted natively on vibeDOS with chunked IDE streaming and 1024 MB RAM.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 512,
-		vgaMemoryMb: 8,
+		memoryMb: 1024,
+		vgaMemoryMb: 32,
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		stateImageUrl: 'https://pages.eli.gift/vibedos/states/win2k.vds.br',
 		storage: {
@@ -634,11 +634,11 @@ const PRESET_SEEDS: PresetSeed[] = [
 		group: 'Windows',
 		osFamily: 'win2k',
 		osLabel: 'Windows XP (32-bit)',
-		description: 'Streamed Windows XP (SandboXP) hard disk image booted natively on vibeDOS over Wisp chunk streaming with 256 MB RAM.',
+		description: 'Streamed Windows XP (SandboXP) hard disk image booted natively on vibeDOS over Wisp chunk streaming with 1024 MB RAM.',
 		engine: 'vibedos',
-		cpuCount: 2,
-		memoryMb: 512,
-		vgaMemoryMb: 16,
+		cpuCount: 4,
+		memoryMb: 1024,
+		vgaMemoryMb: 32,
 		acpi: false,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: '/vibedos-states/winxp.vds.br',
@@ -664,8 +664,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Classic MS-DOS 6.22 hard disk image with SMARTDRV, DOSKEY, and standard utilities streamed over Wisp and booted natively on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 16,
-		vgaMemoryMb: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		bootOrder: ['hda', 'fda', 'cdrom'],
@@ -692,8 +692,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'MS-DOS 4.01 boot floppy running natively on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 16,
-		vgaMemoryMb: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		stateImageUrl: '/vibedos-states/msdos.vds.br',
 		storage: {
@@ -709,8 +709,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Full 200 MB FreeDOS 1.1 hard disk with the 800x600 SVGA OpenGEM graphical desktop, CuteMouse, DOSLFN, and Wisp chunk streaming on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 32,
-		vgaMemoryMb: 8,
+		memoryMb: 64,
+		vgaMemoryMb: 16,
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		bootOrder: ['hda', 'fda', 'cdrom'],
@@ -737,8 +737,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'FreeDOS 720 KB floppy image running natively on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 16,
-		vgaMemoryMb: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		stateImageUrl: '/vibedos-states/freedos.vds.br',
 		storage: {
@@ -754,8 +754,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'DR DOS 9.0 FAT16 hard disk image with EMS and LBA support streamed over Wisp and booted natively on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 32,
-		vgaMemoryMb: 4,
+		memoryMb: 64,
+		vgaMemoryMb: 16,
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		bootOrder: ['hda', 'fda', 'cdrom'],
@@ -782,8 +782,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Streamed Windows NT 3.51 hard disk image booted natively on vibeDOS over Wisp chunk streaming.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 256,
-		vgaMemoryMb: 8,
+		memoryMb: 512,
+		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: 'https://pages.eli.gift/vibedos/states/winnt35.vds.br',
 		storage: {
@@ -808,8 +808,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Streamed Windows NT 3.1 hard disk image booted natively on vibeDOS over Wisp chunk streaming.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 128,
-		vgaMemoryMb: 8,
+		memoryMb: 256,
+		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: 'https://pages.eli.gift/vibedos/states/winnt31.vds.br',
 		storage: {
@@ -833,9 +833,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'ReactOS (32-bit)',
 		description: 'Open-source Windows NT-compatible operating system streamed over Wisp and booted natively on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 2,
-		memoryMb: 512,
-		vgaMemoryMb: 16,
+		cpuCount: 4,
+		memoryMb: 1024,
+		vgaMemoryMb: 32,
 		acpi: true,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {
@@ -861,8 +861,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Original 86-DOS floppy image booted natively on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 16,
-		vgaMemoryMb: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'remote', label: 'pc86dos.vext.br', url: edgeExtentUrl('pc86dos'), size: 163840, useParts: false },
@@ -877,8 +877,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'PsychDOS hard disk image streamed over Wisp and booted natively on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 64,
-		vgaMemoryMb: 8,
+		memoryMb: 128,
+		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {
 			hda: {
@@ -902,8 +902,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'FreeDOS floppy image with Xcom file manager booted natively on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 32,
-		vgaMemoryMb: 4,
+		memoryMb: 64,
+		vgaMemoryMb: 16,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'remote', label: 'xcom144.vext.br', url: edgeExtentUrl('xcom144'), size: 1474560, useParts: false },
@@ -918,8 +918,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'CP/M-386 floppy image booted natively on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 32,
-		vgaMemoryMb: 4,
+		memoryMb: 64,
+		vgaMemoryMb: 16,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'remote', label: 'cpm386.vext.br', url: edgeExtentUrl('cpm386'), size: 1474560, useParts: false },
@@ -933,9 +933,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Linux 2.6 (32-bit)',
 		description: 'Compact Buildroot Linux 2.6 live CD image with BusyBox shell booted on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 2,
-		memoryMb: 64,
-		vgaMemoryMb: 8,
+		cpuCount: 4,
+		memoryMb: 256,
+		vgaMemoryMb: 16,
 		bootOrder: ['cdrom', 'hda', 'fda'],
 		storage: {
 			cdrom: { kind: 'cdrom', source: 'preset', label: 'linux.iso', image: 'linux.iso', size: 5666816 },
@@ -949,9 +949,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Linux 3.x (32-bit)',
 		description: 'Linux 3.x live CD image with networking tools and BusyBox booted on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 2,
-		memoryMb: 128,
-		vgaMemoryMb: 8,
+		cpuCount: 4,
+		memoryMb: 512,
+		vgaMemoryMb: 16,
 		bootOrder: ['cdrom', 'hda', 'fda'],
 		storage: {
 			cdrom: { kind: 'cdrom', source: 'preset', label: 'linux3.iso', image: 'linux3.iso', size: 8638464 },
@@ -965,9 +965,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Linux 4 (32-bit)',
 		description: 'Compact Linux 4 live CD image booted on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 2,
-		memoryMb: 128,
-		vgaMemoryMb: 8,
+		cpuCount: 4,
+		memoryMb: 512,
+		vgaMemoryMb: 16,
 		bootOrder: ['cdrom', 'hda', 'fda'],
 		storage: {
 			cdrom: { kind: 'cdrom', source: 'remote', label: 'linux4.iso', url: edgeImageUrl('linux4.iso'), size: 7731200, async: false, useParts: false },
@@ -982,8 +982,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Lightweight BasicLinux hard disk image booted on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 64,
-		vgaMemoryMb: 8,
+		memoryMb: 128,
+		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {
 			hda: { kind: 'hda', source: 'remote', label: 'bl3-5.vext.br', url: edgeExtentUrl('bl3-5'), size: 104857600, async: true, useParts: false },
@@ -997,9 +997,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Damn Small Linux (32-bit)',
 		description: 'Damn Small Linux 4.11 live CD image booted on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 2,
-		memoryMb: 256,
-		vgaMemoryMb: 8,
+		cpuCount: 4,
+		memoryMb: 512,
+		vgaMemoryMb: 16,
 		bootOrder: ['cdrom', 'hda', 'fda'],
 		storage: {
 			cdrom: { kind: 'cdrom', source: 'remote', label: 'dsl-4.11.rc2.iso', url: edgeImageUrl('dsl-4.11.rc2.iso'), size: 52824064, async: false, useParts: false },
@@ -1013,9 +1013,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'TinyCore Linux (32-bit)',
 		description: 'TinyCore Linux 11.0 live CD image booted on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 2,
-		memoryMb: 256,
-		vgaMemoryMb: 8,
+		cpuCount: 4,
+		memoryMb: 512,
+		vgaMemoryMb: 16,
 		bootOrder: ['cdrom', 'hda', 'fda'],
 		storage: {
 			cdrom: { kind: 'cdrom', source: 'remote', label: 'TinyCore-11.0.iso', url: edgeImageUrl('TinyCore-11.0.iso'), size: 19922944, async: false, useParts: false },
@@ -1030,8 +1030,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Embeddable Linux Kernel Subset 16-bit disk image booted natively on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 16,
-		vgaMemoryMb: 4,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {
 			hda: { kind: 'hda', source: 'remote', label: 'elks-hd32-fat.vext.br', url: edgeExtentUrl('elks-hd32-fat'), size: 32514048, async: true, useParts: false },
@@ -1045,9 +1045,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'FreeBSD (32-bit)',
 		description: 'Streamed FreeBSD hard disk image booted on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 2,
-		memoryMb: 256,
-		vgaMemoryMb: 8,
+		cpuCount: 4,
+		memoryMb: 512,
+		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {
 			hda: {
@@ -1070,9 +1070,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'OpenBSD (32-bit)',
 		description: 'Streamed OpenBSD hard disk image booted on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 2,
-		memoryMb: 256,
-		vgaMemoryMb: 8,
+		cpuCount: 4,
+		memoryMb: 512,
+		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {
 			hda: {
@@ -1095,9 +1095,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'NetBSD (32-bit)',
 		description: 'Streamed NetBSD hard disk image booted on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 2,
-		memoryMb: 256,
-		vgaMemoryMb: 8,
+		cpuCount: 4,
+		memoryMb: 512,
+		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {
 			hda: {
@@ -1121,8 +1121,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Minix 3.3 microkernel live CD streamed over Wisp and booted on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 256,
-		vgaMemoryMb: 8,
+		memoryMb: 512,
+		vgaMemoryMb: 16,
 		bootOrder: ['cdrom', 'hda', 'fda'],
 		storage: {
 			cdrom: {
@@ -1146,8 +1146,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Seventh Edition Unix x86 disk image streamed over Wisp and booted on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 64,
-		vgaMemoryMb: 8,
+		memoryMb: 128,
+		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {
 			hda: {
@@ -1171,8 +1171,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Fast assembly-written graphical operating system fitting on a 1.44 MB floppy, booted on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 64,
-		vgaMemoryMb: 8,
+		memoryMb: 256,
+		vgaMemoryMb: 16,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'kolibri.img', image: 'kolibri.img', size: 1474560 },
@@ -1186,9 +1186,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Bootable Floppy Game',
 		description: 'x86 assembly Floppy Bird game booting directly from floppy on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 1,
-		memoryMb: 16,
-		vgaMemoryMb: 2,
+		cpuCount: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'floppybird.img', image: 'floppybird.img', size: 1474560 },
@@ -1202,9 +1202,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Boot Sector Game (512 B)',
 		description: 'Tetris clone fitting inside a single 512-byte x86 boot sector, booted on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 1,
-		memoryMb: 16,
-		vgaMemoryMb: 2,
+		cpuCount: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'tetros.img', image: 'tetros.img', size: 512 },
@@ -1218,9 +1218,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Boot Sector Game (512 B)',
 		description: 'Space Invaders written in 512 bytes of x86 boot sector assembly, booted on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 1,
-		memoryMb: 16,
-		vgaMemoryMb: 2,
+		cpuCount: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'invaders.img', image: 'invaders.img', size: 512 },
@@ -1234,9 +1234,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Boot Sector Game (512 B)',
 		description: 'Pac-Man inspired maze game in a 512-byte boot sector, booted on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 1,
-		memoryMb: 16,
-		vgaMemoryMb: 2,
+		cpuCount: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'pillman.img', image: 'pillman.img', size: 512 },
@@ -1250,9 +1250,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Boot Sector Game (512 B)',
 		description: 'Roguelike dungeon crawler in a 512-byte x86 boot sector, booted on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 1,
-		memoryMb: 16,
-		vgaMemoryMb: 2,
+		cpuCount: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'bootrogue.img', image: 'bootrogue.img', size: 512 },
@@ -1266,9 +1266,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Boot Sector Game (512 B)',
 		description: 'Endless runner dinosaur game in a 512-byte x86 boot sector, booted on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 1,
-		memoryMb: 16,
-		vgaMemoryMb: 2,
+		cpuCount: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'bootdino.img', image: 'bootdino.img', size: 512 },
@@ -1282,9 +1282,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Bootable Floppy Game',
 		description: 'Compact x86 chess engine booting directly from floppy on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 1,
-		memoryMb: 16,
-		vgaMemoryMb: 2,
+		cpuCount: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'bootchess.img', image: 'bootchess.img', size: 1474560 },
@@ -1298,9 +1298,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Bootable Floppy Game',
 		description: 'First-person raycaster game booting from a 1.44 MB floppy on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 1,
-		memoryMb: 16,
-		vgaMemoryMb: 2,
+		cpuCount: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'doof-1440.img', image: 'doof-1440.img', size: 1474560 },
@@ -1376,7 +1376,7 @@ export function createDefaultVms(): VmConfig[] {
 		const engine: VmEngine = 'vibedos';
 		const adapters = createDefaultAdapters(index + 1);
 		if (seed.netDeviceType) adapters[0].type = seed.netDeviceType;
-		const vgaMemoryMb = seed.vgaMemoryMb ?? 8;
+		const vgaMemoryMb = seed.vgaMemoryMb ?? 16;
 		const graphicsController =
 			seed.graphicsController ??
 			defaultGraphicsController({ engine, osFamily: seed.osFamily });
@@ -1391,8 +1391,8 @@ export function createDefaultVms(): VmConfig[] {
 		osLabel: seed.osLabel,
 		description: seed.description,
 		engine,
-		...(seed.cpuCount ? { cpuCount: seed.cpuCount } : {}),
-		memoryMb: seed.memoryMb ?? 64,
+		cpuCount: Math.max(2, seed.cpuCount ?? 2),
+		memoryMb: seed.memoryMb ?? 128,
 		vgaMemoryMb,
 		vramMb: vgaMemoryMb,
 		graphicsController,
@@ -1549,8 +1549,21 @@ export class VibeBoxStore {
 						norm.description = def.description;
 						migrated = true;
 					}
-					if (def && norm.cpuCount === undefined && def.cpuCount !== undefined) {
-						norm.cpuCount = def.cpuCount;
+					if (def) {
+						const targetCpus = Math.max(2, def.cpuCount ?? 2);
+						if ((norm.cpuCount ?? 0) < targetCpus) {
+							norm.cpuCount = targetCpus;
+							migrated = true;
+						}
+						if (norm.memoryMb < def.memoryMb) {
+							norm.memoryMb = def.memoryMb;
+							migrated = true;
+						}
+						if (norm.vgaMemoryMb < def.vgaMemoryMb) {
+							norm.vgaMemoryMb = def.vgaMemoryMb;
+							norm.vramMb = def.vgaMemoryMb;
+							migrated = true;
+						}
 					}
 					if (def && def.stateImageUrl !== undefined && (norm.stateImageUrl === undefined || norm.stateImageUrl === '/vibedos-states/win2k.vds.br')) {
 						norm.stateImageUrl = def.stateImageUrl;
@@ -1604,6 +1617,7 @@ export class VibeBoxStore {
 	private normalizeVm(vm: VmConfig): VmConfig {
 		const copy = cloneVmConfig(vm);
 		copy.engine = 'vibedos';
+		copy.cpuCount = Math.max(2, Math.floor(copy.cpuCount ?? 2));
 		// only an explicit choice of the TypeScript engine is stored; no field means the default, Rust
 		if (copy.vibeDosEngine !== 'ts') delete copy.vibeDosEngine;
 		delete (copy as { unkernelDistro?: unknown }).unkernelDistro;

@@ -38,6 +38,7 @@ interface GroupIconCandidate {
 	width: number;
 	height: number;
 	bitCount: number;
+	colorCount: number;
 	id: number;
 }
 
@@ -210,14 +211,21 @@ function collectPrimaryIconCandidates(table: ResourceTable): {
 		if (off + 14 > view.byteLength) break;
 		const width = view.getUint8(off) || 256;
 		const height = view.getUint8(off + 1) || 256;
-		const bitCount = view.getUint16(off + 6, true);
+		const colorCount = view.getUint8(off + 2);
+		const rawBitCount = view.getUint16(off + 6, true);
+		const bitCount = rawBitCount || (colorCount > 0 ? Math.ceil(Math.log2(colorCount)) : 0);
 		const id = view.getUint16(off + 12, true);
-		candidates.push({ width, height, bitCount, id });
+		candidates.push({ width, height, bitCount, colorCount, id });
 	}
 
-	// Prefer highest color depth (32bpp > 24bpp > 8bpp > 4bpp > 1bpp), then highest resolution.
+	// Prefer highest color depth (32bpp > 24bpp > 8bpp > 4bpp > 1bpp), then most palette
+	// colors (so 16-color VGA beats 8-color EGA on Windows NT 3.x), then highest resolution.
+	const colorsOf = (c: GroupIconCandidate): number =>
+		c.colorCount > 0 ? c.colorCount : 1 << Math.min(c.bitCount, 24);
 	candidates.sort((a, b) => {
 		if (a.bitCount !== b.bitCount) return b.bitCount - a.bitCount;
+		const colorDiff = colorsOf(b) - colorsOf(a);
+		if (colorDiff !== 0) return colorDiff;
 		const areaDiff = b.width * b.height - a.width * a.height;
 		if (areaDiff !== 0) return areaDiff;
 		return a.id - b.id;
@@ -420,7 +428,7 @@ export function extractPeIconGroups(bytes: Uint8Array): WinIconGroup[] {
 // groups in the module, for an ExtractIconEx index of -1. Null when the module has no such group.
 export interface PeIconGroupResource {
 	count: number;
-	images: { width: number; height: number; bitCount: number; data: Uint8Array }[];
+	images: { width: number; height: number; bitCount: number; colorCount: number; data: Uint8Array }[];
 }
 
 export function findPeIconGroupResource(bytes: Uint8Array, index: number): PeIconGroupResource | null {
@@ -440,6 +448,7 @@ export function findPeIconGroupResource(bytes: Uint8Array, index: number): PeIco
 				width: bytes[off] || 256,
 				height: bytes[off + 1] || 256,
 				bitCount: view.getUint16(off + 6, true),
+				colorCount: bytes[off + 2],
 				data: bytes.subarray(at, at + size),
 			});
 		}
@@ -470,6 +479,7 @@ export function findPeIconGroupResource(bytes: Uint8Array, index: number): PeIco
 			width: grp.data[off] || 256,
 			height: grp.data[off + 1] || 256,
 			bitCount: view.getUint16(off + 6, true),
+			colorCount: grp.data[off + 2],
 			data: icon.data,
 		});
 	}

@@ -879,3 +879,21 @@ test('VirtualBox VMMDev (0x80EE:0xCAFE): PCI discovery, display resize IRQ, Ackn
 	assert.equal(mem.readPhys32(reqPhys + 28), 32768);
 	assert.equal(mem.readPhys32(reqPhys + 32), 16384);
 });
+
+test('requestDisplayResize snaps width to multiples of 8, clamps to desktop bounds, and ignores invalid inputs', () => {
+	const machine = new VibeDosMachine({ memoryMb: 8 });
+
+	// Non-multiple-of-8 width (1366) snaps to 1368; odd height (743) snaps to 744
+	assert.deepEqual(machine.requestDisplayResize(1366, 743), { width: 1368, height: 744 });
+
+	// Below desktop minimum clamps to 640x480
+	assert.deepEqual(machine.requestDisplayResize(200, 150), { width: 640, height: 480 });
+
+	// Above max clamps to 2560x1600
+	assert.deepEqual(machine.requestDisplayResize(4096, 2160), { width: 2560, height: 1600 });
+
+	// Invalid / non-positive inputs leave preferred size unchanged
+	assert.deepEqual(machine.requestDisplayResize(0, 768), { width: 2560, height: 1600 });
+	assert.deepEqual(machine.requestDisplayResize(Number.NaN, 768), { width: 2560, height: 1600 });
+	assert.deepEqual(machine.requestDisplayResize(-1024, 768), { width: 2560, height: 1600 });
+});

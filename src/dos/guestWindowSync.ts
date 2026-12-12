@@ -221,6 +221,119 @@ export interface EnumerateGuestWindowsOptions {
 	visibleOnly?: boolean;
 }
 
+export interface SeamlessWindowRect {
+	hwnd: number;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	zOrder: number;
+	title: string;
+	className: string;
+	active: boolean;
+	isTaskbar: boolean;
+}
+
+export interface FilterSeamlessGuestWindowsOptions {
+	includeTaskbar?: boolean;
+}
+
+const ALWAYS_DESKTOP_SHELL_CLASSES = new Set([
+	'workerw',
+	'shelldll_defview',
+	'desktopbackgroundclass',
+	'#32769',
+]);
+
+// Identifies the guest desktop shell background and icon host (Progman / WorkerW /
+// SHELLDLL_DefView / FolderView) so seamless mode clips only real application windows.
+// Windows 3.1 Program Manager is a non-fullscreen app window and is kept.
+export function isGuestDesktopShellWindow(
+	win: Pick<GuestWindowInfo, 'className' | 'title' | 'x' | 'y' | 'width' | 'height'>,
+	screenWidth: number,
+	screenHeight: number
+): boolean {
+	const cls = (win.className || '').trim().toLowerCase();
+	const title = (win.title || '').trim().toLowerCase();
+	if (ALWAYS_DESKTOP_SHELL_CLASSES.has(cls)) return true;
+	if (cls === 'syslistview32' && (title === 'folderview' || title === '')) return true;
+	const coversScreen =
+		screenWidth > 0 &&
+		screenHeight > 0 &&
+		win.x <= 4 &&
+		win.y <= 4 &&
+		win.x + win.width >= screenWidth - 4 &&
+		win.y + win.height >= screenHeight - 4;
+	if (cls === 'progman' || title === 'program manager') {
+		return coversScreen;
+	}
+	return false;
+}
+
+// Identifies the Windows taskbar (Shell_TrayWnd, or NT 4.0's untitled full-width bottom bar
+// where class names are numeric atoms).
+export function isGuestTaskbarWindow(
+	win: Pick<GuestWindowInfo, 'className' | 'title' | 'x' | 'y' | 'width' | 'height'>,
+	screenWidth: number,
+	screenHeight: number
+): boolean {
+	const cls = (win.className || '').trim().toLowerCase();
+	if (cls === 'shell_traywnd' || cls === 'shell_secondarytraywnd') return true;
+	const title = (win.title || '').trim();
+	if (
+		title === '' &&
+		screenWidth > 0 &&
+		screenHeight > 0 &&
+		win.x <= 4 &&
+		win.x + win.width >= screenWidth - 4 &&
+		win.height >= 16 &&
+		win.height <= 64 &&
+		win.y >= screenHeight - 64 &&
+		win.y + win.height >= screenHeight - 2
+	) {
+		return true;
+	}
+	return false;
+}
+
+// Returns visible, non-minimized, top-level guest windows clipped to the framebuffer,
+// excluding the desktop shell and desktop icon listview.
+export function filterSeamlessGuestWindows(
+	windows: readonly GuestWindowInfo[],
+	screenWidth: number,
+	screenHeight: number,
+	options: FilterSeamlessGuestWindowsOptions = {}
+): SeamlessWindowRect[] {
+	if (screenWidth <= 0 || screenHeight <= 0) return [];
+	const includeTaskbar = options.includeTaskbar ?? true;
+	const out: SeamlessWindowRect[] = [];
+	for (let i = 0; i < windows.length; i++) {
+		const w = windows[i];
+		if (w.depth !== 0 || !w.visible || w.minimized) continue;
+		if (isGuestDesktopShellWindow(w, screenWidth, screenHeight)) continue;
+		const isTaskbar = isGuestTaskbarWindow(w, screenWidth, screenHeight);
+		if (isTaskbar && !includeTaskbar) continue;
+		const x0 = Math.max(0, Math.floor(w.x));
+		const y0 = Math.max(0, Math.floor(w.y));
+		const x1 = Math.min(screenWidth, Math.ceil(w.x + w.width));
+		const y1 = Math.min(screenHeight, Math.ceil(w.y + w.height));
+		if (x1 <= x0 || y1 <= y0) continue;
+		out.push({
+			hwnd: w.hwnd,
+			x: x0,
+			y: y0,
+			width: x1 - x0,
+			height: y1 - y0,
+			zOrder: w.zOrder,
+			title: w.title,
+			className: w.className,
+			active: w.active,
+			isTaskbar,
+		});
+	}
+	return out;
+}
+
 function readU32(ram: Uint8Array, off: number): number {
 	return (ram[off] | (ram[off + 1] << 8) | (ram[off + 2] << 16) | (ram[off + 3] << 24)) >>> 0;
 }

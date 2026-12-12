@@ -539,3 +539,30 @@ test('9. PS/2 mouse packets (IRQ 12) are not starved behind unread keyboard byte
 	assert.equal(dx, 3);
 	assert.equal(dy, 2);
 });
+
+test('10. SerialMouse with serialMouseEnabled=false suppresses COM1 PnP identification (no M byte, MSR=0, loopback intact)', () => {
+	const vm = new VibeDosMachine({ serialMouseEnabled: false });
+	assert.equal(vm.serialMouse.isMouseAttached(), false);
+
+	// MSR reports no modem/mouse lines (CTS/DSR = 0) when detached
+	assert.equal(vm.memory.in8(0x3FE), 0x00);
+
+	// Toggling RTS/DTR must NOT enqueue 'M' (0x4D) or raise RDA
+	const prevEpoch = vm.serialMouse.getInitEpoch();
+	vm.memory.out8(0x3F9, 0x01); // enable RDA interrupt
+	vm.memory.out8(0x3FC, 0x0B); // DTR | RTS | OUT2
+	assert.equal(vm.serialMouse.getInitEpoch(), prevEpoch);
+	assert.equal(vm.memory.in8(0x3FD) & 0x01, 0); // LSR Data Ready clear
+	assert.equal(vm.serialMouse.isListening(), false);
+	assert.equal(vm.serialMouse.hasPendingPacket(), false);
+
+	// Pointer moves must not enqueue serial packets
+	vm.serialMouse.onPointerMove(12, -8, 1);
+	assert.equal(vm.serialMouse.hasPendingPacket(), false);
+
+	// UART loopback mode still works as a normal 16550A COM1 port
+	vm.memory.out8(0x3FC, 0x10); // MCR loopback
+	vm.memory.out8(0x3F8, 0xA5);
+	assert.equal(vm.memory.in8(0x3FD) & 0x01, 1);
+	assert.equal(vm.memory.in8(0x3F8), 0xA5);
+});

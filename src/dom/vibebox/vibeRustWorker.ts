@@ -20,7 +20,10 @@ import { RUST_DISK_CHUNK, type RustPoolSetup, type RustRenderStats, type RustWor
 
 type WorkerRequest =
 	| RustWorkerRequest
-	| { type: 'splashHold'; kind: WindowsBootSplashKind | null };
+	| { type: 'splashHold'; kind: WindowsBootSplashKind | null }
+	| { type: 'hostDomCursor'; active: boolean }
+	| { type: 'mouseButton'; buttons: number }
+	| { type: 'cursorEra'; set: string | null };
 
 type WorkerEvent =
 	| RustWorkerEvent
@@ -56,6 +59,14 @@ interface CoreExports {
 	vibe_guest_windows_json(h: number): number;
 	vibe_send_key(h: number, scancode: number, pressed: number): void;
 	vibe_send_mouse(h: number, x: number, y: number, buttons: number): void;
+	vibe_set_host_dom_cursor_active?(h: number, active: number): void;
+	vibe_mouse_move_abs?(h: number, x: number, y: number, buttons: number): number;
+	vibe_mouse_move_rel?(h: number, dx: number, dy: number, buttons: number): number;
+	vibe_mouse_button?(h: number, buttons: number): number;
+	vibe_mouse_wheel?(h: number, notches: number): number;
+	vibe_mouse_transport?(h: number): number;
+	vibe_poll_cursor_suppression?(h: number): number;
+	vibe_cursor_json?(h: number): number;
 	vibe_mouse_reporting(h: number): number;
 	vibe_send_wheel(h: number, notches: number, buttons: number): number;
 	vibe_ram_ptr(h: number): number;
@@ -135,6 +146,11 @@ let lastWindowsScan = -Infinity;
 let lastWindowsJson = '';
 let lastCursorPoll = 0;
 let lastWheelOk: boolean | null = null;
+let hostDomCursorActive = true;
+let cursorEraSet: string | null = null;
+let lastValidCursorSet: string | null = null;
+let lastValidCursorName = 'arrow';
+let lastModernShapeKey = '';
 let ramView: Uint8Array | null = null;
 let splashHoldKind: WindowsBootSplashKind | null = null;
 let splashHoldSinceMs = 0;
@@ -160,17 +176,54 @@ const pointer = new RustGuestPointer({
 	reg: (which) => x!.vibe_cpu_reg(h, which),
 	halted: () => x!.vibe_is_halted(h) !== 0,
 	wake: () => x!.vibe_wake(h),
-	mouseDelta: (dx, dy, buttons) => x!.vibe_send_mouse(h, dx | 0, dy | 0, buttons & 7),
-	wheel: (notches, buttons) => x!.vibe_send_wheel(h, notches, buttons) !== 0,
+	mouseDelta: (dx, dy, buttons) => {
+		if (x!.vibe_mouse_move_rel) x!.vibe_mouse_move_rel(h, dx, dy, buttons & 7);
+		else x!.vibe_send_mouse(h, dx | 0, dy | 0, buttons & 7);
+	},
+	wheel: (notches, buttons) => (x!.vibe_mouse_wheel ? x!.vibe_mouse_wheel(h, notches) !== 0 : x!.vibe_send_wheel(h, notches, buttons) !== 0),
 });
 
 function pollCursor(now: number): void {
 	if (now - lastCursorPoll < CURSOR_POLL_MS) return;
 	lastCursorPoll = now;
+	// Run native Rust cursor suppression (Win7/8.1/10/11 CURSOR+ACON blanking & NT queue hiding).
+	const modLen = x!.vibe_poll_cursor_suppression?.(h) ?? 0;
+	if (modLen > 0 && x!.vibe_cursor_json) {
+		try {
+			const parsed = JSON.parse(str(x!.vibe_cursor_json(h), modLen)) as { name: string | null; hidden: boolean };
+			const set = cursorEraSet ?? 'win7';
+			const resolvedName = parsed.name || lastValidCursorName || 'arrow';
+			if (parsed.name) {
+				lastValidCursorSet = set;
+				lastValidCursorName = parsed.name;
+			}
+			const key = `${set}|${resolvedName}|${parsed.hidden}`;
+			if (key !== lastModernShapeKey) {
+				lastModernShapeKey = key;
+				post({ type: 'cursorShape', set, name: resolvedName, hidden: parsed.hidden });
+			}
+			return;
+		} catch {
+			// Fall through to legacy cursor reader if JSON is malformed.
+		}
+	}
 	const report = pointer.cursor();
 	if (!report) return;
-	if (report.type === 'cursorImage' && report.rgba) post(report, [report.rgba.buffer as ArrayBuffer]);
-	else post(report);
+	if (report.type === 'cursorImage') {
+		if (report.rgba) post(report, [report.rgba.buffer as ArrayBuffer]);
+		// Hold last valid guest cursor on transient null Win16 image instead of reverting to host cursor.
+		return;
+	}
+	if (report.name) {
+		lastValidCursorSet = report.set;
+		lastValidCursorName = report.name;
+		post(report);
+		return;
+	}
+	// Never emit a null cursor name on transient frames: hold the last valid guest cursor shape.
+	const holdSet = lastValidCursorSet ?? report.set;
+	const holdName = lastValidCursorName || 'arrow';
+	post({ type: 'cursorShape', set: holdSet, name: holdName, hidden: report.hidden });
 }
 const win: RustRenderStats = { threads: 1, threaded: false, frames: 0, slices: 0, tiles: 0, convertMs: 0, runMs: 0, mips: 0, windowMs: 0 };
 
@@ -332,6 +385,10 @@ function restore(vds: ArrayBuffer): void {
 	if (rc !== 0) throw new Error(str(x!.vibe_last_error(h), x!.vibe_last_error_len(h)) || 'restore failed');
 	ramView = null;
 	pointer.reset();
+	lastValidCursorSet = cursorEraSet;
+	lastValidCursorName = 'arrow';
+	lastModernShapeKey = '';
+	x!.vibe_set_host_dom_cursor_active?.(h, hostDomCursorActive ? 1 : 0);
 	splashHoldSinceMs = 0;
 	splashLastSampleMs = 0;
 	splashDesktopSamples = 0;
@@ -603,7 +660,31 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				for (const b of msg.bytes) x?.vibe_send_key(h, b & 0x7f, b & 0x80 ? 0 : 1);
 				break;
 			case 'pointer':
-				if (x && h) pointer.pointer(msg.x, msg.y, msg.buttons);
+				if (x && h) {
+					// Route absolute hardware transports (Win32kHle=1, VBoxVmmDev=2, VmMouse=3, UsbTablet=4)
+					// and non-PS/2 transports (SerialMouse=6 for Win1/2, InPortMouse=7, Int33=8) directly
+					// through Rust's unified MouseEngine so there is never double-injection or dropped input.
+					const tr = x.vibe_mouse_transport?.(h) ?? 0;
+					if (x.vibe_mouse_move_abs && tr !== 5) {
+						x.vibe_mouse_move_abs(h, msg.x, msg.y, msg.buttons & 7);
+					} else {
+						pointer.pointer(msg.x, msg.y, msg.buttons);
+					}
+				}
+				break;
+			case 'hostDomCursor':
+				hostDomCursorActive = Boolean(msg.active);
+				if (x && h) x.vibe_set_host_dom_cursor_active?.(h, hostDomCursorActive ? 1 : 0);
+				break;
+			case 'cursorEra':
+				cursorEraSet = msg.set ?? null;
+				if (cursorEraSet && !lastValidCursorSet) lastValidCursorSet = cursorEraSet;
+				break;
+			case 'mouseButton':
+				if (x && h) {
+					if (x.vibe_mouse_button) x.vibe_mouse_button(h, msg.buttons & 7);
+					else x.vibe_send_mouse(h, 0, 0, msg.buttons & 7);
+				}
 				break;
 			case 'displayResize':
 				if (x && h) x.vibe_request_display_resize(h, msg.width, msg.height);
@@ -612,10 +693,15 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				if (x && h) x.vibe_mouse_protocol(h, msg.id);
 				break;
 			case 'wheel':
-				if (x && h) lastWheelOk = pointer.wheel(msg.notches);
+				if (x && h) {
+					lastWheelOk = x.vibe_mouse_wheel ? x.vibe_mouse_wheel(h, msg.notches) !== 0 : pointer.wheel(msg.notches);
+				}
 				break;
 			case 'mouse':
-				x?.vibe_send_mouse(h, msg.dx | 0, msg.dy | 0, msg.buttons & 7);
+				if (x && h) {
+					if (x.vibe_mouse_move_rel) x.vibe_mouse_move_rel(h, msg.dx, msg.dy, msg.buttons & 7);
+					else x.vibe_send_mouse(h, msg.dx | 0, msg.dy | 0, msg.buttons & 7);
+				}
 				break;
 			case 'ack':
 				inflight = false;
