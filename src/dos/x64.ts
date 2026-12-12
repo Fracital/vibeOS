@@ -3248,6 +3248,20 @@ export class X64Engine {
 					cf = ((dst >> (bits - c)) & 1n) !== 0n;
 					res = ((dst << c) | (src >> (bits - c))) & mask;
 				} else {
+			case 0xA0:
+			case 0xA8: {
+				// PUSH FS / PUSH GS: 64-bit (16-bit with 66) zero-extended selector
+				this.pushSized(p.p66 ? 2 : 8, BigInt(op === 0xA0 ? this.fs : this.gs));
+				return;
+			}
+			case 0x33: {
+				// RDPMC: CPL 0, or any CPL with CR4.PCE; the counters read as zero
+				if (this.cpl !== 0 && (this.cr4 & (1n << 8n)) === 0n) throw new X64Fault(VEC_GP, 0);
+				if (this.getReg32(REG_RCX) > 5) throw new X64Fault(VEC_GP, 0);
+				this.setReg32(REG_RAX, 0);
+				this.setReg32(REG_RDX, 0);
+				return;
+			}
 					cf = ((dst >> (c - 1n)) & 1n) !== 0n;
 					res = ((dst >> c) | (src << (bits - c))) & mask;
 				}
