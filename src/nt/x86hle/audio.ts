@@ -618,12 +618,6 @@ export class Win32AudioEngine {
 				return true;
 			}
 
-			case 'mciSendCommandA':
-			case 'mciSendCommandW': {
-				this.returnStdcall(cpu, 0, 4);
-				return true;
-			}
-
 			case 'mciSendStringA':
 			case 'mciSendStringW': {
 				const retBuf = this.readArg(cpu, 1);

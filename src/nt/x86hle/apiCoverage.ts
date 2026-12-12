@@ -11,6 +11,8 @@ import './coverageAdvapi32';
 import './coverageNtdll';
 import './coverageRpcrt4';
 import './coverageWinmm';
+import './coverageMci';
+import './coverageProfile';
 import './coverageSetupapi';
 import './coverageOleaut32';
 import './coverageComctl32';

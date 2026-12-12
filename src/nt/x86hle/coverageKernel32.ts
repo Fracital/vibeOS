@@ -1308,65 +1308,6 @@ const readMultiSz = (c: CoverageCall, p: number, wide: boolean): string[] => {
 	}
 	return out;
 };
-const writeSection = async (c: CoverageCall, app: number, data: number, file: number): Promise<void> => {
-	const target = c.wide ? 'WritePrivateProfileStringW' : 'WritePrivateProfileStringA';
-	// a NULL key deletes the section before it is rewritten
-	await c.callHle('kernel32.dll', target, [app, 0, 0, file]);
-	for (const line of readMultiSz(c, data, c.wide)) {
-		const eq = line.indexOf('=');
-		const k = c.allocStr(eq >= 0 ? line.slice(0, eq) : line);
-		const v = c.allocStr(eq >= 0 ? line.slice(eq + 1) : '');
-		await c.callHle('kernel32.dll', target, [app, k, v, file]);
-		c.mem.heapFree(k);
-		c.mem.heapFree(v);
-	}
-	c.ok();
-};
-def(K32, ['WritePrivateProfileSectionA', 'WritePrivateProfileSectionW'], 3, (c) =>
-	writeSection(c, c.arg(0), c.arg(1), c.arg(2))
-);
-def(K32, ['WriteProfileSectionA', 'WriteProfileSectionW'], 2, async (c) => {
-	await writeSection(c, c.arg(0), c.arg(1), c.allocStr('win.ini'));
-});
-def(K32, ['GetProfileSectionA', 'GetProfileSectionW'], 3, async (c) => {
-	const file = c.allocStr('win.ini');
-	c.ret(
-		await c.callHle('kernel32.dll', c.wide ? 'GetPrivateProfileSectionW' : 'GetPrivateProfileSectionA', [
-			c.arg(0),
-			c.arg(1),
-			c.arg(2),
-			file,
-		])
-	);
-	c.mem.heapFree(file);
-});
-// the struct is stored as hex digits followed by a one-byte checksum (sum of the bytes)
-def(K32, ['WritePrivateProfileStructA', 'WritePrivateProfileStructW'], 5, async (c) => {
-	const [sect, key, data, size, file] = [c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4)];
-	let hex = '';
-	let sum = 0;
-	if (data !== 0) {
-		for (let i = 0; i < size; i++) {
-			const b = c.mem.readU8(data + i);
-			sum = (sum + b) & 0xff;
-			hex += b.toString(16).toUpperCase().padStart(2, '0');
-		}
-		hex += sum.toString(16).toUpperCase().padStart(2, '0');
-	}
-	const v = data !== 0 ? c.allocStr(hex) : 0;
-	c.ret(
-		await c.callHle('kernel32.dll', c.wide ? 'WritePrivateProfileStringW' : 'WritePrivateProfileStringA', [
-			sect,
-			key,
-			v,
-			file,
-		])
-	);
-	if (v !== 0) c.mem.heapFree(v);
-});
-
-// ---------------------------------------------------------------------------
-// environment, computer and machine information
 
 def(K32, 'SetEnvironmentStringsW', 1, (c) => {
 	const items = readMultiSz(c, c.arg(0), true);

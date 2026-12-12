@@ -1,5 +1,5 @@
 // winmm.dll exports without another handler in the Win32 HLE. audio.ts
-// (Win32AudioEngine.dispatchWinmm) owns waveOut, PlaySound, timers, mixer, MCI
+// (Win32AudioEngine.dispatchWinmm) owns waveOut, PlaySound, timers, mixer, mciSendString
 // and the mmio read calls; this pack adds what a program probes around them:
 //
 // - waveIn, midiIn and aux report no devices, with the MMSYSERR answers a
