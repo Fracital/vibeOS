@@ -163,9 +163,9 @@ export class X86Cpu {
 		this.jit.attachAotModule(mod);
 	}
 
-	prefetchAotForPe(peBytes: Uint8Array, loadBase: number, knownSha256?: string): void {
-		if (!this.jitEnabled) return;
-		defaultAotWasmLoader.prefetchForPeBytes(
+	prefetchAotForPe(peBytes: Uint8Array, loadBase: number, knownSha256?: string): Promise<void> {
+		if (!this.jitEnabled) return Promise.resolve();
+		return defaultAotWasmLoader.prefetchForPeBytes(
 			peBytes,
 			this.mem,
 			loadBase,

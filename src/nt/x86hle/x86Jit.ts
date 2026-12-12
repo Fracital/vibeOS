@@ -1792,6 +1792,13 @@ export class X86HleJit {
 	private blocksCompiledCount = 0;
 	private jitInsnsCount = 0;
 	private aotInsnsCount = 0;
+	// background mode: a block that reaches hotThreshold is queued instead of compiled on the
+	// spot, the interpreter keeps running it, and the runner drains the queue between frames
+	// under a time budget (drainCompileQueue), so the guest never stalls on code generation
+	deferCompile = false;
+	private readonly compileQueue = new Set<number>();
+	private queuedTotal = 0;
+	private drainedTotal = 0;
 
 	constructor(hotThreshold = 8) {
 		this.hotThreshold = Math.max(1, hotThreshold | 0);
@@ -1830,6 +1837,17 @@ export class X86HleJit {
 		if (idx >= 0) this.aotModules.splice(idx, 1);
 	}
 
+	// true when an attached AOT module has a block starting at eip; the runner then skips the
+	// wasm JIT, which would otherwise compile (and run) its own copy of code AOT already has
+	aotCovers(eip: number): boolean {
+		const mods = this.aotModules;
+		for (let i = 0; i < mods.length; i++) {
+			const m = mods[i];
+			if (eip >= m.codeStartVa && eip < m.codeEndVa && m.lookupBlock(eip) >= 0) return true;
+		}
+		return false;
+	}
+
 	getAotModules(): readonly LoadedAotModule[] {
 		return this.aotModules;
 	}
@@ -1853,6 +1871,43 @@ export class X86HleJit {
 		this.failedAddrs.clear();
 		this.compiledPages.clear();
 		this.aotModules.length = 0;
+	}
+
+	get pendingCompiles(): number {
+		return this.compileQueue.size;
+	}
+
+	get queueStats(): { queued: number; drained: number; pending: number } {
+		return { queued: this.queuedTotal, drained: this.drainedTotal, pending: this.compileQueue.size };
+	}
+
+	// true when eip lies inside (not at the start of) a valid compiled block: the interpreter
+	// counts every instruction it steps, and compiling those mid-block addresses would only
+	// duplicate code the containing block already runs
+	private insideCompiledBlock(eip: number): boolean {
+		const set = this.compiledPages.get(eip >>> 12);
+		if (!set) return false;
+		for (const start of set) {
+			const b = this.blocks.get(start);
+			if (b && b.valid && start < eip && eip < b.endEip) return true;
+		}
+		return false;
+	}
+
+	// Compiles queued blocks, oldest first, until the queue is empty or budgetMs has passed.
+	// Returns the number of blocks compiled.
+	drainCompileQueue(mem: GuestMemory, budgetMs: number): number {
+		if (this.compileQueue.size === 0) return 0;
+		const deadline = performance.now() + budgetMs;
+		let n = 0;
+		for (const eip of this.compileQueue) {
+			this.compileQueue.delete(eip);
+			if (this.blocks.has(eip) || this.failedAddrs.has(eip) || this.insideCompiledBlock(eip)) continue;
+			if (this.compileBlock(mem, eip)) n++;
+			if ((n & 7) === 0 && performance.now() >= deadline) break;
+		}
+		this.drainedTotal += n;
+		return n;
 	}
 
 	invalidateRange(addr: number, len: number): void {
@@ -2023,6 +2078,18 @@ export class X86HleJit {
 					const count = (this.execCounts.get(eip) ?? 0) + 1;
 					if (count < this.hotThreshold) {
 						this.execCounts.set(eip, count);
+						break;
+					}
+					if (this.deferCompile) {
+						if (!this.compileQueue.has(eip)) {
+							// keep the queue to the blocks that are still warm
+							if (this.compileQueue.size >= 16384) {
+								const oldest = this.compileQueue.values().next();
+								if (!oldest.done) this.compileQueue.delete(oldest.value);
+							}
+							this.compileQueue.add(eip);
+							this.queuedTotal++;
+						}
 						break;
 					}
 					block = this.compileBlock(mem, eip);

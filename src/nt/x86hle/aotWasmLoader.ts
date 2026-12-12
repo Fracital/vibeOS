@@ -63,6 +63,27 @@ function writeBytesToCacheStorage(url: string, bytes: Uint8Array): void {
 		.catch(() => {});
 }
 
+// Raw (decompressed) modules kept as application/wasm responses: compileStreaming on a
+// Response is the path Chromium attaches its wasm code cache to, so a second launch skips
+// most of the Liftoff and TurboFan work for modules it has seen.
+async function compileFromCodeCache(url: string): Promise<WebAssembly.Module | null> {
+	if (typeof WebAssembly.compileStreaming !== 'function') return null;
+	try {
+		const cache = await openAotCacheStorage();
+		const hit = cache ? await cache.match(url) : undefined;
+		return hit ? await WebAssembly.compileStreaming(hit) : null;
+	} catch {
+		return null;
+	}
+}
+
+function storeForCodeCache(url: string, bytes: Uint8Array): void {
+	if (typeof WebAssembly.compileStreaming !== 'function') return;
+	void openAotCacheStorage()
+		.then((cache) => cache?.put(url, new Response(bytes as BufferSource, { headers: { 'Content-Type': 'application/wasm' } })))
+		.catch(() => {});
+}
+
 export interface AotIndexEntry {
 	sha256: string;
 	programId: string;
@@ -621,11 +642,21 @@ export class AotWasmLoader {
 					const index = this.indexCache ?? (await this.loadIndex());
 					const entry = index?.modules?.[normSha];
 					if (!entry) return null;
+					// warm launch: the decoded module sits in CacheStorage as application/wasm, and
+					// compileStreaming from it lets the browser reuse its cached machine code
+					const rawUrl = `${this.resolveEntryUrl(entry)}#wasm${sharedMaxPages ? `-s${sharedMaxPages}` : ''}`;
+					const streamed = this.useCacheStorage ? await compileFromCodeCache(rawUrl) : null;
+					if (streamed) {
+						this.compiledModules.set(cacheKey, streamed);
+						getOrParseAotMeta(streamed);
+						return streamed;
+					}
 					const wasmBytes = await this.fetchAndDecompressWasm(entry);
 					if (!wasmBytes) return null;
 					const finalBytes = sharedMaxPages
 						? patchWasmMemoryImportForShared(wasmBytes, sharedMaxPages)
 						: wasmBytes;
+					if (this.useCacheStorage) storeForCodeCache(rawUrl, finalBytes);
 					const compiled = await WebAssembly.compile(finalBytes as BufferSource);
 					this.compiledModules.set(cacheKey, compiled);
 					// Pre-parse the embedded block table immediately so repeat binds take <1 ms.
@@ -727,14 +758,16 @@ export class AotWasmLoader {
 		return bindCompiledModule(compiled, mem, loadBase, normSha);
 	}
 
+	// Resolves once the module is bound (or known to be missing), so a caller can wait a
+	// bounded time for warm modules before running the image's first instruction.
 	prefetchForPeBytes(
 		peBytes: Uint8Array,
 		mem: GuestMemory,
 		loadBase: number,
 		onReady: (mod: LoadedAotModule) => void,
 		knownSha256?: string,
-	): void {
-		if (!this.fetchImpl) return;
+	): Promise<void> {
+		if (!this.fetchImpl) return Promise.resolve();
 		if (knownSha256) {
 			const normSha = knownSha256.trim().toLowerCase();
 			const sharedMaxPages = mem.isShared
@@ -746,11 +779,11 @@ export class AotWasmLoader {
 				const bound = bindCompiledModule(ready, mem, loadBase, normSha);
 				if (bound) {
 					onReady(bound);
-					return;
+					return Promise.resolve();
 				}
 			}
 		}
-		void (async () => {
+		return (async () => {
 			try {
 				const sha = knownSha256 || (await computeSha256Hex(peBytes));
 				if (!sha) return;

@@ -253,10 +253,22 @@ export interface X86HleRunOptions {
 	maxMemoryMb?: number;
 	sharedMemory?: boolean;
 	enableJit?: boolean;
-	// 'first-window' (default) interprets until the guest has a visible top-level window and
-	// blocks for messages (or keeps busy 500 ms past it, or retires 50M instructions), then
-	// turns the JS and wasm JITs on; 'eager' compiles from the first instruction
-	jitTiering?: 'first-window' | 'eager';
+	// 'background' (default): both JITs and the AOT modules are on from the first instruction.
+	// Wasm modules over 4 KiB (regions, long blocks) compile with WebAssembly.compile off the
+	// main thread and install when it resolves while the interpreter keeps running the block;
+	// small blocks compile synchronously (about 0.1 ms with Liftoff, cheaper than an async job);
+	// the first slice waits up to aotWaitMs for the image's AOT modules. 'first-window' interprets until the guest has
+	// a visible top-level window and blocks for messages (or keeps busy 500 ms past it, or
+	// retires 50M instructions), then turns the JITs on. 'eager' compiles synchronously from
+	// the first instruction. 'interp-only' never compiles, for differential runs.
+	jitTiering?: 'background' | 'first-window' | 'eager' | 'interp-only';
+	// how long the first slice waits for the exe's and its DLLs' AOT modules before running
+	// (default 250 ms): warm modules come from CacheStorage and bind within it, so the image
+	// starts on AOT code instead of interpreting until the bind lands
+	aotWaitMs?: number;
+	// jitTiering 'background' only: queue JS JIT blocks and build them between frames instead
+	// of when they reach the threshold (default off, see the constructor)
+	jitDeferJs?: boolean;
 	jitThreshold?: number;
 	maxSteps?: number;
 	loadOptions?: LoadPeOptions;
@@ -333,6 +345,24 @@ function quoteWinArg(arg: string): string {
 	return `"${arg.replace(/"/g, '\\"')}"`;
 }
 
+// One macrotask turn: setImmediate in node, a MessageChannel round trip in browsers and
+// workers, setTimeout(0) as the last resort.
+function yieldMacrotask(): Promise<void> {
+	const g = globalThis as unknown as { setImmediate?: (cb: () => void) => void };
+	if (typeof g.setImmediate === 'function') return new Promise((res) => g.setImmediate!(res));
+	if (typeof MessageChannel === 'function') {
+		return new Promise((res) => {
+			const ch = new MessageChannel();
+			ch.port1.onmessage = () => {
+				ch.port1.close();
+				res();
+			};
+			ch.port2.postMessage(null);
+		});
+	}
+	return new Promise((res) => setTimeout(res, 0));
+}
+
 export class X86HleKernel {
 	readonly kernel: NtKernel;
 	readonly mem: GuestMemory;
@@ -344,6 +374,11 @@ export class X86HleKernel {
 	jit: WasmJitCache | null;
 	// set while JIT tiering waits for the first window (see X86HleRunOptions.jitTiering)
 	private jitTierPending: { threshold: number; firstVisibleAt: number } | null = null;
+	// jitTiering 'background': the JS JIT queues blocks and drainBackgroundCompiles builds them
+	private backgroundJit = false;
+	// AOT modules requested by loadExe; the first frame waits up to aotWaitMs for them
+	private aotPending: Promise<void>[] = [];
+	private readonly aotWaitMs: number;
 
 	get is64Bit(): boolean {
 		return this.x64Cpu !== null;
@@ -422,16 +457,26 @@ export class X86HleKernel {
 			cooperativeRunner: (thread, stopWhen) => this.runGuestThreadCooperative(thread, stopWhen),
 		});
 		this.cpu = new X86Cpu(this.mem);
-		const jitEnabled = options.enableJit ?? true;
+		const tiering = options.jitTiering ?? 'background';
+		const jitEnabled = (options.enableJit ?? true) && tiering !== 'interp-only';
 		if (options.jitThreshold !== undefined) {
 			this.cpu.jit.hotThreshold = options.jitThreshold;
 		}
-		// start-up code runs once: on the 2026-12-11 catalog bench (193 targets reaching a
-		// window) compiling it made time to first window 1.3x slower at the median and 1.8x on
-		// targets over 1 s, so the JITs wait until the message loop is reached
-		const deferJit = jitEnabled && (options.jitTiering ?? 'first-window') === 'first-window';
+		// synchronous compiles of start-up code that runs once made time to first window 1.3x
+		// slower at the median on the 2026-12-11 catalog bench, so the default compiles off the
+		// hot path instead ('background'); 'first-window' keeps the older deferral
+		const deferJit = jitEnabled && tiering === 'first-window';
+		this.backgroundJit = jitEnabled && tiering === 'background';
+		this.aotWaitMs = options.aotWaitMs ?? 250;
+		if (this.backgroundJit) {
+			// the JS JIT compiles inline at its own threshold (8 executions) unless jitDeferJs:
+			// queueing its blocks for the between-frame drain left them to the slower small wasm
+			// blocks and cost 14% time to first window on paired catalog rounds, and queueing on
+			// the first or second execution also queued every address stepped through once
+			this.cpu.jit.deferCompile = options.jitDeferJs ?? false;
+		}
 		this.cpu.jitEnabled = jitEnabled && !deferJit;
-		this.jit = jitEnabled && !deferJit ? new WasmJitCache(options.jitThreshold ?? 2) : null;
+		this.jit = jitEnabled && !deferJit ? new WasmJitCache(options.jitThreshold ?? 2, undefined, { background: this.backgroundJit }) : null;
 		if (deferJit) this.jitTierPending = { threshold: options.jitThreshold ?? 2, firstVisibleAt: 0 };
 		this.maxSteps = options.maxSteps ?? 10_000_000;
 		this.callbacks = options.callbacks ?? {};
@@ -988,7 +1033,14 @@ export class X86HleKernel {
 			this.cpu.halted = false;
 			if (this.jit) this.jit.invalidateAll();
 			this.cpu.jit.clear();
-			this.cpu.prefetchAotForPe(bytes, loaded.loadBase);
+			this.aotPending.push(this.cpu.prefetchAotForPe(bytes, loaded.loadBase));
+			// the real DLLs the exe imports statically (mfc42, the app's own DLLs) run guest code
+			// from the first instruction too, so their AOT modules are fetched with the exe's
+			for (const mod of this.moduleLoader.listModules()) {
+				if (!mod.isDll) continue;
+				const dllBytes = this.resolveDllBytesSync(mod.name);
+				if (dllBytes) this.aotPending.push(this.cpu.prefetchAotForPe(dllBytes, mod.loadBase));
+			}
 		}
 
 		this.setupStaticTlsForLoadedModules();
@@ -1040,14 +1092,20 @@ export class X86HleKernel {
 			}
 			return this.buildRunResult(steps);
 		}
+		await this.awaitInitialAot();
 		const onSyncHle = this.getSyncHleHook();
 		let steps = 0;
 		// batch runs (console tools) have no frames to promote the JITs from
 		let nextTierCheck = this.jitTierPending ? 1_000_000 : Number.POSITIVE_INFINITY;
+		let nextDrain = this.backgroundJit ? 100_000 : Number.POSITIVE_INFINITY;
 		while (!this.cpu.halted && !this.win32.exited && !this.win32.waitingForConsoleInput && steps < maxSteps) {
 			if (steps >= nextTierCheck) {
 				this.maybePromoteJit();
 				nextTierCheck = this.jitTierPending ? steps + 1_000_000 : Number.POSITIVE_INFINITY;
+			}
+			if (steps >= nextDrain) {
+				this.drainBackgroundCompiles(2);
+				nextDrain = steps + 100_000;
 			}
 			if (this.mem.isHleThunk(this.cpu.eip)) {
 				steps++;
@@ -1057,7 +1115,7 @@ export class X86HleKernel {
 				}
 				continue;
 			}
-			if (this.jit) {
+			if (this.jit && !this.cpu.jit.aotCovers(this.cpu.eip >>> 0)) {
 				const burst = this.jit.tryExecuteBurst(this.cpu, maxSteps - steps, undefined, onSyncHle);
 				if (burst > 0) {
 					steps += burst;
@@ -1097,6 +1155,28 @@ export class X86HleKernel {
 		return this.enqueueCpuTask(() => this.runFrameInternal(maxInstructions, maxWallMs));
 	}
 
+	// Waits once, at most aotWaitMs, for the AOT modules loadExe requested.
+	private async awaitInitialAot(): Promise<void> {
+		if (this.aotPending.length === 0) return;
+		const pending = this.aotPending;
+		this.aotPending = [];
+		if (this.aotWaitMs <= 0) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		await Promise.race([
+			Promise.allSettled(pending),
+			new Promise<void>((res) => {
+				timer = setTimeout(res, this.aotWaitMs);
+			}),
+		]);
+		if (timer !== undefined) clearTimeout(timer);
+	}
+
+	// Builds JS JIT blocks queued since the last call for up to budgetMs. The wasm JIT needs no
+	// call here: its WebAssembly.compile promises install their blocks on their own.
+	private drainBackgroundCompiles(budgetMs: number): void {
+		if (this.cpu.jit.pendingCompiles > 0) this.cpu.jit.drainCompileQueue(this.mem, budgetMs);
+	}
+
 	// promotes to the JITs once start-up is over; checked once per frame, before the frame
 	// clears waitingForMessage, so it sees whether the previous frame ended blocked
 	private maybePromoteJit(): void {
@@ -1125,6 +1205,7 @@ export class X86HleKernel {
 		}
 
 		this.maybePromoteJit();
+		await this.awaitInitialAot();
 		this.win32.interactiveMode = true;
 		this.win32.waitingForMessage = false;
 		this.win32.waitingForConsoleInput = false;
@@ -1210,7 +1291,7 @@ export class X86HleKernel {
 					}
 					continue;
 				}
-				if (this.jit) {
+				if (this.jit && !this.cpu.jit.aotCovers(this.cpu.eip >>> 0)) {
 					const remaining = Math.min(maxInstructions - steps, maxInstructions - (this.cpu.instructionCount - startInsns));
 					const burst = this.jit.tryExecuteBurst(this.cpu, Math.min(remaining, 100_000), undefined, onSyncHle);
 					if (burst > 0) {
@@ -1246,6 +1327,15 @@ export class X86HleKernel {
 			}
 		} finally {
 			this.win32.endWindowTreeBatch();
+		}
+
+		// a guest blocked in its message loop leaves the rest of the frame idle; a busy one gets
+		// a quarter of the frame budget for compiles
+		if (this.backgroundJit) {
+			this.drainBackgroundCompiles(this.win32.waitingForMessage ? Math.max(2, maxWallMs) : Math.max(1, maxWallMs / 4));
+			// WebAssembly.compile results arrive as macrotasks; a host that runs frames back to
+			// back on microtasks would never see them, so give them one turn per frame
+			if (this.jit && this.jit.pendingCompiles > 0) await yieldMacrotask();
 		}
 
 		const dirtyWindows: number[] = [];

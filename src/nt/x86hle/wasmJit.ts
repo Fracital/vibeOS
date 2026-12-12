@@ -1105,7 +1105,27 @@ export interface WasmJitStats {
 	compiledBlocks: number;
 	jitExecutions: number;
 	jitInstructionsExecuted: number;
+	// background mode: compiles handed to WebAssembly.compile, and how many were installed
+	asyncQueued?: number;
+	asyncInstalled?: number;
 }
+
+interface PendingCompile {
+	token: number;
+	minEip: number;
+	maxEip: number;
+	// times the interpreter ran the block while its compile was in flight
+	hits: number;
+	// kept so a promotion compiles the same bytes synchronously instead of generating them again
+	bytes: Uint8Array;
+	build: BlockBuilder;
+}
+
+// A block still interpreted this many times after its asynchronous compile started is
+// compiled synchronously after all: WebAssembly.compile results land only when the host
+// yields a macrotask, which batch runs and back-to-back frames may not do for a long time.
+const PENDING_SYNC_HITS = 8;
+const ASYNC_MIN_BYTES = 4096;
 
 function decodeModRmAt(mem: GuestMemory, pc: number): { m: DecodedModRm; nextPc: number } {
 	let p = pc >>> 0;
@@ -2697,10 +2717,20 @@ export function compileBasicBlock(
 
 	const maximumPages = Math.max(1, Math.ceil(mem.maxBytes / WASM_PAGE_SIZE));
 	const wasmBytes = buildWasmModuleBytes(fn.code, mem.isShared, maximumPages, fn.branchHints);
-	const module = new WebAssembly.Module(wasmBytes as BufferSource);
+	return finishOrDefer(wasmBytes, entryEip, endEip, (module) => buildBasicBlock(module, mem, wasmBytes, entryEip, endEip, count, selfLoop !== null));
+}
+
+function buildBasicBlock(
+	module: WebAssembly.Module,
+	mem: GuestMemory,
+	wasmBytes: Uint8Array,
+	entryEip: number,
+	endEip: number,
+	count: number,
+	isSelfLoop: boolean,
+): CompiledWasmBlock {
 	const instance = new WebAssembly.Instance(module, getWasmEnvImports(mem));
 	const runFn = instance.exports.run as (maxIters: number) => number;
-	const isSelfLoop = selfLoop !== null;
 
 	return {
 		startEip: entryEip,
@@ -2904,16 +2934,32 @@ export function compileRegion(
 
 	const maximumPages = Math.max(1, Math.ceil(mem.maxBytes / WASM_PAGE_SIZE));
 	const wasmBytes = buildWasmModuleBytes(fn.code, mem.isShared, maximumPages, fn.branchHints);
-	const module = new WebAssembly.Module(wasmBytes as BufferSource);
-	const instance = new WebAssembly.Instance(module, getWasmEnvImports(mem));
-	const runFn = instance.exports.run as (maxInsns: number) => number;
+	const firstEnd = blocks[0].endEip;
+	const firstCount = blocks[0].count;
+	return finishOrDefer(wasmBytes, regionMinEip, regionMaxEip, (module) => {
+		const instance = new WebAssembly.Instance(module, getWasmEnvImports(mem));
+		const runFn = instance.exports.run as (maxInsns: number) => number;
+		return buildRegionBlock(module, mem, wasmBytes, runFn, entryEip, firstEnd, firstCount, regionMinEip, regionMaxEip);
+	});
+}
 
+function buildRegionBlock(
+	module: WebAssembly.Module,
+	mem: GuestMemory,
+	wasmBytes: Uint8Array,
+	runFn: (maxInsns: number) => number,
+	entryEip: number,
+	firstEnd: number,
+	firstCount: number,
+	regionMinEip: number,
+	regionMaxEip: number,
+): CompiledWasmBlock {
 	return {
 		startEip: entryEip,
-		endEip: blocks[0].endEip,
+		endEip: firstEnd,
 		rangeMinEip: regionMinEip,
 		rangeMaxEip: regionMaxEip,
-		instructionCount: blocks[0].count,
+		instructionCount: firstCount,
 		isSelfLoop: false,
 		isRegion: true,
 		regionTried: true,
@@ -2921,12 +2967,30 @@ export function compileRegion(
 		wasmBytes,
 		module,
 		run: () => {
-			runFn(blocks[0].count);
+			runFn(firstCount);
 			return mem.readU32(CPU_STATE_ADDR + CPU_STATE_OFFSETS.EIP);
 		},
 		runLoop: (maxIters: number) => runFn(maxIters | 0) >>> 0,
 		runRegion: (maxInsns: number) => runFn(maxInsns | 0) >>> 0,
 	};
+}
+
+// Background compilation. While a WasmJitCache in background mode compiles, it points
+// deferSink at itself: finishOrDefer then hands the module bytes and the block builder over
+// instead of calling the synchronous WebAssembly.Module constructor, the cache compiles them
+// with WebAssembly.compile (V8 does that off the main thread) and installs the block when
+// the promise resolves, between frames. The guest keeps interpreting the block meanwhile.
+type BlockBuilder = (module: WebAssembly.Module) => CompiledWasmBlock;
+let deferSink: ((bytes: Uint8Array, minEip: number, maxEip: number, build: BlockBuilder) => void) | null = null;
+let lastCompileDeferred = false;
+
+function finishOrDefer(wasmBytes: Uint8Array, minEip: number, maxEip: number, build: BlockBuilder): CompiledWasmBlock | null {
+	if (deferSink) {
+		deferSink(wasmBytes, minEip, maxEip, build);
+		lastCompileDeferred = true;
+		return null;
+	}
+	return build(new WebAssembly.Module(wasmBytes as BufferSource));
 }
 
 const FAST_TABLE_SIZE = 4096;
@@ -2943,10 +3007,80 @@ export class WasmJitCache {
 	private compiledBlocks = 0;
 	private jitExecutions = 0;
 	private jitInstructionsExecuted = 0;
+	// background mode: compiles go through WebAssembly.compile and install later (deferSink)
+	readonly background: boolean;
+	private readonly pendingBlocks = new Map<number, PendingCompile>();
+	private readonly pendingRegions = new Map<number, PendingCompile>();
+	private compileToken = 0;
+	private asyncQueued = 0;
+	private asyncInstalled = 0;
 
-	constructor(threshold = 2, maxCompiledBlocks = DEFAULT_MAX_COMPILED_BLOCKS) {
+	constructor(threshold = 2, maxCompiledBlocks = DEFAULT_MAX_COMPILED_BLOCKS, options: { background?: boolean } = {}) {
 		this.threshold = Math.max(1, threshold | 0);
 		this.maxCompiledBlocks = Math.max(1, maxCompiledBlocks | 0);
+		this.background = options.background ?? false;
+	}
+
+	// Runs `compile` with deferSink pointed at this cache. Returns the block when it was built
+	// synchronously (or null when the code cannot be compiled), or 'pending' when it was handed
+	// to WebAssembly.compile; the block is installed when that resolves unless the code under
+	// it was written in the meantime.
+	private compileMaybeDeferred(eip: number, region: boolean, compile: () => CompiledWasmBlock | null): CompiledWasmBlock | null | 'pending' {
+		if (!this.background) return compile();
+		const pending = region ? this.pendingRegions : this.pendingBlocks;
+		const inFlight = pending.get(eip);
+		if (inFlight) {
+			if (++inFlight.hits < PENDING_SYNC_HITS) return 'pending';
+			// dropping the entry makes the async result stale (token check) when it lands
+			pending.delete(eip);
+			return inFlight.build(new WebAssembly.Module(inFlight.bytes as BufferSource));
+		}
+		const holder: { job: { bytes: Uint8Array; minEip: number; maxEip: number; build: BlockBuilder } | null } = { job: null };
+		deferSink = (bytes, minEip, maxEip, build) => {
+			holder.job = { bytes, minEip, maxEip, build };
+		};
+		lastCompileDeferred = false;
+		let built: CompiledWasmBlock | null;
+		try {
+			built = compile();
+		} finally {
+			deferSink = null;
+		}
+		const job = holder.job;
+		if (!lastCompileDeferred || job === null) return built;
+		// a single small block compiles synchronously in about 0.1 ms with Liftoff, less than the
+		// main-thread cost of an asynchronous compile job, so only larger modules (regions,
+		// long blocks) go through WebAssembly.compile
+		if (job.bytes.byteLength < ASYNC_MIN_BYTES) return job.build(new WebAssembly.Module(job.bytes as BufferSource));
+		const token = ++this.compileToken;
+		pending.set(eip, { token, minEip: job.minEip, maxEip: job.maxEip, hits: 0, bytes: job.bytes, build: job.build });
+		this.asyncQueued++;
+		WebAssembly.compile(job.bytes as BufferSource).then(
+			(module) => {
+				const p = pending.get(eip);
+				if (!p || p.token !== token) return;
+				pending.delete(eip);
+				this.install(eip, job.build(module), region);
+				this.asyncInstalled++;
+			},
+			() => {
+				const p = pending.get(eip);
+				if (p && p.token === token) pending.delete(eip);
+			},
+		);
+		return 'pending';
+	}
+
+	get pendingCompiles(): number {
+		return this.pendingBlocks.size + this.pendingRegions.size;
+	}
+
+	private install(eip: number, block: CompiledWasmBlock, region: boolean): void {
+		if (region) this.blocks.delete(eip);
+		else this.evictOldestIfFull();
+		this.blocks.set(eip, block);
+		this.fastBlocks[(eip ^ (eip >>> 12)) & FAST_TABLE_MASK] = block;
+		this.compiledBlocks++;
 	}
 
 	private ensureSmcSubscription(mem: GuestMemory): void {
@@ -2959,9 +3093,15 @@ export class WasmJitCache {
 	}
 
 	invalidateRange(addr: number, len: number): void {
-		if (len <= 0 || this.blocks.size === 0) return;
+		if (len <= 0) return;
 		const start = addr >>> 0;
 		const end = (start + (len >>> 0)) >>> 0;
+		for (const pending of [this.pendingBlocks, this.pendingRegions]) {
+			for (const [eip, p] of pending) {
+				if (p.minEip < end && p.maxEip > start) pending.delete(eip);
+			}
+		}
+		if (this.blocks.size === 0) return;
 		for (const [eip, block] of this.blocks) {
 			if (block === null) {
 				if (eip >= start && eip < end) {
@@ -3016,7 +3156,9 @@ export class WasmJitCache {
 			return null;
 		}
 		this.hitCounts[slot] = 0;
-		block = compileBasicBlock(mem, eip);
+		const built = this.compileMaybeDeferred(eip, false, () => compileBasicBlock(mem, eip));
+		if (built === 'pending') return null;
+		block = built;
 		this.evictOldestIfFull();
 		this.blocks.set(eip, block);
 		if (block !== null) {
@@ -3085,7 +3227,8 @@ export class WasmJitCache {
 				block.execHits = hits;
 				if (!block.regionTried && hits >= 32) {
 					block.regionTried = true;
-					const region = compileRegion(mem, eip);
+					const built = this.compileMaybeDeferred(eip, true, () => compileRegion(mem, eip));
+					const region = built === 'pending' ? null : built;
 					if (region !== null) {
 						this.blocks.delete(eip);
 						this.blocks.set(eip, region);
@@ -3138,6 +3281,8 @@ export class WasmJitCache {
 		this.blocks.clear();
 		this.fastBlocks.fill(null);
 		this.hitCounts.fill(0);
+		this.pendingBlocks.clear();
+		this.pendingRegions.clear();
 	}
 
 	getStats(): WasmJitStats {
@@ -3145,6 +3290,8 @@ export class WasmJitCache {
 			compiledBlocks: this.compiledBlocks,
 			jitExecutions: this.jitExecutions,
 			jitInstructionsExecuted: this.jitInstructionsExecuted,
+			asyncQueued: this.asyncQueued,
+			asyncInstalled: this.asyncInstalled,
 		};
 	}
 }
