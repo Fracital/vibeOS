@@ -536,6 +536,9 @@ const RT_DIALOG = 5;
 const RT_STRING = 6;
 const RT_ACCELERATOR = 9;
 
+// system controls whose procedure handles both forms: CreateWindowExA makes them ANSI windows
+const ANSI_CREATOR_CLASSES = new Set(['button', 'combobox', 'combolbox', '#32770', 'edit', 'listbox', 'mdiclient', 'ime', 'static']);
+
 const STANDARD_WIN32_CONTROL_CLASSES = new Set([
 	'button',
 	'edit',
@@ -868,6 +871,8 @@ interface GuestWindowClass {
 	cbClsExtra: number;
 	cbWndExtra: number;
 	isStandardControl: boolean;
+	// registered by RegisterClass(Ex)A: its windows get ANSI messages (IsWindowUnicode)
+	ansi?: boolean;
 }
 
 export interface GuestWindow {
@@ -875,6 +880,8 @@ export interface GuestWindow {
 	parentHwnd: number;
 	className: string;
 	isStandardControl: boolean;
+	// the window procedure takes ANSI messages (IsWindowUnicode is FALSE)
+	ansiProc?: boolean;
 	text: string;
 	x: number;
 	y: number;
@@ -12000,20 +12007,6 @@ export class Win32HleSubsystem {
 			case 'DdeClientTransaction':
 				this.returnStdcall(cpu, 0x0003_dde1, 8);
 				return;
-			case 'DdeGetData': {
-				const pDst = this.readArg(cpu, 1);
-				const cbMax = this.readArg(cpu, 2) >>> 0;
-				if (pDst !== 0 && cbMax > 0) this.mem.zero(pDst, Math.min(cbMax, 256));
-				this.returnStdcall(cpu, 0, 4);
-				return;
-			}
-			case 'DdeFreeDataHandle':
-			case 'DdeUnaccessData':
-				this.returnStdcall(cpu, 1, 1);
-				return;
-			case 'DdeAccessData':
-				this.returnStdcall(cpu, 0, 2);
-				return;
 			case 'RegisterClassA':
 			case 'RegisterClassW': {
 				const isWide = fn === 'RegisterClassW';
@@ -12041,6 +12034,7 @@ export class Win32HleSubsystem {
 					cbClsExtra,
 					cbWndExtra,
 					isStandardControl: STANDARD_WIN32_CONTROL_CLASSES.has(key),
+					ansi: !isWide,
 				});
 				let atom = this.classNameToAtom.get(key);
 				if (atom === undefined) {
@@ -12079,6 +12073,7 @@ export class Win32HleSubsystem {
 					cbClsExtra,
 					cbWndExtra,
 					isStandardControl: STANDARD_WIN32_CONTROL_CLASSES.has(key),
+					ansi: !isWide,
 				});
 				let atom = this.classNameToAtom.get(key);
 				if (atom === undefined) {
@@ -12204,6 +12199,8 @@ export class Win32HleSubsystem {
 					visible: (style & WS_VISIBLE) !== 0,
 					enabled: (style & WS_DISABLED) === 0,
 					wndProc: cls?.wndProc ?? 0,
+					// an A-registered class, or a dual-mode system control made by CreateWindowExA
+					ansiProc: cls?.ansi ?? (!isWide && ANSI_CREATOR_CLASSES.has(className.toLowerCase())),
 					hMenu,
 					framebuffer: surface.rgba,
 					surface,
@@ -12543,6 +12540,7 @@ export class Win32HleSubsystem {
 									fn.endsWith('W') ? 'DefWindowProcW' : 'DefWindowProcA',
 								).thunkAddr;
 					win.wndProc = dwNewLong;
+					win.ansiProc = !fn.endsWith('W');
 				} else if (nIndex === -16) { // GWL_STYLE
 					prev = win.style;
 					win.style = dwNewLong;
