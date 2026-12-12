@@ -477,6 +477,15 @@ impl BlockExecutor for JitExecutor {
 			st.seg_sel[i] = cpu.seg[i].selector;
 		}
 		st.ss_big = cpu.seg[SS].big as u32;
+		st.kernel_gs_base = cpu.sys.kernel_gs_base;
+		st.tsc_base = cpu.sys.tsc.wrapping_add(cpu.sys.icount).wrapping_add(max);
+		st.tsc_aux = *cpu.sys.msrs.get(&0xC000_0103).unwrap_or(&0) as u32;
+		st.cpl = cpu.sys.cpl as u32;
+		st.cr0 = cpu.sys.cr0;
+		st.cr4 = cpu.sys.cr4;
+		st.mxcsr = cpu.fpu.mxcsr;
+		st.mxcsr_mask = if cpu.amd { 0x2_FFFF } else { 0xFFFF };
+		st.xmm = cpu.fpu.xmm;
 		st.budget = max as i64;
 		self.ctx.cpu = cpu;
 		self.ctx.board = board;
@@ -521,6 +530,10 @@ impl BlockExecutor for JitExecutor {
 		cpu.gpr = st.gpr;
 		cpu.rip = st.rip;
 		cpu.rflags = st.flags();
+		cpu.seg[vibe_cpu::FS].base = st.seg_base[vibe_cpu::FS];
+		cpu.seg[vibe_cpu::GS].base = st.seg_base[vibe_cpu::GS];
+		cpu.sys.kernel_gs_base = st.kernel_gs_base;
+		cpu.fpu.mxcsr = st.mxcsr;
 		cpu.sys.icount = cpu.sys.icount.wrapping_add(retired);
 		cpu.sys.inhibit = false;
 		STATS.jit_insns.fetch_add(retired, Ordering::Relaxed);

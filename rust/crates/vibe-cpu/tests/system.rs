@@ -441,3 +441,150 @@ fn cpu_state_is_send_and_sync() {
 	check::<vibe_cpu::system::System>();
 	check::<vibe_cpu::fpu::Fpu>();
 }
+
+fn setup_gdt_and_tss(cpu: &mut Cpu, bus: &mut Flat) {
+	// GDT at 0x5000:
+	// 0x10: 64-bit kernel code (DPL 0, L=1, D=0)
+	// 0x18: kernel data (DPL 0, D=1)
+	// 0x20 (sel 0x23): 32-bit user code (DPL 3, L=0, D=1, G=1, limit 4G)
+	// 0x28 (sel 0x2B): user data/stack (DPL 3, D=1, G=1, limit 4G)
+	// 0x30 (sel 0x33): 64-bit user code (DPL 3, L=1, D=0)
+	// 0x38 (sel 0x3B): invalid 64-bit user code (DPL 3, L=1, D=1)
+	let gdt = 0x5000u64;
+	bus.put64(gdt + 0x10, 0x00AF_9B00_0000_FFFF);
+	bus.put64(gdt + 0x18, 0x00CF_9300_0000_FFFF);
+	bus.put64(gdt + 0x20, 0x00CF_FB00_0000_FFFF);
+	bus.put64(gdt + 0x28, 0x00CF_F300_0000_FFFF);
+	bus.put64(gdt + 0x30, 0x00AF_FB00_0000_FFFF);
+	bus.put64(gdt + 0x38, 0x00EF_FB00_0000_FFFF);
+	cpu.sys.gdtr = SysSeg { selector: 0, base: gdt, limit: 0x3F, attr: 0 };
+
+	// 64-bit TSS at 0x6000 with RSP0 = 0x8800 and IST1 = 0x8400
+	let tss = 0x6000u64;
+	bus.put64(tss + 4, 0x8800);
+	bus.put64(tss + 0x24, 0x8400);
+	cpu.sys.tr = SysSeg { selector: 0x40, base: tss, limit: 0x67, attr: 0x8B };
+
+	// Make user stack page 0x9000 and code page 0x10000 user-accessible
+	bus.put64(PT + (0x9000 >> 12) * 8, 0x9000 | 7);
+	bus.put64(PT + (CODE >> 12) * 8, CODE | 7);
+}
+
+#[test]
+fn wow64_heavens_gate_far_call_and_retf() {
+	let (mut cpu, mut bus) = machine();
+	setup_gdt_and_tss(&mut cpu, &mut bus);
+	// Start in 32-bit WOW64 compatibility mode (CS=0x23, SS=0x2B, CPL=3)
+	cpu.sys.cpl = 3;
+	cpu.seg[CS] = vibe_cpu::Segment { selector: 0x23, base: 0, limit: 0xFFFF_FFFF, big: true };
+	cpu.sys.seg_attr[CS] = 0xCFB;
+	cpu.seg[SS] = vibe_cpu::Segment { selector: 0x2B, base: 0, limit: 0xFFFF_FFFF, big: true };
+	cpu.sys.seg_attr[SS] = 0xCF3;
+	cpu.gpr[4] = 0x9800;
+	cpu.update_mode();
+	assert_eq!(cpu.mode, Mode::Bits32);
+
+	// 32-bit CALL FAR 0x0033:0x0001_0100 (Heaven's Gate into 64-bit mode)
+	// 9A 00 01 01 00 33 00
+	run(&mut cpu, &mut bus, &[0x9A, 0x00, 0x01, 0x01, 0x00, 0x33, 0x00]).unwrap();
+	assert_eq!(cpu.mode, Mode::Bits64);
+	assert_eq!(cpu.seg[CS].selector, 0x33);
+	assert_eq!(cpu.rip, 0x10100);
+	assert_eq!(cpu.gpr[4], 0x97F8);
+
+	// 64-bit RETF (32-bit operand size, CB) returns to 0x23:0x10007
+	run(&mut cpu, &mut bus, &[0xCB]).unwrap();
+	assert_eq!(cpu.mode, Mode::Bits32);
+	assert_eq!(cpu.seg[CS].selector, 0x23);
+	assert_eq!(cpu.rip, CODE + 7);
+	assert_eq!(cpu.gpr[4], 0x9800);
+
+	// Invalid 64-bit code descriptor with L=1 and D=1 (selector 0x3B) must raise #GP
+	cpu.rip = CODE;
+	assert_eq!(run(&mut cpu, &mut bus, &[0xEA, 0x00, 0x01, 0x01, 0x00, 0x3B, 0x00]), Err(vector::GP));
+}
+
+#[test]
+fn compat_mode_interrupt64_and_iretq_round_trip() {
+	let (mut cpu, mut bus) = machine();
+	setup_gdt_and_tss(&mut cpu, &mut bus);
+	// 64-bit IDT at 0x7000; vector 0x80 -> 0x10:0x0001_0200, DPL=3, IST=1
+	let idt = 0x7000u64;
+	let handler = 0x10200u64;
+	let lo = (handler & 0xFFFF) | (0x10u64 << 16) | (1u64 << 32) | (0xEEu64 << 40) | (((handler >> 16) & 0xFFFF) << 48);
+	let hi = handler >> 32;
+	bus.put64(idt + 0x80 * 16, lo);
+	bus.put64(idt + 0x80 * 16 + 8, hi);
+	cpu.sys.idtr = SysSeg { selector: 0, base: idt, limit: 0xFFF, attr: 0 };
+
+	// Enter from 32-bit WOW64 compatibility mode (CS=0x23, SS=0x2B, CPL=3)
+	cpu.sys.cpl = 3;
+	cpu.seg[CS] = vibe_cpu::Segment { selector: 0x23, base: 0, limit: 0xFFFF_FFFF, big: true };
+	cpu.sys.seg_attr[CS] = 0xCFB;
+	cpu.seg[SS] = vibe_cpu::Segment { selector: 0x2B, base: 0, limit: 0xFFFF_FFFF, big: true };
+	cpu.sys.seg_attr[SS] = 0xCF3;
+	cpu.gpr[4] = 0x9800;
+	cpu.update_mode();
+	assert_eq!(cpu.mode, Mode::Bits32);
+
+	// INT 0x80 (CD 80) from compat mode switches to 64-bit CPL 0 on IST1 (0x8400)
+	run(&mut cpu, &mut bus, &[0xCD, 0x80]).unwrap();
+	assert_eq!(cpu.mode, Mode::Bits64);
+	assert_eq!(cpu.sys.cpl, 0);
+	assert_eq!(cpu.seg[CS].selector, 0x10);
+	assert_eq!(cpu.rip, handler);
+	assert_eq!(cpu.gpr[4], 0x8400 - 40);
+	assert_eq!(bus.get64(cpu.gpr[4]), CODE + 2);
+	assert_eq!(bus.get64(cpu.gpr[4] + 8), 0x23);
+	assert_eq!(bus.get64(cpu.gpr[4] + 24), 0x9800);
+	assert_eq!(bus.get64(cpu.gpr[4] + 32), 0x2B);
+
+	// IRETQ (48 CF) back to 32-bit compatibility mode
+	run(&mut cpu, &mut bus, &[0x48, 0xCF]).unwrap();
+	assert_eq!(cpu.mode, Mode::Bits32);
+	assert_eq!(cpu.sys.cpl, 3);
+	assert_eq!(cpu.seg[CS].selector, 0x23);
+	assert_eq!(cpu.seg[SS].selector, 0x2B);
+	assert_eq!(cpu.rip, CODE + 2);
+	assert_eq!(cpu.gpr[4], 0x9800);
+
+	// IRETQ returning to compatibility mode with null SS must raise #GP
+	cpu.sys.cpl = 0;
+	cpu.seg[CS] = vibe_cpu::Segment { selector: 0x10, base: 0, limit: 0xFFFF_FFFF, big: false };
+	cpu.sys.seg_attr[CS] = 0xA9B;
+	cpu.update_mode();
+	cpu.gpr[4] = 0x8400 - 40;
+	bus.put64(cpu.gpr[4] + 32, 0);
+	cpu.rip = handler;
+	assert_eq!(run(&mut cpu, &mut bus, &[0x48, 0xCF]), Err(vector::GP));
+}
+
+#[test]
+fn xsetbv_validation() {
+	let (mut cpu, mut bus) = machine();
+	// Without CR4.OSXSAVE, XSETBV raises #UD
+	cpu.gpr[RCX] = 0;
+	cpu.gpr[RAX] = 7;
+	cpu.gpr[RDX] = 0;
+	assert_eq!(run(&mut cpu, &mut bus, &[0x0F, 0x01, 0xD1]), Err(vector::UD));
+
+	// Enable CR4.OSXSAVE
+	cpu.sys.cr4 |= 1 << 18;
+	// Non-zero ECX raises #GP
+	cpu.gpr[RCX] = 1;
+	assert_eq!(run(&mut cpu, &mut bus, &[0x0F, 0x01, 0xD1]), Err(vector::GP));
+	// Clearing bit 0 (x87) raises #GP
+	cpu.gpr[RCX] = 0;
+	cpu.gpr[RAX] = 2;
+	assert_eq!(run(&mut cpu, &mut bus, &[0x0F, 0x01, 0xD1]), Err(vector::GP));
+	// Setting AVX (bit 2) without SSE (bit 1) raises #GP
+	cpu.gpr[RAX] = 5;
+	assert_eq!(run(&mut cpu, &mut bus, &[0x0F, 0x01, 0xD1]), Err(vector::GP));
+	// Unsupported upper bits raise #GP
+	cpu.gpr[RAX] = 0x1F;
+	assert_eq!(run(&mut cpu, &mut bus, &[0x0F, 0x01, 0xD1]), Err(vector::GP));
+	// Valid XCR0 = 7 succeeds
+	cpu.gpr[RAX] = 7;
+	run(&mut cpu, &mut bus, &[0x0F, 0x01, 0xD1]).unwrap();
+	assert_eq!(cpu.sys.xcr0, 7);
+}

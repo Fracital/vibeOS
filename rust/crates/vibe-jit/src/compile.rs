@@ -22,20 +22,34 @@ pub const RELOC_SLOT: u32 = 1;
 pub const RELOC_HELPER: u32 = 2;
 pub const HELPER_MATERIALIZE: u32 = 0;
 pub const HELPER_DIV64: u32 = 1;
+pub const HELPER_CRC32: u32 = 2;
+pub const HELPER_PDEP_PEXT: u32 = 3;
+pub const HELPER_COMI: u32 = 4;
 
 const RAX: usize = 0;
 const RCX: usize = 1;
 const RDX: usize = 2;
+const RBX: usize = 3;
 const RSP: usize = 4;
 const RBP: usize = 5;
 const RSI: usize = 6;
 const RDI: usize = 7;
 
 const UD: u8 = 6;
+const NM: u8 = 7;
 const DE: u8 = 0;
 const SSF: u8 = 12;
 const GP: u8 = 13;
 const PF_VEC: u8 = 14;
+const XM: u8 = 19;
+
+const CR0_PE: u64 = 1 << 0;
+const CR0_EM: u64 = 1 << 2;
+const CR0_TS: u64 = 1 << 3;
+const CR4_TSD: u64 = 1 << 2;
+const CR4_OSFXSR: u64 = 1 << 9;
+const CR4_OSXMMEXCPT: u64 = 1 << 10;
+const CR4_FSGSBASE: u64 = 1 << 16;
 
 /// EFLAGS bits POPF may change at CPL 3 with IOPL 0.
 const POPF_MASK16: u64 = 0x0001 | 0x0004 | 0x0010 | 0x0040 | 0x0080 | 0x0100 | 0x0400 | 0x0800 | 0x4000;
@@ -170,6 +184,9 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Pushf | Pushfd | Pushfq | Popf | Popfd | Popfq | Leave => true,
 		Ud2 => true,
 		Bt | Bts | Btr | Btc | Bsf | Bsr | Tzcnt | Lzcnt | Popcnt | Xadd | Cmpxchg | Movbe => gpr_ops(ins),
+		Cmpxchg8b | Cmpxchg16b => true,
+		Andn | Bextr | Blsi | Blsmsk | Blsr | Bzhi | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Adcx | Adox | Crc32 => gpr_ops(ins),
+		Swapgs | Rdtsc | Rdtscp | Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase | Ldmxcsr | Stmxcsr | Comiss | Comisd | Ucomiss | Ucomisd => true,
 		Shld | Shrd => gpr_ops(ins) || ins.op2_kind() == OpKind::Register,
 		Salc => true,
 		Pusha | Pushad | Popa | Popad => true,
@@ -363,6 +380,9 @@ struct Tr<'a, 'b> {
 	bus_sig: SigRef,
 	helper_sig: SigRef,
 	div_sig: SigRef,
+	crc32_sig: SigRef,
+	pdep_sig: SigRef,
+	comi_sig: SigRef,
 	mem_base: Option<Value>,
 	mem_size: Option<Value>,
 	cs_limit: u64,
@@ -412,6 +432,17 @@ const OFF_IC_SLOT: i32 = offset_of!(JitState, ic_slot) as i32;
 const OFF_SLOT_RIP: i32 = offset_of!(Slot, rip) as i32;
 const OFF_SLOT_LEN: i32 = offset_of!(Slot, len) as i32;
 const OFF_PROBE: i32 = offset_of!(JitState, probe) as i32;
+const OFF_KERNEL_GS_BASE: i32 = offset_of!(JitState, kernel_gs_base) as i32;
+const OFF_TSC_BASE: i32 = offset_of!(JitState, tsc_base) as i32;
+const OFF_TSC_AUX: i32 = offset_of!(JitState, tsc_aux) as i32;
+const OFF_CPL: i32 = offset_of!(JitState, cpl) as i32;
+const OFF_CR0: i32 = offset_of!(JitState, cr0) as i32;
+const OFF_CR4: i32 = offset_of!(JitState, cr4) as i32;
+const OFF_MXCSR: i32 = offset_of!(JitState, mxcsr) as i32;
+const OFF_MXCSR_MASK: i32 = offset_of!(JitState, mxcsr_mask) as i32;
+const fn off_xmm(i: usize) -> i32 {
+	(offset_of!(JitState, xmm) + i * 16) as i32
+}
 
 fn mf() -> MemFlagsData {
 	MemFlagsData::trusted()
@@ -472,6 +503,25 @@ pub(crate) fn translate(
 	div.params.push(AbiParam::new(types::I32));
 	div.returns.push(AbiParam::new(types::I32));
 	let div_sig = b.import_signature(div);
+	let mut crc32 = Signature::new(CallConv::SystemV);
+	crc32.params.push(AbiParam::new(types::I32));
+	crc32.params.push(AbiParam::new(types::I64));
+	crc32.params.push(AbiParam::new(types::I32));
+	crc32.returns.push(AbiParam::new(types::I32));
+	let crc32_sig = b.import_signature(crc32);
+	let mut pdep = Signature::new(CallConv::SystemV);
+	pdep.params.push(AbiParam::new(types::I64));
+	pdep.params.push(AbiParam::new(types::I64));
+	pdep.params.push(AbiParam::new(types::I32));
+	pdep.returns.push(AbiParam::new(types::I64));
+	let pdep_sig = b.import_signature(pdep);
+	let mut comi = Signature::new(CallConv::SystemV);
+	comi.params.push(AbiParam::new(types::I64));
+	comi.params.push(AbiParam::new(types::I64));
+	comi.params.push(AbiParam::new(types::I64));
+	comi.params.push(AbiParam::new(types::I32));
+	comi.returns.push(AbiParam::new(types::I64));
+	let comi_sig = b.import_signature(comi);
 	let mut probe = Signature::new(CallConv::SystemV);
 	probe.params.push(AbiParam::new(types::I64));
 	probe.params.push(AbiParam::new(types::I64));
@@ -531,6 +581,9 @@ pub(crate) fn translate(
 		bus_sig,
 		helper_sig,
 		div_sig,
+		crc32_sig,
+		pdep_sig,
+		comi_sig,
 		mem_base,
 		mem_size,
 		cs_limit: st.cs_limit as u64,
@@ -956,6 +1009,31 @@ impl Tr<'_, '_> {
 		}
 	}
 
+	/// Reads 16 bytes at linear address `lin` as (lo, hi).
+	fn mem_read_16(&mut self, lin: Value) -> (Value, Value) {
+		match self.opts.memory {
+			MemoryModel::Flat => {
+				let p = self.flat_ptr(lin, 16);
+				let lo = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), p, 0);
+				let hi = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), p, 8);
+				(lo, hi)
+			}
+			MemoryModel::Callback => {
+				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_READ);
+				let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
+				let buf = self.b.ins().iadd_imm_s(self.st, OFF_SCRATCH as i64);
+				let len = self.b.ins().iconst(types::I32, 16);
+				let call = self.b.ins().call_indirect(self.bus_sig, f, &[ctx, lin, buf, len]);
+				let r = self.b.inst_results(call)[0];
+				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+				self.check(ok, PF_VEC);
+				let lo = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH);
+				let hi = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH + 8);
+				(lo, hi)
+			}
+		}
+	}
+
 	/// Writes `vals` (each `size` bytes, lowest address first) as one access.
 	fn mem_write_block(&mut self, lin: Value, size: usize, vals: &[Value]) {
 		let total = size * vals.len();
@@ -964,13 +1042,13 @@ impl Tr<'_, '_> {
 			MemoryModel::Flat => {
 				let p = self.flat_ptr(lin, total);
 				for (k, v) in vals.iter().enumerate() {
-					let nv = self.b.ins().ireduce(ty, *v);
+					let nv = if size == 8 { *v } else { self.b.ins().ireduce(ty, *v) };
 					self.b.ins().store(MemFlagsData::new().with_notrap(), nv, p, (k * size) as i32);
 				}
 			}
 			MemoryModel::Callback => {
 				for (k, v) in vals.iter().enumerate() {
-					let nv = self.b.ins().ireduce(ty, *v);
+					let nv = if size == 8 { *v } else { self.b.ins().ireduce(ty, *v) };
 					self.b.ins().store(mf(), nv, self.st, OFF_SCRATCH + (k * size) as i32);
 				}
 				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_WRITE);
@@ -1860,6 +1938,26 @@ impl Tr<'_, '_> {
 				let z = self.c(0);
 				self.flags = Flags::Pending(Pend { op: lazy_op::SUB, w, a: acc, b: d, res, aux: z });
 			}
+			Cmpxchg8b | Cmpxchg16b => self.cmpxchg_wide(ins.code() == Code::Cmpxchg16b_m128),
+			Andn | Bextr | Blsi | Blsmsk | Blsr | Bzhi | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Adcx | Adox => self.bmi(),
+			Crc32 => self.crc32(),
+			Swapgs => {
+				if !self.is64() {
+					self.fault_now(UD);
+					return true;
+				}
+				self.swapgs();
+			}
+			Rdtsc | Rdtscp => self.rdtsc(m == Rdtscp),
+			Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase => {
+				if !self.is64() {
+					self.fault_now(UD);
+					return true;
+				}
+				self.fsgsbase(m);
+			}
+			Ldmxcsr | Stmxcsr => self.mxcsr_op(m == Ldmxcsr),
+			Comiss | Comisd | Ucomiss | Ucomisd => self.comi(m),
 			Movbe => {
 				let w = self.op_bits(0).max(self.op_bits(1));
 				let v = self.read_op(1);
@@ -2471,6 +2569,368 @@ impl Tr<'_, '_> {
 			self.gset(RAX, w, q);
 			self.gset(RDX, w, r);
 		}
+	}
+
+	fn cmpxchg_wide(&mut self, wide: bool) {
+		if wide {
+			let off = self.ea(None);
+			let aligned = self.b.ins().band_imm_s(off, 15);
+			let ok = self.b.ins().icmp_imm_s(IntCC::Equal, aligned, 0);
+			self.check(ok, GP);
+			let a = self.mem_lin(16, None);
+			let (lo, hi) = self.mem_read_16(a);
+			let rax = self.gget(RAX, 64);
+			let rdx = self.gget(RDX, 64);
+			let eq_lo = self.b.ins().icmp(IntCC::Equal, rax, lo);
+			let eq_hi = self.b.ins().icmp(IntCC::Equal, rdx, hi);
+			let eq = self.b.ins().band(eq_lo, eq_hi);
+			let rbx = self.gget(RBX, 64);
+			let rcx = self.gget(RCX, 64);
+			let wlo = self.b.ins().select(eq, rbx, lo);
+			let whi = self.b.ins().select(eq, rcx, hi);
+			// The locked cycle always writes (new value on match, old value on mismatch).
+			self.mem_write_block(a, 8, &[wlo, whi]);
+			let nrax = self.b.ins().select(eq, rax, lo);
+			let nrdx = self.b.ins().select(eq, rdx, hi);
+			self.gset(RAX, 64, nrax);
+			self.gset(RDX, 64, nrdx);
+			self.materialize();
+			let zf = self.b2i(eq);
+			self.set_flag_bits(ZF, zf);
+		} else {
+			let a = self.mem_lin(8, None);
+			let mem = self.mem_read(a, 8);
+			let lo = self.b.ins().band_imm_s(mem, 0xFFFF_FFFF);
+			let hi = self.b.ins().ushr_imm_s(mem, 32);
+			let eax = self.gget(RAX, 32);
+			let edx = self.gget(RDX, 32);
+			let eq_lo = self.b.ins().icmp(IntCC::Equal, eax, lo);
+			let eq_hi = self.b.ins().icmp(IntCC::Equal, edx, hi);
+			let eq = self.b.ins().band(eq_lo, eq_hi);
+			let ebx = self.gget(RBX, 32);
+			let ecx = self.gget(RCX, 32);
+			let ecx_hi = self.b.ins().ishl_imm_s(ecx, 32);
+			let repl = self.b.ins().bor(ecx_hi, ebx);
+			let wval = self.b.ins().select(eq, repl, mem);
+			self.mem_write(a, 8, wval);
+			let old_rax = self.b.use_var(self.regs[RAX]);
+			let old_rdx = self.b.use_var(self.regs[RDX]);
+			let nrax = self.b.ins().select(eq, old_rax, lo);
+			let nrdx = self.b.ins().select(eq, old_rdx, hi);
+			self.b.def_var(self.regs[RAX], nrax);
+			self.b.def_var(self.regs[RDX], nrdx);
+			self.materialize();
+			let zf = self.b2i(eq);
+			self.set_flag_bits(ZF, zf);
+		}
+	}
+
+	fn bmi(&mut self) {
+		use Mnemonic::*;
+		let m = self.ins.mnemonic();
+		let w = self.op_bits(0);
+		let mk = mask(w);
+		let z = self.c(0);
+		match m {
+			Andn => {
+				let a = self.read_op(1);
+				let b = self.read_op(2);
+				let na = self.b.ins().bnot(a);
+				let r = self.b.ins().band(na, b);
+				let r = if w < 64 { self.b.ins().band_imm_s(r, mk as i64) } else { r };
+				self.write_op(0, r);
+				self.flags = Flags::Pending(Pend { op: lazy_op::LOGIC, w, a, b, res: r, aux: z });
+			}
+			Bextr => {
+				let src = self.read_op(1);
+				let ctl = self.read_op(2);
+				let start = self.b.ins().band_imm_s(ctl, 0xFF);
+				let len = self.b.ins().ushr_imm_s(ctl, 8);
+				let len = self.b.ins().band_imm_s(len, 0xFF);
+				let s_ok = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, start, 64);
+				let shifted = self.b.ins().ushr(src, start);
+				let shifted = self.b.ins().select(s_ok, shifted, z);
+				let l_ok = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, len, 64);
+				let one = self.c(1);
+				let shl = self.b.ins().ishl(one, len);
+				let lm = self.b.ins().iadd_imm_s(shl, -1);
+				let all = self.c(u64::MAX);
+				let lm = self.b.ins().select(l_ok, lm, all);
+				let r = self.b.ins().band(shifted, lm);
+				let r = if w < 64 { self.b.ins().band_imm_s(r, mk as i64) } else { r };
+				self.write_op(0, r);
+				let zf = self.zf_of(r);
+				let f = self.b.ins().ishl_imm_s(zf, 6);
+				self.set_arith(f);
+			}
+			Blsi | Blsmsk | Blsr => {
+				let s = self.read_op(1);
+				let r = match m {
+					Blsi => {
+						let neg = self.b.ins().ineg(s);
+						self.b.ins().band(neg, s)
+					}
+					Blsmsk => {
+						let m1 = self.b.ins().iadd_imm_s(s, -1);
+						self.b.ins().bxor(m1, s)
+					}
+					_ => {
+						let m1 = self.b.ins().iadd_imm_s(s, -1);
+						self.b.ins().band(m1, s)
+					}
+				};
+				let r = if w < 64 { self.b.ins().band_imm_s(r, mk as i64) } else { r };
+				self.write_op(0, r);
+				let cf_c = if m == Blsi {
+					self.b.ins().icmp_imm_s(IntCC::NotEqual, s, 0)
+				} else {
+					self.b.ins().icmp_imm_s(IntCC::Equal, s, 0)
+				};
+				let cf = self.b2i(cf_c);
+				let zf = self.zf_of(r);
+				let sf = self.sf_of(r, w);
+				let f = self.pack(cf, z, z, zf, sf, z);
+				self.set_arith(f);
+			}
+			Bzhi => {
+				let s = self.read_op(1);
+				let n = self.read_op(2);
+				let n = self.b.ins().band_imm_s(n, 0xFF);
+				let lt = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, n, w as i64);
+				let one = self.c(1);
+				let sh = self.b.ins().ishl(one, n);
+				let m = self.b.ins().iadd_imm_s(sh, -1);
+				let masked = self.b.ins().band(s, m);
+				let r = self.b.ins().select(lt, masked, s);
+				let cf = self.b.ins().select(lt, z, one);
+				self.write_op(0, r);
+				let zf = self.zf_of(r);
+				let sf = self.sf_of(r, w);
+				let f = self.pack(cf, z, z, zf, sf, z);
+				self.set_arith(f);
+			}
+			Mulx => {
+				let s = self.read_op(2);
+				let d = self.gget(RDX, w);
+				let (lo, hi) = if w == 64 {
+					(self.b.ins().imul(d, s), self.b.ins().umulhi(d, s))
+				} else {
+					let p = self.b.ins().imul(d, s);
+					let lo = self.b.ins().band_imm_s(p, 0xFFFF_FFFF);
+					let hi = self.b.ins().ushr_imm_s(p, 32);
+					(lo, hi)
+				};
+				self.write_op(1, lo);
+				self.write_op(0, hi);
+			}
+			Pdep | Pext => {
+				let s = self.read_op(1);
+				let msk = self.read_op(2);
+				let f = self.sym(RELOC_HELPER, HELPER_PDEP_PEXT);
+				let is_pext = self.b.ins().iconst(types::I32, (m == Pext) as i64);
+				let call = self.b.ins().call_indirect(self.pdep_sig, f, &[s, msk, is_pext]);
+				let r = self.b.inst_results(call)[0];
+				self.write_op(0, r);
+			}
+			Rorx => {
+				let s = self.read_op(1);
+				let c = (self.ins.immediate(2) as u32) & (w - 1);
+				let r = if c == 0 {
+					s
+				} else if w == 64 {
+					self.b.ins().rotr_imm_s(s, c as i64)
+				} else {
+					let a = self.b.ins().ushr_imm_s(s, c as i64);
+					let b = self.b.ins().ishl_imm_s(s, (w - c) as i64);
+					let r = self.b.ins().bor(a, b);
+					self.b.ins().band_imm_s(r, mk as i64)
+				};
+				self.write_op(0, r);
+			}
+			Sarx | Shlx | Shrx => {
+				let s = self.read_op(1);
+				let c = self.read_op(2);
+				let c = self.b.ins().band_imm_s(c, (w - 1) as i64);
+				let r = match m {
+					Shlx => self.b.ins().ishl(s, c),
+					Shrx => self.b.ins().ushr(s, c),
+					_ => {
+						let sv = self.sext(s, w);
+						self.b.ins().sshr(sv, c)
+					}
+				};
+				let r = if w < 64 { self.b.ins().band_imm_s(r, mk as i64) } else { r };
+				self.write_op(0, r);
+			}
+			_ => {
+				// ADCX / ADOX
+				let fl = if m == Adcx { CF } else { OF };
+				let cin = self.flag(fl);
+				let a = self.read_op(0);
+				let b = self.read_op(1);
+				let (r, cout) = if w < 64 {
+					let s = self.b.ins().iadd(a, b);
+					let s = self.b.ins().iadd(s, cin);
+					let r = self.b.ins().band_imm_s(s, mk as i64);
+					let c = self.bit(s, w);
+					(r, c)
+				} else {
+					let s1 = self.b.ins().iadd(a, b);
+					let c1 = self.b.ins().icmp(IntCC::UnsignedLessThan, s1, a);
+					let r = self.b.ins().iadd(s1, cin);
+					let c2 = self.b.ins().icmp(IntCC::UnsignedLessThan, r, s1);
+					let c = self.b.ins().bor(c1, c2);
+					(r, self.b2i(c))
+				};
+				self.write_op(0, r);
+				self.materialize();
+				self.set_flag_bits(fl, cout);
+			}
+		}
+	}
+
+	fn crc32(&mut self) {
+		let n = (self.op_bits(1) / 8) as i64;
+		let src = self.read_op(1);
+		let crc = self.read_op(0);
+		let crc32 = self.b.ins().ireduce(types::I32, crc);
+		let nv = self.b.ins().iconst(types::I32, n);
+		let f = self.sym(RELOC_HELPER, HELPER_CRC32);
+		let call = self.b.ins().call_indirect(self.crc32_sig, f, &[crc32, src, nv]);
+		let r = self.b.inst_results(call)[0];
+		let r64 = self.b.ins().uextend(types::I64, r);
+		let dst = reg_loc(self.ins.op_register(0)).0;
+		self.gset(dst, 32, r64);
+	}
+
+	fn swapgs(&mut self) {
+		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
+		let ok = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
+		self.check(ok, GP);
+		let gs = self.b.ins().load(types::I64, mf(), self.st, off_seg_base(GS));
+		let kgs = self.b.ins().load(types::I64, mf(), self.st, OFF_KERNEL_GS_BASE);
+		self.b.ins().store(mf(), kgs, self.st, off_seg_base(GS));
+		self.b.ins().store(mf(), gs, self.st, OFF_KERNEL_GS_BASE);
+	}
+
+	fn rdtsc(&mut self, rdtscp: bool) {
+		let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
+		let tsd = self.b.ins().band_imm_s(cr4, CR4_TSD as i64);
+		let no_tsd = self.b.ins().icmp_imm_s(IntCC::Equal, tsd, 0);
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+		let real = self.b.ins().icmp_imm_s(IntCC::Equal, pe, 0);
+		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
+		let ring0 = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
+		let ok = self.b.ins().bor(no_tsd, real);
+		let ok = self.b.ins().bor(ok, ring0);
+		self.check(ok, GP);
+		// budget was decremented by plan.insns.len() at block entry; remaining after this insn is (len - 1 - idx).
+		let tsc_base = self.b.ins().load(types::I64, mf(), self.st, OFF_TSC_BASE);
+		let bv = self.b.use_var(self.budget);
+		let rem = (self.plan.insns.len() - 1 - self.idx) as i64;
+		let t = self.b.ins().isub(tsc_base, bv);
+		let t = if rem != 0 { self.b.ins().iadd_imm_s(t, -rem) } else { t };
+		let lo = self.b.ins().band_imm_s(t, 0xFFFF_FFFF);
+		let hi = self.b.ins().ushr_imm_s(t, 32);
+		self.gset(RAX, 32, lo);
+		self.gset(RDX, 32, hi);
+		if rdtscp {
+			let aux = self.b.ins().uload32(mf(), self.st, OFF_TSC_AUX);
+			self.gset(RCX, 32, aux);
+		}
+	}
+
+	fn fsgsbase(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
+		let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
+		let en = self.b.ins().band_imm_s(cr4, CR4_FSGSBASE as i64);
+		let ok = self.b.ins().icmp_imm_s(IntCC::NotEqual, en, 0);
+		self.check(ok, UD);
+		let seg = if matches!(m, Rdfsbase | Wrfsbase) { FS } else { GS };
+		match m {
+			Rdfsbase | Rdgsbase => {
+				let v = self.b.ins().load(types::I64, mf(), self.st, off_seg_base(seg));
+				self.write_op(0, v);
+			}
+			_ => {
+				let v = self.read_op(0);
+				let can = self.canonical_ok(v);
+				self.check(can, GP);
+				self.b.ins().store(mf(), v, self.st, off_seg_base(seg));
+			}
+		}
+	}
+
+	fn check_sse_enabled(&mut self) {
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let em = self.b.ins().band_imm_s(cr0, CR0_EM as i64);
+		let no_em = self.b.ins().icmp_imm_s(IntCC::Equal, em, 0);
+		self.check(no_em, UD);
+		let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
+		let fx = self.b.ins().band_imm_s(cr4, CR4_OSFXSR as i64);
+		let has_fx = self.b.ins().icmp_imm_s(IntCC::NotEqual, fx, 0);
+		self.check(has_fx, UD);
+		let ts = self.b.ins().band_imm_s(cr0, CR0_TS as i64);
+		let no_ts = self.b.ins().icmp_imm_s(IntCC::Equal, ts, 0);
+		self.check(no_ts, NM);
+	}
+
+	fn mxcsr_op(&mut self, load: bool) {
+		self.check_sse_enabled();
+		if load {
+			let v = self.read_op(0);
+			let mask = self.b.ins().uload32(mf(), self.st, OFF_MXCSR_MASK);
+			let inv = self.b.ins().bnot(mask);
+			let bad = self.b.ins().band(v, inv);
+			let ok = self.b.ins().icmp_imm_s(IntCC::Equal, bad, 0);
+			self.check(ok, GP);
+			let v32 = self.b.ins().ireduce(types::I32, v);
+			self.b.ins().store(mf(), v32, self.st, OFF_MXCSR);
+		} else {
+			let v = self.b.ins().uload32(mf(), self.st, OFF_MXCSR);
+			self.write_op(0, v);
+		}
+	}
+
+	fn comi(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
+		self.check_sse_enabled();
+		let single = matches!(m, Comiss | Ucomiss);
+		let quiet = matches!(m, Ucomiss | Ucomisd);
+		let r0 = self.ins.op_register(0) as usize - Register::XMM0 as usize;
+		let a = if single {
+			self.b.ins().uload32(mf(), self.st, off_xmm(r0))
+		} else {
+			self.b.ins().load(types::I64, mf(), self.st, off_xmm(r0))
+		};
+		let b = match self.ins.op_kind(1) {
+			OpKind::Register => {
+				let r1 = self.ins.op_register(1) as usize - Register::XMM0 as usize;
+				if single {
+					self.b.ins().uload32(mf(), self.st, off_xmm(r1))
+				} else {
+					self.b.ins().load(types::I64, mf(), self.st, off_xmm(r1))
+				}
+			}
+			_ => {
+				let n = if single { 4 } else { 8 };
+				let addr = self.mem_lin(n as u64, None);
+				self.mem_read(addr, n)
+			}
+		};
+		let kind = self.b.ins().iconst(types::I32, (single as i64) | ((quiet as i64) << 1));
+		let f = self.sym(RELOC_HELPER, HELPER_COMI);
+		let call = self.b.ins().call_indirect(self.comi_sig, f, &[self.st, a, b, kind]);
+		let res = self.b.inst_results(call)[0];
+		let ok = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, res, 0);
+		let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
+		let xm_en = self.b.ins().band_imm_s(cr4, CR4_OSXMMEXCPT as i64);
+		let has_xm = self.b.ins().icmp_imm_s(IntCC::NotEqual, xm_en, 0);
+		let ok_or_xm = self.b.ins().bor(ok, has_xm);
+		self.check(ok_or_xm, UD);
+		self.check(ok, XM);
+		self.set_arith(res);
 	}
 }
 

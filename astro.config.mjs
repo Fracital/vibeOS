@@ -42,7 +42,7 @@ const portModule = /\/src\/xfce\/(?!screenshooter\/|fastfetch\/(?:tests|tools)\/
 // apps.ts) stay in e.[hash].js while shared runtime modules live in d.[hash].js
 // so electron -> d.[hash].js and e.[hash].js -> electron -> d.[hash].js stay
 // strictly acyclic for tooling/immutable-assets dependencyOrder.
-const electronModule = /\/src\/electron\//;
+const electronModule = /\/src\/electron\/(?!wispNet\.ts$)/;
 const gitModule = /\/node_modules\/isomorphic-git\//;
 const entryOnlyModule = /(?:\/src\/pages\/index\.astro|\/src\/dom\/(?:desktop|apps)\.ts$)/;
 // Separate-origin vibeDOS host page and emulator runtime stay out of the main

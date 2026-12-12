@@ -149,6 +149,17 @@ pub struct JitState {
 	pub probe: Option<Probe>,
 	/// Physical page of the block being compiled (set by the dispatcher in machine mode).
 	pub code_page: u64,
+	/// System and SSE state for SWAPGS, RDTSC/RDTSCP, FSGSBASE, LDMXCSR/STMXCSR, COMI/UCOMI.
+	pub kernel_gs_base: u64,
+	/// TSC value corresponding to budget == 0 (tsc + icount + initial_budget).
+	pub tsc_base: u64,
+	pub tsc_aux: u32,
+	pub cpl: u32,
+	pub cr0: u64,
+	pub cr4: u64,
+	pub mxcsr: u32,
+	pub mxcsr_mask: u32,
+	pub xmm: [u128; 16],
 }
 
 impl JitState {
@@ -179,6 +190,15 @@ impl JitState {
 			phys_read: None,
 			probe: None,
 			code_page: 0,
+			kernel_gs_base: 0,
+			tsc_base: 0,
+			tsc_aux: 0,
+			cpl: 3,
+			cr0: 0x11,
+			cr4: (1 << 9) | (1 << 10),
+			mxcsr: 0x1F80,
+			mxcsr_mask: 0xFFFF,
+			xmm: [0; 16],
 		}
 	}
 
@@ -283,6 +303,105 @@ unsafe extern "C" fn helper_div64(st: *mut JitState, signed: u32) -> u32 {
 		s[1] = (sn % sd) as u64;
 	}
 	0
+}
+
+unsafe extern "C" fn helper_crc32(mut crc: u32, src: u64, n: u32) -> u32 {
+	for i in 0..n {
+		crc ^= ((src >> (i * 8)) & 0xFF) as u32;
+		for _ in 0..8 {
+			crc = (crc >> 1) ^ (0x82F6_3B78 & (crc & 1).wrapping_neg());
+		}
+	}
+	crc
+}
+
+unsafe extern "C" fn helper_pdep_pext(src: u64, msk: u64, is_pext: u32) -> u64 {
+	let mut r = 0u64;
+	let mut k = 0u32;
+	let mut m = msk;
+	while m != 0 {
+		let i = m.trailing_zeros();
+		if is_pext == 0 {
+			r |= ((src >> k) & 1) << i;
+		} else {
+			r |= ((src >> i) & 1) << k;
+		}
+		m &= m - 1;
+		k += 1;
+	}
+	r
+}
+
+/// COMISS/UCOMISS/COMISD/UCOMISD: `kind` bit 0 = single (f32) vs double (f64), bit 1 = quiet (UCOMI).
+/// Returns ZF/PF/CF bits (0..=0x45), or `(1 << 63) | vector` when an unmasked MXCSR exception fires.
+unsafe extern "C" fn helper_comi(st: *mut JitState, a: u64, b: u64, kind: u32) -> u64 {
+	let st = unsafe { &mut *st };
+	let single = kind & 1 != 0;
+	let quiet = kind & 2 != 0;
+	let daz = st.mxcsr & 0x40 != 0;
+	let mut fl = 0u32;
+	let res = if single {
+		let mut ua = a as u32;
+		let mut ub = b as u32;
+		let is_sub = |u: u32| (u & 0x7F80_0000) == 0 && (u & 0x007F_FFFF) != 0;
+		let is_nan = |u: u32| (u & 0x7F80_0000) == 0x7F80_0000 && (u & 0x007F_FFFF) != 0;
+		let is_snan = |u: u32| is_nan(u) && (u & 0x0040_0000) == 0;
+		let mut da = false;
+		let mut db = false;
+		if is_sub(ua) {
+			if daz { ua &= 0x8000_0000; } else { da = true; }
+		}
+		if is_sub(ub) {
+			if daz { ub &= 0x8000_0000; } else { db = true; }
+		}
+		if is_nan(ua) || is_nan(ub) {
+			if !quiet || is_snan(ua) || is_snan(ub) {
+				fl |= 1;
+			}
+			0x45u64
+		} else {
+			if da || db {
+				fl |= 2;
+			}
+			let fa = f32::from_bits(ua);
+			let fb = f32::from_bits(ub);
+			if fa < fb { 1 } else if fa == fb { 0x40 } else { 0 }
+		}
+	} else {
+		let mut ua = a;
+		let mut ub = b;
+		let is_sub = |u: u64| (u & 0x7FF0_0000_0000_0000) == 0 && (u & 0x000F_FFFF_FFFF_FFFF) != 0;
+		let is_nan = |u: u64| (u & 0x7FF0_0000_0000_0000) == 0x7FF0_0000_0000_0000 && (u & 0x000F_FFFF_FFFF_FFFF) != 0;
+		let is_snan = |u: u64| is_nan(u) && (u & 0x0008_0000_0000_0000) == 0;
+		let mut da = false;
+		let mut db = false;
+		if is_sub(ua) {
+			if daz { ua &= 0x8000_0000_0000_0000; } else { da = true; }
+		}
+		if is_sub(ub) {
+			if daz { ub &= 0x8000_0000_0000_0000; } else { db = true; }
+		}
+		if is_nan(ua) || is_nan(ub) {
+			if !quiet || is_snan(ua) || is_snan(ub) {
+				fl |= 1;
+			}
+			0x45u64
+		} else {
+			if da || db {
+				fl |= 2;
+			}
+			let fa = f64::from_bits(ua);
+			let fb = f64::from_bits(ub);
+			if fa < fb { 1 } else if fa == fb { 0x40 } else { 0 }
+		}
+	};
+	st.mxcsr |= fl;
+	let masks = (st.mxcsr >> 7) & 0x3F;
+	if fl & !masks & 0x3F != 0 {
+		let vec = if st.cr4 & (1 << 10) != 0 { 19u64 } else { 6u64 };
+		return (1u64 << 63) | vec;
+	}
+	res
 }
 
 /// How compiled code reaches guest memory.
@@ -816,6 +935,9 @@ impl Jit {
 				(compile::RELOC_SLOT, i) => &*slots[i as usize] as *const Slot as u64,
 				(compile::RELOC_HELPER, compile::HELPER_MATERIALIZE) => helper_materialize as *const () as u64,
 				(compile::RELOC_HELPER, compile::HELPER_DIV64) => helper_div64 as *const () as u64,
+				(compile::RELOC_HELPER, compile::HELPER_CRC32) => helper_crc32 as *const () as u64,
+				(compile::RELOC_HELPER, compile::HELPER_PDEP_PEXT) => helper_pdep_pext as *const () as u64,
+				(compile::RELOC_HELPER, compile::HELPER_COMI) => helper_comi as *const () as u64,
 				_ => panic!("vibe-jit: unknown relocation {ns}:{idx}"),
 			};
 			code[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());

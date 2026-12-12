@@ -529,6 +529,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			return Err(fault(vector::UD));
 		}
 		let target = if self.is64() { s.lstar } else { s.cstar };
+		if !canonical(target) {
+			return Err(self.gp(0));
+		}
 		let kcs = ((s.star >> 32) & 0xFFFC) as u16;
 		let fmask = s.sfmask;
 		self.cpu.gpr[RCX] = self.next;
@@ -746,8 +749,19 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				Ok(())
 			}
 			Xsetbv => {
+				if self.cpu.sys.cr4 & (1 << 18) == 0 {
+					return Err(fault(vector::UD));
+				}
 				self.need_cpl0()?;
-				self.cpu.sys.xcr0 = self.gget(RAX, 32) | (self.gget(RDX, 32) << 32) | 1;
+				if self.gget(RCX, 32) != 0 {
+					return Err(self.gp(0));
+				}
+				let v = self.gget(RAX, 32) | (self.gget(RDX, 32) << 32);
+				// Bit 0 (x87) must stay set, bits above AVX (2) are unsupported, and AVX requires SSE (bit 1).
+				if v & 1 == 0 || v & !7 != 0 || (v & 4 != 0 && v & 2 == 0) {
+					return Err(self.gp(0));
+				}
+				self.cpu.sys.xcr0 = v;
 				Ok(())
 			}
 			Bound => {

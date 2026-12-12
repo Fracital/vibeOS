@@ -31,6 +31,7 @@ pub mod ne;
 pub mod pe;
 pub mod read;
 pub mod resource;
+pub mod stub;
 pub mod wasm;
 
 use core::fmt;

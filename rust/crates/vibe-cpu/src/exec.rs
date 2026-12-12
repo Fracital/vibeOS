@@ -884,7 +884,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		let (bits, n) = if wide { (64u32, 16usize) } else { (32, 8) };
 		let off = self.ea();
 		if wide && off & 15 != 0 {
-			return Err(fault(vector::GP));
+			return Err(self.gp(0));
 		}
 		let a = self.mem_lin(n as u64)?;
 		let mut b = [0u8; 16];

@@ -1,7 +1,9 @@
 // Loads public/vibedos-wasm/vibe-hot.wasm (rust/crates/vibe-hot) with zero imports
-// and exposes synchronous C-ABI wrappers for streaming RFC 7932 Brotli decode and
-// bulk 32bpp RGBA GDI raster kernels. Callers keep their TypeScript implementation
-// as fallback while the module is loading or if WebAssembly instantiation fails.
+// and exposes synchronous C-ABI wrappers for streaming RFC 7932 Brotli decode,
+// bulk 32bpp RGBA GDI raster kernels, DIB/RLE/DrawIcon, HiDPI mip downscaling,
+// and SB16/OPL3 audio resampling and mixing. Callers keep their TypeScript
+// implementation as fallback while the module is loading or if WebAssembly
+// instantiation fails.
 
 export interface VibeHotExports {
 	memory: WebAssembly.Memory;
@@ -9,6 +11,8 @@ export interface VibeHotExports {
 	hot_free(ptr: number, len: number): void;
 	hot_alloc_u32(len: number): number;
 	hot_free_u32(ptr: number, len: number): void;
+	hot_alloc_f32(len: number): number;
+	hot_free_f32(ptr: number, len: number): void;
 	hot_brotli_open(len: number): number;
 	hot_brotli_in_ptr(job: number): number;
 	hot_brotli_pull(job: number): number;
@@ -77,17 +81,140 @@ export interface VibeHotExports {
 		srcOriginY: number,
 		keyRgb24: number,
 	): void;
+	hot_dib_decode_rgba(
+		dst: number,
+		src: number,
+		srcLen: number,
+		palette: number,
+		paletteLen: number,
+		width: number,
+		height: number,
+		stride: number,
+		bpp: number,
+		rMask: number,
+		gMask: number,
+		bMask: number,
+		aMask: number,
+		flags: number,
+	): number;
+	hot_dib_decode_rle(
+		dst: number,
+		src: number,
+		srcLen: number,
+		palette: number,
+		paletteLen: number,
+		width: number,
+		height: number,
+		flags: number,
+	): number;
+	hot_dib_draw_icon(
+		dst: number,
+		dstSpan: number,
+		dstRows: number,
+		color: number,
+		colorW: number,
+		colorH: number,
+		mask: number,
+		maskW: number,
+		maskH: number,
+		rowStart: number,
+		colStart: number,
+		outW: number,
+		outH: number,
+		flags: number,
+	): void;
+	hot_mip_downscale_rgba(
+		dst: number,
+		dstW: number,
+		dstH: number,
+		src: number,
+		srcW: number,
+		srcH: number,
+		flags: number,
+	): number;
+	hot_mip_halve_rgba(
+		dst: number,
+		src: number,
+		srcW: number,
+		srcH: number,
+		flags: number,
+	): number;
+	hot_audio_sb16_resample_mix(
+		out: number,
+		numFrames: number,
+		src: number,
+		srcBytes: number,
+		state: number,
+		srcRate: number,
+		dstRate: number,
+		gainL: number,
+		gainR: number,
+		flags: number,
+	): number;
+	hot_audio_opl3_render_stereo(
+		out: number,
+		numFrames: number,
+		channels: number,
+		numChannels: number,
+		sampleRate: number,
+		gainL: number,
+		gainR: number,
+		opl3Mode: number,
+	): void;
+	hot_audio_soft_gate_mix(
+		dst: number,
+		src: number,
+		numFrames: number,
+		gainL: number,
+		gainR: number,
+		gateStart: number,
+		gateTarget: number,
+		gateStep: number,
+		clampOutput: number,
+	): number;
 }
 
 let cachedExports: VibeHotExports | null = null;
 let loadPromise: Promise<VibeHotExports | null> | null = null;
 let disabled = false;
 
-// Reusable u32 scratch buffers in WASM linear memory so bulk GDI blits do zero per-call allocs.
+// Reusable scratch buffers in WASM linear memory so hot kernels do zero per-call allocs.
 let gdiDstPtr = 0;
 let gdiDstCap = 0;
 let gdiSrcPtr = 0;
 let gdiSrcCap = 0;
+let auxU32Ptr = 0;
+let auxU32Cap = 0;
+let byteScratchPtr = 0;
+let byteScratchCap = 0;
+let f32OutPtr = 0;
+let f32OutCap = 0;
+let f32AuxPtr = 0;
+let f32AuxCap = 0;
+
+export const HOT_DIB_FLAG_TOP_DOWN = 1 << 0;
+export const HOT_DIB_FLAG_BITFIELDS = 1 << 1;
+export const HOT_DIB_FLAG_PRESERVE_ALPHA = 1 << 2;
+
+export const HOT_RLE_FLAG_TOP_DOWN = 1 << 0;
+export const HOT_RLE_FLAG_IS_RLE4 = 1 << 1;
+export const HOT_RLE_FLAG_CLEAR_BG = 1 << 2;
+
+export const HOT_ICON_FLAG_DI_MASK = 1 << 0;
+export const HOT_ICON_FLAG_DI_IMAGE = 1 << 1;
+export const HOT_ICON_FLAG_EXPLICIT_ALPHA = 1 << 2;
+export const HOT_ICON_FLAG_HAS_MASK = 1 << 3;
+
+export const HOT_MIP_FLAG_FORCE_OPAQUE = 1 << 0;
+export const HOT_MIP_FLAG_BOX_FINAL = 1 << 1;
+
+export const HOT_SB16_STATE_LEN = 8;
+export const HOT_SB16_FLAG_16BIT = 1 << 0;
+export const HOT_SB16_FLAG_STEREO = 1 << 1;
+export const HOT_SB16_FLAG_SIGNED = 1 << 2;
+export const HOT_SB16_FLAG_SPEAKER_ON = 1 << 3;
+export const HOT_SB16_FLAG_HAS_SOURCE = 1 << 4;
+export const HOT_OPL_CH_STRIDE = 32;
 
 // Minimum pixel count before crossing the JS-to-WASM copy boundary.
 const HOT_GDI_ALPHA_MIN_PIXELS = 256;
@@ -189,6 +316,14 @@ export async function initVibeHotFromBytes(bytes: Uint8Array | ArrayBuffer): Pro
 		gdiDstCap = 0;
 		gdiSrcPtr = 0;
 		gdiSrcCap = 0;
+		auxU32Ptr = 0;
+		auxU32Cap = 0;
+		byteScratchPtr = 0;
+		byteScratchCap = 0;
+		f32OutPtr = 0;
+		f32OutCap = 0;
+		f32AuxPtr = 0;
+		f32AuxCap = 0;
 		return cachedExports;
 	} catch {
 		return null;
@@ -553,6 +688,405 @@ export function hotGdiTransparentBlt(
 	);
 	unpackRectU32(new Uint32Array(ex.memory.buffer, gdiDstPtr, dstPixels), dstU32, dstW, dstX, dstY, span, rows);
 	return true;
+}
+
+function ensureAuxU32(ex: VibeHotExports, len: number): boolean {
+	if (len <= auxU32Cap) return true;
+	const nextCap = Math.max(len, auxU32Cap === 0 ? 1024 : auxU32Cap * 2);
+	if (auxU32Ptr !== 0) {
+		ex.hot_free_u32(auxU32Ptr, auxU32Cap);
+		auxU32Ptr = 0;
+		auxU32Cap = 0;
+	}
+	const p = ex.hot_alloc_u32(nextCap) >>> 0;
+	if (p === 0) return false;
+	auxU32Ptr = p;
+	auxU32Cap = nextCap;
+	return true;
+}
+
+function ensureByteScratch(ex: VibeHotExports, len: number): boolean {
+	if (len <= byteScratchCap) return true;
+	const nextCap = Math.max(len, byteScratchCap === 0 ? 4096 : byteScratchCap * 2);
+	if (byteScratchPtr !== 0) {
+		ex.hot_free(byteScratchPtr, byteScratchCap);
+		byteScratchPtr = 0;
+		byteScratchCap = 0;
+	}
+	const p = ex.hot_alloc(nextCap) >>> 0;
+	if (p === 0) return false;
+	byteScratchPtr = p;
+	byteScratchCap = nextCap;
+	return true;
+}
+
+function ensureF32Scratch(ex: VibeHotExports, outLen: number, auxLen: number): boolean {
+	if (!ex.hot_alloc_f32 || !ex.hot_free_f32) return false;
+	if (outLen > f32OutCap) {
+		const nextCap = Math.max(outLen, f32OutCap === 0 ? 4096 : f32OutCap * 2);
+		if (f32OutPtr !== 0) {
+			ex.hot_free_f32(f32OutPtr, f32OutCap);
+			f32OutPtr = 0;
+			f32OutCap = 0;
+		}
+		const p = ex.hot_alloc_f32(nextCap) >>> 0;
+		if (p === 0) return false;
+		f32OutPtr = p;
+		f32OutCap = nextCap;
+	}
+	if (auxLen > f32AuxCap) {
+		const nextCap = Math.max(auxLen, f32AuxCap === 0 ? 1024 : f32AuxCap * 2);
+		if (f32AuxPtr !== 0) {
+			ex.hot_free_f32(f32AuxPtr, f32AuxCap);
+			f32AuxPtr = 0;
+			f32AuxCap = 0;
+		}
+		const p = ex.hot_alloc_f32(nextCap) >>> 0;
+		if (p === 0) return false;
+		f32AuxPtr = p;
+		f32AuxCap = nextCap;
+	}
+	return true;
+}
+
+// Fast 1/4/8/15/16/24/32bpp DIB -> RGBA u32 decoder via vibe-hot.wasm.
+// Returns decoded pixel count (width * height), or 0 if WASM is unavailable or args invalid.
+export function hotDibDecodeRgba(
+	dstU32: Uint32Array,
+	srcBytes: Uint8Array,
+	width: number,
+	height: number,
+	bpp: number,
+	stride = 0,
+	paletteU32: Uint32Array | null = null,
+	rMask = 0,
+	gMask = 0,
+	bMask = 0,
+	aMask = 0,
+	flags = 0,
+): number {
+	if (disabled || !cachedExports || !cachedExports.hot_dib_decode_rgba) return 0;
+	const total = width * height;
+	if (total <= 0 || dstU32.length < total) return 0;
+
+	const ex = cachedExports;
+	const palLen = paletteU32 ? paletteU32.length : 0;
+	if (!ensureGdiScratch(ex, total, 0)) return 0;
+	if (srcBytes.byteLength > 0 && !ensureByteScratch(ex, srcBytes.byteLength)) return 0;
+	if (palLen > 0 && !ensureAuxU32(ex, palLen)) return 0;
+
+	const memBuf = ex.memory.buffer;
+	if (srcBytes.byteLength > 0) {
+		new Uint8Array(memBuf, byteScratchPtr, srcBytes.byteLength).set(srcBytes);
+	}
+	if (paletteU32 && palLen > 0) {
+		new Uint32Array(memBuf, auxU32Ptr, palLen).set(paletteU32);
+	}
+
+	const written = ex.hot_dib_decode_rgba(
+		gdiDstPtr,
+		srcBytes.byteLength > 0 ? byteScratchPtr : 0,
+		srcBytes.byteLength,
+		palLen > 0 ? auxU32Ptr : 0,
+		palLen,
+		width,
+		height,
+		stride,
+		bpp,
+		rMask >>> 0,
+		gMask >>> 0,
+		bMask >>> 0,
+		aMask >>> 0,
+		flags >>> 0,
+	) >>> 0;
+	if (written === 0) return 0;
+	dstU32.set(new Uint32Array(ex.memory.buffer, gdiDstPtr, total), 0);
+	return written;
+}
+
+// Fast BI_RLE8 / BI_RLE4 decompressor directly to RGBA u32 via vibe-hot.wasm.
+// Returns source bytes consumed, or -1 if WASM is unavailable.
+export function hotDibDecodeRle(
+	dstU32: Uint32Array,
+	srcBytes: Uint8Array,
+	paletteU32: Uint32Array,
+	width: number,
+	height: number,
+	flags: number,
+): number {
+	if (disabled || !cachedExports || !cachedExports.hot_dib_decode_rle) return -1;
+	const total = width * height;
+	if (total <= 0 || dstU32.length < total) return -1;
+
+	const ex = cachedExports;
+	if (!ensureGdiScratch(ex, total, 0)) return -1;
+	if (srcBytes.byteLength > 0 && !ensureByteScratch(ex, srcBytes.byteLength)) return -1;
+	if (paletteU32.length > 0 && !ensureAuxU32(ex, paletteU32.length)) return -1;
+
+	const memBuf = ex.memory.buffer;
+	if ((flags & HOT_RLE_FLAG_CLEAR_BG) === 0) {
+		new Uint32Array(memBuf, gdiDstPtr, total).set(dstU32.subarray(0, total));
+	}
+	if (srcBytes.byteLength > 0) {
+		new Uint8Array(memBuf, byteScratchPtr, srcBytes.byteLength).set(srcBytes);
+	}
+	if (paletteU32.length > 0) {
+		new Uint32Array(memBuf, auxU32Ptr, paletteU32.length).set(paletteU32);
+	}
+
+	const consumed = ex.hot_dib_decode_rle(
+		gdiDstPtr,
+		srcBytes.byteLength > 0 ? byteScratchPtr : 0,
+		srcBytes.byteLength,
+		paletteU32.length > 0 ? auxU32Ptr : 0,
+		paletteU32.length,
+		width,
+		height,
+		flags >>> 0,
+	) >>> 0;
+	dstU32.set(new Uint32Array(ex.memory.buffer, gdiDstPtr, total), 0);
+	return consumed;
+}
+
+// Fast Win32 DrawIcon / DrawIconEx AND+XOR and 32bpp ARGB compositor via vibe-hot.wasm.
+// Returns true if handled, false to fall back to TS.
+export function hotDibDrawIcon(
+	dstU32: Uint32Array,
+	dstW: number,
+	dstX: number,
+	dstY: number,
+	span: number,
+	rows: number,
+	colorU32: Uint32Array,
+	colorW: number,
+	colorH: number,
+	maskU32: Uint32Array | null,
+	maskW: number,
+	maskH: number,
+	rowStart: number,
+	colStart: number,
+	outW: number,
+	outH: number,
+	flags: number,
+): boolean {
+	if (disabled || !cachedExports || !cachedExports.hot_dib_draw_icon) return false;
+	const dstPixels = span * rows;
+	const colorPixels = colorW * colorH;
+	if (dstPixels <= 0 || colorPixels <= 0) return false;
+
+	const hasMask = maskU32 !== null && maskW > 0 && maskH > 0;
+	const maskPixels = hasMask ? maskW * maskH : 0;
+	const ex = cachedExports;
+	if (!ensureGdiScratch(ex, dstPixels, colorPixels)) return false;
+	if (hasMask && !ensureAuxU32(ex, maskPixels)) return false;
+
+	const memBuf = ex.memory.buffer;
+	packRectU32(dstU32, dstW, dstX, dstY, span, rows, new Uint32Array(memBuf, gdiDstPtr, dstPixels));
+	new Uint32Array(memBuf, gdiSrcPtr, colorPixels).set(colorU32.subarray(0, colorPixels));
+	if (hasMask && maskU32) {
+		new Uint32Array(memBuf, auxU32Ptr, maskPixels).set(maskU32.subarray(0, maskPixels));
+	}
+
+	const effFlags = hasMask ? (flags | HOT_ICON_FLAG_HAS_MASK) : (flags & ~HOT_ICON_FLAG_HAS_MASK);
+	ex.hot_dib_draw_icon(
+		gdiDstPtr,
+		span,
+		rows,
+		gdiSrcPtr,
+		colorW,
+		colorH,
+		hasMask ? auxU32Ptr : 0,
+		maskW,
+		maskH,
+		rowStart,
+		colStart,
+		outW,
+		outH,
+		effFlags >>> 0,
+	);
+	unpackRectU32(new Uint32Array(ex.memory.buffer, gdiDstPtr, dstPixels), dstU32, dstW, dstX, dstY, span, rows);
+	return true;
+}
+
+// Fast iterative 2x box-filter mip downscaler + bilinear/box final resample via vibe-hot.wasm.
+// Returns true if handled, false to fall back to TS.
+export function hotMipDownscaleRgba(
+	dstU32: Uint32Array,
+	dstW: number,
+	dstH: number,
+	srcU32: Uint32Array,
+	srcW: number,
+	srcH: number,
+	flags = 0,
+): boolean {
+	if (disabled || !cachedExports || !cachedExports.hot_mip_downscale_rgba) return false;
+	const dstPixels = dstW * dstH;
+	const srcPixels = srcW * srcH;
+	if (dstPixels <= 0 || srcPixels <= 0 || dstU32.length < dstPixels || srcU32.length < srcPixels) return false;
+
+	const ex = cachedExports;
+	if (!ensureGdiScratch(ex, dstPixels, srcPixels)) return false;
+
+	new Uint32Array(ex.memory.buffer, gdiSrcPtr, srcPixels).set(srcU32.subarray(0, srcPixels));
+	const written = ex.hot_mip_downscale_rgba(gdiDstPtr, dstW, dstH, gdiSrcPtr, srcW, srcH, flags >>> 0) >>> 0;
+	if (written === 0) return false;
+	dstU32.set(new Uint32Array(ex.memory.buffer, gdiDstPtr, dstPixels), 0);
+	return true;
+}
+
+// Single 2x2 box-filter mip halving step via vibe-hot.wasm.
+// Returns true if handled, false to fall back to TS.
+export function hotMipHalveRgba(
+	dstU32: Uint32Array,
+	srcU32: Uint32Array,
+	srcW: number,
+	srcH: number,
+	flags = 0,
+): boolean {
+	if (disabled || !cachedExports || !cachedExports.hot_mip_halve_rgba) return false;
+	const dstW = Math.max(1, srcW >>> 1);
+	const dstH = Math.max(1, srcH >>> 1);
+	const dstPixels = dstW * dstH;
+	const srcPixels = srcW * srcH;
+	if (srcPixels <= 0 || dstU32.length < dstPixels || srcU32.length < srcPixels) return false;
+
+	const ex = cachedExports;
+	if (!ensureGdiScratch(ex, dstPixels, srcPixels)) return false;
+
+	new Uint32Array(ex.memory.buffer, gdiSrcPtr, srcPixels).set(srcU32.subarray(0, srcPixels));
+	const written = ex.hot_mip_halve_rgba(gdiDstPtr, gdiSrcPtr, srcW, srcH, flags >>> 0) >>> 0;
+	if (written === 0) return false;
+	dstU32.set(new Uint32Array(ex.memory.buffer, gdiDstPtr, dstPixels), 0);
+	return true;
+}
+
+// Fast SB16 8/16-bit PCM resampler + soft-gate ramp stereo mixer via vibe-hot.wasm.
+// Mixes additively into interleaved stereo `out` and updates `state` (8 floats) in place.
+// Returns source bytes consumed, or -1 if WASM is unavailable.
+export function hotAudioSb16ResampleMix(
+	out: Float32Array,
+	numFrames: number,
+	srcBytes: Uint8Array,
+	state: Float32Array,
+	srcRate: number,
+	dstRate: number,
+	gainL: number,
+	gainR: number,
+	flags: number,
+): number {
+	if (disabled || !cachedExports || !cachedExports.hot_audio_sb16_resample_mix) return -1;
+	const outSamples = numFrames * 2;
+	if (numFrames <= 0 || out.length < outSamples || state.length < HOT_SB16_STATE_LEN) return -1;
+
+	const ex = cachedExports;
+	if (!ensureF32Scratch(ex, outSamples, HOT_SB16_STATE_LEN)) return -1;
+	if (srcBytes.byteLength > 0 && !ensureByteScratch(ex, srcBytes.byteLength)) return -1;
+
+	const memBuf = ex.memory.buffer;
+	new Float32Array(memBuf, f32OutPtr, outSamples).set(out.subarray(0, outSamples));
+	new Float32Array(memBuf, f32AuxPtr, HOT_SB16_STATE_LEN).set(state.subarray(0, HOT_SB16_STATE_LEN));
+	if (srcBytes.byteLength > 0) {
+		new Uint8Array(memBuf, byteScratchPtr, srcBytes.byteLength).set(srcBytes);
+	}
+
+	const consumed = ex.hot_audio_sb16_resample_mix(
+		f32OutPtr,
+		numFrames,
+		srcBytes.byteLength > 0 ? byteScratchPtr : 0,
+		srcBytes.byteLength,
+		f32AuxPtr,
+		srcRate,
+		dstRate,
+		gainL,
+		gainR,
+		flags >>> 0,
+	) >>> 0;
+
+	const postBuf = ex.memory.buffer;
+	out.set(new Float32Array(postBuf, f32OutPtr, outSamples), 0);
+	state.set(new Float32Array(postBuf, f32AuxPtr, HOT_SB16_STATE_LEN), 0);
+	return consumed;
+}
+
+// Fast OPL2/OPL3 2-operator FM synth & stereo mixer via vibe-hot.wasm.
+// Mixes additively into `out` and updates packed `channels` (numChannels * 32 floats) in place.
+// Returns true if handled, false to fall back to TS.
+export function hotAudioOpl3RenderStereo(
+	out: Float32Array,
+	numFrames: number,
+	channels: Float32Array,
+	numChannels: number,
+	sampleRate: number,
+	gainL: number,
+	gainR: number,
+	opl3Mode: boolean,
+): boolean {
+	if (disabled || !cachedExports || !cachedExports.hot_audio_opl3_render_stereo) return false;
+	const outSamples = numFrames * 2;
+	const chFloats = numChannels * HOT_OPL_CH_STRIDE;
+	if (numFrames <= 0 || numChannels <= 0 || out.length < outSamples || channels.length < chFloats) return false;
+
+	const ex = cachedExports;
+	if (!ensureF32Scratch(ex, outSamples, chFloats)) return false;
+
+	const memBuf = ex.memory.buffer;
+	new Float32Array(memBuf, f32OutPtr, outSamples).set(out.subarray(0, outSamples));
+	new Float32Array(memBuf, f32AuxPtr, chFloats).set(channels.subarray(0, chFloats));
+
+	ex.hot_audio_opl3_render_stereo(
+		f32OutPtr,
+		numFrames,
+		f32AuxPtr,
+		numChannels,
+		sampleRate,
+		gainL,
+		gainR,
+		opl3Mode ? 1 : 0,
+	);
+
+	const postBuf = ex.memory.buffer;
+	out.set(new Float32Array(postBuf, f32OutPtr, outSamples), 0);
+	channels.set(new Float32Array(postBuf, f32AuxPtr, chFloats), 0);
+	return true;
+}
+
+// Stereo f32 soft-gate ramp + additive bus mixer via vibe-hot.wasm.
+// Returns the final gate value, or null if WASM is unavailable.
+export function hotAudioSoftGateMix(
+	dst: Float32Array,
+	src: Float32Array,
+	numFrames: number,
+	gainL: number,
+	gainR: number,
+	gateStart: number,
+	gateTarget: number,
+	gateStep: number,
+	clampOutput = false,
+): number | null {
+	if (disabled || !cachedExports || !cachedExports.hot_audio_soft_gate_mix) return null;
+	const samples = numFrames * 2;
+	if (numFrames <= 0 || dst.length < samples || src.length < samples) return null;
+
+	const ex = cachedExports;
+	if (!ensureF32Scratch(ex, samples, samples)) return null;
+
+	const memBuf = ex.memory.buffer;
+	new Float32Array(memBuf, f32OutPtr, samples).set(dst.subarray(0, samples));
+	new Float32Array(memBuf, f32AuxPtr, samples).set(src.subarray(0, samples));
+
+	const endGate = ex.hot_audio_soft_gate_mix(
+		f32OutPtr,
+		f32AuxPtr,
+		numFrames,
+		gainL,
+		gainR,
+		gateStart,
+		gateTarget,
+		gateStep,
+		clampOutput ? 1 : 0,
+	);
+	dst.set(new Float32Array(ex.memory.buffer, f32OutPtr, samples), 0);
+	return endGate;
 }
 
 // Eagerly warm vibe-hot.wasm in browser and Web Worker contexts.

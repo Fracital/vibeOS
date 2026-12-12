@@ -537,6 +537,15 @@ export function linearizeXpBallistics(ram: Uint8Array, blocks: readonly number[]
 // A nudge the guest has not applied yet within this wall time is treated as lost and resent.
 const NUDGE_IN_FLIGHT_MS = 250;
 
+// Shared host-DOM-cursor state updated by GuestKernelMouseSync.setHostDomCursorActive so cursor
+// readers that run in the same worker (such as ModernGuestCursorState) know when to hide or
+// restore the guest's own cursor without requiring extra wiring in the worker loop.
+let latestHostDomCursorActive = true;
+
+export function isHostDomCursorActive(): boolean {
+	return latestHostDomCursorActive;
+}
+
 export class GuestKernelMouseSync {
 	private target: GuestKernelMouseTarget | null = null;
 	private lastScanMs = -Infinity;
@@ -562,6 +571,7 @@ export class GuestKernelMouseSync {
 
 	setHostDomCursorActive(active: boolean): void {
 		this.hostDomCursorActive = Boolean(active);
+		latestHostDomCursorActive = this.hostDomCursorActive;
 	}
 
 	isHostDomCursorActive(): boolean {

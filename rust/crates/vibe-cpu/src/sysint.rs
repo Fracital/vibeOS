@@ -67,7 +67,14 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			if !d.present() {
 				return Err(self.fault_code(vector::NP, code));
 			}
-			if d.attr & ATTR_L == 0 && off > d.limit as u64 {
+			if self.cpu.sys.long_mode() && d.attr & ATTR_L != 0 {
+				if d.attr & ATTR_DB != 0 {
+					return Err(self.gp(code));
+				}
+				if !canonical(off) {
+					return Err(self.gp(0));
+				}
+			} else if off > d.limit as u64 {
 				return Err(self.gp(0));
 			}
 			if call {
@@ -194,6 +201,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		if !d.is_code() {
 			return Err(self.gp(code));
 		}
+		if self.cpu.sys.long_mode() && d.attr & ATTR_L != 0 && d.attr & ATTR_DB != 0 {
+			return Err(self.gp(code));
+		}
 		if (d.conforming() && d.dpl() > rpl) || (!d.conforming() && d.dpl() != rpl) {
 			return Err(self.gp(code));
 		}
@@ -226,6 +236,13 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			return Ok(());
 		}
 		let d = self.check_return_cs(cs)?;
+		if self.cpu.sys.long_mode() && d.attr & ATTR_L != 0 {
+			if !canonical(ip) {
+				return Err(self.gp(0));
+			}
+		} else if ip > d.limit as u64 {
+			return Err(self.gp(0));
+		}
 		let rpl = (cs & 3) as u8;
 		if rpl == self.cpu.sys.cpl {
 			self.add_sp(imm);
@@ -238,7 +255,11 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		let nss = self.pop(osz)? as u16;
 		self.cpu.sys.cpl = rpl;
 		self.set_seg(CS, cs, d.base, d.limit, d.attr);
-		self.load_sreg(SS, nss)?;
+		if self.cpu.sys.long_mode() && d.attr & ATTR_L != 0 && rpl < 3 && nss & !3 == 0 {
+			self.set_seg(SS, nss, 0, 0, 0);
+		} else {
+			self.load_sreg(SS, nss)?;
+		}
 		let sb = self.stack_bits();
 		self.gset(RSP, sb, nsp);
 		self.add_sp(imm);
@@ -390,10 +411,21 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		let sel = g.gate_selector();
 		let off = g.gate_offset() | (hi << 32);
 		let ist = ((lo >> 32) & 7) as u64;
-		let (cd, _) = self.fetch_desc(sel)?;
-		if !cd.is_code() || cd.dpl() > cpl || cd.attr & ATTR_L == 0 {
-			return Err(self.gp((sel & !3) as u32 + ext));
+		if sel & !3 == 0 {
+			return Err(self.gp(ext));
 		}
+		let (cd, caddr) = self.fetch_desc(sel)?;
+		let ccode = (sel & !3) as u32 + ext;
+		if !cd.is_code() || cd.dpl() > cpl || cd.attr & ATTR_L == 0 || cd.attr & ATTR_DB != 0 {
+			return Err(self.gp(ccode));
+		}
+		if !cd.present() {
+			return Err(self.fault_code(vector::NP, ccode));
+		}
+		if !canonical(off) {
+			return Err(self.gp(0));
+		}
+		self.set_accessed(&cd, caddr)?;
 		let old_ss = self.cpu.seg[SS].selector as u64;
 		let old_rsp = self.cpu.gpr[RSP];
 		let old_cs = self.cpu.seg[CS].selector as u64;
@@ -402,9 +434,13 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		let mut rsp = old_rsp;
 		if new_cpl < cpl || ist != 0 {
 			let off_tss = if ist != 0 { 0x24 + (ist - 1) * 8 } else { 4 + new_cpl as u64 * 8 };
+			if off_tss + 7 > tr.limit as u64 {
+				return Err(self.fault_code(vector::TS, (tr.selector & !3) as u32));
+			}
 			rsp = self.sys_read(tr.base + off_tss, 8)?;
-		}
-		if new_cpl < cpl {
+			if !canonical(rsp) {
+				return Err(self.fault_code(vector::SS, 0));
+			}
 			self.set_seg(SS, new_cpl as u16, 0, 0, 0x93 | ((new_cpl as u16) << 5));
 		}
 		rsp &= !0xF;
@@ -484,8 +520,17 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			return Ok(());
 		}
 		let d = self.check_return_cs(cs)?;
+		if self.cpu.sys.long_mode() && d.attr & ATTR_L != 0 {
+			if !canonical(ip) {
+				return Err(self.gp(0));
+			}
+		} else if ip > d.limit as u64 {
+			return Err(self.gp(0));
+		}
 		let rpl = (cs & 3) as u8;
-		let outer = rpl > cpl || osz == 8;
+		// In 64-bit mode IRET/IRETD/IRETQ always pops SS:RSP; in compatibility or legacy
+		// protected mode it pops SS:RSP only on an outer-privilege return.
+		let outer = rpl > cpl || self.is64();
 		let (nsp, nss) = if outer {
 			let a = self.pop(osz)?;
 			let b = self.pop(osz)? as u16;
@@ -510,8 +555,12 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		self.cpu.sys.cpl = rpl;
 		self.set_seg(CS, cs, d.base, d.limit, d.attr);
 		if outer {
-			if self.is64() || self.cpu.sys.long_mode() {
+			if self.cpu.sys.long_mode() {
 				if nss & !3 == 0 {
+					// Null SS is valid only when returning to 64-bit mode (not compatibility mode).
+					if d.attr & ATTR_L == 0 || (nss & 3) as u8 != rpl {
+						return Err(self.gp(0));
+					}
 					self.set_seg(SS, nss, 0, 0, 0);
 				} else {
 					self.load_sreg(SS, nss)?;

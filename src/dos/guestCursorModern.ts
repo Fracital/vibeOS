@@ -10,12 +10,17 @@
 // (SetSystemCursor swaps the images into the existing object), so the logical pointer names the
 // cursor directly.
 //
-// Nothing here walks page tables. One pass over physical RAM finds the system CURSOR objects (by
-// strName.Buffer = OCR id next to the USER32 atom and rt = RT_CURSOR) and their addresses (the
-// object's own pointer to itself on 8.1 and later, the gasyscur table on 7), and a second pass
-// finds two adjacent pointers to the same system cursor: the gpcur pair. A pair that sits next to
-// the cursor position the host last set wins over copies elsewhere (a stack, a GDI object). Both
-// passes run in slices so a 2 GiB guest never stalls one status report.
+// Nothing here needs CR3 from the emulator. One pass over physical RAM finds the system CURSOR
+// objects (by strName.Buffer = OCR id next to the USER32 atom and rt = RT_CURSOR) and their
+// addresses (the object's own pointer to itself on 8.1 and later, the gasyscur table on 7), and a
+// second pass finds two adjacent pointers to the same system cursor: the gpcur pair. A pair that
+// sits next to the cursor position the host last set wins over copies elsewhere (a stack, a GDI
+// object). Once the pair is known, an upward page-table walk from the active CURSOR's (VA, PA)
+// locates the session page directory/PML4 so the guest's system cursor SURFACE bitmaps (including
+// ACON frames) can be blanked in RAM while the host draws the cursor, and restored on capture.
+// All full-RAM scans run in slices so a 2 GiB guest never stalls one status report.
+
+import { isHostDomCursorActive } from './guestMouseSync';
 
 export type ModernCursorEra = 'win7' | 'win81' | 'win10' | 'win11';
 
@@ -77,15 +82,22 @@ const POS_WINDOW = 0x800;
 // pool tag 'Ghab' (a win32k allocation that keeps its own copy of the cursor pointer twice) in
 // the header right in front of a pair: never the gpcur globals
 const POOL_TAG_GHAB = 0x62616847;
+// pool tag 'Uscu' right in front of a Windows 7 x86 CURSOR object
+const POOL_TAG_USCU = 0x75637355;
+// GDI handle object type 5 = LO_BITMAP_TYPE
+const GDI_TYPE_BITMAP = 5;
+const MAX_ACON_FRAMES = 128;
 // status reports to wait for a candidate next to the pointer before taking the first one (a guest
 // still at its logon screen may not move its cursor for a while)
 const UNCONFIRMED_LIMIT = 200;
 
-// pair physical addresses in the shipped states, tried before the scan; the scan still runs to
-// learn the cursor objects, then confirms the hint
+// pair physical addresses in the shipped states and checkpoints, tried before the scan; the scan
+// still runs to learn the cursor objects, then confirms the hint
 const KNOWN_PAIR_ADDRESSES: readonly number[] = [
 	0x1edd86c0, // Tiny 7 (states/tiny7.vds.br)
 	0x01d9647c, // Tiny 10 (states/tiny10.vds.br)
+	0x0199de40, // Tiny 11 (checkpoint)
+	0x03e76978, // Tiny 8.1 (checkpoint)
 ];
 
 interface CursorObject {
@@ -93,7 +105,162 @@ interface CursorObject {
 	acon: boolean;
 }
 
+interface CursorRecord {
+	pa: number;
+	vaLo: number;
+	vaHi: number;
+	id: number;
+	win7: boolean;
+	acon: boolean;
+	hbmMask: number;
+	hbmColor: number;
+	hbmAlpha: number;
+	hbmUserAlpha: number;
+	cpcur: number;
+	aspcurLo: number;
+	aspcurHi: number;
+}
+
+interface PageRoot {
+	mode: '32' | 'pae' | 'x64';
+	rootPa: number;
+	// PAE PD covers one 1 GiB quadrant (va >>> 30)
+	quad: number;
+}
+
+interface BlankedChunk {
+	pa: number;
+	original: Uint8Array;
+	fillByte: number;
+}
+
+function isBitmapHandle(h: number): boolean {
+	return h !== 0 && ((h >>> 16) & 0x7f) === GDI_TYPE_BITMAP;
+}
+
+// Upward page-table walk from one known (VA, PA) pair in session space. Scans 1-2 dwords per 4 KiB
+// page (about 10-20 ms once per boot) so we can translate SURFACE.pvBits and ACON.aspcur without
+// needing CR3 from the emulator.
+function findSessionPageRoot(
+	u32: Uint32Array,
+	ramLen: number,
+	is64: boolean,
+	vaLo: number,
+	vaHi: number,
+	pa: number,
+): PageRoot | null {
+	const numPages = ramLen >>> 12;
+	if (numPages === 0 || pa < 0 || pa >= ramLen) return null;
+	const targetPage = pa & ~0xfff;
+
+	const findParent64 = (entryIdx: number, childPages: number[], isLeaf: boolean): number[] => {
+		const out: number[] = [];
+		const wordOff = entryIdx * 2;
+		const childSet = new Set(childPages);
+		for (let p = 0; p < numPages; p++) {
+			const idx = (p << 10) + wordOff;
+			const lo = u32[idx];
+			const hi = u32[idx + 1];
+			if ((lo & 1) === 0) continue;
+			if (!isLeaf && (lo & 0x80) !== 0) continue;
+			if ((hi & 0x000fffff) !== 0) continue;
+			if (childSet.has(lo & ~0xfff)) out.push(p << 12);
+		}
+		return out;
+	};
+
+	const findParent32 = (entryIdx: number, childPages: number[], isLeaf: boolean): number[] => {
+		const out: number[] = [];
+		const childSet = new Set(childPages);
+		for (let p = 0; p < numPages; p++) {
+			const lo = u32[(p << 10) + entryIdx];
+			if ((lo & 1) === 0) continue;
+			if (!isLeaf && (lo & 0x80) !== 0) continue;
+			if (childSet.has(lo & ~0xfff)) out.push(p << 12);
+		}
+		return out;
+	};
+
+	if (!is64) {
+		const ptsPae = findParent64((vaLo >>> 12) & 0x1ff, [targetPage], true);
+		const pdsPae = ptsPae.length > 0 ? findParent64((vaLo >>> 21) & 0x1ff, ptsPae, false) : [];
+		if (pdsPae.length > 0) return { mode: 'pae', rootPa: pdsPae[0], quad: vaLo >>> 30 };
+
+		const pts32 = findParent32((vaLo >>> 12) & 0x3ff, [targetPage], true);
+		const pds32 = pts32.length > 0 ? findParent32((vaLo >>> 22) & 0x3ff, pts32, false) : [];
+		if (pds32.length > 0) return { mode: '32', rootPa: pds32[0], quad: -1 };
+		return null;
+	}
+
+	const pts = findParent64((vaLo >>> 12) & 0x1ff, [targetPage], true);
+	const pds = pts.length > 0 ? findParent64((vaLo >>> 21) & 0x1ff, pts, false) : [];
+	const pdptIdx = (((vaLo >>> 30) & 3) | ((vaHi & 0x7f) << 2)) & 0x1ff;
+	const pdpts = pds.length > 0 ? findParent64(pdptIdx, pds, false) : [];
+	const pml4s = pdpts.length > 0 ? findParent64((vaHi >>> 7) & 0x1ff, pdpts, false) : [];
+	return pml4s.length > 0 ? { mode: 'x64', rootPa: pml4s[0], quad: -1 } : null;
+}
+
+function translateSessionVa(
+	u32: Uint32Array,
+	ramLen: number,
+	root: PageRoot,
+	vaLo: number,
+	vaHi: number,
+): number {
+	if (root.mode === '32') {
+		const pdeIdx = (root.rootPa >>> 2) + ((vaLo >>> 22) & 0x3ff);
+		if (pdeIdx >= u32.length) return -1;
+		const pde = u32[pdeIdx];
+		if ((pde & 1) === 0) return -1;
+		if ((pde & 0x80) !== 0) {
+			const pa = (pde & ~0x3fffff) + (vaLo & 0x3fffff);
+			return pa < ramLen ? pa : -1;
+		}
+		const pteIdx = ((pde & ~0xfff) >>> 2) + ((vaLo >>> 12) & 0x3ff);
+		if (pteIdx >= u32.length) return -1;
+		const pte = u32[pteIdx];
+		if ((pte & 1) === 0) return -1;
+		const pa = (pte & ~0xfff) + (vaLo & 0xfff);
+		return pa < ramLen ? pa : -1;
+	}
+
+	if (root.mode === 'pae') {
+		if ((vaLo >>> 30) !== root.quad) return -1;
+		const e2 = (root.rootPa >>> 2) + ((vaLo >>> 21) & 0x1ff) * 2;
+		if (e2 + 1 >= u32.length) return -1;
+		const pdeLo = u32[e2];
+		if ((pdeLo & 1) === 0 || (u32[e2 + 1] & 0x000fffff) !== 0) return -1;
+		if ((pdeLo & 0x80) !== 0) {
+			const pa = (pdeLo & ~0x1fffff) + (vaLo & 0x1fffff);
+			return pa < ramLen ? pa : -1;
+		}
+		const e1 = ((pdeLo & ~0xfff) >>> 2) + ((vaLo >>> 12) & 0x1ff) * 2;
+		if (e1 + 1 >= u32.length) return -1;
+		const pteLo = u32[e1];
+		if ((pteLo & 1) === 0 || (u32[e1 + 1] & 0x000fffff) !== 0) return -1;
+		const pa = (pteLo & ~0xfff) + (vaLo & 0xfff);
+		return pa < ramLen ? pa : -1;
+	}
+
+	const e4 = (root.rootPa >>> 2) + ((vaHi >>> 7) & 0x1ff) * 2;
+	if (e4 + 1 >= u32.length || (u32[e4] & 1) === 0 || (u32[e4 + 1] & 0x000fffff) !== 0) return -1;
+	const pdptIdx = (((vaLo >>> 30) & 3) | ((vaHi & 0x7f) << 2)) & 0x1ff;
+	const e3 = ((u32[e4] & ~0xfff) >>> 2) + pdptIdx * 2;
+	if (e3 + 1 >= u32.length || (u32[e3] & 1) === 0 || (u32[e3 + 1] & 0x000fffff) !== 0) return -1;
+	const e2 = ((u32[e3] & ~0xfff) >>> 2) + ((vaLo >>> 21) & 0x1ff) * 2;
+	if (e2 + 1 >= u32.length || (u32[e2] & 1) === 0 || (u32[e2 + 1] & 0x000fffff) !== 0) return -1;
+	if ((u32[e2] & 0x80) !== 0) {
+		const pa = (u32[e2] & ~0x1fffff) + (vaLo & 0x1fffff);
+		return pa < ramLen ? pa : -1;
+	}
+	const e1 = ((u32[e2] & ~0xfff) >>> 2) + ((vaLo >>> 12) & 0x1ff) * 2;
+	if (e1 + 1 >= u32.length || (u32[e1] & 1) === 0 || (u32[e1 + 1] & 0x000fffff) !== 0) return -1;
+	const pa = (u32[e1] & ~0xfff) + (vaLo & 0xfff);
+	return pa < ramLen ? pa : -1;
+}
+
 type Phase = 'idle' | 'objects' | 'pairs' | 'ready' | 'failed';
+type SuppressPhase = 'idle' | 'scan' | 'blanked' | 'restored' | 'failed';
 
 export class ModernGuestCursorState {
 	private phase: Phase = 'idle';
@@ -108,6 +275,38 @@ export class ModernGuestCursorState {
 	private failures = 0;
 	private attempts = 0;
 	private unconfirmed = 0;
+	// cursor suppression state (blanking guest system cursor SURFACE bitmaps while host draws)
+	private hostDomCursorOverride: boolean | null = null;
+	private cursorRecords: CursorRecord[] = [];
+	private suppressPhase: SuppressPhase = 'idle';
+	private pageRoot: PageRoot | null = null;
+	private readonly maskHandles = new Set<number>();
+	private readonly colorHandles = new Set<number>();
+	private readonly blankedHandles = new Set<number>();
+	private surfScanAt = 0;
+	private blankedChunks: BlankedChunk[] = [];
+
+	setHostDomCursorActive(active: boolean | null): void {
+		this.hostDomCursorOverride = active === null ? null : Boolean(active);
+	}
+
+	isSuppressed(): boolean {
+		return this.suppressPhase === 'blanked';
+	}
+
+	getBlankedChunkCount(): number {
+		return this.blankedChunks.length;
+	}
+
+	private resetSuppression(): void {
+		this.suppressPhase = 'idle';
+		this.pageRoot = null;
+		this.maskHandles.clear();
+		this.colorHandles.clear();
+		this.blankedHandles.clear();
+		this.surfScanAt = 0;
+		this.blankedChunks = [];
+	}
 
 	reset(): void {
 		this.unconfirmed = 0;
@@ -120,6 +319,8 @@ export class ModernGuestCursorState {
 		this.pairPa = -1;
 		this.failures = 0;
 		this.attempts = 0;
+		this.cursorRecords = [];
+		this.resetSuppression();
 	}
 
 	isLocated(): boolean {
@@ -138,7 +339,8 @@ export class ModernGuestCursorState {
 
 	// one slice of the object pass: CURSOR objects of the system cursors and the gasyscur table
 	private scanObjects(u32: Uint32Array, from: number, to: number): void {
-		for (let i = Math.max(from, 16); i < to; i++) {
+		const safeEnd = Math.min(to, u32.length - 20);
+		for (let i = Math.max(from, 16); i < safeEnd; i++) {
 			const v = u32[i];
 			if (v < OCR_FIRST || v > OCR_LAST) continue;
 			const n1 = u32[i + 1];
@@ -149,7 +351,41 @@ export class ModernGuestCursorState {
 				const self = u32[i - 2];
 				if (self >= 0x80000000 && (self & 0xfff) === ((pa - 0x20) & 0xfff)) {
 					// 10: the object's pointer to itself 8 bytes before strName.Buffer, flags at +0xc
-					this.addObject(self, v, (u32[i + 3] & CURSORF_ACON) !== 0);
+					const acon = (u32[i + 3] & CURSORF_ACON) !== 0;
+					this.addObject(self, v, acon);
+					this.cursorRecords.push({
+						pa: pa - 0x20,
+						vaLo: self,
+						vaHi: 0,
+						id: v,
+						win7: false,
+						acon,
+						hbmMask: acon ? 0 : u32[i + 5],
+						hbmColor: acon ? 0 : u32[i + 6],
+						hbmAlpha: acon ? 0 : u32[i + 7],
+						hbmUserAlpha: acon ? 0 : u32[i + 12],
+						cpcur: acon ? u32[i + 4] : 0,
+						aspcurLo: acon ? u32[i + 6] : 0,
+						aspcurHi: 0,
+					});
+				} else if (u32[i - 7] === POOL_TAG_USCU) {
+					// 7 x86: pool tag 'Uscu' 0x1c before strName.Buffer, CURSOR starts 0x18 before it
+					const acon = (u32[i + 2] & CURSORF_ACON) !== 0;
+					this.cursorRecords.push({
+						pa: pa - 0x18,
+						vaLo: 0,
+						vaHi: 0,
+						id: v,
+						win7: true,
+						acon,
+						hbmMask: acon ? 0 : u32[i + 4],
+						hbmColor: acon ? 0 : u32[i + 5],
+						hbmAlpha: acon ? 0 : u32[i + 6],
+						hbmUserAlpha: acon ? 0 : u32[i + 11],
+						cpcur: acon ? u32[i + 3] : 0,
+						aspcurLo: acon ? u32[i + 5] : 0,
+						aspcurHi: 0,
+					});
 				}
 				continue;
 			}
@@ -160,7 +396,23 @@ export class ModernGuestCursorState {
 				if (hi >= 0xffff8000 && (lo & 0xfff) === ((pa - 0x40) & 0xfff)) {
 					this.ptr = 8;
 					this.vaHigh = hi;
-					this.addObject(lo, v, (u32[i + 4] & CURSORF_ACON) !== 0);
+					const acon = (u32[i + 4] & CURSORF_ACON) !== 0;
+					this.addObject(lo, v, acon);
+					this.cursorRecords.push({
+						pa: pa - 0x40,
+						vaLo: lo,
+						vaHi: hi,
+						id: v,
+						win7: false,
+						acon,
+						hbmMask: acon ? 0 : u32[i + 6],
+						hbmColor: acon ? 0 : u32[i + 8],
+						hbmAlpha: acon ? 0 : u32[i + 10],
+						hbmUserAlpha: acon ? 0 : u32[i + 16],
+						cpcur: acon ? u32[i + 6] : 0,
+						aspcurLo: acon ? u32[i + 8] : 0,
+						aspcurHi: acon ? u32[i + 9] : 0,
+					});
 				}
 			}
 		}
@@ -267,6 +519,208 @@ export class ModernGuestCursorState {
 		return false;
 	}
 
+	// Clears gpcurPhysCurrent (never gpcurLogCurrent) so win32k re-uploads the cursor bitmaps to
+	// GDI on the next cursor update while read() still sees the true logical cursor.
+	private clearPhysCurrent(u32: Uint32Array): void {
+		if (this.pairPa < 0) return;
+		const at = this.pairPa >>> 2;
+		u32[at] = 0;
+		if (this.ptr === 8) u32[at + 1] = 0;
+	}
+
+	private collectHandlesFromFrame(u32: Uint32Array, framePa: number, win7: boolean): void {
+		const base = framePa >>> 2;
+		if (base + 22 >= u32.length) return;
+		if (this.ptr === 8) {
+			if (isBitmapHandle(u32[base + 22])) this.maskHandles.add(u32[base + 22]);
+			if (isBitmapHandle(u32[base + 24])) this.colorHandles.add(u32[base + 24]);
+			if (isBitmapHandle(u32[base + 26])) this.colorHandles.add(u32[base + 26]);
+			if (base + 32 < u32.length && isBitmapHandle(u32[base + 32])) this.colorHandles.add(u32[base + 32]);
+		} else if (win7) {
+			if (isBitmapHandle(u32[base + 10])) this.maskHandles.add(u32[base + 10]);
+			if (isBitmapHandle(u32[base + 11])) this.colorHandles.add(u32[base + 11]);
+			if (isBitmapHandle(u32[base + 12])) this.colorHandles.add(u32[base + 12]);
+			if (isBitmapHandle(u32[base + 17])) this.colorHandles.add(u32[base + 17]);
+		} else {
+			if (isBitmapHandle(u32[base + 13])) this.maskHandles.add(u32[base + 13]);
+			if (isBitmapHandle(u32[base + 14])) this.colorHandles.add(u32[base + 14]);
+			if (isBitmapHandle(u32[base + 15])) this.colorHandles.add(u32[base + 15]);
+			if (base + 20 < u32.length && isBitmapHandle(u32[base + 20])) this.colorHandles.add(u32[base + 20]);
+		}
+	}
+
+	private initSuppression(ram: Uint8Array, u32: Uint32Array, logLo: number, logHi: number): void {
+		const is64 = this.ptr === 8;
+		// Match the active logical cursor VA against cursorRecords to anchor the session page root.
+		let anchorVaLo = 0;
+		let anchorVaHi = 0;
+		let anchorPa = -1;
+		for (const rec of this.cursorRecords) {
+			if (rec.vaLo !== 0) {
+				if (rec.vaLo === logLo && (!is64 || rec.vaHi === logHi)) {
+					anchorVaLo = rec.vaLo;
+					anchorVaHi = rec.vaHi;
+					anchorPa = rec.pa;
+					break;
+				}
+			} else if (logLo >= 0x80000000 && (rec.pa & 0xfff) === (logLo & 0xfff)) {
+				const obj = this.byVa.get(logLo);
+				if (obj && obj.id === rec.id) {
+					anchorVaLo = logLo;
+					anchorVaHi = 0;
+					anchorPa = rec.pa;
+					break;
+				}
+			}
+		}
+		if (anchorPa < 0) {
+			// Fall back to any system cursor whose VA and PA are both known.
+			for (const rec of this.cursorRecords) {
+				if (rec.vaLo !== 0) {
+					anchorVaLo = rec.vaLo;
+					anchorVaHi = rec.vaHi;
+					anchorPa = rec.pa;
+					break;
+				}
+			}
+		}
+		if (anchorPa < 0 && !is64) {
+			// Win7 fallback when logLo is NULL or an app cursor: pair gasyscur VA with Uscu PA.
+			for (const [va, obj] of this.byVa.entries()) {
+				if (!obj) continue;
+				const match = this.cursorRecords.find((r) => r.win7 && r.id === obj.id && (r.pa & 0xfff) === (va & 0xfff));
+				if (match) {
+					anchorVaLo = va;
+					anchorVaHi = 0;
+					anchorPa = match.pa;
+					break;
+				}
+			}
+		}
+		if (anchorPa < 0) {
+			this.suppressPhase = 'failed';
+			return;
+		}
+		this.pageRoot = findSessionPageRoot(u32, ram.length, is64, anchorVaLo, anchorVaHi, anchorPa);
+		if (!this.pageRoot) {
+			this.suppressPhase = 'failed';
+			return;
+		}
+		// Collect all bitmap handles from static system cursors and ACON animation frames.
+		for (const rec of this.cursorRecords) {
+			if (!rec.acon) {
+				if (isBitmapHandle(rec.hbmMask)) this.maskHandles.add(rec.hbmMask);
+				if (isBitmapHandle(rec.hbmColor)) this.colorHandles.add(rec.hbmColor);
+				if (isBitmapHandle(rec.hbmAlpha)) this.colorHandles.add(rec.hbmAlpha);
+				if (isBitmapHandle(rec.hbmUserAlpha)) this.colorHandles.add(rec.hbmUserAlpha);
+			} else if (rec.cpcur > 0 && rec.cpcur <= MAX_ACON_FRAMES && rec.aspcurLo !== 0) {
+				const stepBytes = is64 ? 8 : 4;
+				for (let f = 0; f < rec.cpcur; f++) {
+					const off = f * stepBytes;
+					const ptrVaLo = (rec.aspcurLo + off) >>> 0;
+					const ptrVaHi = (rec.aspcurHi + (ptrVaLo < rec.aspcurLo ? 1 : 0)) >>> 0;
+					const ptrPa = translateSessionVa(u32, ram.length, this.pageRoot, ptrVaLo, ptrVaHi);
+					if (ptrPa < 0 || ptrPa + stepBytes > ram.length) continue;
+					const fLo = u32[ptrPa >>> 2];
+					const fHi = is64 ? u32[(ptrPa >>> 2) + 1] : 0;
+					if (fLo === 0 && fHi === 0) continue;
+					const framePa = translateSessionVa(u32, ram.length, this.pageRoot, fLo, fHi);
+					if (framePa >= 0) this.collectHandlesFromFrame(u32, framePa, rec.win7);
+				}
+			}
+		}
+		if (this.maskHandles.size === 0 && this.colorHandles.size === 0) {
+			this.suppressPhase = 'failed';
+			return;
+		}
+		this.surfScanAt = 0;
+		this.suppressPhase = 'scan';
+	}
+
+	private scanSurfacesSlice(ram: Uint8Array, u32: Uint32Array): void {
+		const root = this.pageRoot;
+		if (!root) {
+			this.suppressPhase = 'failed';
+			return;
+		}
+		const is64 = this.ptr === 8;
+		const h2Off = is64 ? 8 : 5;
+		const sizlOff = is64 ? 14 : 8;
+		const words = u32.length - 32;
+		const to = Math.min(words, this.surfScanAt + (SLICE_BYTES >> 2));
+		for (let i = this.surfScanAt; i < to; i++) {
+			const h = u32[i];
+			const isMask = this.maskHandles.has(h);
+			const isColor = !isMask && this.colorHandles.has(h);
+			if (!isMask && !isColor) continue;
+			if (this.blankedHandles.has(h)) continue;
+			if (u32[i + h2Off] !== h) continue;
+			const cx = u32[i + sizlOff];
+			const cy = u32[i + sizlOff + 1];
+			const cj = u32[i + sizlOff + 2];
+			if (cx < 8 || cx > 256 || cy < 8 || cy > 512 || cj < 32 || cj > 262144) continue;
+			const pvLo = is64 ? u32[i + sizlOff + 4] : u32[i + sizlOff + 3];
+			const pvHi = is64 ? u32[i + sizlOff + 5] : 0;
+			const doubleHeightMask = isMask && cy === cx * 2;
+			const half = cj >> 1;
+			let wroteAny = false;
+			for (let off = 0; off < cj; ) {
+				const vaLo = (pvLo + off) >>> 0;
+				const vaHi = (pvHi + (vaLo < pvLo ? 1 : 0)) >>> 0;
+				const pa = translateSessionVa(u32, ram.length, root, vaLo, vaHi);
+				const pageRem = 0x1000 - (vaLo & 0xfff);
+				let chunk = Math.min(cj - off, pageRem);
+				if (doubleHeightMask && off < half && off + chunk > half) {
+					chunk = half - off;
+				}
+				if (pa >= 0 && pa + chunk <= ram.length) {
+					const fillByte = isMask ? (!doubleHeightMask || off < half ? 0xff : 0x00) : 0x00;
+					const original = ram.slice(pa, pa + chunk);
+					ram.fill(fillByte, pa, pa + chunk);
+					this.blankedChunks.push({ pa, original, fillByte });
+					wroteAny = true;
+				}
+				off += chunk;
+			}
+			if (wroteAny) this.blankedHandles.add(h);
+		}
+		this.surfScanAt = to;
+		if (to >= words) {
+			if (this.blankedChunks.length > 0) {
+				this.clearPhysCurrent(u32);
+				this.suppressPhase = 'blanked';
+			} else {
+				this.suppressPhase = 'failed';
+			}
+		}
+	}
+
+	private updateSuppression(ram: Uint8Array, u32: Uint32Array, logLo: number, logHi: number): void {
+		const wantBlank = this.hostDomCursorOverride ?? isHostDomCursorActive();
+		if (wantBlank) {
+			if (this.suppressPhase === 'idle') {
+				this.initSuppression(ram, u32, logLo, logHi);
+			}
+			if (this.suppressPhase === 'scan') {
+				this.scanSurfacesSlice(ram, u32);
+			} else if (this.suppressPhase === 'restored') {
+				for (const c of this.blankedChunks) {
+					if (c.pa + c.original.length <= ram.length) ram.fill(c.fillByte, c.pa, c.pa + c.original.length);
+				}
+				this.clearPhysCurrent(u32);
+				this.suppressPhase = 'blanked';
+			}
+		} else {
+			if (this.suppressPhase === 'blanked' || (this.suppressPhase === 'scan' && this.blankedChunks.length > 0)) {
+				for (const c of this.blankedChunks) {
+					if (c.pa + c.original.length <= ram.length) ram.set(c.original, c.pa);
+				}
+				this.clearPhysCurrent(u32);
+				this.suppressPhase = 'restored';
+			}
+		}
+	}
+
 	// pos: where the host last put the guest pointer, in guest pixels (null when unknown)
 	read(ram: Uint8Array, pos: { x: number; y: number } | null): ModernCursorShape | null {
 		if (!this.locate(ram, pos)) return null;
@@ -276,6 +730,7 @@ export class ModernGuestCursorState {
 		const hi = this.ptr === 8 ? u32[at + 1] : 0;
 		if (lo === 0 && hi === 0) {
 			this.failures = 0;
+			this.updateSuppression(ram, u32, 0, 0);
 			return { resourceId: 0, name: null, hidden: true, animated: false };
 		}
 		const kernel = this.ptr === 8 ? hi >= 0xffff8000 : lo >= 0x80000000;
@@ -288,10 +743,12 @@ export class ModernGuestCursorState {
 				this.phase = keepObjects ? 'pairs' : 'idle';
 				this.scanAt = 0;
 				this.failures = 0;
+				this.resetSuppression();
 			}
 			return null;
 		}
 		this.failures = 0;
+		this.updateSuppression(ram, u32, lo, hi);
 		const obj = this.ptr === 8 && hi !== this.vaHigh ? undefined : this.byVa.get(lo);
 		if (!obj) return { resourceId: 0, name: null, hidden: false, animated: false };
 		return { resourceId: obj.id, name: MODERN_OCR_NAMES[obj.id] ?? null, hidden: false, animated: obj.acon };
