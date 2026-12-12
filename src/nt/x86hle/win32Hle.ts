@@ -75,6 +75,7 @@ import { Win32PipeManager, resolveWinDevicePath } from './winPipes';
 import { MsvcrtStdio } from './msvcrtStdio';
 import { UnifiedWindowsCrt, isCrtDll } from '../crt/index';
 import { decodeDibToRgba, parseDialogTemplate, type ParsedDialogTemplate } from './resources';
+import { PROPSHEET_FRAME_PROC, PropertySheetEngine } from './propertySheet';
 import { WebView2Engine, type WebView2HostAdapter } from './webview2';
 import {
 	WindowStationManager,
@@ -836,6 +837,71 @@ export function isSecondaryTopLevelWin32Window(
 	if (width <= 0 || height <= 0) return false;
 	return w.parentHwnd === 0 || isTopLevelOwnedWin32Dialog(w);
 }
+
+// the rest of the en-US (0x0409) GetLocaleInfo values; LOCALE_SABBREVLANGNAME "ENU" in
+// particular names the satellite DLLs Delphi (rtl60.ENU), MFC and Office (mso7enu.dll) load,
+// and the "en-US" catch-all made them look for rtl60.en-u and mso7en-.dll
+const EN_US_LOCALE_INFO: Readonly<Record<number, string>> = {
+	0x0003: 'ENU', // LOCALE_SABBREVLANGNAME
+	0x0004: 'English', // LOCALE_SNATIVELANGNAME
+	0x0005: '1', // LOCALE_ICOUNTRY
+	0x0006: 'United States', // LOCALE_SCOUNTRY
+	0x0007: 'USA', // LOCALE_SABBREVCTRYNAME
+	0x0008: 'United States', // LOCALE_SNATIVECTRYNAME
+	0x0009: '0409', // LOCALE_IDEFAULTLANGUAGE
+	0x000a: '1', // LOCALE_IDEFAULTCOUNTRY
+	0x0013: '0123456789', // LOCALE_SNATIVEDIGITS
+	0x0015: 'USD', // LOCALE_SINTLSYMBOL
+	0x0016: '.', // LOCALE_SMONDECIMALSEP
+	0x0017: ',', // LOCALE_SMONTHOUSANDSEP
+	0x0018: '3;0', // LOCALE_SMONGROUPING
+	0x0019: '2', // LOCALE_ICURRDIGITS
+	0x001a: '2', // LOCALE_IINTLCURRDIGITS
+	0x001b: '0', // LOCALE_ICURRENCY
+	0x001c: '0', // LOCALE_INEGCURR
+	0x0024: '1', // LOCALE_ICENTURY
+	0x0025: '0', // LOCALE_ITLZERO
+	0x0026: '0', // LOCALE_IDAYLZERO
+	0x0027: '0', // LOCALE_IMONLZERO
+	0x0050: '', // LOCALE_SPOSITIVESIGN
+	0x0052: '3', // LOCALE_IPOSSIGNPOSN
+	0x0053: '0', // LOCALE_INEGSIGNPOSN
+	0x0054: '1', // LOCALE_IPOSSYMPRECEDES
+	0x0055: '0', // LOCALE_IPOSSEPBYSPACE
+	0x0056: '1', // LOCALE_INEGSYMPRECEDES
+	0x0057: '0', // LOCALE_INEGSEPBYSPACE
+	0x005c: 'en-US', // LOCALE_SNAME
+	0x005d: 'h:mm:ss', // LOCALE_SDURATION
+	0x0067: 'eng', // LOCALE_SISO639LANGNAME2
+	0x0068: 'USA', // LOCALE_SISO3166CTRYNAME2
+	0x0069: 'NaN', // LOCALE_SNAN
+	0x006a: 'Infinity', // LOCALE_SPOSINFINITY
+	0x006b: '-Infinity', // LOCALE_SNEGINFINITY
+	0x006d: 'en', // LOCALE_SPARENT
+	0x0072: 'English (United States)', // LOCALE_SENGLISHDISPLAYNAME
+	0x0073: 'English (United States)', // LOCALE_SNATIVEDISPLAYNAME
+	0x0076: '%', // LOCALE_SPERCENT
+	0x0078: 'MMMM d', // LOCALE_SMONTHDAY
+	0x0079: 'h:mm tt', // LOCALE_SSHORTTIME
+	0x1001: 'English', // LOCALE_SENGLANGUAGE
+	0x1002: 'United States', // LOCALE_SENGCOUNTRY
+	0x1005: '0', // LOCALE_ITIMEMARKPOSN
+	0x1006: 'MMMM, yyyy', // LOCALE_SYEARMONTH
+	0x1007: 'US Dollar', // LOCALE_SENGCURRNAME
+	0x1008: 'US Dollar', // LOCALE_SNATIVECURRNAME
+	0x1009: '1', // LOCALE_ICALENDARTYPE
+	0x100a: '1', // LOCALE_IPAPERSIZE
+	0x100b: '0', // LOCALE_IOPTIONALCALENDAR
+	0x100c: '6', // LOCALE_IFIRSTDAYOFWEEK
+	0x100d: '0', // LOCALE_IFIRSTWEEKOFYEAR
+	0x100e: '', // LOCALE_SMONTHNAME13
+	0x100f: '', // LOCALE_SABBREVMONTHNAME13
+	0x1010: '1', // LOCALE_INEGNUMBER
+	0x1011: '10000', // LOCALE_IDEFAULTMACCODEPAGE
+	0x1012: '037', // LOCALE_IDEFAULTEBCDICCODEPAGE
+	0x1013: 'Default', // LOCALE_SSORTNAME
+	0x1014: '1', // LOCALE_IDIGITSUBSTITUTION
+};
 
 export function selectPrimaryWin32Window(
 	windows: readonly Win32WindowSnapshot[],
@@ -1814,6 +1880,9 @@ export class Win32HleSubsystem {
 	hasSuspendedGuiThread = false;
 	callbackDepth = 0;
 	activeModalDialog: { hwnd: number; dlgProc: number; argCount: number } | null = null;
+	private propSheetEngine: PropertySheetEngine | null = null;
+	// the modal PropertySheet frame the guest is parked in, 0 when none
+	private propSheetWaiting = 0;
 	private readonly registeredMessages = new Map<string, number>();
 	private nextRegisteredMessage = 0xc000;
 	private readonly clipboardFormats = new Map<string, number>();
@@ -6610,6 +6679,10 @@ export class Win32HleSubsystem {
 			await this.dispatchShell32(cpu, fn);
 			return;
 		}
+		if (dll === 'comctl32.dll' && !this.isX64Cpu(cpu) && (fn === 'PropertySheetA' || fn === 'PropertySheetW' || fn === PROPSHEET_FRAME_PROC)) {
+			await this.dispatchPropertySheet(cpu, fn);
+			return;
+		}
 		if (dll === 'comctl32.dll') {
 			this.dispatchComctl32(cpu, fn);
 			return;
@@ -9118,6 +9191,7 @@ export class Win32HleSubsystem {
 				else if (lcType === 0x005a) val = 'US'; // LOCALE_SISO3166CTRYNAME
 				else if (lcType === 0x1003) val = 'h:mm:ss tt'; // LOCALE_STIMEFORMAT
 				else if (lcType === 0x1004) val = '1252'; // LOCALE_IDEFAULTANSICODEPAGE
+				else if (EN_US_LOCALE_INFO[lcType] !== undefined) val = EN_US_LOCALE_INFO[lcType];
 				else val = 'en-US';
 				if (returnNumber) {
 					const numNeeded = isWide ? 2 : 4;
@@ -17658,6 +17732,84 @@ export class Win32HleSubsystem {
 		);
 		this.mem.heapFree(cbtAddr);
 		this.mem.heapFree(csAddr);
+	}
+
+	private getPropertySheets(): PropertySheetEngine {
+		if (this.propSheetEngine) return this.propSheetEngine;
+		this.propSheetEngine = new PropertySheetEngine({
+			mem: this.mem,
+			windows: this.windows,
+			frameProc: this.imports.register('comctl32.dll', PROPSHEET_FRAME_PROC).thunkAddr >>> 0,
+			readStr: (addr, wide) => this.readStr(addr, wide),
+			loadString: (hInstance, id) => this.moduleLookup?.loadString?.(hInstance || this.mainModuleBase, id) ?? '',
+			loadTemplate: (hInstance, lpTemplate, wide) => this.loadDialogTemplateFromResource(hInstance || this.mainModuleBase, lpTemplate, wide),
+			parseTemplateAt: (addr) => {
+				const avail = Math.min(32768, Math.max(0, this.mem.byteLength - addr));
+				return addr !== 0 && avail >= 18 ? parseDialogTemplate(this.mem.readBytes(addr, avail)) : null;
+			},
+			createDialog: (hInstance, tpl, parent, dlgProc, initParam) =>
+				this.createDialogWindowFromTemplate(hInstance || this.mainModuleBase, tpl, parent, dlgProc, initParam),
+			center: (win) => {
+				win.x = Math.max(0, Math.round((this.screenWidth - win.width) / 2));
+				win.y = Math.max(0, Math.round((this.screenHeight - win.height) / 3));
+			},
+			invoke: async (proc, hwnd, msg, wParam, lParam) =>
+				this.callbacks.onInvokeWndProc ? ((await this.callbacks.onInvokeWndProc(proc, hwnd, msg, wParam, lParam)) | 0) : 0,
+			post: (hwnd, message, wParam, lParam) =>
+				this.postMessage({ hwnd, message, wParam, lParam, time: (Date.now() - this.startTimeMs) >>> 0, ptX: this.cursorX, ptY: this.cursorY }),
+			end: (frame, result) => {
+				if (this.activeModalDialog?.hwnd === frame) {
+					this.activeDialogResult = result;
+					return;
+				}
+				this.deleteWindowAndChildren(frame);
+				this.emitWindowTree();
+			},
+			emit: () => this.emitWindowTree(),
+		});
+		return this.propSheetEngine;
+	}
+
+	// PropertySheetA/W and the frame window procedure of the sheets it creates; a modal sheet
+	// parks the guest on the call like DialogBoxParam and returns once the frame is gone
+	private async dispatchPropertySheet(cpu: X86Cpu, fn: string): Promise<void> {
+		const sheets = this.getPropertySheets();
+		if (fn === PROPSHEET_FRAME_PROC) {
+			const r = await sheets.frameProc(this.readArg(cpu, 0), this.readArg(cpu, 1), this.readArg(cpu, 2), this.readArg(cpu, 3));
+			this.returnStdcall(cpu, r >>> 0, 4);
+			return;
+		}
+		if (this.propSheetWaiting !== 0 && this.activeModalDialog === null && this.activeDialogHwnd === 0) {
+			const r = sheets.takeResult(this.propSheetWaiting, this.activeDialogResult);
+			this.propSheetWaiting = 0;
+			this.activeDialogResult = null;
+			this.returnStdcall(cpu, r >>> 0, 1);
+			return;
+		}
+		const psh = this.readArg(cpu, 0);
+		const frame = psh !== 0 ? await sheets.create(psh, fn === 'PropertySheetW') : 0;
+		if (frame === 0) {
+			this.returnStdcall(cpu, 0xffff_ffff, 1);
+			return;
+		}
+		if (sheets.isModeless(psh)) {
+			this.returnStdcall(cpu, frame, 1);
+			return;
+		}
+		this.flushWindowTree();
+		if (this.interactiveMode && this.callbackDepth === 0 && this.activeModalDialog === null) {
+			this.activeDialogHwnd = frame;
+			this.activeDialogResult = null;
+			this.activeModalDialog = { hwnd: frame, dlgProc: this.imports.register('comctl32.dll', PROPSHEET_FRAME_PROC).thunkAddr >>> 0, argCount: 1 };
+			this.propSheetWaiting = frame;
+			this.waitingForMessage = true;
+			return;
+		}
+		// no message loop to wait in (a sheet opened from inside a callback): accept it as OK
+		this.deleteWindowAndChildren(frame);
+		sheets.takeResult(frame, 1);
+		this.emitWindowTree();
+		this.returnStdcall(cpu, 1, 1);
 	}
 
 	private createDialogWindowFromTemplate(
