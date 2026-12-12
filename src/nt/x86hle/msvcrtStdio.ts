@@ -144,6 +144,19 @@ const ERRNO_MESSAGES: Record<number, string> = {
 	34: 'Result too large',
 };
 
+// data exports a coverage pack owns (iostream statics, time zone variables):
+// the pack names the size and fills the value in the block this class allocates,
+// so patchDataImports and the pack's own code see one address per process
+interface PackDataExport {
+	size: number;
+	init?: (mem: GuestMemory, addr: number) => void;
+}
+const packDataExports = new Map<string, PackDataExport>();
+
+export function registerCrtDataExport(name: string, size: number, init?: (mem: GuestMemory, addr: number) => void): void {
+	packDataExports.set(name, { size, init });
+}
+
 export class MsvcrtStdio {
 	readonly kernel: NtKernel;
 	readonly mem: GuestMemory;
@@ -182,6 +195,7 @@ export class MsvcrtStdio {
 	private pctypePtrAddr = 0;
 	private pctypeTableAddr = 0;
 	private sysNerrAddr = 0;
+	private readonly packDataAddrs = new Map<string, number>();
 
 	private readonly envStringCache = new Map<string, number>();
 	private readonly strerrorCache = new Map<number, number>();
@@ -464,8 +478,17 @@ export class MsvcrtStdio {
 					this.mem.writeU32(this.sysNerrAddr, 43);
 				}
 				return this.sysNerrAddr;
-			default:
-				return null;
+			default: {
+				const pack = packDataExports.get(norm);
+				if (!pack) return null;
+				let addr = this.packDataAddrs.get(norm);
+				if (addr === undefined) {
+					addr = this.mem.heapAlloc(Math.max(4, pack.size), true);
+					pack.init?.(this.mem, addr);
+					this.packDataAddrs.set(norm, addr);
+				}
+				return addr;
+			}
 		}
 	}
 

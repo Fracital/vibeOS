@@ -14,6 +14,7 @@ import './coverageSetupapi';
 import './coverageOleaut32';
 import './coverageComctl32';
 import './coverageMsvcrt';
+import './coverageMsvcrtOld';
 import './coverageShell32';
 import './coverageGdiMeta';
 import './coverageAtl';
