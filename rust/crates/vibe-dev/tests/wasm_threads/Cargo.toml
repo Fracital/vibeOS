@@ -1,0 +1,29 @@
+# Threaded wasm32 check for vibe_dev::pool, and the reference for the Web Worker glue a
+# browser host needs (run.mjs). Its own workspace: it builds only with nightly and
+# -Z build-std. Build and run:
+#
+#   RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals
+#     -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--max-memory=1073741824
+#     -C link-arg=--export=__stack_pointer -C link-arg=--export=__wasm_init_tls
+#     -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align' \
+#   cargo +nightly build -Z build-std=panic_abort,std --target wasm32-unknown-unknown --release
+#   node run.mjs <target>/wasm32-unknown-unknown/release/vdthreads.wasm 8
+#
+# It prints the pool size, ms per 1920x1080x32 frame and a frame hash that must not change
+# with the thread count.
+[package]
+name = "vdthreads"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+vibe-dev = { path = "../.." }
+
+[profile.release]
+panic = "abort"
+
+[workspace]

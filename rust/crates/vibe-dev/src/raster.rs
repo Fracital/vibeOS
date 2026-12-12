@@ -7,11 +7,9 @@
 //! [`MIN_PARALLEL_PIXELS`] stays on the calling thread: on devbox a 320x200 frame took
 //! 20 us alone and 100 us across 16 threads, while 640x350 planar went from 248 to 81 us.
 //!
-//! wasm32-unknown-unknown has no threads inside one module instance, so there the bands run
-//! in order on the caller. A browser host that splits one frame across Web Workers gives
-//! each worker a row range of the SVGA frame and calls `Svga::convert_rows` on a module
-//! instance sharing the same memory; VGA frames (720x480 at most) are small enough to
-//! convert on one worker.
+//! A wasm32 build with atomics (shared memory) runs the same bands on rayon's pool of Web
+//! Workers that src/pool.rs starts. A plain wasm32 build has no threads, so its bands run in
+//! order on the caller.
 //!
 //! Output is byte-identical for any thread count: each pixel depends only on device state
 //! and its own coordinates. tests/raster.rs checks 1 thread against many for every mode.
@@ -58,17 +56,17 @@ where
 	run_parallel(span, unit_px, unit_rows, u0, &f);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
 fn parallel(pixels: usize) -> bool {
 	pixels >= MIN_PARALLEL_PIXELS && rayon::current_num_threads() > 1
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
 fn parallel(_pixels: usize) -> bool {
 	false
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
 fn run_parallel<F>(span: &mut [u32], unit_px: usize, unit_rows: usize, u0: usize, f: &F)
 where
 	F: Fn(usize, &mut [u32]) + Sync,
@@ -82,10 +80,10 @@ where
 	});
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
 fn run_parallel<F>(_span: &mut [u32], _unit_px: usize, _unit_rows: usize, _u0: usize, _f: &F)
 where
 	F: Fn(usize, &mut [u32]) + Sync,
 {
-	unreachable!("wasm32 converts on the calling thread")
+	unreachable!("wasm32 without atomics converts on the calling thread")
 }

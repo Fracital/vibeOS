@@ -21,6 +21,7 @@ pub mod machine;
 pub mod memory;
 pub mod ne2000;
 pub mod pci;
+pub mod pool;
 pub mod ram;
 pub mod raster;
 pub mod serial_mouse;

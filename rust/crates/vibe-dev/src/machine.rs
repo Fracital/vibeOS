@@ -748,13 +748,21 @@ impl Machine {
 			Some(b) => Ram::open(b, ram_size)?,
 			None => {
 				let mut ram = Ram::zeroed(ram_size);
+				// page copies run on rayon's pool: each 4 KiB page of guest RAM has at most one
+				// source page, so the chunks are disjoint
+				let mut src: Vec<Option<&[u8]>> = vec![None; ram.len() / snapshot::PAGE];
 				for (idx, data) in &snap.ram {
-					let off = *idx as usize * snapshot::PAGE;
-					if off + snapshot::PAGE > ram.len() {
-						return Err(format!("RAM page {} out of bounds", idx));
+					match src.get_mut(*idx as usize) {
+						Some(slot) => *slot = Some(*data),
+						None => return Err(format!("RAM page {} out of bounds", idx)),
 					}
-					ram[off..off + snapshot::PAGE].copy_from_slice(data);
 				}
+				use rayon::prelude::*;
+				ram.par_chunks_mut(snapshot::PAGE).zip(src.par_iter()).for_each(|(page, s)| {
+					if let Some(s) = s {
+						page.copy_from_slice(s);
+					}
+				});
 				ram
 			}
 		};

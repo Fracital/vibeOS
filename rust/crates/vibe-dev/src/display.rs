@@ -17,7 +17,8 @@
 //! | 20     | tile       | tile edge in pixels (64)                                         |
 //! | 24     | scratch    | address of the tile scratch buffer (tile * tile u32 pixels)      |
 //! | 28     | tile_count | entries in `tiles` (0 on an idle frame)                          |
-//! | 32     | tiles      | [`MAX_TILES`] x u32, each `(ty << 16) \| tx`                       |
+//! | 32     | atlas      | address of the batch atlas: [`BATCH`] slots of tile * tile u32   |
+//! | 36     | tiles      | [`MAX_TILES`] x u32, each `(ty << 16) \| tx`                       |
 //!
 //! A tile covers x = tx * 64 .. min(x + 64, width), y likewise, so edge tiles are smaller.
 //! convert_tile(tx, ty) writes that tile's w * h pixels at `scratch`, w pixels per row, one
@@ -25,6 +26,10 @@
 //! (w, h): `new ImageData(new Uint8ClampedArray(memory.buffer, scratch, w * h * 4), w, h)`
 //! then `putImageData(img, tx * 64, ty * 64)`. `scratch` never moves; re-create typed-array
 //! views when `memory.buffer` changes after the module's memory grows.
+//!
+//! convert_batch(first, count) converts up to [`BATCH`] listed tiles at once, in parallel on
+//! rayon's pool (Web Workers on a threaded wasm build, see src/pool.rs): listed tile
+//! `first + i` lands in atlas slot i, at `atlas + i * tile * tile * 4`, w pixels per row.
 //!
 //! Tiles accumulate until the reader acknowledges them: while `consumed != seq` a present()
 //! keeps listing the tiles of earlier frames too, so a reader that skips a frame still
@@ -39,6 +44,8 @@
 //! of the converted frame through the same scratch buffer.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+
+use rayon::prelude::*;
 
 use crate::machine::Machine;
 
@@ -57,7 +64,10 @@ pub const OFF_HEIGHT: usize = 16;
 pub const OFF_TILE: usize = 20;
 pub const OFF_SCRATCH: usize = 24;
 pub const OFF_TILE_COUNT: usize = 28;
-pub const OFF_TILES: usize = 32;
+pub const OFF_ATLAS: usize = 32;
+pub const OFF_TILES: usize = 36;
+/// Tiles one convert_batch call converts (1 MiB of atlas).
+pub const BATCH: usize = 64;
 
 const SCRATCH_PX: usize = (TILE * TILE) as usize;
 
@@ -72,6 +82,8 @@ pub struct TileHeader {
 	/// Address of the scratch buffer (wasm32 linear memory offset; the low 32 bits elsewhere).
 	pub scratch: u32,
 	pub tile_count: u32,
+	/// Address of the batch atlas, BATCH slots of TILE * TILE pixels.
+	pub atlas: u32,
 	pub tiles: [u32; MAX_TILES],
 }
 
@@ -86,6 +98,7 @@ enum Layout {
 pub struct Display {
 	header: Box<TileHeader>,
 	scratch: Box<[u32; SCRATCH_PX]>,
+	atlas: Vec<u32>,
 	layout: Layout,
 	tiles_x: u32,
 	tiles_y: u32,
@@ -116,9 +129,11 @@ impl Display {
 				tile: TILE,
 				scratch: 0,
 				tile_count: 0,
+				atlas: 0,
 				tiles: [0; MAX_TILES],
 			}),
 			scratch: Box::new([0; SCRATCH_PX]),
+			atlas: vec![0; BATCH * SCRATCH_PX],
 			layout: Layout::None,
 			tiles_x: 0,
 			tiles_y: 0,
@@ -128,6 +143,7 @@ impl Display {
 			valid: false,
 		};
 		d.header.scratch = d.scratch.as_ptr() as usize as u32;
+		d.header.atlas = d.atlas.as_ptr() as usize as u32;
 		d
 	}
 
@@ -198,24 +214,40 @@ impl Display {
 		match layout {
 			Layout::Svga(_) => {
 				if let Some((y0, y1)) = hw.svga.take_dirty_band() {
-					for ty in y0 / TILE..y1.div_ceil(TILE).min(self.tiles_y) {
-						for tx in 0..self.tiles_x {
-							let (x, y, tw, th) = self.tile_rect(tx, ty);
-							let hash = hw.svga.rect_hash(x, y, tw, th);
-							self.note(tx, ty, hash);
-						}
+					let svga = &hw.svga;
+					let me = &*self;
+					let found: Vec<(u32, u32, u64)> = (y0 / TILE..y1.div_ceil(TILE).min(self.tiles_y))
+						.flat_map(|ty| (0..me.tiles_x).map(move |tx| (tx, ty)))
+						.collect::<Vec<_>>()
+						.into_par_iter()
+						.map(|(tx, ty)| {
+							let (x, y, tw, th) = me.tile_rect(tx, ty);
+							(tx, ty, svga.rect_hash(x, y, tw, th))
+						})
+						.collect();
+					for (tx, ty, hash) in found {
+						self.note(tx, ty, hash);
 					}
 				}
 			}
 			Layout::Vga(..) => {
-				for ty in 0..self.tiles_y {
-					for tx in 0..self.tiles_x {
-						let (x, y, tw, th) = self.tile_rect(tx, ty);
-						let px = &mut self.scratch[..(tw * th) as usize];
-						hw.vga.render_rect(&hw.ram, x, y, tw, th, px);
-						let hash = px.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &p| (h ^ p as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29));
-						self.note(tx, ty, hash);
-					}
+				let (vga, ram) = (&hw.vga, &hw.ram[..]);
+				let me = &*self;
+				let found: Vec<(u32, u32, u64)> = (0..self.tiles_y * self.tiles_x)
+					.into_par_iter()
+					.map_init(
+						|| vec![0u32; SCRATCH_PX],
+						|px, i| {
+							let (tx, ty) = (i % me.tiles_x, i / me.tiles_x);
+							let (x, y, tw, th) = me.tile_rect(tx, ty);
+							let px = &mut px[..(tw * th) as usize];
+							vga.render_rect(ram, x, y, tw, th, px);
+							(tx, ty, px.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &p| (h ^ p as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29)))
+						},
+					)
+					.collect();
+				for (tx, ty, hash) in found {
+					self.note(tx, ty, hash);
 				}
 			}
 			Layout::None => {}
@@ -243,6 +275,33 @@ impl Display {
 			Layout::None => return (0, 0),
 		}
 		(w, h)
+	}
+
+	/// Converts listed tiles [first, first + count) (count capped at BATCH) in parallel into
+	/// the atlas, listed tile first + i into slot i, and returns how many it converted.
+	pub fn convert_batch(&mut self, m: &Machine, first: usize, count: usize) -> usize {
+		let listed = self.header.tile_count as usize;
+		let first = first.min(listed);
+		let n = count.min(BATCH).min(listed - first);
+		let tiles: Vec<u32> = self.header.tiles[first..first + n].to_vec();
+		let (svga, vga, ram) = (&m.board.hw.svga, &m.board.hw.vga, &m.board.hw.ram[..]);
+		let layout = self.layout;
+		let me = &*self;
+		let rects: Vec<(u32, u32, u32, u32)> = tiles.iter().map(|t| me.tile_rect(t & 0xFFFF, t >> 16)).collect();
+		self.atlas[..n * SCRATCH_PX].par_chunks_mut(SCRATCH_PX).zip(rects.par_iter()).for_each(|(slot, &(x, y, w, h))| {
+			let px = &mut slot[..(w * h) as usize];
+			match layout {
+				Layout::Svga(_) => svga.convert_rect(x, y, w, h, px),
+				Layout::Vga(..) => vga.render_rect(ram, x, y, w, h, px),
+				Layout::None => {}
+			}
+		});
+		n
+	}
+
+	/// The atlas convert_batch() fills.
+	pub fn atlas(&self) -> &[u32] {
+		&self.atlas
 	}
 
 	/// The tile pixels convert_tile() last wrote, w * h of them.
@@ -323,6 +382,7 @@ mod tests {
 		assert_eq!(std::mem::offset_of!(TileHeader, tile), OFF_TILE);
 		assert_eq!(std::mem::offset_of!(TileHeader, scratch), OFF_SCRATCH);
 		assert_eq!(std::mem::offset_of!(TileHeader, tile_count), OFF_TILE_COUNT);
+		assert_eq!(std::mem::offset_of!(TileHeader, atlas), OFF_ATLAS);
 		assert_eq!(std::mem::offset_of!(TileHeader, tiles), OFF_TILES);
 	}
 }

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use vibe_dev::disk::{Disk, MemSource};
-use vibe_dev::display::{Display, MAGIC, TILE};
+use vibe_dev::display::{Display, BATCH, MAGIC, TILE};
 use vibe_dev::machine::{Machine, MachineConfig};
 
 fn repo() -> PathBuf {
@@ -91,6 +91,21 @@ fn present_vga_then_svga() {
 	draw(&mut d, &m, &mut canvas);
 	Display::capture(&mut m, &mut full);
 	assert!(canvas == full, "SVGA tiles differ from the full frame");
+	// the parallel batch path converts the same pixels into atlas slots
+	let listed = d.tiles();
+	let mut first = 0;
+	while first < listed.len() {
+		let n = d.convert_batch(&m, first, BATCH);
+		for i in 0..n {
+			let (tx, ty) = listed[first + i];
+			let slot = d.atlas()[i * 4096..i * 4096 + 4096].to_vec();
+			// the bottom tile row of 480 lines is 32 lines tall
+			let (tw, th) = d.convert_tile(&m, tx, ty);
+			let n = (tw * th) as usize;
+			assert!(slot[..n] == d.scratch()[..n], "batch slot {} differs from tile ({}, {})", i, tx, ty);
+		}
+		first += n;
+	}
 	ack(&d);
 
 	// nothing written: an idle frame with no tiles

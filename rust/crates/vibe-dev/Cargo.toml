@@ -12,12 +12,12 @@ vibe-cpu = { path = "../vibe-cpu" }
 # bit-exact from the TS side of the parity tests
 serde_json = { version = "1", features = ["float_roundtrip"] }
 base64 = "0.22"
+# frame and tile conversion, tile hashing and restore page copies run on rayon's global
+# pool: native threads, or Web Workers on a wasm32 build with atomics (src/pool.rs)
+rayon = "1.11"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 memmap2 = "0.9"
-# frame conversion runs in scanline bands on the global pool; wasm32 converts bands on
-# the calling thread and leaves fan-out across Web Workers to the host (see src/raster.rs)
-rayon = "1.11"
 
 [dev-dependencies]
 brotli-decompressor = "5"
