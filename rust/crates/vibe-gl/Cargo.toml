@@ -1,0 +1,11 @@
+[package]
+name = "vibe-gl"
+version = "0.1.0"
+description = "OpenGL and fixed-function GPU call transpiler, binary IR, multi-pass optimizer, and WGSL/GLSL ES 3.00 shader compiler for vibeOS"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
