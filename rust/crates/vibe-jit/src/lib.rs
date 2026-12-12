@@ -161,6 +161,12 @@ pub struct JitState {
 	pub mxcsr: u32,
 	pub mxcsr_mask: u32,
 	pub xmm: [u128; 16],
+	/// Return address stack (RAS) for CALL/RET direct chaining across call sites and pages.
+	/// Cleared at every Jit::run entry so entries never outlive a page-table or SMC change.
+	pub ras_rip: [u64; 16],
+	pub ras_slot: [u64; 16],
+	pub ras_top: u32,
+	pub _pad_ras: u32,
 }
 
 impl JitState {
@@ -201,6 +207,10 @@ impl JitState {
 			mxcsr: 0x1F80,
 			mxcsr_mask: 0xFFFF,
 			xmm: [0; 16],
+			ras_rip: [0; 16],
+			ras_slot: [0; 16],
+			ras_top: 0,
+			_pad_ras: 0,
 		}
 	}
 
@@ -307,43 +317,43 @@ unsafe extern "C" fn helper_rep_stos(st: *mut JitState, di: u64, count: u64, val
 			break;
 		}
 		let chunk_bytes = (chunk_elems * size) as usize;
-		if chunk_bytes > filled {
-			match size {
-				1 => buf[filled..chunk_bytes].fill(val as u8),
-				2 => {
-					let pat = (val as u16).to_le_bytes();
-					if pat == [0, 0] {
-						buf[filled..chunk_bytes].fill(0);
-					} else {
-						for c in buf[filled..chunk_bytes].chunks_exact_mut(2) {
-							c.copy_from_slice(&pat);
-						}
-					}
-				}
-				4 => {
-					let pat = (val as u32).to_le_bytes();
-					if pat == [0; 4] {
-						buf[filled..chunk_bytes].fill(0);
-					} else {
-						for c in buf[filled..chunk_bytes].chunks_exact_mut(4) {
-							c.copy_from_slice(&pat);
-						}
-					}
-				}
-				_ => {
-					let pat = val.to_le_bytes();
-					if pat == [0; 8] {
-						buf[filled..chunk_bytes].fill(0);
-					} else {
-						for c in buf[filled..chunk_bytes].chunks_exact_mut(8) {
-							c.copy_from_slice(&pat);
-						}
-					}
-				}
-			}
-			filled = chunk_bytes;
-		}
 		if let Some(bw) = st.bus_write {
+			if chunk_bytes > filled {
+				match size {
+					1 => buf[filled..chunk_bytes].fill(val as u8),
+					2 => {
+						let pat = (val as u16).to_le_bytes();
+						if pat == [0, 0] {
+							buf[filled..chunk_bytes].fill(0);
+						} else {
+							for c in buf[filled..chunk_bytes].chunks_exact_mut(2) {
+								c.copy_from_slice(&pat);
+							}
+						}
+					}
+					4 => {
+						let pat = (val as u32).to_le_bytes();
+						if pat == [0; 4] {
+							buf[filled..chunk_bytes].fill(0);
+						} else {
+							for c in buf[filled..chunk_bytes].chunks_exact_mut(4) {
+								c.copy_from_slice(&pat);
+							}
+						}
+					}
+					_ => {
+						let pat = val.to_le_bytes();
+						if pat == [0; 8] {
+							buf[filled..chunk_bytes].fill(0);
+						} else {
+							for c in buf[filled..chunk_bytes].chunks_exact_mut(8) {
+								c.copy_from_slice(&pat);
+							}
+						}
+					}
+				}
+				filled = chunk_bytes;
+			}
 			if unsafe { bw(st.bus_ctx, d_lin, buf.as_ptr(), chunk_bytes as u32) } != 0 {
 				break;
 			}
@@ -351,7 +361,33 @@ unsafe extern "C" fn helper_rep_stos(st: *mut JitState, di: u64, count: u64, val
 			if st.mem_base.is_null() || d_lin.checked_add(chunk_bytes as u64).is_none_or(|e| e > st.mem_size) {
 				break;
 			}
-			unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), st.mem_base.add(d_lin as usize), chunk_bytes) };
+			let dst = unsafe { std::slice::from_raw_parts_mut(st.mem_base.add(d_lin as usize), chunk_bytes) };
+			if size == 1 {
+				dst.fill(val as u8);
+			} else if val == 0 {
+				dst.fill(0);
+			} else {
+				match size {
+					2 => {
+						let pat = (val as u16).to_le_bytes();
+						for c in dst.chunks_exact_mut(2) {
+							c.copy_from_slice(&pat);
+						}
+					}
+					4 => {
+						let pat = (val as u32).to_le_bytes();
+						for c in dst.chunks_exact_mut(4) {
+							c.copy_from_slice(&pat);
+						}
+					}
+					_ => {
+						let pat = val.to_le_bytes();
+						for c in dst.chunks_exact_mut(8) {
+							c.copy_from_slice(&pat);
+						}
+					}
+				}
+			}
 		}
 		done += chunk_elems;
 	}
@@ -434,6 +470,195 @@ unsafe extern "C" fn helper_rep_movs(st: *mut JitState, si: u64, di: u64, count:
 		done += chunk_elems;
 	}
 	done
+}
+
+/// Bulk forward REPE/REPNE SCASB/SCASW/SCASD/SCASQ.
+/// Returns `done < count` elements that did not terminate the scan so the single-element fallback
+/// executes the stopping (or final or faulting) element and produces exact architectural RFLAGS.
+unsafe extern "C" fn helper_rep_scas(st: *mut JitState, di: u64, count: u64, val: u64, cfg: u32) -> u64 {
+	let st = unsafe { &*st };
+	let size = (cfg & 0xFF) as u64;
+	let asz = (cfg >> 8) & 0xFF;
+	let is_repe = ((cfg >> 16) & 1) != 0;
+	let is64 = st.mode == 64;
+	let amask = mask(asz);
+	let es_base = if is64 { 0 } else { st.seg_base[ES] };
+	let max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
+	let mut buf = [0u8; 4096];
+	let mut done = 0u64;
+	while done < count {
+		let cur_di = di.wrapping_add(done.wrapping_mul(size)) & amask;
+		if cur_di > max_off || max_off - cur_di < size - 1 {
+			return done.saturating_sub(1);
+		}
+		let d_lin = if is64 {
+			let top = (cur_di as i64) >> 47;
+			if top != 0 && top != -1 {
+				return done.saturating_sub(1);
+			}
+			cur_di
+		} else {
+			es_base.wrapping_add(cur_di) & 0xFFFF_FFFF
+		};
+		let max_page = (0x1000 - (d_lin & 0xFFF)) / size;
+		let rem_off = max_off - cur_di;
+		let max_seg = if rem_off == u64::MAX { u64::MAX / size } else { (rem_off + 1) / size };
+		let chunk_elems = (count - done).min(max_page).min(max_seg);
+		if chunk_elems == 0 {
+			return done.saturating_sub(1);
+		}
+		let chunk_bytes = (chunk_elems * size) as usize;
+		let slice: &[u8] = if let Some(br) = st.bus_read {
+			if unsafe { br(st.bus_ctx, d_lin, buf.as_mut_ptr(), chunk_bytes as u32) } != 0 {
+				return done.saturating_sub(1);
+			}
+			&buf[..chunk_bytes]
+		} else {
+			if st.mem_base.is_null() || d_lin.checked_add(chunk_bytes as u64).is_none_or(|e| e > st.mem_size) {
+				return done.saturating_sub(1);
+			}
+			unsafe { std::slice::from_raw_parts(st.mem_base.add(d_lin as usize), chunk_bytes) }
+		};
+		let stop_at = match size {
+			1 => {
+				let needle = val as u8;
+				if is_repe {
+					slice.iter().position(|&b| b != needle)
+				} else {
+					slice.iter().position(|&b| b == needle)
+				}
+			}
+			2 => {
+				let needle = (val as u16).to_le_bytes();
+				if is_repe {
+					slice.chunks_exact(2).position(|c| c != needle)
+				} else {
+					slice.chunks_exact(2).position(|c| c == needle)
+				}
+			}
+			4 => {
+				let needle = (val as u32).to_le_bytes();
+				if is_repe {
+					slice.chunks_exact(4).position(|c| c != needle)
+				} else {
+					slice.chunks_exact(4).position(|c| c == needle)
+				}
+			}
+			_ => {
+				let needle = val.to_le_bytes();
+				if is_repe {
+					slice.chunks_exact(8).position(|c| c != needle)
+				} else {
+					slice.chunks_exact(8).position(|c| c == needle)
+				}
+			}
+		};
+		if let Some(k) = stop_at {
+			return done + k as u64;
+		}
+		done += chunk_elems;
+	}
+	// All `count` elements did not stop: leave the last element for the fallback to set exact RFLAGS.
+	done.saturating_sub(1)
+}
+
+/// Bulk forward REPE/REPNE CMPSB/CMPSW/CMPSD/CMPSQ.
+/// Returns `done < count` elements that did not terminate the compare so the single-element
+/// fallback executes the stopping (or final or faulting) element and produces exact RFLAGS.
+unsafe extern "C" fn helper_rep_cmps(st: *mut JitState, si: u64, di: u64, count: u64, cfg: u32) -> u64 {
+	let st = unsafe { &*st };
+	let size = (cfg & 0xFF) as u64;
+	let asz = (cfg >> 8) & 0xFF;
+	let src_seg = ((cfg >> 16) & 0xFF) as usize;
+	let is_repe = ((cfg >> 24) & 1) != 0;
+	let is64 = st.mode == 64;
+	let amask = mask(asz);
+	let s_base = if is64 {
+		if src_seg == FS || src_seg == GS { st.seg_base[src_seg] } else { 0 }
+	} else {
+		st.seg_base[src_seg]
+	};
+	let d_base = if is64 { 0 } else { st.seg_base[ES] };
+	let s_max_off = if is64 { amask } else { (st.seg_limit[src_seg] as u64).min(amask) };
+	let d_max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
+	let mut sbuf = [0u8; 4096];
+	let mut dbuf = [0u8; 4096];
+	let mut done = 0u64;
+	while done < count {
+		let cur_si = si.wrapping_add(done.wrapping_mul(size)) & amask;
+		let cur_di = di.wrapping_add(done.wrapping_mul(size)) & amask;
+		if cur_si > s_max_off || s_max_off - cur_si < size - 1 || cur_di > d_max_off || d_max_off - cur_di < size - 1 {
+			return done.saturating_sub(1);
+		}
+		let s_lin = if is64 {
+			let a = s_base.wrapping_add(cur_si);
+			let top = (a as i64) >> 47;
+			if top != 0 && top != -1 {
+				return done.saturating_sub(1);
+			}
+			a
+		} else {
+			s_base.wrapping_add(cur_si) & 0xFFFF_FFFF
+		};
+		let d_lin = if is64 {
+			let a = d_base.wrapping_add(cur_di);
+			let top = (a as i64) >> 47;
+			if top != 0 && top != -1 {
+				return done.saturating_sub(1);
+			}
+			a
+		} else {
+			d_base.wrapping_add(cur_di) & 0xFFFF_FFFF
+		};
+		let s_page = (0x1000 - (s_lin & 0xFFF)) / size;
+		let d_page = (0x1000 - (d_lin & 0xFFF)) / size;
+		let s_rem = s_max_off - cur_si;
+		let d_rem = d_max_off - cur_di;
+		let s_seg_max = if s_rem == u64::MAX { u64::MAX / size } else { (s_rem + 1) / size };
+		let d_seg_max = if d_rem == u64::MAX { u64::MAX / size } else { (d_rem + 1) / size };
+		let chunk_elems = (count - done).min(s_page).min(d_page).min(s_seg_max).min(d_seg_max);
+		if chunk_elems == 0 {
+			return done.saturating_sub(1);
+		}
+		let chunk_bytes = (chunk_elems * size) as usize;
+		let (s_slice, d_slice): (&[u8], &[u8]) = if let Some(br) = st.bus_read {
+			if unsafe { br(st.bus_ctx, s_lin, sbuf.as_mut_ptr(), chunk_bytes as u32) } != 0 {
+				return done.saturating_sub(1);
+			}
+			if unsafe { br(st.bus_ctx, d_lin, dbuf.as_mut_ptr(), chunk_bytes as u32) } != 0 {
+				return done.saturating_sub(1);
+			}
+			(&sbuf[..chunk_bytes], &dbuf[..chunk_bytes])
+		} else {
+			if st.mem_base.is_null()
+				|| s_lin.checked_add(chunk_bytes as u64).is_none_or(|e| e > st.mem_size)
+				|| d_lin.checked_add(chunk_bytes as u64).is_none_or(|e| e > st.mem_size)
+			{
+				return done.saturating_sub(1);
+			}
+			unsafe {
+				(
+					std::slice::from_raw_parts(st.mem_base.add(s_lin as usize), chunk_bytes),
+					std::slice::from_raw_parts(st.mem_base.add(d_lin as usize), chunk_bytes),
+				)
+			}
+		};
+		if is_repe && s_slice == d_slice {
+			done += chunk_elems;
+			continue;
+		}
+		let sz = size as usize;
+		let stop_at = if is_repe {
+			s_slice.chunks_exact(sz).zip(d_slice.chunks_exact(sz)).position(|(a, b)| a != b)
+		} else {
+			s_slice.chunks_exact(sz).zip(d_slice.chunks_exact(sz)).position(|(a, b)| a == b)
+		};
+		if let Some(k) = stop_at {
+			return done + k as u64;
+		}
+		done += chunk_elems;
+	}
+	done.saturating_sub(1)
 }
 
 unsafe extern "C" fn helper_materialize(st: *mut JitState) {
@@ -1104,6 +1329,8 @@ impl Jit {
 				(compile::RELOC_HELPER, compile::HELPER_COMI) => helper_comi as *const () as u64,
 				(compile::RELOC_HELPER, compile::HELPER_REP_STOS) => helper_rep_stos as *const () as u64,
 				(compile::RELOC_HELPER, compile::HELPER_REP_MOVS) => helper_rep_movs as *const () as u64,
+				(compile::RELOC_HELPER, compile::HELPER_REP_SCAS) => helper_rep_scas as *const () as u64,
+				(compile::RELOC_HELPER, compile::HELPER_REP_CMPS) => helper_rep_cmps as *const () as u64,
 				_ => panic!("vibe-jit: unknown relocation {ns}:{idx}"),
 			};
 			code[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());
@@ -1303,6 +1530,8 @@ impl Jit {
 		let tramp = self.trampoline.unwrap();
 		// a slot left from before a flush may be gone
 		st.ic_slot = 0;
+		st.ras_slot = [0; 16];
+		st.ras_top = 0;
 		loop {
 			if st.budget <= 0 {
 				st.ic_slot = 0;

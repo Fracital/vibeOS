@@ -40,6 +40,13 @@ import {
 	type GuestModule,
 	type GuestPagingState,
 } from './guestPe';
+import {
+	HOT_DWM_API_EDITION,
+	HOT_DWM_ATTR_KIND,
+	HOT_EXPLORER_EDITION,
+	HotDwmDesktopManager,
+	HotExplorerShell,
+} from '../nt/x86hle/vibeHotBridges';
 
 const TRAP_BYTES = 3;
 
@@ -196,6 +203,7 @@ export interface ExplorerHleTelemetry {
 	shellHookRegistrations: number;
 	taskmanWindowSets: number;
 	progmanWindowSets: number;
+	rustWasmHits: number;
 }
 
 export interface ExplorerHlePatchesOptions {
@@ -362,6 +370,7 @@ export class ExplorerHlePatches {
 		shellHookRegistrations: 0,
 		taskmanWindowSets: 0,
 		progmanWindowSets: 0,
+		rustWasmHits: 0,
 	};
 
 	readonly shellHookWindows = new Set<number>();
@@ -383,6 +392,9 @@ export class ExplorerHlePatches {
 	private readonly armedModules = new Map<string, Set<string>>();
 	private readonly walked = new Map<string, number>();
 	private readonly dwmAttrs = new Map<string, Uint8Array>();
+	private hotDwm: HotDwmDesktopManager | null = null;
+	private hotShell: HotExplorerShell | null = null;
+	private readonly hotDwmWindows = new Set<number>();
 	private appBarState = ABS_ALWAYSONTOP;
 	private appBarEdge = ABE_BOTTOM;
 	private appBarRect: [number, number, number, number] = [0, 728, 1024, 768];
@@ -422,6 +434,15 @@ export class ExplorerHlePatches {
 		this.armedModules.clear();
 		this.walked.clear();
 		this.dwmAttrs.clear();
+		if (this.hotDwm !== null) {
+			this.hotDwm.destroy();
+			this.hotDwm = null;
+		}
+		if (this.hotShell !== null) {
+			this.hotShell.destroy();
+			this.hotShell = null;
+		}
+		this.hotDwmWindows.clear();
 		this.shellHookWindows.clear();
 		this.taskmanWindow = 0;
 		this.progmanWindow = 0;
@@ -452,7 +473,31 @@ export class ExplorerHlePatches {
 			t.dwmDefWindowProcCalls +
 			t.dwmColorizationQueries +
 			t.dwmFlushes;
-		return `explorer traps=${active} balloons=${t.balloonsBlocked} anim=${t.animateWindowSkipped} spi=${t.spiAnimationsDisabled} fade=${t.layeredFadeSnapped} dwm=${dwmTotal} appbar=${t.shAppBarCalls}`;
+		return `explorer traps=${active} balloons=${t.balloonsBlocked} anim=${t.animateWindowSkipped} spi=${t.spiAnimationsDisabled} fade=${t.layeredFadeSnapped} dwm=${dwmTotal} appbar=${t.shAppBarCalls} wasm=${t.rustWasmHits}`;
+	}
+
+	private getHotDwm(): HotDwmDesktopManager | null {
+		if (this.hotDwm !== null) return this.hotDwm;
+		const dm = HotDwmDesktopManager.create(HOT_DWM_API_EDITION.Windows7, 1024, 768);
+		if (dm === null) return null;
+		dm.enableComposition(this.dwmCompositionEnabled ? 1 : 0);
+		this.hotDwm = dm;
+		return dm;
+	}
+
+	private ensureHotDwmWindow(dm: HotDwmDesktopManager, hwnd: number): void {
+		const key = hwnd >>> 0;
+		if (key === 0 || this.hotDwmWindows.has(key)) return;
+		dm.registerWindow(key, 0, 0, 800, 600, 0);
+		this.hotDwmWindows.add(key);
+	}
+
+	private getHotShell(): HotExplorerShell | null {
+		if (this.hotShell !== null) return this.hotShell;
+		const shell = HotExplorerShell.create(HOT_EXPLORER_EDITION.WinXpLuna, 1024, 768, 96);
+		if (shell === null) return null;
+		this.hotShell = shell;
+		return shell;
 	}
 
 	// ---------------------------------------------------------------------------------------------
@@ -686,7 +731,23 @@ export class ExplorerHlePatches {
 
 		const cbSize = ctx.readU32(lpData + NID_CBSIZE);
 		if (cbSize < 0x18) return 'decline';
+		const hwnd = ctx.readU32((lpData + NID_HWND) >>> 0);
+		const uid = ctx.readU32((lpData + NID_UID) >>> 0);
 		const uFlags = ctx.readU32((lpData + NID_UFLAGS) >>> 0);
+
+		const shell = this.getHotShell();
+		if (shell !== null) {
+			const hotRes = shell.notifyIcon({
+				message: dwMessage,
+				ownerHwnd: hwnd,
+				uid,
+				flags: uFlags,
+			});
+			if (hotRes !== null) {
+				this.telemetry.rustWasmHits++;
+			}
+		}
+
 		if ((uFlags & NIF_BALLOON_MASK) === 0) return 'decline';
 
 		const newFlags = (uFlags & ~NIF_BALLOON_MASK) >>> 0;
@@ -883,6 +944,50 @@ export class ExplorerHlePatches {
 			ctx.ret(0);
 			return 'return';
 		}
+		if (dwMessage > ABM_SETAUTOHIDEBAREX) {
+			return 'decline';
+		}
+
+		const shell = this.getHotShell();
+		if (shell !== null) {
+			const cbSize = ctx.readU32((pData + ABD32_CBSIZE) >>> 0);
+			const hwnd = ctx.readU32((pData + ABD32_HWND) >>> 0);
+			const callbackMessage = ctx.readU32((pData + ABD32_UCALLBACKMESSAGE) >>> 0);
+			const edge = ctx.readU32((pData + ABD32_UEDGE) >>> 0);
+			const rect = {
+				left: ctx.readU32((pData + ABD32_RC + 0) >>> 0) | 0,
+				top: ctx.readU32((pData + ABD32_RC + 4) >>> 0) | 0,
+				right: ctx.readU32((pData + ABD32_RC + 8) >>> 0) | 0,
+				bottom: ctx.readU32((pData + ABD32_RC + 12) >>> 0) | 0,
+			};
+			const lparam = cbSize >= ABD32_SIZE ? ctx.readU32((pData + ABD32_LPARAM) >>> 0) | 0 : 0;
+			const res = shell.appBarMessage(dwMessage, hwnd, edge, rect, callbackMessage, lparam);
+			if (res !== null) {
+				this.telemetry.rustWasmHits++;
+				if (dwMessage === ABM_GETTASKBARPOS) {
+					ctx.probe((pData + ABD32_UEDGE) >>> 0, 20, true);
+					ctx.writeU32((pData + ABD32_UEDGE) >>> 0, this.appBarEdge >>> 0);
+					ctx.writeU32((pData + ABD32_RC + 0) >>> 0, res.rect.left >>> 0);
+					ctx.writeU32((pData + ABD32_RC + 4) >>> 0, res.rect.top >>> 0);
+					ctx.writeU32((pData + ABD32_RC + 8) >>> 0, res.rect.right >>> 0);
+					ctx.writeU32((pData + ABD32_RC + 12) >>> 0, res.rect.bottom >>> 0);
+				} else if (dwMessage === ABM_QUERYPOS || dwMessage === ABM_SETPOS) {
+					ctx.probe((pData + ABD32_RC) >>> 0, 16, true);
+					ctx.writeU32((pData + ABD32_RC + 0) >>> 0, res.rect.left >>> 0);
+					ctx.writeU32((pData + ABD32_RC + 4) >>> 0, res.rect.top >>> 0);
+					ctx.writeU32((pData + ABD32_RC + 8) >>> 0, res.rect.right >>> 0);
+					ctx.writeU32((pData + ABD32_RC + 12) >>> 0, res.rect.bottom >>> 0);
+					if (dwMessage === ABM_SETPOS && edge <= ABE_BOTTOM) {
+						this.appBarEdge = edge;
+					}
+				} else if (dwMessage === ABM_SETSTATE && cbSize >= ABD32_SIZE) {
+					this.appBarState = (lparam >>> 0) & (ABS_AUTOHIDE | ABS_ALWAYSONTOP);
+				}
+				this.telemetry.shAppBarCalls++;
+				ctx.ret(res.result >>> 0);
+				return 'return';
+			}
+		}
 
 		switch (dwMessage) {
 			case ABM_GETSTATE:
@@ -988,6 +1093,17 @@ export class ExplorerHlePatches {
 			return 'return';
 		}
 		ctx.probe(pfEnabled, 4, true);
+		const dm = this.getHotDwm();
+		if (dm !== null) {
+			const enabled = dm.isCompositionEnabled();
+			if (enabled !== null) {
+				this.telemetry.rustWasmHits++;
+				ctx.writeU32(pfEnabled, enabled ? 1 : 0);
+				this.telemetry.dwmCompositionQueries++;
+				ctx.ret(S_OK);
+				return 'return';
+			}
+		}
 		ctx.writeU32(pfEnabled, this.dwmCompositionEnabled ? 1 : 0);
 		this.telemetry.dwmCompositionQueries++;
 		ctx.ret(S_OK);
@@ -1001,6 +1117,21 @@ export class ExplorerHlePatches {
 		if (hwnd === 0 || pMarInset === 0) {
 			ctx.ret(E_INVALIDARG);
 			return 'return';
+		}
+		const dm = this.getHotDwm();
+		if (dm !== null) {
+			const left = ctx.readU32(pMarInset) | 0;
+			const right = ctx.readU32((pMarInset + 4) >>> 0) | 0;
+			const top = ctx.readU32((pMarInset + 8) >>> 0) | 0;
+			const bottom = ctx.readU32((pMarInset + 12) >>> 0) | 0;
+			this.ensureHotDwmWindow(dm, hwnd);
+			const hr = dm.extendFrameIntoClientArea(hwnd, left, right, top, bottom);
+			if (hr !== null) {
+				this.telemetry.rustWasmHits++;
+				this.telemetry.dwmFrameExtends++;
+				ctx.ret(this.dwmCompositionEnabled ? (hr >>> 0) : S_OK);
+				return 'return';
+			}
 		}
 		this.telemetry.dwmFrameExtends++;
 		ctx.ret(S_OK);
@@ -1035,6 +1166,15 @@ export class ExplorerHlePatches {
 			this.dwmAttrs.clear();
 		}
 		this.dwmAttrs.set(`${hwnd >>> 0}:${dwAttribute >>> 0}`, raw);
+		const dm = this.getHotDwm();
+		if (dm !== null && cbAttribute === 4) {
+			const valU32 = (raw[0] | (raw[1] << 8) | (raw[2] << 16) | (raw[3] << 24)) >>> 0;
+			this.ensureHotDwmWindow(dm, hwnd);
+			const hr = dm.setWindowAttribute(hwnd, dwAttribute, valU32, HOT_DWM_ATTR_KIND.U32);
+			if (hr !== null) {
+				this.telemetry.rustWasmHits++;
+			}
+		}
 		this.telemetry.dwmWindowAttrSets++;
 		ctx.ret(S_OK);
 		return 'return';
@@ -1049,6 +1189,39 @@ export class ExplorerHlePatches {
 		if (hwnd === 0 || pvAttribute === 0 || cbAttribute === 0 || cbAttribute > DWM_MAX_ATTR_BYTES) {
 			ctx.ret(E_INVALIDARG);
 			return 'return';
+		}
+		const dm = this.getHotDwm();
+		if (dm !== null) {
+			this.ensureHotDwmWindow(dm, hwnd);
+			const res = dm.getWindowAttribute(hwnd, dwAttribute);
+			if (res !== null) {
+				this.telemetry.rustWasmHits++;
+				if (res.hr === 0 && res.attr !== null) {
+					if (res.attr.kind === 'rect' && cbAttribute >= 16) {
+						ctx.probe(pvAttribute, cbAttribute, true);
+						ctx.fillBytes(pvAttribute, 0, cbAttribute);
+						ctx.writeU32(pvAttribute, res.attr.value.left >>> 0);
+						ctx.writeU32((pvAttribute + 4) >>> 0, res.attr.value.top >>> 0);
+						ctx.writeU32((pvAttribute + 8) >>> 0, res.attr.value.right >>> 0);
+						ctx.writeU32((pvAttribute + 12) >>> 0, res.attr.value.bottom >>> 0);
+						this.telemetry.dwmWindowAttrGets++;
+						ctx.ret(S_OK);
+						return 'return';
+					}
+					if (
+						(res.attr.kind === 'bool' || res.attr.kind === 'u32' || res.attr.kind === 'color') &&
+						cbAttribute >= 4
+					) {
+						const outVal = res.attr.kind === 'bool' ? (res.attr.value ? 1 : 0) : (res.attr.value >>> 0);
+						ctx.probe(pvAttribute, cbAttribute, true);
+						ctx.fillBytes(pvAttribute, 0, cbAttribute);
+						ctx.writeU32(pvAttribute, outVal);
+						this.telemetry.dwmWindowAttrGets++;
+						ctx.ret(S_OK);
+						return 'return';
+					}
+				}
+			}
 		}
 		const cached = this.dwmAttrs.get(`${hwnd >>> 0}:${dwAttribute >>> 0}`);
 		if (cached !== undefined && cached.length === cbAttribute) {
@@ -1068,6 +1241,28 @@ export class ExplorerHlePatches {
 
 	private handleDwmDefWindowProc(ctx: GuestHleCallContext): GuestHleResult {
 		if (!this.fastExplorer) return 'decline';
+		const hwnd = ctx.argU32(0);
+		const msg = ctx.argU32(1);
+		const wparam = ctx.argU32(2);
+		const lparam = ctx.argU32(3) | 0;
+		const plResult = ctx.argU32(4);
+		const dm = this.getHotDwm();
+		if (dm !== null) {
+			if (hwnd !== 0) {
+				this.ensureHotDwmWindow(dm, hwnd);
+			}
+			const res = dm.defWindowProc(hwnd, msg, wparam, lparam);
+			if (res !== null) {
+				this.telemetry.rustWasmHits++;
+				if (res.handled && plResult !== 0) {
+					ctx.probe(plResult, 4, true);
+					ctx.writeU32(plResult, res.lresult >>> 0);
+				}
+				this.telemetry.dwmDefWindowProcCalls++;
+				ctx.ret(res.handled ? 1 : 0);
+				return 'return';
+			}
+		}
 		this.telemetry.dwmDefWindowProcCalls++;
 		ctx.ret(0);
 		return 'return';

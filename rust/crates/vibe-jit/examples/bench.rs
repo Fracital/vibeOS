@@ -40,10 +40,66 @@ fn progs(scale: u64) -> Vec<Prog> {
 	calls.extend_from_slice(&[0x48, 0xFF, 0xC9, 0x75, 0xF6]);
 	// 24: ud2 / 26: add rax,rcx / 29: ret
 	calls.extend_from_slice(&[0x0F, 0x0B, 0x48, 0x01, 0xC8, 0xC3]);
+
+	// polycalls: 3 distinct call sites to the same helper f (exercises RAS vs 1-entry IC thrashing)
+	//  0: mov rsp,0x9000000 / 7: mov rcx,n4 / 14: call f / 19: call f / 24: call f / 29: dec rcx / 32: jnz 14 / 34: ud2 / 36 (f): add rax,rcx / ret
+	let n4 = 5_000_000 / scale;
+	let mut polycalls = vec![0x48, 0xC7, 0xC4, 0x00, 0x00, 0x00, 0x09, 0x48, 0xC7, 0xC1];
+	polycalls.extend_from_slice(&(n4 as u32).to_le_bytes());
+	polycalls.extend_from_slice(&[
+		0xE8, 17, 0, 0, 0, // 14: call 36 (next 19)
+		0xE8, 12, 0, 0, 0, // 19: call 36 (next 24)
+		0xE8, 7, 0, 0, 0, // 24: call 36 (next 29)
+		0x48, 0xFF, 0xC9, // 29: dec rcx
+		0x75, 0xEC, // 32: jnz 14 (next 34, rel = -20)
+		0x0F, 0x0B, // 34: ud2
+		0x48, 0x01, 0xC8, 0xC3, // 36: add rax, rcx; ret
+	]);
+
+	// shlmul: hot hash/mix loop with dead flags on SHL, IMUL, SHR, INC before XOR/DEC/JNZ
+	let n5 = 50_000_000 / scale;
+	let mut shlmul = vec![
+		0x48, 0xC7, 0xC0, 0x01, 0x00, 0x00, 0x00, // mov rax, 1
+		0x48, 0xC7, 0xC2, 0xB3, 0x01, 0x00, 0x01, // mov rdx, 0x010001B3
+		0x48, 0xC7, 0xC1,
+	];
+	shlmul.extend_from_slice(&(n5 as u32).to_le_bytes());
+	let ls = shlmul.len();
+	shlmul.extend_from_slice(&[
+		0x48, 0xC1, 0xE0, 0x03, // shl rax, 3
+		0x48, 0x0F, 0xAF, 0xC2, // imul rax, rdx
+		0x48, 0xD1, 0xE8, // shr rax, 1
+		0x48, 0xFF, 0xC3, // inc rbx
+		0x48, 0x31, 0xD8, // xor rax, rbx
+		0x48, 0xFF, 0xC9, // dec rcx
+	]);
+	let rel = (ls as i64 - (shlmul.len() as i64 + 2)) as i8;
+	shlmul.extend_from_slice(&[0x75, rel as u8, 0x0F, 0x0B]);
+
+	// wcslen: repeated UTF-16 REPNE SCASW over 4096 wchars (8 KiB)
+	let n6 = 50_000 / scale;
+	let mut wcslen = vec![
+		0x48, 0xC7, 0xC3, // mov rbx, n6
+	];
+	wcslen.extend_from_slice(&(n6 as u32).to_le_bytes());
+	let ws = wcslen.len();
+	wcslen.extend_from_slice(&[
+		0x48, 0xC7, 0xC7, 0x00, 0x00, 0x01, 0x00, // mov rdi, 0x10000
+		0x48, 0xC7, 0xC1, 0x00, 0x10, 0x00, 0x00, // mov rcx, 4096
+		0x31, 0xC0, // xor eax, eax
+		0xF2, 0x66, 0xAF, // repne scasw
+		0x48, 0xFF, 0xCB, // dec rbx
+	]);
+	let wrel = (ws as i64 - (wcslen.len() as i64 + 2)) as i8;
+	wcslen.extend_from_slice(&[0x75, wrel as u8, 0x0F, 0x0B]);
+
 	vec![
 		Prog { name: "sumxor", code: sumxor, insns: 1 + 4 * n1 },
 		Prog { name: "memcpy", code: memcpy, insns: 3 + 6 * n2 },
 		Prog { name: "calls", code: calls, insns: 2 + 5 * n3 },
+		Prog { name: "polycalls", code: polycalls, insns: 2 + 11 * n4 },
+		Prog { name: "shlmul", code: shlmul, insns: 3 + 7 * n5 },
+		Prog { name: "wcslen", code: wcslen, insns: 1 + 6 * n6 },
 	]
 }
 

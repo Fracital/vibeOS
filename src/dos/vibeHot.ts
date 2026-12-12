@@ -441,6 +441,98 @@ export interface VibeHotExports {
 		workAreaOut: number,
 	) => number;
 	hot_explorer_start_toggle?: (handle: number, outBuf: number) => number;
+	// vibe-win UI/Shell hot engines (ui_shell_fast)
+	hot_uxtheme_draw_bg?: (
+		eraCode: number,
+		classPtr: number,
+		classLen: number,
+		partId: number,
+		stateId: number,
+		outPtr: number,
+		surfaceW: number,
+		surfaceH: number,
+		dstX: number,
+		dstY: number,
+		dstW: number,
+		dstH: number,
+		clipX: number,
+		clipY: number,
+		clipW: number,
+		clipH: number,
+	) => number;
+	hot_gdi_bitblt?: (
+		dstPtr: number,
+		dstW: number,
+		dstH: number,
+		dstX: number,
+		dstY: number,
+		width: number,
+		height: number,
+		srcPtr: number,
+		srcW: number,
+		srcH: number,
+		srcX: number,
+		srcY: number,
+		rop: number,
+		patternRgba: number,
+	) => number;
+	hot_gdi32_alpha_blend?: (
+		dstPtr: number,
+		dstW: number,
+		dstH: number,
+		dstX: number,
+		dstY: number,
+		dstRectW: number,
+		dstRectH: number,
+		srcPtr: number,
+		srcW: number,
+		srcH: number,
+		srcX: number,
+		srcY: number,
+		srcRectW: number,
+		srcRectH: number,
+		sourceConstantAlpha: number,
+		useSrcAlpha: number,
+	) => number;
+	hot_gdi_gradient_fill?: (
+		dstPtr: number,
+		dstW: number,
+		dstH: number,
+		verticesPtr: number,
+		vertexCount: number,
+		meshPtr: number,
+		meshCount: number,
+		mode: number,
+	) => number;
+	hot_shell_str_cmp_logical?: (
+		aPtr: number,
+		aLen: number,
+		bPtr: number,
+		bLen: number,
+	) => number;
+	hot_shell_path_match_spec?: (
+		filePtr: number,
+		fileLen: number,
+		specPtr: number,
+		specLen: number,
+	) => number;
+	hot_shell_format_byte_size?: (bytes: bigint) => number;
+	hot_user32_system_metrics_dpi?: (index: number, dpi: number) => number;
+	hot_comctl_listview_hittest?: (
+		view: number,
+		clientW: number,
+		clientH: number,
+		itemCount: number,
+		rowHeight: number,
+		headerHeight: number,
+		scrollX: number,
+		scrollY: number,
+		colWidthsPtr: number,
+		colCount: number,
+		ptX: number,
+		ptY: number,
+		outBuf: number,
+	) => number;
 }
 
 let cachedExports: VibeHotExports | null = null;

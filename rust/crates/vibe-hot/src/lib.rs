@@ -17,6 +17,7 @@ pub mod io;
 pub mod mip;
 pub mod nt_exec;
 pub mod shell_dwm;
+pub mod ui_shell_fast;
 pub mod win;
 
 thread_local! {

@@ -1,7 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 
-import {
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const {
 	ABD64_CBSIZE,
 	ABD64_LPARAM,
 	ABD64_RC,
@@ -53,7 +63,7 @@ import {
 	parsePe64Header,
 	resolvePe64Export,
 	resolvePe64Exports,
-} from './guestKernelHle64.ts';
+} = await import('./guestKernelHle64.ts');
 
 const PTE_P = 0x1n;
 const PTE_RW = 0x2n;

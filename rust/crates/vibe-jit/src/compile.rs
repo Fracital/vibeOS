@@ -27,6 +27,16 @@ pub const HELPER_PDEP_PEXT: u32 = 3;
 pub const HELPER_COMI: u32 = 4;
 pub const HELPER_REP_STOS: u32 = 5;
 pub const HELPER_REP_MOVS: u32 = 6;
+pub const HELPER_REP_SCAS: u32 = 7;
+pub const HELPER_REP_CMPS: u32 = 8;
+
+const F_CF: u8 = 1 << 0;
+const F_PF: u8 = 1 << 1;
+const F_AF: u8 = 1 << 2;
+const F_ZF: u8 = 1 << 3;
+const F_SF: u8 = 1 << 4;
+const F_OF: u8 = 1 << 5;
+const F_ALL: u8 = F_CF | F_PF | F_AF | F_ZF | F_SF | F_OF;
 
 const RAX: usize = 0;
 const RCX: usize = 1;
@@ -92,6 +102,11 @@ pub(crate) struct Plan {
 	/// general registers read or written by any instruction (bit per register number)
 	pub touched: u16,
 	pub written: u16,
+	/// arithmetic flags live after each instruction (bitmask of F_CF..F_OF)
+	pub live_after: Vec<u8>,
+	/// true for a self-loop whose body unconditionally overwrites all arithmetic flags
+	/// before any flag read or potentially faulting instruction
+	pub loop_flags_dead_at_entry: bool,
 }
 
 fn ip_mask(mode: u32) -> u64 {
@@ -374,7 +389,142 @@ pub(crate) fn plan(st: &JitState, opts: &Options) -> Option<Plan> {
 		}
 		ip = next;
 	}
-	Some(Plan { insns, start, self_loop, touched, written })
+	let mut live = F_ALL;
+	let mut live_after = vec![F_ALL; insns.len()];
+	for i in (0..insns.len()).rev() {
+		live_after[i] = live;
+		if insn_can_fault(&insns[i]) {
+			live = F_ALL;
+		} else {
+			let (r, w) = insn_flag_rw(&insns[i].ins);
+			live = (live & !w) | r;
+		}
+	}
+	let loop_flags_dead_at_entry = self_loop && live == 0;
+	Some(Plan { insns, start, self_loop, touched, written, live_after, loop_flags_dead_at_entry })
+}
+
+fn cc_flags(cc: ConditionCode) -> u8 {
+	use ConditionCode as C;
+	match cc {
+		C::o | C::no => F_OF,
+		C::b | C::ae => F_CF,
+		C::e | C::ne => F_ZF,
+		C::be | C::a => F_CF | F_ZF,
+		C::s | C::ns => F_SF,
+		C::p | C::np => F_PF,
+		C::l | C::ge => F_SF | F_OF,
+		C::le | C::g => F_ZF | F_SF | F_OF,
+		_ => F_ALL,
+	}
+}
+
+/// Conservative check: returns false only for pure register/immediate instructions that
+/// can never take a side exit (no memory access, no divide, no privilege/SSE/target checks).
+fn insn_can_fault(insn: &Insn) -> bool {
+	if insn.fault.is_some() {
+		return true;
+	}
+	let ins = &insn.ins;
+	use Mnemonic::*;
+	let m = ins.mnemonic();
+	if m == Lea {
+		return false;
+	}
+	for i in 0..ins.op_count() {
+		if ins.op_kind(i) == OpKind::Memory {
+			return true;
+		}
+	}
+	match m {
+		Mov => {
+			ins.op_count() == 2
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op1_kind() == OpKind::Register
+				&& (ins.op0_register() == Register::CR8
+					|| matches!(ins.op1_register(), Register::CR0 | Register::CR4 | Register::CR8))
+		}
+		Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc | Dec | Neg | Not | Movzx | Movsx | Movsxd | Xchg | Bswap | Cbw
+		| Cwde | Cdqe | Cwd | Cdq | Cqo | Clc | Stc | Cmc | Cld | Std | Lahf | Sahf | Cmova | Cmovae | Cmovb | Cmovbe | Cmove
+		| Cmovne | Cmovg | Cmovge | Cmovl | Cmovle | Cmovo | Cmovno | Cmovp | Cmovnp | Cmovs | Cmovns | Seta | Setae | Setb | Setbe
+		| Sete | Setne | Setg | Setge | Setl | Setle | Seto | Setno | Setp | Setnp | Sets | Setns | Nop | Endbr32 | Endbr64 | Lfence
+		| Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Reservednop | Pause | Rol | Ror | Shl | Sal | Shr
+		| Sar | Shld | Shrd | Imul | Mul | Bt | Bts | Btr | Btc | Bsf | Bsr | Tzcnt | Lzcnt | Popcnt | Xadd | Cmpxchg | Movbe | Salc
+		| Andn | Bextr | Blsi | Blsmsk | Blsr | Bzhi | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Adcx | Adox | Crc32 => false,
+		_ => true,
+	}
+}
+
+/// Returns `(flags_read, flags_unconditionally_written)` for arithmetic flags (F_CF..F_OF).
+fn insn_flag_rw(ins: &Instruction) -> (u8, u8) {
+	use Mnemonic::*;
+	match ins.mnemonic() {
+		Add | Sub | Cmp | And | Or | Xor | Test | Neg | Xadd | Cmpxchg | Andn | Bextr | Blsi | Blsmsk | Blsr | Bzhi | Popcnt | Imul
+		| Mul => (0, F_ALL),
+		Adc | Sbb => (F_CF, F_ALL),
+		Inc | Dec => (0, F_PF | F_AF | F_ZF | F_SF | F_OF),
+		Shl | Sal | Shr | Sar => {
+			if ins.op1_kind() == OpKind::Immediate8 {
+				let w = match ins.op0_kind() {
+					OpKind::Register => ins.op0_register().size() as u32 * 8,
+					_ => ins.memory_size().size() as u32 * 8,
+				};
+				let cmask = if w == 64 { 0x3F } else { 0x1F };
+				if (ins.immediate8() & cmask) != 0 {
+					return (0, F_ALL);
+				}
+			}
+			(0, 0)
+		}
+		Shld | Shrd => {
+			if ins.op2_kind() == OpKind::Immediate8 {
+				let w = match ins.op0_kind() {
+					OpKind::Register => ins.op0_register().size() as u32 * 8,
+					_ => ins.memory_size().size() as u32 * 8,
+				};
+				let cmask = if w == 64 { 0x3F } else { 0x1F };
+				if (ins.immediate8() & cmask) != 0 {
+					return (0, F_ALL);
+				}
+			}
+			(0, 0)
+		}
+		Rol | Ror => {
+			if ins.op1_kind() == OpKind::Immediate8 {
+				let w = match ins.op0_kind() {
+					OpKind::Register => ins.op0_register().size() as u32 * 8,
+					_ => ins.memory_size().size() as u32 * 8,
+				};
+				let cmask = if w == 64 { 0x3F } else { 0x1F };
+				if (ins.immediate8() & cmask) != 0 {
+					return (0, F_CF | F_OF);
+				}
+			}
+			(0, 0)
+		}
+		Clc | Stc => (0, F_CF),
+		Cmc => (F_CF, F_CF),
+		Bt | Bts | Btr | Btc => (0, F_CF),
+		Bsf | Bsr => (0, F_ZF),
+		Tzcnt | Lzcnt => (0, F_CF | F_ZF),
+		Adcx => (F_CF, F_CF),
+		Adox => (F_OF, F_OF),
+		Salc => (F_CF, 0),
+		Sahf => (0, F_CF | F_PF | F_AF | F_ZF | F_SF),
+		Lahf | Pushf | Pushfd | Pushfq => (F_ALL, 0),
+		Popf | Popfd | Popfq => (0, F_ALL),
+		Cmova | Cmovae | Cmovb | Cmovbe | Cmove | Cmovne | Cmovg | Cmovge | Cmovl | Cmovle | Cmovo | Cmovno | Cmovp | Cmovnp | Cmovs
+		| Cmovns | Seta | Setae | Setb | Setbe | Sete | Setne | Setg | Setge | Setl | Setle | Seto | Setno | Setp | Setnp | Sets
+		| Setns | Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg => {
+			(cc_flags(ins.condition_code()), 0)
+		}
+		Loope | Loopne => (F_ZF, 0),
+		Loop | Jcxz | Jecxz | Jrcxz | Jmp | Call | Ret | Mov | Movzx | Movsx | Movsxd | Lea | Xchg | Bswap | Not | Cbw | Cwde | Cdqe
+		| Cwd | Cdq | Cqo | Cld | Std | Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1
+		| Prefetcht2 | Reservednop | Pause | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Crc32 | Movbe | Push | Pop | Pusha
+		| Pushad | Popa | Popad | Leave => (0, 0),
+		_ => (F_ALL, 0),
+	}
 }
 
 // ---- translation ------------------------------------------------------------------
@@ -478,6 +628,9 @@ const OFF_MXCSR_MASK: i32 = offset_of!(JitState, mxcsr_mask) as i32;
 const fn off_xmm(i: usize) -> i32 {
 	(offset_of!(JitState, xmm) + i * 16) as i32
 }
+const OFF_RAS_RIP: i32 = offset_of!(JitState, ras_rip) as i32;
+const OFF_RAS_SLOT: i32 = offset_of!(JitState, ras_slot) as i32;
+const OFF_RAS_TOP: i32 = offset_of!(JitState, ras_top) as i32;
 
 fn mf() -> MemFlagsData {
 	MemFlagsData::trusted()
@@ -584,7 +737,7 @@ pub(crate) fn translate(
 	}
 	let v = b.ins().load(types::I64, mf(), stv, OFF_RFLAGS);
 	b.def_var(rflags, v);
-	if plan.self_loop {
+	if plan.self_loop && !plan.loop_flags_dead_at_entry {
 		let lop = b.ins().uload32(mf(), stv, OFF_LOP);
 		let lw = b.ins().uload32(mf(), stv, OFF_LW);
 		b.def_var(lazy[0], lop);
@@ -769,7 +922,7 @@ impl Tr<'_, '_> {
 				self.b.ins().store(mf(), p.aux, self.st, OFF_LAUX);
 			}
 			Flags::Dynamic => {
-				if self.plan.self_loop {
+				if self.plan.self_loop && !self.plan.loop_flags_dead_at_entry {
 					self.store_lazy_vars();
 				}
 			}
@@ -895,9 +1048,117 @@ impl Tr<'_, '_> {
 		self.b.ins().call_indirect(self.probe_sig, f, &[ctx, l]);
 	}
 
+	/// Pushes `(ret_rip, ret_slot)` onto the return address stack for CALL/RET direct chaining.
+	fn push_ras(&mut self, ret: Value, size: u64) {
+		if !self.opts.link || size * 8 != self.mode as u64 {
+			return;
+		}
+		if self.opts.machine && self.lin_page(self.next) != self.lin_page(self.plan.start) {
+			return;
+		}
+		let ret_sa = self.sym(RELOC_SLOT, self.slots.len() as u32);
+		self.slots.push(Some(self.next));
+		let top = self.b.ins().uload32(mf(), self.st, OFF_RAS_TOP);
+		let next_top = self.b.ins().iadd_imm_s(top, 1);
+		let next_top = self.b.ins().band_imm_s(next_top, 15);
+		let next_top32 = self.b.ins().ireduce(types::I32, next_top);
+		self.b.ins().store(mf(), next_top32, self.st, OFF_RAS_TOP);
+		let off = self.b.ins().ishl_imm_s(next_top, 3);
+		let rip_base = self.b.ins().iadd_imm_s(self.st, OFF_RAS_RIP as i64);
+		let rip_ptr = self.b.ins().iadd(rip_base, off);
+		self.b.ins().store(mf(), ret, rip_ptr, 0);
+		let slot_base = self.b.ins().iadd_imm_s(self.st, OFF_RAS_SLOT as i64);
+		let slot_ptr = self.b.ins().iadd(slot_base, off);
+		self.b.ins().store(mf(), ret_sa, slot_ptr, 0);
+	}
+
+	/// Ends a RET block: checks the return address stack first (works in both flat and machine
+	/// modes, including cross-page returns), falling back to the inline cache or dispatcher.
+	fn exit_ret(&mut self, target: Value) {
+		if !self.opts.link {
+			self.exit_to(target, None);
+			return;
+		}
+		self.store_state(target);
+		let zero = self.b.ins().iconst(types::I32, 0);
+		let top = self.b.ins().uload32(mf(), self.st, OFF_RAS_TOP);
+		let off = self.b.ins().ishl_imm_s(top, 3);
+		let slot_base = self.b.ins().iadd_imm_s(self.st, OFF_RAS_SLOT as i64);
+		let slot_ptr = self.b.ins().iadd(slot_base, off);
+		let pred_slot = self.b.ins().load(types::I64, mf(), slot_ptr, 0);
+		let rip_base = self.b.ins().iadd_imm_s(self.st, OFF_RAS_RIP as i64);
+		let rip_ptr = self.b.ins().iadd(rip_base, off);
+		let pred_rip = self.b.ins().load(types::I64, mf(), rip_ptr, 0);
+		let has_slot = self.b.ins().icmp_imm_s(IntCC::NotEqual, pred_slot, 0);
+		let rip_eq = self.b.ins().icmp(IntCC::Equal, pred_rip, target);
+		let hit = self.b.ins().band(has_slot, rip_eq);
+		let ras_hit = self.b.create_block();
+		let ras_miss = self.b.create_block();
+		self.b.ins().brif(hit, ras_hit, &[], ras_miss, &[]);
+		self.b.switch_to_block(ras_hit);
+		// Pop the RAS entry so underflow cannot reuse it.
+		let z64 = self.c(0);
+		self.b.ins().store(mf(), z64, slot_ptr, 0);
+		let prev_top = self.b.ins().iadd_imm_s(top, -1);
+		let prev_top = self.b.ins().band_imm_s(prev_top, 15);
+		let prev_top32 = self.b.ins().ireduce(types::I32, prev_top);
+		self.b.ins().store(mf(), prev_top32, self.st, OFF_RAS_TOP);
+		let f = self.b.ins().load(types::I64, MemFlagsData::trusted(), pred_slot, 0);
+		let bv = self.b.use_var(self.budget);
+		let need = self.b.ins().load(types::I64, MemFlagsData::trusted(), pred_slot, OFF_SLOT_LEN);
+		let has_budget = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, need);
+		let linked = self.b.ins().icmp_imm_s(IntCC::NotEqual, f, 0);
+		let go = self.b.ins().band(has_budget, linked);
+		let chain = self.b.create_block();
+		let ret_disp = self.b.create_block();
+		self.b.ins().brif(go, chain, &[], ret_disp, &[]);
+		self.b.switch_to_block(chain);
+		self.b.ins().return_call_indirect(self.tail_sig, f, &[self.st]);
+		self.b.switch_to_block(ret_disp);
+		self.b.ins().return_(&[zero]);
+
+		self.b.switch_to_block(ras_miss);
+		if self.opts.machine {
+			self.b.ins().return_(&[zero]);
+			return;
+		}
+		// Flat/non-machine fallback: inline cache on miss.
+		let sa = self.sym(RELOC_SLOT, self.slots.len() as u32);
+		self.slots.push(None);
+		let ic_f = self.b.ins().load(types::I64, MemFlagsData::trusted(), sa, 0);
+		let ic_need = self.b.ins().load(types::I64, MemFlagsData::trusted(), sa, OFF_SLOT_LEN);
+		let ic_has_budget = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, ic_need);
+		let ic_linked = self.b.ins().icmp_imm_s(IntCC::NotEqual, ic_f, 0);
+		let ic_crip = self.b.ins().load(types::I64, MemFlagsData::trusted(), sa, OFF_SLOT_RIP);
+		let ic_hit = self.b.ins().icmp(IntCC::Equal, ic_crip, target);
+		let ic_go = self.b.ins().band(ic_has_budget, ic_linked);
+		let ic_go = self.b.ins().band(ic_go, ic_hit);
+		let ic_chain = self.b.create_block();
+		let ic_miss = self.b.create_block();
+		self.b.ins().brif(ic_go, ic_chain, &[], ic_miss, &[]);
+		self.b.switch_to_block(ic_chain);
+		self.b.ins().return_call_indirect(self.tail_sig, ic_f, &[self.st]);
+		self.b.switch_to_block(ic_miss);
+		self.b.ins().store(MemFlagsData::trusted(), sa, self.st, OFF_IC_SLOT);
+		self.b.ins().return_(&[zero]);
+	}
+
 	/// The branch back to the block start: loop while budget lasts.
 	fn back_edge(&mut self) {
 		let h = self.header.unwrap();
+		let bv = self.b.use_var(self.budget);
+		let more = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, bv, self.plan.insns.len() as i64);
+		let out = self.b.create_block();
+		if self.plan.loop_flags_dead_at_entry {
+			// The loop body unconditionally overwrites all arithmetic flags before any read or
+			// fault, so lazy variables are dead on the back-edge; on budget exit we store the
+			// current pending flags directly.
+			self.b.ins().brif(more, h, &[], out, &[]);
+			self.b.switch_to_block(out);
+			let s = self.c(self.plan.start);
+			self.exit_to(s, None);
+			return;
+		}
 		// the header expects the flags in the state's form: put a pending record in the
 		// lazy variables
 		match self.flags {
@@ -918,9 +1179,6 @@ impl Tr<'_, '_> {
 			Flags::Dynamic => {}
 		}
 		self.flags = Flags::Dynamic;
-		let bv = self.b.use_var(self.budget);
-		let more = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, bv, self.plan.insns.len() as i64);
-		let out = self.b.create_block();
 		self.b.ins().brif(more, h, &[], out, &[]);
 		self.b.switch_to_block(out);
 		let s = self.c(self.plan.start);
@@ -1349,14 +1607,14 @@ impl Tr<'_, '_> {
 			Flags::Dynamic => {
 				let rf = self.b.use_var(self.rflags);
 				self.b.ins().store(mf(), rf, self.st, OFF_RFLAGS);
-				if self.plan.self_loop {
+				if self.plan.self_loop && !self.plan.loop_flags_dead_at_entry {
 					self.store_lazy_vars();
 				}
 				let f = self.sym(RELOC_HELPER, HELPER_MATERIALIZE);
 				self.b.ins().call_indirect(self.helper_sig, f, &[self.st]);
 				let rf = self.b.ins().load(types::I64, mf(), self.st, OFF_RFLAGS);
 				self.b.def_var(self.rflags, rf);
-				if self.plan.self_loop {
+				if self.plan.self_loop && !self.plan.loop_flags_dead_at_entry {
 					let z = self.c(0);
 					self.b.def_var(self.lazy[0], z);
 				}
@@ -1459,8 +1717,10 @@ impl Tr<'_, '_> {
 				None => self.write_op(0, r),
 			}
 		}
-		self.materialize();
-		self.set_flag_bits(CF, cf);
+		if self.plan.live_after[self.idx] & F_CF != 0 {
+			self.materialize();
+			self.set_flag_bits(CF, cf);
+		}
 	}
 
 	fn shift_double(&mut self) {
@@ -1543,6 +1803,11 @@ impl Tr<'_, '_> {
 				(r, self.b.ins().band_imm_s(cfv, 1))
 			}
 		};
+		let live = self.plan.live_after[self.idx];
+		if static_cnt.is_some() && live == 0 {
+			self.write_op(0, r);
+			return;
+		}
 		let x = self.b.ins().bxor(r, d);
 		let of = self.bit(x, w - 1);
 		let (pf, zf, sf) = (self.pf_of(r), self.zf_of(r), self.sf_of(r, w));
@@ -1599,8 +1864,10 @@ impl Tr<'_, '_> {
 		let pos = self.c(size);
 		let neg = self.c(size.wrapping_neg());
 		let step = self.b.ins().select(df, neg, pos);
-		// Bulk page-chunk fast path for forward REP STOS / REP MOVS when count >= 4.
-		if rep && matches!(m, Stosb | Stosw | Stosd | Stosq | Movsb | Movsw | Movsd | Movsq) {
+		// Bulk page-chunk fast path for forward REP STOS / REP MOVS / REPE|REPNE SCAS / CMPS when count >= 4.
+		let bulk_stos_movs = rep && matches!(m, Stosb | Stosw | Stosd | Stosq | Movsb | Movsw | Movsd | Movsq);
+		let bulk_scas_cmps = (f3 ^ f2) && matches!(m, Scasb | Scasw | Scasd | Scasq | Cmpsb | Cmpsw | Cmpsd | Cmpsq);
+		if bulk_stos_movs || bulk_scas_cmps {
 			let cx = self.gget(RCX, a);
 			let fwd = self.b.ins().icmp_imm_s(IntCC::Equal, df, 0);
 			let big = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, cx, 4);
@@ -1616,16 +1883,33 @@ impl Tr<'_, '_> {
 				let f = self.sym(RELOC_HELPER, HELPER_REP_STOS);
 				let call = self.b.ins().call_indirect(self.rep_sig, f, &[self.st, di, cx, val, cfg]);
 				self.b.inst_results(call)[0]
-			} else {
+			} else if matches!(m, Movsb | Movsw | Movsd | Movsq) {
 				let si = self.gget(RSI, a);
 				let di = self.gget(RDI, a);
 				let cfg = self.b.ins().iconst(types::I32, (size | ((a as u64) << 8) | ((src_seg as u64) << 16)) as i64);
 				let f = self.sym(RELOC_HELPER, HELPER_REP_MOVS);
 				let call = self.b.ins().call_indirect(self.rep_sig, f, &[self.st, si, di, cx, cfg]);
 				self.b.inst_results(call)[0]
+			} else if matches!(m, Scasb | Scasw | Scasd | Scasq) {
+				let di = self.gget(RDI, a);
+				let val = self.gget(RAX, bits);
+				let cfg = self.b.ins().iconst(types::I32, (size | ((a as u64) << 8) | ((f3 as u64) << 16)) as i64);
+				let f = self.sym(RELOC_HELPER, HELPER_REP_SCAS);
+				let call = self.b.ins().call_indirect(self.rep_sig, f, &[self.st, di, cx, val, cfg]);
+				self.b.inst_results(call)[0]
+			} else {
+				let si = self.gget(RSI, a);
+				let di = self.gget(RDI, a);
+				let cfg = self.b.ins().iconst(
+					types::I32,
+					(size | ((a as u64) << 8) | ((src_seg as u64) << 16) | ((f3 as u64) << 24)) as i64,
+				);
+				let f = self.sym(RELOC_HELPER, HELPER_REP_CMPS);
+				let call = self.b.ins().call_indirect(self.rep_sig, f, &[self.st, si, di, cx, cfg]);
+				self.b.inst_results(call)[0]
 			};
 			let delta = if size == 1 { done_elems } else { self.b.ins().ishl_imm_s(done_elems, size.trailing_zeros() as i64) };
-			if matches!(m, Movsb | Movsw | Movsd | Movsq) {
+			if matches!(m, Movsb | Movsw | Movsd | Movsq | Cmpsb | Cmpsw | Cmpsd | Cmpsq) {
 				let si = self.gget(RSI, a);
 				let nsi = self.b.ins().iadd(si, delta);
 				self.gset(RSI, a, nsi);
@@ -1709,14 +1993,11 @@ impl Tr<'_, '_> {
 			if compares {
 				let rf = self.b.use_var(self.rflags);
 				let zf = self.bit(rf, 6);
-				let stop3 = self.b.ins().icmp_imm_s(IntCC::Equal, zf, 0);
-				let stop2 = self.b.ins().icmp_imm_s(IntCC::NotEqual, zf, 0);
-				let f3v = self.b.ins().iconst(types::I8, f3 as i64);
-				let f2v = self.b.ins().iconst(types::I8, f2 as i64);
-				let s3 = self.b.ins().band(stop3, f3v);
-				let s2 = self.b.ins().band(stop2, f2v);
-				let stop = self.b.ins().bor(s3, s2);
-				let go = self.b.ins().bxor_imm_s(stop, 1);
+				let go = match (f3, f2) {
+					(true, false) => self.b.ins().icmp_imm_s(IntCC::NotEqual, zf, 0),
+					(false, true) => self.b.ins().icmp_imm_s(IntCC::Equal, zf, 0),
+					_ => self.b.ins().iconst(types::I8, 0),
+				};
 				more = self.b.ins().band(more, go);
 			}
 			self.b.ins().brif(more, head, &[], done, &[]);
@@ -1931,7 +2212,10 @@ impl Tr<'_, '_> {
 			Bsf | Bsr => {
 				let w = self.op_bits(0);
 				let src = self.read_op(1);
-				self.materialize();
+				let need_zf = self.plan.live_after[self.idx] & F_ZF != 0;
+				if need_zf {
+					self.materialize();
+				}
 				let z = self.b.ins().icmp_imm_s(IntCC::Equal, src, 0);
 				let r = if m == Bsf {
 					self.b.ins().ctz(src)
@@ -1948,8 +2232,10 @@ impl Tr<'_, '_> {
 				let keep = self.b.ins().select(z, full_old, full_new);
 				self.b.def_var(self.regs[reg_loc(ins.op_register(0)).0], keep);
 				let _ = (old, w);
-				let zf = self.b2i(z);
-				self.set_flag_bits(ZF, zf);
+				if need_zf {
+					let zf = self.b2i(z);
+					self.set_flag_bits(ZF, zf);
+				}
 			}
 			Tzcnt | Lzcnt | Popcnt => {
 				let w = self.op_bits(0);
@@ -1966,11 +2252,15 @@ impl Tr<'_, '_> {
 					_ => self.b.ins().popcnt(src),
 				};
 				self.write_op(0, r);
-				let sz = self.zf_of(src);
+				let live = self.plan.live_after[self.idx];
 				if m == Popcnt {
-					let zs = self.b.ins().ishl_imm_s(sz, 6);
-					self.set_arith(zs);
-				} else {
+					if live != 0 {
+						let sz = self.zf_of(src);
+						let zs = self.b.ins().ishl_imm_s(sz, 6);
+						self.set_arith(zs);
+					}
+				} else if live & (F_CF | F_ZF) != 0 {
+					let sz = self.zf_of(src);
 					let rz = self.zf_of(r);
 					self.materialize();
 					self.set_flag_bits(CF, sz);
@@ -2203,6 +2493,7 @@ impl Tr<'_, '_> {
 					}
 					let sp = self.push_val(ret, size);
 					self.commit_sp(sp);
+					self.push_ras(ret, size);
 					let tv = self.c(t);
 					self.exit_to(tv, Some(t));
 				} else {
@@ -2210,6 +2501,7 @@ impl Tr<'_, '_> {
 					self.check_target(t);
 					let sp = self.push_val(ret, size);
 					self.commit_sp(sp);
+					self.push_ras(ret, size);
 					self.exit_to(t, None);
 				}
 				return true;
@@ -2231,7 +2523,7 @@ impl Tr<'_, '_> {
 					sp
 				};
 				self.commit_sp(sp);
-				self.exit_to(t, None);
+				self.exit_ret(t);
 				return true;
 			}
 			Push => {
@@ -2357,7 +2649,7 @@ impl Tr<'_, '_> {
 		let a = self.read_op(0);
 		match m {
 			Inc | Dec => {
-				let cf = self.flag(CF);
+				let cf = if self.plan.live_after[self.idx] & F_CF == 0 { self.c(0) } else { self.flag(CF) };
 				let one = self.c(1);
 				let raw = if m == Inc { self.b.ins().iadd_imm_s(a, 1) } else { self.b.ins().iadd_imm_s(a, -1) };
 				let res = if w < 64 { self.b.ins().band_imm_s(raw, mask(w) as i64) } else { raw };
@@ -2403,6 +2695,41 @@ impl Tr<'_, '_> {
 				self.b.ins().band_imm_s(c, cmask as i64)
 			}
 		};
+		let live = self.plan.live_after[self.idx];
+		let dead_flags = static_cnt.is_some() && if matches!(m, Rol | Ror) { live & (F_CF | F_OF) == 0 } else { live == 0 };
+		if dead_flags {
+			let mk = mask(w);
+			let wv = self.c(w as u64);
+			let r = match m {
+				Rol | Ror => {
+					let c = self.b.ins().band_imm_s(cnt, (w - 1) as i64);
+					if w == 64 {
+						if m == Rol { self.b.ins().rotl(v, c) } else { self.b.ins().rotr(v, c) }
+					} else {
+						let back = self.b.ins().isub(wv, c);
+						let (x, y) = if m == Rol {
+							(self.b.ins().ishl(v, c), self.b.ins().ushr(v, back))
+						} else {
+							(self.b.ins().ushr(v, c), self.b.ins().ishl(v, back))
+						};
+						let r = self.b.ins().bor(x, y);
+						self.b.ins().band_imm_s(r, mk as i64)
+					}
+				}
+				Shl | Sal => {
+					let r0 = self.b.ins().ishl(v, cnt);
+					self.b.ins().band_imm_s(r0, mk as i64)
+				}
+				Shr => self.b.ins().ushr(v, cnt),
+				_ => {
+					let sv = self.sext(v, w);
+					let r = self.b.ins().sshr(sv, cnt);
+					self.b.ins().band_imm_s(r, mk as i64)
+				}
+			};
+			self.write_op(0, r);
+			return;
+		}
 		// old flags are needed for ROL/ROR (CF/OF only) and for a zero count from CL
 		if matches!(m, Rol | Ror) || static_cnt.is_none() {
 			self.materialize();
@@ -2517,6 +2844,7 @@ impl Tr<'_, '_> {
 	fn mul(&mut self) {
 		let ins = self.ins;
 		let signed = ins.mnemonic() == Mnemonic::Imul;
+		let live = self.plan.live_after[self.idx];
 		if signed && ins.op_count() > 1 {
 			let w = self.op_bits(0);
 			let (a, b) = if ins.op_count() == 2 {
@@ -2526,6 +2854,12 @@ impl Tr<'_, '_> {
 				let b = self.c(ins.immediate(2) & mask(w));
 				(a, b)
 			};
+			if live == 0 {
+				let p = self.b.ins().imul(a, b);
+				let r = if w < 64 { self.b.ins().band_imm_s(p, mask(w) as i64) } else { p };
+				self.write_op(0, r);
+				return;
+			}
 			let (r, ov) = self.smul(a, b, w);
 			self.write_op(0, r);
 			let (pf, zf, sf) = (self.pf_of(r), self.zf_of(r), self.sf_of(r, w));
@@ -2570,10 +2904,12 @@ impl Tr<'_, '_> {
 			self.gset(RAX, w, lo);
 			self.gset(RDX, w, hi);
 		}
-		let (pf, zf, sf) = (self.pf_of(lo), self.zf_of(lo), self.sf_of(lo, w));
-		let z = self.c(0);
-		let f = self.pack(ov, pf, z, zf, sf, ov);
-		self.set_arith(f);
+		if live != 0 {
+			let (pf, zf, sf) = (self.pf_of(lo), self.zf_of(lo), self.sf_of(lo, w));
+			let z = self.c(0);
+			let f = self.pack(ov, pf, z, zf, sf, ov);
+			self.set_arith(f);
+		}
 	}
 
 	/// Signed w-bit multiply: (low w bits, overflow 0/1).
@@ -2752,9 +3088,11 @@ impl Tr<'_, '_> {
 				let r = self.b.ins().band(shifted, lm);
 				let r = if w < 64 { self.b.ins().band_imm_s(r, mk as i64) } else { r };
 				self.write_op(0, r);
-				let zf = self.zf_of(r);
-				let f = self.b.ins().ishl_imm_s(zf, 6);
-				self.set_arith(f);
+				if self.plan.live_after[self.idx] != 0 {
+					let zf = self.zf_of(r);
+					let f = self.b.ins().ishl_imm_s(zf, 6);
+					self.set_arith(f);
+				}
 			}
 			Blsi | Blsmsk | Blsr => {
 				let s = self.read_op(1);
@@ -2774,16 +3112,18 @@ impl Tr<'_, '_> {
 				};
 				let r = if w < 64 { self.b.ins().band_imm_s(r, mk as i64) } else { r };
 				self.write_op(0, r);
-				let cf_c = if m == Blsi {
-					self.b.ins().icmp_imm_s(IntCC::NotEqual, s, 0)
-				} else {
-					self.b.ins().icmp_imm_s(IntCC::Equal, s, 0)
-				};
-				let cf = self.b2i(cf_c);
-				let zf = self.zf_of(r);
-				let sf = self.sf_of(r, w);
-				let f = self.pack(cf, z, z, zf, sf, z);
-				self.set_arith(f);
+				if self.plan.live_after[self.idx] != 0 {
+					let cf_c = if m == Blsi {
+						self.b.ins().icmp_imm_s(IntCC::NotEqual, s, 0)
+					} else {
+						self.b.ins().icmp_imm_s(IntCC::Equal, s, 0)
+					};
+					let cf = self.b2i(cf_c);
+					let zf = self.zf_of(r);
+					let sf = self.sf_of(r, w);
+					let f = self.pack(cf, z, z, zf, sf, z);
+					self.set_arith(f);
+				}
 			}
 			Bzhi => {
 				let s = self.read_op(1);
@@ -2795,12 +3135,14 @@ impl Tr<'_, '_> {
 				let m = self.b.ins().iadd_imm_s(sh, -1);
 				let masked = self.b.ins().band(s, m);
 				let r = self.b.ins().select(lt, masked, s);
-				let cf = self.b.ins().select(lt, z, one);
 				self.write_op(0, r);
-				let zf = self.zf_of(r);
-				let sf = self.sf_of(r, w);
-				let f = self.pack(cf, z, z, zf, sf, z);
-				self.set_arith(f);
+				if self.plan.live_after[self.idx] != 0 {
+					let cf = self.b.ins().select(lt, z, one);
+					let zf = self.zf_of(r);
+					let sf = self.sf_of(r, w);
+					let f = self.pack(cf, z, z, zf, sf, z);
+					self.set_arith(f);
+				}
 			}
 			Mulx => {
 				let s = self.read_op(2);

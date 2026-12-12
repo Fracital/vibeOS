@@ -5,6 +5,14 @@
 // patches guest function prologues with a 2-byte trap opcode (default 0x0F 0x0B) and dispatches
 // fast-path host handlers for hot Windows 11 boot and shell routines.
 
+import {
+	HOT_DWM_API_EDITION,
+	HOT_DWM_ATTR_KIND,
+	HOT_EXPLORER_EDITION,
+	HotDwmDesktopManager,
+	HotExplorerShell,
+} from '../nt/x86hle/vibeHotBridges';
+
 const MASK64 = 0xFFFFFFFFFFFFFFFFn;
 const CANONICAL_HIGH_MASK = 0xFFFF800000000000n;
 const PTE_PRESENT = 0x1n;
@@ -750,6 +758,7 @@ export interface Hle64Telemetry {
 	readonly totalDeclines: number;
 	readonly totalRetries: number;
 	readonly totalSavedUs: number;
+	readonly rustWasmHits: number;
 	readonly perTrap: Record<string, Hle64TrapStats>;
 }
 
@@ -794,6 +803,7 @@ export class GuestKernelHle64 {
 	private qpcCounter: bigint;
 	private activeTrapCount = 0;
 	private balloonsBlocked = 0;
+	private rustWasmHits = 0;
 	private appBarState = BigInt(ABS64_ALWAYSONTOP);
 	private appBarEdge = ABE64_BOTTOM;
 	private appBarRect: [number, number, number, number] = [0, 728, 1024, 768];
@@ -801,6 +811,9 @@ export class GuestKernelHle64 {
 	private readonly trapsByVa = new Map<bigint, InstalledTrap64>();
 	private readonly debugLog: DebugPrintRecord64[] = [];
 	private readonly dwmAttrs = new Map<string, Uint8Array>();
+	private hotDwm: HotDwmDesktopManager | null = null;
+	private hotShell: HotExplorerShell | null = null;
+	private readonly hotDwmWindows = new Set<bigint>();
 
 	constructor(phys: GuestPhysMemory64, options: GuestKernelHle64Options = {}) {
 		this.phys = phys;
@@ -844,15 +857,53 @@ export class GuestKernelHle64 {
 		return this.balloonsBlocked;
 	}
 
+	private getHotDwm(): HotDwmDesktopManager | null {
+		if (this.hotDwm !== null) return this.hotDwm;
+		const dm = HotDwmDesktopManager.create(HOT_DWM_API_EDITION.Windows7, 1920, 1080);
+		if (dm === null) return null;
+		dm.enableComposition(this.dwmCompositionEnabled ? 1 : 0);
+		this.hotDwm = dm;
+		return dm;
+	}
+
+	private ensureHotDwmWindow(dm: HotDwmDesktopManager, hwnd: bigint): void {
+		const key = hwnd & MASK64;
+		if (key === 0n || this.hotDwmWindows.has(key)) return;
+		dm.registerWindow(key, 0, 0, 800, 600, 0);
+		this.hotDwmWindows.add(key);
+	}
+
+	private getHotShell(): HotExplorerShell | null {
+		if (this.hotShell !== null) return this.hotShell;
+		const shell = HotExplorerShell.create(HOT_EXPLORER_EDITION.Win11, 1920, 1080, 96);
+		if (shell === null) return null;
+		this.hotShell = shell;
+		return shell;
+	}
+
+	private destroyHotBridges(): void {
+		if (this.hotDwm !== null) {
+			this.hotDwm.destroy();
+			this.hotDwm = null;
+		}
+		if (this.hotShell !== null) {
+			this.hotShell.destroy();
+			this.hotShell = null;
+		}
+		this.hotDwmWindows.clear();
+	}
+
 	onReset(): void {
 		this.trapsByVa.clear();
 		this.activeTrapCount = 0;
 		this.debugLog.length = 0;
 		this.dwmAttrs.clear();
+		this.destroyHotBridges();
 		this.shellHookWindows.clear();
 		this.taskmanWindow = 0n;
 		this.progmanWindow = 0n;
 		this.balloonsBlocked = 0;
+		this.rustWasmHits = 0;
 		this.appBarState = BigInt(ABS64_ALWAYSONTOP);
 		this.appBarEdge = ABE64_BOTTOM;
 		this.appBarRect = [0, 728, 1024, 768];
@@ -863,10 +914,12 @@ export class GuestKernelHle64 {
 		this.activeTrapCount = 0;
 		this.debugLog.length = 0;
 		this.dwmAttrs.clear();
+		this.destroyHotBridges();
 		this.shellHookWindows.clear();
 		this.taskmanWindow = 0n;
 		this.progmanWindow = 0n;
 		this.balloonsBlocked = 0;
+		this.rustWasmHits = 0;
 		this.appBarState = BigInt(ABS64_ALWAYSONTOP);
 		this.appBarEdge = ABE64_BOTTOM;
 		this.appBarRect = [0, 728, 1024, 768];
@@ -1034,7 +1087,16 @@ export class GuestKernelHle64 {
 			if (pfEnabled === null || pfEnabled === 0n) {
 				return { kind: 'return', value: E_INVALIDARG_64 };
 			}
-			if (!ctx.mem.writeU32(pfEnabled, this.dwmCompositionEnabled ? 1 : 0, { write: true })) {
+			let enabled = this.dwmCompositionEnabled;
+			const dm = this.getHotDwm();
+			if (dm !== null) {
+				const hotEnabled = dm.isCompositionEnabled();
+				if (hotEnabled !== null) {
+					this.rustWasmHits += 1;
+					enabled = hotEnabled;
+				}
+			}
+			if (!ctx.mem.writeU32(pfEnabled, enabled ? 1 : 0, { write: true })) {
 				return { kind: 'decline' };
 			}
 			ctx.recordSavedUs(20);
@@ -1046,6 +1108,24 @@ export class GuestKernelHle64 {
 			const pMarInset = ctx.readArg(1) ?? 0n;
 			if (hwnd === 0n || pMarInset === 0n) {
 				return { kind: 'return', value: E_INVALIDARG_64 };
+			}
+			const dm = this.getHotDwm();
+			if (dm !== null) {
+				const raw = ctx.mem.readBytes(pMarInset, 16);
+				if (raw !== null) {
+					const dv = new DataView(raw.buffer, raw.byteOffset, 16);
+					const left = dv.getInt32(0, true);
+					const right = dv.getInt32(4, true);
+					const top = dv.getInt32(8, true);
+					const bottom = dv.getInt32(12, true);
+					this.ensureHotDwmWindow(dm, hwnd);
+					const hr = dm.extendFrameIntoClientArea(hwnd, left, right, top, bottom);
+					if (hr !== null) {
+						this.rustWasmHits += 1;
+						ctx.recordSavedUs(50);
+						return { kind: 'return', value: this.dwmCompositionEnabled ? BigInt(hr >>> 0) : S_OK_64 };
+					}
+				}
 			}
 			ctx.recordSavedUs(50);
 			return { kind: 'return', value: S_OK_64 };
@@ -1077,6 +1157,15 @@ export class GuestKernelHle64 {
 				this.dwmAttrs.clear();
 			}
 			this.dwmAttrs.set(`${hwnd.toString(16)}:${dwAttribute >>> 0}`, raw);
+			const dm = this.getHotDwm();
+			if (dm !== null && cbAttribute === 4) {
+				const valU32 = new DataView(raw.buffer, raw.byteOffset, 4).getUint32(0, true);
+				this.ensureHotDwmWindow(dm, hwnd);
+				const hr = dm.setWindowAttribute(hwnd, dwAttribute, valU32, HOT_DWM_ATTR_KIND.U32);
+				if (hr !== null) {
+					this.rustWasmHits += 1;
+				}
+			}
 			ctx.recordSavedUs(30);
 			return { kind: 'return', value: S_OK_64 };
 		};
@@ -1089,14 +1178,41 @@ export class GuestKernelHle64 {
 			if (hwnd === 0n || pvAttribute === 0n || cbAttribute === 0 || cbAttribute > DWM64_MAX_ATTR_BYTES) {
 				return { kind: 'return', value: E_INVALIDARG_64 };
 			}
-			const cached = this.dwmAttrs.get(`${hwnd.toString(16)}:${dwAttribute >>> 0}`);
-			let out: Uint8Array;
-			if (cached !== undefined && cached.length === cbAttribute) {
-				out = cached;
-			} else {
-				out = new Uint8Array(cbAttribute);
-				if (dwAttribute === DWMWA64_NCRENDERING_ENABLED && cbAttribute >= 4) {
-					new DataView(out.buffer).setUint32(0, this.dwmCompositionEnabled ? 1 : 0, true);
+			let out: Uint8Array | null = null;
+			const dm = this.getHotDwm();
+			if (dm !== null) {
+				this.ensureHotDwmWindow(dm, hwnd);
+				const res = dm.getWindowAttribute(hwnd, dwAttribute);
+				if (res !== null) {
+					this.rustWasmHits += 1;
+					if (res.hr === 0 && res.attr !== null) {
+						if (res.attr.kind === 'rect' && cbAttribute >= 16) {
+							out = new Uint8Array(cbAttribute);
+							const dv = new DataView(out.buffer);
+							dv.setInt32(0, res.attr.value.left, true);
+							dv.setInt32(4, res.attr.value.top, true);
+							dv.setInt32(8, res.attr.value.right, true);
+							dv.setInt32(12, res.attr.value.bottom, true);
+						} else if (
+							(res.attr.kind === 'bool' || res.attr.kind === 'u32' || res.attr.kind === 'color') &&
+							cbAttribute >= 4
+						) {
+							out = new Uint8Array(cbAttribute);
+							const outVal = res.attr.kind === 'bool' ? (res.attr.value ? 1 : 0) : (res.attr.value >>> 0);
+							new DataView(out.buffer).setUint32(0, outVal, true);
+						}
+					}
+				}
+			}
+			if (out === null) {
+				const cached = this.dwmAttrs.get(`${hwnd.toString(16)}:${dwAttribute >>> 0}`);
+				if (cached !== undefined && cached.length === cbAttribute) {
+					out = cached;
+				} else {
+					out = new Uint8Array(cbAttribute);
+					if (dwAttribute === DWMWA64_NCRENDERING_ENABLED && cbAttribute >= 4) {
+						new DataView(out.buffer).setUint32(0, this.dwmCompositionEnabled ? 1 : 0, true);
+					}
 				}
 			}
 			if (!ctx.mem.writeBytes(pvAttribute, out, { write: true })) {
@@ -1107,6 +1223,28 @@ export class GuestKernelHle64 {
 		};
 
 		const dwmDefWindowProcHandler: Hle64Handler = (ctx) => {
+			const hwnd = ctx.readArg(0) ?? 0n;
+			const msg = ctx.readArg32(1) ?? 0;
+			const wparam = ctx.readArg32(2) ?? 0;
+			const lparam = (ctx.readArg32(3) ?? 0) | 0;
+			const plResult = ctx.readArg(4) ?? 0n;
+			const dm = this.getHotDwm();
+			if (dm !== null) {
+				if (hwnd !== 0n) {
+					this.ensureHotDwmWindow(dm, hwnd);
+				}
+				const res = dm.defWindowProc(hwnd, msg, wparam, lparam);
+				if (res !== null) {
+					this.rustWasmHits += 1;
+					if (res.handled && plResult !== 0n) {
+						if (!ctx.mem.writeU64(plResult, BigInt.asUintN(64, BigInt(res.lresult)), { write: true })) {
+							return { kind: 'decline' };
+						}
+					}
+					ctx.recordSavedUs(10);
+					return { kind: 'return', value: res.handled ? 1n : 0n };
+				}
+			}
 			ctx.recordSavedUs(10);
 			return { kind: 'return', value: 0n };
 		};
@@ -1161,8 +1299,27 @@ export class GuestKernelHle64 {
 			if (cbSize === null || cbSize < 0x20) {
 				return { kind: 'decline' };
 			}
+			const hwnd = ctx.mem.readU64((lpData + BigInt(NID64_HWND)) & MASK64) ?? 0n;
+			const uid = ctx.mem.readU32((lpData + BigInt(NID64_UID)) & MASK64) ?? 0;
 			const uFlags = ctx.mem.readU32((lpData + BigInt(NID64_UFLAGS)) & MASK64);
-			if (uFlags === null || (uFlags & NIF64_BALLOON_MASK) === 0) {
+			if (uFlags === null) {
+				return { kind: 'decline' };
+			}
+
+			const shell = this.getHotShell();
+			if (shell !== null) {
+				const hotRes = shell.notifyIcon({
+					message: dwMessage,
+					ownerHwnd: hwnd,
+					uid,
+					flags: uFlags,
+				});
+				if (hotRes !== null) {
+					this.rustWasmHits += 1;
+				}
+			}
+
+			if ((uFlags & NIF64_BALLOON_MASK) === 0) {
 				return { kind: 'decline' };
 			}
 
@@ -1200,6 +1357,61 @@ export class GuestKernelHle64 {
 			}
 			if (pData === null || pData === 0n) {
 				return { kind: 'return', value: 0n };
+			}
+			if (dwMessage > ABM64_SETAUTOHIDEBAREX) {
+				return { kind: 'decline' };
+			}
+
+			const shell = this.getHotShell();
+			if (shell !== null) {
+				const cbSize = ctx.mem.readU32((pData + BigInt(ABD64_CBSIZE)) & MASK64) ?? 0;
+				const hwnd = ctx.mem.readU64((pData + BigInt(ABD64_HWND)) & MASK64) ?? 0n;
+				const callbackMessage = ctx.mem.readU32((pData + BigInt(ABD64_UCALLBACKMESSAGE)) & MASK64) ?? 0;
+				const edge = ctx.mem.readU32((pData + BigInt(ABD64_UEDGE)) & MASK64) ?? 0;
+				const rcBytes = ctx.mem.readBytes((pData + BigInt(ABD64_RC)) & MASK64, 16);
+				const rect = { left: 0, top: 0, right: 0, bottom: 0 };
+				if (rcBytes !== null) {
+					const dv = new DataView(rcBytes.buffer, rcBytes.byteOffset, 16);
+					rect.left = dv.getInt32(0, true);
+					rect.top = dv.getInt32(4, true);
+					rect.right = dv.getInt32(8, true);
+					rect.bottom = dv.getInt32(12, true);
+				}
+				const lpRaw = cbSize >= ABD64_SIZE ? (ctx.mem.readU64((pData + BigInt(ABD64_LPARAM)) & MASK64) ?? 0n) : 0n;
+				const lparam = Number(lpRaw & 0xFFFFFFFFn) | 0;
+				const res = shell.appBarMessage(dwMessage, hwnd, edge, rect, callbackMessage, lparam);
+				if (res !== null) {
+					this.rustWasmHits += 1;
+					if (dwMessage === ABM64_GETTASKBARPOS) {
+						const buf = new Uint8Array(20);
+						const dv = new DataView(buf.buffer);
+						dv.setUint32(0, this.appBarEdge >>> 0, true);
+						dv.setInt32(4, res.rect.left, true);
+						dv.setInt32(8, res.rect.top, true);
+						dv.setInt32(12, res.rect.right, true);
+						dv.setInt32(16, res.rect.bottom, true);
+						if (!ctx.mem.writeBytes((pData + BigInt(ABD64_UEDGE)) & MASK64, buf, { write: true })) {
+							return { kind: 'decline' };
+						}
+					} else if (dwMessage === ABM64_QUERYPOS || dwMessage === ABM64_SETPOS) {
+						const buf = new Uint8Array(16);
+						const dv = new DataView(buf.buffer);
+						dv.setInt32(0, res.rect.left, true);
+						dv.setInt32(4, res.rect.top, true);
+						dv.setInt32(8, res.rect.right, true);
+						dv.setInt32(12, res.rect.bottom, true);
+						if (!ctx.mem.writeBytes((pData + BigInt(ABD64_RC)) & MASK64, buf, { write: true })) {
+							return { kind: 'decline' };
+						}
+						if (dwMessage === ABM64_SETPOS && edge <= ABE64_BOTTOM) {
+							this.appBarEdge = edge;
+						}
+					} else if (dwMessage === ABM64_SETSTATE && cbSize >= ABD64_SIZE) {
+						this.appBarState = lpRaw & BigInt(ABS64_AUTOHIDE | ABS64_ALWAYSONTOP);
+					}
+					ctx.recordSavedUs(60);
+					return { kind: 'return', value: BigInt(res.result >>> 0) };
+				}
 			}
 
 			switch (dwMessage) {
@@ -1510,6 +1722,10 @@ export class GuestKernelHle64 {
 		return Array.from(this.trapsByVa.values());
 	}
 
+	getStats(): Hle64Telemetry {
+		return this.getTelemetry();
+	}
+
 	getTelemetry(): Hle64Telemetry {
 		let totalHits = 0;
 		let totalDeclines = 0;
@@ -1530,6 +1746,7 @@ export class GuestKernelHle64 {
 			totalDeclines,
 			totalRetries,
 			totalSavedUs,
+			rustWasmHits: this.rustWasmHits,
 			perTrap,
 		};
 	}

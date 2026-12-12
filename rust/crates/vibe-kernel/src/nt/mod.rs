@@ -9,6 +9,7 @@
 //! (`win32k_bridge`), and Hyper-V VMBus + `lxcore` WSL1 (`virt_hyperv`).
 
 pub mod alpc;
+pub mod boot_fast;
 pub mod ex_tm;
 pub mod fs_drivers;
 pub mod io_cc;
