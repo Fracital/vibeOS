@@ -34,6 +34,8 @@ const rtPath = opt('--rt', null);
 const bin = opt('--bin', 'vibe-jvm');
 const outDir = opt('--out', '/tmp/jvm-diff');
 const runs = Number(opt('--runs', '1'));
+// extra vibe-jvm flags, e.g. --rust-flags='--jit-threshold 1' to compile every method on its first call
+const rustFlags = opt('--rust-flags', '').split(' ').filter(Boolean);
 const names = argv.length ? argv : Object.keys(PROGRAMS);
 mkdirSync(outDir, { recursive: true });
 const rtBytes = rtPath ? new Uint8Array(readFileSync(rtPath)) : null;
@@ -59,7 +61,7 @@ function runTs(classes, main) {
 function runRust(files, main) {
 	const cpArg = [rtPath, ...files].filter(Boolean).join(':');
 	const t0 = performance.now();
-	const r = spawnSync(bin, ['--stats', '--cp', cpArg, main], { encoding: 'utf8', maxBuffer: 64 << 20 });
+	const r = spawnSync(bin, ['--stats', ...rustFlags, '--cp', cpArg, main], { encoding: 'utf8', maxBuffer: 64 << 20 });
 	const ms = performance.now() - t0;
 	const lines = r.stdout.split('\n');
 	if (lines.at(-1) === '') lines.pop();

@@ -227,12 +227,13 @@ fn real_main() -> i32 {
 		let s = &vm.stats;
 		let secs = t_run.as_secs_f64();
 		eprintln!(
-			"[vibe-jvm] classes={} insns={} interp_calls={} jit_calls={} compiled={} boot={:.1}ms run={:.1}ms mips={:.1}",
+			"[vibe-jvm] classes={} insns={} interp_calls={} jit_calls={} compiled={} server_ticks={} boot={:.1}ms run={:.1}ms mips={:.1}",
 			s.classes_loaded,
 			s.instructions_executed,
 			s.interpreter_invocations,
 			s.jit_invocations,
 			s.compiled_methods,
+			s.server_ticks,
 			t_boot.as_secs_f64() * 1e3,
 			secs * 1e3,
 			s.instructions_executed as f64 / secs.max(1e-9) / 1e6

@@ -73,6 +73,20 @@ unsafe extern "C" fn h_invoke(vm: *mut Vm, cid: u32, idx: u32, op: u32, cbase: u
 	finish(vm, r)
 }
 
+// a static or special call whose target is a bytecode method resolved at compile time; its class
+// is initialized, so only the receiver null check remains
+unsafe extern "C" fn h_call_direct(vm: *mut Vm, mid: u32, cbase: u64, recv: u32) -> i32 {
+	let vm = unsafe { &mut *vm };
+	let cb = cbase as usize;
+	if recv != 0 && vm.stack_get(cb) == 0 {
+		let t = vm.throwable("java/lang/NullPointerException", None);
+		vm.jit_throw = Some(t);
+		return 1;
+	}
+	let r = vm.invoke_at(MethodId(mid), cb);
+	finish(vm, r)
+}
+
 unsafe extern "C" fn h_getfield(vm: *mut Vm, cid: u32, idx: u32, obj: u64) -> i32 {
 	let vm = unsafe { &mut *vm };
 	let r = (|| {
@@ -263,6 +277,34 @@ unsafe extern "C" fn h_throw(vm: *mut Vm, obj: u64, kind: u32) -> i32 {
 	};
 	vm.jit_throw = Some(t);
 	1
+}
+
+// a throw reported by a helper at pc: the handler pc that catches it (exception ref in jit_ret),
+// or -1 with the throw left pending
+unsafe extern "C" fn h_catch(vm: *mut Vm, mid: u32, pc: u32) -> i32 {
+	let vm = unsafe { &mut *vm };
+	let Some(t) = vm.jit_throw.take() else { return -1 };
+	match vm.find_handler(MethodId(mid), pc as usize, &t) {
+		Some(h) => {
+			if let Throw::Java(r) = t {
+				vm.jit_ret = Ref::slot(Some(r));
+			}
+			h as i32
+		}
+		None => {
+			vm.jit_throw = Some(t);
+			-1
+		}
+	}
+}
+
+// Java's float remainder is C fmod, which Cranelift has no instruction for
+extern "C" fn h_frem(a: f32, b: f32) -> f32 {
+	a % b
+}
+
+extern "C" fn h_drem(a: f64, b: f64) -> f64 {
+	a % b
 }
 
 impl Vm {
@@ -499,9 +541,10 @@ fn compile(vm: &mut Vm, mid: MethodId) -> Option<CompiledFn> {
 		let m = &vm.methods[mid.0 as usize];
 		let ci = m.code.as_ref()?;
 		let cf = m.cf.as_ref()?;
-		(m.class, cf.bytes[ci.start..ci.start + ci.len].to_vec(), ci.max_locals as usize, ci.max_stack as usize, m.arg_slots, ci.handlers.len())
+		let hs: Vec<(usize, usize, usize)> = ci.handlers.iter().map(|h| (h.start as usize, h.end as usize, h.handler as usize)).collect();
+		(m.class, cf.bytes[ci.start..ci.start + ci.len].to_vec(), ci.max_locals as usize, ci.max_stack as usize, m.arg_slots, hs)
 	};
-	if handlers > 0 || code.is_empty() || code.len() > 8000 {
+	if code.is_empty() || code.len() > 8000 {
 		return None;
 	}
 	let nloc = max_locals.max(arg_slots);
@@ -512,6 +555,11 @@ fn compile(vm: &mut Vm, mid: MethodId) -> Option<CompiledFn> {
 	let mut leaders: BTreeSet<usize> = BTreeSet::new();
 	leaders.insert(0);
 	let mut work = vec![(0usize, 0usize)];
+	// a handler starts with only the exception on the stack
+	for &(_, _, h) in &handlers {
+		leaders.insert(h);
+		work.push((h, 1));
+	}
 	while let Some((pc, d)) = work.pop() {
 		if pc >= c.len() {
 			return None;
@@ -558,6 +606,30 @@ fn compile(vm: &mut Vm, mid: MethodId) -> Option<CompiledFn> {
 					let md = parse_method_descriptor(r.descriptor).ok()?;
 					invokes.insert(pc, (md.param_slots, md.ret_kind.slots()));
 				}
+			}
+		}
+	}
+	// static/special sites whose target is a bytecode method in an initialized class
+	let mut direct: HashMap<usize, u32> = HashMap::new();
+	for (&pc, _) in depth.iter() {
+		let op = c[pc];
+		if op != 0xb7 && op != 0xb8 {
+			continue;
+		}
+		let idx = rd_u2(c, pc + 1);
+		let iop = if op == 0xb8 { InvokeOp::Static } else { InvokeOp::Special };
+		if vm.resolve_invoke(cid, idx, iop).is_err() {
+			continue;
+		}
+		let (target, class) = match &vm.classes[cid.0 as usize].cp_cache[idx as usize] {
+			CpCache::Invoke(r) => (r.target, r.class),
+			_ => continue,
+		};
+		if let Some(Target::Method(m)) = target {
+			let mm = &vm.methods[m.0 as usize];
+			let inited = vm.class(class).init == crate::vm::InitState::Done;
+			if mm.code.is_some() && mm.access & crate::classfile::ACC_NATIVE == 0 && (op == 0xb7 || inited) {
+				direct.insert(pc, m.0);
 			}
 		}
 	}
@@ -615,7 +687,7 @@ fn compile(vm: &mut Vm, mid: MethodId) -> Option<CompiledFn> {
 		}
 		b.ins().jump(blocks[&0], &[]);
 
-		let mut g = Gen { b, vars, vmp, basep, ptr, ret_off, mi: &mi, cid, blocks: &blocks, nloc, mi_field_wide: &field_wide, mi_invoke: &invokes, fslots: &fslots };
+		let mut g = Gen { b, vars, vmp, basep, ptr, ret_off, mi: &mi, cid, blocks: &blocks, nloc, mi_field_wide: &field_wide, mi_invoke: &invokes, fslots: &fslots, handlers: &handlers, mid, cur_pc: 0, direct: &direct };
 		let mut ok = true;
 		let mut pcs: Vec<usize> = depth.keys().copied().collect();
 		pcs.sort();
@@ -677,6 +749,10 @@ struct Gen<'a, 'b> {
 	mi_field_wide: &'a HashMap<usize, bool>,
 	mi_invoke: &'a HashMap<usize, (usize, usize)>,
 	fslots: &'a HashMap<usize, Option<u32>>,
+	handlers: &'a [(usize, usize, usize)],
+	mid: MethodId,
+	cur_pc: usize,
+	direct: &'a HashMap<usize, u32>,
 }
 
 impl Gen<'_, '_> {
@@ -764,9 +840,56 @@ impl Gen<'_, '_> {
 		let bail = self.b.create_block();
 		self.b.ins().brif(st, bail, &[], cont, &[]);
 		self.b.switch_to_block(bail);
+		self.dispatch_throw();
+		self.b.switch_to_block(cont);
+	}
+
+	// a throw is pending: jump to the handler of this frame that catches it, else return 1
+	fn dispatch_throw(&mut self) {
+		let pc = self.cur_pc;
+		let mut targets: Vec<usize> = self.handlers.iter().filter(|h| h.0 <= pc && pc < h.1).map(|h| h.2).collect();
+		targets.dedup();
+		if targets.is_empty() {
+			let one = self.b.ins().iconst(I32, 1);
+			self.b.ins().return_(&[one]);
+			return;
+		}
+		let mut sig = Signature::new(CallConv::SystemV);
+		sig.params.push(AbiParam::new(self.ptr));
+		sig.params.push(AbiParam::new(I32));
+		sig.params.push(AbiParam::new(I32));
+		sig.returns.push(AbiParam::new(I32));
+		let sref = self.b.import_signature(sig);
+		let fp = self.b.ins().iconst(self.ptr, h_catch as *const u8 as i64);
+		let m = self.b.ins().iconst(I32, self.mid.0 as i64);
+		let p = self.b.ins().iconst(I32, pc as i64);
+		let call = self.b.ins().call_indirect(sref, fp, &[self.vmp, m, p]);
+		let hp = self.b.inst_results(call)[0];
+		for t in targets {
+			let take = self.b.create_block();
+			let next = self.b.create_block();
+			let hit = self.b.ins().icmp_imm(IntCC::Equal, hp, t as i64);
+			self.b.ins().brif(hit, take, &[], next, &[]);
+			self.b.switch_to_block(take);
+			let ex = self.ret_val();
+			self.set(0, ex);
+			let blk = self.blocks[&t];
+			self.b.ins().jump(blk, &[]);
+			self.b.switch_to_block(next);
+		}
 		let one = self.b.ins().iconst(I32, 1);
 		self.b.ins().return_(&[one]);
-		self.b.switch_to_block(cont);
+	}
+
+	fn float_call(&mut self, f: *const u8, a: CV, bv: CV, ty: cranelift_codegen::ir::Type) -> CV {
+		let mut sig = Signature::new(CallConv::SystemV);
+		sig.params.push(AbiParam::new(ty));
+		sig.params.push(AbiParam::new(ty));
+		sig.returns.push(AbiParam::new(ty));
+		let sref = self.b.import_signature(sig);
+		let fp = self.b.ins().iconst(self.ptr, f as i64);
+		let call = self.b.ins().call_indirect(sref, fp, &[a, bv]);
+		self.b.inst_results(call)[0]
 	}
 
 	// (data, len, kind) of the object behind handle h; caller has checked h != 0
@@ -878,6 +1001,7 @@ impl Gen<'_, '_> {
 
 	// returns Some(true) when the instruction ends the block, None when unsupported
 	fn insn(&mut self, pc: usize, d: usize, ldcs: &HashMap<usize, (u64, Kind)>) -> Option<bool> {
+		self.cur_pc = pc;
 		let c = &self.mi.code;
 		let op = c[pc];
 		let next = pc + crate::classfile::insn_length(c, pc);
@@ -1167,8 +1291,20 @@ impl Gen<'_, '_> {
 				let z = self.c64(0);
 				self.set(d - 3, z);
 			}
-			// frem/drem need fmod: leave such methods to the interpreter
-			0x72 | 0x73 => return None,
+			0x72 => {
+				let a = self.getf(d - 2);
+				let bv = self.getf(d - 1);
+				let r = self.float_call(h_frem as *const u8, a, bv, F32);
+				self.setf(d - 2, r);
+			}
+			0x73 => {
+				let a = self.getd(d - 4);
+				let bv = self.getd(d - 2);
+				let r = self.float_call(h_drem as *const u8, a, bv, F64);
+				self.setd(d - 4, r);
+				let z = self.c64(0);
+				self.set(d - 3, z);
+			}
 			0x74 => {
 				let a = self.geti(d - 1);
 				let r = self.b.ins().ineg(a);
@@ -1467,14 +1603,20 @@ impl Gen<'_, '_> {
 				// absolute slot index of cbase = (base pointer offset) / 8 + cbase_slot, computed at run time
 				let base_idx = self.slot_index_of_base();
 				let cb = self.b.ins().iadd_imm(base_idx, cbase_slot as i64);
-				let ci = self.c32(cid);
-				let ii = self.c32(rd_u2(c, pc + 1) as i64);
-				let opk = self.c32(match op {
-					0xb8 => 0,
-					0xb7 => 1,
-					_ => 2,
-				});
-				self.helper(h_invoke as *const u8, &[ci, ii, opk, cb], d);
+				if let Some(&m) = self.direct.get(&pc) {
+					let mi = self.c32(m as i64);
+					let rv = self.c32(has_recv as i64);
+					self.helper(h_call_direct as *const u8, &[mi, cb, rv], d);
+				} else {
+					let ci = self.c32(cid);
+					let ii = self.c32(rd_u2(c, pc + 1) as i64);
+					let opk = self.c32(match op {
+						0xb8 => 0,
+						0xb7 => 1,
+						_ => 2,
+					});
+					self.helper(h_invoke as *const u8, &[ci, ii, opk, cb], d);
+				}
 				if rslots > 0 {
 					let v = self.ret_val();
 					if rslots == 2 {

@@ -224,7 +224,7 @@ impl Vm {
 		Ok(res)
 	}
 
-	fn find_handler(&mut self, mid: MethodId, pc: usize, t: &Throw) -> Option<usize> {
+	pub(crate) fn find_handler(&mut self, mid: MethodId, pc: usize, t: &Throw) -> Option<usize> {
 		let Throw::Java(ex) = t else { return None };
 		let ex = *ex;
 		let n = self.methods[mid.0 as usize].code.as_ref().map(|c| c.handlers.len()).unwrap_or(0);
@@ -524,10 +524,25 @@ impl Vm {
 				}
 			};
 		}
+		// loops in a method called once never reach the invocation threshold; every 4096 taken
+		// back edges count as one call, so such a method compiles on its next call
+		let mut back_edges: u32 = 0;
+		macro_rules! back_edge {
+			() => {{
+				back_edges += 1;
+				if back_edges & 4095 == 0 {
+					self.methods[mid.0 as usize].invocations += 1;
+				}
+			}};
+		}
 		macro_rules! branch {
 			($cond:expr) => {{
 				if $cond {
-					pc = (op_pc as isize + i2!(1) as isize) as usize;
+					let off = i2!(1);
+					if off < 0 {
+						back_edge!();
+					}
+					pc = (op_pc as isize + off as isize) as usize;
 				} else {
 					pc += 3;
 				}
@@ -1277,7 +1292,11 @@ impl Vm {
 					branch!(a != b)
 				}
 				0xa7 => {
-					pc = (op_pc as isize + i2!(1) as isize) as usize;
+					let off = i2!(1);
+					if off < 0 {
+						back_edge!();
+					}
+					pc = (op_pc as isize + off as isize) as usize;
 				}
 				0xa8 => {
 					push_i!((pc + 3) as i32);

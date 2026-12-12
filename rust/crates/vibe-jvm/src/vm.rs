@@ -235,6 +235,7 @@ pub struct Stats {
 	pub jit_invocations: u64,
 	pub interpreter_invocations: u64,
 	pub instructions_executed: u64,
+	pub server_ticks: u64,
 }
 
 pub struct VmOptions {

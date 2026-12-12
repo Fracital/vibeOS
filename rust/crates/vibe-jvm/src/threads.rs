@@ -49,6 +49,7 @@ pub fn start_java_thread(vm: &mut Vm, t: Ref) -> JResult<()> {
 	let target_class = vm.obj_class(target);
 	if vm.is_assignable_name("net/minecraft/server/MinecraftServer", target_class) {
 		let mut phase = 0;
+		let mut next_tick: i64 = 0;
 		let tc = tcls.clone();
 		vm.add_coop_thread(t, name, vec![target], move |vm| {
 			if phase == 0 {
@@ -72,8 +73,30 @@ pub fn start_java_thread(vm: &mut Vm, t: Ref) -> JResult<()> {
 					r?;
 					return Ok(false);
 				}
-				vm.set_field(target, "ab", "J", Value::Long(crate::natives::now_millis_pub()));
-				vm.invoke_virtual(&tc, "C", "()V", &[target.into()])?;
+				// MinecraftServer.run ticks every 50 ms, catching up a little when behind; the client
+				// pumps this step from every Display.update, Thread.sleep and Thread.yield, so
+				// ticking on each pump ran the server two or three times per frame
+				let now = crate::natives::now_millis_pub();
+				if next_tick == 0 {
+					next_tick = now;
+				}
+				if now < next_tick {
+					return Ok(true);
+				}
+				// more than a second behind (world load, a stall): skip the backlog like vanilla's
+				// "Can't keep up!" path instead of ticking it all
+				if now - next_tick > 1000 {
+					next_tick = now;
+				}
+				for _ in 0..2 {
+					vm.set_field(target, "ab", "J", Value::Long(now));
+					vm.invoke_virtual(&tc, "C", "()V", &[target.into()])?;
+					next_tick += 50;
+					if crate::natives::now_millis_pub() < next_tick {
+						break;
+					}
+				}
+				vm.stats.server_ticks += 1;
 				return Ok(true);
 			}
 			Ok(false)
