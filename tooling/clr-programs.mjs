@@ -393,6 +393,111 @@ function mdarray() {
 	});
 }
 
+// static constructors, P/Invoke without a host, structs behind interfaces, typeof, Nullable,
+// instance delegates, switch, byref parameters, stackalloc, interned literals, Environment.Exit
+function misc() {
+	return program('Misc', (ab, r, prog) => {
+		const cfgTok = 0x02000003;
+		const valTok = 0x02000004;
+		const ifTok = 0x02000005;
+		const i4 = ab.ref('System.Int32');
+		const typeT = ab.ref('System.Type');
+		const getTFH = ab.memberRef(typeT, 'GetTypeFromHandle', { ret: T.cls(typeT), params: [T.vt(ab.ref('System.RuntimeTypeHandle'))] });
+		const tFull = ab.memberRef(typeT, 'get_FullName', { instance: true, ret: T.string, params: [] });
+		const tName = ab.memberRef(typeT, 'get_Name', { instance: true, ret: T.string, params: [] });
+		const tIsVT = ab.memberRef(typeT, 'get_IsValueType', { instance: true, ret: T.bool, params: [] });
+		const nul = ab.ref('System.Nullable`1');
+		const nulI = ab.typeSpec(T.ginst(nul, [T.i4], true));
+		const nulCtor = ab.memberRef(nulI, '.ctor', { instance: true, ret: T.void, params: [T.tvar(0)] });
+		const nulHas = ab.memberRef(nulI, 'get_HasValue', { instance: true, ret: T.bool, params: [] });
+		const nulVal = ab.memberRef(nulI, 'GetValueOrDefault', { instance: true, ret: T.tvar(0), params: [] });
+		const cfgValue = ab.fieldRef(cfgTok, 'Value', T.i4);
+		const beep = ab.memberRef(0x02000002, 'Beep', { ret: T.i4, params: [T.i4] });
+		const bump = ab.memberRef(0x02000002, 'Bump', { ret: T.void, params: [T.ref(T.i4)] });
+		const describe = ab.memberRef(ifTok, 'Describe', { instance: true, ret: T.string, params: [] });
+		const valCtor = ab.memberRef(valTok, '.ctor', { instance: true, ret: T.void, params: [T.i4] });
+		const funcS = ab.typeSpec(T.ginst(ab.ref('System.Func`1'), [T.string]));
+		const funcCtor = ab.memberRef(funcS, '.ctor', { instance: true, ret: T.void, params: [T.object, T.intptr] });
+		const funcInv = ab.memberRef(funcS, 'Invoke', { instance: true, ret: T.tvar(0), params: [] });
+		const exit = ab.memberRef(ab.ref('System.Environment'), 'Exit', { ret: T.void, params: [T.i4] });
+		const cmdArgs = ab.memberRef(ab.ref('System.Environment'), 'GetCommandLineArgs', { ret: T.arr(T.string), params: [] });
+		const main = prog.method({
+			name: 'Main',
+			sig: { ret: T.void, params: [] },
+			locals: [T.i4, T.ginst(nul, [T.i4], true), T.vt(valTok), T.object],
+			body: (il) => {
+				il.ldstr('before cctor').op('call', r.wlS);
+				il.op('ldsfld', cfgValue).op('call', r.wlI);
+				il.op('ldsfld', cfgValue).op('call', r.wlI);
+				// P/Invoke with no Win32 host
+				il.label('p0');
+				il.ldc(750).op('call', beep).op('call', r.wlI).op('leave', 'p3');
+				il.label('p1');
+				il.op('callvirt', r.getMessage).op('call', r.wlS).op('leave', 'p3');
+				il.label('p2');
+				il.label('p3');
+				il.clause({ kind: 'catch', tryStart: 'p0', tryEnd: 'p1', handlerStart: 'p1', handlerEnd: 'p2', catchType: ab.ref('System.Exception') });
+				// typeof
+				il.op('ldtoken', valTok).op('call', getTFH).op('dup').op('callvirt', tFull).op('call', r.wlS).op('dup').op('callvirt', tName).op('call', r.wlS).op('callvirt', tIsVT).op('call', r.wlB);
+				il.op('ldtoken', ab.typeSpec(T.arr(T.string))).op('call', getTFH).op('callvirt', tName).op('call', r.wlS);
+				// Nullable<int>
+				il.op('ldloca.s', 1).op('call', nulHas).op('call', r.wlB);
+				il.op('ldloca.s', 1).ldc(5).op('call', nulCtor);
+				il.op('ldloca.s', 1).op('call', nulHas).op('call', r.wlB);
+				il.op('ldloca.s', 1).op('call', nulVal).op('call', r.wlI);
+				il.op('ldloc.1').op('box', nulI).op('call', r.wlO);
+				// struct behind an interface: box, then dispatch
+				il.op('ldloca.s', 2).ldc(9).op('call', valCtor);
+				il.op('ldloc.2').op('box', valTok).op('dup').op('stloc.3').op('callvirt', describe).op('call', r.wlS);
+				il.op('ldloc.3').op('isinst', ifTok).op('ldnull').op('cgt.un').op('call', r.wlB);
+				// instance delegate over a boxed struct
+				il.op('ldloc.3').op('dup').op('ldvirtftn', describe).op('newobj', funcCtor).op('callvirt', funcInv).op('call', r.wlS);
+				// switch
+				for (const v of [0, 2, 5]) {
+					il.ldc(v).op('switch', [`sw${v}_a`, `sw${v}_b`, `sw${v}_c`]);
+					il.ldstr(`switch ${v}: default`).op('br', `sw${v}_e`);
+					il.label(`sw${v}_a`).ldstr(`switch ${v}: zero`).op('br', `sw${v}_e`);
+					il.label(`sw${v}_b`).ldstr(`switch ${v}: one`).op('br', `sw${v}_e`);
+					il.label(`sw${v}_c`).ldstr(`switch ${v}: two`);
+					il.label(`sw${v}_e`).op('call', r.wlS);
+				}
+				// byref parameter
+				il.ldc(40).op('stloc.0').op('ldloca.s', 0).op('call', bump).op('ldloca.s', 0).op('call', bump).op('ldloc.0').op('call', r.wlI);
+				// stackalloc
+				il.label('l0');
+				il.ldc(16).op('localloc').op('pop').op('leave', 'l3');
+				il.label('l1');
+				il.op('callvirt', r.getMessage).op('call', r.wlS).op('leave', 'l3');
+				il.label('l2');
+				il.label('l3');
+				il.clause({ kind: 'catch', tryStart: 'l0', tryEnd: 'l1', handlerStart: 'l1', handlerEnd: 'l2', catchType: ab.ref('System.NotSupportedException') });
+				// interned literals are the same object
+				il.ldstr('lit').ldstr('lit').op('ceq').op('call', r.wlB);
+				il.op('call', cmdArgs).op('ldlen').op('conv.i4').op('call', r.wlI);
+				il.ldc(5).op('call', exit);
+				il.ldstr('not reached').op('call', r.wlS).op('ret');
+			},
+		});
+		prog.method({ name: 'Beep', sig: { ret: T.i4, params: [T.i4] }, pinvoke: { dll: 'kernel32.dll', entry: 'Beep' } });
+		prog.method({ name: 'Bump', sig: { ret: T.void, params: [T.ref(T.i4)] }, body: (il) => il.op('ldarg.0').op('dup').op('ldind.i4').ldc(1).op('add').op('stind.i4').op('ret') });
+		// Config with a static constructor (TypeDef 3)
+		const cfg = ab.typeDef({ name: 'Config', flags: TA.Public, extends: r.obj });
+		cfg.field('Value', T.i4, FA.Public | FA.Static);
+		cfg.method({ name: '.cctor', flags: MA.Private | MA.Static | MA.HideBySig | MA.SpecialName | MA.RTSpecialName, sig: { ret: T.void, params: [] }, body: (il) => il.ldstr('cctor runs once').op('call', r.wlS).ldc(1234).op('stsfld', cfgValue).op('ret') });
+		// Val struct implementing IDescribe (TypeDef 4)
+		const val = ab.typeDef({ name: 'Val', flags: 0x00100109, extends: ab.ref('System.ValueType') });
+		val.implements(ifTok);
+		val.field('n', T.i4, FA.Private);
+		const nF = ab.fieldRef(valTok, 'n', T.i4);
+		val.method({ name: '.ctor', flags: CTOR, sig: { instance: true, ret: T.void, params: [T.i4] }, body: (il) => il.op('ldarg.0').op('ldarg.1').op('stfld', nF).op('ret') });
+		val.method({ name: 'Describe', flags: IFACE_IMPL, sig: { instance: true, ret: T.string, params: [] }, body: (il) => il.ldstr('Val#').op('ldarg.0').op('ldfld', nF).op('box', i4).op('call', r.concatO2).op('ret') });
+		// IDescribe (TypeDef 5)
+		const idesc = ab.typeDef({ name: 'IDescribe', flags: TA.Interface | TA.Abstract | TA.Public });
+		idesc.method({ name: 'Describe', flags: ABSTRACT, sig: { instance: true, ret: T.string, params: [] } });
+		return main;
+	});
+}
+
 function strings() {
 	return program('Strings', (ab, r, prog) => {
 		const s = r.str;
@@ -786,4 +891,4 @@ function hello() {
 	);
 }
 
-export const PROGRAMS = { hello, arith, objects, arrays, mdarray, strings, exceptions, generics, bench };
+export const PROGRAMS = { hello, arith, objects, arrays, mdarray, misc, strings, exceptions, generics, bench };

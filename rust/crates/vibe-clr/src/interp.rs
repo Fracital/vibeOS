@@ -1215,7 +1215,7 @@ impl Runtime {
 			Op::Ret { has, coerce: c } => {
 				let v = if *has {
 					let v = self.pop();
-					coerce(self, *c, v)
+					if *c == C_NONE { v } else { coerce(self, *c, v) }
 				} else {
 					Value::Null
 				};
