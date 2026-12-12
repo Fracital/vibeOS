@@ -14,7 +14,12 @@
  * Win32 messages (WM_COMMAND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_SETFOCUS, EN_CHANGE).
  */
 
+if (typeof document !== 'undefined' && typeof (import.meta as { env?: unknown }).env !== 'undefined') {
+	void import('./hwndDomBridge.css');
+}
+
 export type HwndDomEra =
+	| 'win31'
 	| 'win95'
 	| 'win98'
 	| 'winme'
@@ -26,7 +31,21 @@ export type HwndDomEra =
 	| 'win10'
 	| 'win11';
 
-export type HwndDomEraFamily = 'classic' | 'luna' | 'aero' | 'metro' | 'fluent' | 'mica';
+export type HwndDomEraFamily = 'win31' | 'classic' | 'luna' | 'aero' | 'metro' | 'fluent' | 'mica';
+
+export interface HwndDomSystemMetrics {
+	era: HwndDomEra;
+	family: HwndDomEraFamily;
+	taskbarHeight: number;
+	titlebarHeight: number;
+	checkboxSize: number;
+	checkboxGap: number;
+	menuRowHeight: number;
+	menuCheckGutter: number;
+	progressHeight: number;
+	controlRadius: number;
+	windowRadius: number;
+}
 
 export type HwndDomKind =
 	| 'window'
@@ -151,6 +170,7 @@ export const HDOM_CBN_SELCHANGE = 1;
 
 // Win32 control style bits
 const BS_TYPEMASK = 0x000f;
+const BS_DEFPUSHBUTTON = 0x0001;
 const BS_CHECKBOX = 0x0002;
 const BS_AUTOCHECKBOX = 0x0003;
 const BS_RADIOBUTTON = 0x0004;
@@ -199,6 +219,8 @@ const STANDARD_DOM_CLASSES = new Set([
 
 export function resolveEraFamily(era: HwndDomEra): HwndDomEraFamily {
 	switch (era) {
+		case 'win31':
+			return 'win31';
 		case 'winxp':
 			return 'luna';
 		case 'win7':
@@ -212,6 +234,114 @@ export function resolveEraFamily(era: HwndDomEra): HwndDomEraFamily {
 		default:
 			return 'classic';
 	}
+}
+
+export function getEraSystemMetrics(era: HwndDomEra): HwndDomSystemMetrics {
+	const family = resolveEraFamily(era);
+	switch (family) {
+		case 'win31':
+			return {
+				era,
+				family,
+				taskbarHeight: 0,
+				titlebarHeight: 18,
+				checkboxSize: 13,
+				checkboxGap: 6,
+				menuRowHeight: 16,
+				menuCheckGutter: 18,
+				progressHeight: 15,
+				controlRadius: 0,
+				windowRadius: 0,
+			};
+		case 'luna':
+			return {
+				era,
+				family,
+				taskbarHeight: 30,
+				titlebarHeight: 26,
+				checkboxSize: 13,
+				checkboxGap: 6,
+				menuRowHeight: 16,
+				menuCheckGutter: 18,
+				progressHeight: 15,
+				controlRadius: 3,
+				windowRadius: 6,
+			};
+		case 'aero':
+			return {
+				era,
+				family,
+				taskbarHeight: 40,
+				titlebarHeight: 28,
+				checkboxSize: 13,
+				checkboxGap: 6,
+				menuRowHeight: 22,
+				menuCheckGutter: 18,
+				progressHeight: 17,
+				controlRadius: 3,
+				windowRadius: 6,
+			};
+		case 'metro':
+			return {
+				era,
+				family,
+				taskbarHeight: 40,
+				titlebarHeight: 28,
+				checkboxSize: 13,
+				checkboxGap: 6,
+				menuRowHeight: 22,
+				menuCheckGutter: 18,
+				progressHeight: 17,
+				controlRadius: 0,
+				windowRadius: 0,
+			};
+		case 'fluent':
+			return {
+				era,
+				family,
+				taskbarHeight: 40,
+				titlebarHeight: 30,
+				checkboxSize: 13,
+				checkboxGap: 6,
+				menuRowHeight: 22,
+				menuCheckGutter: 18,
+				progressHeight: 17,
+				controlRadius: 0,
+				windowRadius: 0,
+			};
+		case 'mica':
+			return {
+				era,
+				family,
+				taskbarHeight: 48,
+				titlebarHeight: 32,
+				checkboxSize: 13,
+				checkboxGap: 6,
+				menuRowHeight: 22,
+				menuCheckGutter: 18,
+				progressHeight: 17,
+				controlRadius: 4,
+				windowRadius: 8,
+			};
+		default:
+			return {
+				era,
+				family,
+				taskbarHeight: 28,
+				titlebarHeight: 18,
+				checkboxSize: 13,
+				checkboxGap: 6,
+				menuRowHeight: 16,
+				menuCheckGutter: 18,
+				progressHeight: 15,
+				controlRadius: 0,
+				windowRadius: 0,
+			};
+	}
+}
+
+export function snapPixel(value: number): number {
+	return Number.isFinite(value) ? Math.round(value) : 0;
 }
 
 export function isOwnerDrawStyle(className: string, style: number): boolean {
@@ -304,8 +434,7 @@ export class HwndDomBridge implements HwndDomBridgeLike {
 
 		this.layerEl = this.doc.createElement('div');
 		this.layerEl.className = 'w32-hdom-layer';
-		this.layerEl.setAttribute('data-era', this.era);
-		this.layerEl.setAttribute('data-era-family', resolveEraFamily(this.era));
+		this.applyEraAttributes(this.era);
 		this.hostEl.appendChild(this.layerEl);
 	}
 
@@ -319,9 +448,18 @@ export class HwndDomBridge implements HwndDomBridgeLike {
 
 	setEra(era: HwndDomEra): void {
 		this.era = era;
-		this.layerEl.setAttribute('data-era', era);
-		this.layerEl.setAttribute('data-era-family', resolveEraFamily(era));
+		this.applyEraAttributes(era);
 		this.domMutations++;
+	}
+
+	private applyEraAttributes(era: HwndDomEra): void {
+		const metrics = getEraSystemMetrics(era);
+		this.layerEl.setAttribute('data-era', era);
+		this.layerEl.setAttribute('data-era-family', metrics.family);
+		this.layerEl.style.setProperty('--hdom-taskbar-h', `${metrics.taskbarHeight}px`);
+		this.layerEl.style.setProperty('--hdom-titlebar-h', `${metrics.titlebarHeight}px`);
+		this.layerEl.style.setProperty('--hdom-menu-row-h', `${metrics.menuRowHeight}px`);
+		this.layerEl.style.setProperty('--hdom-progress-h', `${metrics.progressHeight}px`);
 	}
 
 	setCallbacks(callbacks: Pick<HwndDomBridgeOptions, 'dispatchMessage' | 'onTextInput' | 'onCheckChange' | 'onSelectionChange' | 'onFocusChange'>): void {
@@ -498,17 +636,33 @@ export class HwndDomBridge implements HwndDomBridgeLike {
 		this.domMutations++;
 	}
 
-	setMenuItems(hwnd: number, items: Array<{ id: number; label: string; disabled?: boolean }>): void {
+	setMenuItems(
+		hwnd: number,
+		items: Array<{ id: number; label: string; disabled?: boolean; checked?: boolean; separator?: boolean }>,
+	): void {
 		const record = this.records.get(hwnd);
 		if (!record || record.kind !== 'menu') return;
 		record.element.textContent = '';
 		for (const item of items) {
+			if (item.separator) {
+				const sep = this.doc.createElement('div');
+				sep.className = 'w32-hdom-menusep';
+				sep.setAttribute('role', 'separator');
+				record.element.appendChild(sep);
+				continue;
+			}
 			const btn = this.doc.createElement('button');
 			btn.type = 'button';
 			btn.className = 'w32-hdom-menuitem';
 			btn.setAttribute('role', 'menuitem');
 			btn.setAttribute('data-menu-id', String(item.id));
-			btn.textContent = stripAccelerator(item.label);
+			const checkSpan = this.doc.createElement('span');
+			checkSpan.className = 'w32-hdom-menuitem-check';
+			checkSpan.textContent = item.checked ? '\u2713' : '';
+			const labelSpan = this.doc.createElement('span');
+			labelSpan.className = 'w32-hdom-menuitem-label';
+			labelSpan.textContent = stripAccelerator(item.label);
+			btn.append(checkSpan, labelSpan);
 			if (item.disabled) btn.disabled = true;
 			const onClick = (): void => {
 				if (item.disabled) return;
@@ -554,7 +708,9 @@ export class HwndDomBridge implements HwndDomBridgeLike {
 			case 'button': {
 				const btn = this.doc.createElement('button');
 				btn.type = 'button';
-				btn.className = 'w32-hdom-node w32-hdom-button';
+				const isDefault = (win.style & BS_TYPEMASK) === BS_DEFPUSHBUTTON;
+				btn.className = isDefault ? 'w32-hdom-node w32-hdom-button w32-hdom-button--default' : 'w32-hdom-node w32-hdom-button';
+				if (isDefault) btn.setAttribute('data-default', 'true');
 				btn.textContent = display;
 				element = btn;
 				clientContainer = btn;
@@ -811,9 +967,13 @@ export class HwndDomBridge implements HwndDomBridgeLike {
 	}
 
 	private applyBounds(el: HTMLElement, x: number, y: number, width: number, height: number): void {
-		el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-		el.style.width = `${Math.max(0, Math.round(width))}px`;
-		el.style.height = `${Math.max(0, Math.round(height))}px`;
+		const rx = snapPixel(x);
+		const ry = snapPixel(y);
+		const rw = Math.max(0, snapPixel(width));
+		const rh = Math.max(0, snapPixel(height));
+		el.style.transform = `translate3d(${rx}px, ${ry}px, 0)`;
+		el.style.width = `${rw}px`;
+		el.style.height = `${rh}px`;
 	}
 
 	private applyVisibility(el: HTMLElement, visible: boolean): void {

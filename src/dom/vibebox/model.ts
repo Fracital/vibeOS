@@ -833,11 +833,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'ReactOS (32-bit)',
 		description: 'Open-source Windows NT-compatible operating system streamed over Wisp and booted natively on vibeDOS.',
 		engine: 'vibedos',
-		cpuCount: 4,
-		memoryMb: 1024,
+		cpuCount: 2,
+		memoryMb: 512,
 		vgaMemoryMb: 32,
 		acpi: true,
 		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/reactos.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -880,6 +881,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 128,
 		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/psychdos.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -921,6 +923,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 64,
 		vgaMemoryMb: 16,
 		bootOrder: ['fda', 'hda', 'cdrom'],
+		stateImageUrl: '/vibedos-states/cpm386.vds.br',
 		storage: {
 			fda: { kind: 'fda', source: 'remote', label: 'cpm386.vext.br', url: edgeExtentUrl('cpm386'), size: 1474560, useParts: false },
 		},
@@ -1033,6 +1036,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 32,
 		vgaMemoryMb: 8,
 		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/elks.vds.br',
 		storage: {
 			hda: { kind: 'hda', source: 'remote', label: 'elks-hd32-fat.vext.br', url: edgeExtentUrl('elks-hd32-fat'), size: 32514048, async: true, useParts: false },
 		},
@@ -1074,6 +1078,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 512,
 		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/openbsd.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',

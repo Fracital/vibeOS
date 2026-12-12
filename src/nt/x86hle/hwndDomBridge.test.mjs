@@ -22,9 +22,11 @@ const {
 	HDOM_WM_LBUTTONDOWN,
 	HDOM_WM_LBUTTONUP,
 	HDOM_WM_SETFOCUS,
+	getEraSystemMetrics,
 	isHwndDomEligible,
 	resolveEraFamily,
 	resolveHwndDomKind,
+	snapPixel,
 } = await import('./hwndDomBridge.ts');
 const { NtKernel } = await import('../ntoskrnl.ts');
 const { GuestMemory, STACK_TOP } = await import('./memory.ts');
@@ -872,6 +874,177 @@ test('Start Menu transitions are 100% pure CSS with 0 rAF/timer ticks across all
 		globalThis.requestAnimationFrame = prevRaf;
 		globalThis.setTimeout = prevSetTimeout;
 		globalThis.setInterval = prevSetInterval;
+		env.restore();
+	}
+});
+
+test('DOM renderer enforces strict 1:1 pixel parity across all Windows eras (win31 through win11)', () => {
+	const env = installMockDom();
+	try {
+		const expectedMetrics = [
+			{ era: 'win31', family: 'win31', taskbarHeight: 0, titlebarHeight: 18, menuRowHeight: 16, progressHeight: 15, controlRadius: 0, windowRadius: 0 },
+			{ era: 'win95', family: 'classic', taskbarHeight: 28, titlebarHeight: 18, menuRowHeight: 16, progressHeight: 15, controlRadius: 0, windowRadius: 0 },
+			{ era: 'win98', family: 'classic', taskbarHeight: 28, titlebarHeight: 18, menuRowHeight: 16, progressHeight: 15, controlRadius: 0, windowRadius: 0 },
+			{ era: 'winme', family: 'classic', taskbarHeight: 28, titlebarHeight: 18, menuRowHeight: 16, progressHeight: 15, controlRadius: 0, windowRadius: 0 },
+			{ era: 'winnt4', family: 'classic', taskbarHeight: 28, titlebarHeight: 18, menuRowHeight: 16, progressHeight: 15, controlRadius: 0, windowRadius: 0 },
+			{ era: 'win2k', family: 'classic', taskbarHeight: 28, titlebarHeight: 18, menuRowHeight: 16, progressHeight: 15, controlRadius: 0, windowRadius: 0 },
+			{ era: 'winxp', family: 'luna', taskbarHeight: 30, titlebarHeight: 26, menuRowHeight: 16, progressHeight: 15, controlRadius: 3, windowRadius: 6 },
+			{ era: 'win7', family: 'aero', taskbarHeight: 40, titlebarHeight: 28, menuRowHeight: 22, progressHeight: 17, controlRadius: 3, windowRadius: 6 },
+			{ era: 'win81', family: 'metro', taskbarHeight: 40, titlebarHeight: 28, menuRowHeight: 22, progressHeight: 17, controlRadius: 0, windowRadius: 0 },
+			{ era: 'win10', family: 'fluent', taskbarHeight: 40, titlebarHeight: 30, menuRowHeight: 22, progressHeight: 17, controlRadius: 0, windowRadius: 0 },
+			{ era: 'win11', family: 'mica', taskbarHeight: 48, titlebarHeight: 32, menuRowHeight: 22, progressHeight: 17, controlRadius: 4, windowRadius: 8 },
+		];
+
+		const host = env.doc.createElement('div');
+		const bridge = new HwndDomBridge(host, { era: 'win31', mapTopLevelWindows: true });
+
+		for (const exp of expectedMetrics) {
+			bridge.setEra(exp.era);
+			const m = getEraSystemMetrics(exp.era);
+			assert.equal(resolveEraFamily(exp.era), exp.family, `${exp.era}: family`);
+			assert.equal(m.taskbarHeight, exp.taskbarHeight, `${exp.era}: taskbarHeight`);
+			assert.equal(m.titlebarHeight, exp.titlebarHeight, `${exp.era}: titlebarHeight`);
+			assert.equal(m.menuRowHeight, exp.menuRowHeight, `${exp.era}: menuRowHeight`);
+			assert.equal(m.progressHeight, exp.progressHeight, `${exp.era}: progressHeight`);
+			assert.equal(m.checkboxSize, 13, `${exp.era}: checkboxSize`);
+			assert.equal(m.checkboxGap, 6, `${exp.era}: checkboxGap`);
+			assert.equal(m.menuCheckGutter, 18, `${exp.era}: menuCheckGutter`);
+			assert.equal(m.controlRadius, exp.controlRadius, `${exp.era}: controlRadius`);
+			assert.equal(m.windowRadius, exp.windowRadius, `${exp.era}: windowRadius`);
+
+			const layer = bridge.getLayerElement();
+			assert.equal(layer.getAttribute('data-era'), exp.era);
+			assert.equal(layer.getAttribute('data-era-family'), exp.family);
+			assert.equal(layer.style.getPropertyValue('--hdom-taskbar-h'), `${exp.taskbarHeight}px`);
+			assert.equal(layer.style.getPropertyValue('--hdom-titlebar-h'), `${exp.titlebarHeight}px`);
+			assert.equal(layer.style.getPropertyValue('--hdom-menu-row-h'), `${exp.menuRowHeight}px`);
+			assert.equal(layer.style.getPropertyValue('--hdom-progress-h'), `${exp.progressHeight}px`);
+		}
+
+		// Integer translate3d pixel snapping with fractional and non-finite inputs
+		assert.equal(snapPixel(12.7), 13);
+		assert.equal(snapPixel(44.3), 44);
+		assert.equal(snapPixel(Number.NaN), 0);
+		assert.equal(snapPixel(Number.POSITIVE_INFINITY), 0);
+
+		bridge.syncCreate({
+			hwnd: 0x301,
+			parentHwnd: 0,
+			className: 'Button',
+			text: 'OK',
+			x: 12.7,
+			y: 44.3,
+			width: 99.6,
+			height: 23.4,
+			style: WS_CHILD | WS_VISIBLE | 0x0001 /* BS_DEFPUSHBUTTON */,
+			exStyle: 0,
+			controlId: 1,
+			visible: true,
+			enabled: true,
+		});
+		const defBtn = bridge.getElement(0x301);
+		assert.ok(defBtn);
+		assert.equal(defBtn.style.transform, 'translate3d(13px, 44px, 0)');
+		assert.equal(defBtn.style.width, '100px');
+		assert.equal(defBtn.style.height, '23px');
+		assert.equal(defBtn.getAttribute('data-default'), 'true');
+		assert.equal(defBtn.classList.contains('w32-hdom-button--default'), true);
+
+		// Subpixel move via syncBounds snaps cleanly to integers
+		bridge.syncBounds(0x301, 100.49, 200.51, 88.2, 24.8);
+		assert.equal(defBtn.style.transform, 'translate3d(100px, 201px, 0)');
+		assert.equal(defBtn.style.width, '88px');
+		assert.equal(defBtn.style.height, '25px');
+
+		// Popup menu renders 18px checkmark gutter and 1px etched separator
+		bridge.syncCreate({
+			hwnd: 0x302,
+			parentHwnd: 0,
+			className: '#32768',
+			text: '',
+			x: 10.2,
+			y: 20.8,
+			width: 140.4,
+			height: 64.6,
+			style: WS_VISIBLE,
+			exStyle: 0,
+			controlId: 0,
+			visible: true,
+			enabled: true,
+		});
+		bridge.setMenuItems(0x302, [
+			{ id: 1, label: '&Status Bar', checked: true },
+			{ id: 0, label: '', separator: true },
+			{ id: 2, label: 'E&xit' },
+		]);
+		const menuEl = bridge.getElement(0x302);
+		assert.equal(menuEl.style.transform, 'translate3d(10px, 21px, 0)');
+		assert.equal(menuEl.children.length, 3);
+		assert.equal(menuEl.children[0].querySelector('.w32-hdom-menuitem-check').textContent, '\u2713');
+		assert.equal(menuEl.children[0].querySelector('.w32-hdom-menuitem-label').textContent, 'Status Bar');
+		assert.equal(menuEl.children[1].classList.contains('w32-hdom-menusep'), true);
+		assert.equal(menuEl.children[1].getAttribute('role'), 'separator');
+
+		bridge.dispose();
+
+		// Verify strict CSS pixel-parity rules across hwndDomBridge.css, kernelDesktop.css, htmlRenderer.ts
+		const bridgeCss = fs.readFileSync(new URL('./hwndDomBridge.css', import.meta.url), 'utf8');
+		const kdeskCss = fs.readFileSync(new URL('./kernelDesktop.css', import.meta.url), 'utf8');
+		const bridgeTs = fs.readFileSync(new URL('./hwndDomBridge.ts', import.meta.url), 'utf8');
+		const htmlRendererTs = fs.readFileSync(new URL('./htmlRenderer.ts', import.meta.url), 'utf8');
+
+		// Active bundle stylesheet import wiring
+		assert.match(kdeskCss, /@import\s+['"]\.\/hwndDomBridge\.css['"];/);
+		assert.match(bridgeTs, /import\(['"]\.\/hwndDomBridge\.css['"]\)/);
+		assert.match(htmlRendererTs, /import\(['"]\.\/hwndDomBridge\.css['"]\)/);
+
+		// Box-sizing everywhere
+		assert.match(bridgeCss, /\.w32-hdom-layer\s*\*\s*,[\s\S]*box-sizing:\s*border-box/);
+
+		// Classic 2px asymmetric EDGE_RAISED & EDGE_SUNKEN bevels + focus frame + dotted inner rect + 1px press shift
+		assert.match(bridgeCss, /\.w32-hdom-button\s*\{[^}]*border-top:\s*1px solid #ffffff[^}]*border-right:\s*1px solid #000000[^}]*box-shadow:\s*inset 1px 1px 0 #dfdfdf,\s*inset -1px -1px 0 #808080/);
+		assert.match(bridgeCss, /\.w32-hdom-button--default[\s\S]*outline:\s*1px solid #000000/);
+		assert.match(bridgeCss, /\.w32-hdom-button:focus-visible::after[\s\S]*border:\s*1px dotted #000000/);
+		assert.match(bridgeCss, /\.w32-hdom-button:active:not\(:disabled\)\s*\{[^}]*padding:\s*3px 7px 1px 9px/);
+		assert.match(bridgeCss, /\.w32-hdom-edit\s*\{[^}]*padding:\s*2px 3px[^}]*border-top:\s*1px solid #808080[^}]*border-right:\s*1px solid #ffffff[^}]*box-shadow:\s*inset 1px 1px 0 #000000,\s*inset -1px -1px 0 #dfdfdf/);
+
+		// Classic & Win 3.1 bitmap font-smoothing
+		assert.match(bridgeCss, /\[data-era-family="win31"\][\s\S]*-webkit-font-smoothing:\s*none;\s*font-smooth:\s*never/);
+		assert.match(bridgeCss, /\[data-era-family="win31"\]\s*\.w32-hdom-window-titlebar\s*\{[^}]*height:\s*18px[^}]*background:\s*#000080/);
+		assert.match(bridgeCss, /\[data-era-family="win31"\]\s*\.w32-hdom-button\s*\{[^}]*border:\s*1px solid #000000[^}]*box-shadow:\s*inset 1px 1px 0 #ffffff,\s*inset -1px -1px 0 #808080/);
+		assert.match(kdeskCss, /-webkit-font-smoothing:\s*none;\s*font-smooth:\s*never/);
+		assert.match(htmlRendererTs, /data-w32-os="win31"[\s\S]*font-family:\s*"System",\s*"MS Sans Serif"/);
+
+		// Win XP Luna exact fidelity
+		assert.match(bridgeCss, /\[data-era-family="luna"\]\s*\.w32-hdom-window\s*\{[^}]*background:\s*#ece9d8/);
+		assert.match(bridgeCss, /\[data-era-family="luna"\]\s*\.w32-hdom-button\s*\{[^}]*#ffffff 0%,\s*#f3f2eb 50%,\s*#e5e3d8 100%[^}]*border:\s*1px solid #003c74[^}]*border-radius:\s*3px/);
+		assert.match(bridgeCss, /\[data-era-family="luna"\]\s*\.w32-hdom-button:hover:not\(:disabled\)\s*\{[^}]*#fdd889[^}]*#e59700/);
+		assert.match(bridgeCss, /\[data-era-family="luna"\]\s*\.w32-hdom-taskbar\s*\{[^}]*height:\s*30px/);
+
+		// Win 7 Aero exact fidelity (45%/50% split sheen, #707070 -> #3c7fb1, 40px taskbar, 13x13 check)
+		assert.match(bridgeCss, /\[data-era-family="aero"\]\s*\.w32-hdom-button\s*\{[^}]*#f2f2f2 0%,\s*#ebebeb 45%,\s*#dddddd 50%,\s*#cfcfcf 100%[^}]*border:\s*1px solid #707070[^}]*border-radius:\s*3px/);
+		assert.match(bridgeCss, /\[data-era-family="aero"\]\s*\.w32-hdom-button:hover:not\(:disabled\)\s*\{[^}]*border-color:\s*#3c7fb1/);
+		assert.match(bridgeCss, /\[data-era-family="aero"\]\s*\.w32-hdom-taskbar\s*\{[^}]*height:\s*40px/);
+		assert.match(bridgeCss, /\.w32-hdom-check > input,\s*\.w32-hdom-radio > input\s*\{[^}]*width:\s*13px;\s*height:\s*13px/);
+		assert.match(bridgeCss, /\.w32-hdom-check,\s*\.w32-hdom-radio\s*\{[^}]*gap:\s*6px/);
+
+		// Win 8.1 Metro, Win 10 Fluent, Win 11 Mica exact fidelity
+		assert.match(bridgeCss, /\[data-era-family="metro"\]\s*\.w32-hdom-button\s*\{[^}]*background:\s*#f0f0f0[^}]*border:\s*1px solid #acacac[^}]*border-radius:\s*0/);
+		assert.match(bridgeCss, /\[data-era-family="metro"\]\s*\.w32-hdom-button:hover:not\(:disabled\)\s*\{[^}]*border-color:\s*#7eb4ea/);
+		assert.match(bridgeCss, /\[data-era-family="fluent"\]\s*\.w32-hdom-button\s*\{[^}]*background:\s*#e1e1e1[^}]*border:\s*1px solid #adadad[^}]*border-radius:\s*0/);
+		assert.match(bridgeCss, /\[data-era-family="fluent"\]\s*\.w32-hdom-button:hover:not\(:disabled\)\s*\{[^}]*border-color:\s*#0078d7/);
+		assert.match(bridgeCss, /\[data-era-family="mica"\]\s*\.w32-hdom-window\s*\{[^}]*border:\s*1px solid rgba\(0, 0, 0, 0\.08\)[^}]*border-radius:\s*8px/);
+		assert.match(bridgeCss, /\[data-era-family="mica"\]\s*\.w32-hdom-button\s*\{[^}]*background:\s*#fbfbfb[^}]*border:\s*1px solid rgba\(0, 0, 0, 0\.08\)[^}]*border-radius:\s*4px/);
+		assert.match(bridgeCss, /\[data-era-family="mica"\]\s*\.w32-hdom-button--default[\s\S]*background:\s*#0067c0/);
+		assert.match(bridgeCss, /\[data-era-family="mica"\]\s*\.w32-hdom-taskbar\s*\{[^}]*height:\s*48px[^}]*justify-content:\s*center/);
+
+		// Menu & Progress metrics
+		assert.match(bridgeCss, /\.w32-hdom-menuitem-check\s*\{[^}]*width:\s*18px/);
+		assert.match(bridgeCss, /\.w32-hdom-menusep\s*\{[^}]*border-top:\s*1px solid #808080[^}]*border-bottom:\s*1px solid #ffffff/);
+		assert.match(bridgeCss, /\.w32-hdom-progress\s*\{[^}]*min-height:\s*15px/);
+		assert.match(bridgeCss, /\.w32-hdom-progress-fill\s*\{[^}]*repeating-linear-gradient\(90deg,\s*#000080/);
+		assert.match(bridgeCss, /\[data-era-family="aero"\]\s*\.w32-hdom-progress\s*\{[^}]*height:\s*17px/);
+	} finally {
 		env.restore();
 	}
 });

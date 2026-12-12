@@ -1,6 +1,6 @@
 /* HWND-to-DOM Offload Compositor styles across all Windows eras.
- * All geometry uses transform: translate3d(x, y, 0) for O(1) GPU compositing
- * with CSS containment so guest Windows threads skip software WM_PAINT.
+ * All geometry uses integer-snapped transform: translate3d(x, y, 0) for O(1)
+ * GPU compositing with CSS containment so guest Windows threads skip software WM_PAINT.
  */
 
 .w32-hdom-layer {
@@ -10,6 +10,13 @@
 	overflow: hidden;
 	contain: layout style;
 	z-index: 12;
+	box-sizing: border-box;
+}
+
+.w32-hdom-layer *,
+.w32-hdom-layer *::before,
+.w32-hdom-layer *::after {
+	box-sizing: border-box;
 }
 
 .w32-hdom-node {
@@ -22,7 +29,7 @@
 	contain: strict;
 	content-visibility: auto;
 	will-change: transform;
-	font-family: Tahoma, "MS Sans Serif", "Segoe UI", sans-serif;
+	font-family: "MS Sans Serif", Tahoma, "Segoe UI", sans-serif;
 	font-size: 11px;
 	line-height: 1.2;
 	user-select: none;
@@ -39,22 +46,40 @@
 	pointer-events: none;
 }
 
-/* Window / Dialog container */
+/* Classic bitmap-sharp text rendering (Win 3.1 / 95 / 98 / ME / NT4 / 2000) */
+
+.w32-hdom-layer[data-era-family="win31"] .w32-hdom-node,
+.w32-hdom-layer[data-era-family="classic"] .w32-hdom-node {
+	-webkit-font-smoothing: none;
+	font-smooth: never;
+}
+
+.w32-hdom-layer[data-era-family="classic"] .w32-hdom-node {
+	font-family: "MS Sans Serif", Tahoma, sans-serif;
+	font-size: 11px;
+}
+
+/* Window / Dialog container (Classic Win95/98/ME/NT4/2000 baseline) */
 
 .w32-hdom-window {
 	display: flex;
 	flex-direction: column;
 	background: #c0c0c0;
 	color: #000000;
-	border: 2px solid #808080;
-	box-shadow: 2px 2px 8px rgba(0, 0, 0, 0.35);
+	border-top: 1px solid #dfdfdf;
+	border-left: 1px solid #dfdfdf;
+	border-right: 1px solid #000000;
+	border-bottom: 1px solid #000000;
+	box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080, 2px 2px 6px rgba(0, 0, 0, 0.3);
+	padding: 2px;
 }
 
 .w32-hdom-window-titlebar {
 	display: flex;
 	align-items: center;
-	height: 22px;
-	padding: 0 6px;
+	height: var(--hdom-titlebar-h, 18px);
+	min-height: 18px;
+	padding: 0 4px;
 	font-weight: 700;
 	font-size: 11px;
 	color: #ffffff;
@@ -65,6 +90,11 @@
 	white-space: nowrap;
 }
 
+.w32-hdom-layer[data-era="win95"] .w32-hdom-window-titlebar,
+.w32-hdom-layer[data-era="winnt4"] .w32-hdom-window-titlebar {
+	background: #000080;
+}
+
 .w32-hdom-window-client {
 	position: relative;
 	flex: 1 1 auto;
@@ -72,7 +102,7 @@
 	overflow: hidden;
 }
 
-/* Standard Controls */
+/* Standard Controls: Classic DrawEdge(EDGE_RAISED) / EDGE_SUNKEN 2px asymmetric bevels */
 
 .w32-hdom-button {
 	display: inline-flex;
@@ -81,28 +111,50 @@
 	padding: 2px 8px;
 	background: #c0c0c0;
 	color: #000000;
-	border-top: 2px solid #ffffff;
-	border-left: 2px solid #ffffff;
-	border-right: 2px solid #404040;
-	border-bottom: 2px solid #404040;
+	border-top: 1px solid #ffffff;
+	border-left: 1px solid #ffffff;
+	border-right: 1px solid #000000;
+	border-bottom: 1px solid #000000;
+	box-shadow: inset 1px 1px 0 #dfdfdf, inset -1px -1px 0 #808080;
 	cursor: pointer;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+	outline: none;
 }
 
-.w32-hdom-button:active {
-	border-top-color: #404040;
-	border-left-color: #404040;
-	border-right-color: #ffffff;
-	border-bottom-color: #ffffff;
+.w32-hdom-button--default,
+.w32-hdom-button[data-default="true"] {
+	outline: 1px solid #000000;
+	outline-offset: -1px;
 }
+
+.w32-hdom-button:focus-visible::after,
+.w32-hdom-button:focus::after {
+	content: '';
+	position: absolute;
+	inset: 3px;
+	border: 1px dotted #000000;
+	pointer-events: none;
+}
+
+/* Exact 1px right+down text shift on classic pressed push buttons */
+.w32-hdom-button:active:not(:disabled) {
+	border-top: 1px solid #000000;
+	border-left: 1px solid #000000;
+	border-right: 1px solid #808080;
+	border-bottom: 1px solid #808080;
+	box-shadow: inset 1px 1px 0 #808080;
+	padding: 3px 7px 1px 9px;
+}
+
+/* Checkbox & Radio: exact 13x13 box + 6px label gap */
 
 .w32-hdom-check,
 .w32-hdom-radio {
 	display: inline-flex;
 	align-items: center;
-	gap: 5px;
+	gap: 6px;
 	padding: 1px 2px;
 	background: transparent;
 	color: inherit;
@@ -111,8 +163,17 @@
 	white-space: nowrap;
 }
 
+.w32-hdom-check > input,
+.w32-hdom-radio > input {
+	width: 13px;
+	height: 13px;
+	margin: 0;
+	flex-shrink: 0;
+}
+
 .w32-hdom-groupbox {
 	border: 1px solid #808080;
+	box-shadow: inset 1px 1px 0 #ffffff, 1px 1px 0 #ffffff;
 	padding: 8px 6px 6px;
 	background: transparent;
 	color: inherit;
@@ -135,14 +196,19 @@
 	pointer-events: none;
 }
 
+/* Sunken Edit / Textarea: exact EDGE_SUNKEN 2px bevel, 2px padding, 1px caret alignment */
+
 .w32-hdom-edit {
-	padding: 2px 4px;
+	padding: 2px 3px;
 	background: #ffffff;
 	color: #000000;
-	border-top: 2px solid #808080;
-	border-left: 2px solid #808080;
-	border-right: 2px solid #ffffff;
-	border-bottom: 2px solid #ffffff;
+	border-top: 1px solid #808080;
+	border-left: 1px solid #808080;
+	border-right: 1px solid #ffffff;
+	border-bottom: 1px solid #ffffff;
+	box-shadow: inset 1px 1px 0 #000000, inset -1px -1px 0 #dfdfdf;
+	line-height: 1.2;
+	caret-color: #000000;
 	outline: none;
 	user-select: text;
 	resize: none;
@@ -152,15 +218,23 @@
 .w32-hdom-combobox {
 	background: #ffffff;
 	color: #000000;
-	border: 1px solid #808080;
+	border-top: 1px solid #808080;
+	border-left: 1px solid #808080;
+	border-right: 1px solid #ffffff;
+	border-bottom: 1px solid #ffffff;
+	box-shadow: inset 1px 1px 0 #000000, inset -1px -1px 0 #dfdfdf;
 	font: inherit;
 	outline: none;
 }
 
+/* Progress bar: 15px classic height with segmented blocks */
+
 .w32-hdom-progress {
 	position: relative;
+	height: var(--hdom-progress-h, 15px);
+	min-height: 15px;
 	overflow: hidden;
-	background: #e0e0e0;
+	background: #c0c0c0;
 	border-top: 1px solid #808080;
 	border-left: 1px solid #808080;
 	border-right: 1px solid #ffffff;
@@ -169,40 +243,68 @@
 
 .w32-hdom-progress-fill {
 	position: absolute;
-	inset: 1px;
-	background: #000080;
+	inset: 2px;
+	background: repeating-linear-gradient(90deg, #000080 0px, #000080 8px, transparent 8px, transparent 10px);
 	transform-origin: left center;
 	transform: scaleX(0);
 	will-change: transform;
 }
+
+/* Popup Menu: 16px classic row height, 18px checkmark gutter, 1px etched separator */
 
 .w32-hdom-menu {
 	display: flex;
 	flex-direction: column;
 	padding: 2px;
 	background: #c0c0c0;
-	border-top: 2px solid #ffffff;
-	border-left: 2px solid #ffffff;
-	border-right: 2px solid #404040;
-	border-bottom: 2px solid #404040;
-	box-shadow: 2px 2px 6px rgba(0, 0, 0, 0.35);
+	border-top: 1px solid #dfdfdf;
+	border-left: 1px solid #dfdfdf;
+	border-right: 1px solid #000000;
+	border-bottom: 1px solid #000000;
+	box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080, 2px 2px 4px rgba(0, 0, 0, 0.3);
 }
 
 .w32-hdom-menuitem {
 	display: flex;
 	align-items: center;
-	padding: 3px 10px;
+	height: var(--hdom-menu-row-h, 16px);
+	min-height: 16px;
+	padding: 0 12px 0 2px;
 	border: none;
 	background: transparent;
 	color: #000000;
 	font: inherit;
 	text-align: left;
 	cursor: pointer;
+	white-space: nowrap;
+}
+
+.w32-hdom-menuitem-check {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 18px;
+	flex-shrink: 0;
+	font-weight: 700;
+}
+
+.w32-hdom-menuitem-label {
+	flex: 1 1 auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .w32-hdom-menuitem:hover {
 	background: #000080;
 	color: #ffffff;
+}
+
+.w32-hdom-menusep {
+	height: 2px;
+	margin: 3px 2px;
+	border-top: 1px solid #808080;
+	border-bottom: 1px solid #ffffff;
+	flex-shrink: 0;
 }
 
 .w32-hdom-tooltip {
@@ -219,63 +321,216 @@
 .w32-hdom-taskbar {
 	display: flex;
 	align-items: center;
+	height: var(--hdom-taskbar-h, 28px);
+	min-height: 28px;
 	background: #c0c0c0;
 	border-top: 1px solid #ffffff;
 }
 
+/* Windows 3.1 Era */
+
+.w32-hdom-layer[data-era-family="win31"] .w32-hdom-node {
+	font-family: "System", "MS Sans Serif", sans-serif;
+	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
+}
+
+.w32-hdom-layer[data-era-family="win31"] .w32-hdom-window {
+	background: #ffffff;
+	border: 1px solid #000000;
+	box-shadow: none;
+	padding: 0;
+}
+
+.w32-hdom-layer[data-era-family="win31"] .w32-hdom-window-titlebar {
+	height: 18px;
+	min-height: 18px;
+	background: #000080;
+	color: #ffffff;
+	justify-content: center;
+	border-bottom: 1px solid #000000;
+}
+
+.w32-hdom-layer[data-era-family="win31"] .w32-hdom-button {
+	background: #c0c0c0;
+	border: 1px solid #000000;
+	box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080;
+	border-radius: 0;
+}
+
+.w32-hdom-layer[data-era-family="win31"] .w32-hdom-button:active:not(:disabled) {
+	border: 1px solid #000000;
+	box-shadow: inset 1px 1px 0 #808080;
+	padding: 3px 7px 1px 9px;
+}
+
+.w32-hdom-layer[data-era-family="win31"] .w32-hdom-edit,
+.w32-hdom-layer[data-era-family="win31"] .w32-hdom-listbox,
+.w32-hdom-layer[data-era-family="win31"] .w32-hdom-combobox,
+.w32-hdom-layer[data-era-family="win31"] .w32-hdom-menu {
+	border: 1px solid #000000;
+	box-shadow: none;
+}
+
 /* Windows XP Luna Era */
+
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-node {
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
+	font-size: 11px;
+}
 
 .w32-hdom-layer[data-era-family="luna"] .w32-hdom-window {
 	background: #ece9d8;
 	border: 1px solid #0054e3;
 	border-radius: 6px 6px 0 0;
+	box-shadow: 2px 2px 8px rgba(0, 0, 0, 0.28);
+	padding: 0;
 }
 
 .w32-hdom-layer[data-era-family="luna"] .w32-hdom-window-titlebar {
+	height: 26px;
+	min-height: 26px;
 	background: linear-gradient(to bottom, #0058e6 0%, #3a93ff 14%, #0054e3 100%);
 	border-radius: 5px 5px 0 0;
 }
 
 .w32-hdom-layer[data-era-family="luna"] .w32-hdom-button {
-	background: linear-gradient(to bottom, #ffffff 0%, #ecebe5 86%, #d8d0c4 100%);
+	background: linear-gradient(to bottom, #ffffff 0%, #f3f2eb 50%, #e5e3d8 100%);
 	border: 1px solid #003c74;
 	border-radius: 3px;
+	box-shadow: inset 0 -1px 2px rgba(0, 0, 0, 0.08);
 }
 
-.w32-hdom-layer[data-era-family="luna"] .w32-hdom-edit {
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-button:hover:not(:disabled) {
+	box-shadow: inset 0 0 0 1px #fdd889, inset 0 0 0 2px #e59700;
+}
+
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-button:active:not(:disabled) {
+	background: linear-gradient(to bottom, #e5e3d8 0%, #f3f2eb 100%);
+	border: 1px solid #003c74;
+	box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.16);
+	padding: 2px 8px;
+}
+
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-edit,
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-listbox,
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-combobox {
 	border: 1px solid #7f9db9;
+	box-shadow: none;
+}
+
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-menu {
+	background: #ffffff;
+	border: 1px solid #aca899;
+	box-shadow: 2px 2px 3px rgba(0, 0, 0, 0.25);
+}
+
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-menuitem:hover {
+	background: #316ac5;
+	color: #ffffff;
+}
+
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-menusep {
+	height: 1px;
+	border: none;
+	background: #aca899;
+}
+
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-progress {
+	height: 15px;
+	min-height: 15px;
+	background: #ffffff;
+	border: 1px solid #686868;
+	border-radius: 2px;
 }
 
 .w32-hdom-layer[data-era-family="luna"] .w32-hdom-progress-fill {
-	background: linear-gradient(to bottom, #75e565 0%, #2bc41e 50%, #1ea813 100%);
+	background: repeating-linear-gradient(90deg, #2bc41e 0px, #2bc41e 6px, transparent 6px, transparent 8px);
 }
 
-/* Windows Vista / 7 Aero Era */
+.w32-hdom-layer[data-era-family="luna"] .w32-hdom-taskbar {
+	height: 30px;
+	min-height: 30px;
+	background: linear-gradient(to bottom, #3168d5 0%, #245edb 18%, #1f55cc 88%, #1941a5 100%);
+	border-top: 1px solid #4e9bff;
+}
+
+/* Windows 7 Aero Era */
 
 .w32-hdom-layer[data-era-family="aero"] .w32-hdom-node {
 	font-family: "Segoe UI", Tahoma, sans-serif;
 	font-size: 12px;
+	-webkit-font-smoothing: antialiased;
 }
 
 .w32-hdom-layer[data-era-family="aero"] .w32-hdom-window {
 	background: #f0f0f0;
 	border: 1px solid rgba(25, 65, 115, 0.78);
 	border-radius: 6px;
+	padding: 0;
 }
 
 .w32-hdom-layer[data-era-family="aero"] .w32-hdom-window-titlebar {
+	height: 28px;
+	min-height: 28px;
 	background: linear-gradient(to bottom, rgba(164, 206, 245, 0.92), rgba(114, 168, 224, 0.94));
 	color: #0b1b30;
 }
 
 .w32-hdom-layer[data-era-family="aero"] .w32-hdom-button {
-	background: linear-gradient(to bottom, #f2f2f2 0%, #ebebeb 50%, #dddddd 51%, #cfcfcf 100%);
+	background: linear-gradient(to bottom, #f2f2f2 0%, #ebebeb 45%, #dddddd 50%, #cfcfcf 100%);
 	border: 1px solid #707070;
 	border-radius: 3px;
+	box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.65);
+}
+
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-button:hover:not(:disabled) {
+	background: linear-gradient(to bottom, #eaf6fd 0%, #d9f0fc 45%, #bee6fd 50%, #a7d9f5 100%);
+	border-color: #3c7fb1;
+}
+
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-button:active:not(:disabled) {
+	background: linear-gradient(to bottom, #e5f4fc 0%, #c4e5f6 45%, #98d1ef 50%, #68b3db 100%);
+	border-color: #2c628b;
+	box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+	padding: 2px 8px;
+}
+
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-edit,
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-listbox,
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-combobox {
+	border: 1px solid #abadb3;
+	box-shadow: none;
+}
+
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-menu {
+	background: #f0f0f0;
+	border: 1px solid #979797;
+	box-shadow: 2px 2px 4px rgba(0, 0, 0, 0.28);
+}
+
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-menuitem {
+	height: 22px;
+	min-height: 22px;
+}
+
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-progress {
+	height: 17px;
+	min-height: 17px;
+	background: linear-gradient(to bottom, #e5e5e5 0%, #f5f5f5 48%, #e2e2e2 52%, #ececec 100%);
+	border: 1px solid #bcbcbc;
+	border-radius: 2px;
 }
 
 .w32-hdom-layer[data-era-family="aero"] .w32-hdom-progress-fill {
-	background: linear-gradient(to bottom, #7be67b 0%, #24b324 55%, #199419 100%);
+	inset: 1px;
+	background: linear-gradient(to bottom, #98f0a4 0%, #3ee256 45%, #06b025 50%, #26d444 100%);
+}
+
+.w32-hdom-layer[data-era-family="aero"] .w32-hdom-taskbar {
+	height: 40px;
+	min-height: 40px;
 }
 
 /* Windows 8.1 Metro Era */
@@ -283,27 +538,78 @@
 .w32-hdom-layer[data-era-family="metro"] .w32-hdom-node {
 	font-family: "Segoe UI", sans-serif;
 	font-size: 12px;
+	-webkit-font-smoothing: antialiased;
 }
 
 .w32-hdom-layer[data-era-family="metro"] .w32-hdom-window {
 	background: #f5f5f5;
 	border: 1px solid #1ba1e2;
 	border-radius: 0;
+	padding: 0;
 }
 
 .w32-hdom-layer[data-era-family="metro"] .w32-hdom-window-titlebar {
+	height: 28px;
+	min-height: 28px;
 	background: #1ba1e2;
 	color: #ffffff;
 }
 
 .w32-hdom-layer[data-era-family="metro"] .w32-hdom-button {
-	background: #e1e1e1;
-	border: 1px solid #adadad;
+	background: #f0f0f0;
+	border: 1px solid #acacac;
+	border-radius: 0;
+	box-shadow: none;
+}
+
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-button:hover:not(:disabled) {
+	background: #e5f1fb;
+	border-color: #7eb4ea;
+}
+
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-button:active:not(:disabled) {
+	background: #cce4f7;
+	border-color: #569de5;
+	box-shadow: none;
+	padding: 2px 8px;
+}
+
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-edit,
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-listbox,
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-combobox {
+	border: 1px solid #acacac;
+	border-radius: 0;
+	box-shadow: none;
+}
+
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-menu {
+	background: #f2f2f2;
+	border: 1px solid #cccccc;
+	border-radius: 0;
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+}
+
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-menuitem {
+	height: 22px;
+	min-height: 22px;
+}
+
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-progress {
+	height: 17px;
+	min-height: 17px;
+	background: #e6e6e6;
+	border: 1px solid #bcbcbc;
 	border-radius: 0;
 }
 
 .w32-hdom-layer[data-era-family="metro"] .w32-hdom-progress-fill {
-	background: #0078d7;
+	inset: 1px;
+	background: #06b025;
+}
+
+.w32-hdom-layer[data-era-family="metro"] .w32-hdom-taskbar {
+	height: 40px;
+	min-height: 40px;
 }
 
 /* Windows 10 Fluent Era */
@@ -311,15 +617,19 @@
 .w32-hdom-layer[data-era-family="fluent"] .w32-hdom-node {
 	font-family: "Segoe UI", sans-serif;
 	font-size: 12px;
+	-webkit-font-smoothing: antialiased;
 }
 
 .w32-hdom-layer[data-era-family="fluent"] .w32-hdom-window {
 	background: #ffffff;
 	border: 1px solid #0078d7;
 	border-radius: 0;
+	padding: 0;
 }
 
 .w32-hdom-layer[data-era-family="fluent"] .w32-hdom-window-titlebar {
+	height: 30px;
+	min-height: 30px;
 	background: #ffffff;
 	color: #111111;
 	border-bottom: 1px solid #e5e5e5;
@@ -329,10 +639,57 @@
 	background: #e1e1e1;
 	border: 1px solid #adadad;
 	border-radius: 0;
+	box-shadow: none;
+}
+
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-button:hover:not(:disabled) {
+	background: #e5f1fb;
+	border-color: #0078d7;
+}
+
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-button:active:not(:disabled) {
+	background: #cce4f7;
+	border-color: #005499;
+	box-shadow: none;
+	padding: 2px 8px;
+}
+
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-edit,
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-listbox,
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-combobox {
+	border: 1px solid #7a7a7a;
+	border-radius: 0;
+	box-shadow: none;
+}
+
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-menu {
+	background: #f2f2f2;
+	border: 1px solid #cccccc;
+	border-radius: 0;
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+}
+
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-menuitem {
+	height: 22px;
+	min-height: 22px;
+}
+
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-progress {
+	height: 17px;
+	min-height: 17px;
+	background: #e6e6e6;
+	border: 1px solid #bcbcbc;
+	border-radius: 0;
 }
 
 .w32-hdom-layer[data-era-family="fluent"] .w32-hdom-progress-fill {
+	inset: 1px;
 	background: #06b025;
+}
+
+.w32-hdom-layer[data-era-family="fluent"] .w32-hdom-taskbar {
+	height: 40px;
+	min-height: 40px;
 }
 
 /* Windows 11 Mica Era */
@@ -340,15 +697,19 @@
 .w32-hdom-layer[data-era-family="mica"] .w32-hdom-node {
 	font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
 	font-size: 12px;
+	-webkit-font-smoothing: antialiased;
 }
 
 .w32-hdom-layer[data-era-family="mica"] .w32-hdom-window {
 	background: rgba(249, 249, 249, 0.96);
-	border: 1px solid rgba(0, 0, 0, 0.12);
+	border: 1px solid rgba(0, 0, 0, 0.08);
 	border-radius: 8px;
+	padding: 0;
 }
 
 .w32-hdom-layer[data-era-family="mica"] .w32-hdom-window-titlebar {
+	height: 32px;
+	min-height: 32px;
 	background: transparent;
 	color: #1a1a1a;
 	border-bottom: 1px solid rgba(0, 0, 0, 0.06);
@@ -356,25 +717,78 @@
 
 .w32-hdom-layer[data-era-family="mica"] .w32-hdom-button {
 	background: #fbfbfb;
-	border: 1px solid rgba(0, 0, 0, 0.14);
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	border-bottom-color: rgba(0, 0, 0, 0.16);
+	border-radius: 4px;
+	box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
+}
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-button--default,
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-button[data-default="true"] {
+	background: #0067c0;
+	color: #ffffff;
+	border: 1px solid #0067c0;
+	outline: none;
+}
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-button:active:not(:disabled) {
+	background: #f3f3f3;
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	box-shadow: none;
+	padding: 2px 8px;
+}
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-edit,
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-listbox,
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-combobox {
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	border-bottom-color: rgba(0, 0, 0, 0.42);
+	border-radius: 4px;
+	box-shadow: none;
+}
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-edit:focus {
+	border-bottom: 2px solid #0067c0;
+}
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-menu {
+	background: rgba(249, 249, 249, 0.96);
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	border-radius: 8px;
+	box-shadow: 0 8px 16px rgba(0, 0, 0, 0.14);
+	padding: 4px;
+}
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-menuitem {
+	height: 22px;
+	min-height: 22px;
 	border-radius: 4px;
 }
 
-.w32-hdom-layer[data-era-family="mica"] .w32-hdom-edit {
-	border: 1px solid rgba(0, 0, 0, 0.18);
-	border-bottom: 2px solid #0067c0;
-	border-radius: 4px;
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-menusep {
+	height: 1px;
+	border: none;
+	background: rgba(0, 0, 0, 0.08);
 }
 
 .w32-hdom-layer[data-era-family="mica"] .w32-hdom-progress {
-	border-radius: 3px;
+	height: 17px;
+	min-height: 17px;
+	border-radius: 4px;
 	border: none;
 	background: rgba(0, 0, 0, 0.08);
 }
 
 .w32-hdom-layer[data-era-family="mica"] .w32-hdom-progress-fill {
+	inset: 0;
 	background: #0067c0;
-	border-radius: 3px;
+	border-radius: 4px;
+}
+
+.w32-hdom-layer[data-era-family="mica"] .w32-hdom-taskbar {
+	height: 48px;
+	min-height: 48px;
+	justify-content: center;
 }
 
 @media (prefers-reduced-motion: reduce) {

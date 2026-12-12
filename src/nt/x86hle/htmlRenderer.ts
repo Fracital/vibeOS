@@ -29,6 +29,10 @@ import {
 	type X86HleWorkerMessage,
 } from './runner';
 
+if (typeof document !== 'undefined' && typeof (import.meta as { env?: unknown }).env !== 'undefined') {
+	void import('./hwndDomBridge.css');
+}
+
 // Win32 window styles
 const WS_CAPTION = 0x00c0_0000;
 const WS_BORDER = 0x0080_0000;
@@ -603,6 +607,7 @@ const RENDERER_CSS = `
 	color-scheme: light;
 	user-select: none;
 	-webkit-font-smoothing: none;
+	font-smooth: never;
 	box-sizing: border-box;
 }
 .w32-desktop *,
@@ -2708,7 +2713,8 @@ const RENDERER_CSS = `
 	align-items: center;
 	justify-content: space-between;
 	gap: 16px;
-	padding: 2px 14px 2px 4px;
+	min-height: 16px;
+	padding: 1px 14px 1px 2px;
 	font-size: 11px;
 	line-height: 14px;
 	color: #000000;
@@ -2759,7 +2765,7 @@ const RENDERER_CSS = `
 }
 .w32-menu-check {
 	display: inline-block;
-	width: 14px;
+	width: 18px;
 	text-align: center;
 	font-weight: 700;
 }
@@ -2808,7 +2814,7 @@ const RENDERER_CSS = `
 	border-left: 1px solid var(--w32-light);
 	border-right: 1px solid var(--w32-dkshadow);
 	border-bottom: 1px solid var(--w32-dkshadow);
-	box-shadow: inset -1px -1px 0 var(--w32-shadow);
+	box-shadow: inset 1px 1px 0 var(--w32-hilight), inset -1px -1px 0 var(--w32-shadow);
 	padding: 0 2px;
 	text-align: center;
 	cursor: default;
@@ -2818,6 +2824,10 @@ const RENDERER_CSS = `
 .w32-btn.w32-btn-default {
 	outline: 1px solid #000000;
 	outline-offset: -1px;
+}
+.w32-btn:focus-visible {
+	outline: 1px dotted #000000;
+	outline-offset: -4px;
 }
 .w32-btn:active:not(:disabled) {
 	border-top: 1px solid var(--w32-dkshadow);
@@ -2834,7 +2844,7 @@ const RENDERER_CSS = `
 .w32-check-label {
 	display: inline-flex;
 	align-items: center;
-	gap: 4px;
+	gap: 6px;
 	color: #000000;
 	cursor: default;
 	white-space: nowrap;
@@ -3123,6 +3133,7 @@ const RENDERER_CSS = `
 	);
 }
 .w32-progress {
+	min-height: 15px;
 	background: var(--w32-face);
 	border-top: 1px solid var(--w32-shadow);
 	border-left: 1px solid var(--w32-shadow);
@@ -4157,10 +4168,52 @@ const RENDERER_CSS = `
 	border: none;
 	background: #aca899;
 }
+/* --- Windows 3.1 (Classic 16-bit) ---------------------------------------- */
+.w32-desktop[data-w32-os="win31"],
+.w32-window[data-w32-os="win31"] {
+	--w32-face: #c0c0c0;
+	--w32-light: #ffffff;
+	--w32-hilight: #ffffff;
+	--w32-shadow: #808080;
+	--w32-dkshadow: #000000;
+	--w32-title-a: #000080;
+	--w32-title-b: #000080;
+	font-family: "System", "MS Sans Serif", sans-serif;
+	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
+}
+.w32-desktop[data-w32-os="win31"] .w32-window,
+.w32-window[data-w32-os="win31"] {
+	border: 1px solid #000000;
+	box-shadow: none;
+	padding: 0;
+}
+.w32-desktop[data-w32-os="win31"] .w32-titlebar,
+.w32-window[data-w32-os="win31"] .w32-titlebar {
+	height: 18px;
+	min-height: 18px;
+	background: #000080;
+	color: #ffffff;
+	border-bottom: 1px solid #000000;
+}
+.w32-desktop[data-w32-os="win31"] .w32-btn,
+.w32-window[data-w32-os="win31"] .w32-btn {
+	background: #c0c0c0;
+	border: 1px solid #000000;
+	box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080;
+	border-radius: 0;
+}
+.w32-desktop[data-w32-os="win31"] .w32-edit,
+.w32-window[data-w32-os="win31"] .w32-edit {
+	border: 1px solid #000000;
+	box-shadow: none;
+}
+
 .w32-desktop[data-w32-os="winxp"] .w32-btn,
 .w32-window[data-w32-os="winxp"] .w32-btn,
 .w32-window.w32-shell-about[data-w32-os="winxp"] .w32-btn {
-	background: linear-gradient(180deg, #ffffff 0%, #f4f3ee 82%, #d6d0c5 100%);
+	background: linear-gradient(180deg, #ffffff 0%, #f3f2eb 50%, #e5e3d8 100%);
 	color: #000000;
 	border: 1px solid #003c74;
 	border-radius: 3px;
@@ -4170,7 +4223,7 @@ const RENDERER_CSS = `
 .w32-desktop[data-w32-os="winxp"] .w32-btn:hover:not(:disabled),
 .w32-window[data-w32-os="winxp"] .w32-btn:hover:not(:disabled),
 .w32-window.w32-shell-about[data-w32-os="winxp"] .w32-btn:hover:not(:disabled) {
-	box-shadow: inset 0 0 0 1px #fdd889, inset 0 0 0 2px #f8b330;
+	box-shadow: inset 0 0 0 1px #fdd889, inset 0 0 0 2px #e59700;
 }
 .w32-desktop[data-w32-os="winxp"] .w32-btn.w32-btn-default,
 .w32-window[data-w32-os="winxp"] .w32-btn.w32-btn-default {
@@ -4349,6 +4402,7 @@ const RENDERER_CSS = `
 	font-family: "Segoe UI", "Tahoma", sans-serif;
 	font-size: 12px;
 	line-height: 16px;
+	min-height: 22px;
 	padding: 3px 18px 3px 6px;
 	border-radius: 2px;
 	color: #000000;
@@ -4376,7 +4430,7 @@ const RENDERER_CSS = `
 .w32-desktop[data-w32-os="win7"] .w32-btn,
 .w32-window[data-w32-os="win7"] .w32-btn,
 .w32-window.w32-shell-about[data-w32-os="win7"] .w32-btn {
-	background: linear-gradient(180deg, #f2f2f2 0%, #ebebeb 50%, #dddddd 50%, #cfcfcf 100%);
+	background: linear-gradient(180deg, #f2f2f2 0%, #ebebeb 45%, #dddddd 50%, #cfcfcf 100%);
 	color: #000000;
 	border: 1px solid #707070;
 	border-radius: 3px;
@@ -4386,7 +4440,7 @@ const RENDERER_CSS = `
 .w32-desktop[data-w32-os="win7"] .w32-btn:hover:not(:disabled),
 .w32-window[data-w32-os="win7"] .w32-btn:hover:not(:disabled),
 .w32-window.w32-shell-about[data-w32-os="win7"] .w32-btn:hover:not(:disabled) {
-	background: linear-gradient(180deg, #eaf6fd 0%, #d9f0fc 50%, #bee6fd 50%, #a7d9f5 100%);
+	background: linear-gradient(180deg, #eaf6fd 0%, #d9f0fc 45%, #bee6fd 50%, #a7d9f5 100%);
 	border-color: #3c7fb1;
 	box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.75);
 }
@@ -4509,6 +4563,7 @@ const RENDERER_CSS = `
 }
 .w32-desktop[data-w32-os="win7"] .w32-progress,
 .w32-window[data-w32-os="win7"] .w32-progress {
+	min-height: 17px;
 	background: linear-gradient(180deg, #e5e5e5 0%, #f5f5f5 48%, #e2e2e2 52%, #ececec 100%);
 	border: 1px solid #bcbcbc;
 	border-radius: 2px;
@@ -4605,7 +4660,8 @@ const RENDERER_CSS = `
 	font-family: "Segoe UI", "Tahoma", sans-serif;
 	font-size: 12px;
 	line-height: 16px;
-	padding: 4px 18px 4px 8px;
+	min-height: 22px;
+	padding: 3px 18px 3px 8px;
 	color: #000000;
 }
 .w32-desktop[data-w32-os="win81"] .w32-menu-item.w32-kbd-hot:not(.w32-disabled),
@@ -4630,7 +4686,21 @@ const RENDERER_CSS = `
 }
 .w32-desktop[data-w32-os="win81"] .w32-btn,
 .w32-window[data-w32-os="win81"] .w32-btn,
-.w32-window.w32-shell-about[data-w32-os="win81"] .w32-btn,
+.w32-window.w32-shell-about[data-w32-os="win81"] .w32-btn {
+	background: #f0f0f0;
+	color: #000000;
+	border: 1px solid #acacac;
+	border-radius: 0;
+	box-shadow: none;
+	padding: 0 6px;
+	transition: background-color 80ms ease, border-color 80ms ease;
+}
+.w32-desktop[data-w32-os="win81"] .w32-btn:hover:not(:disabled),
+.w32-window[data-w32-os="win81"] .w32-btn:hover:not(:disabled),
+.w32-window.w32-shell-about[data-w32-os="win81"] .w32-btn:hover:not(:disabled) {
+	background: #e5f1fb;
+	border-color: #7eb4ea;
+}
 .w32-desktop[data-w32-os="win10"] .w32-btn,
 .w32-window[data-w32-os="win10"] .w32-btn,
 .w32-window.w32-shell-about[data-w32-os="win10"] .w32-btn {
@@ -4642,9 +4712,6 @@ const RENDERER_CSS = `
 	padding: 0 6px;
 	transition: background-color 80ms ease, border-color 80ms ease;
 }
-.w32-desktop[data-w32-os="win81"] .w32-btn:hover:not(:disabled),
-.w32-window[data-w32-os="win81"] .w32-btn:hover:not(:disabled),
-.w32-window.w32-shell-about[data-w32-os="win81"] .w32-btn:hover:not(:disabled),
 .w32-desktop[data-w32-os="win10"] .w32-btn:hover:not(:disabled),
 .w32-window[data-w32-os="win10"] .w32-btn:hover:not(:disabled),
 .w32-window.w32-shell-about[data-w32-os="win10"] .w32-btn:hover:not(:disabled) {
@@ -4799,8 +4866,8 @@ const RENDERER_CSS = `
 .w32-window[data-w32-os="win81"] .w32-check-label input,
 .w32-desktop[data-w32-os="win10"] .w32-check-label input,
 .w32-window[data-w32-os="win10"] .w32-check-label input {
-	width: 14px;
-	height: 14px;
+	width: 13px;
+	height: 13px;
 	vertical-align: middle;
 	accent-color: #0078d7;
 }
@@ -4823,6 +4890,7 @@ const RENDERER_CSS = `
 .w32-window[data-w32-os="win81"] .w32-progress,
 .w32-desktop[data-w32-os="win10"] .w32-progress,
 .w32-window[data-w32-os="win10"] .w32-progress {
+	min-height: 17px;
 	background: #e6e6e6;
 	border: 1px solid #bcbcbc;
 	border-radius: 0;
@@ -4907,8 +4975,9 @@ const RENDERER_CSS = `
 	font-family: "Segoe UI Variable", "Segoe UI", "Tahoma", sans-serif;
 	font-size: 13px;
 	line-height: 18px;
+	min-height: 22px;
 	color: #1a1a1a;
-	padding: 5px 12px 5px 6px;
+	padding: 2px 12px 2px 6px;
 	border-radius: 4px;
 	transition: background-color 60ms ease;
 }
@@ -4947,9 +5016,9 @@ const RENDERER_CSS = `
 .w32-desktop[data-w32-os="win11"] .w32-btn,
 .w32-window[data-w32-os="win11"] .w32-btn,
 .w32-window.w32-shell-about[data-w32-os="win11"] .w32-btn {
-	background: rgba(255, 255, 255, 0.85);
+	background: #fbfbfb;
 	color: #1a1a1a;
-	border: 1px solid rgba(0, 0, 0, 0.09);
+	border: 1px solid rgba(0, 0, 0, 0.08);
 	border-bottom-color: rgba(0, 0, 0, 0.16);
 	border-radius: 4px;
 	box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
@@ -4965,10 +5034,10 @@ const RENDERER_CSS = `
 .w32-desktop[data-w32-os="win11"] .w32-btn.w32-btn-default,
 .w32-window[data-w32-os="win11"] .w32-btn.w32-btn-default,
 .w32-window.w32-shell-about[data-w32-os="win11"] .w32-btn.w32-btn-default {
-	background: #fdfdfd;
-	color: #000000;
-	border: 1px solid #0078d4;
-	box-shadow: inset 0 0 0 1px #0078d4;
+	background: #0067c0;
+	color: #ffffff;
+	border: 1px solid #0067c0;
+	box-shadow: none;
 	outline: none;
 }
 .w32-desktop[data-w32-os="win11"] .w32-btn.w32-btn-default:hover:not(:disabled),

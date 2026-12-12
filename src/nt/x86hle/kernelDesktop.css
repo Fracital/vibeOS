@@ -1,4 +1,5 @@
 /* Scoped Windows 95/98/ME/NT4/2000/XP/7/8.1/10/11 kernel-less desktop chrome */
+@import './hwndDomBridge.css';
 
 .w32-kdesk {
 	position: relative;
@@ -13,6 +14,8 @@
 	font-size: 11px;
 	line-height: 1.25;
 	color: #000000;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 	background-color: var(--kdesk-bg-color, #008080);
 	background-image: var(--kdesk-bg, none);
 	background-size: cover;
@@ -136,6 +139,7 @@
 }
 
 .w32-kdesk--lunaXp .w32-kdesk-taskbar {
+	height: var(--kdesk-taskbar-h, 30px);
 	padding: 0 0 0 0;
 	gap: 4px;
 	border-top: 1px solid #4e9bff;
@@ -771,14 +775,17 @@
 
 .w32-kdesk-run-input {
 	flex: 1 1 auto;
-	padding: 3px 5px;
+	padding: 2px 3px;
 	font: inherit;
 	background: #ffffff;
 	color: #000000;
-	border-top: 2px solid #808080;
-	border-left: 2px solid #808080;
-	border-right: 2px solid #ffffff;
-	border-bottom: 2px solid #ffffff;
+	border-top: 1px solid #808080;
+	border-left: 1px solid #808080;
+	border-right: 1px solid #ffffff;
+	border-bottom: 1px solid #ffffff;
+	box-shadow: inset 1px 1px 0 #000000, inset -1px -1px 0 #dfdfdf;
+	line-height: 1.2;
+	caret-color: #000000;
 }
 
 .w32-kdesk-dialog-actions {
@@ -788,23 +795,32 @@
 }
 
 .w32-kdesk-btn {
+	position: relative;
 	min-width: 68px;
 	padding: 4px 10px;
 	background: #d4d0c8;
 	color: #000000;
 	font: inherit;
 	cursor: pointer;
-	border-top: 2px solid #ffffff;
-	border-left: 2px solid #ffffff;
-	border-right: 2px solid #404040;
-	border-bottom: 2px solid #404040;
+	border-top: 1px solid #ffffff;
+	border-left: 1px solid #ffffff;
+	border-right: 1px solid #000000;
+	border-bottom: 1px solid #000000;
+	box-shadow: inset 1px 1px 0 #dfdfdf, inset -1px -1px 0 #808080;
+}
+
+.w32-kdesk-btn:focus-visible {
+	outline: 1px dotted #000000;
+	outline-offset: -4px;
 }
 
 .w32-kdesk-btn:active {
-	border-top: 2px solid #404040;
-	border-left: 2px solid #404040;
-	border-right: 2px solid #ffffff;
-	border-bottom: 2px solid #ffffff;
+	border-top: 1px solid #000000;
+	border-left: 1px solid #000000;
+	border-right: 1px solid #808080;
+	border-bottom: 1px solid #808080;
+	box-shadow: inset 1px 1px 0 #808080;
+	padding: 5px 9px 3px 11px;
 }
 
 /* ==========================================================================
@@ -818,6 +834,7 @@
 	font-family: 'Segoe UI', Tahoma, sans-serif;
 	font-size: 12px;
 	color: #ffffff;
+	-webkit-font-smoothing: antialiased;
 }
 
 .w32-kdesk--aero7 .w32-kdesk-icons,

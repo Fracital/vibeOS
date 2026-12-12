@@ -10,13 +10,33 @@
 //! - [`setup`]: `setupapi.dll` `.INF` parser, Win9x `CREG` registry parser, UWP/Appx manifest, and prefix/package manager.
 //! - [`controls`]: `comctl32` Common Controls, `comdlg32` Common Dialogs, Property Sheets, and `msvcrt`/`ucrt` stdio + codepages.
 //! - [`wininet`]: `wininet.dll` / `winhttp.dll` HTTP client, URL/cookie/cache engine, and `rpcrt4.dll` DCE/RPC runtime.
+//! - [`services`]: `services.exe` SCM, `svchost.exe`, `wininit.exe` Session 0, and `lsm.exe` Local Session Manager.
+//! - [`console`]: `conhost.exe` 2D cell buffer, ConPTY/VT100 parser, `rundll32.exe`, `regsvr32.exe`, and `reg.exe` / `.reg`.
+//! - [`wmi`]: `wmiprvse.exe` WQL/CIMv2 providers, `taskeng.exe` / `schtasks`, and `taskmgr` / `pdh.dll` counters.
+//! - [`spool`]: `spoolsv.exe` / `winspool.drv` PDF 1.4 printer, `eventlog` / `wevtapi.dll`, `werfault.exe`, and `dbghelp.dll`.
+//! - [`crypto`]: `crypt32.dll`, `bcrypt.dll` CNG, FIPS 197 AES-128/256, MD5/SHA-1/SHA-256/HMAC/PBKDF2/ChaCha20, DPAPI, X.509, `WinVerifyTrust`.
+//! - [`shellinfra`]: `sihost.exe`, `RuntimeBroker.exe`, `SearchIndexer.exe`, `wow64.dll`, and `ntvdm.exe` / DPMI 0.9.
+//! - [`bootloader`]: `bootmgr` / `BCD` / `winload.exe`, `NTLDR` / `boot.ini` / `NTDETECT`, and `IO.SYS` / `VMM32.VXD`.
+//! - [`drivers`]: `hal.dll`, kernel PnP / `acpi.sys` / `pci.sys`, `partmgr`/`volmgr`/`mountmgr`/`fltmgr`, `ci.dll`, and `ksecdd.sys`.
+//! - [`netstack`]: `dxgkrnl.sys` / `cdd.dll`, `fontdrvhost.exe`, and `ndis.sys` / `tcpip.sys` / `afd.sys` / `dnscache`.
+//! - [`logon`]: `LogonUI.exe`, `userinit.exe`, `ctfmon.exe`, and `VibeBootPipeline` 100% Rust boot orchestrator.
 
 pub mod boot;
+pub mod bootloader;
+pub mod console;
 pub mod controls;
+pub mod crypto;
+pub mod drivers;
 pub mod help;
+pub mod logon;
+pub mod netstack;
 pub mod ntdll;
 pub mod runtime;
+pub mod services;
 pub mod setup;
 pub mod shell;
+pub mod shellinfra;
+pub mod spool;
 pub mod win32k;
 pub mod wininet;
+pub mod wmi;
