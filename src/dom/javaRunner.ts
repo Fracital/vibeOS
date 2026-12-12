@@ -62,6 +62,27 @@ function pushSabEvent(sab: Int32Array | null, kind: number, a: number, b: number
 	Atomics.store(sab, 3, (w + 1) & 0x7fffffff);
 }
 
+// what the window last measured, kept on globalThis.__vibeosJavaStats for probes
+interface JavaRunStats {
+	engine: 'rust' | 'ts';
+	frameCount: number;
+	ms: number;
+	startedAt: number;
+	firstFrameMs: number;
+	fallback?: string;
+}
+
+const JAVA_ENGINE_KEY = 'vibeos.java.engine';
+
+// "ts" in localStorage keeps Minecraft on the TS JVM
+function preferredJavaEngine(): 'rust' | 'ts' {
+	try {
+		return localStorage.getItem(JAVA_ENGINE_KEY) === 'ts' ? 'ts' : 'rust';
+	} catch {
+		return 'rust';
+	}
+}
+
 interface WorkerOutMsg {
 	type: 'status' | 'title' | 'grab' | 'frame' | 'error' | 'audio' | 'exit';
 	samples?: Float32Array;
@@ -189,8 +210,14 @@ function createJavaWindow(
 			win.content.addEventListener('pointerdown', resumeAudio, true);
 			win.content.addEventListener('keydown', resumeAudio, true);
 
-			const worker = new Worker(new URL('../nt/java/javaWorker.ts', import.meta.url), { type: 'module' });
-			worker.onmessage = (ev: MessageEvent<WorkerOutMsg | JavaNetMessage>) => {
+			// Minecraft runs on the Rust JVM (rust/crates/vibe-jvm) unless it joins a server (the Rust
+			// JVM has no guest networking yet) or vibeos.java.engine is "ts"; a Rust failure before the
+			// first frame hands the window to the TS JVM with the same boot message
+			let engine: 'rust' | 'ts' = isMinecraft && !bootConfig.launch?.server && preferredJavaEngine() === 'rust' ? 'rust' : 'ts';
+			let worker: Worker;
+			const stats: JavaRunStats = { engine, frameCount: 0, ms: 0, startedAt: performance.now(), firstFrameMs: 0 };
+			(globalThis as { __vibeosJavaStats?: JavaRunStats }).__vibeosJavaStats = stats;
+			const onWorkerMessage = (ev: MessageEvent<WorkerOutMsg | JavaNetMessage>): void => {
 				const msg = ev.data;
 				if (!msg) return;
 				if (msg.type === 'net') {
@@ -217,7 +244,10 @@ function createJavaWindow(
 						document.exitPointerLock?.();
 					}
 				} else if (msg.type === 'frame' && msg.bitmap) {
+					stats.frameCount = msg.frameCount ?? stats.frameCount + 1;
+					stats.ms = performance.now() - stats.startedAt;
 					if (!hasRenderedFrame) {
+						stats.firstFrameMs = stats.ms;
 						hasRenderedFrame = true;
 						win.content.style.background = '#000';
 						canvas.style.background = '#000';
@@ -232,13 +262,21 @@ function createJavaWindow(
 					ctx2d?.drawImage(msg.bitmap, 0, 0);
 					msg.bitmap.close();
 				} else if (msg.type === 'error') {
+					if (engine === 'rust' && !hasRenderedFrame) {
+						fallBackToTs(msg.message ?? 'unknown error');
+						return;
+					}
 					audioOut?.close();
 					overlay.style.display = 'flex';
 					overlay.style.color = '#ff8080';
 					overlay.textContent = `Boot failed: ${msg.message ?? 'Unknown error'}`;
 				}
 			};
-			worker.onerror = (err) => {
+			const onWorkerError = (err: ErrorEvent): void => {
+				if (engine === 'rust' && !hasRenderedFrame) {
+					fallBackToTs(err.message || 'worker error');
+					return;
+				}
 				console.error('[vibeDOS JVM] Worker error:', err);
 				overlay.style.display = 'flex';
 				overlay.style.color = '#ff8080';
@@ -359,7 +397,25 @@ function createJavaWindow(
 				netShared: netHost?.sab ?? null,
 				audioSampleRate: audioOut?.sampleRate ?? 0,
 			};
-			worker.postMessage(bootMsg);
+			const spawn = (): void => {
+				worker =
+					engine === 'rust'
+						? new Worker(new URL('../nt/java/rustJavaWorker.ts', import.meta.url), { type: 'module' })
+						: new Worker(new URL('../nt/java/javaWorker.ts', import.meta.url), { type: 'module' });
+				worker.onmessage = onWorkerMessage;
+				worker.onerror = onWorkerError;
+				worker.postMessage(bootMsg);
+			};
+			const fallBackToTs = (why: string): void => {
+				console.warn(`[vibeDOS JVM] Rust JVM failed (${why}); starting the TS JVM`);
+				worker.terminate();
+				engine = 'ts';
+				stats.engine = 'ts';
+				stats.fallback = why;
+				stats.startedAt = performance.now();
+				spawn();
+			};
+			spawn();
 
 			return () => {
 				if (sab) Atomics.store(sab, 0, 1);

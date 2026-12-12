@@ -8,6 +8,14 @@ import { JavaNetClient, registerJavaNetNatives } from './javaNet';
 import type { JavaVm as JavaVmType, JObject } from './jvm';
 import { importJvmSnapshot } from './jvmSnapshot';
 import { LwjglBridge } from './lwjglBridge';
+import {
+	SAB_EVENT_STRIDE,
+	SAB_HEADER_INTS,
+	SAB_KEY_CODES,
+	SAB_RING_CAPACITY,
+	type JavaWorkerBootMsg,
+	type MinecraftLaunchProfile,
+} from './javaWorkerProtocol';
 
 const JAVA8_RT_JAR_URL = 'https://pages.eli.gift/vibedos/java8/lib/rt.jar';
 const MINECRAFT_1122_MANIFEST_URL = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/manifest.json';
@@ -28,33 +36,7 @@ interface MinecraftManifest {
 	libraries?: Array<string | ManifestArtifact>;
 }
 
-export interface JavaWorkerBootMsg {
-	type: 'boot';
-	mode: 'minecraft' | 'jar';
-	width: number;
-	height: number;
-	jarUrl?: string;
-	mainClass?: string;
-	args?: string[];
-	extraArgs?: string[];
-	sharedInput?: SharedArrayBuffer | null;
-	// TCP over the Wisp relay (src/nt/java/javaNet.ts); without it the guest has no network
-	netShared?: SharedArrayBuffer | null;
-	// what the launcher (src/dom/mcLauncher.ts) chose; the plain app entry sends none of these
-	launch?: MinecraftLaunchProfile;
-	// the main thread's AudioContext rate; 0 when it has none, and the mixer then only keeps time
-	audioSampleRate?: number;
-}
-
-export interface MinecraftLaunchProfile {
-	username: string;
-	uuid: string;
-	accessToken: string;
-	userType: string;
-	server?: { host: string; port: number } | null;
-	// files placed under the guest's .minecraft before the game reads them (servers.dat)
-	files?: Array<{ name: string; data: Uint8Array }>;
-}
+export type { JavaWorkerBootMsg, MinecraftLaunchProfile } from './javaWorkerProtocol';
 
 const GUEST_MC_DIR = 'C:\\Users\\Player\\.minecraft';
 
@@ -123,32 +105,13 @@ function attachNet(vm: JavaVmType, msg: JavaWorkerBootMsg, workerScope: Worker):
 	registerJavaNetNatives(vm, net, (t) => console.debug(t));
 }
 
-// SharedArrayBuffer ring buffer layout (Int32Array):
-// [0] = closeRequested (0/1)
-// [1] = resizeWidth (0 = none)
-// [2] = resizeHeight (0 = none)
-// [3] = writeIdx
-// [4] = readIdx
-// [8..] = event records of 5 int32s each: [kind, a, b, c, d]
-//   kind 1 = key (a=domCodeIndex, b=state 0/1, c=charCode, d=0)
-//   kind 2 = mouseMove (a=x, b=y, c=dx, d=dy)
-//   kind 3 = mouseButton (a=button, b=state 0/1, c=0, d=0)
-//   kind 4 = mouseWheel (a=delta, b=0, c=0, d=0)
-export const SAB_HEADER_INTS = 8;
-export const SAB_EVENT_STRIDE = 5;
-export const SAB_RING_CAPACITY = 256;
-export const SAB_BYTE_LENGTH = (SAB_HEADER_INTS + SAB_RING_CAPACITY * SAB_EVENT_STRIDE) * 4;
-
-export const SAB_KEY_CODES: readonly string[] = [
-	'Escape', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0',
-	'Minus', 'Equal', 'Backspace', 'Tab',
-	'KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY', 'KeyU', 'KeyI', 'KeyO', 'KeyP', 'BracketLeft', 'BracketRight', 'Enter',
-	'ControlLeft', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'KeyH', 'KeyJ', 'KeyK', 'KeyL', 'Semicolon', 'Quote', 'Backquote',
-	'ShiftLeft', 'Backslash', 'KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'KeyN', 'KeyM', 'Comma', 'Period', 'Slash', 'ShiftRight',
-	'AltLeft', 'Space', 'CapsLock',
-	'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
-	'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Delete',
-];
+export {
+	SAB_BYTE_LENGTH,
+	SAB_EVENT_STRIDE,
+	SAB_HEADER_INTS,
+	SAB_KEY_CODES,
+	SAB_RING_CAPACITY,
+} from './javaWorkerProtocol';
 
 function resolveArtifactUrl(
 	entry: string | ManifestArtifact | undefined,

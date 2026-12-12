@@ -481,6 +481,15 @@ impl Bridge {
 		Some(t)
 	}
 
+	// an event already translated to an LWJGL key code (the browser worker does the mapping)
+	pub fn push_key_code(&mut self, k: i32, state: bool, ch: i32) {
+		if (1..256).contains(&k) {
+			self.keys_down[k as usize] = state as u8;
+		}
+		let nanos = self.nanos();
+		self.key_events.push_back(KeyEvent { key: k, state, ch, nanos });
+	}
+
 	pub fn push_key(&mut self, code: &str, state: bool, ch: Option<char>) {
 		let k = dom_code_to_key(code);
 		if k > 0 {

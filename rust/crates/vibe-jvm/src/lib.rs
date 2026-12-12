@@ -7,6 +7,8 @@ pub mod classfile;
 pub mod clock;
 pub mod gc;
 pub mod gl;
+#[cfg(target_arch = "wasm32")]
+pub mod gl_web;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gl_gles;
 #[cfg(all(feature = "egl", not(target_arch = "wasm32")))]

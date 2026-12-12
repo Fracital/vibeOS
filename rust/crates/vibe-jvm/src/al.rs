@@ -159,6 +159,7 @@ pub fn register(vm: &mut Vm, audio: SharedAudio) {
 		($cls:expr, $name:expr, |$au:ident, $vm:ident, $a:ident| $body:expr) => {{
 			let s = audio.clone();
 			vm.register_native($cls, $name, "*", move |$vm: &mut Vm, $a: &[Value]| -> JResult<Value> {
+				#[allow(unused_mut)]
 				let mut $au = s.borrow_mut();
 				let _ = (&$vm, &$a, &$au);
 				$body

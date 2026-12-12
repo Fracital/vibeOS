@@ -2563,6 +2563,7 @@ dependencies = [
  "cranelift-jit",
  "cranelift-module",
  "cranelift-native",
+ "js-sys",
  "miniz_oxide 0.8.9",
  "rustc-hash",
  "wasm-bindgen",
