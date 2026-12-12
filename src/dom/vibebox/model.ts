@@ -865,6 +865,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 32,
 		vgaMemoryMb: 8,
 		bootOrder: ['fda', 'hda', 'cdrom'],
+		stateImageUrl: '/vibedos-states/86dos.vds.br',
 		storage: {
 			fda: { kind: 'fda', source: 'remote', label: 'pc86dos.vext.br', url: edgeExtentUrl('pc86dos'), size: 163840, useParts: false },
 		},
@@ -988,6 +989,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 128,
 		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/basiclinux.vds.br',
 		storage: {
 			hda: { kind: 'hda', source: 'remote', label: 'bl3-5.vext.br', url: edgeExtentUrl('bl3-5'), size: 104857600, async: true, useParts: false },
 		},
@@ -1020,6 +1022,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 512,
 		vgaMemoryMb: 16,
 		bootOrder: ['cdrom', 'hda', 'fda'],
+		stateImageUrl: '/vibedos-states/tinycore.vds.br',
 		storage: {
 			cdrom: { kind: 'cdrom', source: 'remote', label: 'TinyCore-11.0.iso', url: edgeImageUrl('TinyCore-11.0.iso'), size: 19922944, async: false, useParts: false },
 		},
@@ -1104,6 +1107,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 512,
 		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/netbsd.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -1179,6 +1183,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 256,
 		vgaMemoryMb: 16,
 		bootOrder: ['fda', 'hda', 'cdrom'],
+		stateImageUrl: '/vibedos-states/kolibri.vds.br',
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'kolibri.img', image: 'kolibri.img', size: 1474560 },
 		},

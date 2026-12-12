@@ -897,3 +897,50 @@ test('requestDisplayResize snaps width to multiples of 8, clamps to desktop boun
 	assert.deepEqual(machine.requestDisplayResize(Number.NaN, 768), { width: 2560, height: 1600 });
 	assert.deepEqual(machine.requestDisplayResize(-1024, 768), { width: 2560, height: 1600 });
 });
+
+test('PIT Channel 2 Mode 0 OUT2 transitions low->high on port 0x61 bit 5 at terminal count', () => {
+	const mem = new DosMemory({ memoryMb: 4 });
+	// Program PIT Channel 2 in Mode 0 (one-shot terminal count), lobyte/hibyte, count = 40
+	mem.out8(0x43, 0xB0);
+	mem.out8(0x42, 40);
+	mem.out8(0x42, 0);
+	// Enable gate 2 (bit 0)
+	mem.out8(0x61, 0x01);
+	// First poll advances by 17 ticks (40 -> 23): OUT2 must still be LOW (bit 5 == 0)
+	assert.equal(mem.in8(0x61) & 0x20, 0x00);
+	// Second poll (23 -> 6): still LOW
+	assert.equal(mem.in8(0x61) & 0x20, 0x00);
+	// Third poll (6 -> <=0): terminal count reached, OUT2 must go HIGH (bit 5 == 0x20)
+	assert.equal(mem.in8(0x61) & 0x20, 0x20);
+	// Subsequent polls stay HIGH until reloaded
+	assert.equal(mem.in8(0x61) & 0x20, 0x20);
+});
+
+test('i8042 port 0x64 clears AUXB (bit 5) when output buffer is empty', () => {
+	const mem = new DosMemory({ memoryMb: 4 });
+	// Write a byte to aux output buffer via 0xD3
+	mem.out8(0x64, 0xD3);
+	mem.out8(0x60, 0xFA);
+	assert.equal(mem.in8(0x64) & 0x21, 0x21, 'OBF and AUXB must both be set when aux byte is queued');
+	assert.equal(mem.in8(0x60), 0xFA);
+	// Once drained, both OBF (bit 0) and AUXB (bit 5) must be 0
+	assert.equal(mem.in8(0x64) & 0x21, 0x00, 'AUXB must clear when output buffer is empty');
+});
+
+test('IDE drive/head select (0x1F6) preserves DRQ status when re-selecting the active drive', () => {
+	const machine = new VibeDosMachine({ memoryMb: 4 });
+	const disk = new Uint8Array(1024 * 1024);
+	disk[510] = 0x55;
+	disk[511] = 0xAA;
+	assert.equal(machine.bootDiskImage(disk, 0x80), true);
+	const mem = machine.memory;
+	// Select drive 0 and issue IDENTIFY DEVICE (0xEC)
+	mem.out8(0x1F6, 0xA0);
+	mem.out8(0x1F7, 0xEC);
+	assert.equal((mem.in8(0x1F7) & 0x08) !== 0, true, 'DRQ must be set after IDENTIFY');
+	// Re-selecting the same drive (as NetBSD __wdccommand_intr does) must preserve DRQ
+	mem.out8(0x1F6, 0xA0);
+	assert.equal((mem.in8(0x1F7) & 0x08) !== 0, true, 'DRQ must remain set after re-selecting same drive');
+	// Read first IDENTIFY word (0x0040 fixed disk)
+	assert.equal(mem.in16(0x1F0), 0x0040);
+});

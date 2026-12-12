@@ -889,3 +889,70 @@ test('13. Real linux.iso boots via El Torito into ISOLINUX and loads bzImage', (
 	assert.match(screenText, /ISOLINUX 5\.10/);
 	assert.match(screenText, /Loading \/bzImage\.\.\. ok/);
 });
+
+test('14. bootDiskImage accepts 160 KiB legacy floppy without 0x55AA signature (86-DOS 1.00) and rejects invalid images', () => {
+	// 160 KiB floppy starting with JMP short (0xEB) and bytes 510..511 = 00 00
+	const dos86 = new Uint8Array(163840);
+	dos86[0] = 0xEB;
+	dos86[1] = 0x02;
+	dos86[4] = 0xF4; // HLT
+	const vm = new VibeDosMachine();
+	assert.equal(vm.bootDiskImage(dos86, 0x00), true);
+	vm.runUntilExit(1000);
+	assert.equal(vm.cpu.halted, true);
+
+	// 160 KiB floppy starting with 0x00 (not a boot opcode) is still rejected
+	const blankFloppy = new Uint8Array(163840);
+	assert.equal(vm.bootDiskImage(blankFloppy, 0x00), false);
+
+	// Hard disk (drive 0x80) without 0x55AA is still rejected even if starting with 0xEB
+	const badHdd = new Uint8Array(163840);
+	badHdd[0] = 0xEB;
+	assert.equal(vm.bootDiskImage(badHdd, 0x80), false);
+});
+
+test('15. BIOS INT 15h AH=87h copies extended memory above 1 MiB and restores A20 state', () => {
+	const vm = new VibeDosMachine({ memoryMb: 4 });
+	// Boot sector:
+	// - Writes GDT at 0x0000:0x0600 copying 4 words (8 bytes) from 0x00020000 to 0x00110000
+	// - Calls INT 15h AH=87h with CX=4, ES=0, SI=0x0600
+	// - Stores AX at 0x0500 and flags at 0x0502, then HLT
+	const boot = new Uint8Array(1474560);
+	const code = [
+		0x31, 0xC0,             // xor ax, ax
+		0x8E, 0xD8,             // mov ds, ax
+		0x8E, 0xC0,             // mov es, ax
+		0xB4, 0x87,             // mov ah, 0x87
+		0xB9, 0x04, 0x00,       // mov cx, 4 (8 bytes)
+		0xBE, 0x00, 0x06,       // mov si, 0x0600
+		0xCD, 0x15,             // int 0x15
+		0xA3, 0x00, 0x05,       // mov [0x0500], ax
+		0x9C,                   // pushf
+		0x58,                   // pop ax
+		0xA3, 0x02, 0x05,       // mov [0x0502], ax
+		0xF4,                   // hlt
+	];
+	boot.set(code, 0);
+	boot[510] = 0x55;
+	boot[511] = 0xAA;
+	assert.equal(vm.bootDiskImage(boot, 0x00), true);
+
+	// Populate source data at 0x20000 and GDT at 0x0600 (source=0x00020000, dest=0x00110000)
+	const payload = [0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0xBA, 0xBE];
+	for (let i = 0; i < payload.length; i++) vm.memory.ram[0x20000 + i] = payload[i];
+	// Source descriptor at 0x0610: limit=0xFFFF, base=0x00020000, access=0x93
+	vm.memory.ram.set([0xFF, 0xFF, 0x00, 0x00, 0x02, 0x93, 0x00, 0x00], 0x0610);
+	// Dest descriptor at 0x0618: limit=0xFFFF, base=0x00110000, access=0x93
+	vm.memory.ram.set([0xFF, 0xFF, 0x00, 0x00, 0x11, 0x93, 0x00, 0x00], 0x0618);
+	// Disable A20 beforehand to verify INT 15h AH=87h bypasses A20 during copy and restores it
+	vm.memory.a20Enabled = false;
+
+	vm.runUntilExit(10_000);
+	assert.equal(vm.cpu.halted, true);
+	assert.equal(vm.memory.read8(0x0501), 0x00, 'AH must be 0 on success');
+	const flags = vm.memory.read16(0x0502);
+	assert.equal(flags & 0x0001, 0, 'CF must be 0 on success');
+	assert.equal((flags & 0x0040) !== 0, true, 'ZF must be 1 on success');
+	assert.equal(vm.memory.a20Enabled, false, 'A20 state must be restored after copy');
+	assert.deepEqual([...vm.memory.ram.subarray(0x110000, 0x110008)], payload);
+});

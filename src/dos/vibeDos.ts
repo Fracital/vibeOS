@@ -617,15 +617,33 @@ export class VibeDosMachine {
 			});
 		} else {
 			let bootSector: Uint8Array;
+			let totalSize: number;
 			if (imageBytes instanceof Uint8Array) {
 				if (imageBytes.length < 512) return false;
+				totalSize = imageBytes.length;
 				bootSector = imageBytes.subarray(0, 512);
 			} else {
 				if (imageBytes.sizeBytes < 512) return false;
+				totalSize = imageBytes.sizeBytes;
 				bootSector = imageBytes.readSectors(0, 1);
 				if (bootSector.length < 512) return false;
 			}
-			if (bootSector[510] !== 0x55 || bootSector[511] !== 0xAA) return false;
+			const hasBootSig = bootSector[510] === 0x55 && bootSector[511] === 0xAA;
+			// Early 160/180/320/360 KiB PC/86-DOS floppies predate the 0x55AA boot signature;
+			// IBM 5150 BIOS booted sector 0 without checking bytes 510-511.
+			const isLegacyFloppyBoot =
+				requestedDrive < 0x80 &&
+				(totalSize === 163840 || totalSize === 184320 || totalSize === 327680 || totalSize === 368640) &&
+				(bootSector[0] === 0xEB ||
+					bootSector[0] === 0xE9 ||
+					bootSector[0] === 0xFA ||
+					bootSector[0] === 0xFC ||
+					bootSector[0] === 0x31 ||
+					bootSector[0] === 0x33 ||
+					bootSector[0] === 0xB8 ||
+					bootSector[0] === 0xBC ||
+					bootSector[0] === 0xEA);
+			if (!hasBootSig && !isLegacyFloppyBoot) return false;
 
 			// Hybrid ISO booted from CD-ROM slot falls back to HDD MBR boot on DL=0x80.
 			const d = requestedDrive === 0xE0 ? 0x80 : requestedDrive;

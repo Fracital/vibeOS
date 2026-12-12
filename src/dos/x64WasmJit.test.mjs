@@ -33,6 +33,7 @@ import {
 	REG_R15,
 	VEC_PF,
 } from './x64.ts';
+import { X64JitCoherencyDomain } from './x64WasmJit.ts';
 
 function u32le(v) {
 	return [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF];
@@ -690,4 +691,86 @@ test('9. X64Engine executes LSL (0F 03) and LAR (0F 02) for user-mode GDT segmen
 	assert.equal(cpu.regs[REG_RAX], 0x3C00n);
 	assert.equal(cpu.regs[REG_RBX], 0x0040F300n);
 	assert.equal((cpu.rflags & 0x40n) !== 0n, true); // ZF=1
+});
+
+test('10. X64WasmJit cross-CPU coherency invalidates compiled blocks when another CPU writes to the same physical page', () => {
+	// Shared physical memory and coherency domain representing two SMP vCPUs.
+	const phys = new SimplePhysMemory(16 * 1024 * 1024);
+	const domain = new X64JitCoherencyDomain();
+
+	// Target function at 0x20000: mov eax, 0x11111111; ret
+	phys.loadBytes(0x20000n, [
+		0xB8, 0x11, 0x11, 0x11, 0x11, // mov eax, 0x11111111
+		0xC3,                         // ret
+	]);
+	// CPU 0 caller at 0x10000: call 0x20000; hlt
+	phys.loadBytes(0x10000n, [
+		0xE8, 0xFB, 0xFF, 0x00, 0x00, // call +0xFFFB (0x20000)
+		0xF4,                         // hlt
+	]);
+	// CPU 1 writer at 0x11000: mov dword ptr [0x20001], 0x22222222; hlt
+	phys.loadBytes(0x11000n, [
+		0xC7, 0x04, 0x25, 0x01, 0x00, 0x02, 0x00, // mov dword ptr [0x20001], imm32
+		0x22, 0x22, 0x22, 0x22,
+		0xF4,                                     // hlt
+	]);
+
+	const cpu0 = new X64Engine(phys);
+	const cpu1 = new X64Engine(phys);
+	cpu0.jit.setCoherencyDomain(domain);
+	cpu1.jit.setCoherencyDomain(domain);
+	cpu0.jit.hotThreshold = 1;
+	cpu1.jit.hotThreshold = 1;
+
+	const initCpu = (cpu, rsp) => {
+		setupIdentity4LevelPaging(phys, cpu);
+		cpu.cpl = 0;
+		cpu.regs[REG_RSP] = rsp;
+	};
+	initCpu(cpu0, 0x40000n);
+	initCpu(cpu1, 0x48000n);
+
+	// 1. CPU 0 runs and compiles 0x20000 twice so it is cached in cpu0.jit.
+	for (let i = 0; i < 3; i++) {
+		cpu0.halted = false;
+		cpu0.rip = 0x10000n;
+		cpu0.regs[REG_RSP] = 0x40000n;
+		cpu0.run(20);
+		assert.equal(cpu0.regs[REG_RAX], 0x11111111n);
+	}
+	assert.equal(domain.isCodePage(0x20000n), true);
+
+	// 2. CPU 1 patches 0x20001 via JIT-compiled write -> must invalidate cpu0's cached block.
+	for (let i = 0; i < 2; i++) {
+		cpu1.halted = false;
+		cpu1.rip = 0x11000n;
+		cpu1.run(20);
+	}
+	assert.equal(domain.isCodePage(0x20000n), false);
+
+	// 3. CPU 0 re-executes 0x20000 and must observe the patched immediate 0x22222222.
+	cpu0.halted = false;
+	cpu0.rip = 0x10000n;
+	cpu0.regs[REG_RSP] = 0x40000n;
+	cpu0.run(20);
+	assert.equal(cpu0.regs[REG_RAX], 0x22222222n);
+
+	// 4. Interpreter write from a third CPU with zero compiled blocks must also invalidate cpu0.
+	const cpu2 = new X64Engine(phys);
+	cpu2.jit.setCoherencyDomain(domain);
+	initCpu(cpu2, 0x50000n);
+	// Re-compile 0x20000 on cpu0.
+	cpu0.halted = false;
+	cpu0.rip = 0x10000n;
+	cpu0.regs[REG_RSP] = 0x40000n;
+	cpu0.run(20);
+	assert.equal(domain.isCodePage(0x20000n), true);
+	cpu2.writeV32(0x20001n, 0x33333333);
+	assert.equal(domain.isCodePage(0x20000n), false);
+
+	cpu0.halted = false;
+	cpu0.rip = 0x10000n;
+	cpu0.regs[REG_RSP] = 0x40000n;
+	cpu0.run(20);
+	assert.equal(cpu0.regs[REG_RAX], 0x33333333n);
 });

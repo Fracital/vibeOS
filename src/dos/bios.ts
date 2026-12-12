@@ -2475,6 +2475,44 @@ export class PcBios {
 		const ax = cpu.ax;
 		const ah = cpu.ah;
 
+		if (ah === 0x87) { // Copy Extended Memory (CX = word count, ES:SI = 48-byte GDT)
+			const wordCount = cpu.cx & 0xFFFF;
+			const byteCount = wordCount * 2;
+			if (byteCount > 0) {
+				const gdtPhys = this.memory.physAddr(cpu.es, cpu.si);
+				// GDT+0x10 = source descriptor, GDT+0x18 = destination descriptor.
+				// Bytes 2..4 hold base[23:0]; byte 7 holds base[31:24] on 386+ (0 on 286).
+				const srcBase =
+					((this.memory.readPhys8(gdtPhys + 0x12) |
+						(this.memory.readPhys8(gdtPhys + 0x13) << 8) |
+						(this.memory.readPhys8(gdtPhys + 0x14) << 16) |
+						(this.memory.readPhys8(gdtPhys + 0x17) << 24)) >>>
+						0);
+				const dstBase =
+					((this.memory.readPhys8(gdtPhys + 0x1A) |
+						(this.memory.readPhys8(gdtPhys + 0x1B) << 8) |
+						(this.memory.readPhys8(gdtPhys + 0x1C) << 16) |
+						(this.memory.readPhys8(gdtPhys + 0x1F) << 24)) >>>
+						0);
+				const prevA20 = this.memory.a20Enabled;
+				this.memory.a20Enabled = true;
+				try {
+					const tmp = new Uint8Array(byteCount);
+					for (let i = 0; i < byteCount; i++) {
+						tmp[i] = this.memory.readPhys8((srcBase + i) >>> 0);
+					}
+					for (let i = 0; i < byteCount; i++) {
+						this.memory.writePhys8((dstBase + i) >>> 0, tmp[i]);
+					}
+				} finally {
+					this.memory.a20Enabled = prevA20;
+				}
+			}
+			cpu.ah = 0x00;
+			cpu.setInterruptCarry(false);
+			cpu.setInterruptZero(true);
+			return;
+		}
 		if (ah === 0x88) { // Extended memory size in KiB above 1 MiB (capped at 0xFC00)
 			const extKb = Math.max(0, Math.floor((this.memory.ramSize - 0x100000) / 1024));
 			cpu.ax = Math.min(0xFC00, extKb);

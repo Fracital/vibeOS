@@ -1161,10 +1161,16 @@ export class IdeController implements IoPortHandler {
 			case 3: this.hobLbaLow = this.lbaLowReg; this.lbaLowReg = v; break;
 			case 4: this.hobLbaMid = this.lbaMidReg; this.lbaMidReg = v; break;
 			case 5: this.hobLbaHigh = this.lbaHighReg; this.lbaHighReg = v; break;
-			case 6:
+			case 6: {
+				const prevDrive = this.selectedDriveIndex();
 				this.driveHeadReg = v;
-				this.statusReg = this.selectedDrive() !== null ? (ATA_SR_DRDY | ATA_SR_DSC) : 0x00;
+				if (this.selectedDriveIndex() !== prevDrive) {
+					this.statusReg = this.selectedDrive() !== null ? (ATA_SR_DRDY | ATA_SR_DSC) : 0x00;
+				} else if (this.selectedDrive() === null) {
+					this.statusReg = 0x00;
+				}
 				break;
+			}
 			case 7:
 				this.executeCommand(v);
 				break;

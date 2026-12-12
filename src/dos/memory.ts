@@ -253,6 +253,7 @@ interface PitChannel {
 	latched: number | null;
 	readHigh: boolean;
 	writeHigh: boolean;
+	outHigh?: boolean;
 }
 
 export class Pit8253 {
@@ -275,6 +276,7 @@ export class Pit8253 {
 			latched: null,
 			readHigh: false,
 			writeHigh: false,
+			outHigh: true,
 		};
 	}
 
@@ -283,6 +285,9 @@ export class Pit8253 {
 		const reload = ch.reload > 0 ? ch.reload : 0x10000;
 		ch.count -= cycles;
 		if (ch.count <= 0) {
+			if (ch.mode === 0) {
+				ch.outHigh = true;
+			}
 			ch.count = reload + (ch.count % reload);
 			if (ch.count <= 0) ch.count = reload;
 			return true;
@@ -294,6 +299,14 @@ export class Pit8253 {
 		this.advanceChannel(1, cycles);
 		this.advanceChannel(2, cycles);
 		return this.advanceChannel(0, cycles);
+	}
+
+	tickChannel2(cycles: number): void {
+		this.advanceChannel(2, cycles);
+	}
+
+	isChannel2High(): boolean {
+		return this.channels[2].outHigh !== false;
 	}
 
 	writeControl(val: number): void {
@@ -323,6 +336,7 @@ export class Pit8253 {
 		ch.mode = (val >> 1) & 0x07;
 		ch.readHigh = false;
 		ch.writeHigh = false;
+		ch.outHigh = ch.mode !== 0;
 	}
 
 	writeChannel(chIdx: number, val: number): void {
@@ -331,9 +345,11 @@ export class Pit8253 {
 		if (ch.accessMode === 1) {
 			ch.reload = (ch.reload & 0xFF00) | val;
 			ch.count = ch.reload === 0 ? 0x10000 : ch.reload;
+			ch.outHigh = ch.mode !== 0;
 		} else if (ch.accessMode === 2) {
 			ch.reload = (ch.reload & 0x00FF) | (val << 8);
 			ch.count = ch.reload === 0 ? 0x10000 : ch.reload;
+			ch.outHigh = ch.mode !== 0;
 		} else {
 			if (!ch.writeHigh) {
 				ch.reload = (ch.reload & 0xFF00) | val;
@@ -342,6 +358,7 @@ export class Pit8253 {
 				ch.reload = (ch.reload & 0x00FF) | (val << 8);
 				ch.count = ch.reload === 0 ? 0x10000 : ch.reload;
 				ch.writeHigh = false;
+				ch.outHigh = ch.mode !== 0;
 			}
 		}
 	}
@@ -387,6 +404,7 @@ export class Pit8253 {
 			dst.latched = src.latched;
 			dst.readHigh = Boolean(src.readHigh);
 			dst.writeHigh = Boolean(src.writeHigh);
+			dst.outHigh = src.outHigh !== undefined ? Boolean(src.outHigh) : dst.mode !== 0;
 		}
 	}
 }
@@ -1652,11 +1670,15 @@ export class DosMemory {
 		}
 		if (port === 0x61) {
 			this.refreshToggle ^= 0x10;
-			return (this.port61 & ~0x10) | this.refreshToggle;
+			if ((this.port61 & 0x01) !== 0) {
+				this.pit.tickChannel2(17);
+			}
+			const out2 = this.pit.isChannel2High() ? 0x20 : 0x00;
+			return (this.port61 & 0x0F) | this.refreshToggle | out2;
 		}
 		if (port === 0x64) {
 			const hasData = this.kbdQueue.length > 0;
-			const isAux = hasData ? this.kbdQueue[0].isAux : this.kbdLastIsAux;
+			const isAux = hasData && this.kbdQueue[0].isAux;
 			return (hasData ? 0x01 : 0x00) | (isAux ? 0x20 : 0x00) | 0x14;
 		}
 

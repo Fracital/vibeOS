@@ -229,6 +229,60 @@ const MAX_LOOP_INSTRS = 65536;
 // so SMP CPUs with dedicated metaBase pages never flush each other, while shared metaBase stays coherent.
 const activeMetaTlbOwner = new WeakMap<WebAssembly.Memory, Map<number, X64WasmJit>>();
 
+// Machine-wide coherency domain shared by all X64WasmJit instances that execute from the same
+// physical RAM so any CPU's write to a compiled code page invalidates every CPU's cached blocks
+// and prevents other CPUs from keeping writable TLB entries for compiled code pages.
+export class X64JitCoherencyDomain {
+	private readonly members = new Set<X64WasmJit>();
+	private readonly pageRefCounts = new Map<bigint, number>();
+
+	get hasCompiledCode(): boolean {
+		return this.pageRefCounts.size > 0;
+	}
+
+	isCodePage(physPage: bigint): boolean {
+		return this.pageRefCounts.has(physPage);
+	}
+
+	register(jit: X64WasmJit): void {
+		this.members.add(jit);
+	}
+
+	unregister(jit: X64WasmJit): void {
+		this.members.delete(jit);
+	}
+
+	markCodePage(physPage: bigint): void {
+		const prev = this.pageRefCounts.get(physPage) ?? 0;
+		this.pageRefCounts.set(physPage, prev + 1);
+		if (prev === 0) {
+			for (const member of this.members) {
+				member.clearTlbWriteForPhysPage(physPage);
+			}
+		}
+	}
+
+	unmarkCodePage(physPage: bigint): void {
+		const prev = this.pageRefCounts.get(physPage);
+		if (prev === undefined) return;
+		if (prev <= 1) {
+			this.pageRefCounts.delete(physPage);
+		} else {
+			this.pageRefCounts.set(physPage, prev - 1);
+		}
+	}
+
+	invalidateCodePage(physPage: bigint): void {
+		const page = physPage & ~0xFFFn;
+		if (!this.pageRefCounts.has(page)) return;
+		for (const member of this.members) {
+			member.invalidateCodePageLocal(page);
+		}
+	}
+}
+
+const coherencyByWasmMem = new WeakMap<WebAssembly.Memory, X64JitCoherencyDomain>();
+
 function pushU32Leb(out: number[], val: number): void {
 	let v = val >>> 0;
 	do {
@@ -1494,6 +1548,7 @@ export interface X64WasmMemoryHost {
 	readonly wasmMemory?: WebAssembly.Memory;
 	readonly ramSize?: number;
 	readonly metaBase?: number;
+	readonly coherencyDomain?: X64JitCoherencyDomain;
 }
 
 export interface CompiledX64Block {
@@ -1573,6 +1628,7 @@ export class X64WasmJit {
 	private readonly fastBlocks: (CompiledX64Block | null)[] = new Array(FAST_BLOCK_SLOTS).fill(null);
 	private readonly blocksByPage = new Map<bigint, Set<CompiledX64Block>>();
 	private readonly jitCodePages = new Set<bigint>();
+	private coherency: X64JitCoherencyDomain;
 	private readonly uncompilable = new Set<bigint>();
 	private readonly hitTags = new Uint32Array(HIT_TABLE_SLOTS);
 	private readonly hitCounts = new Uint8Array(HIT_TABLE_SLOTS);
@@ -1586,7 +1642,25 @@ export class X64WasmJit {
 	private smcInvalidatedInRun = false;
 
 	get hasCompiledCode(): boolean {
-		return this.jitCodePages.size > 0;
+		return this.coherency.hasCompiledCode;
+	}
+
+	getCoherencyDomain(): X64JitCoherencyDomain {
+		return this.coherency;
+	}
+
+	setCoherencyDomain(domain: X64JitCoherencyDomain): void {
+		if (domain === this.coherency) return;
+		for (const page of this.jitCodePages) {
+			this.coherency.unmarkCodePage(page);
+		}
+		this.coherency.unregister(this);
+		this.coherency = domain;
+		this.coherency.register(this);
+		for (const page of this.jitCodePages) {
+			this.coherency.markCodePage(page);
+		}
+		this.flushTlb();
 	}
 
 	private readonly stats: X64WasmJitStats = {
@@ -1639,6 +1713,20 @@ export class X64WasmJit {
 			? new WebAssembly.Table({ initial: FUNC_TABLE_INIT, maximum: FUNC_TABLE_MAX, element: 'anyfunc' })
 			: null;
 
+		if (host.coherencyDomain instanceof X64JitCoherencyDomain) {
+			this.coherency = host.coherencyDomain;
+		} else if (this.inlineMem) {
+			let domain = coherencyByWasmMem.get(this.wasmMem);
+			if (!domain) {
+				domain = new X64JitCoherencyDomain();
+				coherencyByWasmMem.set(this.wasmMem, domain);
+			}
+			this.coherency = domain;
+		} else {
+			this.coherency = new X64JitCoherencyDomain();
+		}
+		this.coherency.register(this);
+
 		this.kernelImports = this.makeImports(0);
 		this.userImports = this.makeImports(3);
 	}
@@ -1690,7 +1778,9 @@ export class X64WasmJit {
 			p1.delete(b);
 			if (p1.size === 0) {
 				this.blocksByPage.delete(b.physPage);
-				this.jitCodePages.delete(b.physPage);
+				if (this.jitCodePages.delete(b.physPage)) {
+					this.coherency.unmarkCodePage(b.physPage);
+				}
 			}
 		}
 		if (b.secondPhysPage >= 0n) {
@@ -1699,7 +1789,9 @@ export class X64WasmJit {
 				p2.delete(b);
 				if (p2.size === 0) {
 					this.blocksByPage.delete(b.secondPhysPage);
-					this.jitCodePages.delete(b.secondPhysPage);
+					if (this.jitCodePages.delete(b.secondPhysPage)) {
+						this.coherency.unmarkCodePage(b.secondPhysPage);
+					}
 				}
 			}
 		}
@@ -1771,6 +1863,9 @@ export class X64WasmJit {
 		if (this.blocks.size > 0 || this.blocksAlias.size > 0 || this.uncompilable.size > 0) {
 			for (const b of this.blocks.values()) this.retireBlock(b);
 			for (const b of this.blocksAlias.values()) this.retireBlock(b);
+			for (const page of this.jitCodePages) {
+				this.coherency.unmarkCodePage(page);
+			}
 			this.blocks.clear();
 			this.blocksAlias.clear();
 			this.fastBlocks.fill(null);
@@ -1785,6 +1880,10 @@ export class X64WasmJit {
 	}
 
 	invalidateCodePage(physPage: bigint): void {
+		this.coherency.invalidateCodePage(physPage);
+	}
+
+	invalidateCodePageLocal(physPage: bigint): void {
 		const page = physPage & ~0xFFFn;
 		const set = this.blocksByPage.get(page);
 		if (!set) return;
@@ -1802,7 +1901,9 @@ export class X64WasmJit {
 					otherSet.delete(b);
 					if (otherSet.size === 0) {
 						this.blocksByPage.delete(otherPage);
-						this.jitCodePages.delete(otherPage);
+						if (this.jitCodePages.delete(otherPage)) {
+							this.coherency.unmarkCodePage(otherPage);
+						}
 					}
 				}
 			}
@@ -1815,7 +1916,9 @@ export class X64WasmJit {
 			}
 		}
 		this.blocksByPage.delete(page);
-		this.jitCodePages.delete(page);
+		if (this.jitCodePages.delete(page)) {
+			this.coherency.unmarkCodePage(page);
+		}
 		this.dispatchIdx.fill(0);
 		this.smcInvalidatedInRun = true;
 		this.stats.smcInvalidations++;
@@ -1835,7 +1938,7 @@ export class X64WasmJit {
 		const slot = Number(vpn & BigInt(TLB_MASK));
 		const physPage = paddr & ~0xFFFn;
 		let flags = X64_TLB_READ;
-		if (writable && !this.jitCodePages.has(physPage)) {
+		if (writable && !this.coherency.isCodePage(physPage)) {
 			flags |= X64_TLB_WRITE;
 		}
 		if (cpl === 3) flags |= X64_TLB_USER;
@@ -1843,7 +1946,7 @@ export class X64WasmJit {
 		this.tlbPhysFlags[slot] = ((Number(physPage) >>> 0) | flags) >>> 0;
 	}
 
-	private clearTlbWriteForPhysPage(physPage: bigint): void {
+	clearTlbWriteForPhysPage(physPage: bigint): void {
 		for (let i = 0; i < 2048; i++) {
 			if ((this.jsTlbFlags[i] & X64_TLB_WRITE) !== 0 && this.jsTlbPhys[i] === physPage) {
 				this.jsTlbFlags[i] &= ~X64_TLB_WRITE;
@@ -1871,7 +1974,7 @@ export class X64WasmJit {
 		const fillJsTlb = (lo: number, hi: number, physPage: bigint, writable: boolean): void => {
 			const slot = (lo >>> 12) & 0x7FF;
 			let f = X64_TLB_READ;
-			if (writable && !this.jitCodePages.has(physPage)) f |= X64_TLB_WRITE;
+			if (writable && !this.coherency.isCodePage(physPage)) f |= X64_TLB_WRITE;
 			if (cpl === 3) f |= X64_TLB_USER;
 			jsLo[slot] = lo & ~0xFFF;
 			jsHi[slot] = hi | 0;
@@ -1910,31 +2013,32 @@ export class X64WasmJit {
 			for (let i = 0; i < sz; i++) {
 				paddrs.push(eng.mmu.translate((vaddr + BigInt(i)) & MASK64, 'write', cpl));
 			}
-			let hitSmc = false;
+			let hitSelfSmc = false;
 			for (let i = 0; i < sz; i++) {
 				const p = paddrs[i];
 				const physPage = p & ~0xFFFn;
 				eng.phys.writeU8(p, Number((val >> BigInt(i * 8)) & 0xFFn));
-				if (this.jitCodePages.has(physPage)) {
-					this.invalidateCodePage(physPage);
-					hitSmc = true;
+				if (this.coherency.isCodePage(physPage)) {
+					if (this.jitCodePages.has(physPage)) hitSelfSmc = true;
+					this.coherency.invalidateCodePage(physPage);
 				}
 			}
-			if (hitSmc) throw SMC_BAILOUT;
+			if (hitSelfSmc) throw SMC_BAILOUT;
 		};
 
 		const writeSlow = (lo: number, hi: number, sz: 1 | 2 | 4 | 8, valNum: number, valBig: bigint): void => {
 			const vaddr = this.joinAddr(lo, hi);
 			const p = eng.mmu.translate(vaddr, 'write', cpl);
 			const physPage = p & ~0xFFFn;
-			const hitSmc = this.jitCodePages.has(physPage);
+			const hitAnySmc = this.coherency.isCodePage(physPage);
+			const hitSelfSmc = hitAnySmc && this.jitCodePages.has(physPage);
 			if (sz === 1) eng.phys.writeU8(p, valNum & 0xFF);
 			else if (sz === 2) eng.phys.writeU16(p, valNum & 0xFFFF);
 			else if (sz === 4) eng.phys.writeU32(p, valNum >>> 0);
 			else eng.phys.writeU64(p, valBig & MASK64);
-			if (hitSmc) {
-				this.invalidateCodePage(physPage);
-				throw SMC_BAILOUT;
+			if (hitAnySmc) {
+				this.coherency.invalidateCodePage(physPage);
+				if (hitSelfSmc) throw SMC_BAILOUT;
 			}
 			fillJsTlb(lo, hi, physPage, true);
 			this.populateTlbSlot(vaddr, p, cpl, true);
@@ -2390,7 +2494,7 @@ export class X64WasmJit {
 		pageSet.add(compiled);
 		if (!this.jitCodePages.has(physPage)) {
 			this.jitCodePages.add(physPage);
-			this.clearTlbWriteForPhysPage(physPage);
+			this.coherency.markCodePage(physPage);
 		}
 		if (compiled.secondPhysPage >= 0n) {
 			let pageSet2 = this.blocksByPage.get(compiled.secondPhysPage);
@@ -2401,7 +2505,7 @@ export class X64WasmJit {
 			pageSet2.add(compiled);
 			if (!this.jitCodePages.has(compiled.secondPhysPage)) {
 				this.jitCodePages.add(compiled.secondPhysPage);
-				this.clearTlbWriteForPhysPage(compiled.secondPhysPage);
+				this.coherency.markCodePage(compiled.secondPhysPage);
 			}
 		}
 		this.stats.compiledBlocks++;
