@@ -30,25 +30,36 @@ export const HV_PRIV_APIC_ACCESS = 1 << 4;
 export const HV_PRIV_HYPERCALL = 1 << 5;
 export const HV_PRIV_VP_INDEX = 1 << 6;
 export const HV_PRIV_REFERENCE_TSC = 1 << 9;
+export const HV_PRIV_ACCESS_FREQUENCY_REGS = 1 << 11;
 
 // Leaf 0x40000003 EDX misc feature flags + GPU-P paravirt capability
 export const HV_MISC_GUEST_IDLE = 1 << 5;
+export const HV_MISC_FREQUENCY_REGS_AVAILABLE = 1 << 8;
 export const HV_MISC_DIRECT_SYNTHETIC_TIMERS = 1 << 19;
 export const HV_MISC_GPUP_PARAVIRT = 1 << 24;
 
 // Leaf 0x40000004 EAX enlightenment recommendations
 export const HV_REC_APIC_ACCESS_MSRS = 1 << 3;
 export const HV_REC_RELAXED_TIMING = 1 << 5;
+export const HV_REC_EX_PROCESSOR_MASKS = 1 << 11;
+export const HV_REC_NO_NONARCH_CORE_SHARING = 1 << 18;
 export const HV_REC_SPINLOCK_RETRIES = 0x00000FFF;
+
+export const DEFAULT_HV_TSC_FREQ_HZ = 3_000_000_000n;
+export const DEFAULT_HV_APIC_FREQ_HZ = 100_000_000n;
 
 // Hyper-V synthetic MSRs
 export const HV_X64_MSR_GUEST_OS_ID = 0x40000000;
 export const HV_X64_MSR_HYPERCALL = 0x40000001;
 export const HV_X64_MSR_VP_INDEX = 0x40000002;
 export const HV_X64_MSR_TIME_REF_COUNT = 0x40000020;
+export const HV_X64_MSR_REFERENCE_TSC = 0x40000021;
+export const HV_X64_MSR_TSC_FREQUENCY = 0x40000022;
+export const HV_X64_MSR_APIC_FREQUENCY = 0x40000023;
 export const HV_X64_MSR_EOI = 0x40000070;
 export const HV_X64_MSR_ICR = 0x40000071;
 export const HV_X64_MSR_TPR = 0x40000072;
+export const HV_X64_MSR_APIC_ASSIST_PAGE = 0x40000073;
 
 export interface HyperVCpuidResult {
 	eax: number;
@@ -66,6 +77,8 @@ export interface HyperVEnlightenmentsOptions {
 	maxVcpus?: number;
 	maxLogicalProcessors?: number;
 	gpuParavirt?: boolean;
+	tscFreqHz?: number | bigint;
+	apicFreqHz?: number | bigint;
 	onApicEoi?: () => void;
 	onApicIcrWrite?: (lo: number, hi: number) => void;
 	onApicTprRead?: () => number;
@@ -89,6 +102,8 @@ export class HyperVEnlightenments {
 	readonly maxVcpus: number;
 	readonly maxLogicalProcessors: number;
 	readonly gpuParavirt: boolean;
+	readonly tscFreqHz: bigint;
+	readonly apicFreqHz: bigint;
 
 	guestOsIdLo = 0;
 	guestOsIdHi = 0;
@@ -116,6 +131,14 @@ export class HyperVEnlightenments {
 			Math.floor(options?.maxLogicalProcessors ?? this.maxVcpus),
 		);
 		this.gpuParavirt = options?.gpuParavirt ?? true;
+		this.tscFreqHz =
+			options?.tscFreqHz !== undefined
+				? BigInt(typeof options.tscFreqHz === 'bigint' ? options.tscFreqHz : Math.max(1, Math.floor(options.tscFreqHz)))
+				: DEFAULT_HV_TSC_FREQ_HZ;
+		this.apicFreqHz =
+			options?.apicFreqHz !== undefined
+				? BigInt(typeof options.apicFreqHz === 'bigint' ? options.apicFreqHz : Math.max(1, Math.floor(options.apicFreqHz)))
+				: DEFAULT_HV_APIC_FREQ_HZ;
 		this.onApicEoi = options?.onApicEoi;
 		this.onApicIcrWrite = options?.onApicIcrWrite;
 		this.onApicTprRead = options?.onApicTprRead;
@@ -205,10 +228,12 @@ export class HyperVEnlightenments {
 						HV_PRIV_APIC_ACCESS |
 						HV_PRIV_HYPERCALL |
 						HV_PRIV_VP_INDEX |
-						HV_PRIV_REFERENCE_TSC) >>>
+						HV_PRIV_REFERENCE_TSC |
+						HV_PRIV_ACCESS_FREQUENCY_REGS) >>>
 					0;
 				const edx =
 					(HV_MISC_GUEST_IDLE |
+						HV_MISC_FREQUENCY_REGS_AVAILABLE |
 						HV_MISC_DIRECT_SYNTHETIC_TIMERS |
 						(this.gpuParavirt ? HV_MISC_GPUP_PARAVIRT : 0)) >>>
 					0;
@@ -217,7 +242,12 @@ export class HyperVEnlightenments {
 
 			case HV_CPUID_ENLIGHTMENT_INFO:
 				return {
-					eax: (HV_REC_APIC_ACCESS_MSRS | HV_REC_RELAXED_TIMING) >>> 0,
+					eax:
+						(HV_REC_APIC_ACCESS_MSRS |
+							HV_REC_RELAXED_TIMING |
+							HV_REC_EX_PROCESSOR_MASKS |
+							HV_REC_NO_NONARCH_CORE_SHARING) >>>
+						0,
 					ebx: HV_REC_SPINLOCK_RETRIES,
 					ecx: 0,
 					edx: 0,
@@ -264,6 +294,18 @@ export class HyperVEnlightenments {
 			case HV_X64_MSR_TIME_REF_COUNT:
 				return this.readTimeRefCount(cycles);
 
+			case HV_X64_MSR_TSC_FREQUENCY:
+				return {
+					lo: Number(this.tscFreqHz & 0xFFFFFFFFn) >>> 0,
+					hi: Number((this.tscFreqHz >> 32n) & 0xFFFFFFFFn) >>> 0,
+				};
+
+			case HV_X64_MSR_APIC_FREQUENCY:
+				return {
+					lo: Number(this.apicFreqHz & 0xFFFFFFFFn) >>> 0,
+					hi: Number((this.apicFreqHz >> 32n) & 0xFFFFFFFFn) >>> 0,
+				};
+
 			case HV_X64_MSR_EOI:
 				return { lo: 0, hi: 0 };
 
@@ -296,6 +338,8 @@ export class HyperVEnlightenments {
 
 			case HV_X64_MSR_VP_INDEX:
 			case HV_X64_MSR_TIME_REF_COUNT:
+			case HV_X64_MSR_TSC_FREQUENCY:
+			case HV_X64_MSR_APIC_FREQUENCY:
 				// Read-only synthetic MSRs ignore writes safely.
 				return true;
 

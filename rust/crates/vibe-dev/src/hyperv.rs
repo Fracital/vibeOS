@@ -31,19 +31,28 @@ pub const HV_INTERFACE_EAX: u32 = 0x3123_7648;
 pub const HV_VERSION_BUILD: u32 = 2600;
 pub const HV_VERSION_MAJOR_MINOR: u32 = 0x000A_0000;
 
-const HV_PRIV_ALL: u32 = 1 | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 9);
+pub const HV_PRIV_ACCESS_FREQUENCY_REGS: u32 = 1 << 11;
+const HV_PRIV_ALL: u32 = 1 | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 9) | HV_PRIV_ACCESS_FREQUENCY_REGS;
 const HV_MISC_GUEST_IDLE: u32 = 1 << 5;
+pub const HV_MISC_FREQUENCY_REGS_AVAILABLE: u32 = 1 << 8;
 const HV_MISC_DIRECT_SYNTHETIC_TIMERS: u32 = 1 << 19;
 const HV_MISC_GPUP_PARAVIRT: u32 = 1 << 24;
-const HV_REC_APIC_ACCESS_MSRS: u32 = 1 << 3;
-const HV_REC_RELAXED_TIMING: u32 = 1 << 5;
+pub const HV_REC_APIC_ACCESS_MSRS: u32 = 1 << 3;
+pub const HV_REC_RELAXED_TIMING: u32 = 1 << 5;
+pub const HV_REC_EX_PROCESSOR_MASKS: u32 = 1 << 11;
+pub const HV_REC_NO_NONARCH_CORE_SHARING: u32 = 1 << 18;
 const HV_REC_SPINLOCK_RETRIES: u32 = 0xFFF;
+
+pub const DEFAULT_HV_TSC_FREQ_HZ: u64 = 3_000_000_000;
+pub const DEFAULT_HV_APIC_FREQ_HZ: u64 = 100_000_000;
 
 pub const HV_X64_MSR_GUEST_OS_ID: u32 = 0x4000_0000;
 pub const HV_X64_MSR_HYPERCALL: u32 = 0x4000_0001;
 pub const HV_X64_MSR_VP_INDEX: u32 = 0x4000_0002;
 pub const HV_X64_MSR_TIME_REF_COUNT: u32 = 0x4000_0020;
 pub const HV_X64_MSR_REFERENCE_TSC: u32 = 0x4000_0021;
+pub const HV_X64_MSR_TSC_FREQUENCY: u32 = 0x4000_0022;
+pub const HV_X64_MSR_APIC_FREQUENCY: u32 = 0x4000_0023;
 pub const HV_X64_MSR_EOI: u32 = 0x4000_0070;
 pub const HV_X64_MSR_ICR: u32 = 0x4000_0071;
 pub const HV_X64_MSR_TPR: u32 = 0x4000_0072;
@@ -72,6 +81,8 @@ pub struct HyperV {
 	pub max_vcpus: u32,
 	pub max_logical_processors: u32,
 	pub gpu_paravirt: bool,
+	pub tsc_freq_hz: u64,
+	pub apic_freq_hz: u64,
 	pub guest_os_id_lo: u32,
 	pub guest_os_id_hi: u32,
 	pub hypercall_lo: u32,
@@ -98,6 +109,8 @@ impl HyperV {
 			max_vcpus: mv,
 			max_logical_processors: ml,
 			gpu_paravirt,
+			tsc_freq_hz: DEFAULT_HV_TSC_FREQ_HZ,
+			apic_freq_hz: DEFAULT_HV_APIC_FREQ_HZ,
 			guest_os_id_lo: 0,
 			guest_os_id_hi: 0,
 			hypercall_lo: 0,
@@ -132,10 +145,18 @@ impl HyperV {
 			HV_CPUID_INTERFACE => [HV_INTERFACE_EAX, 0, 0, 0],
 			HV_CPUID_VERSION => [HV_VERSION_BUILD, HV_VERSION_MAJOR_MINOR, 0, 0],
 			HV_CPUID_FEATURES => {
-				let edx = HV_MISC_GUEST_IDLE | HV_MISC_DIRECT_SYNTHETIC_TIMERS | if self.gpu_paravirt { HV_MISC_GPUP_PARAVIRT } else { 0 };
+				let edx = HV_MISC_GUEST_IDLE
+					| HV_MISC_FREQUENCY_REGS_AVAILABLE
+					| HV_MISC_DIRECT_SYNTHETIC_TIMERS
+					| if self.gpu_paravirt { HV_MISC_GPUP_PARAVIRT } else { 0 };
 				[HV_PRIV_ALL, 0, 0, edx]
 			}
-			HV_CPUID_ENLIGHTMENT_INFO => [HV_REC_APIC_ACCESS_MSRS | HV_REC_RELAXED_TIMING, HV_REC_SPINLOCK_RETRIES, 0, 0],
+			HV_CPUID_ENLIGHTMENT_INFO => [
+				HV_REC_APIC_ACCESS_MSRS | HV_REC_RELAXED_TIMING | HV_REC_EX_PROCESSOR_MASKS | HV_REC_NO_NONARCH_CORE_SHARING,
+				HV_REC_SPINLOCK_RETRIES,
+				0,
+				0,
+			],
 			HV_CPUID_IMPLEMENT_LIMITS => [self.max_vcpus, self.max_logical_processors, 0, 0],
 			_ => return None,
 		})
@@ -160,6 +181,8 @@ impl HyperV {
 			HV_X64_MSR_HYPERCALL => (self.hypercall_lo, self.hypercall_hi),
 			HV_X64_MSR_VP_INDEX => (vp_index, 0),
 			HV_X64_MSR_TIME_REF_COUNT => self.read_time_ref_count(now_ms, cycles),
+			HV_X64_MSR_TSC_FREQUENCY => (self.tsc_freq_hz as u32, (self.tsc_freq_hz >> 32) as u32),
+			HV_X64_MSR_APIC_FREQUENCY => (self.apic_freq_hz as u32, (self.apic_freq_hz >> 32) as u32),
 			HV_X64_MSR_EOI => (0, 0),
 			HV_X64_MSR_ICR => (self.icr_lo, self.icr_hi),
 			HV_X64_MSR_TPR => (if self.apic_hooks { apic_tpr.unwrap_or(self.tpr) } else { self.tpr }, 0),
@@ -178,7 +201,10 @@ impl HyperV {
 				self.hypercall_hi = hi;
 			}
 			// read-only synthetic MSRs take writes without effect
-			HV_X64_MSR_VP_INDEX | HV_X64_MSR_TIME_REF_COUNT => {}
+			HV_X64_MSR_VP_INDEX
+			| HV_X64_MSR_TIME_REF_COUNT
+			| HV_X64_MSR_TSC_FREQUENCY
+			| HV_X64_MSR_APIC_FREQUENCY => {}
 			HV_X64_MSR_EOI => {
 				self.eoi_count = self.eoi_count.wrapping_add(1);
 				if self.apic_hooks {
@@ -539,5 +565,67 @@ impl HltIdleWarper {
 			"totalWarpedCycles": self.total_warped_cycles,
 			"clampedWarps": self.clamped_warps,
 		})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn cpuid_advertises_frequency_regs_and_boot_enlightenments() {
+		let hv = HyperV::new(Some(4.0), Some(4.0), true, 0.0);
+		let feat = hv.cpuid(HV_CPUID_FEATURES).expect("features leaf");
+		assert_ne!(feat[0] & HV_PRIV_ACCESS_FREQUENCY_REGS, 0, "EAX bit 11 AccessFrequencyRegs");
+		assert_ne!(feat[3] & HV_MISC_FREQUENCY_REGS_AVAILABLE, 0, "EDX bit 8 FrequencyRegsAvailable");
+
+		let rec = hv.cpuid(HV_CPUID_ENLIGHTMENT_INFO).expect("enlightenment info leaf");
+		assert_ne!(rec[0] & HV_REC_APIC_ACCESS_MSRS, 0);
+		assert_ne!(rec[0] & HV_REC_RELAXED_TIMING, 0);
+		assert_ne!(rec[0] & HV_REC_EX_PROCESSOR_MASKS, 0);
+		assert_ne!(rec[0] & HV_REC_NO_NONARCH_CORE_SHARING, 0);
+		assert_eq!(rec[1], HV_REC_SPINLOCK_RETRIES);
+	}
+
+	#[test]
+	fn frequency_msrs_return_configured_hz_and_ignore_writes() {
+		let mut hv = HyperV::new(Some(4.0), Some(4.0), true, 0.0);
+		let tsc = hv.read_msr(HV_X64_MSR_TSC_FREQUENCY, 0, 0, 0.0, None).unwrap();
+		let apic = hv.read_msr(HV_X64_MSR_APIC_FREQUENCY, 0, 0, 0.0, None).unwrap();
+		assert_eq!(((tsc.1 as u64) << 32) | tsc.0 as u64, DEFAULT_HV_TSC_FREQ_HZ);
+		assert_eq!(((apic.1 as u64) << 32) | apic.0 as u64, DEFAULT_HV_APIC_FREQ_HZ);
+
+		// Read-only synthetic MSRs absorb writes without changing reported frequencies.
+		assert!(hv.write_msr(HV_X64_MSR_TSC_FREQUENCY, 0x1234, 0x5678));
+		assert!(hv.write_msr(HV_X64_MSR_APIC_FREQUENCY, 0x9ABC, 0xDEF0));
+		assert_eq!(hv.read_msr(HV_X64_MSR_TSC_FREQUENCY, 0, 0, 0.0, None), Some(tsc));
+		assert_eq!(hv.read_msr(HV_X64_MSR_APIC_FREQUENCY, 0, 0, 0.0, None), Some(apic));
+
+		// Verify 64-bit split for frequencies above 4 GHz.
+		hv.tsc_freq_hz = 5_000_000_000;
+		let hi_tsc = hv.read_msr(HV_X64_MSR_TSC_FREQUENCY, 0, 0, 0.0, None).unwrap();
+		assert_eq!(((hi_tsc.1 as u64) << 32) | hi_tsc.0 as u64, 5_000_000_000);
+	}
+
+	#[test]
+	fn eoi_tpr_icr_and_apic_assist_fast_paths() {
+		let mut hv = HyperV::new(Some(2.0), Some(2.0), true, 0.0);
+		assert!(hv.write_msr(HV_X64_MSR_EOI, 0, 0));
+		assert!(hv.write_msr(HV_X64_MSR_TPR, 0x50, 0));
+		assert!(hv.write_msr(HV_X64_MSR_ICR, 0x0000_4041, 0x0100_0000));
+		assert_eq!(hv.eoi_count, 1);
+		assert_eq!(hv.read_msr(HV_X64_MSR_TPR, 0, 0, 0.0, Some(0x50)), Some((0x50, 0)));
+		assert_eq!(hv.read_msr(HV_X64_MSR_ICR, 0, 0, 0.0, None), Some((0x0000_4041, 0x0100_0000)));
+		assert_eq!(hv.apic_ops, vec![HvApicOp::Eoi, HvApicOp::TprWrite(0x50), HvApicOp::IcrWrite(0x0000_4041, 0x0100_0000)]);
+
+		let mut ram = vec![0u8; 0x4000];
+		let mut assist = HvApicAssistPage::default();
+		assist.write_msr(0x2001, 0, Some(&mut ram));
+		assert!(assist.arm_no_eoi(&mut ram, None));
+		assert_eq!(u32::from_le_bytes(ram[0x2000..0x2004].try_into().unwrap()) & 1, 1);
+		// Guest clears NoEOIRequired bit instead of issuing an EOI trap.
+		ram[0x2000..0x2004].copy_from_slice(&0u32.to_le_bytes());
+		assert!(assist.consume_eoi_assist(&ram, None));
+		assert_eq!(assist.fast_eoi_count, 1);
 	}
 }

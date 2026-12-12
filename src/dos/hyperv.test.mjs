@@ -14,6 +14,8 @@ registerHooks({
 const { VibeDosMachine } = await import('./vibeDos.ts');
 const { DosMemory, MAX_MEMORY_MB } = await import('./memory.ts');
 const {
+	DEFAULT_HV_APIC_FREQ_HZ,
+	DEFAULT_HV_TSC_FREQ_HZ,
 	HV_CPUID_ENLIGHTMENT_INFO,
 	HV_CPUID_FEATURES,
 	HV_CPUID_IMPLEMENT_LIMITS,
@@ -21,7 +23,9 @@ const {
 	HV_CPUID_VENDOR_AND_MAX_FUNCTIONS,
 	HV_CPUID_VERSION,
 	HV_INTERFACE_EAX,
+	HV_MISC_FREQUENCY_REGS_AVAILABLE,
 	HV_MISC_GPUP_PARAVIRT,
+	HV_PRIV_ACCESS_FREQUENCY_REGS,
 	HV_PRIV_APIC_ACCESS,
 	HV_PRIV_HYPERCALL,
 	HV_PRIV_REFERENCE_TSC,
@@ -29,15 +33,22 @@ const {
 	HV_PRIV_TIME_REF_COUNT,
 	HV_PRIV_VP_INDEX,
 	HV_REC_APIC_ACCESS_MSRS,
+	HV_REC_EX_PROCESSOR_MASKS,
+	HV_REC_NO_NONARCH_CORE_SHARING,
 	HV_REC_RELAXED_TIMING,
 	HV_VENDOR_EBX,
 	HV_VENDOR_ECX,
 	HV_VENDOR_EDX,
+	HV_X64_MSR_APIC_ASSIST_PAGE,
+	HV_X64_MSR_APIC_FREQUENCY,
 	HV_X64_MSR_EOI,
 	HV_X64_MSR_GUEST_OS_ID,
 	HV_X64_MSR_HYPERCALL,
+	HV_X64_MSR_ICR,
+	HV_X64_MSR_REFERENCE_TSC,
 	HV_X64_MSR_TIME_REF_COUNT,
 	HV_X64_MSR_TPR,
+	HV_X64_MSR_TSC_FREQUENCY,
 	HV_X64_MSR_VP_INDEX,
 } = await import('./hyperv.ts');
 
@@ -126,12 +137,16 @@ test('Hyper-V CPUID leaves 0x40000000..0x40000005 report TLFS enlightenments and
 	assert.notEqual(l3.eax & HV_PRIV_REFERENCE_TSC, 0);
 	assert.notEqual(l3.eax & HV_PRIV_HYPERCALL, 0);
 	assert.notEqual(l3.eax & HV_PRIV_SYNTHETIC_TIMERS, 0);
+	assert.notEqual(l3.eax & HV_PRIV_ACCESS_FREQUENCY_REGS, 0, 'EAX bit 11 AccessFrequencyRegs must be set');
+	assert.notEqual(l3.edx & HV_MISC_FREQUENCY_REGS_AVAILABLE, 0, 'EDX bit 8 FrequencyRegsAvailable must be set');
 	assert.notEqual(l3.edx & HV_MISC_GPUP_PARAVIRT, 0, 'GPU-P paravirt flag must be set');
 
 	// Leaf 0x40000004: Enlightenment recommendations
 	const l4 = runCpuid(vm, vm.cpu, HV_CPUID_ENLIGHTMENT_INFO);
 	assert.notEqual(l4.eax & HV_REC_APIC_ACCESS_MSRS, 0);
 	assert.notEqual(l4.eax & HV_REC_RELAXED_TIMING, 0);
+	assert.notEqual(l4.eax & HV_REC_EX_PROCESSOR_MASKS, 0);
+	assert.notEqual(l4.eax & HV_REC_NO_NONARCH_CORE_SHARING, 0);
 	assert.ok(l4.ebx > 0, 'Spinlock retry count must be positive');
 
 	// Leaf 0x40000005: Implementation limits
@@ -204,6 +219,49 @@ test('Hyper-V synthetic MSRs: TIME_REF_COUNT, VP_INDEX, EOI, TPR, GUEST_OS_ID, H
 	const tpr = runRdmsr(vm, vm.cpu, HV_X64_MSR_TPR);
 	assert.equal(tpr.lo, 0x40);
 	assert.equal(vm.apic.read32(0x080), 0x40);
+});
+
+test('Hyper-V frequency MSRs (TSC_FREQUENCY, APIC_FREQUENCY) and fast-path APIC/TSC pages', () => {
+	const vm = new VibeDosMachine({ cpuCount: 2 });
+
+	// HV_X64_MSR_TSC_FREQUENCY (0x40000022) and HV_X64_MSR_APIC_FREQUENCY (0x40000023)
+	const tsc = runRdmsr(vm, vm.cpu, HV_X64_MSR_TSC_FREQUENCY);
+	const apic = runRdmsr(vm, vm.cpu, HV_X64_MSR_APIC_FREQUENCY);
+	assert.equal((BigInt(tsc.hi) << 32n) | BigInt(tsc.lo), DEFAULT_HV_TSC_FREQ_HZ);
+	assert.equal((BigInt(apic.hi) << 32n) | BigInt(apic.lo), DEFAULT_HV_APIC_FREQ_HZ);
+
+	// Writes to read-only frequency MSRs are ignored safely without faulting or mutating values
+	runWrmsr(vm, vm.cpu, HV_X64_MSR_TSC_FREQUENCY, 0x11111111, 0x22222222);
+	runWrmsr(vm, vm.cpu, HV_X64_MSR_APIC_FREQUENCY, 0x33333333, 0x44444444);
+	assert.deepEqual(runRdmsr(vm, vm.cpu, HV_X64_MSR_TSC_FREQUENCY), tsc);
+	assert.deepEqual(runRdmsr(vm, vm.cpu, HV_X64_MSR_APIC_FREQUENCY), apic);
+
+	// HV_X64_MSR_ICR updates Local APIC ICR and echoes back on RDMSR
+	runWrmsr(vm, vm.cpu, HV_X64_MSR_ICR, 0x00004041, 0x01000000);
+	const icr = runRdmsr(vm, vm.cpu, HV_X64_MSR_ICR);
+	assert.equal(icr.lo, 0x00004041);
+	assert.equal(icr.hi, 0x01000000);
+
+	// HV_X64_MSR_REFERENCE_TSC (0x40000021) populates guest TSC reference page
+	const refTscGpa = 0x20000;
+	runWrmsr(vm, vm.cpu, HV_X64_MSR_REFERENCE_TSC, refTscGpa | 1, 0);
+	const refMsr = runRdmsr(vm, vm.cpu, HV_X64_MSR_REFERENCE_TSC);
+	assert.equal(refMsr.lo, refTscGpa | 1);
+	assert.equal(refMsr.hi, 0);
+	assert.equal(vm.memory.readPhys32(refTscGpa), 1, 'TSC sequence must be non-zero when enabled');
+
+	// HV_X64_MSR_APIC_ASSIST_PAGE (0x40000073) enables NoEOIRequired fast-path page
+	const assistGpa = 0x21000;
+	runWrmsr(vm, vm.cpu, HV_X64_MSR_APIC_ASSIST_PAGE, assistGpa | 1, 0);
+	const assistMsr = runRdmsr(vm, vm.cpu, HV_X64_MSR_APIC_ASSIST_PAGE);
+	assert.equal(assistMsr.lo, assistGpa | 1);
+	assert.equal(assistMsr.hi, 0);
+	assert.equal(vm.hvApicAssistPage.enabled, true);
+	assert.equal(vm.hvApicAssistPage.armNoEoi(vm.memory.ram), true);
+	assert.equal(vm.memory.readPhys32(assistGpa) & 1, 1);
+	vm.memory.writePhys32(assistGpa, 0);
+	assert.equal(vm.hvApicAssistPage.consumeEoiAssist(vm.memory.ram), true);
+	assert.equal(vm.hvApicAssistPage.fastEoiCount, 1);
 });
 
 test('DosMemory supports 512 MB / 1024 MB (up to 3584 MB) and BIOS INT 15h E820/E801/88h', () => {

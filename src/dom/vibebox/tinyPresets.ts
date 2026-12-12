@@ -17,6 +17,7 @@ export interface TinyPresetSeed {
 	graphicsController: GraphicsControllerType;
 	enable3d: boolean;
 	acpi: boolean;
+	fastBoot?: boolean;
 	bootOrder: ('fda' | 'cdrom' | 'hda')[];
 	storage: VmConfig['storage'];
 	previewUrl?: string;
@@ -73,7 +74,8 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: true,
-		bootOrder: ['hda', 'cdrom', 'fda'],
+		fastBoot: true,
+		bootOrder: ['hda'],
 		previewUrl: '/vibedos-previews/vibedos-tiny7.png',
 		stateImageUrl: `${EDGE_VIBEDOS_BASE}/states/tiny7.vds.br`,
 		storage: {
@@ -104,7 +106,8 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: true,
-		bootOrder: ['hda', 'cdrom', 'fda'],
+		fastBoot: true,
+		bootOrder: ['hda'],
 		previewUrl: '/vibedos-previews/vibedos-tiny10.png',
 		stateImageUrl: `${EDGE_VIBEDOS_BASE}/states/tiny10.vds.br`,
 		storage: {
@@ -135,7 +138,8 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: true,
-		bootOrder: ['hda', 'cdrom', 'fda'],
+		fastBoot: true,
+		bootOrder: ['hda'],
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -164,7 +168,8 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: true,
-		bootOrder: ['hda', 'cdrom', 'fda'],
+		fastBoot: true,
+		bootOrder: ['hda'],
 		storage: {
 			hda: {
 				kind: 'hda',

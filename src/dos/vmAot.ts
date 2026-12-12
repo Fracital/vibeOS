@@ -22,6 +22,7 @@
 export const VM_AOT_MAGIC = 0x544f4156; // "VAOT" little endian
 export const VM_AOT_VERSION = 1;
 const FIXED_BYTES = 8 + 4 * 20;
+const FIRST_MODULE_FUNCS = 64;
 const MODULE_FUNCS = 256;
 const CANARY_TAKES = 4;
 
@@ -178,6 +179,7 @@ interface StoreModule {
 	isUser: boolean;
 	mod: WebAssembly.Module | null;
 	instance: WebAssembly.Instance | null;
+	exports: Record<string, VmAotFn> | null;
 }
 
 interface StoreEntry {
@@ -213,7 +215,9 @@ export class VmAotStore {
 	constructor(bytes: Uint8Array) {
 		const { header, records } = decodeVmAot(bytes);
 		this.header = header;
-		// group by import variant so each module binds one import object
+		// Group by import variant so each module binds one import object, ordered so
+		// kernel boot code compiles before user mode and self-loop boot blocks compile
+		// first in a small initial module (FIRST_MODULE_FUNCS) for faster early availability.
 		const variants = new Map<number, VmAotRecord[]>();
 		for (const r of records) {
 			const v = r.flags & (VMAOT_PAGED | VMAOT_USER);
@@ -221,17 +225,39 @@ export class VmAotStore {
 			if (!list) variants.set(v, (list = []));
 			list.push(r);
 		}
-		for (const [v, list] of variants) {
-			for (let i = 0; i < list.length; i += MODULE_FUNCS) {
+		const variantOrder = [VMAOT_PAGED, 0, VMAOT_PAGED | VMAOT_USER, VMAOT_USER];
+		for (const v of variantOrder) {
+			const raw = variants.get(v);
+			if (!raw || raw.length === 0) continue;
+			const selfLoops: VmAotRecord[] = [];
+			const other: VmAotRecord[] = [];
+			for (let i = 0; i < raw.length; i++) {
+				const r = raw[i];
+				if ((r.flags & VMAOT_SELF_LOOP) !== 0) selfLoops.push(r);
+				else other.push(r);
+			}
+			const list = selfLoops.length > 0 && other.length > 0 ? selfLoops.concat(other) : raw;
+			let offset = 0;
+			let firstChunk = true;
+			while (offset < list.length) {
+				const limit = firstChunk ? FIRST_MODULE_FUNCS : MODULE_FUNCS;
+				firstChunk = false;
+				const end = Math.min(list.length, offset + limit);
 				const m = this.modules.length;
-				this.modules.push({ isPaged: (v & VMAOT_PAGED) !== 0, isUser: (v & VMAOT_USER) !== 0, mod: null, instance: null });
-				const chunk = list.slice(i, i + MODULE_FUNCS);
-				for (let f = 0; f < chunk.length; f++) {
-					const rec = chunk[f];
+				this.modules.push({
+					isPaged: (v & VMAOT_PAGED) !== 0,
+					isUser: (v & VMAOT_USER) !== 0,
+					mod: null,
+					instance: null,
+					exports: null,
+				});
+				for (let f = 0; offset + f < end; f++) {
+					const rec = list[offset + f];
 					let bucket = this.byKey.get(rec.key);
 					if (!bucket) this.byKey.set(rec.key, (bucket = []));
 					bucket.push({ rec, module: m, func: f });
 				}
+				offset = end;
 			}
 		}
 		this.stats = {
@@ -293,17 +319,18 @@ export class VmAotStore {
 		if (this.stats.disabled !== null || this.ctx === null) return null;
 		const bucket = this.byKey.get(key);
 		if (!bucket) return null;
-		for (const e of bucket) {
+		for (let i = 0; i < bucket.length; i++) {
+			const e = bucket[i];
 			const r = e.rec;
 			if (r.startEip !== startEip || ((r.flags & VMAOT_IS32) === 0 && r.csBase !== csBase)) continue;
-			if (!this.pageMatches(r.physPage, r.hashA, r.hashB) || !this.pageMatches(r.secondPhysPage, r.hash2A, r.hash2B)) {
-				this.stats.hashMisses++;
-				continue;
-			}
 			const m = this.modules[e.module];
 			if (m.mod === null) {
 				this.stats.notReady++;
 				return null;
+			}
+			if (!this.pageMatches(r.physPage, r.hashA, r.hashB) || !this.pageMatches(r.secondPhysPage, r.hash2A, r.hash2B)) {
+				this.stats.hashMisses++;
+				continue;
 			}
 			if (this.canaryLeft > 0) {
 				this.canaryLeft--;
@@ -314,9 +341,12 @@ export class VmAotStore {
 					return null;
 				}
 			}
-			if (m.instance === null) m.instance = new WebAssembly.Instance(m.mod, this.ctx.imports(m.isPaged, m.isUser));
+			if (m.instance === null) {
+				m.instance = new WebAssembly.Instance(m.mod, this.ctx.imports(m.isPaged, m.isUser));
+				m.exports = m.instance.exports as Record<string, VmAotFn>;
+			}
 			this.stats.takes++;
-			return { rec: r, fn: (m.instance.exports as Record<string, VmAotFn>)[`f${e.func}`] };
+			return { rec: r, fn: m.exports![`f${e.func}`] };
 		}
 		return null;
 	}
