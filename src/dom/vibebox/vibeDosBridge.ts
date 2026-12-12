@@ -1476,10 +1476,14 @@ export class VibeDosSession implements VmSession {
 									1,
 								);
 							} else if (!compat.compatible) {
+								// the worker builds the snapshot's own machine, so a settings change
+								// resumes instantly and applies on the next cold boot
 								this.callbacks.onProgress?.(
-									`${compat.reason} Cold booting with current settings.`,
+									`${compat.reason} Resuming on the snapshot's hardware; the new settings apply on the next cold boot.`,
 									1,
 								);
+								stateBytes = buf;
+								transfer.push(buf);
 							} else {
 								stateBytes = buf;
 								transfer.push(buf);

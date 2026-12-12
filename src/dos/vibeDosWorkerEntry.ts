@@ -1235,9 +1235,45 @@ export class VibeDosDedicatedWorker {
 
 		this.lastDiskBytes = msg.diskBytes ?? null;
 		this.lastBootDrive = msg.bootDrive;
-		const cpuCount = Math.max(1, Math.min(32, Math.floor(msg.cpuCount ?? 2)));
+		// A snapshot carries the machine it was saved on. Decode its header before building the
+		// machine and build that machine, so changing a VM's RAM or core count (or a preset's
+		// defaults) never turns an instant resume into a cold boot of many minutes; the new
+		// settings take effect on the next cold boot.
+		let snapshotRaw: Uint8Array | null = null;
+		let snapshotMeta: ReturnType<typeof inspectVdsSnapshotHeader> | null = null;
+		if (msg.stateBytes && msg.stateBytes.byteLength >= 4) {
+			try {
+				snapshotRaw = decompressVdsSnapshotBytes(msg.stateBytes);
+				snapshotMeta = inspectVdsSnapshotHeader(snapshotRaw);
+				if (!snapshotMeta.valid) snapshotMeta = null;
+			} catch {
+				snapshotRaw = null;
+				snapshotMeta = null;
+			}
+		}
+		const adoptSnapshotMachine = snapshotMeta !== null && !msg.memoryBuffer;
+		const configuredCpuCount = Math.max(1, Math.min(32, Math.floor(msg.cpuCount ?? 2)));
+		const cpuCount =
+			adoptSnapshotMachine && snapshotMeta!.cpuCount >= 1
+				? Math.max(1, Math.min(32, Math.floor(snapshotMeta!.cpuCount)))
+				: configuredCpuCount;
+		const snapshotMemoryMb =
+			adoptSnapshotMachine && snapshotMeta!.ramMb > 0 ? snapshotMeta!.ramMb : undefined;
+		if (
+			adoptSnapshotMachine &&
+			(cpuCount !== configuredCpuCount ||
+				(snapshotMemoryMb !== undefined && msg.memoryMb !== undefined && Math.abs(snapshotMemoryMb - msg.memoryMb) > 4))
+		) {
+			console.info(
+				'[vibedos] resuming on the snapshot machine (%d MB, %d CPU); configured %s MB, %d CPU apply on the next cold boot',
+				snapshotMemoryMb ?? msg.memoryMb ?? 0,
+				cpuCount,
+				String(msg.memoryMb ?? '?'),
+				configuredCpuCount,
+			);
+		}
 		this.lastCpuCount = cpuCount;
-		this.lastMemoryMb = msg.memoryMb;
+		this.lastMemoryMb = snapshotMemoryMb ?? msg.memoryMb;
 		this.lastFdaBytes = msg.fdaBytes ?? null;
 		this.lastHdaBytes = msg.hdaBytes ?? null;
 		this.lastHdbBytes = msg.hdbBytes ?? null;
@@ -1297,7 +1333,7 @@ export class VibeDosDedicatedWorker {
 				// Allocate a worker-private WebAssembly.Memory (shared when SMP AP workers are active)
 				// so DosWasmJit runs with inlineMem=true.
 				const defaultMb = this.lastHdaBytes || this.lastHdaRemote || this.lastHdbBytes ? 64 : 16;
-				const memoryMb = msg.memoryMb ?? defaultMb;
+				const memoryMb = snapshotMemoryMb ?? msg.memoryMb ?? defaultMb;
 				machine = new VibeDosMachine({
 					memoryMb,
 					cpuCount,
@@ -1375,8 +1411,8 @@ export class VibeDosDedicatedWorker {
 			let capturedInitialFrame: ReturnType<VibeDosMachine['renderFrame']> | null = null;
 			if (msg.stateBytes && msg.stateBytes.byteLength >= 4) {
 				try {
-					const rawBytes = decompressVdsSnapshotBytes(msg.stateBytes);
-					const meta = inspectVdsSnapshotHeader(rawBytes);
+					const rawBytes = snapshotRaw ?? decompressVdsSnapshotBytes(msg.stateBytes);
+					const meta = snapshotMeta ?? inspectVdsSnapshotHeader(rawBytes);
 					const machineRamMb = Math.round(machine.memory.ram.byteLength / (1024 * 1024));
 					const compat = checkSnapshotCompatibility(meta, machineRamMb, cpuCount);
 					if (!compat.supported || !compat.compatible) {
