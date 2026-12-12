@@ -921,6 +921,27 @@ class X64WasmEmitter {
 		this.localSet(LOC.RFLAGS);
 	}
 
+	// returns to the interpreter at instrRip when TMP_ADDR is not 16-byte aligned, so it raises
+	// the #GP(0) of an aligned SSE access (MOVAPS, MOVDQA, XORPS m128, ...)
+	emitBailMisaligned16(instrRip: bigint, instrCount: number): void {
+		this.localGet(LOC.TMP_ADDR);
+		this.i64Const(0xFn);
+		this.op(WASM.I64_AND);
+		this.i64Const(0n);
+		this.op(WASM.I64_NE);
+		this.code.push(WASM.IF, WASM.BLOCK_VOID);
+		this.emitSpillState(instrRip);
+		this.localGet(LOC.PREV_EXEC);
+		this.localGet(LOC.ITERS);
+		this.op(WASM.I32_ADD);
+		if (instrCount > 0) {
+			this.i32Const(instrCount);
+			this.op(WASM.I32_ADD);
+		}
+		this.op(WASM.RETURN);
+		this.op(WASM.END);
+	}
+
 	// sign-extends the sz-byte value on top of the stack to i64
 	emitSext(sz: 1 | 2 | 4 | 8): void {
 		if (sz === 8) return;
@@ -4179,6 +4200,7 @@ export class X64WasmJit {
 					if (!m || ((op2 === 0xE7 || op2 === 0x2B) && !m.isMem)) { cursor = instrStart; body.truncate(codeMark); break; }
 					const nextRip = (startRip + BigInt(cursor)) & MASK64;
 					const dstOff = STATE_OFF.XMM + m.reg * 16;
+					const aligned = op2 === 0x28 || op2 === 0x29 || op2 === 0x2B || op2 === 0xE7 || ((op2 === 0x6F || op2 === 0x7F) && p.rep === 0);
 					if (isSse128Load) {
 						if (!m.isMem) {
 							const srcOff = STATE_OFF.XMM + m.rm * 16;
@@ -4188,6 +4210,7 @@ export class X64WasmJit {
 							body.localSet(LOC.TMP_B);
 						} else {
 							body.emitEffAddr(m, nextRip, p.seg);
+							if (aligned) body.emitBailMisaligned16(instrRip, instrCount);
 							body.localGet(LOC.TMP_ADDR);
 							body.emitMemLoad(8, this.inlineMem, isUser, instrRip);
 							body.localSet(LOC.TMP_A);
@@ -4210,6 +4233,7 @@ export class X64WasmJit {
 							body.storeStateI64(rmOff + 8, LOC.TMP_B);
 						} else {
 							body.emitEffAddr(m, nextRip, p.seg);
+							if (aligned) body.emitBailMisaligned16(instrRip, instrCount);
 							body.localGet(LOC.TMP_ADDR);
 							body.localGet(LOC.TMP_A);
 							// Pass instrRip (not nextRip) for the first half of the 16-byte store so an
@@ -4287,6 +4311,7 @@ export class X64WasmJit {
 							body.localSet(LOC.TMP_B);
 						} else {
 							body.emitEffAddr(m, nextRip, p.seg);
+							body.emitBailMisaligned16(instrRip, instrCount);
 							body.localGet(LOC.TMP_ADDR);
 							body.emitMemLoad(8, this.inlineMem, isUser, instrRip);
 							body.localSet(LOC.TMP_A);
@@ -4386,6 +4411,39 @@ export class X64WasmJit {
 						body.emitMemLoad(isF64 ? 8 : 4, this.inlineMem, isUser, instrRip);
 					}
 					body.localSet(LOC.TMP_B);
+
+					// a NaN or denormal operand sets MXCSR flags (IE, DE) or raises #XM: the
+					// interpreter handles those, the JIT only compares ordinary values
+					const absMask = isF64 ? 0x7FFFFFFFFFFFFFFFn : 0x7FFFFFFFn;
+					const minNormal = isF64 ? 0x0010000000000000n : 0x00800000n;
+					const infBits = isF64 ? 0x7FF0000000000000n : 0x7F800000n;
+					for (const loc of [LOC.TMP_A, LOC.TMP_B]) {
+						body.localGet(loc);
+						body.i64Const(absMask);
+						body.op(WASM.I64_AND);
+						body.localSet(LOC.TMP_RES);
+						body.localGet(LOC.TMP_RES);
+						body.i64Const(1n);
+						body.op(WASM.I64_SUB);
+						body.i64Const(minNormal - 1n);
+						body.op(WASM.I64_LT_U);
+						body.localGet(LOC.TMP_RES);
+						body.i64Const(infBits);
+						body.op(WASM.I64_GT_U);
+						body.op(WASM.I32_OR);
+					}
+					body.op(WASM.I32_OR);
+					body.code.push(WASM.IF, WASM.BLOCK_VOID);
+					body.emitSpillState(instrRip);
+					body.localGet(LOC.PREV_EXEC);
+					body.localGet(LOC.ITERS);
+					body.op(WASM.I32_ADD);
+					if (instrCount > 0) {
+						body.i32Const(instrCount);
+						body.op(WASM.I32_ADD);
+					}
+					body.op(WASM.RETURN);
+					body.op(WASM.END);
 
 					// Clear OF, SF, AF, ZF, PF, CF first
 					body.localGet(LOC.RFLAGS);
