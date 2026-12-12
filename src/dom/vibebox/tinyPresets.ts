@@ -141,6 +141,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		fastBoot: true,
 		bootOrder: ['hda'],
 		previewUrl: '/vibedos-previews/vibedos-tiny81.png',
+		stateImageUrl: `${EDGE_VIBEDOS_BASE}/states/tiny81.vds.br`,
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -172,6 +173,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		fastBoot: true,
 		bootOrder: ['hda'],
 		previewUrl: '/vibedos-previews/vibedos-tiny11.png',
+		stateImageUrl: `${EDGE_VIBEDOS_BASE}/states/tiny11.vds.br`,
 		storage: {
 			hda: {
 				kind: 'hda',
