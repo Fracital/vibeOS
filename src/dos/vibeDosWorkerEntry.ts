@@ -38,6 +38,7 @@ import {
 } from './vibeDosApWorker';
 import { IDE_SECTOR_SIZE } from './ide';
 import { ntDirectBootFromDisk } from './ntDirectBootDisk';
+import { VmAotStore } from './vmAot';
 import { DEFAULT_WISP_URL, WispNetworkStack, type ProxyHttpRequest, type ProxyHttpResponse, type WispNetStats } from './wispNet';
 import {
 	CTRL_KEY_HEAD,
@@ -464,6 +465,7 @@ export type VibeDosWorkerHostMessage =
 		hdbBytes?: Uint8Array | null;
 		hdaRemote?: VibeDosRemoteDiskConfig | null;
 		stateBytes?: ArrayBuffer | null;
+		vmAotBytes?: ArrayBuffer | null;
 		memoryBuffer?: SharedArrayBuffer | ArrayBuffer;
 		controlBuffer?: SharedArrayBuffer | ArrayBuffer;
 		fbBuffer?: SharedArrayBuffer | ArrayBuffer;
@@ -1245,6 +1247,21 @@ export class VibeDosDedicatedWorker {
 		}
 	}
 
+	// precompiled guest code for the state just restored: the modules compile off this thread
+	// while the guest starts, and the JIT takes each block from the store once its module is ready
+	private attachVmAot(machine: VibeDosMachine, bytes: ArrayBuffer): void {
+		try {
+			const store = new VmAotStore(new Uint8Array(bytes));
+			const jit = machine.cpu.jit;
+			jit.vmAot = store;
+			void store.attach(jit.vmAotContext()).then(() => {
+				console.info(`vibeDOS: ${store.stats.records} precompiled blocks for ${store.header.state ?? 'this state'} in ${store.stats.modules} modules, compiled in ${store.stats.compileMs.toFixed(0)} ms`);
+			});
+		} catch (err) {
+			console.warn(`vibeDOS: precompiled guest code not used: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
 	private handleBoot(msg: Extract<VibeDosWorkerHostMessage, { type: 'boot' }>): void {
 		this.clearLoop();
 		this.terminateApWorkers();
@@ -1446,6 +1463,7 @@ export class VibeDosDedicatedWorker {
 						bridge.isShared ? bridge.videoBytes : undefined
 					);
 					this.bootTurboEnded = true;
+					if (msg.vmAotBytes) this.attachVmAot(machine, msg.vmAotBytes);
 					// a restored machine is past boot: its frames go out, and the page's own
 					// frame poll lifts a splash it may still show
 					this.setSplashHold(null);

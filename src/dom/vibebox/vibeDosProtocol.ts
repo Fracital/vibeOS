@@ -66,6 +66,8 @@ export type HostToRunnerMsg =
 		hdbBytes?: Uint8Array | null;
 		hdaRemote?: VibeDosRemoteDiskMeta | null;
 		stateBytes?: ArrayBuffer | null;
+		// decoded <state>.aot.br: server-side precompiled guest code for the resumed state (src/dos/vmAot.ts)
+		vmAotBytes?: ArrayBuffer | null;
 		cyclesPerSlice?: number;
 		bootTelemetry?: boolean;
 		splashHold?: WindowsBootSplashKind | null;

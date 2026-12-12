@@ -24,6 +24,7 @@ import {
 } from './mmu';
 import { CpuException, isWritableSegment } from './pmode';
 import type { Cpu16 } from './cpu16';
+import { VMAOT_COUNTS_INSNS, VMAOT_IS32, VMAOT_PAGED, VMAOT_PM16, VMAOT_SELF_LOOP, VMAOT_USER, VMAOT_USES_ES, VMAOT_USES_FS, VMAOT_USES_XMM, type VmAotJitContext, type VmAotRecord, type VmAotStore } from './vmAot';
 
 const FLAG_CF = 0x0001;
 const FLAG_PF = 0x0004;
@@ -248,7 +249,7 @@ interface DecodedModRm16 {
 	dispOnly: boolean;
 }
 
-interface BranchHint {
+export interface BranchHint {
 	offset: number;
 	likely: 0 | 1;
 }
@@ -2270,7 +2271,7 @@ function buildWasmModuleBytes(
 	return out;
 }
 
-interface EmittedDosBlock {
+export interface EmittedDosBlock {
 	key: number;
 	startEip: number;
 	endEip: number;
@@ -2297,7 +2298,7 @@ interface EmittedDosBlock {
 
 // Compile N independent basic blocks into a single WebAssembly.Module exporting f0..f(N-1).
 // Eliminates per-block WebAssembly.Module + WebAssembly.Instance overhead during AOT warmup.
-function buildBatchedWasmModuleBytes(
+export function buildBatchedWasmModuleBytes(
 	blocks: readonly EmittedDosBlock[],
 	memPages: number,
 	memShared: boolean,
@@ -2489,6 +2490,10 @@ export class DosWasmJit {
 
 	enabled = true;
 	hotThreshold = HOT_THRESHOLD;
+	// server-side precompiled blocks for the restored state (vmAot.ts), consulted before a block
+	// is interpreted until hot; and the recorder tooling/build-vm-aot.mjs sets to collect them
+	vmAot: VmAotStore | null = null;
+	aotRecorder: ((emitted: EmittedDosBlock, csLimit: number, isPm16: boolean) => void) | null = null;
 	readonly stats: DosWasmJitStats = {
 		compiledBlocks: 0,
 		jitExecutions: 0,
@@ -2900,15 +2905,19 @@ export class DosWasmJit {
 			return null;
 		}
 
-		const hits = this.hitCounts[slot] + 1;
-		if (hits < this.hotThreshold) {
-			this.hitCounts[slot] = hits;
-			return null;
+		const aotBlock = this.vmAot !== null ? this.takeVmAot(key, startEip, csBase) : null;
+		if (aotBlock !== null && !secondPageValid(aotBlock)) return null;
+		if (aotBlock === null) {
+			const hits = this.hitCounts[slot] + 1;
+			if (hits < this.hotThreshold) {
+				this.hitCounts[slot] = hits;
+				return null;
+			}
+			this.hitCounts[slot] = 0;
+			if (this.uncompilable.has(key)) return null;
 		}
-		this.hitCounts[slot] = 0;
-		if (this.uncompilable.has(key)) return null;
 
-		block = this.compileBlock(key, startEip, csBase, is32, isPaged, isUser, undefined, pretranslatedPhysPage, isPm16, csLimit);
+		block = aotBlock ?? this.compileBlock(key, startEip, csBase, is32, isPaged, isUser, undefined, pretranslatedPhysPage, isPm16, csLimit);
 		if (!block) {
 			const uncompPage =
 				pretranslatedPhysPage >= 0
@@ -4010,7 +4019,74 @@ export class DosWasmJit {
 		}
 	}
 
+	private takeVmAot(key: number, startEip: number, csBase: number): CompiledDosBlock | null {
+		const hit = this.vmAot!.take(key, startEip, csBase);
+		if (hit === null) return null;
+		const r = hit.rec;
+		const f = r.flags;
+		return {
+			key: r.key,
+			startEip: r.startEip,
+			endEip: r.endEip,
+			csBase: r.csBase,
+			physPage: r.physPage,
+			secondPhysPage: r.secondPhysPage,
+			physStart: r.physStart,
+			physEnd: r.physEnd,
+			fastSlot: ((r.startEip ^ (r.startEip >>> 12) ^ (r.csBase >>> 4)) & FAST_TABLE_MASK),
+			instrCount: r.instrCount,
+			isSelfLoop: (f & VMAOT_SELF_LOOP) !== 0,
+			countsInstructions: (f & VMAOT_COUNTS_INSNS) !== 0,
+			is32: (f & VMAOT_IS32) !== 0,
+			isPaged: (f & VMAOT_PAGED) !== 0,
+			isUser: (f & VMAOT_USER) !== 0,
+			usesFs: (f & VMAOT_USES_FS) !== 0,
+			usesEs: (f & VMAOT_USES_ES) !== 0,
+			usesXmm: (f & VMAOT_USES_XMM) !== 0,
+			cacheGen: this.cacheGen,
+			targetEip: r.targetEip,
+			fallthroughEip: r.fallthroughEip,
+			nextTaken: null,
+			nextFallthrough: null,
+			fn: hit.fn,
+		};
+	}
+
+	/** What a VmAotStore needs to assemble, bind and check precompiled blocks for this JIT. */
+	vmAotContext(): VmAotJitContext {
+		return {
+			ram: this.memory.ram,
+			buildModuleBytes: (blocks) => buildBatchedWasmModuleBytes(blocks as unknown as EmittedDosBlock[], this.memPages, this.memShared),
+			imports: (isPaged, isUser) => (isPaged ? (isUser ? this.pagedUserImports : this.pagedImports) : this.physImports),
+			reemit: (r: VmAotRecord) => {
+				const f = r.flags;
+				const e = this.emitBlockBodyInner(
+					r.key, r.startEip, r.csBase, (f & VMAOT_IS32) !== 0, (f & VMAOT_PAGED) !== 0, (f & VMAOT_USER) !== 0,
+					undefined, r.physPage, (f & VMAOT_PM16) !== 0, r.csLimit,
+				);
+				return e === null ? null : e.code;
+			},
+		};
+	}
+
 	private emitBlockBody(
+		key: number,
+		startEip: number,
+		csBase: number,
+		is32: boolean,
+		isPaged: boolean,
+		isUser: boolean,
+		outTargets?: number[],
+		pretranslatedPhysPage = -1,
+		isPm16 = false,
+		csLimit = 0xFFFF,
+	): EmittedDosBlock | null {
+		const e = this.emitBlockBodyInner(key, startEip, csBase, is32, isPaged, isUser, outTargets, pretranslatedPhysPage, isPm16, csLimit);
+		if (e !== null && this.aotRecorder !== null) this.aotRecorder(e, csLimit, isPm16);
+		return e;
+	}
+
+	private emitBlockBodyInner(
 		key: number,
 		startEip: number,
 		csBase: number,

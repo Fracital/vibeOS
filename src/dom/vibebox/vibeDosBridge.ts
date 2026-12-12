@@ -1215,6 +1215,21 @@ export class VibeDosSession implements VmSession {
 				willRestoreState && this.config.stateImageUrl
 					? fetchCachedSnapshotBytes(this.config.stateImageUrl, abort.signal).catch(() => null)
 					: Promise.resolve(null);
+			// server-side precompiled guest code ships beside the state as <state>.aot.br
+			// (tooling/build-vm-aot.mjs); it downloads and decodes while the state does
+			const vmAotUrl = willRestoreState && this.config.stateImageUrl && /\.vds\.br$/i.test(this.config.stateImageUrl)
+				? this.config.stateImageUrl.replace(/\.vds\.br$/i, '.aot.br')
+				: null;
+			const vmAotPromise: Promise<Uint8Array | null> = vmAotUrl
+				? fetchCachedSnapshotBytes(vmAotUrl, abort.signal)
+					.then((buf) => {
+						if (!buf || buf.byteLength <= 12) return null;
+						const b = new Uint8Array(buf);
+						// a server that sent it with Content-Encoding: br hands over the decoded file
+						return b[0] === 0x56 && b[1] === 0x41 && b[2] === 0x4f && b[3] === 0x54 ? b : decodeBrotliOffThread(b);
+					})
+					.catch(() => null)
+				: Promise.resolve(null);
 
 			const hdaIsStreamed = isStreamedRemoteSlot(this.config.storage.hda);
 			let hdaStream: RemoteDiskChunkStream | null = null;
@@ -1499,6 +1514,18 @@ export class VibeDosSession implements VmSession {
 				}
 			}
 
+			let vmAotBytes: ArrayBuffer | null = null;
+			if (stateBytes) {
+				// never hold the resume back for long: past 250 ms the guest starts on the plain JIT
+				const aot = await Promise.race([vmAotPromise, new Promise<null>((r) => setTimeout(() => r(null), 250))]);
+				if (aot && aot.byteLength > 12) {
+					vmAotBytes = aot.byteOffset === 0 && aot.byteLength === aot.buffer.byteLength
+						? (aot.buffer as ArrayBuffer)
+						: (aot.slice().buffer as ArrayBuffer);
+					transfer.push(vmAotBytes);
+				}
+			}
+
 			if (this.destroyed || sequence !== this.generation || abort.signal.aborted) {
 				return;
 			}
@@ -1545,6 +1572,7 @@ export class VibeDosSession implements VmSession {
 					hdbBytes: hdbPayload,
 					hdaRemote,
 					stateBytes,
+					vmAotBytes,
 					bootTelemetry: this.bootTelemetryEnabled,
 					splashHold: this.splashHoldKind,
 				},

@@ -1830,12 +1830,14 @@ class VibeDosHostApp {
 				hdbBytes: msg.hdbBytes ?? null,
 				hdaRemote,
 				stateBytes: msg.stateBytes ?? null,
+				vmAotBytes: msg.vmAotBytes ?? null,
 				controlBuffer: controlBuffer ?? undefined,
 				fbBuffer: videoBuffer ?? undefined,
 				cyclesPerSlice: msg.cyclesPerSlice,
 				splashHold: this.splashHoldKind,
 			};
 			const transfer: Transferable[] = msg.stateBytes ? [msg.stateBytes] : [];
+			if (msg.vmAotBytes) transfer.push(msg.vmAotBytes);
 			worker.postMessage(bootMsg, transfer);
 			this.syncHostCursorState();
 			this.startLoop();
