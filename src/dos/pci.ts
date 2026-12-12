@@ -523,6 +523,13 @@ export class PciBus implements IoPortHandler {
 		return this.devices.get(bdfKey(bus, slot, func)) ?? null;
 	}
 
+	removeDevice(bus: number, slot: number, func: number): PciDevice | null {
+		const key = bdfKey(bus, slot, func);
+		const device = this.devices.get(key) ?? null;
+		this.devices.delete(key);
+		return device;
+	}
+
 	// PCI IRQ routing table ($PIR, PCI IRQ Routing Table Specification 1.0) for the devices'
 	// fixed interrupt lines, with the PIIX3 PIRQ route control registers (0x60..0x63) set to
 	// match. Windows 9x PCI.VXD and the NT HALs route PCI interrupts from this table; without

@@ -414,9 +414,10 @@ export function buildDsdtAml(hpetAddr = ACPI_HPET_ADDR): Uint8Array {
 		]),
 	);
 
-	// PCI0 _PRT: static GSI routing for PCI slots 1..4, pins INTA(0)..INTD(3) to GSIs 10 and 11.
+	// PCI0 _PRT: static GSI routing for PCI slots 1..4 and 6 (the 82540EM, e1000.ts), pins
+	// INTA(0)..INTD(3) to GSIs 10 and 11.
 	const prtEntries: Uint8Array[] = [];
-	for (let slot = 1; slot <= 4; slot++) {
+	for (const slot of [1, 2, 3, 4, 6]) {
 		const adr = ((slot << 16) | 0xFFFF) >>> 0;
 		for (let pin = 0; pin < 4; pin++) {
 			const gsi = (slot + pin) % 2 === 0 ? 10 : 11;

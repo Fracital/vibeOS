@@ -391,7 +391,8 @@ function main() {
 	);
 
 	const disk = new CachedRemoteBlockDevice(opts.os, preset, opts.cacheDir);
-	const makeNet = (machine) => new WispNetworkStack(machine.nic, {
+	// bound to machine.netNic after the cold boot or restore, which picks the adapter (NE2000 or 82540EM)
+	const makeNet = (machine) => new WispNetworkStack(machine.netNic, {
 		webSocketFactory: () => ({
 			binaryType: 'arraybuffer',
 			readyState: 3,
@@ -407,11 +408,10 @@ function main() {
 		memoryMb: preset.memoryMb,
 		cpuCount,
 	});
-	let localNet = makeNet(vm);
-
 	if (!vm.bootDiskImage(disk, preset.drive)) {
 		throw new Error(`Failed to boot ${opts.os}`);
 	}
+	let localNet = makeNet(vm);
 
 	// a guest reboot (windows setup reboots after "getting devices ready") needs a fresh post, so
 	// build a new machine on the same disk object, whose copy-on-write overlay holds the guest's writes
@@ -419,10 +419,10 @@ function main() {
 	const rebootMachine = (why) => {
 		localNet.close();
 		vm = new VibeDosMachine({ memoryMb: preset.memoryMb, cpuCount });
-		localNet = makeNet(vm);
 		if (!vm.bootDiskImage(disk, preset.drive)) {
 			throw new Error(`Failed to reboot ${opts.os}`);
 		}
+		localNet = makeNet(vm);
 		reboots++;
 		console.log(`  [${opts.os}] machine reboot #${reboots} (${why}), disk overlay ${disk.cowOverlay.size} sectors`);
 	};
@@ -434,6 +434,8 @@ function main() {
 			? new Uint8Array(zlib.brotliDecompressSync(buf))
 			: new Uint8Array(buf);
 		vm.restoreState(raw);
+		localNet.close();
+		localNet = makeNet(vm);
 		if (opts.fixLegacyApApic && vm.apApics.length > 0) {
 			vm.apApics[0].svr = 0x11f;
 			vm.apApics[0].ldr = 0x02000000;

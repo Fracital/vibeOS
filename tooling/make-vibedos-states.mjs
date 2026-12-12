@@ -861,7 +861,8 @@ function generateOsSnapshot(osKey, opts) {
 	});
 	// Attach an offline local network stack so guest DHCP/ARP/ICMP during boot complete immediately
 	// without making any external WebSocket connections.
-	const localNet = new WispNetworkStack(vm.nic, {
+	// bound to vm.netNic once the cold boot or a resume has picked the adapter (NE2000 or 82540EM)
+	const makeNet = () => new WispNetworkStack(vm.netNic, {
 		webSocketFactory: () => ({
 			binaryType: 'arraybuffer',
 			readyState: 3,
@@ -899,6 +900,7 @@ function generateOsSnapshot(osKey, opts) {
 		vm.cpu.lastX64Fault = null;
 		console.log(`  [${osKey}] Resumed from checkpoint ${opts.resume}`);
 	}
+	const localNet = makeNet();
 
 	const pendingKeys = preset.keyEvents.map((ev) => ({ ...ev, fired: false }));
 	const frameChunk = 50_000;

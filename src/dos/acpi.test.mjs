@@ -429,7 +429,7 @@ test('DSDT AML parses cleanly and defines \\_S5, \\_SB.PCI0 (_CRS, _PRT), and IS
 	assert.equal(readU32(crsBytes, 48 + 14), 0xFEBFFFFF);
 
 	assert.equal(pci0Prt?.kind, 'package');
-	assert.equal(pci0Prt.numElements, 16, '_PRT must route slots 1..4 x INTA..INTD (16 entries)');
+	assert.equal(pci0Prt.numElements, 20, '_PRT must route slots 1..4 and 6 x INTA..INTD (20 entries)');
 
 	const isa = pci0.children.find((o) => o.type === 'Device' && o.name === 'ISA_');
 	assert.ok(isa, '\\_SB.PCI0.ISA device must exist');

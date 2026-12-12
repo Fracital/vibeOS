@@ -1330,7 +1330,7 @@ export class VibeDosDedicatedWorker {
 			}
 
 			this.machine = machine;
-			this.wispNet = new WispNetworkStack(machine.nic, {
+			this.wispNet = new WispNetworkStack(machine.netNic, {
 				wispUrl: this.lastWispUrl,
 				httpFetcher: (req: ProxyHttpRequest) =>
 					new Promise<ProxyHttpResponse>((resolve, reject) => {
@@ -1346,7 +1346,7 @@ export class VibeDosDedicatedWorker {
 						});
 					}),
 			});
-			machine.nic.onRxIrq = () => this.wakeNow();
+			machine.netNic.onRxIrq = () => this.wakeNow();
 			this.netStatsTimer ??= setInterval(() => {
 				const net = this.wispNet?.getStats();
 				if (!net) return;

@@ -1,5 +1,5 @@
 // Zero-overhead in-worker Wisp v1 TCP/UDP/DHCP/ARP/ICMP/DNS network stack for vibeDOS.
-// Attaches directly to Ne2000Nic inside the worker thread with zero main-thread hops,
+// Attaches directly to the guest NIC (NE2000 or 82540EM, guestNic.ts) inside the worker thread with zero main-thread hops,
 // preallocated scratch buffers, unrolled 16-bit checksums, in-memory TTL DNS caching,
 // Wisp CONTINUE flow-control credit tracking, and coalesced RX interrupt delivery.
 
@@ -36,7 +36,7 @@ import {
 	vlanWithdrawBody,
 	type VlanEvent,
 } from './wispV2';
-import type { Ne2000Nic } from './ne2000';
+import type { GuestNic } from './guestNic';
 import { fetchForGuest } from './retroProxy';
 import { getRelayUrl, isKnownRelay, PRIMARY_RELAY, RELAY_ENDPOINTS, RELAY_PROBE_TIMEOUT_MS, reportRelayFailure } from '../dom/relayEndpoints';
 
@@ -520,7 +520,7 @@ function buildProxyLandingHtml(wispUrl: string): string {
 }
 
 export class WispNetworkStack {
-	readonly nic: Ne2000Nic;
+	readonly nic: GuestNic;
 	// a custom relay URL sticks; the public endpoints fail over through src/dom/relayEndpoints.ts
 	private readonly fixedWispUrl: string | null;
 	private connectedWispUrl: string | null = null;
@@ -566,7 +566,7 @@ export class WispNetworkStack {
 	private readonly syntheticNameByIp = new Map<number, string>();
 	private nextSyntheticIndex = 1;
 
-	constructor(nic: Ne2000Nic, options?: WispNetworkStackOptions) {
+	constructor(nic: GuestNic, options?: WispNetworkStackOptions) {
 		this.nic = nic;
 		const requested = options?.wispUrl || null;
 		this.fixedWispUrl = requested && !isKnownRelay(requested) ? requested : null;

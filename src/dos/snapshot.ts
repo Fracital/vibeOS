@@ -8,6 +8,7 @@
 //   [...]    Sparse 4 KiB SVGA VRAM pages: numVramPages (u32 LE), [pageIdx (u32 LE), 4096B] * N
 //   [...]    Sparse 4 KiB VGA plane pages: numVgaPlanePages (u32 LE), [chunkIdx (u32 LE), 4096B] * N
 
+import type { E1000State } from './e1000';
 import type { DirtySectorEntry } from './ide';
 import type { VibeDosMachine } from './vibeDos';
 
@@ -222,6 +223,14 @@ export interface SnapshotSummary {
 	totalBytes: number;
 }
 
+function encodeE1000State(state: E1000State): Omit<E1000State, 'txPending'> & { txPending: string } {
+	return { ...state, txPending: bytesToBase64(state.txPending) };
+}
+
+function decodeE1000State(raw: Omit<E1000State, 'txPending'> & { txPending: string }): E1000State {
+	return { ...raw, txPending: base64ToBytes(raw.txPending ?? '') };
+}
+
 export function saveVibeDosSnapshot(machine: VibeDosMachine): Uint8Array {
 	const vgaRaw = machine.vga.exportState();
 	const svgaRaw = machine.svga.exportState();
@@ -278,6 +287,8 @@ export function saveVibeDosSnapshot(machine: VibeDosMachine): Uint8Array {
 			...nicRaw,
 			sram: bytesToBase64(nicRaw.sram),
 		},
+		nicModel: machine.nicModel,
+		e1000: machine.nicModel === 'e1000' ? encodeE1000State(machine.e1000.exportState()) : null,
 		bios: {
 			...biosRaw,
 			extraDiskDirtySectors: biosRaw.extraDiskDirtySectors.map((entry) => ({
@@ -404,6 +415,10 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 
 	let pos = 12 + metaJsonLen;
 
+	// the PCI function set must match the snapshot before its PCI state is imported; switching
+	// rewrites the $PIR table in ROM, so it happens before the RAM pages land on top
+	machine.setNicModel(meta.nicModel === 'e1000' ? 'e1000' : 'ne2k');
+
 	// 1. Restore sparse 4 KiB RAM pages
 	if (pos + 4 > buf.byteLength) throw new Error('Invalid vibeDOS snapshot: missing RAM page count');
 	const numRamPages = view.getUint32(pos, true);
@@ -518,6 +533,10 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 			},
 			machine.memory,
 		);
+	}
+
+	if (meta.e1000) {
+		machine.e1000.importState(decodeE1000State(meta.e1000), machine.memory);
 	}
 
 	if (meta.serialMouse) {

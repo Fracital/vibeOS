@@ -57,8 +57,11 @@ import {
 } from './mouseSync';
 import { GuestKernelHle } from './guestKernelHle';
 import { detectGuestKernelMouse } from './guestMouseSync';
+import { probeBootDisk, type BootDiskProbe } from './bootDiskProbe';
+import { E1000Nic, E1000_PCI_SLOT, createE1000PciDevice } from './e1000';
+import type { GuestNic, NicModel } from './guestNic';
 import { Ne2000Nic } from './ne2000';
-import { PciBus } from './pci';
+import { PciBus, type PciDevice } from './pci';
 import { InPortMouse, SerialMouse } from './serialMouse';
 import {
 	inspectVibeDosSnapshot,
@@ -82,6 +85,7 @@ export {
 	DosKernel,
 	DosMemory,
 	DualDmaController,
+	E1000Nic,
 	HltIdleWarper,
 	HpetDevice,
 	HyperVApicAssistPage,
@@ -121,6 +125,8 @@ export interface VibeDosOptions {
 	cpuCount?: number;
 	cpuidMaxBasicLeaf?: number;
 	nicIrq?: number;
+	// 'e1000' puts the Intel 82540EM at 00:06.0 in place of the RTL8029 at 00:03.0 (NT guests)
+	nicModel?: NicModel;
 	enableAhci?: boolean;
 	hdaBytes?: Uint8Array | IdeBlockDevice;
 	// guest kernel function HLE (guestKernelHle.ts), off unless true
@@ -143,6 +149,12 @@ export class VibeDosMachine {
 	readonly ide: IdeController;
 	readonly ahci: AhciController | null;
 	readonly nic: Ne2000Nic;
+	readonly e1000: E1000Nic;
+	nicModel: NicModel = 'ne2k';
+	private nicModelExplicit = false;
+	// what the last hard disk cold boot loads (bootDiskProbe.ts)
+	bootProbe: BootDiskProbe | null = null;
+	private ne2000PciDevice: PciDevice | null = null;
 	readonly pci: PciBus;
 	readonly serialMouse: SerialMouse;
 	readonly inPortMouse: InPortMouse;
@@ -211,6 +223,7 @@ export class VibeDosMachine {
 			options?.nicIrq !== undefined ? { irq: options.nicIrq } : undefined,
 		);
 		this.nic.attachToMemory(this.memory);
+		this.e1000 = new E1000Nic();
 
 		this.vmmouse = new VmMouse();
 		this.vmmouse.attachToMemory(this.memory);
@@ -400,6 +413,33 @@ export class VibeDosMachine {
 		if (options?.hdaBytes) {
 			this.attachHda(options.hdaBytes);
 		}
+		if (options?.nicModel) {
+			this.nicModelExplicit = true;
+			this.setNicModel(options.nicModel);
+		}
+	}
+
+	// the adapter the host network stack attaches to
+	get netNic(): GuestNic {
+		return this.nicModel === 'e1000' ? this.e1000 : this.nic;
+	}
+
+	// Swaps the PCI network function between the RTL8029 (00:03.0) and the 82540EM (00:06.0) and
+	// rewrites the $PIR table to match. Call before the guest enumerates PCI: at cold boot, or from
+	// snapshot restore before the PCI state is imported. The NE2000 keeps its ISA ports either way.
+	setNicModel(model: NicModel): void {
+		if (model === this.nicModel) return;
+		this.nicModel = model;
+		if (model === 'e1000') {
+			this.ne2000PciDevice = this.pci.removeDevice(0, 3, 0);
+			this.pci.addDevice(createE1000PciDevice(this.e1000, this.memory));
+			this.e1000.attachToMemory(this.memory);
+		} else {
+			this.pci.removeDevice(0, E1000_PCI_SLOT, 0);
+			this.e1000.detachFromMemory(this.memory);
+			if (this.ne2000PciDevice) this.pci.addDevice(this.ne2000PciDevice);
+		}
+		this.bios.installPirTable(this.pci.buildIrqRouting());
 	}
 
 	mountDrive(letter: string, fs: DosFsLike): void {
@@ -538,6 +578,12 @@ export class VibeDosMachine {
 					this.ide.attachDrive((d - 0x80) as 0 | 1, disk.blockDevice, { readOnly: disk.readOnly });
 					if (d === 0x80) this.ahci?.attachDrive(disk.blockDevice);
 				}
+			}
+			if (d === 0x80) {
+				this.bootProbe = probeBootDisk((lba, count) => readRange(lba * 512, count * 512));
+				// Vista and later carry no RTL8029 driver but bind the 82540EM. An explicit nicModel
+				// option wins, and a snapshot restored afterwards switches to the snapshot's adapter.
+				if (!this.nicModelExplicit) this.setNicModel(this.bootProbe.loader === 'bootmgr' ? 'e1000' : 'ne2k');
 			}
 		}
 
