@@ -16,9 +16,14 @@ use vibe_kernel::nt::object_manager::NtObjectManager;
 use vibe_kernel::nt::registry::{NtRegistry, RegValue};
 use vibe_kernel::nt::scm::ServiceControlManager;
 use vibe_win::cmd_conhost_exact::CmdRuntime;
+use vibe_win::dwm_exact::win7_udwm_exact::{
+    CGlassColorizationParameters, GaussianBlurScratch, WIN7_DTT_GLOWSIZE, WIN7_SHOW_DESKTOP_W,
+    WIN7_START_ORB_H, WIN7_START_ORB_W, Win7FrameMetrics, Win7HitTest, Win7TaskbarButton,
+    Win7TaskbarSpec, Win7WindowSpec, compute_win7_taskbar_metrics, gaussian_blur_2pass_dirty,
+    render_win7_taskbar, render_win7_udwm_window, shade_win7_glass_pixel,
+};
 use vibe_win::dwm_exact::{
-    ColorizationParams, DwmStyle, FrameMetrics, Rect as DwmRect, Rgba8, Surface,
-    apply_win7_aero_glass_pixel,
+    ButtonState, CaptionButtonStates, DwmStyle, FrameMetrics, Rect as DwmRect, Rgba8, Surface,
 };
 use vibe_win::explorer_classic::{ClassicExplorerEdition, ClassicExplorerHost};
 use vibe_win::explorer_hot::{
@@ -2040,6 +2045,7 @@ pub struct NativeWinEngine {
     volume_flyout_open: bool,
     volume_pct: u8,
     volume_muted: bool,
+    win7_blur_scratch: GaussianBlurScratch,
     ticks: u64,
 }
 
@@ -2253,6 +2259,7 @@ impl NativeWinEngine {
             volume_flyout_open: false,
             volume_pct: 72,
             volume_muted: false,
+            win7_blur_scratch: GaussianBlurScratch::new(),
             ticks: 0,
         };
 
@@ -2558,7 +2565,9 @@ impl NativeWinEngine {
                 DwmRect::new(x, ty + 4, 40, 40)
             }
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => DwmRect::new(0, ty, 48, th),
-            WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(4, ty - 4, 48, 44),
+            WindowsEdition::Win7 | WindowsEdition::WinVista => {
+                DwmRect::new(0, ty, WIN7_START_ORB_W, WIN7_START_ORB_H)
+            }
             WindowsEdition::WinXp => DwmRect::new(0, ty, 98, th),
             _ => DwmRect::new(2, ty + 3, 62, th - 6),
         }
@@ -2612,14 +2621,12 @@ impl NativeWinEngine {
                     .collect()
             }
             WindowsEdition::Win7 | WindowsEdition::WinVista => {
-                let mut x = 62;
+                let bar = DwmRect::new(0, ty, self.width as i32, th);
+                let tm = compute_win7_taskbar_metrics(bar, self.pinned_items.len());
                 self.pinned_items
                     .iter()
-                    .map(|&item| {
-                        let r = DwmRect::new(x, ty + 1, 46, th - 2);
-                        x += 48;
-                        (item, r)
-                    })
+                    .copied()
+                    .zip(tm.button_rects)
                     .collect()
             }
             WindowsEdition::WinXp => {
@@ -2981,16 +2988,10 @@ impl NativeWinEngine {
                 (min, max, close, client, tb_h)
             }
             WindowsEdition::WinVista | WindowsEdition::Win7 => {
-                let tb_h = 30;
-                let cw = 49;
-                let mw = 29;
-                let bh = 20;
-                let by = b.y + 1;
-                let close = DwmRect::new(b.x + b.w - 6 - cw, by, cw, bh);
-                let max = DwmRect::new(close.x - mw, by, mw, bh);
-                let min = DwmRect::new(max.x - mw, by, mw, bh);
-                let client = DwmRect::new(b.x + 6, b.y + tb_h, (b.w - 12).max(1), (b.h - tb_h - 6).max(1));
-                (min, max, close, client, tb_h)
+                let work_h = (self.height as i32 - self.taskbar_height()).max(120);
+                let maximized = b.x == 0 && b.y == 0 && b.w == self.width as i32 && b.h == work_h;
+                let m = Win7FrameMetrics::compute(b, maximized);
+                (m.min_btn, m.max_btn, m.close_btn, m.client_rect, m.caption_height)
             }
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
                 let tb_h = 30;
@@ -3451,6 +3452,35 @@ impl NativeWinEngine {
             }
             self.clock_flyout_open = false;
             self.volume_flyout_open = false;
+            // Win7/Vista: Show Desktop 15px glass sliver on far right toggles minimize/restore all windows.
+            if matches!(self.edition, WindowsEdition::Win7 | WindowsEdition::WinVista)
+                && x >= self.width as i32 - WIN7_SHOW_DESKTOP_W
+            {
+                let any_visible = self.windows.iter().any(|w| !w.minimized);
+                for w in &mut self.windows {
+                    w.minimized = any_visible;
+                }
+                self.focused_win = if any_visible {
+                    None
+                } else {
+                    self.windows.last().map(|w| w.id)
+                };
+                return;
+            }
+            // Win7/Vista: Check 60x38 Superbar tiles (pinned + unpinned running apps).
+            if matches!(self.edition, WindowsEdition::Win7 | WindowsEdition::WinVista) {
+                for (app, rect) in self.win7_taskbar_click_targets() {
+                    if rect.contains(x, y) {
+                        if let Some(existing_id) = self.windows.iter().rev().find(|w| w.app == app).map(|w| w.id) {
+                            self.focus_window(existing_id);
+                        } else {
+                            self.open_app(app);
+                        }
+                        return;
+                    }
+                }
+                return;
+            }
             // Check pinned taskbar icons
             for (item, rect) in self.pinned_taskbar_rects() {
                 if rect.contains(x, y) {
@@ -3505,6 +3535,35 @@ impl NativeWinEngine {
 
         if let Some((_, id, bounds, app)) = hit_win {
             let (min_btn, max_btn, close_btn, client, tb_h) = self.window_layout(bounds);
+            if matches!(self.edition, WindowsEdition::WinVista | WindowsEdition::Win7) {
+                let work_h = (self.height as i32 - self.taskbar_height()).max(120);
+                let maximized = bounds.x == 0 && bounds.y == 0 && bounds.w == self.width as i32 && bounds.h == work_h;
+                let m = Win7FrameMetrics::compute(bounds, maximized);
+                match m.hit_test(x, y, true, true) {
+                    Win7HitTest::CloseButton => {
+                        self.close_window(id);
+                        return;
+                    }
+                    Win7HitTest::MaxButton => {
+                        self.focus_window(id);
+                        self.toggle_maximize_window(id);
+                        return;
+                    }
+                    Win7HitTest::MinButton => {
+                        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                            w.minimized = true;
+                        }
+                        self.focused_win = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
+                        return;
+                    }
+                    Win7HitTest::Caption => {
+                        self.focus_window(id);
+                        self.drag_win = Some((id, x - bounds.x, y - bounds.y));
+                        return;
+                    }
+                    _ => {}
+                }
+            }
             if close_btn.contains(x, y) {
                 self.close_window(id);
                 return;
@@ -4995,7 +5054,7 @@ impl NativeWinEngine {
 
     fn draw_windows(&mut self, surf: &mut Surface) {
         let focused = self.focused_win;
-        let backdrop = surf.clone();
+        let mut blur_scratch = std::mem::take(&mut self.win7_blur_scratch);
 
         for win in &self.windows {
             if win.minimized {
@@ -5087,55 +5146,87 @@ impl NativeWinEngine {
                     draw_xp_caption_btn(surf, close_btn, true, active, close_hover, close_hover && mouse_down, 2, cls_sp);
                 }
                 WindowsEdition::WinVista | WindowsEdition::Win7 => {
-                    draw_drop_shadow(surf, b, 7.0, 16, if active { 125 } else { 70 });
-                    // Aero Glass translucent rounded border + titlebar
-                    let params = if active {
-                        ColorizationParams::win7_sky_active()
-                    } else {
-                        ColorizationParams::win7_sky_inactive()
+                    let mouse_down = (self.prev_buttons & 1) != 0;
+                    let work_h = (self.height as i32 - self.taskbar_height()).max(120);
+                    let maximized = b.x == 0 && b.y == 0 && b.w == self.width as i32 && b.h == work_h;
+                    let buttons = CaptionButtonStates {
+                        minimize: if min_hover {
+                            if mouse_down { ButtonState::Pressed } else { ButtonState::Hover }
+                        } else {
+                            ButtonState::Normal
+                        },
+                        maximize: if max_hover {
+                            if mouse_down { ButtonState::Pressed } else { ButtonState::Hover }
+                        } else {
+                            ButtonState::Normal
+                        },
+                        close: if close_hover {
+                            if mouse_down { ButtonState::Pressed } else { ButtonState::Hover }
+                        } else {
+                            ButtonState::Normal
+                        },
                     };
-                    let clamped = b.clamp_to_bounds(surf.width, surf.height);
-                    for py in clamped.y..clamped.bottom() {
-                        for px in clamped.x..clamped.right() {
-                            if px >= client.x && px < client.right() && py >= client.y && py < client.bottom() {
-                                continue;
+                    let colorization = CGlassColorizationParameters::win7_sky_default();
+                    let mut spec = Win7WindowSpec::new(b, active, "");
+                    spec.maximized = maximized;
+                    spec.buttons = buttons;
+                    spec.colorization = colorization;
+                    spec.draw_shadow = !maximized;
+
+                    // Blur the live composited backdrop behind this window (wallpaper + icons + lower windows).
+                    let live_bg = surf.clone();
+                    let metrics = render_win7_udwm_window(
+                        &live_bg,
+                        surf,
+                        &spec,
+                        None,
+                        &mut blur_scratch,
+                    );
+
+                    // DwmExtendFrameIntoClientArea: extend live Aero Glass seamlessly into
+                    // Windows 7 Explorer's 36px top navigation & breadcrumb bar.
+                    if win.app == NativeAppKind::Explorer && client.w > 0 && client.h >= 36 {
+                        let glass_ext = DwmRect::new(
+                            client.x,
+                            (client.y - 2).max(b.y + 2),
+                            client.w,
+                            38,
+                        )
+                        .clamp_to_bounds(surf.width, surf.height);
+                        if !glass_ext.is_empty() {
+                            let mut blurred_nav = Surface::new(live_bg.width, live_bg.height, Rgba8::default());
+                            gaussian_blur_2pass_dirty(&live_bg, &mut blurred_nav, glass_ext, &mut blur_scratch);
+                            for py in glass_ext.y..glass_ext.bottom() {
+                                for px in glass_ext.x..glass_ext.right() {
+                                    let bg_px = blurred_nav.get_pixel(px, py);
+                                    let glass = shade_win7_glass_pixel(bg_px, &colorization, active, px, py);
+                                    surf.set_pixel(px, py, glass);
+                                }
                             }
-                            let cov = rounded_rect_coverage(px as f32 + 0.5, py as f32 + 0.5, b, 7.0, 7.0, 7.0, 7.0);
-                            if cov <= 0.0 {
-                                continue;
-                            }
-                            let bg = backdrop.get_pixel(px, py);
-                            let mut glass = apply_win7_aero_glass_pixel(bg, &params, px - b.x, py - b.y, b.h);
-                            glass.a = (cov * 255.0).round() as u8;
-                            surf.blend_pixel(px, py, glass);
                         }
                     }
-                    // Inner white glass glow + outer hairline
-                    stroke_rounded_rect_aa(
-                        surf,
-                        DwmRect::new(b.x + 1, b.y + 1, b.w - 2, b.h - 2),
-                        6.0, 6.0, 6.0, 6.0,
-                        Rgba8::new(255, 255, 255, if active { 170 } else { 110 }),
-                    );
-                    stroke_rounded_rect_aa(surf, b, 7.0, 7.0, 7.0, 7.0, Rgba8::new(22, 42, 68, 220));
-                    stroke_rect(surf, DwmRect::new(client.x - 1, client.y - 1, client.w + 2, client.h + 2), Rgba8::new(40, 64, 96, 180));
 
+                    // 16x16 app icon in the Aero Glass caption bar.
+                    let icon_x = b.x + metrics.frame_border + 2;
+                    let icon_y = b.y + (metrics.caption_height - 16) / 2;
                     if let Some(sp) = self.sprite_for_app(win.app) {
-                        blit_sprite_scaled(surf, sp, b.x + 8, b.y + 7, 16, 16);
+                        blit_sprite_scaled(surf, sp, icon_x, icon_y, 16, 16);
                     }
-                    // Aero soft white title halo + dark text
-                    for (ox, oy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                        draw_text_ft(surf, b.x + 28 + ox, b.y + 7 + oy, FontStyle::UiRegular, 13.0, &win.title, Rgba8::new(255, 255, 255, 165), min_btn.x - 6);
-                    }
-                    draw_text_ft(surf, b.x + 28, b.y + 7, FontStyle::UiRegular, 13.0, &win.title, Rgba8::new(14, 18, 26, 255), min_btn.x - 6);
 
-                    // Real Win7 Aero caption button sprites
-                    let min_sp = if min_hover { self.assets.aero_cap_min_hover.as_ref().or(self.assets.aero_cap_min.as_ref()) } else { self.assets.aero_cap_min.as_ref() };
-                    let max_sp = if max_hover { self.assets.aero_cap_max_hover.as_ref().or(self.assets.aero_cap_max.as_ref()) } else { self.assets.aero_cap_max.as_ref() };
-                    let cls_sp = if close_hover { self.assets.aero_cap_close_hover.as_ref().or(self.assets.aero_cap_close.as_ref()) } else { self.assets.aero_cap_close.as_ref() };
-                    if let Some(sp) = min_sp { blit_sprite_scaled(surf, sp, min_btn.x, min_btn.y, min_btn.w as u32, min_btn.h as u32); }
-                    if let Some(sp) = max_sp { blit_sprite_scaled(surf, sp, max_btn.x, max_btn.y, max_btn.w as u32, max_btn.h as u32); }
-                    if let Some(sp) = cls_sp { blit_sprite_scaled(surf, sp, close_btn.x, close_btn.y, close_btn.w as u32, close_btn.h as u32); }
+                    // DrawThemeTextEx DTT_GLOWSIZE = 12 radial white title halo behind crisp Segoe UI #000000 text.
+                    let title_x = icon_x + 20;
+                    let title_max_x = metrics.caption_capsule.x - 10;
+                    let title_y = b.y + (metrics.caption_height - 14) / 2;
+                    draw_win7_caption_halo_and_text(
+                        surf,
+                        title_x,
+                        title_y,
+                        metrics.bounds,
+                        metrics.caption_height,
+                        title_max_x,
+                        &win.title,
+                        active,
+                    );
                 }
                 WindowsEdition::Win8 | WindowsEdition::Win81 => {
                     // Authentic Windows 8.1 flat colored frame (#9BC4E2 / #4694D8) with centered title and flat #C75050 close button
@@ -5306,6 +5397,7 @@ impl NativeWinEngine {
             // Render client area
             self.draw_window_client(surf, win, client, active);
         }
+        self.win7_blur_scratch = blur_scratch;
     }
 
     fn draw_window_client(&self, surf: &mut Surface, win: &NativeWindow, client: DwmRect, active: bool) {
@@ -7202,7 +7294,37 @@ impl NativeWinEngine {
         true
     }
 
-    fn draw_taskbar(&self, surf: &mut Surface) {
+    fn win7_taskbar_entries(&self) -> Vec<(NativeAppKind, Option<PinnedIconKind>)> {
+        let mut entries: Vec<(NativeAppKind, Option<PinnedIconKind>)> = self
+            .pinned_items
+            .iter()
+            .map(|it| (it.app, Some(it.icon_kind)))
+            .collect();
+        for w in &self.windows {
+            if !entries.iter().any(|(app, _)| *app == w.app) {
+                entries.push((w.app, None));
+            }
+        }
+        entries
+    }
+
+    fn win7_taskbar_click_targets(&self) -> Vec<(NativeAppKind, DwmRect)> {
+        let th = self.taskbar_height();
+        if th <= 0 {
+            return Vec::new();
+        }
+        let ty = self.height as i32 - th;
+        let bar = DwmRect::new(0, ty, self.width as i32, th);
+        let entries = self.win7_taskbar_entries();
+        let tm = compute_win7_taskbar_metrics(bar, entries.len());
+        entries
+            .into_iter()
+            .map(|(app, _)| app)
+            .zip(tm.button_rects)
+            .collect()
+    }
+
+    fn draw_taskbar(&mut self, surf: &mut Surface) {
         let th = self.taskbar_height();
         if th <= 0 {
             return;
@@ -7394,82 +7516,112 @@ impl NativeWinEngine {
                 }
             }
             WindowsEdition::Win7 | WindowsEdition::WinVista => {
-                let used_captured = self.edition == WindowsEdition::Win7
-                    && self.replay_captured_taskbar_draw_calls(surf, true);
-                if !used_captured {
-                    // 40px Translucent Aero Glass taskbar
-                    let params = ColorizationParams::win7_sky_active();
-                    for py in ty..(self.height as i32) {
-                        for px in 0..(self.width as i32) {
-                            let bg = surf.get_pixel(px, py);
-                            let glass = apply_win7_aero_glass_pixel(bg, &params, px, py - ty, th);
-                            surf.set_pixel(px, py, glass);
-                        }
-                    }
-                    // Exact Win7 Aero 2px top border: 1px rgba(0,0,0,0.45) outer + 1px rgba(255,255,255,0.35) inner
-                    fill_rect_alpha(surf, DwmRect::new(0, ty, self.width as i32, 1), tb_metrics.top_border.outer);
-                    fill_rect_alpha(surf, DwmRect::new(0, ty + 1, self.width as i32, 1), tb_metrics.top_border.inner);
+                let mouse_down = (self.prev_buttons & 1) != 0;
+                let entries = self.win7_taskbar_entries();
+                let preview_tm = compute_win7_taskbar_metrics(bar, entries.len());
 
-                    // Real Win7 Aero Start Orb protruding above the taskbar
-                    let orb = if start_open {
-                        self.assets.aero_start_orb_pressed.as_ref().or(self.assets.aero_start_orb_normal.as_ref())
-                    } else if start_hover {
-                        self.assets.aero_start_orb_hover.as_ref().or(self.assets.aero_start_orb_normal.as_ref())
-                    } else {
-                        self.assets.aero_start_orb_normal.as_ref()
+                let mut tb_buttons = Vec::with_capacity(entries.len());
+                for (idx, &(app, pinned_kind)) in entries.iter().enumerate() {
+                    let rect = preview_tm
+                        .button_rects
+                        .get(idx)
+                        .copied()
+                        .unwrap_or_else(|| DwmRect::new(0, 0, 0, 0));
+                    let sprite = match pinned_kind {
+                        Some(k) => self.sprite_for_pinned(k),
+                        None => self.sprite_for_app(app),
                     };
-                    if let Some(sp) = orb {
-                        blit_sprite_scaled(surf, sp, 4, ty - 7, 48, 48);
-                    }
+                    let fallback = match pinned_kind {
+                        Some(PinnedIconKind::Browser) => Rgba8::new(48, 168, 240, 255),
+                        Some(PinnedIconKind::Explorer) => Rgba8::new(244, 194, 52, 255),
+                        Some(PinnedIconKind::Notepad) => Rgba8::new(102, 178, 232, 255),
+                        _ => Rgba8::new(92, 168, 242, 255),
+                    };
+                    let dominant = sprite_dominant_color(sprite, fallback);
+                    // For pinned Browser (IE) vs Explorer sharing NativeAppKind::Explorer,
+                    // only highlight Explorer tile as active/grouped when Explorer windows are open.
+                    let is_ie_placeholder = pinned_kind == Some(PinnedIconKind::Browser);
+                    let count = if is_ie_placeholder {
+                        0usize
+                    } else {
+                        self.windows.iter().filter(|w| w.app == app).count()
+                    };
+                    let active = !is_ie_placeholder
+                        && self.focused_win.is_some_and(|fid| {
+                            self.windows.iter().any(|w| w.id == fid && w.app == app && !w.minimized)
+                        });
+                    let hover = rect.contains(self.mouse_x, self.mouse_y);
+                    let state = if hover {
+                        if mouse_down { ButtonState::Pressed } else { ButtonState::Hover }
+                    } else {
+                        ButtonState::Normal
+                    };
+                    let hover_x_rel = if rect.w > 0 && hover {
+                        ((self.mouse_x - rect.x) as f32 / rect.w as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    let mut btn = Win7TaskbarButton::new(dominant, active);
+                    btn.state = state;
+                    btn.grouped_count = (count as u8).max(1);
+                    btn.hover_x_rel = hover_x_rel;
+                    tb_buttons.push(btn);
                 }
 
-                // Pinned Aero glass icons (IE8/9, Explorer, Notepad)
-                for (item, rect) in self.pinned_taskbar_rects() {
-                    let running = self.windows.iter().any(|w| w.app == item.app);
-                    let active = self.focused_win.is_some_and(|fid| {
-                        self.windows.iter().any(|w| w.id == fid && w.app == item.app && !w.minimized)
-                    });
-                    let hover = rect.contains(self.mouse_x, self.mouse_y);
-                    if active || running || hover {
-                        let bg = if active {
-                            Rgba8::new(210, 236, 255, 128)
-                        } else if running {
-                            Rgba8::new(255, 255, 255, 64)
-                        } else {
-                            Rgba8::new(255, 255, 255, 42)
-                        };
-                        fill_rounded_rect_aa(surf, rect, 3.0, 3.0, 3.0, 3.0, bg);
-                        stroke_rounded_rect_aa(surf, rect, 3.0, 3.0, 3.0, 3.0, Rgba8::new(235, 245, 255, 175));
-                    }
-                    if let Some(sp) = self.sprite_for_pinned(item.icon_kind) {
+                let start_orb_state = if start_open || (start_hover && mouse_down) {
+                    ButtonState::Pressed
+                } else if start_hover {
+                    ButtonState::Hover
+                } else {
+                    ButtonState::Normal
+                };
+                let sd_hover = preview_tm.show_desktop.contains(self.mouse_x, self.mouse_y);
+                let show_desktop_state = if sd_hover {
+                    if mouse_down { ButtonState::Pressed } else { ButtonState::Hover }
+                } else {
+                    ButtonState::Normal
+                };
+
+                let mut spec = Win7TaskbarSpec::bottom_bar(self.width as i32, self.height as i32, &tb_buttons);
+                spec.colorization = CGlassColorizationParameters::win7_sky_default();
+                spec.start_orb_state = start_orb_state;
+                spec.show_desktop_state = show_desktop_state;
+
+                let live_bg = surf.clone();
+                let mut blur_scratch = std::mem::take(&mut self.win7_blur_scratch);
+                let tm = render_win7_taskbar(&live_bg, surf, &spec, None, &mut blur_scratch);
+                self.win7_blur_scratch = blur_scratch;
+
+                // Blit real app icons centered inside each 60x38 Color Hot-Track glass tile.
+                for (rect, &(app, pinned_kind)) in tm.button_rects.iter().zip(entries.iter()) {
+                    let sprite = match pinned_kind {
+                        Some(k) => self.sprite_for_pinned(k),
+                        None => self.sprite_for_app(app),
+                    };
+                    if let Some(sp) = sprite {
                         blit_sprite_scaled(surf, sp, rect.x + (rect.w - 30) / 2, rect.y + (rect.h - 30) / 2, 30, 30);
                     }
                 }
 
-                // Win7 system tray + Show Desktop glass sliver (with live dynamic clock overlay)
+                // Win7 system tray icons + live dynamic clock to the left of the 15px Show Desktop sliver.
                 let right = self.width as i32;
-                if used_captured {
-                    let bg_px = surf.get_pixel((right - 120).max(0), ty + th / 2);
-                    surf.fill_rect(DwmRect::new(right - 98, ty + 4, 82, th - 6), bg_px);
+                if let Some(sp) = self.assets.tray_chevron_light.as_ref() {
+                    blit_sprite_scaled(surf, sp, right - 168, ty + 14, 12, 12);
                 } else {
-                    if let Some(sp) = self.assets.tray_chevron_light.as_ref() {
-                        blit_sprite_scaled(surf, sp, right - 168, ty + 14, 12, 12);
-                    }
-                    if let Some(sp) = self.assets.tray_wifi.as_ref() {
-                        blit_sprite_scaled(surf, sp, right - 146, ty + 12, 16, 16);
-                    }
-                    if let Some(sp) = self.assets.tray_volume.as_ref() {
-                        blit_sprite_scaled(surf, sp, right - 122, ty + 12, 16, 16);
-                    }
+                    draw_ui_glyph_centered(surf, UiGlyph::ChevronUp, DwmRect::new(right - 168, ty + 13, 14, 14), 10, 1.3, Rgba8::new(242, 248, 255, 255));
                 }
-                draw_text_shadow_ft(surf, right - 92, ty + tb_metrics.clock_time_y, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(255, 255, 255, 255), Rgba8::new(0, 0, 0, 140), right - 16);
-                draw_text_shadow_ft(surf, right - 96, ty + tb_metrics.clock_date_y, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(240, 246, 255, 255), Rgba8::new(0, 0, 0, 140), right - 16);
-                if !used_captured {
-                    // Show Desktop glass rectangle
-                    let sd = DwmRect::new(right - tb_metrics.show_desktop_width, ty + 1, tb_metrics.show_desktop_width, th - 1);
-                    fill_rect_alpha(surf, sd, Rgba8::new(255, 255, 255, 48));
-                    fill_rect_alpha(surf, DwmRect::new(sd.x, ty + 1, 1, th - 1), Rgba8::new(255, 255, 255, 160));
+                if let Some(sp) = self.assets.tray_wifi.as_ref() {
+                    blit_sprite_scaled(surf, sp, right - 146, ty + 12, 16, 16);
+                } else {
+                    draw_ui_glyph_centered(surf, UiGlyph::Wifi, DwmRect::new(right - 146, ty + 12, 16, 16), 14, 1.4, Rgba8::new(242, 248, 255, 255));
                 }
+                if let Some(sp) = self.assets.tray_volume.as_ref() {
+                    blit_sprite_scaled(surf, sp, right - 122, ty + 12, 16, 16);
+                } else {
+                    draw_ui_glyph_centered(surf, UiGlyph::Speaker, DwmRect::new(right - 122, ty + 12, 16, 16), 14, 1.4, Rgba8::new(242, 248, 255, 255));
+                }
+                draw_text_shadow_ft(surf, right - 92, ty + tb_metrics.clock_time_y, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(255, 255, 255, 255), Rgba8::new(0, 0, 0, 165), right - WIN7_SHOW_DESKTOP_W - 4);
+                draw_text_shadow_ft(surf, right - 96, ty + tb_metrics.clock_date_y, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(240, 246, 255, 255), Rgba8::new(0, 0, 0, 165), right - WIN7_SHOW_DESKTOP_W - 4);
             }
             WindowsEdition::WinXp => {
                 if self.replay_captured_taskbar_draw_calls(surf, true) {
@@ -8114,11 +8266,17 @@ impl NativeWinEngine {
     fn draw_explorer_win7(&self, surf: &mut Surface, win: &NativeWindow, client: DwmRect, user: &str) {
         let exp = &win.explorer;
         let chrome = ExplorerChromeMetrics::for_edition(self.edition);
-        surf.fill_rect(client, Rgba8::new(255, 255, 255, 255));
+        // Preserve the 36px live DwmExtendFrameIntoClientArea Aero Glass nav bar at top;
+        // fill only the body below it with white.
+        surf.fill_rect(
+            DwmRect::new(client.x, client.y + 36, client.w, (client.h - 36).max(0)),
+            Rgba8::new(255, 255, 255, 255),
+        );
 
-        // 1. Aero Glass Top Nav & Breadcrumb Bar (36px)
+        // 1. Aero Glass Top Nav & Breadcrumb Bar (36px) with crisp bottom glass bevel
         let nav_bar = DwmRect::new(client.x, client.y, client.w, 36);
-        fill_vgradient(surf, nav_bar, Rgba8::new(198, 224, 248, 255), Rgba8::new(172, 206, 238, 255));
+        fill_rect_alpha(surf, DwmRect::new(nav_bar.x, nav_bar.bottom() - 2, nav_bar.w, 1), Rgba8::new(255, 255, 255, 130));
+        fill_rect_alpha(surf, DwmRect::new(nav_bar.x, nav_bar.bottom() - 1, nav_bar.w, 1), Rgba8::new(0, 0, 0, 112));
 
         // Real ExplorerFrame.dll RT_BITMAP 280 Back/Forward glass pill frame (70x29 slice from 280x29 strip,
         // keying out the opaque black DIB matte so Aero glass shines cleanly around the pill).
@@ -8142,21 +8300,21 @@ impl NativeWinEngine {
         // Glossy Aero Back & Forward buttons with crisp SDF arrows (zero ASCII '<' / '>')
         let back_r = DwmRect::new(client.x + 8, client.y + 5, 25, 25);
         let fwd_r = DwmRect::new(client.x + 36, client.y + 5, 25, 25);
-        let back_c = if exp.can_go_back() { Rgba8::new(28, 118, 212, 255) } else { Rgba8::new(146, 174, 204, 235) };
-        let fwd_c = if exp.can_go_forward() { Rgba8::new(28, 118, 212, 255) } else { Rgba8::new(146, 174, 204, 235) };
+        let back_c = if exp.can_go_back() { Rgba8::new(28, 118, 212, 255) } else { Rgba8::new(146, 174, 204, 210) };
+        let fwd_c = if exp.can_go_forward() { Rgba8::new(28, 118, 212, 255) } else { Rgba8::new(146, 174, 204, 210) };
         fill_rounded_rect_aa(surf, back_r, 12.5, 12.5, 12.5, 12.5, back_c);
-        stroke_rounded_rect_aa(surf, back_r, 12.5, 12.5, 12.5, 12.5, Rgba8::new(255, 255, 255, 215));
+        stroke_rounded_rect_aa(surf, back_r, 12.5, 12.5, 12.5, 12.5, Rgba8::new(255, 255, 255, 220));
         draw_ui_glyph_centered(surf, UiGlyph::BackArrow, back_r, 14, 1.8, Rgba8::new(255, 255, 255, 255));
 
         fill_rounded_rect_aa(surf, fwd_r, 12.5, 12.5, 12.5, 12.5, fwd_c);
-        stroke_rounded_rect_aa(surf, fwd_r, 12.5, 12.5, 12.5, 12.5, Rgba8::new(255, 255, 255, 215));
+        stroke_rounded_rect_aa(surf, fwd_r, 12.5, 12.5, 12.5, 12.5, Rgba8::new(255, 255, 255, 220));
         draw_ui_glyph_centered(surf, UiGlyph::ForwardArrow, fwd_r, 14, 1.8, Rgba8::new(255, 255, 255, 255));
 
-        // Breadcrumb Address Bar
+        // Translucent Aero Glass Breadcrumb Address Bar
         let search_w = chrome.search_box_width.min((client.w / 3).max(110));
         let addr_r = DwmRect::new(client.x + 82, client.y + 6, (client.w - 92 - search_w - 8).max(120), 24);
-        fill_rounded_rect_aa(surf, addr_r, 2.0, 2.0, 2.0, 2.0, Rgba8::new(252, 254, 255, 245));
-        stroke_rounded_rect_aa(surf, addr_r, 2.0, 2.0, 2.0, 2.0, Rgba8::new(98, 138, 178, 220));
+        fill_rounded_rect_aa(surf, addr_r, 2.0, 2.0, 2.0, 2.0, Rgba8::new(252, 254, 255, 228));
+        stroke_rounded_rect_aa(surf, addr_r, 2.0, 2.0, 2.0, 2.0, Rgba8::new(58, 92, 128, 210));
         if let Some(sp) = self.explorer_location_icon(exp.location) {
             blit_sprite_scaled(surf, sp, addr_r.x + 5, addr_r.y + 4, 16, 16);
         }
@@ -8169,19 +8327,19 @@ impl NativeWinEngine {
                     DwmRect::new(bx, addr_r.y + 5, 12, 14),
                     9,
                     1.3,
-                    Rgba8::new(96, 108, 124, 255),
+                    Rgba8::new(72, 86, 104, 255),
                 );
                 bx += 14;
             }
             let (cw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, crumb);
-            draw_text_ft(surf, bx, addr_r.y + 5, FontStyle::UiRegular, 12.0, crumb, Rgba8::new(22, 28, 36, 255), addr_r.right() - 24);
+            draw_text_ft(surf, bx, addr_r.y + 5, FontStyle::UiRegular, 12.0, crumb, Rgba8::new(16, 22, 30, 255), addr_r.right() - 24);
             bx += cw.round() as i32 + 10;
         }
 
-        // Search Computer box
+        // Translucent Aero Glass Search box
         let search_r = DwmRect::new(addr_r.right() + 8, client.y + 6, search_w, 24);
-        fill_rounded_rect_aa(surf, search_r, 2.0, 2.0, 2.0, 2.0, Rgba8::new(252, 254, 255, 245));
-        stroke_rounded_rect_aa(surf, search_r, 2.0, 2.0, 2.0, 2.0, Rgba8::new(98, 138, 178, 220));
+        fill_rounded_rect_aa(surf, search_r, 2.0, 2.0, 2.0, 2.0, Rgba8::new(252, 254, 255, 228));
+        stroke_rounded_rect_aa(surf, search_r, 2.0, 2.0, 2.0, 2.0, Rgba8::new(58, 92, 128, 210));
         let search_hint = format!("Search {}", exp.location.display_title(self.edition, user));
         draw_text_ft(surf, search_r.x + 8, search_r.y + 5, FontStyle::UiRegular, 12.0, &search_hint, Rgba8::new(118, 128, 142, 255), search_r.right() - 24);
         draw_ui_glyph_centered(
@@ -10608,6 +10766,125 @@ fn draw_xp_luna_button(
     draw_text_ft(surf, tx, r.y + (r.h - 12) / 2, font, px, label, Rgba8::new(0, 0, 0, 255), r.right() - 2);
 }
 
+/// Draw Windows 7 `DrawThemeTextEx` `DTT_GLOWSIZE = 12` radial white title halo
+/// behind crisp Segoe UI `#000000` (active) / `#202020` (inactive) caption text.
+fn draw_win7_caption_halo_and_text(
+    surf: &mut Surface,
+    text_x: i32,
+    text_y: i32,
+    bounds: DwmRect,
+    caption_height: i32,
+    max_x: i32,
+    title: &str,
+    active: bool,
+) {
+    if title.is_empty() || text_x >= max_x {
+        return;
+    }
+    let font_px = 12.0;
+    let (tw, _, _) = measure_text_ft(FontStyle::UiRegular, font_px, title);
+    let text_w = (tw.ceil() as i32).min((max_x - text_x).max(0));
+    if text_w <= 0 {
+        return;
+    }
+    let text_h = 12;
+    let glow_r = WIN7_DTT_GLOWSIZE;
+    let caption_clip = DwmRect::new(
+        bounds.x + 2,
+        bounds.y + 2,
+        (max_x + 4 - (bounds.x + 2)).max(0),
+        (caption_height - 3).max(0),
+    )
+    .clamp_to_bounds(surf.width, surf.height);
+    let halo_rect = DwmRect::new(
+        text_x - glow_r,
+        text_y - glow_r,
+        text_w + glow_r * 2,
+        text_h + glow_r * 2,
+    )
+    .intersect(caption_clip);
+
+    let peak_halo = if active { 0.72f32 } else { 0.48f32 };
+    let inv_r = 1.0 / (glow_r as f32);
+    let cx_min = text_x as f32;
+    let cx_max = (text_x + text_w - 1) as f32;
+    let cy_min = (text_y + 1) as f32;
+    let cy_max = (text_y + text_h - 2) as f32;
+
+    for y in halo_rect.y..halo_rect.bottom() {
+        let py = y as f32;
+        let dy = if py < cy_min {
+            cy_min - py
+        } else if py > cy_max {
+            py - cy_max
+        } else {
+            0.0
+        };
+        for x in halo_rect.x..halo_rect.right() {
+            let px = x as f32;
+            let dx = if px < cx_min {
+                cx_min - px
+            } else if px > cx_max {
+                px - cx_max
+            } else {
+                0.0
+            };
+            let dist = dx.hypot(dy);
+            if dist >= glow_r as f32 {
+                continue;
+            }
+            let norm = dist * inv_r;
+            let falloff = (-3.2 * norm * norm).exp();
+            let alpha = (peak_halo * falloff * 255.0 + 0.5) as u8;
+            if alpha > 0 {
+                surf.blend_pixel(x, y, Rgba8::new(255, 255, 255, alpha));
+            }
+        }
+    }
+
+    let text_col = if active {
+        Rgba8::new(0, 0, 0, 255)
+    } else {
+        Rgba8::new(32, 32, 32, 225)
+    };
+    draw_text_ft(surf, text_x, text_y, FontStyle::UiRegular, font_px, title, text_col, max_x);
+}
+
+/// Extract dominant saturated icon color for Windows 7 Color Hot-Track taskbar tiles.
+fn sprite_dominant_color(sp: Option<&RgbaSprite>, fallback: Rgba8) -> Rgba8 {
+    let Some(sp) = sp else {
+        return fallback;
+    };
+    let mut r_sum = 0u64;
+    let mut g_sum = 0u64;
+    let mut b_sum = 0u64;
+    let mut weight_sum = 0u64;
+    for px in sp.pixels.chunks_exact(4) {
+        let a = px[3] as u64;
+        if a < 128 {
+            continue;
+        }
+        let r = px[0] as i32;
+        let g = px[1] as i32;
+        let b = px[2] as i32;
+        let sat = (r.max(g).max(b) - r.min(g).min(b)) as u64;
+        let w = (sat + 16) * (a / 16);
+        r_sum += r as u64 * w;
+        g_sum += g as u64 * w;
+        b_sum += b as u64 * w;
+        weight_sum += w;
+    }
+    if weight_sum == 0 {
+        return fallback;
+    }
+    Rgba8::new(
+        (r_sum / weight_sum).min(255) as u8,
+        (g_sum / weight_sum).min(255) as u8,
+        (b_sum / weight_sum).min(255) as u8,
+        255,
+    )
+}
+
 fn draw_drop_shadow(surf: &mut Surface, r: DwmRect, radius: f32, spread: i32, max_alpha: u8) {
     let shadow_rect = DwmRect::new(r.x - spread, r.y - spread / 2 + 3, r.w + spread * 2, r.h + spread + 4);
     let clamped = shadow_rect.clamp_to_bounds(surf.width, surf.height);
@@ -12333,5 +12610,51 @@ mod tests {
             .unwrap()
             .sample_step;
         assert!(after_samples > before_samples, "PerfMon must record live samples on engine tick");
+    }
+
+    #[test]
+    fn win7_udwm_exact_aero_glass_live_wiring() {
+        for edition in [WindowsEdition::Win7, WindowsEdition::WinVista] {
+            let mut eng = NativeWinEngine::new(edition);
+            // Taskbar geometry matches exact Win7 uDWM metrics: 40px height, 54x40 Start Orb, 60x38 tiles.
+            assert_eq!(eng.taskbar_height(), 40);
+            let start = eng.start_button_rect();
+            assert_eq!(start.w, 54);
+            assert_eq!(start.h, 40);
+            let pinned = eng.pinned_taskbar_rects();
+            assert!(!pinned.is_empty());
+            assert_eq!(pinned[0].1.w, 60);
+            assert_eq!(pinned[0].1.h, 38);
+
+            // Open Explorer + Notepad so we have both inactive (Explorer) and active (Notepad) Aero Glass windows.
+            let exp_id = eng.open_explorer_at(ExplorerLocation::Computer);
+            let note_id = eng.open_app(NativeAppKind::Notepad);
+            let note_bounds = eng.windows.iter().find(|w| w.id == note_id).unwrap().bounds;
+            let (min_btn, max_btn, close_btn, client, tb_h) = eng.window_layout(note_bounds);
+            assert_eq!(min_btn.w, 26);
+            assert_eq!(max_btn.w, 26);
+            assert_eq!(close_btn.w, 44);
+            assert_eq!(close_btn.h, 18);
+            assert_eq!(tb_h, 29);
+            assert_eq!(client.x, note_bounds.x + 8);
+            assert_eq!(client.y, note_bounds.y + 29);
+
+            // Render normal frame vs Close-hovered frame and verify glowing red Close pill reacts live.
+            let mut fb_normal = Vec::new();
+            eng.render(&mut fb_normal);
+            eng.mouse_abs(close_btn.x + 12, close_btn.y + 10, 0);
+            let mut fb_hover = Vec::new();
+            eng.render(&mut fb_hover);
+            assert_ne!(fb_normal, fb_hover, "Hovering Win7 Close button must trigger live red glow");
+
+            // Clicking Show Desktop 15px glass sliver minimizes all windows, clicking again restores them.
+            let ty = eng.height as i32 - eng.taskbar_height();
+            eng.mouse_abs(eng.width as i32 - 5, ty + 20, 1);
+            eng.mouse_abs(eng.width as i32 - 5, ty + 20, 0);
+            assert!(eng.windows.iter().all(|w| w.minimized), "Show Desktop sliver must minimize all windows");
+            eng.mouse_abs(eng.width as i32 - 5, ty + 20, 1);
+            eng.mouse_abs(eng.width as i32 - 5, ty + 20, 0);
+            assert!(eng.windows.iter().any(|w| w.id == exp_id && !w.minimized), "Second Show Desktop click must restore windows");
+        }
     }
 }
