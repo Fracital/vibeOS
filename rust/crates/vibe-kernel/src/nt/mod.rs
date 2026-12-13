@@ -12,6 +12,7 @@ pub mod alpc;
 pub mod boot_fast;
 pub mod core_sys_drivers;
 pub mod ex_tm;
+pub mod ext_sys_drivers;
 pub mod fs_drivers;
 pub mod io_cc;
 pub mod kd_vf;

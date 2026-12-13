@@ -283,7 +283,14 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			return Ok(a);
 		}
 		let s = &self.cpu.seg[seg];
-		if off + size.max(1) - 1 > s.limit as u64 {
+		let attr = self.cpu.sys.seg_attr[seg];
+		let end = off.checked_add(size.max(1) - 1).ok_or_else(|| fault(stack_fault))?;
+		if attr & 0x1C == 0x14 {
+			let upper = if s.big { 0xFFFF_FFFFu64 } else { 0xFFFFu64 };
+			if off <= s.limit as u64 || end > upper {
+				return Err(fault(stack_fault));
+			}
+		} else if end > s.limit as u64 {
 			return Err(fault(stack_fault));
 		}
 		Ok(s.base.wrapping_add(off) & 0xFFFF_FFFF)
@@ -1342,10 +1349,13 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		let max_page = (0x1000 - (lin & 0xFFF)) / size;
 		let max_off = if self.is64() {
 			mask(asz)
+		} else if self.cpu.sys.seg_attr[seg] & 0x1C == 0x14 {
+			let upper = if self.cpu.seg[seg].big { 0xFFFF_FFFFu64 } else { 0xFFFFu64 };
+			upper.min(mask(asz))
 		} else {
 			(self.cpu.seg[seg].limit as u64).min(mask(asz))
 		};
-		let rem = max_off - off;
+		let rem = max_off.saturating_sub(off);
 		let max_seg = if rem == u64::MAX { u64::MAX / size } else { (rem + 1) / size };
 		max_page.min(max_seg)
 	}

@@ -1112,6 +1112,8 @@ fn export_cpu(cpu: &Cpu) -> Value {
 	bank.insert("lstar".into(), Value::String(hex(cpu.sys.lstar)));
 	bank.insert("cstar".into(), Value::String(hex(cpu.sys.cstar)));
 	bank.insert("sfmask".into(), Value::String(hex(cpu.sys.sfmask)));
+	bank.insert("fsBase".into(), Value::String(hex(cpu.seg[FS].base)));
+	bank.insert("gsBase".into(), Value::String(hex(cpu.seg[GS].base)));
 	bank.insert("kernelGsBase".into(), Value::String(hex(cpu.sys.kernel_gs_base)));
 	bank.insert("apicBase".into(), Value::String(hex(cpu.sys.apic_base)));
 	bank.insert("pat".into(), Value::String(hex(cpu.sys.pat)));
@@ -1120,7 +1122,8 @@ fn export_cpu(cpu: &Cpu) -> Value {
 			bank.insert(k.into(), Value::String(hex(v)));
 		}
 	}
-	serde_json::json!({
+	let long_active = cpu.sys.efer & vibe_cpu::system::EFER_LMA != 0 && cpu.sys.seg_attr[CS] & ATTR_L != 0;
+	let mut out = serde_json::json!({
 		"regs": regs,
 		"eip": cpu.rip & 0xFFFF_FFFF,
 		"eflags": cpu.rflags & 0xFFFF_FFFF,
@@ -1147,8 +1150,66 @@ fn export_cpu(cpu: &Cpu) -> Value {
 		"cpuCount": cpu.sys.cpu_count,
 		"cycles": cpu.sys.tsc,
 		"cpl": cpu.sys.cpl,
-		"longMode64Active": cpu.sys.efer & vibe_cpu::system::EFER_LMA != 0 && cpu.sys.seg_attr[CS] & ATTR_L != 0,
-	})
+		"longMode64Active": long_active,
+	});
+	if cpu.sys.long_mode() {
+		let regs64: Vec<Value> = cpu.gpr.iter().map(|&r| Value::String(hex(r))).collect();
+		let dr64: Vec<Value> = cpu.sys.dr.iter().map(|&d| Value::String(hex(d))).collect();
+		let mut xmm_bytes = Vec::with_capacity(256);
+		for i in 0..16 {
+			xmm_bytes.extend_from_slice(&cpu.fpu.xmm[i].to_le_bytes());
+		}
+		out["x64"] = serde_json::json!({
+			"regs": regs64,
+			"rip": hex(cpu.rip),
+			"rflags": hex(cpu.rflags),
+			"cr0": hex(cpu.sys.cr0),
+			"cr2": hex(cpu.sys.cr2),
+			"cr3": hex(cpu.sys.cr3),
+			"cr4": hex(cpu.sys.cr4),
+			"cr8": hex(cpu.sys.cr8),
+			"dr": dr64,
+			"gdtr": { "base": hex(cpu.sys.gdtr.base), "limit": cpu.sys.gdtr.limit },
+			"idtr": { "base": hex(cpu.sys.idtr.base), "limit": cpu.sys.idtr.limit },
+			"ldtr": { "selector": cpu.sys.ldtr.selector, "base": hex(cpu.sys.ldtr.base), "limit": cpu.sys.ldtr.limit },
+			"tr": { "selector": cpu.sys.tr.selector, "base": hex(cpu.sys.tr.base), "limit": cpu.sys.tr.limit },
+			"es": cpu.seg[ES].selector,
+			"cs": cpu.seg[CS].selector,
+			"ss": cpu.seg[SS].selector,
+			"ds": cpu.seg[DS].selector,
+			"fs": cpu.seg[FS].selector,
+			"gs": cpu.seg[GS].selector,
+			"cpl": cpu.sys.cpl,
+			"halted": cpu.sys.halted,
+			"mxcsr": cpu.fpu.mxcsr,
+			"xcr0": cpu.sys.xcr0,
+			"tsc": hex(cpu.sys.tsc),
+			"xmm": xmm_bytes,
+			"msr": {
+				"efer": hex(cpu.sys.efer),
+				"star": hex(cpu.sys.star),
+				"lstar": hex(cpu.sys.lstar),
+				"cstar": hex(cpu.sys.cstar),
+				"fmask": hex(cpu.sys.sfmask),
+				"fsBase": hex(cpu.seg[FS].base),
+				"gsBase": hex(cpu.seg[GS].base),
+				"kernelGsBase": hex(cpu.sys.kernel_gs_base),
+				"tscAux": hex(cpu.sys.msrs.get(&0xC000_0103).copied().unwrap_or(0)),
+				"apicBase": hex(cpu.sys.apic_base),
+				"pat": hex(cpu.sys.pat),
+				"miscEnable": hex(cpu.sys.msrs.get(&0x1A0).copied().unwrap_or(0)),
+			},
+		});
+	}
+	out
+}
+
+fn hex_or_u64(v: &Value) -> Option<u64> {
+	if let Some(s) = v.as_str() {
+		u64::from_str_radix(s.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()
+	} else {
+		v.as_u64()
+	}
 }
 
 fn import_cpu(cpu: &mut Cpu, c: &Value) {
@@ -1212,14 +1273,22 @@ fn import_cpu(cpu: &mut Cpu, c: &Value) {
 				*slot = v;
 			}
 		}
+		if flag(c, "longMode64Active") || cpu.sys.efer & vibe_cpu::system::EFER_LMA != 0 {
+			if let Some(v) = hex("fsBase") {
+				cpu.seg[FS].base = v;
+			}
+			if let Some(v) = hex("gsBase") {
+				cpu.seg[GS].base = v;
+			}
+		}
 		for (k, msr) in [("tscAux", 0xC000_0103u32), ("miscEnable", 0x1A0), ("xss", 0xDA0)] {
 			if let Some(v) = hex(k) {
 				cpu.sys.msrs.insert(msr, v);
 			}
 		}
 	}
-	if c["xcr0"].is_number() {
-		cpu.sys.xcr0 = num(c, "xcr0");
+	if let Some(v) = hex_or_u64(&c["xcr0"]) {
+		cpu.sys.xcr0 = v;
 	}
 	if c["mxcsr"].is_number() {
 		cpu.fpu.mxcsr = num(c, "mxcsr") as u32;
@@ -1230,13 +1299,146 @@ fn import_cpu(cpu: &mut Cpu, c: &Value) {
 	cpu.sys.apic_id = num(c, "apicId") as u32;
 	cpu.sys.cpu_count = (num(c, "cpuCount") as u32).max(1);
 	cpu.sys.tsc = num(c, "cycles");
+	let mut cpl = num(c, "cpl") as u8;
 	if flag(c, "longMode64Active") {
+		let x = &c["x64"];
+		if x.is_object() {
+			if let Some(regs) = x["regs"].as_array() {
+				for (i, r) in regs.iter().enumerate().take(16) {
+					if let Some(v) = hex_or_u64(r) {
+						cpu.gpr[i] = v;
+					}
+				}
+			}
+			if let Some(v) = hex_or_u64(&x["rip"]) {
+				cpu.rip = v;
+			}
+			if let Some(v) = hex_or_u64(&x["rflags"]) {
+				cpu.rflags = v | 2;
+			}
+			if let Some(v) = hex_or_u64(&x["cr0"]) {
+				cpu.sys.cr0 = v;
+			}
+			if let Some(v) = hex_or_u64(&x["cr2"]) {
+				cpu.sys.cr2 = v;
+			}
+			if let Some(v) = hex_or_u64(&x["cr3"]) {
+				cpu.sys.cr3 = v;
+			}
+			if let Some(v) = hex_or_u64(&x["cr4"]) {
+				cpu.sys.cr4 = v;
+			}
+			if let Some(v) = hex_or_u64(&x["cr8"]) {
+				cpu.sys.cr8 = v;
+			}
+			if let Some(drs) = x["dr"].as_array() {
+				for (i, d) in drs.iter().enumerate().take(8) {
+					if let Some(v) = hex_or_u64(d) {
+						cpu.sys.dr[i] = v;
+					}
+				}
+			}
+			if x["gdtr"].is_object() {
+				if let Some(b) = hex_or_u64(&x["gdtr"]["base"]) {
+					cpu.sys.gdtr.base = b;
+				}
+				if let Some(l) = x["gdtr"]["limit"].as_u64() {
+					cpu.sys.gdtr.limit = l as u32;
+				}
+			}
+			if x["idtr"].is_object() {
+				if let Some(b) = hex_or_u64(&x["idtr"]["base"]) {
+					cpu.sys.idtr.base = b;
+				}
+				if let Some(l) = x["idtr"]["limit"].as_u64() {
+					cpu.sys.idtr.limit = l as u32;
+				}
+			}
+			if x["ldtr"].is_object() {
+				if let Some(s) = x["ldtr"]["selector"].as_u64() {
+					cpu.sys.ldtr.selector = s as u16;
+				}
+				if let Some(b) = hex_or_u64(&x["ldtr"]["base"]) {
+					cpu.sys.ldtr.base = b;
+				}
+				if let Some(l) = x["ldtr"]["limit"].as_u64() {
+					cpu.sys.ldtr.limit = l as u32;
+				}
+			}
+			if x["tr"].is_object() {
+				if let Some(s) = x["tr"]["selector"].as_u64() {
+					cpu.sys.tr.selector = s as u16;
+				}
+				if let Some(b) = hex_or_u64(&x["tr"]["base"]) {
+					cpu.sys.tr.base = b;
+				}
+				if let Some(l) = x["tr"]["limit"].as_u64() {
+					cpu.sys.tr.limit = l as u32;
+				}
+			}
+			for (idx, k) in [(ES, "es"), (CS, "cs"), (SS, "ss"), (DS, "ds"), (FS, "fs"), (GS, "gs")] {
+				if let Some(sel) = x[k].as_u64() {
+					let sel = sel as u16;
+					cpu.seg[idx].selector = sel;
+					if idx != CS {
+						let rpl = sel & 3;
+						if sel & !3 == 0 {
+							cpu.sys.seg_attr[idx] = 0;
+						} else {
+							// Match the selector's privilege level so IRETQ/RETF does not
+							// falsely invalidate Ring 3 data/FS/GS segments using stale
+							// 32-bit segCache DPL=0 attributes.
+							cpu.sys.seg_attr[idx] = 0x93 | (rpl << 5) | ATTR_DB | ATTR_G;
+						}
+					}
+				}
+			}
+			// Flat 0 base for ES/CS/SS/DS in 64-bit mode; FS/GS bases come from MSRs.
+			for idx in [ES, CS, SS, DS] {
+				cpu.seg[idx].base = 0;
+			}
+			if let Some(v) = x["cpl"].as_u64() {
+				cpl = (v & 3) as u8;
+			}
+			if let Some(h) = x["halted"].as_bool() {
+				cpu.sys.halted = h;
+			}
+			if let Some(v) = hex_or_u64(&x["xcr0"]) {
+				cpu.sys.xcr0 = v;
+			}
+			if let Some(v) = hex_or_u64(&x["tsc"]) {
+				cpu.sys.tsc = v;
+			}
+			let xm = &x["msr"];
+			if xm.is_object() {
+				if let Some(v) = hex_or_u64(&xm["efer"]) {
+					cpu.sys.efer = v;
+				}
+				for (k, slot) in [("star", &mut cpu.sys.star), ("lstar", &mut cpu.sys.lstar), ("cstar", &mut cpu.sys.cstar), ("fmask", &mut cpu.sys.sfmask), ("kernelGsBase", &mut cpu.sys.kernel_gs_base), ("apicBase", &mut cpu.sys.apic_base), ("pat", &mut cpu.sys.pat)] {
+					if let Some(v) = hex_or_u64(&xm[k]) {
+						*slot = v;
+					}
+				}
+				if let Some(v) = hex_or_u64(&xm["fsBase"]) {
+					cpu.seg[FS].base = v;
+				}
+				if let Some(v) = hex_or_u64(&xm["gsBase"]) {
+					cpu.seg[GS].base = v;
+				}
+				for (k, msr) in [("tscAux", 0xC000_0103u32), ("miscEnable", 0x1A0)] {
+					if let Some(v) = hex_or_u64(&xm[k]) {
+						cpu.sys.msrs.insert(msr, v);
+					}
+				}
+			}
+		}
 		cpu.sys.efer |= vibe_cpu::system::EFER_LMA;
-		cpu.sys.seg_attr[CS] |= ATTR_L;
+		cpu.sys.seg_attr[CS] = (cpu.sys.seg_attr[CS] | ATTR_L) & !ATTR_DB;
+		cpu.seg[CS].big = false;
 	}
 	cpu.update_mode();
 	if cpu.sys.protected() && cpu.rflags & vibe_cpu::system::FLAG_VM == 0 {
-		cpu.sys.cpl = num(c, "cpl") as u8;
+		cpu.sys.cpl = cpl;
 	}
 	cpu.sys.flush_tlb();
 }

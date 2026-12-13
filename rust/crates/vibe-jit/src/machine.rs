@@ -472,8 +472,10 @@ impl BlockExecutor for JitExecutor {
 			Mode::Bits64 => 64,
 		};
 		for i in 0..6 {
+			let (min, limit) = seg_bounds(&cpu.seg[i], cpu.sys.seg_attr[i]);
 			st.seg_base[i] = cpu.seg[i].base;
-			st.seg_limit[i] = cpu.seg[i].limit;
+			st.seg_min[i] = min;
+			st.seg_limit[i] = limit;
 			st.seg_sel[i] = cpu.seg[i].selector;
 		}
 		st.ss_big = cpu.seg[SS].big as u32;
@@ -544,5 +546,17 @@ impl BlockExecutor for JitExecutor {
 			self.write_aot();
 		}
 		Some(retired)
+	}
+}
+
+/// Returns `(min_offset, max_offset)` for a non-64-bit segment. Expand-down data segments
+/// (`attr & 0x1C == 0x14`, used by Win98/WinMe Ring 3) allow offsets strictly above `limit` up to
+/// `0xFFFF` (16-bit) or `0xFFFF_FFFF` (32-bit).
+fn seg_bounds(seg: &vibe_cpu::Segment, attr: u16) -> (u64, u32) {
+	if attr & 0x1C == 0x14 {
+		let upper = if seg.big { 0xFFFF_FFFFu32 } else { 0xFFFFu32 };
+		(seg.limit as u64 + 1, upper)
+	} else {
+		(0, seg.limit)
 	}
 }

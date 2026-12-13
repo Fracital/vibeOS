@@ -116,7 +116,9 @@ pub struct JitState {
 	pub lazy: LazyFlags,
 	/// ES, CS, SS, DS, FS, GS segment bases (64-bit mode uses only FS and GS).
 	pub seg_base: [u64; 6],
-	/// Byte-granular segment limits (ignored in 64-bit mode).
+	/// Minimum valid offset per segment (0 for normal segments; limit + 1 for expand-down).
+	pub seg_min: [u64; 6],
+	/// Byte-granular upper segment limits (ignored in 64-bit mode).
 	pub seg_limit: [u32; 6],
 	/// Segment selectors (read by MOV r/m,Sreg and PUSH Sreg; segment loads are not compiled).
 	pub seg_sel: [u16; 6],
@@ -177,6 +179,7 @@ impl JitState {
 			rflags: 0x202,
 			lazy: LazyFlags::default(),
 			seg_base: [0; 6],
+			seg_min: [0; 6],
 			seg_limit: [u32::MAX; 6],
 			seg_sel: [0; 6],
 			_pad3: 0,
@@ -291,13 +294,14 @@ unsafe extern "C" fn helper_rep_stos(st: *mut JitState, di: u64, count: u64, val
 	let is64 = st.mode == 64;
 	let amask = mask(asz);
 	let es_base = if is64 { 0 } else { st.seg_base[ES] };
+	let min_off = if is64 { 0 } else { st.seg_min[ES] };
 	let max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
 	let mut buf = [0u8; 4096];
 	let mut filled = 0usize;
 	let mut done = 0u64;
 	while done < count {
 		let cur_di = di.wrapping_add(done.wrapping_mul(size)) & amask;
-		if cur_di > max_off || max_off - cur_di < size - 1 {
+		if cur_di < min_off || cur_di > max_off || max_off - cur_di < size - 1 {
 			break;
 		}
 		let d_lin = if is64 {
@@ -407,6 +411,8 @@ unsafe extern "C" fn helper_rep_movs(st: *mut JitState, si: u64, di: u64, count:
 		st.seg_base[src_seg]
 	};
 	let d_base = if is64 { 0 } else { st.seg_base[ES] };
+	let s_min_off = if is64 { 0 } else { st.seg_min[src_seg] };
+	let d_min_off = if is64 { 0 } else { st.seg_min[ES] };
 	let s_max_off = if is64 { amask } else { (st.seg_limit[src_seg] as u64).min(amask) };
 	let d_max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
 	let mut buf = [0u8; 4096];
@@ -414,7 +420,7 @@ unsafe extern "C" fn helper_rep_movs(st: *mut JitState, si: u64, di: u64, count:
 	while done < count {
 		let cur_si = si.wrapping_add(done.wrapping_mul(size)) & amask;
 		let cur_di = di.wrapping_add(done.wrapping_mul(size)) & amask;
-		if cur_si > s_max_off || s_max_off - cur_si < size - 1 || cur_di > d_max_off || d_max_off - cur_di < size - 1 {
+		if cur_si < s_min_off || cur_si > s_max_off || s_max_off - cur_si < size - 1 || cur_di < d_min_off || cur_di > d_max_off || d_max_off - cur_di < size - 1 {
 			break;
 		}
 		let s_lin = if is64 {
@@ -483,12 +489,13 @@ unsafe extern "C" fn helper_rep_scas(st: *mut JitState, di: u64, count: u64, val
 	let is64 = st.mode == 64;
 	let amask = mask(asz);
 	let es_base = if is64 { 0 } else { st.seg_base[ES] };
+	let min_off = if is64 { 0 } else { st.seg_min[ES] };
 	let max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
 	let mut buf = [0u8; 4096];
 	let mut done = 0u64;
 	while done < count {
 		let cur_di = di.wrapping_add(done.wrapping_mul(size)) & amask;
-		if cur_di > max_off || max_off - cur_di < size - 1 {
+		if cur_di < min_off || cur_di > max_off || max_off - cur_di < size - 1 {
 			return done.saturating_sub(1);
 		}
 		let d_lin = if is64 {
@@ -579,6 +586,8 @@ unsafe extern "C" fn helper_rep_cmps(st: *mut JitState, si: u64, di: u64, count:
 		st.seg_base[src_seg]
 	};
 	let d_base = if is64 { 0 } else { st.seg_base[ES] };
+	let s_min_off = if is64 { 0 } else { st.seg_min[src_seg] };
+	let d_min_off = if is64 { 0 } else { st.seg_min[ES] };
 	let s_max_off = if is64 { amask } else { (st.seg_limit[src_seg] as u64).min(amask) };
 	let d_max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
 	let mut sbuf = [0u8; 4096];
@@ -587,7 +596,7 @@ unsafe extern "C" fn helper_rep_cmps(st: *mut JitState, si: u64, di: u64, count:
 	while done < count {
 		let cur_si = si.wrapping_add(done.wrapping_mul(size)) & amask;
 		let cur_di = di.wrapping_add(done.wrapping_mul(size)) & amask;
-		if cur_si > s_max_off || s_max_off - cur_si < size - 1 || cur_di > d_max_off || d_max_off - cur_di < size - 1 {
+		if cur_si < s_min_off || cur_si > s_max_off || s_max_off - cur_si < size - 1 || cur_di < d_min_off || cur_di > d_max_off || d_max_off - cur_di < size - 1 {
 			return done.saturating_sub(1);
 		}
 		let s_lin = if is64 {

@@ -600,6 +600,9 @@ const OFF_LAUX: i32 = (offset_of!(JitState, lazy) + offset_of!(crate::LazyFlags,
 const fn off_seg_base(i: usize) -> i32 {
 	(offset_of!(JitState, seg_base) + i * 8) as i32
 }
+const fn off_seg_min(i: usize) -> i32 {
+	(offset_of!(JitState, seg_min) + i * 8) as i32
+}
 const fn off_seg_limit(i: usize) -> i32 {
 	(offset_of!(JitState, seg_limit) + i * 4) as i32
 }
@@ -1279,9 +1282,12 @@ impl Tr<'_, '_> {
 			self.check(ok, vector);
 			return a;
 		}
+		let min = self.b.ins().load(types::I64, mf(), self.st, off_seg_min(seg));
 		let limit = self.b.ins().uload32(mf(), self.st, off_seg_limit(seg));
 		let end = self.b.ins().iadd_imm_s(off, size as i64 - 1);
-		let ok = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, limit);
+		let ok_lo = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, off, min);
+		let ok_hi = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, limit);
+		let ok = self.b.ins().band(ok_lo, ok_hi);
 		self.check(ok, vector);
 		let base = self.b.ins().load(types::I64, mf(), self.st, off_seg_base(seg));
 		let a = self.b.ins().iadd(base, off);
