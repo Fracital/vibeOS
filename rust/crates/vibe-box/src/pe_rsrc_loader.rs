@@ -653,6 +653,7 @@ pub struct WindowsAssetPack {
     pub icon_settings: Option<RgbaSprite>,
     pub icon_logoff: Option<RgbaSprite>,
     pub icon_shutdown: Option<RgbaSprite>,
+    pub icon_start_flag: Option<RgbaSprite>,
     // Drives & user folder icons
     pub icon_hard_disk: Option<RgbaSprite>,
     pub icon_system_drive: Option<RgbaSprite>,
@@ -677,6 +678,7 @@ pub struct WindowsAssetPack {
     pub cpl_appearance: Option<RgbaSprite>,
     pub cpl_clock: Option<RgbaSprite>,
     pub cpl_ease: Option<RgbaSprite>,
+    pub cpl_icons: HashMap<String, RgbaSprite>,
     pub tray_volume: Option<RgbaSprite>,
     pub tray_wifi: Option<RgbaSprite>,
     pub tray_security: Option<RgbaSprite>,
@@ -893,8 +895,12 @@ impl WindowsAssetPack {
         pack.icon_folder = load_from_any(&["folder.png", "folder-32.png"]);
         pack.icon_control_panel = load_from_any(&["control-panel.png", "control-panel-32.png"]);
         pack.icon_network = load_from_any(&["network.png", "network-32.png"]);
-        pack.icon_calc = load_from_any(&["calc.png", "calc-32.png"]);
-        pack.icon_mspaint = load_from_any(&["mspaint.png", "paint-32.png"]);
+        pack.icon_calc = load_from_any(&["calc.png", "calc-32.png"]).or_else(|| {
+            real_root.as_ref().and_then(|r| RgbaSprite::load_file(&r.join("winxp").join("calc.png")))
+        });
+        pack.icon_mspaint = load_from_any(&["mspaint.png", "paint-32.png"]).or_else(|| {
+            real_root.as_ref().and_then(|r| RgbaSprite::load_file(&r.join("winxp").join("mspaint.png")))
+        });
         pack.icon_taskmgr = load_from_any(&["taskmgr.png", "taskmgr-32.png"])
             .or_else(|| pack.icon_control_panel.clone());
         pack.icon_browser = load_from_any(&["browser.png", "iexplore-32.png"])
@@ -902,6 +908,7 @@ impl WindowsAssetPack {
         pack.icon_settings = load_common("settings.png").or_else(|| pack.icon_control_panel.clone());
         pack.icon_logoff = load_from_any(&["logoff.png"]);
         pack.icon_shutdown = load_from_any(&["shutdown.png", "shut-down-32.png"]);
+        pack.icon_start_flag = load_from_any(&["start-flag.png"]);
 
         // Drives & user folder icons
         pack.icon_hard_disk = load_from_any(&["hard-disk-16.png", "hard-disk.png", "hard-disk-32.png"])
@@ -957,6 +964,36 @@ impl WindowsAssetPack {
             .or_else(|| pack.icon_control_panel.clone());
         pack.cpl_ease = load_cpl(&["category-accessibility-48.png", "category-accessibility-32.png", "ease-of-access-center-32.png", "accessibility-options-32.png"])
             .or_else(|| pack.icon_settings.clone());
+
+        // Populate all classic Control Panel applet icons (`*-32.png`) for this edition,
+        // falling back to `cpl/winxp` for any missing classic applet.
+        for dir_opt in [
+            cpl_dir.as_ref(),
+            real_root.as_ref().map(|r| r.join("cpl").join("winxp")).as_ref(),
+        ] {
+            if let Some(dir) = dir_opt {
+                if let Ok(entries) = fs::read_dir(dir) {
+                    for ent in entries.flatten() {
+                        let path = ent.path();
+                        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                            continue;
+                        };
+                        if let Some(stem) = name.strip_suffix("-32.png") {
+                            if !pack.cpl_icons.contains_key(stem) {
+                                if let Some(sp) = RgbaSprite::load_file(&path) {
+                                    pack.cpl_icons.insert(stem.to_string(), sp);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !pack.cpl_icons.contains_key("user-accounts") {
+            if let Some(sp) = pack.cpl_icons.get("category-user-accounts").cloned() {
+                pack.cpl_icons.insert("user-accounts".to_string(), sp);
+            }
+        }
 
         // Real Windows tray icons (never Tango/XFCE fallbacks)
         pack.tray_volume = load_from_any(&["volume-tray.png", "volume-16.png"]);

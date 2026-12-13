@@ -178,6 +178,20 @@ pub fn app_launch_spec(raw: &str) -> AppLaunchSpec {
 	}
 }
 
+/// Resolves an app name for a specific Windows preset, handling Win9x (`command.com`)
+/// and longer paint/settle timeouts on Windows 10/11 guests.
+pub fn app_launch_spec_for_preset(preset: &str, raw: &str) -> AppLaunchSpec {
+	let mut spec = app_launch_spec(raw);
+	if matches!(preset, "win95" | "win98" | "winme") && spec.id == "cmd" {
+		spec.command = "command.com".into();
+	}
+	if matches!(preset, "tiny81" | "tiny10" | "tiny11") {
+		spec.launch_wait_ms = (spec.launch_wait_ms * 16) / 10;
+		spec.max_wait_ms = (spec.max_wait_ms * 18) / 10;
+	}
+	spec
+}
+
 /// Parses a `--apps` value (`"all"` or comma-separated app names) into canonical app IDs.
 pub fn parse_app_list(spec: &str) -> Vec<String> {
 	let trimmed = spec.trim();
@@ -741,7 +755,7 @@ pub fn capture_apps_for_preset(
 	let mut fb_menu = Vec::new();
 
 	for &raw_app in apps {
-		let spec = app_launch_spec(raw_app);
+		let spec = app_launch_spec_for_preset(preset, raw_app);
 		let app_t0 = Instant::now();
 		let app_dir = apps_root.join(&spec.id);
 		std::fs::create_dir_all(&app_dir).map_err(|err| format!("{}: {err}", app_dir.display()))?;
@@ -753,6 +767,9 @@ pub fn capture_apps_for_preset(
 
 		// 1. Open Run dialog via Win+R (or fall back to Start Menu Search via Ctrl+Esc
 		//    on Windows 7/10 if Win+R does not open a Run dialog).
+		let slow_shell = matches!(preset, "tiny81" | "tiny10" | "tiny11");
+		let run_min_ms = if slow_shell { 950 } else { 550 };
+		let run_max_ms = if slow_shell { 5200 } else { 2400 };
 		let before_run = fb_cur.clone();
 		let mut used_start_search = false;
 		press_win_r(e.as_mut());
@@ -763,14 +780,14 @@ pub fn capture_apps_for_preset(
 			h,
 			taskbar_rect,
 			&mut fb_cur,
-			550,
-			2400,
+			run_min_ms,
+			run_max_ms,
 			3000,
 			256,
 		);
 		if run_dialog.map(|(_, c)| c < 3000).unwrap_or(true) {
 			// Fallback: open Start Menu via Ctrl+Esc. On Win7/Win10 focus is immediately in
-			// the Start Search/Run box; on XP pressing 'r' opens the Run dialog.
+			// the Start Search/Run box; on Win9x/2k/XP pressing 'r' opens the Run dialog.
 			press_ctrl_esc_local(e.as_mut());
 			let _ = wait_for_window_paint(
 				e.as_mut(),
@@ -779,8 +796,8 @@ pub fn capture_apps_for_preset(
 				h,
 				taskbar_rect,
 				&mut fb_cur,
-				650,
-				2600,
+				if slow_shell { 1100 } else { 650 },
+				if slow_shell { 5200 } else { 2600 },
 				8000,
 				256,
 			);
@@ -788,7 +805,7 @@ pub fn capture_apps_for_preset(
 				used_start_search = true;
 			} else {
 				type_text_paced(e.as_mut(), "r");
-				step_ms(e.as_mut(), 600);
+				step_ms(e.as_mut(), 800);
 			}
 		}
 
@@ -1091,6 +1108,13 @@ mod tests {
 		let cmd = app_launch_spec("cmd");
 		assert_eq!(cmd.id, "cmd");
 		assert_eq!(cmd.menu_alt_key, 0x39);
+
+		let cmd98 = app_launch_spec_for_preset("win98", "cmd");
+		assert_eq!(cmd98.command, "command.com");
+		let cmd2k = app_launch_spec_for_preset("win2k", "cmd");
+		assert_eq!(cmd2k.command, "cmd.exe");
+		let notepad10 = app_launch_spec_for_preset("tiny10", "notepad");
+		assert!(notepad10.max_wait_ms > app_launch_spec("notepad").max_wait_ms);
 
 		assert_eq!(parse_app_list("all").len(), DEFAULT_APPS.len());
 		assert_eq!(parse_app_list(""), DEFAULT_APPS.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());

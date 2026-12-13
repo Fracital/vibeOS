@@ -106,12 +106,30 @@ pub fn default_capture_dir(preset: &str) -> PathBuf {
 /// Edition-specific default shell geometry `(taskbar_rect, start_btn_rect, tray_rect)`.
 pub fn edition_shell_rects(edition: &str, w: u32, h: u32) -> ([u32; 4], [u32; 4], [u32; 4]) {
 	match edition {
-		"win101" | "win203" | "win30" | "win31" => ([0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]),
-		"win95" | "win98" | "winme" | "winnt4" | "win2k" | "win2k-smp" => {
+		"win101" | "win203" | "win30" | "win31" | "winnt31" | "winnt35" => {
+			([0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0])
+		}
+		"win95" | "win98" | "winme" => {
+			let tb_h = 28u32.min(h);
+			let tb_y = h.saturating_sub(tb_h);
+			let tray_w = 82u32.min(w);
+			let tray_x = w.saturating_sub(tray_w + 2);
+			(
+				[0, tb_y, w, tb_h],
+				[2, tb_y + 2, 54u32.min(w), tb_h.saturating_sub(4)],
+				[tray_x, tb_y + 2, tray_w, tb_h.saturating_sub(4)],
+			)
+		}
+		"winnt4" | "win2k" | "win2k-smp" => {
 			let tb_h = 28u32.min(h);
 			let tb_y = h.saturating_sub(tb_h);
 			let tray_w = 72u32.min(w);
-			([0, tb_y, w, tb_h], [2, tb_y + 2, 54u32.min(w), tb_h.saturating_sub(4)], [w.saturating_sub(tray_w), tb_y + 2, tray_w, tb_h.saturating_sub(4)])
+			let tray_x = w.saturating_sub(tray_w + 2);
+			(
+				[0, tb_y, w, tb_h],
+				[2, tb_y + 2, 54u32.min(w), tb_h.saturating_sub(4)],
+				[tray_x, tb_y + 2, tray_w, tb_h.saturating_sub(4)],
+			)
 		}
 		"winxp" | "reactos" => {
 			let tb_h = 30u32.min(h);
@@ -826,6 +844,44 @@ fn press_escape(e: &mut dyn Engine) {
 	step_ms(e, 450);
 }
 
+fn is_modern_shell(edition: &str) -> bool {
+	matches!(edition, "tiny7" | "tiny81" | "tiny10" | "tiny11")
+}
+
+fn is_win10_or_11(edition: &str) -> bool {
+	matches!(edition, "tiny81" | "tiny10" | "tiny11")
+}
+
+fn press_win_key(e: &mut dyn Engine) {
+	e.key(0xE0);
+	step_ms(e, 25);
+	e.key(0x5B); // Left Win make
+	step_ms(e, 90);
+	e.key(0xE0);
+	step_ms(e, 25);
+	e.key(0xDB); // Left Win break
+}
+
+fn press_shift_f10(e: &mut dyn Engine) {
+	e.key(0x2A); // Left Shift make
+	step_ms(e, 40);
+	e.key(0x44); // F10 make
+	step_ms(e, 70);
+	e.key(0xC4); // F10 break
+	step_ms(e, 40);
+	e.key(0xAA); // Left Shift break
+}
+
+fn press_apps_key(e: &mut dyn Engine) {
+	e.key(0xE0);
+	step_ms(e, 25);
+	e.key(0x5D); // Apps / Context Menu make
+	step_ms(e, 80);
+	e.key(0xE0);
+	step_ms(e, 25);
+	e.key(0xDD); // Apps / Context Menu break
+}
+
 fn press_ctrl_esc(e: &mut dyn Engine) {
 	e.key(0x1D); // Left Ctrl make
 	step_ms(e, 40);
@@ -836,22 +892,59 @@ fn press_ctrl_esc(e: &mut dyn Engine) {
 	e.key(0x9D); // Left Ctrl break
 }
 
-/// Waits at least `min_ms`, then polls in 300 ms slices up to `max_ms` until the framebuffer
-/// changes from `prev` and stabilizes (two consecutive renders identical).
-fn wait_for_ui_settle(e: &mut dyn Engine, prev: &[u32], out: &mut Vec<u32>, min_ms: u64, max_ms: u64) {
+fn diff_pixel_count_masked(base: &[u32], cur: &[u32], w: u32, h: u32, mask_rect: [u32; 4]) -> u32 {
+	let len = (w as usize).saturating_mul(h as usize);
+	if len == 0 || base.len() < len || cur.len() < len {
+		return 0;
+	}
+	let [mx, my, mw, mh] = mask_rect;
+	let has_mask = mw > 0 && mh > 0;
+	let mx1 = mx.saturating_add(mw);
+	let my1 = my.saturating_add(mh);
+	let mut count = 0u32;
+	for y in 0..h {
+		let in_my = has_mask && y >= my && y < my1;
+		let row = (y as usize) * (w as usize);
+		for x in 0..w {
+			if in_my && x >= mx && x < mx1 {
+				continue;
+			}
+			let idx = row + x as usize;
+			if base[idx] != cur[idx] {
+				count += 1;
+			}
+		}
+	}
+	count
+}
+
+/// Waits at least `min_ms`, then polls in 300 ms slices up to `max_ms` until at least
+/// `min_changed` pixels (excluding `mask_rect`) differ from `prev` and two consecutive
+/// renders stabilize (differ by at most 128 pixels).
+fn wait_for_ui_settle_min_diff(
+	e: &mut dyn Engine,
+	prev: &[u32],
+	w: u32,
+	h: u32,
+	mask_rect: [u32; 4],
+	out: &mut Vec<u32>,
+	min_ms: u64,
+	max_ms: u64,
+	min_changed: u32,
+) {
 	let t0 = Instant::now();
 	step_ms(e, min_ms);
 	render_opaque(e, out);
 	let mut last = out.clone();
-	let mut saw_change = *out != prev;
+	let mut saw_change = diff_pixel_count_masked(prev, out, w, h, mask_rect) >= min_changed;
 	while (t0.elapsed().as_millis() as u64) < max_ms {
 		step_ms(e, 300);
 		render_opaque(e, out);
-		let changed_now = *out != last;
-		if *out != prev {
+		let frame_delta = diff_pixel_count_masked(&last, out, w, h, mask_rect);
+		if diff_pixel_count_masked(prev, out, w, h, mask_rect) >= min_changed {
 			saw_change = true;
 		}
-		if saw_change && !changed_now {
+		if saw_change && frame_delta <= 128 {
 			break;
 		}
 		last.clone_from(out);
@@ -923,7 +1016,7 @@ pub fn capture_preset(preset: &str, out_dir: &Path) -> Result<UiCaptureManifest,
 	let park_x = (w as i32 - 1).max(0);
 	let park_y = 0;
 	move_mouse_smooth(e.as_mut(), &mut mouse_pos, park_x, park_y, 0);
-	step_ms(e.as_mut(), 300);
+	step_ms(e.as_mut(), if is_win10_or_11(preset) { 900 } else { 300 });
 	let mut fb_base = Vec::new();
 	let (bw, bh) = render_opaque(e.as_mut(), &mut fb_base);
 	let w = bw;
@@ -1059,46 +1152,80 @@ pub fn capture_preset(preset: &str, out_dir: &Path) -> Result<UiCaptureManifest,
 		record_diff("start_tooltip", start_btn_rect, [sx, sy], 0, 1600, true, &fb_cur)?;
 
 		// Left-click Start button to open real Start Menu.
+		let (start_min_ms, start_max_ms) = if is_win10_or_11(preset) {
+			(1400u64, 7000u64)
+		} else if is_modern_shell(preset) {
+			(1000u64, 4500u64)
+		} else {
+			(700u64, 3200u64)
+		};
 		let before_click = fb_cur.clone();
 		e.mouse_abs(sx, sy, 1);
 		step_ms(e.as_mut(), 90);
 		e.mouse_abs(sx, sy, 0);
-		wait_for_ui_settle(e.as_mut(), &before_click, &mut fb_cur, 700, 3200);
-		// If the mouse click did not open a full Start Menu (e.g. PS/2 relative offset),
-		// send Ctrl+Esc which opens the real Windows Start Menu on every edition.
-		let opened_enough = compute_dirty_rect(&fb_base, &fb_cur, w, h)
-			.map(|r| r[2] * r[3] >= 12_000)
-			.unwrap_or(false);
-		if !opened_enough {
+		wait_for_ui_settle_min_diff(e.as_mut(), &before_click, w, h, tray_rect, &mut fb_cur, start_min_ms, start_max_ms, 8_000);
+
+		// If the mouse click did not open a full Start Menu (e.g. PS/2 relative offset or
+		// Win10/11 XAML StartMenuExperienceHost wake), send Left Win key first, then Ctrl+Esc.
+		let mut opened_px = diff_pixel_count_masked(&fb_base, &fb_cur, w, h, tray_rect);
+		if opened_px < 8_000 {
+			let before_win = fb_cur.clone();
+			press_win_key(e.as_mut());
+			wait_for_ui_settle_min_diff(e.as_mut(), &before_win, w, h, tray_rect, &mut fb_cur, start_min_ms, start_max_ms, 8_000);
+			opened_px = diff_pixel_count_masked(&fb_base, &fb_cur, w, h, tray_rect);
+		}
+		if opened_px < 8_000 {
 			let before_key = fb_cur.clone();
 			press_ctrl_esc(e.as_mut());
-			wait_for_ui_settle(e.as_mut(), &before_key, &mut fb_cur, 700, 3200);
+			wait_for_ui_settle_min_diff(e.as_mut(), &before_key, w, h, tray_rect, &mut fb_cur, start_min_ms, start_max_ms, 8_000);
 		}
-		record_diff("start_open", start_btn_rect, [sx, sy], 1, 1500, true, &fb_cur)?;
+		record_diff("start_open", start_btn_rect, [sx, sy], 1, start_min_ms as u32, true, &fb_cur)?;
 
 		// Dismiss Start Menu cleanly before context menu capture.
 		press_escape(e.as_mut());
-		step_ms(e.as_mut(), 400);
+		step_ms(e.as_mut(), if is_win10_or_11(preset) { 900 } else { 400 });
 	}
 
-	// 5. `desktop_context_menu`: left-click empty desktop to focus, then right-click.
+	// 5. `desktop_context_menu`: left-click empty desktop to focus, then right-click
+	//    (with Shift+F10 and Apps-key fallbacks when right-click only moves the cursor).
+	let (ctx_min_ms, ctx_max_ms) = if is_win10_or_11(preset) {
+		(1200u64, 6000u64)
+	} else {
+		(700u64, 2600u64)
+	};
 	move_mouse_smooth(e.as_mut(), &mut mouse_pos, empty_x, empty_y, 0);
 	e.mouse_abs(empty_x, empty_y, 1);
 	step_ms(e.as_mut(), 70);
 	e.mouse_abs(empty_x, empty_y, 0);
-	step_ms(e.as_mut(), 300);
+	step_ms(e.as_mut(), if is_win10_or_11(preset) { 500 } else { 300 });
+	render_opaque(e.as_mut(), &mut fb_cur);
+	let before_ctx = fb_cur.clone();
 
 	e.mouse_abs(empty_x, empty_y, 2);
-	step_ms(e.as_mut(), 90);
+	step_ms(e.as_mut(), 100);
 	e.mouse_abs(empty_x, empty_y, 0);
-	step_ms(e.as_mut(), 850);
-	render_opaque(e.as_mut(), &mut fb_cur);
+	wait_for_ui_settle_min_diff(e.as_mut(), &before_ctx, w, h, tray_rect, &mut fb_cur, ctx_min_ms, ctx_max_ms, 2_500);
+
+	if start_btn_rect[2] > 0 {
+		let mut ctx_px = diff_pixel_count_masked(&fb_base, &fb_cur, w, h, tray_rect);
+		if ctx_px < 2_500 {
+			let before_sf10 = fb_cur.clone();
+			press_shift_f10(e.as_mut());
+			wait_for_ui_settle_min_diff(e.as_mut(), &before_sf10, w, h, tray_rect, &mut fb_cur, ctx_min_ms, ctx_max_ms, 2_500);
+			ctx_px = diff_pixel_count_masked(&fb_base, &fb_cur, w, h, tray_rect);
+		}
+		if ctx_px < 2_500 {
+			let before_apps = fb_cur.clone();
+			press_apps_key(e.as_mut());
+			wait_for_ui_settle_min_diff(e.as_mut(), &before_apps, w, h, tray_rect, &mut fb_cur, ctx_min_ms, ctx_max_ms, 2_500);
+		}
+	}
 	record_diff(
 		"desktop_context_menu",
 		[0, 0, w, taskbar_rect[1].max(h.saturating_sub(taskbar_rect[3]))],
 		[empty_x, empty_y],
 		2,
-		850,
+		ctx_min_ms as u32,
 		true,
 		&fb_cur,
 	)?;
@@ -1358,5 +1485,61 @@ mod tests {
 		assert_eq!(fb, hovered);
 
 		let _ = std::fs::remove_dir_all(&tmp);
+	}
+
+	#[test]
+	fn edition_shell_rects_classic_and_modern_geometry() {
+		// Pre-95 Program Manager editions have no taskbar.
+		assert_eq!(edition_shell_rects("win31", 1024, 768), ([0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]));
+		assert_eq!(edition_shell_rects("winnt31", 800, 600), ([0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]));
+
+		// Win95 / Win98 / WinMe: 28px taskbar, 54px Start, 82px tray with 2px right margin.
+		let (tb95, st95, tr95) = edition_shell_rects("win95", 1024, 768);
+		assert_eq!(tb95, [0, 740, 1024, 28]);
+		assert_eq!(st95, [2, 742, 54, 24]);
+		assert_eq!(tr95, [940, 742, 82, 24]);
+
+		let (tb98, st98, tr98) = edition_shell_rects("win98", 640, 480);
+		assert_eq!(tb98, [0, 452, 640, 28]);
+		assert_eq!(st98, [2, 454, 54, 24]);
+		assert_eq!(tr98, [556, 454, 82, 24]);
+
+		let (tbme, _, _) = edition_shell_rects("winme", 800, 600);
+		assert_eq!(tbme, [0, 572, 800, 28]);
+
+		// NT4 / Win2k: 28px taskbar, 54px Start, 72px tray with 2px right margin.
+		let (tb2k, st2k, tr2k) = edition_shell_rects("win2k", 640, 480);
+		assert_eq!(tb2k, [0, 452, 640, 28]);
+		assert_eq!(st2k, [2, 454, 54, 24]);
+		assert_eq!(tr2k, [566, 454, 72, 24]);
+
+		let (tbnt4, _, _) = edition_shell_rects("winnt4", 800, 600);
+		assert_eq!(tbnt4, [0, 572, 800, 28]);
+
+		// Modern editions.
+		let (tb10, st10, _) = edition_shell_rects("tiny10", 1024, 768);
+		assert_eq!(tb10, [0, 728, 1024, 40]);
+		assert_eq!(st10, [0, 728, 48, 40]);
+
+		let (tb11, st11, _) = edition_shell_rects("tiny11", 1024, 768);
+		assert_eq!(tb11, [0, 720, 1024, 48]);
+		assert_eq!(st11, [396, 720, 44, 48]);
+	}
+
+	#[test]
+	fn diff_pixel_count_masked_ignores_mask_rect() {
+		let w = 16u32;
+		let h = 12u32;
+		let base = vec![rgba(10, 20, 30, 255); (w * h) as usize];
+		let mut cur = base.clone();
+		// Change 4 pixels inside tray mask [10, 8, 6, 4] and 3 pixels outside.
+		for x in 10..14 {
+			cur[(9 * w + x) as usize] = rgba(255, 255, 255, 255);
+		}
+		for x in 1..4 {
+			cur[(2 * w + x) as usize] = rgba(0, 255, 0, 255);
+		}
+		assert_eq!(diff_pixel_count_masked(&base, &cur, w, h, [0, 0, 0, 0]), 7);
+		assert_eq!(diff_pixel_count_masked(&base, &cur, w, h, [10, 8, 6, 4]), 3);
 	}
 }
