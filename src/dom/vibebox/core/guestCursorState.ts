@@ -267,6 +267,7 @@ const WIN32K_HI = 0xa1000000;
 interface GuestBitmap {
 	scan0: number;
 	delta: number;
+	width: number;
 	height: number;
 }
 
@@ -284,11 +285,14 @@ export class NtLogicalCursorState {
 	private asyncVa = 0;
 	private failedSearches = 0;
 	private lastName: string | null = null;
+	private lastLogVa = 0;
 	// GDI handle table, physical, found by votes over the system cursors' mask handles
 	private gdiTablePa = -1;
 	private gdiSearched = false;
-	// per system CURSOR: the mask handle blanked and the bytes it replaced
+	// per CURSOR (system or custom): the mask handle blanked and the bytes it replaced
 	private readonly blanked = new Map<number, { mask: number; saved: BlankedBitmap[] }>();
+	// decoded custom (non-system) cursor bitmaps cached before blanking in RAM
+	private readonly customCursors = new Map<number, { mask: number; image: Win16CursorImage }>();
 	// set while win32k has not yet handed GDI the blank shape (see forceReshape)
 	private reshapePending = false;
 
@@ -307,10 +311,12 @@ export class NtLogicalCursorState {
 		this.asyncVa = 0;
 		this.failedSearches = 0;
 		this.lastName = null;
+		this.lastLogVa = 0;
 		this.reshapePending = false;
 		this.gdiTablePa = -1;
 		this.gdiSearched = false;
 		this.blanked.clear();
+		this.customCursors.clear();
 	}
 
 	noteCr3(cr3: number): void {
@@ -432,6 +438,7 @@ export class NtLogicalCursorState {
 		// the host knows which cursor the guest hid. While a reshape is pending, an update that ran
 		// before the queue's next SetCursor also reads NULL, which is no hide.
 		if (log === 0) return { resourceId: 0, name: this.lastName, level: this.reshapePending ? 0 : -1 };
+		this.lastLogVa = log;
 		const id = this.cursorId(ram, cr4, log);
 		if (id < 0) return null;
 		const name = OCR_CURSOR_NAMES[id] ?? null;
@@ -483,7 +490,7 @@ export class NtLogicalCursorState {
 			if (delta === 0 || Math.abs(delta) < cx / 8 || cj !== Math.abs(delta) * cy) continue;
 			const scan0 = this.rv(ram, cr4, surf + o + 16);
 			if (scan0 < 0x80000000) continue;
-			return { scan0, delta, height: cy };
+			return { scan0, delta, width: cx, height: cy };
 		}
 		return null;
 	}
@@ -582,6 +589,111 @@ export class NtLogicalCursorState {
 		ram[at] = ram[at + 1] = ram[at + 2] = ram[at + 3] = 0;
 	}
 
+	// Decode a custom NT cursor bitmap (monochrome AND/XOR or color + AND mask) before blanking it.
+	private decodeCustomBitmap(
+		ram: Uint8Array,
+		cr4: number,
+		curVa: number,
+		mask: GuestBitmap,
+		color: GuestBitmap | null
+	): Win16CursorImage | null {
+		const mPas = this.bitmapBytes(ram, cr4, mask);
+		if (!mPas) return null;
+		const mStride = Math.abs(mask.delta);
+		const width = mask.width;
+		if (color === null) {
+			const height = mask.height >> 1;
+			if (width <= 0 || height <= 0 || width > 128 || height > 128) return null;
+			const rgba = new Uint8Array(width * height * 4);
+			const inverts = new Uint8Array(width * height);
+			for (let y = 0; y < height; y++) {
+				for (let x = 0; x < width; x++) {
+					const bit = 7 - (x & 7);
+					const and = (ram[mPas[y * mStride + (x >> 3)]] >> bit) & 1;
+					const xor = (ram[mPas[(y + height) * mStride + (x >> 3)]] >> bit) & 1;
+					if (and && !xor) continue;
+					if (and && xor) inverts[y * width + x] = 1;
+					const d = (y * width + x) * 4;
+					const white = !and && xor;
+					rgba[d] = rgba[d + 1] = rgba[d + 2] = white ? 255 : 0;
+					rgba[d + 3] = 255;
+				}
+			}
+			return { handle: curVa >>> 0, width, height, hotX: 0, hotY: 0, rgba, inverts };
+		}
+		const height = mask.height;
+		if (width <= 0 || height <= 0 || width > 128 || height > 128) return null;
+		const cPas = this.bitmapBytes(ram, cr4, color);
+		const cStride = Math.abs(color.delta);
+		const cBpp = cStride >= width * 4 ? 4 : cStride >= width * 3 ? 3 : 0;
+		const rgba = new Uint8Array(width * height * 4);
+		const inverts = new Uint8Array(width * height);
+		for (let y = 0; y < height; y++) {
+			for (let x = 0; x < width; x++) {
+				const bit = 7 - (x & 7);
+				const and = (ram[mPas[y * mStride + (x >> 3)]] >> bit) & 1;
+				if (and) continue;
+				const d = (y * width + x) * 4;
+				if (cPas && cBpp >= 3) {
+					const ci = y * cStride + x * cBpp;
+					rgba[d] = ram[cPas[ci + 2]];
+					rgba[d + 1] = ram[cPas[ci + 1]];
+					rgba[d + 2] = ram[cPas[ci]];
+				} else {
+					rgba[d] = rgba[d + 1] = rgba[d + 2] = 255;
+				}
+				rgba[d + 3] = 255;
+			}
+		}
+		return { handle: curVa >>> 0, width, height, hotX: 0, hotY: 0, rgba, inverts };
+	}
+
+	// Decodes and caches the active custom (non-system) application cursor bitmap, then blanks its
+	// AND/XOR/color bitmaps in guest RAM so GDI paints zero cursor pixels into VRAM while the host
+	// DOM cursor renders the authentic custom image.
+	blankActiveCustomCursor(ram: Uint8Array, cr4: number): Win16CursorImage | null {
+		if (this.logVa === 0) return null;
+		const cur = this.rv(ram, cr4, this.logVa);
+		const targetCur = cur > 0 ? cur : this.lastLogVa;
+		if (targetCur <= 0 || this.cursorId(ram, cr4, targetCur) !== 0) return null;
+		const p = this.pa(ram, cr4, targetCur);
+		if (p < 0 || (p & 0xfff) > 0xfc0) return null;
+		const L = this.layout;
+		const maskHandle = rd32(ram, p + L.curMask);
+		const colorHandle = rd32(ram, p + L.curColor);
+		if (maskHandle === 0) return null;
+		const cached = this.customCursors.get(targetCur);
+		if (cached && cached.mask === maskHandle && this.blanked.get(targetCur)?.mask === maskHandle) {
+			return cached.image;
+		}
+		if (this.gdiTablePa < 0 && !this.gdiSearched) {
+			this.gdiSearched = true;
+			this.gdiTablePa = this.findGdiTable(ram, [maskHandle]);
+		}
+		const mask = this.bitmapOf(ram, cr4, maskHandle);
+		if (!mask) return null;
+		const color = colorHandle !== 0 ? this.bitmapOf(ram, cr4, colorHandle) : null;
+		const image = this.decodeCustomBitmap(ram, cr4, targetCur, mask, color);
+		const saved: BlankedBitmap[] = [];
+		if (colorHandle === 0) {
+			const s = this.fill(ram, cr4, mask, mask.height >> 1, 0xff, 0x00);
+			if (s) saved.push(s);
+		} else {
+			const s1 = this.fill(ram, cr4, mask, mask.height, 0xff, 0xff);
+			const s2 = color ? this.fill(ram, cr4, color, color.height, 0x00, 0x00) : null;
+			if (s1) saved.push(s1);
+			if (s2) saved.push(s2);
+		}
+		if (saved.length > 0) {
+			this.blanked.set(targetCur, { mask: maskHandle, saved });
+			this.forceReshape(ram, cr4);
+		}
+		if (image) {
+			this.customCursors.set(targetCur, { mask: maskHandle, image });
+		}
+		return image;
+	}
+
 	// puts the guest's own cursor images back (the host stops drawing the cursor)
 	restoreSystemCursors(ram: Uint8Array, cr4: number): void {
 		if (this.blanked.size === 0) return;
@@ -592,6 +704,7 @@ export class NtLogicalCursorState {
 			}
 		}
 		this.blanked.clear();
+		this.customCursors.clear();
 		this.forceReshape(ram, cr4);
 	}
 }
@@ -699,13 +812,87 @@ export function decodeWin16CursorShape(ram: Uint8Array, p: number, handle: numbe
 	return { handle, width, height, hotX, hotY, rgba, inverts };
 }
 
+export interface Win16CursorReadResult {
+	handle: number;
+	shapePa: number;
+	image: Win16CursorImage;
+}
+
+// Returns true when the Win16 CURSORSHAPE at shapePa has an all-0xFF AND mask and all-0x00 XOR mask.
+export function isWin16CursorShapeBlanked(ram: Uint8Array, shapePa: number): boolean {
+	if (!validShapeAt(ram, shapePa)) return false;
+	const cy = rd16(ram, shapePa + 6);
+	const wb = rd16(ram, shapePa + 8);
+	const maskLen = wb * cy;
+	const andAt = shapePa + 12;
+	const xorAt = andAt + maskLen;
+	for (let i = 0; i < maskLen; i++) {
+		if (ram[andAt + i] !== 0xff) return false;
+	}
+	for (let i = 0; i < maskLen; i++) {
+		if (ram[xorAt + i] !== 0x00) return false;
+	}
+	return true;
+}
+
+// Overwrites a Win16 CURSORSHAPE's AND mask with 0xFF (100% transparent) and XOR mask with 0x00
+// (no invert) in guest RAM so DISPLAY.DRV draws zero cursor pixels into VGA VRAM. Returns a copy
+// of the original AND+XOR mask bytes so they can be restored if Pointer Lock disables the host cursor.
+export function blankWin16CursorShape(ram: Uint8Array, shapePa: number): Uint8Array | null {
+	if (!validShapeAt(ram, shapePa)) return null;
+	const cy = rd16(ram, shapePa + 6);
+	const wb = rd16(ram, shapePa + 8);
+	const maskLen = wb * cy;
+	const andAt = shapePa + 12;
+	const xorAt = andAt + maskLen;
+	const original = ram.slice(andAt, xorAt + maskLen);
+	ram.fill(0xff, andAt, xorAt);
+	ram.fill(0x00, xorAt, xorAt + maskLen);
+	return original;
+}
+
+interface SavedWin16Shape {
+	header: Uint8Array;
+	original: Uint8Array;
+	image: Win16CursorImage;
+}
+
+function headerMatches(ram: Uint8Array, shapePa: number, header: Uint8Array): boolean {
+	if (shapePa < 0 || shapePa + 12 > ram.length) return false;
+	for (let i = 0; i < 12; i++) {
+		if (ram[shapePa + i] !== header[i]) return false;
+	}
+	return true;
+}
+
 export class Win16GuestCursorState {
 	private offset: number | null = null;
 	private handleTable = -1;
+	// Keyed by shapePa: original AND+XOR bytes and decoded image before blanking in guest RAM.
+	private readonly savedShapes = new Map<number, SavedWin16Shape>();
+	// Keyed by `${handle}:${shapePa}`: decoded real cursor image for host DOM rendering.
+	private readonly cachedImages = new Map<string, Win16CursorImage>();
 
 	reset(): void {
 		this.offset = null;
 		this.handleTable = -1;
+		this.savedShapes.clear();
+		this.cachedImages.clear();
+	}
+
+	// Restores all blanked Win16 CURSORSHAPE AND/XOR masks in guest RAM (used when Pointer Lock
+	// disables the host DOM cursor). Returns how many shapes were restored.
+	restoreWin16Cursors(ram: Uint8Array): number {
+		let restored = 0;
+		for (const [shapePa, saved] of this.savedShapes) {
+			const end = shapePa + 12 + saved.original.length;
+			if (end <= ram.length && headerMatches(ram, shapePa, saved.header)) {
+				ram.set(saved.original, shapePa + 12);
+				restored++;
+			}
+		}
+		this.savedShapes.clear();
+		return restored;
 	}
 
 	// real mode: a segment, or a handle looked up in KERNEL's handle table. The arena header in
@@ -734,8 +921,15 @@ export class Win16GuestCursorState {
 		return -1;
 	}
 
-	// the handle and shape shown now, or null when no known offset holds a cursor handle
-	read(ram: Uint8Array, cpu: Win16CpuLike, ptCursorPa: number): { handle: number; shapePa: number } | null {
+	// Reads the active Win16 CURSORSHAPE, decodes and caches its real AND/XOR image for the host
+	// DOM cursor, and (when blankInRam is true) blanks the guest RAM AND mask to 0xFF and XOR mask
+	// to 0x00 so DISPLAY.DRV draws zero pixels into VGA VRAM.
+	read(
+		ram: Uint8Array,
+		cpu: Win16CpuLike,
+		ptCursorPa: number,
+		blankInRam = true
+	): Win16CursorReadResult | null {
 		const realMode = (cpu.mmu.cr0 & 1) === 0;
 		const tryAt = (off: number): { handle: number; shapePa: number } | null => {
 			const pa = ptCursorPa + off;
@@ -744,17 +938,48 @@ export class Win16GuestCursorState {
 			const shapePa = realMode ? this.realModeShape(ram, handle) : win16CursorShapeAt(ram, cpu, handle);
 			return shapePa >= 0 ? { handle, shapePa } : null;
 		};
+		let found: { handle: number; shapePa: number } | null = null;
 		if (this.offset !== null) {
-			const hit = tryAt(this.offset);
-			if (hit) return hit;
+			found = tryAt(this.offset);
 		}
-		for (const off of realMode ? WIN16_REAL_MODE_CURSOR_OFFSETS : WIN16_CURSOR_OFFSETS) {
-			const hit = tryAt(off);
-			if (hit) {
-				this.offset = off;
-				return hit;
+		if (!found) {
+			for (const off of realMode ? WIN16_REAL_MODE_CURSOR_OFFSETS : WIN16_CURSOR_OFFSETS) {
+				const hit = tryAt(off);
+				if (hit) {
+					this.offset = off;
+					found = hit;
+					break;
+				}
 			}
 		}
-		return null;
+		if (!found) return null;
+
+		const { handle, shapePa } = found;
+		const cacheKey = `${handle}:${shapePa}`;
+		const saved = this.savedShapes.get(shapePa);
+		if (saved && headerMatches(ram, shapePa, saved.header) && isWin16CursorShapeBlanked(ram, shapePa)) {
+			// Already blanked in guest RAM: never re-decode the blanked mask; return the cached real image.
+			let cached = this.cachedImages.get(cacheKey);
+			if (!cached) {
+				cached = saved.image.handle === handle ? saved.image : { ...saved.image, handle };
+				this.cachedImages.set(cacheKey, cached);
+			}
+			return { handle, shapePa, image: cached };
+		}
+
+		// Decode the real AND/XOR bitmap first before blanking guest RAM.
+		const image = decodeWin16CursorShape(ram, shapePa, handle);
+		this.cachedImages.set(cacheKey, image);
+		if (blankInRam) {
+			const original = blankWin16CursorShape(ram, shapePa);
+			if (original) {
+				this.savedShapes.set(shapePa, {
+					header: ram.slice(shapePa, shapePa + 12),
+					original,
+					image,
+				});
+			}
+		}
+		return { handle, shapePa, image };
 	}
 }

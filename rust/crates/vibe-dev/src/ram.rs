@@ -27,9 +27,10 @@ pub const RAM_CHUNK_SIZE: usize = 4 * 1024 * 1024;
 /// Maximum contiguous flat RAM allocation on 64-bit native hosts (2 GiB).
 pub const MAX_FLAT_RAM_NATIVE: usize = 0x8000_0000;
 
-/// Maximum contiguous flat RAM allocation on wasm32 targets (256 MiB) so linear memory
-/// allocation never hits the 32-bit `isize::MAX` overflow or browser OOM panic.
-pub const MAX_FLAT_RAM_WASM: usize = 256 * 1024 * 1024;
+/// Maximum contiguous flat RAM allocation on wasm32 targets (1.5 GiB) so 512 MiB - 1024 MiB
+/// Windows 7/10 snapshots stay flat and fast without truncating pages above 256 MiB, while
+/// >1.5 GiB guests spill cleanly into ChunkedRam without hitting 32-bit isize::MAX overflow.
+pub const MAX_FLAT_RAM_WASM: usize = 1536 * 1024 * 1024;
 
 /// Minimum guest RAM size (1 MiB + 64 KiB HMA).
 pub const MIN_RAM_SIZE: u64 = 0x11_0000;

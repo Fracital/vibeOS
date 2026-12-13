@@ -54,14 +54,12 @@ export const RUST_FALLBACK_PRESETS: ReadonlyMap<string, string> = new Map<string
 	['vibedos-tiny11', '2048 MB x64 snapshot RAM exceeds wasm32 isize::MAX (2047 MB) in vibe-core.wasm'],
 ]);
 
-// Guests whose display driver paints an unsuppressed software cursor directly into VGA/SVGA VRAM
-// on vibeDOS RS (Win 1.x/2.x/3.x/9x DISPLAY.DRV and NT 3.1/3.51). For these editions the host DOM
-// cursor stays hidden (`cursor: none`) over the VM viewport so only the guest's authentic cursor is
-// shown, avoiding double cursors and shape mismatches (such as Paintbrush hourglass + crosshair).
-export function guestDrawsSoftwareCursorByDefault(config: Pick<VmConfig, 'osFamily' | 'presetKey'>): boolean {
-	if (config.osFamily === 'win31' || config.osFamily === 'win95' || config.osFamily === 'win98') return true;
-	const key = (config.presetKey ?? '').toLowerCase();
-	return key.includes('winnt31') || key.includes('winnt35');
+// Always false: vibeBox blanks guest-drawn software cursors directly in guest RAM (Win16
+// CURSORSHAPE AND/XOR blanking, NT4/Win2k GDI bitmap blanking, Win7-11 Rust cursor suppression,
+// and SVGA hw_cursor suppression) so the instant 0ms-latency host DOM cursor is always active
+// from frame 0 across every Windows edition.
+export function guestDrawsSoftwareCursorByDefault(_config: Pick<VmConfig, 'osFamily' | 'presetKey'>): boolean {
+	return false;
 }
 
 // Why this VM cannot run on browser vibe-core.wasm yet, or null when Rust runs it directly.
@@ -295,12 +293,13 @@ export class VibeRustSession implements VmSession {
 	}
 
 	private defaultCursorSet(): string | null {
-		if (guestDrawsSoftwareCursorByDefault(this.config)) return null;
 		const fam = this.config.osFamily;
 		if (fam === 'dos') return null;
 		if (fam === 'win11' || fam === 'win10' || fam === 'win81' || fam === 'win7') return fam;
 		if (fam === 'win2k') return 'win2k';
-		if (this.config.presetKey?.includes('winnt4')) return 'nt4';
+		if (fam === 'win31' || fam === 'win95' || fam === 'win98') return 'nt4';
+		const key = (this.config.presetKey ?? '').toLowerCase();
+		if (key.includes('winnt31') || key.includes('winnt35') || key.includes('winnt4')) return 'nt4';
 		return 'xp';
 	}
 

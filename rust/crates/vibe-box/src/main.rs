@@ -27,6 +27,7 @@ mod native_win_engine;
 mod native_win_fx;
 mod pe_rsrc_loader;
 mod profile;
+mod resnap;
 mod snapcache;
 mod theme;
 mod ui;
@@ -44,21 +45,21 @@ use engine::{Engine, RustEngine};
 use vibe_dev::disk::{Disk, MemSource};
 use vibe_dev::machine::{Machine, MachineConfig};
 
-struct Preset {
-	name: &'static str,
-	label: &'static str,
-	state: &'static str,
+pub(crate) struct Preset {
+	pub(crate) name: &'static str,
+	pub(crate) label: &'static str,
+	pub(crate) state: &'static str,
 	/// BIOS drive and image the state was saved with, when the image is in the repository
-	disk: Option<(u8, &'static str)>,
+	pub(crate) disk: Option<(u8, &'static str)>,
 	/// streamed hard disk (edgeExtentUrl in src/dom/vibebox/model.ts), attached as drive 0x80
-	vext: Option<&'static str>,
-	cpus: u32,
-	memory_mb: u32,
+	pub(crate) vext: Option<&'static str>,
+	pub(crate) cpus: u32,
+	pub(crate) memory_mb: u32,
 }
 
 // the states shipped in public/vibedos-states or hosted on pages.eli.gift/vibedos/states;
 // cpus follow src/dom/vibebox/model.ts and tinyPresets.ts
-const PRESETS: &[Preset] = &[
+pub(crate) const PRESETS: &[Preset] = &[
 	Preset { name: "msdos", label: "MS-DOS 4.0", state: "public/vibedos-states/msdos.vds.br", disk: Some((0, "scripts/v86/images/msdos4.img")), vext: None, cpus: 2, memory_mb: 16 },
 	Preset { name: "msdos622", label: "MS-DOS 6.22", state: "public/vibedos-states/msdos622.vds.br", disk: None, vext: Some("msdos"), cpus: 2, memory_mb: 16 },
 	Preset { name: "freedos", label: "FreeDOS", state: "public/vibedos-states/freedos.vds.br", disk: Some((0, "scripts/v86/images/freedos722.img")), vext: None, cpus: 2, memory_mb: 16 },
@@ -101,6 +102,8 @@ const USAGE: &str = "usage:
   vibebox watch [--wasm]   watch rust/crates/ and rebuild vibe-hot.wasm / vibe-core.wasm on save
   vibebox capture-ui <preset> [--out DIR]
                            capture real Windows UI draw calls and interactive state patches
+  vibebox resnap <preset|all> [--ms N] [--dismiss-balloons] [--out-dir DIR] [--dry-run] [--verify]
+                           warm, settle, and re-take updated .vds.br snapshots on the Rust engine
   vibebox aot-compile [options] <preset|snapshot> [steps]   compile every block the steps
                            touch into the AOT cache (default steps: --run 20000000)
 
@@ -810,6 +813,13 @@ fn main() -> ExitCode {
 			Ok(()) => ExitCode::SUCCESS,
 			Err(e) => {
 				eprintln!("vibebox capture-ui: {e}");
+				ExitCode::FAILURE
+			}
+		},
+		Some("resnap") => match resnap::cmd_resnap(&args[1..]) {
+			Ok(()) => ExitCode::SUCCESS,
+			Err(e) => {
+				eprintln!("vibebox resnap: {e}");
 				ExitCode::FAILURE
 			}
 		},

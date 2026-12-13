@@ -95,7 +95,7 @@ export class RustCursor {
 	) {
 		this.target = target;
 		this.guestDrawsCursor = Boolean(guestDrawsCursor);
-		this.fallback = windows && !this.guestDrawsCursor ? (aero ? AERO_ARROW : CLASSIC_ARROW) : null;
+		this.fallback = windows ? (aero ? AERO_ARROW : CLASSIC_ARROW) : null;
 	}
 
 	setGuestDrawsCursor(active: boolean): void {

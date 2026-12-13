@@ -464,10 +464,10 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				let v = self.ins.immediate8();
 				self.soft_int(v)
 			}
-			Int3 => self.soft_int(3),
+			Int3 => self.interrupt(3, Event::Software),
 			Into => {
 				if self.flag(OF) {
-					self.soft_int(4)
+					self.interrupt(4, Event::Software)
 				} else {
 					Ok(())
 				}

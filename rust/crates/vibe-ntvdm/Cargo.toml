@@ -1,0 +1,18 @@
+[package]
+name = "vibe-ntvdm"
+version = "0.1.0"
+description = "100% Rust 8086/186/286 MS-DOS NTVDM with MCB, FCB/Handle/LFN INT 21h, BIOS, Mouse, XMS 3.0, EMS 4.0, and disassembler"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+
+[lib]
+name = "vibe_ntvdm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vibe-ntvdm"
+path = "src/main.rs"

@@ -268,9 +268,55 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		Ok(())
 	}
 
+	/// Reads bit `v` of the 32-byte TSS Interrupt Redirection Bitmap immediately preceding
+	/// the IOPB (`tr.base + iopb - 32`). Returns `true` if the interrupt must go to the V86
+	/// monitor (bit is 1 or TSS/bitmap is invalid), `false` if redirected to the V86 IVT.
+	fn vme_irb_redirected(&mut self, v: u8) -> Result<bool, Fault> {
+		let tr = self.cpu.sys.tr;
+		if tr.attr & 8 == 0 || tr.limit < 0x67 {
+			return Ok(true);
+		}
+		let iopb = self.sys_read(tr.base + 0x66, 2)?;
+		if iopb < 32 {
+			return Ok(true);
+		}
+		let byte_off = (iopb - 32) + (v as u64 >> 3);
+		if byte_off > tr.limit as u64 {
+			return Ok(true);
+		}
+		let b = self.sys_read(tr.base + byte_off, 1)?;
+		Ok((b & (1 << (v & 7))) != 0)
+	}
+
 	pub(super) fn soft_int(&mut self, v: u8) -> Result<(), Fault> {
-		if self.v86() && self.iopl() < 3 {
-			return Err(self.gp(0));
+		if self.v86() {
+			let vme = self.cpu.sys.cr4 & CR4_VME != 0;
+			let iopl = self.iopl();
+			if vme && !self.vme_irb_redirected(v)? {
+				// VME Method 5: redirect INT n directly through the V86 real-mode IVT.
+				let ent = self.read_mem(v as u64 * 4, 4)?;
+				let mut fl = (self.cpu.rflags & 0xFFFF) | 2;
+				if iopl < 3 {
+					fl = (fl & !IF) | IOPL_MASK | if self.cpu.rflags & FLAG_VIF != 0 { IF } else { 0 };
+				}
+				let cs = self.cpu.seg[CS].selector as u64;
+				let ret_ip = self.next & 0xFFFF;
+				self.push(fl, 2)?;
+				self.push(cs, 2)?;
+				self.push(ret_ip, 2)?;
+				self.cpu.rflags &= !(TF | FLAG_AC | FLAG_RF);
+				if iopl < 3 {
+					self.cpu.rflags &= !FLAG_VIF;
+				} else {
+					self.cpu.rflags &= !IF;
+				}
+				self.load_real(CS, (ent >> 16) as u16);
+				self.next = ent & 0xFFFF;
+				return Ok(());
+			}
+			if iopl < 3 {
+				return Err(self.gp(0));
+			}
 		}
 		self.interrupt(v, Event::Software)
 	}
@@ -483,8 +529,24 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			return Ok(());
 		}
 		if self.v86() {
-			if self.iopl() < 3 {
-				return Err(self.gp(0));
+			let iopl = self.iopl();
+			let vme = self.cpu.sys.cr4 & CR4_VME != 0;
+			if iopl < 3 {
+				if !vme || osz != 2 {
+					return Err(self.gp(0));
+				}
+				let ip = self.pop(2)?;
+				let cs = self.pop(2)? as u16;
+				let fl = self.pop(2)?;
+				if (fl & TF != 0) || ((self.cpu.rflags & FLAG_VIP != 0) && (fl & IF != 0)) {
+					return Err(self.gp(0));
+				}
+				self.load_real(CS, cs);
+				let keep = !0xFFFFu64 | FLAG_VM | IOPL_MASK | IF | FLAG_VIP | FLAG_VIF;
+				let vif = if fl & IF != 0 { FLAG_VIF } else { 0 };
+				self.cpu.rflags = (self.cpu.rflags & keep) | (fl & 0xFFFF & !keep) | vif | 2;
+				self.next = ip & 0xFFFF;
+				return Ok(());
 			}
 			let ip = self.pop(osz)?;
 			let cs = self.pop(osz)? as u16;
@@ -502,7 +564,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		let ip = self.pop(osz)?;
 		let cs = self.pop(osz)? as u16;
 		let fl = self.pop(osz)?;
-		if osz == 4 && fl & FLAG_VM != 0 && cpl == 0 {
+		if osz == 4 && fl & FLAG_VM != 0 && cpl == 0 && !self.cpu.sys.long_mode() {
 			let esp = self.pop(4)?;
 			let ss = self.pop(4)? as u16;
 			let es = self.pop(4)? as u16;

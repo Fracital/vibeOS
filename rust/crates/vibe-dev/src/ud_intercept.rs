@@ -98,8 +98,13 @@ impl UdInterceptor {
 	/// Returns `true` if the instruction was emulated in-place (with `RIP` advanced), or `false`
 	/// if the `#UD` must be forwarded to the guest IDT.
 	pub fn try_handle<B: Bus>(&mut self, cpu: &mut Cpu, bus: &mut B) -> bool {
+		// Never intercept real mode, V86 mode (NTVDM/DOS), or Ring 0-2 faults.
+		// In V86 mode CS is a 16-bit real-mode paragraph segment, not a protected-mode selector.
+		if !cpu.sys.protected() || (cpu.rflags & vibe_cpu::system::FLAG_VM) != 0 {
+			return false;
+		}
 		let cs = cpu.seg[CS].selector;
-		if (cs & 3) != 3 {
+		if cpu.sys.cpl != 3 || (cs & 3) != 3 {
 			return false;
 		}
 		let rip = cpu.rip;
@@ -1067,5 +1072,44 @@ mod tests {
 		assert_eq!(ud.ud_intercepted_count, 0);
 		assert_eq!(ud.ud_forwarded_count, 1);
 		assert!(ud.last_forwarded_opcodes().last().unwrap().bytes.starts_with(&[0x0F, 0x0B]));
+	}
+
+	#[test]
+	fn never_swallows_ntvdm_bop_or_v86_faults() {
+		let mut bus = FlatBus::new(0x10000);
+		let mut ud = UdInterceptor::with_logging(false);
+
+		// 1. NTVDM BOP (C4 C4 50) in Ring 3 32-bit and 16-bit protected mode must be forwarded
+		bus.load(0x1000, &[0xC4, 0xC4, 0x50]);
+		for mode in [Mode::Bits32, Mode::Bits16] {
+			let mut cpu = ring3_cpu(mode, 0x1000);
+			assert!(!ud.try_handle(&mut cpu, &mut bus));
+			assert_eq!(cpu.rip, 0x1000);
+			assert_eq!(ud.ud_intercepted_count, 0);
+		}
+		assert_eq!(ud.ud_forwarded_count, 2);
+
+		// 2. V86 mode (EFLAGS.VM = 1) is never intercepted even if CS ends in 0b11
+		bus.load(0x1730, &[0xF3, 0x0F, 0x1E, 0xFA]); // ENDBR64 bytes at CS=0x0073, IP=0x1000
+		let mut v86 = Cpu::new(Mode::Bits16);
+		v86.rflags |= vibe_cpu::system::FLAG_VM;
+		v86.seg[CS].selector = 0x0073; // low 2 bits == 3 by coincidence
+		v86.seg[CS].base = 0x0730;
+		v86.sys.cpl = 3;
+		v86.rip = 0x1000;
+		assert!(!ud.try_handle(&mut v86, &mut bus));
+		assert_eq!(v86.rip, 0x1000);
+		assert_eq!(ud.ud_intercepted_count, 0);
+
+		// 3. ARPL (0x63) and BIOS/DOS HLE trap (FE 38 41) are forwarded
+		bus.load(0x2000, &[0x63, 0xC0]);
+		bus.load(0x2100, &[0xFE, 0x38, 0x41]);
+		let mut r3_arpl = ring3_cpu(Mode::Bits32, 0x2000);
+		assert!(!ud.try_handle(&mut r3_arpl, &mut bus));
+		assert_eq!(r3_arpl.rip, 0x2000);
+		let mut r3_hle = ring3_cpu(Mode::Bits32, 0x2100);
+		assert!(!ud.try_handle(&mut r3_hle, &mut bus));
+		assert_eq!(r3_hle.rip, 0x2100);
+		assert_eq!(ud.ud_intercepted_count, 0);
 	}
 }

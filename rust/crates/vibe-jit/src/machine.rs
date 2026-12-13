@@ -126,6 +126,8 @@ impl Default for Config {
 /// Records written per segment while running; the rest are written when the executor drops.
 const AOT_WRITE_EVERY: usize = 4096;
 
+const TLB_DIRTY_CAP: usize = 64;
+
 /// What the memory callbacks reach. The pointers are set for one execute call; the code
 /// maps persist.
 struct Ctx {
@@ -134,6 +136,10 @@ struct Ctx {
 	st: *mut JitState,
 	tlb_r: *mut TlbEntry,
 	tlb_w: *mut TlbEntry,
+	tlb_r_dirty: [u16; TLB_DIRTY_CAP],
+	tlb_r_len: usize,
+	tlb_w_dirty: [u16; TLB_DIRTY_CAP],
+	tlb_w_len: usize,
 	/// bytes of each watched physical page that compiled blocks came from (bit per byte)
 	code_map: crate::FastMap<u64, Box<[u64; 64]>>,
 }
@@ -172,6 +178,11 @@ pub struct JitExecutor {
 	tlb_key: (u64, u8, u64, u64, bool, usize, usize),
 	jmp_key: (u64, u32, u32, u32, u64),
 	tlb_dirty: bool,
+	pending_interp: bool,
+	last_icount: u64,
+	last_cpl: u8,
+	/// 1-bit-per-4KiB-page watched-code bitmap for unpaged flat-RAM writes.
+	code_watch: Vec<u8>,
 }
 
 const MISS_SLOTS: usize = 4096;
@@ -246,6 +257,10 @@ impl JitExecutor {
 				st: std::ptr::null_mut(),
 				tlb_r: tlb_r_ptr,
 				tlb_w: tlb_w_ptr,
+				tlb_r_dirty: [0; TLB_DIRTY_CAP],
+				tlb_r_len: 0,
+				tlb_w_dirty: [0; TLB_DIRTY_CAP],
+				tlb_w_len: 0,
 				code_map: Default::default(),
 			}),
 			blocks_seen: 0,
@@ -265,16 +280,60 @@ impl JitExecutor {
 			tlb_key: (u64::MAX, u8::MAX, 0, 0, false, 0, 0),
 			jmp_key: (u64::MAX, 0, 0, 0, u64::MAX),
 			tlb_dirty: true,
+			pending_interp: false,
+			last_icount: 0,
+			last_cpl: u8::MAX,
+			code_watch: Vec::new(),
 		}
 	}
 
+fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
+	let pg = (page >> 12) as usize;
+	let byte_idx = pg >> 3;
+	if watched {
+		if byte_idx >= code_watch.len() {
+			code_watch.resize(byte_idx + 1, 0);
+		}
+		code_watch[byte_idx] |= 1u8 << (pg & 7);
+	} else if byte_idx < code_watch.len() {
+		code_watch[byte_idx] &= !(1u8 << (pg & 7));
+	}
+}
+
 	fn flush_tlb(&mut self) {
-		for e in self.tlb_r.iter_mut() {
-			e.tag = u64::MAX;
+		if self.ctx.tlb_r_len > TLB_DIRTY_CAP {
+			for e in self.tlb_r.iter_mut() {
+				e.tag = u64::MAX;
+			}
+		} else {
+			for &idx in &self.ctx.tlb_r_dirty[..self.ctx.tlb_r_len] {
+				self.tlb_r[idx as usize].tag = u64::MAX;
+			}
 		}
-		for e in self.tlb_w.iter_mut() {
-			e.tag = u64::MAX;
+		self.ctx.tlb_r_len = 0;
+		if self.ctx.tlb_w_len > TLB_DIRTY_CAP {
+			for e in self.tlb_w.iter_mut() {
+				e.tag = u64::MAX;
+			}
+		} else {
+			for &idx in &self.ctx.tlb_w_dirty[..self.ctx.tlb_w_len] {
+				self.tlb_w[idx as usize].tag = u64::MAX;
+			}
 		}
+		self.ctx.tlb_w_len = 0;
+	}
+
+	fn flush_tlb_w(tlb_w: &mut [TlbEntry; TLB_SIZE], dirty: &[u16; TLB_DIRTY_CAP], len: &mut usize) {
+		if *len > TLB_DIRTY_CAP {
+			for e in tlb_w.iter_mut() {
+				e.tag = u64::MAX;
+			}
+		} else {
+			for &idx in &dirty[..*len] {
+				tlb_w[idx as usize].tag = u64::MAX;
+			}
+		}
+		*len = 0;
 	}
 
 	fn bump_jmp_gen(&mut self) {
@@ -331,7 +390,7 @@ fn direct_write(board: &Board, phys: u64, n: usize) -> bool {
 }
 
 unsafe extern "C" fn bus_read(ctx: *mut c_void, addr: u64, buf: *mut u8, len: u32) -> u32 {
-	let c = unsafe { &*(ctx as *const Ctx) };
+	let c = unsafe { &mut *(ctx as *mut Ctx) };
 	let out = unsafe { std::slice::from_raw_parts_mut(buf, len as usize) };
 	let first = (0x1000 - (addr & 0xFFF) as usize).min(out.len());
 	let Some(p0) = (unsafe { xlate(c, addr, Access::Read) }) else { return 1 };
@@ -357,6 +416,10 @@ unsafe extern "C" fn bus_read(ctx: *mut c_void, addr: u64, buf: *mut u8, len: u3
 		unsafe {
 			*c.tlb_r.add(idx) = TlbEntry { tag: vpage, addend: host_page.wrapping_sub(vpage) };
 		}
+		if c.tlb_r_len < TLB_DIRTY_CAP {
+			c.tlb_r_dirty[c.tlb_r_len] = idx as u16;
+		}
+		c.tlb_r_len += 1;
 	}
 	0
 }
@@ -411,6 +474,10 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 		unsafe {
 			*c.tlb_w.add(idx) = TlbEntry { tag: vpage, addend: host_page.wrapping_sub(vpage) };
 		}
+		if c.tlb_w_len < TLB_DIRTY_CAP {
+			c.tlb_w_dirty[c.tlb_w_len] = idx as u16;
+		}
+		c.tlb_w_len += 1;
 	}
 	0
 }
@@ -475,6 +542,7 @@ impl BlockExecutor for JitExecutor {
 					None => board.hw.watch_code_page(page),
 					Some(r) if r.is_empty() => {
 						self.ctx.code_map.remove(&page);
+						Self::set_code_watch(&mut self.code_watch, page, false);
 					}
 					Some(r) => {
 						let m = self.ctx.code_map.entry(page).or_insert_with(|| Box::new([0u64; 64]));
@@ -491,9 +559,16 @@ impl BlockExecutor for JitExecutor {
 			// compiled code is freed only by a full flush
 			self.jit.as_mut().unwrap().flush();
 			self.ctx.code_map.clear();
+			self.code_watch.fill(0);
 			board.hw.code_pages.clear();
 			self.tlb_dirty = true;
 			STATS.flushes.fetch_add(1, Ordering::Relaxed);
+		}
+		if self.pending_interp {
+			self.pending_interp = false;
+			if cpu.sys.paging() && !(self.last_cpl == 3 && cpu.sys.cpl == 3 && cpu.sys.icount == self.last_icount.wrapping_add(1)) {
+				self.tlb_dirty = true;
+			}
 		}
 		if cpu.rflags & (TF | VM) != 0 || cpu.sys.dr[7] & 0xFF != 0 || cpu.sys.cr4 & CR4_SMAP != 0 {
 			self.tlb_dirty = true;
@@ -513,7 +588,9 @@ impl BlockExecutor for JitExecutor {
 				// recheck now and then: a cached miss is only ever a missed chance to run
 				// compiled code, never a wrong result
 				m.2 -= 1;
-				self.tlb_dirty = true;
+				self.pending_interp = true;
+				self.last_icount = cpu.sys.icount;
+				self.last_cpl = cpu.sys.cpl;
 				STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 				return None;
 			}
@@ -548,7 +625,26 @@ impl BlockExecutor for JitExecutor {
 			Mode::Bits64 => 64u32,
 		};
 		let inval_gen = self.jit.as_ref().unwrap().inval_generation();
-		let cur_jmp_key = (cpu.seg[vibe_cpu::CS].base, cpu.seg[vibe_cpu::CS].limit, cpu.seg[SS].big as u32, mode_bits, inval_gen);
+		let unpaged_flat = !cpu.sys.paging() && board.hw.chip.a20 && !board.hw.ram.is_empty();
+		let mut seg_min_arr = [0u64; 6];
+		let mut seg_lim_arr = [0u32; 6];
+		for i in 0..6 {
+			let (min, limit) = seg_bounds(&cpu.seg[i], cpu.sys.seg_attr[i]);
+			seg_min_arr[i] = min;
+			seg_lim_arr[i] = limit;
+		}
+		let flat_segs = mode_bits == 32
+			&& cpu.seg[crate::ES].base == 0
+			&& cpu.seg[SS].base == 0
+			&& cpu.seg[crate::DS].base == 0
+			&& seg_min_arr[crate::ES] == 0
+			&& seg_min_arr[SS] == 0
+			&& seg_min_arr[crate::DS] == 0
+			&& seg_lim_arr[crate::ES] == u32::MAX
+			&& seg_lim_arr[SS] == u32::MAX
+			&& seg_lim_arr[crate::DS] == u32::MAX;
+		let cfg_bits = (cpu.seg[SS].big as u32) | ((flat_segs as u32) << 1) | ((unpaged_flat as u32) << 2);
+		let cur_jmp_key = (cpu.seg[vibe_cpu::CS].base, cpu.seg[vibe_cpu::CS].limit, cfg_bits, mode_bits, inval_gen);
 		if self.tlb_dirty || cur_tlb_key != self.tlb_key {
 			self.flush_tlb();
 			self.bump_jmp_gen();
@@ -559,6 +655,13 @@ impl BlockExecutor for JitExecutor {
 			self.bump_jmp_gen();
 			self.jmp_key = cur_jmp_key;
 		}
+		if unpaged_flat {
+			let pages = board.hw.ram.len().div_ceil(0x1000);
+			let need_bytes = pages.div_ceil(8);
+			if self.code_watch.len() < need_bytes {
+				self.code_watch.resize(need_bytes, 0);
+			}
+		}
 		let st = &mut *self.st;
 		st.gpr = cpu.gpr;
 		st.rip = cpu.rip;
@@ -566,11 +669,21 @@ impl BlockExecutor for JitExecutor {
 		st.lazy = Default::default();
 		st.mode = mode_bits;
 		for i in 0..6 {
-			let (min, limit) = seg_bounds(&cpu.seg[i], cpu.sys.seg_attr[i]);
 			st.seg_base[i] = cpu.seg[i].base;
-			st.seg_min[i] = min;
-			st.seg_limit[i] = limit;
+			st.seg_min[i] = seg_min_arr[i];
+			st.seg_limit[i] = seg_lim_arr[i];
 			st.seg_sel[i] = cpu.seg[i].selector;
+		}
+		if unpaged_flat {
+			st.mem_base = board.hw.ram.as_mut_ptr();
+			st.mem_size = board.hw.ram.len() as u64;
+			st.code_watch = self.code_watch.as_mut_ptr();
+			st.code_watch_pages = board.hw.ram.len().div_ceil(0x1000) as u64;
+		} else {
+			st.mem_base = std::ptr::null_mut();
+			st.mem_size = 0;
+			st.code_watch = std::ptr::null_mut();
+			st.code_watch_pages = 0;
 		}
 		st.ss_big = cpu.seg[SS].big as u32;
 		st.kernel_gs_base = cpu.sys.kernel_gs_base;
@@ -594,19 +707,19 @@ impl BlockExecutor for JitExecutor {
 			self.tlb_dirty = true;
 		}
 		let mut added_code_page = false;
-		for (page, off, n) in jit.take_new_blocks() {
+		let new_blocks = jit.take_new_blocks();
+		for (page, off, n) in new_blocks {
 			let is_new = !self.ctx.code_map.contains_key(&page);
 			let m = self.ctx.code_map.entry(page).or_insert_with(|| Box::new([0u64; 64]));
 			mark(m, off as usize, n as usize);
 			board.hw.watch_code_page(page);
 			if is_new {
 				added_code_page = true;
+				Self::set_code_watch(&mut self.code_watch, page, true);
 			}
 		}
 		if added_code_page {
-			for e in self.tlb_w.iter_mut() {
-				e.tag = u64::MAX;
-			}
+			Self::flush_tlb_w(&mut self.tlb_w, &self.ctx.tlb_w_dirty, &mut self.ctx.tlb_w_len);
 		}
 		STATS.aot_hits.store(jit.stats.aot_hits, Ordering::Relaxed);
 		STATS.install_ns.store(jit.stats.finalize_ns, Ordering::Relaxed);
@@ -618,7 +731,9 @@ impl BlockExecutor for JitExecutor {
 		self.compile_ns_seen = ns;
 		let retired = (max as i64 - st.budget) as u64;
 		if retired == 0 {
-			self.tlb_dirty = true;
+			self.pending_interp = true;
+			self.last_icount = cpu.sys.icount;
+			self.last_cpl = cpu.sys.cpl;
 			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 			if let Some(j) = &self.jit
 				&& j.miss_is_stable()

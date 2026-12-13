@@ -104,7 +104,7 @@ pub struct LazyFlags {
 }
 
 /// Inline software TLB for `MemoryModel::Callback`: direct-mapped 4 KiB page cache of plain RAM.
-pub const TLB_BITS: usize = 9;
+pub const TLB_BITS: usize = 10;
 pub const TLB_SIZE: usize = 1 << TLB_BITS;
 pub const TLB_MASK: u64 = (TLB_SIZE - 1) as u64;
 
@@ -125,7 +125,7 @@ impl TlbEntry {
 pub static EMPTY_TLB: [TlbEntry; TLB_SIZE] = [TlbEntry::EMPTY; TLB_SIZE];
 
 /// Inline direct-mapped block dispatch cache for cross-page and indirect branches in machine mode.
-pub const JMP_CACHE_BITS: usize = 9;
+pub const JMP_CACHE_BITS: usize = 11;
 pub const JMP_CACHE_SIZE: usize = 1 << JMP_CACHE_BITS;
 pub const JMP_CACHE_MASK: u64 = (JMP_CACHE_SIZE - 1) as u64;
 
@@ -217,6 +217,10 @@ pub struct JitState {
 	pub jmp_cache: *mut JmpEntry,
 	/// Active generation for `jmp_cache` (entries with `gen != jmp_gen` miss; 0 is always invalid).
 	pub jmp_gen: u64,
+	/// Optional 1-bit-per-4KiB-page watched-code bitmap for unpaged flat-RAM writes in machine mode.
+	pub code_watch: *mut u8,
+	/// Number of 4 KiB pages covered by `code_watch`.
+	pub code_watch_pages: u64,
 }
 
 impl JitState {
@@ -266,6 +270,8 @@ impl JitState {
 			tlb_w: EMPTY_TLB.as_ptr() as *mut TlbEntry,
 			jmp_cache: EMPTY_JMP_CACHE.as_ptr() as *mut JmpEntry,
 			jmp_gen: 1,
+			code_watch: std::ptr::null_mut(),
+			code_watch_pages: 0,
 		}
 	}
 
@@ -924,7 +930,19 @@ pub(crate) struct Key {
 
 impl Key {
 	fn of(st: &JitState) -> Key {
-		Key { rip: st.rip, mode: st.mode, cs_base: st.seg_base[CS], page: st.code_page, cs_limit: st.seg_limit[CS], ss_big: st.ss_big }
+		let flat_segs = st.mode == 32
+			&& st.seg_base[ES] == 0
+			&& st.seg_base[SS] == 0
+			&& st.seg_base[DS] == 0
+			&& st.seg_min[ES] == 0
+			&& st.seg_min[SS] == 0
+			&& st.seg_min[DS] == 0
+			&& st.seg_limit[ES] == u32::MAX
+			&& st.seg_limit[SS] == u32::MAX
+			&& st.seg_limit[DS] == u32::MAX;
+		let unpaged_flat = (st.cr0 & (1 << 31)) == 0 && !st.mem_base.is_null() && st.mem_size > 0;
+		let ss_big = (st.ss_big != 0) as u32 | ((flat_segs as u32) << 1) | ((unpaged_flat as u32) << 2);
+		Key { rip: st.rip, mode: st.mode, cs_base: st.seg_base[CS], page: st.code_page, cs_limit: st.seg_limit[CS], ss_big }
 	}
 }
 
@@ -1507,12 +1525,21 @@ impl Jit {
 			let first_on_page = !self.by_page.contains_key(&p.page);
 			self.by_page.entry(p.page).or_default().push(PageBlock { key, off: p.off, code_len: p.code_len, bytes: p.bytes });
 			self.new_blocks.push((p.page, p.off, p.code_len));
-			if first_on_page && !st.tlb_w.is_null() && !std::ptr::eq(st.tlb_w, EMPTY_TLB.as_ptr()) {
-				// Prevent same-slice direct RAM writes from bypassing SMC detection on a newly watched page.
-				unsafe {
-					let tlb = std::slice::from_raw_parts_mut(st.tlb_w, TLB_SIZE);
-					for e in tlb {
-						e.tag = u64::MAX;
+			if first_on_page {
+				let pg = p.page >> 12;
+				if !st.code_watch.is_null() && pg < st.code_watch_pages {
+					unsafe {
+						let byte = st.code_watch.add((pg >> 3) as usize);
+						*byte |= 1u8 << (pg & 7);
+					}
+				}
+				if !st.tlb_w.is_null() && !std::ptr::eq(st.tlb_w, EMPTY_TLB.as_ptr()) {
+					// Prevent same-slice direct RAM writes from bypassing SMC detection on a newly watched page.
+					unsafe {
+						let tlb = std::slice::from_raw_parts_mut(st.tlb_w, TLB_SIZE);
+						for e in tlb {
+							e.tag = u64::MAX;
+						}
 					}
 				}
 			}
@@ -1737,7 +1764,7 @@ impl Jit {
 				return Exit::Budget;
 			}
 			if has_jmp_cache {
-				let idx = ((st.rip ^ (st.rip >> 9)) & JMP_CACHE_MASK) as usize;
+				let idx = ((st.rip ^ (st.rip >> JMP_CACHE_BITS)) & JMP_CACHE_MASK) as usize;
 				unsafe {
 					*st.jmp_cache.add(idx) = JmpEntry { rip: st.rip, f: f as u64, len, epoch: st.jmp_gen };
 				}

@@ -640,3 +640,342 @@ fn machine_mode_jmp_cache_cross_page_and_generation_invalidation() {
 	assert_eq!(exit2, Exit::Fault(6));
 	assert_eq!(st.gpr[0], 100, "expected updated block (+2 * 50 = 100) after jmp_gen bump");
 }
+
+#[test]
+fn dfe_flag_sequences_and_inc_dec_preserve_cf() {
+	// 1) ADD followed by XOR followed by JZ (taken and not-taken):
+	//    add rax, rbx; xor rax, rdx; jz target; mov r8, 1; ud2; target: mov r8, 2; ud2
+	let add_xor_jz: &[u8] = &[
+		0x48, 0x01, 0xD8, // add rax, rbx
+		0x48, 0x31, 0xD0, // xor rax, rdx
+		0x74, 0x09, // jz +9 -> offset 17
+		0x49, 0xC7, 0xC0, 0x01, 0, 0, 0, // mov r8, 1 (7B)
+		0x0F, 0x0B, // ud2 (2B)
+		0x49, 0xC7, 0xC0, 0x02, 0, 0, 0, // mov r8, 2
+		0x0F, 0x0B, // ud2
+	];
+	for &(a, b, d, exp_r8) in &[(10u64, 5, 15, 2u64), (10, 5, 14, 1), (u64::MAX, 1, 0, 2)] {
+		let (st, _, ex, _) = run_flat(add_xor_jz, 0x1000, Options::default(), |st, _| {
+			st.gpr[0] = a;
+			st.gpr[3] = b;
+			st.gpr[2] = d;
+		});
+		assert_eq!(ex, Exit::Fault(6));
+		assert_eq!(st.gpr[8], exp_r8);
+		#[cfg(feature = "vibe-cpu")]
+		{
+			let (cpu, _) = run_interp_flat(add_xor_jz, 0x1000, |c, _| {
+				c.gpr[0] = a;
+				c.gpr[3] = b;
+				c.gpr[2] = d;
+			});
+			assert_eq!(st.gpr, cpu.gpr);
+			assert_eq!(st.flags(), cpu.rflags);
+		}
+	}
+
+	// 2) INC and DEC NEVER kill CF: ADD (producing CF=0 or CF=1) -> INC -> DEC -> ADC -> SBB
+	//    Also test when only CF is live after INC/DEC (all other flags killed by ADC).
+	let inc_dec_cf: &[u8] = &[
+		0x48, 0x01, 0xD8, // add rax, rbx (sets CF on wrap)
+		0x48, 0xFF, 0xC1, // inc rcx (MUST preserve CF!)
+		0x48, 0xFF, 0xCA, // dec rdx (MUST preserve CF!)
+		0x48, 0x11, 0xF7, // adc rdi, rsi (reads CF from ADD!)
+		0x48, 0xFF, 0xC1, // inc rcx (MUST preserve CF from ADC!)
+		0x48, 0x19, 0xEE, // sbb rsi, rbp (reads CF from ADC!)
+		0x0F, 0x0B, // ud2
+	];
+	for &(a, b, di, si, bp) in &[
+		(u64::MAX, 1u64, 100u64, 50u64, 10u64),
+		(5, 7, 100, 50, 10),
+		(u64::MAX, u64::MAX, u64::MAX, 0, 1),
+		(0x8000_0000_0000_0000, 0x8000_0000_0000_0000, u64::MAX, 1, 2),
+	] {
+		let (st, _, ex, _) = run_flat(inc_dec_cf, 0x1000, Options::default(), |st, _| {
+			st.gpr[0] = a;
+			st.gpr[3] = b;
+			st.gpr[1] = 10;
+			st.gpr[2] = 20;
+			st.gpr[7] = di;
+			st.gpr[6] = si;
+			st.gpr[5] = bp;
+		});
+		let (st_ref, _, ex_ref, _) = run_flat(inc_dec_cf, 0x1000, Options { link: false, loops: false, ..Options::default() }, |st, _| {
+			st.gpr[0] = a;
+			st.gpr[3] = b;
+			st.gpr[1] = 10;
+			st.gpr[2] = 20;
+			st.gpr[7] = di;
+			st.gpr[6] = si;
+			st.gpr[5] = bp;
+		});
+		assert_eq!(ex, Exit::Fault(6));
+		assert_eq!(ex_ref, Exit::Fault(6));
+		assert_eq!(st.gpr, st_ref.gpr);
+		assert_eq!(st.flags(), st_ref.flags());
+		#[cfg(feature = "vibe-cpu")]
+		{
+			let (cpu, _) = run_interp_flat(inc_dec_cf, 0x1000, |c, _| {
+				c.gpr[0] = a;
+				c.gpr[3] = b;
+				c.gpr[1] = 10;
+				c.gpr[2] = 20;
+				c.gpr[7] = di;
+				c.gpr[6] = si;
+				c.gpr[5] = bp;
+			});
+			assert_eq!(st.gpr, cpu.gpr);
+			assert_eq!(st.flags(), cpu.rflags);
+		}
+	}
+
+	// 3) SUB followed by CMP followed by JL, plus dead variable shifts (CL=0 and CL=3) and dead CLC/INC:
+	//    shl rax, cl; shr rbx, cl; rol rdx, cl; clc; sub rax, rbx; cmp rax, rdx; jl less; mov r8, 0; ud2; less: mov r8, 1; ud2
+	let sub_cmp_jl: &[u8] = &[
+		0x48, 0xD3, 0xE0, // shl rax, cl
+		0x48, 0xD3, 0xEB, // shr rbx, cl
+		0x48, 0xD3, 0xC2, // rol rdx, cl
+		0xF8, // clc (dead)
+		0x48, 0x29, 0xD8, // sub rax, rbx (dead flags)
+		0x48, 0x39, 0xD0, // cmp rax, rdx (live into jl)
+		0x7C, 0x09, // jl +9
+		0x49, 0xC7, 0xC0, 0x00, 0, 0, 0, // mov r8, 0
+		0x0F, 0x0B, // ud2
+		0x49, 0xC7, 0xC0, 0x01, 0, 0, 0, // mov r8, 1
+		0x0F, 0x0B, // ud2
+	];
+	for &(cl, a, b, d) in &[
+		(0u64, 10u64, 20u64, 0u64),
+		(3, 10, 20, 5),
+		(1, 0x4000_0000_0000_0000, 1, 0),
+		(5, 100, 3, 1000),
+	] {
+		let (st, _, ex, _) = run_flat(sub_cmp_jl, 0x1000, Options::default(), |st, _| {
+			st.gpr[1] = cl;
+			st.gpr[0] = a;
+			st.gpr[3] = b;
+			st.gpr[2] = d;
+		});
+		let (st_ref, _, ex_ref, _) = run_flat(sub_cmp_jl, 0x1000, Options { link: false, loops: false, ..Options::default() }, |st, _| {
+			st.gpr[1] = cl;
+			st.gpr[0] = a;
+			st.gpr[3] = b;
+			st.gpr[2] = d;
+		});
+		assert_eq!(ex, Exit::Fault(6));
+		assert_eq!(ex_ref, Exit::Fault(6));
+		assert_eq!(st.gpr, st_ref.gpr);
+		assert_eq!(st.flags(), st_ref.flags());
+		#[cfg(feature = "vibe-cpu")]
+		{
+			let (cpu, _) = run_interp_flat(sub_cmp_jl, 0x1000, |c, _| {
+				c.gpr[1] = cl;
+				c.gpr[0] = a;
+				c.gpr[3] = b;
+				c.gpr[2] = d;
+			});
+			assert_eq!(st.gpr, cpu.gpr);
+			assert_eq!(st.flags(), cpu.rflags);
+		}
+	}
+
+	// 4) ADD -> CLC -> INC (mixed partial kill: CLC kills CF, INC kills PF/AF/ZF/SF/OF -> ADD flags completely dead):
+	let add_clc_inc: &[u8] = &[
+		0x48, 0x01, 0xD8, // add rax, rbx
+		0xF8, // clc
+		0x48, 0xFF, 0xC0, // inc rax
+		0x0F, 0x0B, // ud2
+	];
+	let (st, _, ex, _) = run_flat(add_clc_inc, 0x1000, Options::default(), |st, _| {
+		st.gpr[0] = u64::MAX;
+		st.gpr[3] = 5;
+	});
+	assert_eq!(ex, Exit::Fault(6));
+	assert_eq!(st.flags() & CF, 0, "CLC must clear CF even when ADD flags were dead");
+	#[cfg(feature = "vibe-cpu")]
+	{
+		let (cpu, _) = run_interp_flat(add_clc_inc, 0x1000, |c, _| {
+			c.gpr[0] = u64::MAX;
+			c.gpr[3] = 5;
+		});
+		assert_eq!(st.gpr, cpu.gpr);
+		assert_eq!(st.flags(), cpu.rflags);
+	}
+}
+
+#[test]
+fn unpaged_flat_ram_fast_path_and_mmio_fallback() {
+	// Test CR0.PG == 0 unpaged 32-bit flat-RAM fast path in Callback mode:
+	// - Reads/writes in conventional RAM (< 0xA0000) and extended RAM (0x10_0000..ram_len)
+	//   hit direct RAM without calling bus_read / bus_write!
+	// - Reads/writes in VGA window (0xA0000..0x10_0000) and MMIO (>= ram_len) fall back to callbacks!
+	// - In machine mode, writes to a watched code page fall back to bus_write (SMC safety)!
+	struct UnpagedCb {
+		ram: Vec<u8>,
+		mmio_val: u32,
+		vga_val: u32,
+		reads: u64,
+		writes: u64,
+		mmio_reads: u64,
+		mmio_writes: u64,
+		vga_writes: u64,
+		code_writes: u64,
+	}
+
+	unsafe extern "C" fn u_read(ctx: *mut c_void, addr: u64, buf: *mut u8, len: u32) -> u32 {
+		let c = unsafe { &mut *(ctx as *mut UnpagedCb) };
+		c.reads += 1;
+		if addr == 0xF000_0000 && len == 4 {
+			c.mmio_reads += 1;
+			let b = c.mmio_val.to_le_bytes();
+			unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), buf, 4) };
+			return 0;
+		}
+		if addr == 0xB8000 && len == 4 {
+			let b = c.vga_val.to_le_bytes();
+			unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), buf, 4) };
+			return 0;
+		}
+		let a = addr as usize;
+		let n = len as usize;
+		if a + n > c.ram.len() {
+			return 1;
+		}
+		unsafe { std::ptr::copy_nonoverlapping(c.ram.as_ptr().add(a), buf, n) };
+		0
+	}
+
+	unsafe extern "C" fn u_write(ctx: *mut c_void, addr: u64, buf: *const u8, len: u32) -> u32 {
+		let c = unsafe { &mut *(ctx as *mut UnpagedCb) };
+		c.writes += 1;
+		if addr == 0xF000_0000 && len == 4 {
+			c.mmio_writes += 1;
+			let mut b = [0u8; 4];
+			unsafe { std::ptr::copy_nonoverlapping(buf, b.as_mut_ptr(), 4) };
+			c.mmio_val = u32::from_le_bytes(b);
+			return 0;
+		}
+		if addr == 0xB8000 && len == 4 {
+			c.vga_writes += 1;
+			let mut b = [0u8; 4];
+			unsafe { std::ptr::copy_nonoverlapping(buf, b.as_mut_ptr(), 4) };
+			c.vga_val = u32::from_le_bytes(b);
+			return 0;
+		}
+		if (addr & !0xFFF) == 0x1000 {
+			c.code_writes += 1;
+		}
+		let a = addr as usize;
+		let n = len as usize;
+		if a + n > c.ram.len() {
+			return 1;
+		}
+		unsafe { std::ptr::copy_nonoverlapping(buf, c.ram.as_mut_ptr().add(a), n) };
+		0
+	}
+
+	unsafe extern "C" fn u_xlate(_ctx: *mut c_void, lin: u64) -> u64 {
+		lin
+	}
+
+	unsafe extern "C" fn u_phys_read(ctx: *mut c_void, phys: u64, buf: *mut u8, len: u32) {
+		let c = unsafe { &*(ctx as *const UnpagedCb) };
+		let a = phys as usize;
+		let n = len as usize;
+		if a + n <= c.ram.len() {
+			unsafe { std::ptr::copy_nonoverlapping(c.ram.as_ptr().add(a), buf, n) };
+		}
+	}
+
+	unsafe extern "C" fn u_probe(_ctx: *mut c_void, _lin: u64) {}
+
+	// 32-bit unpaged code at 0x1000:
+	//   loop (ecx=100):
+	//     mov eax, [esi]          ; 8B 06        (conventional RAM 0x2000)
+	//     add eax, [edi]          ; 03 07        (extended RAM 0x10_1000)
+	//     mov [esi], eax          ; 89 06        (write conventional RAM)
+	//     mov [edi], eax          ; 89 07        (write extended RAM)
+	//     dec ecx                 ; 49
+	//     jnz loop                ; 75 F5
+	//   after:
+	//     mov ebx, [0xF0000000]   ; 8B 1D 00 00 00 F0 (MMIO read -> callback)
+	//     add ebx, 1              ; 83 C3 01
+	//     mov [0xF0000000], ebx   ; 89 1D 00 00 00 F0 (MMIO write -> callback)
+	//     mov [0xB8000], ebx      ; 89 1D 00 80 0B 00 (VGA write -> callback)
+	//     mov dword ptr [0x1800], 0x12345678 ; C7 05 00 18 00 00 78 56 34 12 (write to code page 0x1000 -> callback!)
+	//     ud2                     ; 0F 0B
+	let code: &[u8] = &[
+		0x8B, 0x06,
+		0x03, 0x07,
+		0x89, 0x06,
+		0x89, 0x07,
+		0x49,
+		0x75, 0xF5,
+		0x8B, 0x1D, 0x00, 0x00, 0x00, 0xF0,
+		0x83, 0xC3, 0x01,
+		0x89, 0x1D, 0x00, 0x00, 0x00, 0xF0,
+		0x89, 0x1D, 0x00, 0x80, 0x0B, 0x00,
+		0xC7, 0x05, 0x00, 0x18, 0x00, 0x00, 0x78, 0x56, 0x34, 0x12,
+		0x0F, 0x0B,
+	];
+	let ram_len = 0x12_0000usize; // 1.125 MiB (covers low < 0xA0000 and extended 0x10_0000..0x12_0000)
+	let mut ram = vec![0u8; ram_len];
+	ram[0x1000..0x1000 + code.len()].copy_from_slice(code);
+	ram[0x2000..0x2004].copy_from_slice(&1u32.to_le_bytes());
+	ram[0x10_1000..0x10_1004].copy_from_slice(&2u32.to_le_bytes());
+
+	let mut cb = Box::new(UnpagedCb {
+		ram,
+		mmio_val: 0x40,
+		vga_val: 0,
+		reads: 0,
+		writes: 0,
+		mmio_reads: 0,
+		mmio_writes: 0,
+		vga_writes: 0,
+		code_writes: 0,
+	});
+	let mut code_watch = vec![0u8; ram_len.div_ceil(0x1000).div_ceil(8)];
+	let mut st = JitState::new(32);
+	st.cr0 = 0x11; // CR0.PG == 0 (unpaged!)
+	st.mem_base = cb.ram.as_mut_ptr();
+	st.mem_size = cb.ram.len() as u64;
+	st.code_watch = code_watch.as_mut_ptr();
+	st.code_watch_pages = ram_len.div_ceil(0x1000) as u64;
+	st.bus_ctx = &mut *cb as *mut UnpagedCb as *mut c_void;
+	st.bus_read = Some(u_read);
+	st.bus_write = Some(u_write);
+	st.code_xlate = Some(u_xlate);
+	st.phys_read = Some(u_phys_read);
+	st.probe = Some(u_probe);
+	st.rip = 0x1000;
+	st.gpr[1] = 100; // ECX
+	st.gpr[6] = 0x2000; // ESI (conventional RAM)
+	st.gpr[7] = 0x10_1000; // EDI (extended RAM)
+	st.budget = 100_000;
+
+	let mut jit = Jit::new(Options { memory: MemoryModel::Callback, machine: true, ..Options::default() });
+	let exit = jit.run(&mut st);
+	assert_eq!(exit, Exit::Fault(6));
+	// 100 iterations of a=a+b; b=a starting with (1, 2): after 1 iter (3,3), after 2 (6,6), ..., after 100: 3 * 2^99 mod 2^32 = 0
+	// Wait: 3 * 2^99 mod 2^32 = 0, so let's verify with exact u32 math:
+	let mut exp_a = 1u32;
+	let mut exp_b = 2u32;
+	for _ in 0..100 {
+		exp_a = exp_a.wrapping_add(exp_b);
+		exp_b = exp_a;
+	}
+	assert_eq!(u32::from_le_bytes(cb.ram[0x2000..0x2004].try_into().unwrap()), exp_a);
+	assert_eq!(u32::from_le_bytes(cb.ram[0x10_1000..0x10_1004].try_into().unwrap()), exp_b);
+	assert_eq!(cb.mmio_val, 0x41);
+	assert_eq!(cb.vga_val, 0x41);
+	assert_eq!(u32::from_le_bytes(cb.ram[0x1800..0x1804].try_into().unwrap()), 0x12345678);
+	// 200 RAM reads + 200 RAM writes MUST have bypassed callbacks completely!
+	// Only the 1 MMIO read and 3 non-RAM/code-page writes (MMIO, VGA, code page 0x1000) hit callbacks!
+	assert_eq!(cb.reads, 1, "expected only 1 bus_read (MMIO), got {}", cb.reads);
+	assert_eq!(cb.writes, 3, "expected only 3 bus_write (MMIO + VGA + watched code page), got {}", cb.writes);
+	assert_eq!(cb.mmio_reads, 1);
+	assert_eq!(cb.mmio_writes, 1);
+	assert_eq!(cb.vga_writes, 1);
+	assert_eq!(cb.code_writes, 1);
+}

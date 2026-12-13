@@ -4,7 +4,7 @@
 //! 64-bit CPL 0 machine with four-level page tables in a flat 16 MiB bus.
 
 use vibe_cpu::system::*;
-use vibe_cpu::{vector, Bus, Cpu, Mode, CS, FS, GS, SS};
+use vibe_cpu::{flags, vector, Bus, Cpu, Mode, Segment, CS, DS, ES, FS, GS, SS};
 
 struct Flat(Vec<u8>);
 
@@ -28,6 +28,9 @@ impl Bus for Flat {
 }
 
 impl Flat {
+	fn put32(&mut self, a: u64, v: u32) {
+		self.write(a, &v.to_le_bytes());
+	}
 	fn put64(&mut self, a: u64, v: u64) {
 		self.write(a, &v.to_le_bytes());
 	}
@@ -48,6 +51,7 @@ const RAX: usize = 0;
 const RCX: usize = 1;
 const RDX: usize = 2;
 const RBX: usize = 3;
+const RSP: usize = 4;
 
 /// 4 KiB supervisor identity map of 0-2 MiB through PT, a 2 MiB supervisor page at 2 MiB.
 fn machine() -> (Cpu, Flat) {
@@ -690,4 +694,199 @@ fn bulk_rep_stos_and_rep_movs_are_bit_exact() {
 	assert_eq!(cpu.gpr[7], 0x28000);
 	assert_eq!(cpu.gpr[RCX], 0x100);
 	assert_eq!(&bus.0[0x27F00..0x28000], &[0xCCu8; 0x100]);
+}
+
+fn make_v86_cpu(iopl: u64, vme: bool) -> Cpu {
+	let mut cpu = Cpu::new(Mode::Bits16);
+	cpu.sys.cr0 = CR0_PE | CR0_ET;
+	cpu.sys.cr4 = if vme { CR4_VME } else { 0 };
+	cpu.sys.cpl = 3;
+	cpu.rflags = FLAG_VM | (iopl << 12) | flags::IF | 2;
+	cpu.seg[CS] = Segment { selector: 0x0100, base: 0x1000, limit: 0xFFFF, big: false };
+	cpu.seg[SS] = Segment { selector: 0x0200, base: 0x2000, limit: 0xFFFF, big: false };
+	cpu.seg[DS] = Segment { selector: 0x0300, base: 0x3000, limit: 0xFFFF, big: false };
+	cpu.seg[ES] = Segment { selector: 0x0300, base: 0x3000, limit: 0xFFFF, big: false };
+	cpu.sys.seg_attr = [0xF3, 0xFB, 0xF3, 0xF3, 0xF3, 0xF3];
+	cpu.gpr[RSP] = 0x1000;
+	cpu.rip = 0x0100;
+	cpu.update_mode();
+	cpu
+}
+
+#[test]
+fn ntvdm_bop_c4_c4_raises_architectural_ud() {
+	let mut bus = Flat(vec![0; 0x10000]);
+
+	// 1. V86 mode: C4 C4 50 (NTVDM DOS BOP) and C4 C4 FE (BOP_UNSIMULATE)
+	for bop in [&[0xC4u8, 0xC4, 0x50][..], &[0xC4, 0xC4, 0xFE][..]] {
+		let mut cpu = make_v86_cpu(0, false);
+		let lin = (cpu.seg[CS].base + cpu.rip) as usize;
+		bus.0[lin..lin + bop.len()].copy_from_slice(bop);
+		let err = cpu.step(&mut bus).unwrap_err();
+		assert_eq!(err.vector, vector::UD);
+		assert!(!err.unimplemented, "NTVDM BOP must be architectural #UD, not unimplemented");
+		assert_eq!(cpu.rip, 0x0100, "fault EIP must point at 0xC4");
+	}
+
+	// 2. 16-bit protected mode and 32-bit protected mode
+	for mode in [Mode::Bits16, Mode::Bits32] {
+		let mut cpu = Cpu::new(mode);
+		cpu.seg[CS] = Segment { selector: 0x1B, base: 0, limit: 0xFFFF, big: mode == Mode::Bits32 };
+		cpu.rip = 0x1000;
+		bus.0[0x1000..0x1003].copy_from_slice(&[0xC4, 0xC4, 0x50]);
+		let err = cpu.step(&mut bus).unwrap_err();
+		assert_eq!(err.vector, vector::UD);
+		assert!(!err.unimplemented);
+		assert_eq!(cpu.rip, 0x1000);
+	}
+}
+
+#[test]
+fn v86_iopl_less_than_3_without_vme_raises_gp0() {
+	let mut bus = Flat(vec![0; 0x20000]);
+
+	// INT 21h, CLI, STI, PUSHF, POPF, IRET must all raise #GP(0) in V86 with IOPL < 3 and VME=0
+	let cases: &[(&str, &[u8])] = &[
+		("INT 21h", &[0xCD, 0x21]),
+		("CLI", &[0xFA]),
+		("STI", &[0xFB]),
+		("PUSHF", &[0x9C]),
+		("POPF", &[0x9D]),
+		("IRET", &[0xCF]),
+	];
+	for &(name, code) in cases {
+		let mut cpu = make_v86_cpu(0, false);
+		let lin = (cpu.seg[CS].base + cpu.rip) as usize;
+		bus.0[lin..lin + code.len()].copy_from_slice(code);
+		let err = cpu.step(&mut bus).unwrap_err();
+		assert_eq!(err.vector, vector::GP, "{name} should raise #GP");
+		assert_eq!(cpu.sys.error, Some(0), "{name} should push error code 0");
+		assert_eq!(cpu.rip, 0x0100, "{name} fault EIP must not advance");
+	}
+
+	// INT3 (0xCC) is NOT IOPL-sensitive in V86 mode: it goes through the protected-mode IDT.
+	let mut cpu = make_v86_cpu(0, false);
+	const GDT: u64 = 0x5000;
+	const IDT: u64 = 0x6000;
+	const TSS: u64 = 0x7000;
+	// GDT[1] = 0x08: 32-bit Ring 0 code (base 0, limit 4G)
+	bus.put64(GDT + 0x08, 0x00CF_9A00_0000_FFFF);
+	// GDT[2] = 0x10: 32-bit Ring 0 data (base 0, limit 4G)
+	bus.put64(GDT + 0x10, 0x00CF_9200_0000_FFFF);
+	// TSS ESP0 = 0x9000, SS0 = 0x10
+	bus.put32(TSS + 4, 0x9000);
+	bus.put32(TSS + 8, 0x10);
+	// IDT[3]: 32-bit trap gate to 0x08:0x0000_8000 with DPL=3 (0xEF00)
+	bus.put64(IDT + 3 * 8, 0x0000_EF00_0008_8000);
+	cpu.sys.gdtr = SysSeg { selector: 0, base: GDT, limit: 0xFF, attr: 0 };
+	cpu.sys.idtr = SysSeg { selector: 0, base: IDT, limit: 0x7FF, attr: 0 };
+	cpu.sys.tr = SysSeg { selector: 0x18, base: TSS, limit: 0x67, attr: 0x8B };
+	let lin = (cpu.seg[CS].base + cpu.rip) as usize;
+	bus.0[lin] = 0xCC; // INT3
+	cpu.step(&mut bus).expect("INT3 in V86 with IOPL=0 must enter IDT vector 3");
+	assert_eq!(cpu.sys.cpl, 0);
+	assert_eq!(cpu.rflags & FLAG_VM, 0);
+	assert_eq!(cpu.rip, 0x8000);
+}
+
+#[test]
+fn v86_cr4_vme_vif_vip_and_irb_redirection() {
+	let mut bus = Flat(vec![0; 0x20000]);
+	const TSS: u64 = 0x7000;
+	const IOPB_OFF: u16 = 0x88; // 0x68 + 32-byte IRB at 0x68..0x87
+
+	// 1. CLI clears VIF, STI sets VIF when VIP=0, STI faults #GP(0) when VIP=1
+	let mut cpu = make_v86_cpu(0, true);
+	cpu.rflags |= FLAG_VIF;
+	let lin = (cpu.seg[CS].base + cpu.rip) as usize;
+	bus.0[lin..lin + 2].copy_from_slice(&[0xFA, 0xFB]); // CLI; STI
+	cpu.step(&mut bus).unwrap();
+	assert_eq!(cpu.rflags & FLAG_VIF, 0);
+	assert_ne!(cpu.rflags & flags::IF, 0, "real IF must stay untouched");
+	cpu.step(&mut bus).unwrap();
+	assert_ne!(cpu.rflags & FLAG_VIF, 0);
+
+	// STI with VIP=1 -> #GP(0)
+	cpu.rflags |= FLAG_VIP;
+	cpu.rip = 0x0101;
+	assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
+
+	// 2. 16-bit PUSHF pushes IOPL=3 and IF=VIF; 32-bit PUSHFD still raises #GP(0)
+	let mut cpu = make_v86_cpu(0, true);
+	cpu.rflags &= !FLAG_VIF; // VIF=0 while real IF=1
+	let lin = (cpu.seg[CS].base + cpu.rip) as usize;
+	bus.0[lin..lin + 3].copy_from_slice(&[0x9C, 0x66, 0x9C]); // PUSHF; PUSHFD
+	cpu.step(&mut bus).unwrap();
+	let sp_lin = (cpu.seg[SS].base + cpu.gpr[RSP]) as usize;
+	let pushed = u16::from_le_bytes(bus.0[sp_lin..sp_lin + 2].try_into().unwrap());
+	assert_eq!(pushed & (IOPL_MASK as u16), IOPL_MASK as u16, "VME PUSHF must report IOPL=3");
+	assert_eq!(pushed & (flags::IF as u16), 0, "VME PUSHF must reflect VIF=0 in IF");
+	assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP, "32-bit PUSHFD in V86 IOPL<3 must #GP");
+
+	// 3. 16-bit POPF updates VIF from popped IF; faults on TF=1 or (VIP=1 && IF=1)
+	let mut cpu = make_v86_cpu(0, true);
+	cpu.rflags &= !FLAG_VIF;
+	let sp_lin = (cpu.seg[SS].base + cpu.gpr[RSP]) as usize;
+	bus.0[sp_lin..sp_lin + 2].copy_from_slice(&(flags::IF as u16 | flags::ZF as u16 | 2).to_le_bytes());
+	let lin = (cpu.seg[CS].base + cpu.rip) as usize;
+	bus.0[lin] = 0x9D; // POPF
+	cpu.step(&mut bus).unwrap();
+	assert_ne!(cpu.rflags & FLAG_VIF, 0);
+	assert_ne!(cpu.rflags & flags::ZF, 0);
+	assert_eq!(cpu.rflags & IOPL_MASK, 0, "IOPL must remain 0");
+
+	// POPF with VIP=1 and popped IF=1 -> #GP(0) with SP rolled back
+	cpu.rip = 0x0100;
+	cpu.gpr[RSP] = 0x1000;
+	cpu.rflags |= FLAG_VIP;
+	assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
+	assert_eq!(cpu.gpr[RSP], 0x1000);
+
+	// 4. VME INT n redirection via TSS IRB (bit 0x21 = 0 -> IVT; bit 0x22 = 1 -> #GP(0))
+	let mut cpu = make_v86_cpu(0, true);
+	cpu.rflags |= FLAG_VIF;
+	cpu.sys.tr = SysSeg { selector: 0x18, base: TSS, limit: IOPB_OFF as u32 + 1, attr: 0x8B };
+	bus.0[(TSS + 0x66) as usize..(TSS + 0x68) as usize].copy_from_slice(&IOPB_OFF.to_le_bytes());
+	// Set IRB all 1s except vector 0x21 = 0 (byte 4, bit 1 clear)
+	let irb_base = (TSS + IOPB_OFF as u64 - 32) as usize;
+	bus.0[irb_base..irb_base + 32].fill(0xFF);
+	bus.0[irb_base + (0x21 >> 3)] &= !(1 << (0x21 & 7));
+	// Real-mode IVT[0x21] = 0x0400:0x0500
+	bus.put32(0x21 * 4, (0x0400 << 16) | 0x0500);
+	let lin = (cpu.seg[CS].base + cpu.rip) as usize;
+	bus.0[lin..lin + 2].copy_from_slice(&[0xCD, 0x21]); // INT 21h
+	cpu.step(&mut bus).unwrap();
+	assert_eq!(cpu.seg[CS].selector, 0x0400);
+	assert_eq!(cpu.rip, 0x0500);
+	assert_eq!(cpu.rflags & FLAG_VIF, 0, "VME INT must clear VIF");
+	assert_ne!(cpu.rflags & flags::IF, 0, "VME INT must keep real IF");
+
+	// 16-bit IRET in V86 with VME restores CS:IP and VIF=1 from stacked frame
+	let handler_lin = (cpu.seg[CS].base + cpu.rip) as usize;
+	bus.0[handler_lin] = 0xCF; // IRET
+	cpu.step(&mut bus).unwrap();
+	assert_eq!(cpu.seg[CS].selector, 0x0100);
+	assert_eq!(cpu.rip, 0x0102);
+	assert_ne!(cpu.rflags & FLAG_VIF, 0, "VME IRET must restore VIF from stacked IF");
+
+	// INT 22h has IRB bit 1 -> #GP(0)
+	let lin2 = (cpu.seg[CS].base + cpu.rip) as usize;
+	bus.0[lin2..lin2 + 2].copy_from_slice(&[0xCD, 0x22]);
+	assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
+	assert_eq!(cpu.sys.error, Some(0));
+}
+
+#[test]
+fn protected_mode_null_segment_faults_at_offset_zero() {
+	let mut bus = Flat(vec![0; 0x10000]);
+	let mut cpu = Cpu::new(Mode::Bits32);
+	cpu.seg[CS] = Segment { selector: 0x1B, base: 0, limit: 0xFFFF, big: true };
+	// Null DS (attr = 0, limit = 0)
+	cpu.seg[DS] = Segment { selector: 0, base: 0, limit: 0, big: false };
+	cpu.sys.seg_attr[DS] = 0;
+	cpu.rip = 0x1000;
+	// A0 00 00 00 00: MOV AL, DS:[0x00000000]
+	bus.0[0x1000..0x1005].copy_from_slice(&[0xA0, 0x00, 0x00, 0x00, 0x00]);
+	let err = cpu.step(&mut bus).unwrap_err();
+	assert_eq!(err.vector, vector::GP, "null DS access at offset 0 must raise #GP(0)");
 }

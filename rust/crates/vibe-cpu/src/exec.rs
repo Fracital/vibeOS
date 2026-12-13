@@ -284,6 +284,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		}
 		let s = &self.cpu.seg[seg];
 		let attr = self.cpu.sys.seg_attr[seg];
+		if self.cpu.sys.protected() && self.cpu.rflags & crate::system::FLAG_VM == 0 && attr & crate::system::ATTR_P == 0 {
+			return Err(fault(stack_fault));
+		}
 		let end = off.checked_add(size.max(1) - 1).ok_or_else(|| fault(stack_fault))?;
 		if attr & 0x1C == 0x14 {
 			let upper = if s.big { 0xFFFF_FFFFu64 } else { 0xFFFFu64 };

@@ -1140,4 +1140,43 @@ mod tests {
 		}
 		assert_eq!((s2.xres, s2.yres, s2.bpp), (2560, 1600, 32));
 	}
+
+	#[test]
+	fn host_dom_cursor_suppresses_hw_cursor_overlay() {
+		let mut s = Svga::new(16 << 20);
+		assert!(s.is_host_dom_cursor_active(), "host_dom_cursor_active must default to true");
+		for (i, v) in [(4u32, 0u32), (1, 64), (2, 64), (3, 32), (4, 0x41)] {
+			s.io_write(DISPI_INDEX_PORT, 2, i);
+			s.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		// 2x2 solid red hardware cursor at (4, 4)
+		let cursor_rgba = vec![
+			0xFF, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF,
+			0xFF, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF,
+		];
+		let hash_before = s.rect_hash(0, 0, 64, 64);
+		s.set_hw_cursor(true, 2, 2, 0, 0, Some(cursor_rgba));
+		s.move_hw_cursor(4, 4);
+		// While host DOM cursor is active, neither render() nor convert_rect() composites the cursor.
+		let mut out = Vec::new();
+		s.render(&mut out);
+		assert_eq!(out[4 * 64 + 4], OPAQUE_BLACK);
+		let mut tile = vec![0u32; 64 * 64];
+		s.convert_rect(0, 0, 64, 64, &mut tile);
+		assert_eq!(tile[4 * 64 + 4], OPAQUE_BLACK);
+		assert_eq!(s.rect_hash(0, 0, 64, 64), hash_before);
+
+		// When host DOM cursor is disabled (Pointer Lock), the SVGA hardware cursor composites.
+		s.set_host_dom_cursor_active(false);
+		s.render(&mut out);
+		assert_eq!(out[4 * 64 + 4], rgba(0xFF, 0x00, 0x00));
+		s.convert_rect(0, 0, 64, 64, &mut tile);
+		assert_eq!(tile[4 * 64 + 4], rgba(0xFF, 0x00, 0x00));
+		assert_ne!(s.rect_hash(0, 0, 64, 64), hash_before);
+
+		// Re-enabling host DOM cursor suppresses it again immediately.
+		s.set_host_dom_cursor_active(true);
+		s.render(&mut out);
+		assert_eq!(out[4 * 64 + 4], OPAQUE_BLACK);
+	}
 }

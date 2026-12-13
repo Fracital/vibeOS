@@ -52,6 +52,7 @@ use crate::vbox_vmmdev::VBoxVmmDev;
 use crate::vga::Vga;
 use crate::hle64::{GuestPhysMem64, Hle64Bridge, Hle64Telemetry};
 use crate::display_resize::{CB_DISPLAY_RESIZE, CB_DISPLAY_RESIZE_RET, DisplayResizer};
+use crate::live_rust_replace::{CB_RUST_REPLACE, LiveRustReplacer, RustReplaceTelemetry};
 use crate::ud_intercept::{UdInterceptTelemetry, UdInterceptor, UdRecord};
 use crate::win32k_hle::{Win32kHle, CB_GUEST_HLE};
 
@@ -1121,6 +1122,8 @@ pub struct Board {
 	pub hle64: Hle64Bridge,
 	/// Live guest display resizer (`FE 38 C1`/`C2`, see display_resize.rs)
 	pub display_resize: DisplayResizer,
+	/// 32-bit Windows PE32 live Rust export replacer (`FE 38 C3`, see live_rust_replace.rs)
+	pub rust_replace: LiveRustReplacer,
 }
 
 impl Bus for Board {
@@ -1222,6 +1225,9 @@ impl Bus for Board {
 		false
 	}
 	fn callback(&mut self, cpu: &mut Cpu, id: u8) -> bool {
+		if id == CB_RUST_REPLACE && self.rust_replace.enabled {
+			return self.rust_replace.callback(cpu, &mut self.hw);
+		}
 		if id == CB_DISPLAY_RESIZE || id == CB_DISPLAY_RESIZE_RET {
 			return self.display_resize.callback(cpu, &mut self.hw, id);
 		}
@@ -2094,6 +2100,7 @@ impl Machine {
 				win32k: Win32kHle::default(),
 				hle64: Hle64Bridge::new(),
 				display_resize: DisplayResizer::default(),
+				rust_replace: LiveRustReplacer::new(),
 			},
 			ud_intercept: UdInterceptor::new(),
 			unimplemented: Vec::new(),
@@ -2144,7 +2151,9 @@ impl Machine {
 			"dma": hw.dma.export(),
 			"audio": hw.audio.export(),
 		});
-		snapshot::serialize(&meta, &hw.ram, &hw.svga.vram, &hw.vga.planes)
+		let mut vds = snapshot::serialize(&meta, &hw.ram, &hw.svga.vram, &hw.vga.planes)?;
+		self.board.rust_replace.scrub_vds1_snapshot(&mut vds);
+		Ok(vds)
 	}
 
 	/// Restores a VDS1 snapshot whose guest RAM is already laid out flat (vibebox's cached
@@ -2164,11 +2173,19 @@ impl Machine {
 				let mut ram = Ram::zeroed(ram_size);
 				// page copies run on rayon's pool: each 4 KiB page of guest RAM has at most one
 				// source page, so the chunks are disjoint
-				let mut src: Vec<Option<&[u8]>> = vec![None; ram.len() / snapshot::PAGE];
+				let flat_pages = ram.len() / snapshot::PAGE;
+				let mut src: Vec<Option<&[u8]>> = vec![None; flat_pages];
+				let mut spill: Vec<(u64, &[u8])> = Vec::new();
 				for (idx, data) in &snap.ram {
-					match src.get_mut(*idx as usize) {
-						Some(slot) => *slot = Some(*data),
-						None => return Err(format!("RAM page {} out of bounds", idx)),
+					let page_idx = *idx as usize;
+					if page_idx < flat_pages {
+						src[page_idx] = Some(*data);
+					} else {
+						let pa = (*idx as u64) * (snapshot::PAGE as u64);
+						if pa + (data.len() as u64) > ram.total_size() {
+							return Err(format!("RAM page {} out of bounds", idx));
+						}
+						spill.push((pa, *data));
 					}
 				}
 				use rayon::prelude::*;
@@ -2177,6 +2194,11 @@ impl Machine {
 						page.copy_from_slice(s);
 					}
 				});
+				for (pa, data) in spill {
+					if !ram.write_phys(pa, data) {
+						return Err(format!("failed to write chunked RAM page at 0x{:x}", pa));
+					}
+				}
 				ram
 			}
 		};
@@ -2446,12 +2468,19 @@ impl Machine {
 		}
 		hw.service();
 		bios.refresh_rom_stubs(&mut hw.ram);
+		let mut rust_replace = LiveRustReplacer::new();
+		rust_replace.on_restore(&cpu, &mut hw);
+		let mut hle64 = Hle64Bridge::new();
+		if cpu.mode == Mode::Bits64 && cpu.sys.cr3 != 0 && (cpu.sys.cr0 & 0x8000_0001) == 0x8000_0001 {
+			hle64.register_default_win11_traps();
+			hle64.auto_discover_and_patch(&mut hw, cpu.sys.cr3);
+		}
 		let now = Instant::now();
 		Ok(Machine {
 			cpu,
 			ap_cpus,
 			ap_wait_for_sipi,
-			board: Board { hw, bios, win32k: Win32kHle::default(), hle64: Hle64Bridge::new(), display_resize: DisplayResizer::default() },
+			board: Board { hw, bios, win32k: Win32kHle::default(), hle64, display_resize: DisplayResizer::default(), rust_replace },
 			ud_intercept: UdInterceptor::new(),
 			unimplemented: Vec::new(),
 			pit_time: now,
@@ -2908,6 +2937,9 @@ impl Machine {
 		if self.board.display_resize.is_active() {
 			self.board.display_resize.poll(&self.cpu, &mut self.board.hw, total_done);
 		}
+		if self.board.rust_replace.enabled {
+			self.board.rust_replace.poll(&self.cpu, &mut self.board.hw, total_done);
+		}
 		total_done
 	}
 
@@ -2935,6 +2967,9 @@ impl Machine {
 		}
 		if self.board.display_resize.is_active() {
 			self.board.display_resize.poll(&self.cpu, &mut self.board.hw, done);
+		}
+		if self.board.rust_replace.enabled {
+			self.board.rust_replace.poll(&self.cpu, &mut self.board.hw, done);
 		}
 		done
 	}
@@ -3210,6 +3245,10 @@ impl Machine {
 
 	pub fn hle64_telemetry(&self) -> Hle64Telemetry {
 		self.board.hle64.telemetry()
+	}
+
+	pub fn rust_replace_telemetry(&self) -> RustReplaceTelemetry {
+		self.board.rust_replace.telemetry()
 	}
 
 	pub fn ud_intercepted_count(&self) -> u64 {

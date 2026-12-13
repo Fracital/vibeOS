@@ -22,6 +22,7 @@ pub mod hle64;
 pub mod hpet;
 pub mod hyperv;
 pub mod ide;
+pub mod live_rust_replace;
 pub mod machine;
 pub mod memory;
 pub mod mouse;
@@ -40,6 +41,7 @@ pub mod vga;
 pub mod win32k_hle;
 pub mod wisp_net;
 
+pub use live_rust_replace::{CB_RUST_REPLACE, LiveRustReplacer, PatchedExport, ReplaceKind, RustReplaceTelemetry};
 pub use machine::{ColdBootConfig, Machine, MachineConfig};
 pub use mouse::modern_mouse_sync;
 pub use ud_intercept::{UdInterceptTelemetry, UdInterceptor, UdRecord};

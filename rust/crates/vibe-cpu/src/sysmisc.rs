@@ -109,9 +109,36 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		let v86 = self.v86();
 		let iopl = self.iopl();
 		let cpl = self.cpu.sys.cpl;
+		let vme = self.cpu.sys.cr4 & CR4_VME != 0;
+		let pvi = self.cpu.sys.cr4 & CR4_PVI != 0;
 		match m {
 			Cli | Sti => {
-				if (v86 && iopl < 3) || (prot && !v86 && cpl > iopl) {
+				if v86 && iopl < 3 {
+					if !vme {
+						return Err(self.gp(0));
+					}
+					if m == Cli {
+						self.cpu.rflags &= !FLAG_VIF;
+					} else {
+						if self.cpu.rflags & (FLAG_VIP | TF) != 0 {
+							return Err(self.gp(0));
+						}
+						self.cpu.rflags |= FLAG_VIF;
+					}
+					return Ok(());
+				}
+				if prot && !v86 && cpl > iopl {
+					if cpl == 3 && pvi {
+						if m == Cli {
+							self.cpu.rflags &= !FLAG_VIF;
+						} else {
+							if self.cpu.rflags & FLAG_VIP != 0 {
+								return Err(self.gp(0));
+							}
+							self.cpu.rflags |= FLAG_VIF;
+						}
+						return Ok(());
+					}
 					return Err(self.gp(0));
 				}
 				if m == Cli {
@@ -132,18 +159,33 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				Ok(())
 			}
 			Pushf | Pushfd | Pushfq => {
-				if v86 && iopl < 3 {
-					return Err(self.gp(0));
-				}
 				let size = (-self.ins.stack_pointer_increment()) as usize;
+				if v86 && iopl < 3 {
+					if !vme || size != 2 {
+						return Err(self.gp(0));
+					}
+					let mut v = (self.cpu.rflags & 0xFFFF) | 2;
+					v = (v & !IF) | IOPL_MASK | if self.cpu.rflags & FLAG_VIF != 0 { IF } else { 0 };
+					return self.push(v, 2);
+				}
 				let v = self.cpu.rflags & !(FLAG_VM | FLAG_RF) & 0x003F_FFFF;
 				self.push(v | 2, size)
 			}
 			_ => {
-				if v86 && iopl < 3 {
-					return Err(self.gp(0));
-				}
 				let size = self.ins.stack_pointer_increment() as usize;
+				if v86 && iopl < 3 {
+					if !vme || size != 2 {
+						return Err(self.gp(0));
+					}
+					let v = self.pop(2)?;
+					if (v & TF != 0) || ((self.cpu.rflags & FLAG_VIP != 0) && (v & IF != 0)) {
+						return Err(self.gp(0));
+					}
+					let msk = CF | PF | AF | ZF | SF | DF | OF | FLAG_NT;
+					let vif = if v & IF != 0 { FLAG_VIF } else { 0 };
+					self.cpu.rflags = (self.cpu.rflags & !(msk | FLAG_VIF)) | (v & msk) | vif | 2;
+					return Ok(());
+				}
 				let v = self.pop(size)?;
 				let mut msk = CF | PF | AF | ZF | SF | TF | DF | OF | FLAG_NT;
 				if size >= 4 {

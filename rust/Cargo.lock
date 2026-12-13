@@ -2641,6 +2641,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-ntvdm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-pe"
 version = "0.1.0"
 

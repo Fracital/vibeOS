@@ -66,6 +66,7 @@ if (typeof globalThis.localStorage === 'undefined') {
 const { RustCursor } = await import('./vibeRustCursor.ts');
 const { RustGuestPointer } = await import('./vibeRustGuestPointer.ts');
 const { guestDrawsSoftwareCursorByDefault } = await import('./vibeRustEngine.ts');
+const { Win16GuestCursorState, WIN16_CURSOR_OFFSETS } = await import('./core/guestCursorState.ts');
 
 function writeI16(ram, off, val) {
 	const v = val & 0xffff;
@@ -145,23 +146,123 @@ function makeFakeHierarchy() {
 	return { central, viewport, screen, canvas };
 }
 
-test('guestDrawsSoftwareCursorByDefault identifies Win 1.x/2.x/3.x/9x and NT 3.1/3.51 only', () => {
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win31', presetKey: 'vibedos-win31' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win31', presetKey: 'vibedos-win101' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win31', presetKey: 'vibedos-win203' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win31', presetKey: 'vibedos-win30' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win95', presetKey: 'vibedos-win95' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win98', presetKey: 'vibedos-win98' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win98', presetKey: 'vibedos-winme' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'winxp', presetKey: 'vibedos-winnt31' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'winxp', presetKey: 'vibedos-winnt35' }), true);
+function writeLdtDescriptor(ram, ldtBase, selector, segBase) {
+	const off = ldtBase + ((selector | 1) & ~7);
+	ram[off] = 0xff;
+	ram[off + 1] = 0xff;
+	ram[off + 2] = segBase & 0xff;
+	ram[off + 3] = (segBase >>> 8) & 0xff;
+	ram[off + 4] = (segBase >>> 16) & 0xff;
+	ram[off + 5] = 0x92; // present, data rw
+	ram[off + 6] = 0x00;
+	ram[off + 7] = (segBase >>> 24) & 0xff;
+}
 
+// Writes a 16x16 Win16 crosshair CURSORSHAPE at shapePa (cx=16, cy=16, cbWidth=2, hot=(8,8)).
+// Center horizontal and vertical lines are opaque black (AND=0, XOR=0), center pixel is white
+// (AND=0, XOR=1), all other pixels are transparent (AND=1, XOR=0).
+function writeWin16CrosshairShape(ram, shapePa) {
+	const cx = 16;
+	const cy = 16;
+	const wb = 2;
+	const maskLen = wb * cy;
+	writeI16(ram, shapePa + 0, 8); // xHot
+	writeI16(ram, shapePa + 2, 8); // yHot
+	writeI16(ram, shapePa + 4, cx);
+	writeI16(ram, shapePa + 6, cy);
+	writeI16(ram, shapePa + 8, wb);
+	ram[shapePa + 10] = 1; // planes
+	ram[shapePa + 11] = 1; // bpp
+	const andAt = shapePa + 12;
+	const xorAt = andAt + maskLen;
+	ram.fill(0xff, andAt, xorAt);
+	ram.fill(0x00, xorAt, xorAt + maskLen);
+	for (let x = 2; x <= 14; x++) {
+		ram[andAt + 8 * wb + (x >> 3)] &= ~(1 << (7 - (x & 7)));
+	}
+	for (let y = 2; y <= 14; y++) {
+		ram[andAt + y * wb + (8 >> 3)] &= ~(1 << (7 - (8 & 7)));
+	}
+	// Make center (8, 8) white: AND=0, XOR=1
+	ram[xorAt + 8 * wb + (8 >> 3)] |= 1 << (7 - (8 & 7));
+	return {
+		andAt,
+		xorAt,
+		maskLen,
+		originalAnd: ram.slice(andAt, xorAt),
+		originalXor: ram.slice(xorAt, xorAt + maskLen),
+	};
+}
+
+test('guestDrawsSoftwareCursorByDefault is false for ALL Windows editions so the instant DOM cursor is always active', () => {
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win31', presetKey: 'vibedos-win31' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win31', presetKey: 'vibedos-win101' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win31', presetKey: 'vibedos-win203' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win31', presetKey: 'vibedos-win30' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win95', presetKey: 'vibedos-win95' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win98', presetKey: 'vibedos-win98' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win98', presetKey: 'vibedos-winme' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'winxp', presetKey: 'vibedos-winnt31' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'winxp', presetKey: 'vibedos-winnt35' }), false);
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'winxp', presetKey: 'vibedos-winnt4' }), false);
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-win2k' }), false);
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'winxp', presetKey: 'vibedos-winxp' }), false);
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win7', presetKey: 'vibedos-tiny7' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win81', presetKey: 'vibedos-tiny81' }), false);
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win10', presetKey: 'vibedos-tiny10' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win11', presetKey: 'vibedos-tiny11' }), false);
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'dos', presetKey: 'vibedos-msdos' }), false);
+});
+
+test('Win16GuestCursorState decodes real Win 3.1 CURSORSHAPE, blanks guest RAM AND/XOR masks, caches across reads, and restores on Pointer Lock', () => {
+	const win31Addr = 0x00020000;
+	const ldtBase = 0x00010000;
+	const shapePa = 0x00050000;
+	const handle = 0x0014; // LDT selector (bit 2 set)
+	const ram = buildWin16UserRam(0x100000, win31Addr, 640, 480, 320, 240);
+	writeI16(ram, win31Addr + WIN16_CURSOR_OFFSETS[0], handle);
+	writeLdtDescriptor(ram, ldtBase, handle, shapePa);
+	const { andAt, xorAt, maskLen, originalAnd, originalXor } = writeWin16CrosshairShape(ram, shapePa);
+
+	const cpu = {
+		ldtr: { base: ldtBase },
+		mmu: { cr0: 1, cr3: 0, cr4: 0 }, // 16-bit protected mode, no paging
+	};
+	const state = new Win16GuestCursorState();
+
+	// 1) First read decodes the authentic crosshair AND immediately blanks guest RAM masks.
+	const first = state.read(ram, cpu, win31Addr, true);
+	assert.ok(first, 'Win16GuestCursorState.read should find the Win 3.1 CURSORSHAPE');
+	assert.equal(first.handle, handle);
+	assert.equal(first.shapePa, shapePa);
+	assert.equal(first.image.width, 16);
+	assert.equal(first.image.height, 16);
+	assert.equal(first.image.hotX, 8);
+	assert.equal(first.image.hotY, 8);
+	// Center pixel (8, 8) is opaque white; arm pixel (2, 8) is opaque black; corner (0, 0) is transparent.
+	const centerOff = (8 * 16 + 8) * 4;
+	assert.deepEqual(Array.from(first.image.rgba.subarray(centerOff, centerOff + 4)), [255, 255, 255, 255]);
+	const armOff = (8 * 16 + 2) * 4;
+	assert.deepEqual(Array.from(first.image.rgba.subarray(armOff, armOff + 4)), [0, 0, 0, 255]);
+	assert.equal(first.image.rgba[3], 0);
+
+	// Guest RAM AND mask must now be 100% 0xFF (transparent) and XOR mask 100% 0x00 (no invert).
+	for (let i = 0; i < maskLen; i++) {
+		assert.equal(ram[andAt + i], 0xff, `AND mask byte ${i} must be blanked to 0xFF`);
+		assert.equal(ram[xorAt + i], 0x00, `XOR mask byte ${i} must be blanked to 0x00`);
+	}
+
+	// 2) Second read on the already-blanked CURSORSHAPE returns the cached real image (NOT blank!).
+	const second = state.read(ram, cpu, win31Addr, true);
+	assert.ok(second);
+	assert.deepEqual(Array.from(second.image.rgba.subarray(centerOff, centerOff + 4)), [255, 255, 255, 255]);
+	assert.deepEqual(Array.from(second.image.rgba.subarray(armOff, armOff + 4)), [0, 0, 0, 255]);
+
+	// 3) restoreWin16Cursors() restores the exact original AND/XOR bytes if Pointer Lock is entered.
+	const restored = state.restoreWin16Cursors(ram);
+	assert.equal(restored, 1);
+	assert.deepEqual(ram.slice(andAt, xorAt), originalAnd);
+	assert.deepEqual(ram.slice(xorAt, xorAt + maskLen), originalXor);
 });
 
 test('RustCursor hides host DOM cursor with cursor: none !important when guestDrawsCursor is true', () => {
@@ -193,14 +294,21 @@ test('RustCursor hides host DOM cursor with cursor: none !important when guestDr
 	assert.equal(canvas.style.getProperty('cursor').value, 'default');
 });
 
-test('RustGuestPointer reports cursorGuestOwned on Win 3.1 (win16-user) instead of cursorImage, preventing double cursors', () => {
-	const win31Addr = 0x00045737;
+test('RustGuestPointer on Win 3.1 (win16-user) emits authentic cursorImage and blanks guest RAM instead of cursorGuestOwned', () => {
+	const win31Addr = 0x00020000;
+	const ldtBase = 0x00010000;
+	const shapePa = 0x00050000;
+	const handle = 0x0014;
 	const ram = buildWin16UserRam(0x100000, win31Addr, 640, 480, 320, 240);
+	writeI16(ram, win31Addr + WIN16_CURSOR_OFFSETS[0], handle);
+	writeLdtDescriptor(ram, ldtBase, handle, shapePa);
+	const { andAt, xorAt, maskLen, originalAnd, originalXor } = writeWin16CrosshairShape(ram, shapePa);
+
 	const deltas = [];
 	const pointer = new RustGuestPointer({
 		ram: () => ram,
 		screen: () => ({ width: 640, height: 480 }),
-		reg: () => 0,
+		reg: (which) => (which === 0 ? 1 : which === 4 ? ldtBase : 0),
 		halted: () => false,
 		wake: () => {},
 		mouseDelta: (dx, dy, buttons) => deltas.push({ dx, dy, buttons }),
@@ -208,9 +316,26 @@ test('RustGuestPointer reports cursorGuestOwned on Win 3.1 (win16-user) instead 
 	});
 
 	const first = pointer.cursor();
-	assert.deepEqual(first, { type: 'cursorGuestOwned', active: true });
-	// Subsequent polls deduplicate without emitting cursorImage or cursorShape.
+	assert.ok(first, 'RustGuestPointer.cursor() should emit cursorImage for Win 3.1');
+	assert.equal(first.type, 'cursorImage');
+	assert.equal(first.id, handle);
+	assert.equal(first.width, 16);
+	assert.equal(first.height, 16);
+	assert.equal(first.hotX, 8);
+	assert.equal(first.hotY, 8);
+	assert.ok(first.rgba);
+	// Guest RAM is blanked so DISPLAY.DRV draws zero cursor pixels.
+	for (let i = 0; i < maskLen; i++) {
+		assert.equal(ram[andAt + i], 0xff);
+		assert.equal(ram[xorAt + i], 0x00);
+	}
+	// Subsequent polls deduplicate cleanly.
 	assert.equal(pointer.cursor(), null);
+
+	// Disabling host DOM cursor (Pointer Lock) restores original Win16 cursor masks.
+	pointer.setHostDomCursorActive(false);
+	assert.deepEqual(ram.slice(andAt, xorAt), originalAnd);
+	assert.deepEqual(ram.slice(xorAt, xorAt + maskLen), originalXor);
 
 	// Direct kernel-RAM mouse sync still positions Win 3.1 ptCursor accurately with a 1-count nudge.
 	pointer.pointer(200, 150, 0);
@@ -221,7 +346,7 @@ test('RustGuestPointer reports cursorGuestOwned on Win 3.1 (win16-user) instead 
 	assert.deepEqual(deltas, [{ dx: 1, dy: 0, buttons: 0 }]);
 });
 
-test('RustGuestPointer reports cursorGuestOwned on unblanked NT 3.51/NT 4.0 (winnt4-user) so no double cursor appears', () => {
+test('RustGuestPointer on NT 4.0 (winnt4-user) never emits cursorGuestOwned', () => {
 	const nt4Addr = 0x00020000;
 	const ram = buildWinNt4UserRam(0x100000, nt4Addr, 800, 600, 400, 300);
 	const pointer = new RustGuestPointer({
@@ -235,6 +360,6 @@ test('RustGuestPointer reports cursorGuestOwned on unblanked NT 3.51/NT 4.0 (win
 	});
 
 	const report = pointer.cursor();
-	assert.deepEqual(report, { type: 'cursorGuestOwned', active: true });
+	assert.deepEqual(report, { type: 'cursorShape', set: 'nt4', name: null, hidden: false });
 	assert.equal(pointer.cursor(), null);
 });

@@ -7,7 +7,7 @@
 //! - 2-byte prologue trap patching (`0x0F 0x0B` default) with original-byte restore and
 //!   Windows 11 boot-accelerator handlers plus per-trap hit and saved-time telemetry.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 const CANONICAL_HIGH_MASK: u64 = 0xFFFF_8000_0000_0000;
 const PTE_PRESENT: u64 = 0x1;
@@ -28,6 +28,40 @@ pub const IMAGE_SCN_MEM_DISCARDABLE: u32 = 0x0200_0000;
 pub const STATUS_SUCCESS: u64 = 0;
 pub const DEFAULT_QPC_FREQUENCY_HZ: u64 = 10_000_000;
 pub const DEFAULT_QPC_STEP_TICKS: u64 = 100;
+pub const DEFAULT_TICK_STEP_MS: u64 = 1;
+
+const MAX_BULK_OP_BYTES: usize = 16 * 1024 * 1024;
+const MAX_STRING_SCAN_LEN: usize = 1024 * 1024;
+
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
+/// Computes IEEE 802.3 CRC-32 matching Windows `RtlComputeCrc32`.
+pub fn rtl_compute_crc32(partial_crc: u32, data: &[u8]) -> u32 {
+    let mut crc = !partial_crc;
+    for &b in data {
+        let idx = ((crc ^ (b as u32)) & 0xFF) as usize;
+        crc = (crc >> 8) ^ CRC32_TABLE[idx];
+    }
+    !crc
+}
 
 pub const TRAP_OPCODE_UD2: [u8; 2] = [0x0F, 0x0B];
 pub const TRAP_OPCODE_INT3_NOP: [u8; 2] = [0xCC, 0x90];
@@ -128,12 +162,207 @@ impl GuestPhysMem64 for FlatRam64 {
     }
 }
 
+fn read_phys_u16<M: GuestPhysMem64 + ?Sized>(phys: &M, pa: u64) -> Option<u16> {
+    let mut buf = [0u8; 2];
+    if !phys.read_phys_bytes(pa, &mut buf) {
+        return None;
+    }
+    Some(u16::from_le_bytes(buf))
+}
+
+fn read_phys_u32<M: GuestPhysMem64 + ?Sized>(phys: &M, pa: u64) -> Option<u32> {
+    let mut buf = [0u8; 4];
+    if !phys.read_phys_bytes(pa, &mut buf) {
+        return None;
+    }
+    Some(u32::from_le_bytes(buf))
+}
+
 fn read_phys_u64<M: GuestPhysMem64 + ?Sized>(phys: &M, pa: u64) -> Option<u64> {
     let mut buf = [0u8; 8];
     if !phys.read_phys_bytes(pa, &mut buf) {
         return None;
     }
     Some(u64::from_le_bytes(buf))
+}
+
+fn canonical_va_from_indices(i4: u64, i3: u64, i2: u64, i1: u64) -> u64 {
+    let raw = (i4 << 39) | (i3 << 30) | (i2 << 21) | (i1 << 12);
+    if (i4 & 0x100) != 0 {
+        raw | CANONICAL_HIGH_MASK
+    } else {
+        raw
+    }
+}
+
+fn canonical_auto_module_name(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ntoskrnl.exe" | "ntkrnlmp.exe" => Some("ntoskrnl.exe"),
+        "hal.dll" | "halmacpi.dll" => Some("hal.dll"),
+        "ntdll.dll" => Some("ntdll.dll"),
+        "kernel32.dll" => Some("kernel32.dll"),
+        "kernelbase.dll" => Some("kernelbase.dll"),
+        "msvcrt.dll" => Some("msvcrt.dll"),
+        "ucrtbase.dll" => Some("ucrtbase.dll"),
+        "win32k.sys" => Some("win32k.sys"),
+        "win32kfull.sys" => Some("win32kfull.sys"),
+        "ci.dll" => Some("ci.dll"),
+        "newdev.dll" => Some("newdev.dll"),
+        _ => None,
+    }
+}
+
+/// Checks whether physical address `pa` begins a PE32+ image with an export directory.
+/// Returns `Some(optional_header_image_base)` on a match.
+fn probe_pe64_header_phys(phys: &dyn GuestPhysMem64, pa: u64) -> Option<u64> {
+    if read_phys_u16(phys, pa)? != IMAGE_DOS_SIGNATURE {
+        return None;
+    }
+    let e_lfanew = read_phys_u32(phys, pa.checked_add(0x3C)?)?;
+    if !(0x40..=0x4000).contains(&e_lfanew) {
+        return None;
+    }
+    let nt_pa = pa.checked_add(e_lfanew as u64)?;
+    if read_phys_u32(phys, nt_pa)? != IMAGE_NT_SIGNATURE {
+        return None;
+    }
+    let opt_size = read_phys_u16(phys, nt_pa.checked_add(20)?)?;
+    if opt_size < 0x78 {
+        return None;
+    }
+    let opt_pa = nt_pa.checked_add(24)?;
+    if read_phys_u16(phys, opt_pa)? != IMAGE_NT_OPTIONAL_HDR64_MAGIC {
+        return None;
+    }
+    let num_rva_and_sizes = read_phys_u32(phys, opt_pa.checked_add(108)?)?;
+    if num_rva_and_sizes < 1 {
+        return None;
+    }
+    let export_dir_rva = read_phys_u32(phys, opt_pa.checked_add(112)?)?;
+    let export_dir_size = read_phys_u32(phys, opt_pa.checked_add(116)?)?;
+    if export_dir_rva == 0 || export_dir_size == 0 {
+        return None;
+    }
+    let opt_image_base = read_phys_u64(phys, opt_pa.checked_add(24)?)?;
+    Some(opt_image_base)
+}
+
+/// Walks the 4-level page table rooted at `cr3` to find virtual addresses mapping
+/// any physical 4 KiB page in `target_pas`.
+fn find_vas_for_phys_pages(
+    phys: &dyn GuestPhysMem64,
+    cr3: u64,
+    target_pas: &HashSet<u64>,
+) -> Vec<u64> {
+    if target_pas.is_empty() {
+        return Vec::new();
+    }
+    let ram_size = phys.size() as u64;
+    let pml4_base = cr3 & PHYS_MASK_4K;
+    if pml4_base == 0 || pml4_base.saturating_add(0x1000) > ram_size {
+        return Vec::new();
+    }
+
+    let mut sorted_pas: Vec<u64> = target_pas.iter().copied().collect();
+    sorted_pas.sort_unstable();
+
+    let mut pml4_buf = [0u8; 0x1000];
+    if !phys.read_phys_bytes(pml4_base, &mut pml4_buf) {
+        return Vec::new();
+    }
+
+    let mut pdpt_buf = [0u8; 0x1000];
+    let mut pd_buf = [0u8; 0x1000];
+    let mut pt_buf = [0u8; 0x1000];
+    let mut found_vas = Vec::new();
+
+    for i4 in 0..512u64 {
+        let off4 = (i4 as usize) * 8;
+        let pml4e = u64::from_le_bytes(pml4_buf[off4..off4 + 8].try_into().unwrap());
+        if (pml4e & PTE_PRESENT) == 0 {
+            continue;
+        }
+        let pdpt_base = pml4e & PHYS_MASK_4K;
+        // Skip recursive self-reference PML4 entries used by Windows.
+        if pdpt_base == pml4_base || pdpt_base.saturating_add(0x1000) > ram_size {
+            continue;
+        }
+        if !phys.read_phys_bytes(pdpt_base, &mut pdpt_buf) {
+            continue;
+        }
+
+        for i3 in 0..512u64 {
+            let off3 = (i3 as usize) * 8;
+            let pdpte = u64::from_le_bytes(pdpt_buf[off3..off3 + 8].try_into().unwrap());
+            if (pdpte & PTE_PRESENT) == 0 {
+                continue;
+            }
+            if (pdpte & PTE_PAGE_SIZE) != 0 {
+                let base_pa = pdpte & PHYS_MASK_1G;
+                let end_pa = base_pa.saturating_add(PageSize64::Size1G.bytes());
+                let start_idx = sorted_pas.partition_point(|&pa| pa < base_pa);
+                for &pa in &sorted_pas[start_idx..] {
+                    if pa >= end_pa {
+                        break;
+                    }
+                    let va_base = canonical_va_from_indices(i4, i3, 0, 0);
+                    found_vas.push(va_base.wrapping_add(pa - base_pa));
+                }
+                continue;
+            }
+
+            let pd_base = pdpte & PHYS_MASK_4K;
+            if pd_base == pml4_base || pd_base.saturating_add(0x1000) > ram_size {
+                continue;
+            }
+            if !phys.read_phys_bytes(pd_base, &mut pd_buf) {
+                continue;
+            }
+
+            for i2 in 0..512u64 {
+                let off2 = (i2 as usize) * 8;
+                let pde = u64::from_le_bytes(pd_buf[off2..off2 + 8].try_into().unwrap());
+                if (pde & PTE_PRESENT) == 0 {
+                    continue;
+                }
+                if (pde & PTE_PAGE_SIZE) != 0 {
+                    let base_pa = pde & PHYS_MASK_2M;
+                    let end_pa = base_pa.saturating_add(PageSize64::Size2M.bytes());
+                    let start_idx = sorted_pas.partition_point(|&pa| pa < base_pa);
+                    for &pa in &sorted_pas[start_idx..] {
+                        if pa >= end_pa {
+                            break;
+                        }
+                        let va_base = canonical_va_from_indices(i4, i3, i2, 0);
+                        found_vas.push(va_base.wrapping_add(pa - base_pa));
+                    }
+                    continue;
+                }
+
+                let pt_base = pde & PHYS_MASK_4K;
+                if pt_base == pml4_base || pt_base.saturating_add(0x1000) > ram_size {
+                    continue;
+                }
+                if !phys.read_phys_bytes(pt_base, &mut pt_buf) {
+                    continue;
+                }
+
+                for i1 in 0..512u64 {
+                    let off1 = (i1 as usize) * 8;
+                    let pte = u64::from_le_bytes(pt_buf[off1..off1 + 8].try_into().unwrap());
+                    if (pte & PTE_PRESENT) == 0 {
+                        continue;
+                    }
+                    let page_pa = pte & PHYS_MASK_4K;
+                    if target_pas.contains(&page_pa) {
+                        found_vas.push(canonical_va_from_indices(i4, i3, i2, i1));
+                    }
+                }
+            }
+        }
+    }
+
+    found_vas
 }
 
 pub fn translate_va64<M: GuestPhysMem64 + ?Sized>(
@@ -730,17 +959,106 @@ impl<'a, C: Hle64Cpu + ?Sized, M: GuestPhysMem64 + ?Sized> Hle64Context<'a, C, M
         read_va_i64(self.phys, self.cr3, va)
     }
 
+    fn access_opts(&self, write: bool) -> TranslateOptions64 {
+        TranslateOptions64 {
+            write,
+            user: self.cpu.get_cpl() == 3,
+        }
+    }
+
+    pub fn read_bytes(&self, va: u64, len: usize) -> Option<Vec<u8>> {
+        read_va_bytes(self.phys, self.cr3, va, len, self.access_opts(false))
+    }
+
+    pub fn write_bytes(&mut self, va: u64, data: &[u8]) -> bool {
+        write_va_bytes(self.phys, self.cr3, va, data, self.access_opts(true))
+    }
+
     pub fn write_u64(&mut self, va: u64, value: u64) -> bool {
-        write_va_u64(
-            self.phys,
-            self.cr3,
-            va,
-            value,
-            TranslateOptions64 {
-                write: true,
-                user: false,
-            },
-        )
+        write_va_u64(self.phys, self.cr3, va, value, self.access_opts(true))
+    }
+
+    /// Scans a NUL-terminated ASCII/UTF-8 string page-by-page without walking page tables per byte.
+    pub fn scan_strlen(&self, va: u64, max_len: usize) -> Option<usize> {
+        if va == 0 {
+            return None;
+        }
+        let opts = self.access_opts(false);
+        let mut cur_va = va;
+        let mut total = 0usize;
+        let mut buf = [0u8; 4096];
+
+        while total < max_len {
+            let xlat = translate_va64(self.phys, self.cr3, cur_va, opts)?;
+            let page_bytes = xlat.page_size.bytes();
+            let in_page = (cur_va & (page_bytes - 1)) as usize;
+            let page_rem = (page_bytes as usize) - in_page;
+            let chunk = page_rem.min(buf.len()).min(max_len - total);
+            if !self.phys.read_phys_bytes(xlat.pa, &mut buf[..chunk]) {
+                return None;
+            }
+            if let Some(pos) = buf[..chunk].iter().position(|&b| b == 0) {
+                return Some(total + pos);
+            }
+            total += chunk;
+            cur_va = cur_va.wrapping_add(chunk as u64);
+        }
+        None
+    }
+
+    /// Scans a NUL-terminated UTF-16LE wide string page-by-page, returning code units before NUL.
+    pub fn scan_wcslen(&self, va: u64, max_chars: usize) -> Option<usize> {
+        if va == 0 {
+            return None;
+        }
+        let opts = self.access_opts(false);
+        let mut cur_va = va;
+        let mut chars = 0usize;
+        let mut pending_lo: Option<u8> = None;
+        let mut buf = [0u8; 4096];
+
+        while chars < max_chars {
+            let xlat = translate_va64(self.phys, self.cr3, cur_va, opts)?;
+            let page_bytes = xlat.page_size.bytes();
+            let in_page = (cur_va & (page_bytes - 1)) as usize;
+            let page_rem = (page_bytes as usize) - in_page;
+            let max_bytes = (max_chars - chars)
+                .saturating_mul(2)
+                .saturating_add(usize::from(pending_lo.is_some()));
+            let chunk = page_rem.min(buf.len()).min(max_bytes);
+            if !self.phys.read_phys_bytes(xlat.pa, &mut buf[..chunk]) {
+                return None;
+            }
+
+            let mut idx = 0usize;
+            if let Some(lo) = pending_lo.take() {
+                if chunk == 0 {
+                    return None;
+                }
+                let code = u16::from_le_bytes([lo, buf[0]]);
+                if code == 0 {
+                    return Some(chars);
+                }
+                chars += 1;
+                idx = 1;
+            }
+            while idx + 1 < chunk {
+                if chars >= max_chars {
+                    return None;
+                }
+                let code = u16::from_le_bytes([buf[idx], buf[idx + 1]]);
+                if code == 0 {
+                    return Some(chars);
+                }
+                chars += 1;
+                idx += 2;
+            }
+            if idx < chunk {
+                pending_lo = Some(buf[idx]);
+            }
+            cur_va = cur_va.wrapping_add(chunk as u64);
+        }
+        None
     }
 
     pub fn record_saved_us(&mut self, us: u64) {
@@ -779,6 +1097,18 @@ pub enum Win11TrapKind {
     KdRefreshDebuggerNotPresent,
     Sleep,
     NtDelayExecution,
+    Memcpy,
+    Memset,
+    RtlFillMemory,
+    RtlZeroMemory,
+    Memcmp,
+    RtlCompareMemory,
+    Strlen,
+    Wcslen,
+    RtlComputeCrc32,
+    GetTickCount,
+    GetTickCount64,
+    QueryPerformanceFrequency,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -835,9 +1165,11 @@ pub struct Hle64TrapTable {
     pub trap_opcode: Vec<u8>,
     pub qpc_frequency_hz: u64,
     pub qpc_step_ticks: u64,
+    pub tick_step_ms: u64,
     pub max_boot_sleep_ms: u64,
     pub max_debug_log_entries: usize,
     qpc_counter: u64,
+    tick_count_ms: u64,
     active_trap_count: usize,
     specs: HashMap<String, (Win11TrapKind, bool)>,
     traps_by_va: HashMap<u64, Hle64TrapEntry>,
@@ -856,9 +1188,11 @@ impl Hle64TrapTable {
             trap_opcode: TRAP_OPCODE_UD2.to_vec(),
             qpc_frequency_hz: DEFAULT_QPC_FREQUENCY_HZ,
             qpc_step_ticks: DEFAULT_QPC_STEP_TICKS,
+            tick_step_ms: DEFAULT_TICK_STEP_MS,
             max_boot_sleep_ms: 5000,
             max_debug_log_entries: 256,
             qpc_counter: 1000,
+            tick_count_ms: 1000,
             active_trap_count: 0,
             specs: HashMap::new(),
             traps_by_va: HashMap::new(),
@@ -944,16 +1278,84 @@ impl Hle64TrapTable {
         self.register_spec("kernelbase.dll", "Sleep", Win11TrapKind::Sleep, true);
         self.register_spec("kernel32.dll", "Sleep", Win11TrapKind::Sleep, true);
         self.register_spec(
+            "hal.dll",
+            "KeQueryPerformanceCounter",
+            Win11TrapKind::KeQueryPerformanceCounter,
+            false,
+        );
+        self.register_spec(
             "ntdll.dll",
             "NtDelayExecution",
             Win11TrapKind::NtDelayExecution,
             true,
         );
+
+        // Bulk memory, string, and CRC32 hot exports for kernel and user modules.
+        for &(module, user_mode) in &[("ntoskrnl.exe", false), ("ntdll.dll", true)] {
+            self.register_spec(module, "memcpy", Win11TrapKind::Memcpy, user_mode);
+            self.register_spec(module, "memmove", Win11TrapKind::Memcpy, user_mode);
+            self.register_spec(module, "RtlCopyMemory", Win11TrapKind::Memcpy, user_mode);
+            self.register_spec(module, "RtlMoveMemory", Win11TrapKind::Memcpy, user_mode);
+            self.register_spec(module, "memset", Win11TrapKind::Memset, user_mode);
+            self.register_spec(module, "RtlFillMemory", Win11TrapKind::RtlFillMemory, user_mode);
+            self.register_spec(module, "RtlZeroMemory", Win11TrapKind::RtlZeroMemory, user_mode);
+            self.register_spec(module, "memcmp", Win11TrapKind::Memcmp, user_mode);
+            self.register_spec(
+                module,
+                "RtlCompareMemory",
+                Win11TrapKind::RtlCompareMemory,
+                user_mode,
+            );
+            self.register_spec(module, "strlen", Win11TrapKind::Strlen, user_mode);
+            self.register_spec(module, "wcslen", Win11TrapKind::Wcslen, user_mode);
+            self.register_spec(
+                module,
+                "RtlComputeCrc32",
+                Win11TrapKind::RtlComputeCrc32,
+                user_mode,
+            );
+        }
+
+        for &module in &["kernel32.dll", "kernelbase.dll"] {
+            self.register_spec(module, "RtlCopyMemory", Win11TrapKind::Memcpy, true);
+            self.register_spec(module, "RtlMoveMemory", Win11TrapKind::Memcpy, true);
+            self.register_spec(module, "RtlFillMemory", Win11TrapKind::RtlFillMemory, true);
+            self.register_spec(module, "RtlZeroMemory", Win11TrapKind::RtlZeroMemory, true);
+            self.register_spec(module, "GetTickCount", Win11TrapKind::GetTickCount, true);
+            self.register_spec(module, "GetTickCount64", Win11TrapKind::GetTickCount64, true);
+            self.register_spec(
+                module,
+                "QueryPerformanceFrequency",
+                Win11TrapKind::QueryPerformanceFrequency,
+                true,
+            );
+        }
+
+        for &module in &["msvcrt.dll", "ucrtbase.dll"] {
+            self.register_spec(module, "memcpy", Win11TrapKind::Memcpy, true);
+            self.register_spec(module, "memmove", Win11TrapKind::Memcpy, true);
+            self.register_spec(module, "memset", Win11TrapKind::Memset, true);
+            self.register_spec(module, "memcmp", Win11TrapKind::Memcmp, true);
+            self.register_spec(module, "strlen", Win11TrapKind::Strlen, true);
+            self.register_spec(module, "wcslen", Win11TrapKind::Wcslen, true);
+        }
+
+        for &module in &["win32k.sys", "win32kfull.sys"] {
+            self.register_spec(module, "memcpy", Win11TrapKind::Memcpy, false);
+            self.register_spec(module, "memmove", Win11TrapKind::Memcpy, false);
+            self.register_spec(module, "memset", Win11TrapKind::Memset, false);
+            self.register_spec(module, "memcmp", Win11TrapKind::Memcmp, false);
+        }
     }
 
     #[inline]
     pub fn is_active(&self) -> bool {
         self.active_trap_count > 0
+    }
+
+    #[inline]
+    pub fn active_trap_count(&self) -> usize {
+        self.active_trap_count
     }
 
     pub fn clear_without_restore(&mut self) {
@@ -994,6 +1396,13 @@ impl Hle64TrapTable {
         if end_xlat.pa != start_xlat.pa.wrapping_add((trap_len - 1) as u64) {
             return false;
         }
+        if self
+            .traps_by_va
+            .values()
+            .any(|e| e.active && e.pa == start_xlat.pa)
+        {
+            return false;
+        }
 
         let mut original = vec![0u8; trap_len];
         if !phys.read_phys_bytes(start_xlat.pa, &mut original) {
@@ -1027,19 +1436,14 @@ impl Hle64TrapTable {
         true
     }
 
-    pub fn install_module_traps<M: GuestPhysMem64 + ?Sized>(
+    fn install_module_traps_parsed<M: GuestPhysMem64 + ?Sized>(
         &mut self,
         phys: &mut M,
         module_name: &str,
-        image_base: u64,
         cr3: u64,
+        header: &Pe64Header,
+        table: &Pe64ExportTable,
     ) -> usize {
-        let Some(header) = parse_pe64_header(phys, cr3, image_base) else {
-            return 0;
-        };
-        let Some(table) = resolve_pe64_exports(phys, cr3, image_base) else {
-            return 0;
-        };
         let effective_name = if module_name.is_empty() {
             table.module_name.as_str()
         } else {
@@ -1048,7 +1452,7 @@ impl Hle64TrapTable {
 
         let mut installed = 0usize;
         for exp in &table.exports {
-            if exp.forwarded || !is_executable_section_rva(&header, exp.rva) {
+            if exp.forwarded || !is_executable_section_rva(header, exp.rva) {
                 continue;
             }
             let key = trap_key(effective_name, &exp.name);
@@ -1068,6 +1472,102 @@ impl Hle64TrapTable {
             }
         }
         installed
+    }
+
+    pub fn install_module_traps<M: GuestPhysMem64 + ?Sized>(
+        &mut self,
+        phys: &mut M,
+        module_name: &str,
+        image_base: u64,
+        cr3: u64,
+    ) -> usize {
+        let Some(header) = parse_pe64_header(phys, cr3, image_base) else {
+            return 0;
+        };
+        let Some(table) = resolve_pe64_exports(phys, cr3, image_base) else {
+            return 0;
+        };
+        self.install_module_traps_parsed(phys, module_name, cr3, &header, &table)
+    }
+
+    /// Scans guest physical RAM for loaded PE32+ (`0x020B`) Microsoft modules and patches
+    /// all registered hot exports in memory under `cr3`.
+    pub fn auto_discover_and_patch(&mut self, mem: &mut dyn GuestPhysMem64, cr3: u64) -> usize {
+        let ram_size = mem.size() as u64;
+        if cr3 == 0 || ram_size < 0x1000 {
+            return 0;
+        }
+
+        let mut candidate_vas: Vec<u64> = Vec::new();
+        let mut unresolved_pas: HashSet<u64> = HashSet::new();
+
+        let mut pa = 0u64;
+        while pa.saturating_add(0x1000) <= ram_size {
+            if let Some(opt_image_base) = probe_pe64_header_phys(mem, pa) {
+                let mut resolved_directly = false;
+                if opt_image_base != 0
+                    && (opt_image_base & 0xFFF) == 0
+                    && is_canonical_va64(opt_image_base)
+                    && let Some(xlat) =
+                        translate_va64(mem, cr3, opt_image_base, TranslateOptions64::default())
+                    && xlat.pa == pa
+                {
+                    candidate_vas.push(opt_image_base);
+                    resolved_directly = true;
+                }
+                if !resolved_directly {
+                    unresolved_pas.insert(pa);
+                }
+            }
+            pa += 0x1000;
+        }
+
+        if !unresolved_pas.is_empty() {
+            candidate_vas.extend(find_vas_for_phys_pages(mem, cr3, &unresolved_pas));
+        }
+
+        let mut visited_vas: HashSet<u64> = HashSet::new();
+        let mut total_patched = 0usize;
+
+        for va in candidate_vas {
+            if !visited_vas.insert(va) {
+                continue;
+            }
+            let Some(header) = parse_pe64_header(mem, cr3, va) else {
+                continue;
+            };
+            let Some(table) = resolve_pe64_exports(mem, cr3, va) else {
+                continue;
+            };
+            let Some(canonical_name) = canonical_auto_module_name(&table.module_name) else {
+                continue;
+            };
+            total_patched +=
+                self.install_module_traps_parsed(mem, canonical_name, cr3, &header, &table);
+        }
+
+        total_patched
+    }
+
+    /// Writes original unpatched bytes for all active traps back into guest physical RAM
+    /// without removing trap registrations or telemetry, so snapshots capture clean RAM.
+    pub fn unpatch_all_into(&self, mem: &mut dyn GuestPhysMem64) {
+        for entry in self.traps_by_va.values() {
+            if entry.active {
+                mem.write_phys_bytes(entry.pa, &entry.original_bytes);
+                mem.note_code_write(entry.pa, entry.original_bytes.len());
+            }
+        }
+    }
+
+    /// Re-applies trap opcodes for all active traps into guest physical RAM after a snapshot save.
+    pub fn repatch_all_into(&self, mem: &mut dyn GuestPhysMem64) {
+        for entry in self.traps_by_va.values() {
+            if entry.active {
+                mem.write_phys_bytes(entry.pa, &entry.trap_bytes);
+                mem.note_code_write(entry.pa, entry.trap_bytes.len());
+            }
+        }
     }
 
     pub fn uninstall_trap<M: GuestPhysMem64 + ?Sized>(&mut self, phys: &mut M, va: u64) -> bool {
@@ -1192,6 +1692,247 @@ impl Hle64TrapTable {
                     ctx.record_saved_us(capped);
                 }
                 Hle64Action::Return(STATUS_SUCCESS)
+            }
+            Win11TrapKind::Memcpy => {
+                let Some(dst) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(src) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(count_u64) = ctx.read_arg(2) else {
+                    return Hle64Action::Decline;
+                };
+                if count_u64 == 0 || dst == src {
+                    return Hle64Action::Return(dst);
+                }
+                let Ok(count) = usize::try_from(count_u64) else {
+                    return Hle64Action::Decline;
+                };
+                if count > MAX_BULK_OP_BYTES {
+                    return Hle64Action::Decline;
+                }
+                let Some(buf) = ctx.read_bytes(src, count) else {
+                    return Hle64Action::Decline;
+                };
+                if !ctx.write_bytes(dst, &buf) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(((count / 256) as u64).max(1));
+                Hle64Action::Return(dst)
+            }
+            Win11TrapKind::Memset => {
+                let Some(dst) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(val_u64) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(count_u64) = ctx.read_arg(2) else {
+                    return Hle64Action::Decline;
+                };
+                if count_u64 == 0 {
+                    return Hle64Action::Return(dst);
+                }
+                let Ok(count) = usize::try_from(count_u64) else {
+                    return Hle64Action::Decline;
+                };
+                if count > MAX_BULK_OP_BYTES {
+                    return Hle64Action::Decline;
+                }
+                let fill = (val_u64 & 0xFF) as u8;
+                let buf = vec![fill; count];
+                if !ctx.write_bytes(dst, &buf) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(((count / 512) as u64).max(1));
+                Hle64Action::Return(dst)
+            }
+            Win11TrapKind::RtlFillMemory => {
+                // VOID RtlFillMemory(VOID *Destination, SIZE_T Length, UCHAR Fill)
+                let Some(dst) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(count_u64) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(val_u64) = ctx.read_arg(2) else {
+                    return Hle64Action::Decline;
+                };
+                if count_u64 == 0 {
+                    return Hle64Action::ReturnVoid;
+                }
+                let Ok(count) = usize::try_from(count_u64) else {
+                    return Hle64Action::Decline;
+                };
+                if count > MAX_BULK_OP_BYTES {
+                    return Hle64Action::Decline;
+                }
+                let fill = (val_u64 & 0xFF) as u8;
+                let buf = vec![fill; count];
+                if !ctx.write_bytes(dst, &buf) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(((count / 512) as u64).max(1));
+                Hle64Action::ReturnVoid
+            }
+            Win11TrapKind::RtlZeroMemory => {
+                // VOID RtlZeroMemory(VOID *Destination, SIZE_T Length)
+                let Some(dst) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(count_u64) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                if count_u64 == 0 {
+                    return Hle64Action::ReturnVoid;
+                }
+                let Ok(count) = usize::try_from(count_u64) else {
+                    return Hle64Action::Decline;
+                };
+                if count > MAX_BULK_OP_BYTES {
+                    return Hle64Action::Decline;
+                }
+                let buf = vec![0u8; count];
+                if !ctx.write_bytes(dst, &buf) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(((count / 512) as u64).max(1));
+                Hle64Action::ReturnVoid
+            }
+            Win11TrapKind::Memcmp => {
+                let Some(lhs) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(rhs) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(count_u64) = ctx.read_arg(2) else {
+                    return Hle64Action::Decline;
+                };
+                if count_u64 == 0 || lhs == rhs {
+                    return Hle64Action::Return(0);
+                }
+                let Ok(count) = usize::try_from(count_u64) else {
+                    return Hle64Action::Decline;
+                };
+                if count > MAX_BULK_OP_BYTES {
+                    return Hle64Action::Decline;
+                }
+                let Some(a) = ctx.read_bytes(lhs, count) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(b) = ctx.read_bytes(rhs, count) else {
+                    return Hle64Action::Decline;
+                };
+                let mut diff = 0i64;
+                for (&x, &y) in a.iter().zip(b.iter()) {
+                    if x != y {
+                        diff = (x as i64) - (y as i64);
+                        break;
+                    }
+                }
+                ctx.record_saved_us(((count / 512) as u64).max(1));
+                Hle64Action::Return(diff as u64)
+            }
+            Win11TrapKind::RtlCompareMemory => {
+                // SIZE_T RtlCompareMemory(const VOID *Source1, const VOID *Source2, SIZE_T Length)
+                let Some(lhs) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(rhs) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(count_u64) = ctx.read_arg(2) else {
+                    return Hle64Action::Decline;
+                };
+                if count_u64 == 0 {
+                    return Hle64Action::Return(0);
+                }
+                let Ok(count) = usize::try_from(count_u64) else {
+                    return Hle64Action::Decline;
+                };
+                if count > MAX_BULK_OP_BYTES {
+                    return Hle64Action::Decline;
+                }
+                let Some(a) = ctx.read_bytes(lhs, count) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(b) = ctx.read_bytes(rhs, count) else {
+                    return Hle64Action::Decline;
+                };
+                let matched = a
+                    .iter()
+                    .zip(b.iter())
+                    .take_while(|&(&x, &y)| x == y)
+                    .count();
+                ctx.record_saved_us(((count / 512) as u64).max(1));
+                Hle64Action::Return(matched as u64)
+            }
+            Win11TrapKind::Strlen => {
+                let Some(ptr) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(len) = ctx.scan_strlen(ptr, MAX_STRING_SCAN_LEN) else {
+                    return Hle64Action::Decline;
+                };
+                ctx.record_saved_us(((len / 256) as u64).max(1));
+                Hle64Action::Return(len as u64)
+            }
+            Win11TrapKind::Wcslen => {
+                let Some(ptr) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(len) = ctx.scan_wcslen(ptr, MAX_STRING_SCAN_LEN) else {
+                    return Hle64Action::Decline;
+                };
+                ctx.record_saved_us(((len / 128) as u64).max(1));
+                Hle64Action::Return(len as u64)
+            }
+            Win11TrapKind::RtlComputeCrc32 => {
+                // ULONG RtlComputeCrc32(ULONG PartialCrc, const VOID *Buffer, ULONG Length)
+                let Some(partial_crc) = ctx.read_arg_u32(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(buf_va) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(len_u32) = ctx.read_arg_u32(2) else {
+                    return Hle64Action::Decline;
+                };
+                let len = len_u32 as usize;
+                if len == 0 {
+                    return Hle64Action::Return(partial_crc as u64);
+                }
+                if len > MAX_BULK_OP_BYTES {
+                    return Hle64Action::Decline;
+                }
+                let Some(data) = ctx.read_bytes(buf_va, len) else {
+                    return Hle64Action::Decline;
+                };
+                let crc = rtl_compute_crc32(partial_crc, &data);
+                ctx.record_saved_us(((len / 128) as u64).max(2));
+                Hle64Action::Return(crc as u64)
+            }
+            Win11TrapKind::GetTickCount => {
+                self.tick_count_ms = self.tick_count_ms.wrapping_add(self.tick_step_ms);
+                ctx.record_saved_us(1);
+                Hle64Action::Return((self.tick_count_ms as u32) as u64)
+            }
+            Win11TrapKind::GetTickCount64 => {
+                self.tick_count_ms = self.tick_count_ms.wrapping_add(self.tick_step_ms);
+                ctx.record_saved_us(1);
+                Hle64Action::Return(self.tick_count_ms)
+            }
+            Win11TrapKind::QueryPerformanceFrequency => {
+                let Some(freq_ptr) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                if freq_ptr == 0 || !ctx.write_u64(freq_ptr, self.qpc_frequency_hz) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(1)
             }
         }
     }
@@ -1688,5 +2429,412 @@ mod tests {
 
         assert!(bridge.uninstall_trap(&mut ram, trap_va));
         assert!(!bridge.is_active());
+    }
+
+    #[test]
+    fn auto_discovers_and_patches_microsoft_pe64_modules() {
+        let mut ram = FlatRam64::new(0x50_0000);
+        let mut pt = PtBuilder::new(0x1_0000);
+
+        // Map ntoskrnl.exe on a 2 MiB large page (typical Windows x64 kernel mapping).
+        let ntos_va = 0xFFFF_F800_0400_0000u64;
+        pt.map_2m(&mut ram, ntos_va, 0x20_0000, PTE_PRESENT | PTE_WRITABLE);
+
+        // Map user-mode DLLs and an unrelated third-party DLL on 4 KiB pages.
+        let ntdll_va = 0x0000_7FF9_1000_0000u64;
+        let kernel32_va = 0x0000_7FF9_2000_0000u64;
+        let msvcrt_va = 0x0000_7FF9_3000_0000u64;
+        let win32k_va = 0xFFFF_F960_0010_0000u64;
+        let thirdparty_va = 0x0000_7FF9_4000_0000u64;
+        for (va_base, pa_base) in [
+            (ntdll_va, 0x10_0000u64),
+            (kernel32_va, 0x11_0000u64),
+            (msvcrt_va, 0x12_0000u64),
+            (win32k_va, 0x13_0000u64),
+            (thirdparty_va, 0x14_0000u64),
+        ] {
+            for i in 0..4u64 {
+                pt.map_4k(
+                    &mut ram,
+                    va_base + i * 0x1000,
+                    pa_base + i * 0x1000,
+                    PTE_PRESENT | PTE_WRITABLE | PTE_USER,
+                );
+            }
+        }
+
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            ntos_va,
+            "ntoskrnl.exe",
+            &[
+                ("KeStallExecutionProcessor", 0x1010, None),
+                ("memcpy", 0x1020, None),
+                ("RtlZeroMemory", 0x1030, None),
+            ],
+        );
+        // Set OptionalHeader.ImageBase on ntdll to test the direct-lookup fast path as well.
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            ntdll_va,
+            "ntdll.dll",
+            &[
+                ("RtlComputeCrc32", 0x1010, None),
+                ("RtlCompareMemory", 0x1020, None),
+                ("memset", 0x1030, None),
+            ],
+        );
+        assert!(write_va_u64(
+            &mut ram,
+            pt.cr3,
+            ntdll_va + 0x80 + 24 + 24,
+            ntdll_va,
+            TranslateOptions64::default(),
+        ));
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            kernel32_va,
+            "kernel32.dll",
+            &[
+                ("GetTickCount", 0x1010, None),
+                ("GetTickCount64", 0x1020, None),
+                ("QueryPerformanceFrequency", 0x1030, None),
+            ],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            msvcrt_va,
+            "msvcrt.dll",
+            &[("strlen", 0x1010, None), ("wcslen", 0x1020, None)],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            win32k_va,
+            "win32k.sys",
+            &[("memcmp", 0x1010, None)],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            thirdparty_va,
+            "thirdparty.dll",
+            &[("memcpy", 0x1010, None)],
+        );
+
+        let mut bridge = Hle64Bridge::new();
+        let patched = bridge.auto_discover_and_patch(&mut ram, pt.cr3);
+        assert_eq!(patched, 12);
+        assert_eq!(bridge.active_trap_count(), 12);
+
+        // Verify supported modules were patched with UD2.
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, ntos_va + 0x1010, 2, TranslateOptions64::default()).unwrap(),
+            TRAP_OPCODE_UD2
+        );
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, ntdll_va + 0x1010, 2, TranslateOptions64::default()).unwrap(),
+            TRAP_OPCODE_UD2
+        );
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, kernel32_va + 0x1020, 2, TranslateOptions64::default()).unwrap(),
+            TRAP_OPCODE_UD2
+        );
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, msvcrt_va + 0x1010, 2, TranslateOptions64::default()).unwrap(),
+            TRAP_OPCODE_UD2
+        );
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, win32k_va + 0x1010, 2, TranslateOptions64::default()).unwrap(),
+            TRAP_OPCODE_UD2
+        );
+
+        // Verify unrelated third-party DLL was NOT patched.
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, thirdparty_va + 0x1010, 2, TranslateOptions64::default()).unwrap(),
+            vec![0x48, 0x83]
+        );
+
+        // Calling auto_discover_and_patch again is idempotent (0 new patches).
+        assert_eq!(bridge.auto_discover_and_patch(&mut ram, pt.cr3), 0);
+    }
+
+    #[test]
+    fn executes_x64_memory_string_crc_and_tick_traps() {
+        let mut ram = FlatRam64::new(0x40_0000);
+        let mut pt = PtBuilder::new(0x1_0000);
+
+        let stack_va = 0x0000_0000_0010_0000u64;
+        let buf_va = 0x0000_0000_0020_0000u64;
+        pt.map_4k(&mut ram, stack_va, 0x5_0000, PTE_PRESENT | PTE_WRITABLE | PTE_USER);
+        // Map 3 contiguous virtual pages for buffer tests (including cross-page strlen/wcslen).
+        for i in 0..3u64 {
+            pt.map_4k(
+                &mut ram,
+                buf_va + i * 0x1000,
+                0x6_0000 + i * 0x1000,
+                PTE_PRESENT | PTE_WRITABLE | PTE_USER,
+            );
+        }
+
+        let ntdll_va = 0x0000_7FF9_1000_0000u64;
+        let kernel32_va = 0x0000_7FF9_2000_0000u64;
+        let ntos_va = 0xFFFF_F800_0100_0000u64;
+        for (va_base, pa_base) in [
+            (ntdll_va, 0x10_0000u64),
+            (kernel32_va, 0x11_0000u64),
+            (ntos_va, 0x12_0000u64),
+        ] {
+            for i in 0..4u64 {
+                pt.map_4k(
+                    &mut ram,
+                    va_base + i * 0x1000,
+                    pa_base + i * 0x1000,
+                    PTE_PRESENT | PTE_WRITABLE | PTE_USER,
+                );
+            }
+        }
+
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            ntdll_va,
+            "ntdll.dll",
+            &[
+                ("memcpy", 0x1010, None),
+                ("memmove", 0x1020, None),
+                ("memset", 0x1030, None),
+                ("RtlFillMemory", 0x1040, None),
+                ("RtlZeroMemory", 0x1050, None),
+                ("memcmp", 0x1060, None),
+                ("RtlCompareMemory", 0x1070, None),
+                ("strlen", 0x1080, None),
+                ("wcslen", 0x1090, None),
+                ("RtlComputeCrc32", 0x10A0, None),
+            ],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            kernel32_va,
+            "kernel32.dll",
+            &[
+                ("GetTickCount", 0x1010, None),
+                ("GetTickCount64", 0x1020, None),
+                ("QueryPerformanceFrequency", 0x1030, None),
+            ],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            ntos_va,
+            "ntoskrnl.exe",
+            &[("KeStallExecutionProcessor", 0x1010, None)],
+        );
+
+        let mut bridge = Hle64Bridge::new();
+        assert_eq!(bridge.auto_discover_and_patch(&mut ram, pt.cr3), 14);
+
+        let mut cpu = MockCpu64 {
+            cr3: pt.cr3,
+            cpl: 3,
+            ..Default::default()
+        };
+        let rsp = stack_va + 0x800;
+        let ret_rip = 0x0000_7FF7_1234_5678u64;
+
+        // 1. memcpy(dst, src, len)
+        let src_va = buf_va + 0x100;
+        let dst_va = buf_va + 0x200;
+        assert!(write_va_bytes(&mut ram, pt.cr3, src_va, b"hello-vibeos-x64", TranslateOptions64::default()));
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x1010, ret_rip, rsp, &[dst_va, src_va, 16]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), dst_va);
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, dst_va, 16, TranslateOptions64::default()).unwrap(),
+            b"hello-vibeos-x64"
+        );
+
+        // 2. memmove overlapping forward (dst = src + 4)
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x1020, ret_rip, rsp, &[dst_va + 4, dst_va, 8]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), dst_va + 4);
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, dst_va, 12, TranslateOptions64::default()).unwrap(),
+            b"hellhello-vi"
+        );
+
+        // 3. memset(dst, 0xAB, 12)
+        let fill_va = buf_va + 0x300;
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x1030, ret_rip, rsp, &[fill_va, 0xAB, 12]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), fill_va);
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, fill_va, 12, TranslateOptions64::default()).unwrap(),
+            vec![0xABu8; 12]
+        );
+
+        // 4. RtlFillMemory(dst, count=8, fill=0x5C) -- note Windows (dst, len, fill) arg order!
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x1040, ret_rip, rsp, &[fill_va, 8, 0x5C]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, fill_va, 12, TranslateOptions64::default()).unwrap(),
+            vec![0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0xAB, 0xAB, 0xAB, 0xAB]
+        );
+
+        // 5. RtlZeroMemory(dst, 12)
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x1050, ret_rip, rsp, &[fill_va, 12]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, fill_va, 12, TranslateOptions64::default()).unwrap(),
+            vec![0u8; 12]
+        );
+
+        // 6. memcmp & RtlCompareMemory
+        let cmp_a = buf_va + 0x400;
+        let cmp_b = buf_va + 0x420;
+        assert!(write_va_bytes(&mut ram, pt.cr3, cmp_a, b"abcdef", TranslateOptions64::default()));
+        assert!(write_va_bytes(&mut ram, pt.cr3, cmp_b, b"abcxyz", TranslateOptions64::default()));
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x1060, ret_rip, rsp, &[cmp_a, cmp_b, 3]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x1060, ret_rip, rsp, &[cmp_a, cmp_b, 6]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert!((cpu.get_reg(Reg64::Rax) as i64) < 0);
+
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x1070, ret_rip, rsp, &[cmp_a, cmp_b, 6]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 3);
+
+        // 7. strlen across a 4 KiB page boundary
+        let str_va = buf_va + 0x0FF8;
+        assert!(write_va_bytes(&mut ram, pt.cr3, str_va, b"cross-page-string\0", TranslateOptions64::default()));
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x1080, ret_rip, rsp, &[str_va]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 17);
+
+        // 8. wcslen across a 4 KiB page boundary (UTF-16LE)
+        let wstr_va = buf_va + 0x1FFA;
+        let mut wide = Vec::new();
+        for ch in "Win11x64".encode_utf16() {
+            wide.extend_from_slice(&ch.to_le_bytes());
+        }
+        wide.extend_from_slice(&0u16.to_le_bytes());
+        assert!(write_va_bytes(&mut ram, pt.cr3, wstr_va, &wide, TranslateOptions64::default()));
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x1090, ret_rip, rsp, &[wstr_va]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 8);
+
+        // 9. RtlComputeCrc32 standard vector ("123456789" -> 0xCBF43926) and incremental partial CRC
+        let crc_va = buf_va + 0x500;
+        assert!(write_va_bytes(&mut ram, pt.cr3, crc_va, b"123456789", TranslateOptions64::default()));
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x10A0, ret_rip, rsp, &[0, crc_va, 9]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0xCBF4_3926);
+
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x10A0, ret_rip, rsp, &[0, crc_va, 4]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        let partial = cpu.get_reg(Reg64::Rax);
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x10A0, ret_rip, rsp, &[partial, crc_va + 4, 5]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0xCBF4_3926);
+
+        // 10. GetTickCount, GetTickCount64, QueryPerformanceFrequency
+        setup_call(&mut cpu, &mut ram, kernel32_va + 0x1010, ret_rip, rsp, &[]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        let t1 = cpu.get_reg(Reg64::Rax);
+
+        setup_call(&mut cpu, &mut ram, kernel32_va + 0x1020, ret_rip, rsp, &[]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        let t2 = cpu.get_reg(Reg64::Rax);
+        assert!(t2 > t1);
+
+        let freq_va = buf_va + 0x600;
+        setup_call(&mut cpu, &mut ram, kernel32_va + 0x1030, ret_rip, rsp, &[freq_va]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+        assert_eq!(read_va_u64(&ram, pt.cr3, freq_va), Some(DEFAULT_QPC_FREQUENCY_HZ));
+
+        // 11. KeStallExecutionProcessor at CPL 0 -> fast no-op
+        cpu.cpl = 0;
+        setup_call(&mut cpu, &mut ram, ntos_va + 0x1010, ret_rip, rsp, &[2500]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_rip(), ret_rip);
+        assert_eq!(
+            bridge.telemetry().per_trap["ntoskrnl.exe!KeStallExecutionProcessor"].saved_us,
+            2500
+        );
+    }
+
+    #[test]
+    fn unpatch_and_repatch_roundtrip_preserves_clean_ram_and_traps() {
+        let mut ram = FlatRam64::new(0x30_0000);
+        let mut pt = PtBuilder::new(0x1_0000);
+
+        let ntdll_va = 0x0000_7FF9_1000_0000u64;
+        let stack_va = 0x0000_0000_0010_0000u64;
+        pt.map_4k(&mut ram, stack_va, 0x5_0000, PTE_PRESENT | PTE_WRITABLE | PTE_USER);
+        for i in 0..4u64 {
+            pt.map_4k(
+                &mut ram,
+                ntdll_va + i * 0x1000,
+                0x10_0000 + i * 0x1000,
+                PTE_PRESENT | PTE_WRITABLE | PTE_USER,
+            );
+        }
+
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            ntdll_va,
+            "ntdll.dll",
+            &[("memcpy", 0x1010, None), ("memset", 0x1020, None)],
+        );
+        let clean_ram_before = ram.ram.clone();
+
+        let mut bridge = Hle64Bridge::new();
+        assert_eq!(bridge.auto_discover_and_patch(&mut ram, pt.cr3), 2);
+        assert_ne!(ram.ram, clean_ram_before);
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, ntdll_va + 0x1010, 2, TranslateOptions64::default()).unwrap(),
+            TRAP_OPCODE_UD2
+        );
+
+        // Unpatch for clean snapshot save: RAM matches pre-patch bytes byte-for-byte.
+        bridge.unpatch_all_into(&mut ram);
+        assert_eq!(ram.ram, clean_ram_before);
+        assert!(bridge.is_active());
+        assert_eq!(bridge.active_trap_count(), 2);
+
+        // Repatch after snapshot save: trap opcodes are back and traps still dispatch.
+        bridge.repatch_all_into(&mut ram);
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, ntdll_va + 0x1010, 2, TranslateOptions64::default()).unwrap(),
+            TRAP_OPCODE_UD2
+        );
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, ntdll_va + 0x1020, 2, TranslateOptions64::default()).unwrap(),
+            TRAP_OPCODE_UD2
+        );
+
+        let mut cpu = MockCpu64 {
+            cr3: pt.cr3,
+            cpl: 3,
+            ..Default::default()
+        };
+        let rsp = stack_va + 0x800;
+        let ret_rip = 0x0000_7FF7_9999_0000u64;
+        setup_call(&mut cpu, &mut ram, ntdll_va + 0x1020, ret_rip, rsp, &[stack_va + 0x100, 0x42, 8]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_rip(), ret_rip);
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, stack_va + 0x100, 8, TranslateOptions64::default()).unwrap(),
+            vec![0x42u8; 8]
+        );
     }
 }
