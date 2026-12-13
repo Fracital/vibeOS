@@ -3,6 +3,8 @@
 //! BAR2 MMIO block (EDID and DISPI registers), the 8 bpp palette and the RGBA renderer for
 //! 8/15/16/24/32 bpp.
 
+use std::collections::HashMap;
+
 use base64::Engine;
 use serde_json::{Value, json};
 
@@ -12,6 +14,28 @@ pub const LFB_BASE_DEFAULT: u32 = 0xE000_0000;
 pub const MMIO_BASE_DEFAULT: u32 = 0xFEBD_0000;
 /// QEMU stdvga BAR2: EDID at 0x000, DISPI registers at 0x500, extended register at 0x600.
 pub const MMIO_SIZE: u32 = 0x1000;
+
+/// Maximum contiguous flat VRAM buffer on native targets (256 MiB, fits cleanly in the
+/// 32-bit PCI LFB window `[0xE000_0000 .. 0xF000_0000)` without colliding with BAR2/APIC).
+pub const MAX_FLAT_VRAM_NATIVE: usize = 256 * 1024 * 1024;
+/// Maximum contiguous flat VRAM buffer on wasm32 targets (32 MiB).
+pub const MAX_FLAT_VRAM_WASM: usize = 32 * 1024 * 1024;
+/// Granularity of lazily allocated sparse VRAM chunks above the flat buffer (4 MiB).
+pub const VRAM_CHUNK_SIZE: usize = 4 * 1024 * 1024;
+/// Maximum logical VRAM size supported (8 GiB = 8192 MiB).
+pub const MAX_VRAM_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+#[inline]
+pub fn default_flat_vram_cap() -> usize {
+	#[cfg(target_arch = "wasm32")]
+	{
+		MAX_FLAT_VRAM_WASM
+	}
+	#[cfg(not(target_arch = "wasm32"))]
+	{
+		MAX_FLAT_VRAM_NATIVE
+	}
+}
 
 pub const DISPI_INDEX_PORT: u16 = 0x01CE;
 pub const DISPI_DATA_PORT: u16 = 0x01CF;
@@ -228,6 +252,10 @@ pub struct HwCursor {
 
 pub struct Svga {
 	pub vram: Vec<u8>,
+	/// Logical configured VRAM size in bytes (may exceed `vram.len()` up to `MAX_VRAM_BYTES`,
+	/// with bytes above `vram.len()` allocated lazily in 4 MiB sparse chunks).
+	pub configured_vram_bytes: u64,
+	sparse_vram: HashMap<u64, Box<[u8]>>,
 	pub lfb_base: u32,
 	/// Base of the 4 KiB BAR2 block (EDID and DISPI registers).
 	pub mmio_base: u32,
@@ -274,9 +302,20 @@ pub struct Svga {
 
 impl Svga {
 	pub fn new(vram_bytes: usize) -> Svga {
+		Self::with_vram_bytes(vram_bytes as u64)
+	}
+
+	/// Creates an SVGA adapter with `vram_bytes` of logical VRAM (up to `MAX_VRAM_BYTES`).
+	/// Bytes up to the platform flat cap use demand-paged zeroed memory; bytes beyond the
+	/// flat cap are backed by sparse 4 MiB chunks allocated strictly on first non-zero write.
+	pub fn with_vram_bytes(vram_bytes: u64) -> Svga {
+		let total = vram_bytes.clamp(64 * 1024, MAX_VRAM_BYTES);
+		let flat_len = total.min(default_flat_vram_cap() as u64) as usize;
 		let palette = default_palette();
 		let mut s = Svga {
-			vram: vec![0; vram_bytes],
+			vram: vec![0; flat_len],
+			configured_vram_bytes: total,
+			sparse_vram: HashMap::new(),
 			lfb_base: LFB_BASE_DEFAULT,
 			mmio_base: MMIO_BASE_DEFAULT,
 			hw_cursor: HwCursor::default(),
@@ -404,16 +443,82 @@ impl Svga {
 		self.bank as usize * 65536
 	}
 
+	/// Logical configured VRAM size in bytes (flat + sparse backing).
+	#[inline]
+	pub fn vram_size(&self) -> u64 {
+		self.configured_vram_bytes.max(self.vram.len() as u64)
+	}
+
+	/// Number of 4 MiB sparse VRAM chunks currently allocated above the flat buffer.
+	#[inline]
+	pub fn allocated_sparse_vram_chunks(&self) -> usize {
+		self.sparse_vram.len()
+	}
+
+	fn read_sparse(&self, off: u64, out: &mut [u8]) {
+		let mut pos = 0usize;
+		let mut addr = off;
+		while pos < out.len() {
+			let chunk_idx = addr / VRAM_CHUNK_SIZE as u64;
+			let chunk_off = (addr % VRAM_CHUNK_SIZE as u64) as usize;
+			let take = (VRAM_CHUNK_SIZE - chunk_off).min(out.len() - pos);
+			if let Some(chunk) = self.sparse_vram.get(&chunk_idx) {
+				out[pos..pos + take].copy_from_slice(&chunk[chunk_off..chunk_off + take]);
+			} else {
+				out[pos..pos + take].fill(0);
+			}
+			pos += take;
+			addr += take as u64;
+		}
+	}
+
+	fn write_sparse(&mut self, off: u64, data: &[u8]) {
+		let mut pos = 0usize;
+		let mut addr = off;
+		while pos < data.len() {
+			let chunk_idx = addr / VRAM_CHUNK_SIZE as u64;
+			let chunk_off = (addr % VRAM_CHUNK_SIZE as u64) as usize;
+			let take = (VRAM_CHUNK_SIZE - chunk_off).min(data.len() - pos);
+			let slice = &data[pos..pos + take];
+			if let Some(chunk) = self.sparse_vram.get_mut(&chunk_idx) {
+				chunk[chunk_off..chunk_off + take].copy_from_slice(slice);
+			} else if slice.iter().any(|&b| b != 0) {
+				let mut buf = Vec::new();
+				if buf.try_reserve_exact(VRAM_CHUNK_SIZE).is_err() {
+					return;
+				}
+				buf.resize(VRAM_CHUNK_SIZE, 0);
+				buf[chunk_off..chunk_off + take].copy_from_slice(slice);
+				self.sparse_vram.insert(chunk_idx, buf.into_boxed_slice());
+			}
+			pos += take;
+			addr += take as u64;
+		}
+	}
+
 	pub fn read_banked(&mut self, off: u32) -> u8 {
-		let a = self.bank_offset() + (off & 0xFFFF) as usize;
-		self.vram.get(a).copied().unwrap_or(0xFF)
+		let a = (self.bank as u64) * 65536 + (off & 0xFFFF) as u64;
+		if a < self.vram.len() as u64 {
+			return self.vram[a as usize];
+		}
+		if a < self.vram_size() {
+			let mut b = [0u8; 1];
+			self.read_sparse(a, &mut b);
+			return b[0];
+		}
+		0xFF
 	}
 
 	pub fn write_banked(&mut self, off: u32, v: u8) {
-		let a = self.bank_offset() + (off & 0xFFFF) as usize;
-		if a < self.vram.len() && self.vram[a] != v {
-			self.vram[a] = v;
-			self.mark_dirty_range(a, 1);
+		let a = (self.bank as u64) * 65536 + (off & 0xFFFF) as u64;
+		if a < self.vram.len() as u64 {
+			let idx = a as usize;
+			if self.vram[idx] != v {
+				self.vram[idx] = v;
+				self.mark_dirty_range(idx, 1);
+			}
+		} else if a < self.vram_size() {
+			self.write_sparse(a, &[v]);
 		}
 	}
 
@@ -530,7 +635,7 @@ impl Svga {
 			DISPI_INDEX_VIRT_HEIGHT => self.virt_height as u16,
 			DISPI_INDEX_X_OFFSET => self.x_offset as u16,
 			DISPI_INDEX_Y_OFFSET => self.y_offset as u16,
-			DISPI_INDEX_VIDEO_MEMORY_64K => (self.vram.len() / 65536) as u16,
+			DISPI_INDEX_VIDEO_MEMORY_64K => (self.vram_size() / 65536).min(u16::MAX as u64) as u16,
 			DISPI_INDEX_CURRENT_VBE_MODE => self.current_vbe_mode,
 			DISPI_INDEX_LFB_LO => self.lfb_base as u16,
 			DISPI_INDEX_LFB_HI => (self.lfb_base >> 16) as u16,
@@ -585,7 +690,7 @@ impl Svga {
 				}
 			}
 			DISPI_INDEX_BANK => {
-				let banks = (self.vram.len() / 65536).max(1) as u32;
+				let banks = (self.vram_size() / 65536).max(1).min(u32::MAX as u64) as u32;
 				self.bank = v32 % banks;
 			}
 			DISPI_INDEX_VIRT_WIDTH => {
@@ -737,23 +842,61 @@ impl Svga {
 
 	/// LFB read at `off`. An access that runs past VRAM reads all 0xFF, as svga.ts does.
 	pub fn lfb_read(&mut self, off: u32, buf: &mut [u8]) {
-		let o = off as usize;
-		match self.vram.get(o..o + buf.len()) {
-			Some(src) => buf.copy_from_slice(src),
-			None => buf.fill(0xFF),
+		let o = off as u64;
+		let Some(end) = o.checked_add(buf.len() as u64) else {
+			buf.fill(0xFF);
+			return;
+		};
+		let flat_len = self.vram.len() as u64;
+		if end <= flat_len {
+			let s = o as usize;
+			buf.copy_from_slice(&self.vram[s..s + buf.len()]);
+			return;
 		}
+		if end > self.vram_size() {
+			buf.fill(0xFF);
+			return;
+		}
+		if o >= flat_len {
+			self.read_sparse(o, buf);
+			return;
+		}
+		let flat_part = (flat_len - o) as usize;
+		buf[..flat_part].copy_from_slice(&self.vram[o as usize..]);
+		self.read_sparse(flat_len, &mut buf[flat_part..]);
 	}
 
 	/// LFB write at `off`. An access that runs past VRAM is dropped, as svga.ts does.
 	pub fn lfb_write(&mut self, off: u32, data: &[u8]) {
-		let o = off as usize;
-		let Some(dst) = self.vram.get_mut(o..o + data.len()) else {
+		let o = off as u64;
+		let Some(end) = o.checked_add(data.len() as u64) else {
 			return;
 		};
-		if dst != data {
-			dst.copy_from_slice(data);
-			self.mark_dirty_range(o, data.len());
+		let flat_len = self.vram.len() as u64;
+		if end <= flat_len {
+			let s = o as usize;
+			let dst = &mut self.vram[s..s + data.len()];
+			if dst != data {
+				dst.copy_from_slice(data);
+				self.mark_dirty_range(s, data.len());
+			}
+			return;
 		}
+		if end > self.vram_size() {
+			return;
+		}
+		if o >= flat_len {
+			self.write_sparse(o, data);
+			return;
+		}
+		let flat_part = (flat_len - o) as usize;
+		let s = o as usize;
+		let dst = &mut self.vram[s..];
+		if dst != &data[..flat_part] {
+			dst.copy_from_slice(&data[..flat_part]);
+			self.mark_dirty_range(s, flat_part);
+		}
+		self.write_sparse(flat_len, &data[flat_part..]);
 	}
 
 	pub fn set_palette_entry(&mut self, i: u8, r: u8, g: u8, b: u8) {

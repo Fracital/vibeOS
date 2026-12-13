@@ -15,7 +15,7 @@ export type NativeEngine = 'native' | 'rust' | 'ts';
 
 interface VmEvent {
 	vmId: string;
-	type: 'ready' | 'size' | 'stats' | 'error' | 'stopped' | 'progress' | 'disk' | 'net' | 'engine';
+	type: 'ready' | 'size' | 'stats' | 'error' | 'stopped' | 'progress' | 'disk' | 'net' | 'engine' | 'cursor';
 	width?: number;
 	height?: number;
 	graphical?: boolean;
@@ -31,6 +31,7 @@ interface VmEvent {
 	kind?: 'read' | 'write';
 	dir?: 'tx' | 'rx';
 	engine?: NativeEngine;
+	cursor?: string;
 	diskReads?: number;
 	diskWrites?: number;
 }
@@ -66,6 +67,9 @@ export class NativeVmSession implements VmSession {
 	private audioMuted = false;
 	private cableConnected = true;
 	private buttons = 0;
+	private lastGuestX = 0;
+	private lastGuestY = 0;
+	private guestCursor = 'default';
 	private instructions = 0;
 	private frames = 0;
 	private hostFps = 0;
@@ -134,6 +138,7 @@ export class NativeVmSession implements VmSession {
 		canvas.height = this.height;
 		this.canvas = canvas;
 		native?.bindSurface(canvas, this.surfaceName());
+		this.applyGuestCursor(this.guestCursor);
 		const text = container.querySelector<HTMLElement>('.vibebox-text-screen');
 		if (text) text.hidden = true;
 
@@ -174,25 +179,51 @@ export class NativeVmSession implements VmSession {
 			if (this.buttons !== 0) {
 				this.buttons = 0;
 				if (this.running && !this.paused) {
-					host('vm.mouse', { vmId: this.vmId, x: 0, y: 0, buttons: 0 });
+					host('vm.mouse', { vmId: this.vmId, x: this.lastGuestX, y: this.lastGuestY, buttons: 0 });
 				}
 			}
 		};
 		const guestXY = (ev: MouseEvent): { x: number; y: number } | null => {
-			if (!this.canvas) return null;
+			if (!this.canvas || this.width <= 0 || this.height <= 0) return null;
 			const rect = this.canvas.getBoundingClientRect();
 			if (rect.width <= 0 || rect.height <= 0) return null;
-			const x = ((ev.clientX - rect.left) * this.width) / rect.width;
-			const y = ((ev.clientY - rect.top) * this.height) / rect.height;
-			return { x: Math.max(0, Math.min(this.width - 1, Math.round(x))), y: Math.max(0, Math.min(this.height - 1, Math.round(y))) };
+			let imgLeft = rect.left;
+			let imgTop = rect.top;
+			let imgW = rect.width;
+			let imgH = rect.height;
+			const fit = this.canvas.style.objectFit || (typeof getComputedStyle === 'function' ? getComputedStyle(this.canvas).objectFit : '');
+			if (fit !== 'fill') {
+				const scale = Math.min(rect.width / this.width, rect.height / this.height);
+				if (scale > 0) {
+					imgW = this.width * scale;
+					imgH = this.height * scale;
+					imgLeft = rect.left + (rect.width - imgW) * 0.5;
+					imgTop = rect.top + (rect.height - imgH) * 0.5;
+				}
+			}
+			const x = Math.floor(((ev.clientX - imgLeft) * this.width) / imgW);
+			const y = Math.floor(((ev.clientY - imgTop) * this.height) / imgH);
+			return {
+				x: Math.max(0, Math.min(this.width - 1, x)),
+				y: Math.max(0, Math.min(this.height - 1, y)),
+			};
 		};
 		const live = (): boolean => this.mouseEnabled && this.running && !this.paused;
 		const bit = (b: number): number => (b === 0 ? 1 : b === 2 ? 2 : b === 1 ? 4 : 0);
 		const sendMouse = (ev: MouseEvent): void => {
 			const p = guestXY(ev);
-			if (p) host('vm.mouse', { vmId: this.vmId, x: p.x, y: p.y, buttons: this.buttons });
+			if (p) {
+				this.lastGuestX = p.x;
+				this.lastGuestY = p.y;
+				host('vm.mouse', { vmId: this.vmId, x: p.x, y: p.y, buttons: this.buttons });
+			}
 		};
 		const onMove = (ev: MouseEvent): void => {
+			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
+			if (live()) sendMouse(ev);
+		};
+		const onWindowMove = (ev: MouseEvent): void => {
+			if (this.buttons === 0 || ev.target === this.canvas) return;
 			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
 			if (live()) sendMouse(ev);
 		};
@@ -219,7 +250,9 @@ export class NativeVmSession implements VmSession {
 		window.addEventListener('keydown', keydown, true);
 		window.addEventListener('keyup', keyup, true);
 		window.addEventListener('blur', onBlur);
+		canvas.addEventListener('mouseenter', onMove);
 		canvas.addEventListener('mousemove', onMove);
+		window.addEventListener('mousemove', onWindowMove);
 		canvas.addEventListener('mousedown', onDown);
 		window.addEventListener('mouseup', onUp);
 		canvas.addEventListener('wheel', onWheel as EventListener);
@@ -228,12 +261,27 @@ export class NativeVmSession implements VmSession {
 			window.removeEventListener('keydown', keydown, true);
 			window.removeEventListener('keyup', keyup, true);
 			window.removeEventListener('blur', onBlur);
+			canvas?.removeEventListener('mouseenter', onMove);
 			canvas?.removeEventListener('mousemove', onMove);
+			window.removeEventListener('mousemove', onWindowMove);
 			canvas?.removeEventListener('mousedown', onDown);
 			window.removeEventListener('mouseup', onUp);
 			canvas?.removeEventListener('wheel', onWheel as EventListener);
 			canvas?.removeEventListener('contextmenu', onContext);
 		});
+	}
+
+	private applyGuestCursor(name: string | undefined): void {
+		const raw = (name ?? '').trim();
+		const css = !raw || raw === 'auto' || raw === 'none' ? 'default' : raw;
+		this.guestCursor = css;
+		if (this.canvas) {
+			this.canvas.style.cursor = css;
+		}
+		if (this.container) {
+			this.container.classList.remove('vibebox-guest-cursor-active', 'cursor-hidden');
+			this.container.style.cursor = css;
+		}
 	}
 
 	onEvent(ev: VmEvent): void {
@@ -273,6 +321,9 @@ export class NativeVmSession implements VmSession {
 				break;
 			case 'engine':
 				if (ev.engine) this.nativeEngine = ev.engine;
+				break;
+			case 'cursor':
+				this.applyGuestCursor(ev.cursor);
 				break;
 			case 'error':
 				cb.onError?.(ev.message ?? 'the machine stopped with an error');
@@ -409,7 +460,7 @@ export class NativeVmSession implements VmSession {
 	}
 
 	getInstance(): unknown {
-		return null;
+		return this.vmId ? { id: this.vmId, running: this.running } : null;
 	}
 
 	isRunning(): boolean {

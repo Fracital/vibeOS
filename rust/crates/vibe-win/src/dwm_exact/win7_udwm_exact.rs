@@ -932,8 +932,9 @@ pub fn render_win7_drop_shadow(out: &mut Surface, metrics: &Win7FrameMetrics, ac
 
     let w_f = win.w as f32;
     let h_f = win.h as f32;
-    let r_top = metrics.corner_radius_top as f32;
-    let r_bot = metrics.corner_radius_bottom as f32;
+    let max_r = (w_f * 0.5).min(h_f * 0.5);
+    let r_top = (metrics.corner_radius_top as f32).min(max_r);
+    let r_bot = (metrics.corner_radius_bottom as f32).min(max_r);
     let inv_r = 1.0 / (radius as f32);
 
     for y in shadow_bounds.y..shadow_bounds.bottom() {
@@ -1044,9 +1045,241 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
     }
 }
 
+/// Alpha-blend a single RGBA8 pixel onto a raw RGBA8 framebuffer slice.
+#[inline]
+fn blend_rgba8_fb(fb: &mut [u8], fb_w: u32, fb_h: u32, x: i32, y: i32, src: Rgba8) {
+    if src.a == 0 || x < 0 || y < 0 || x >= fb_w as i32 || y >= fb_h as i32 {
+        return;
+    }
+    let idx = ((y as usize) * (fb_w as usize) + (x as usize)) * 4;
+    if idx + 3 >= fb.len() {
+        return;
+    }
+    if src.a == 255 {
+        fb[idx] = src.r;
+        fb[idx + 1] = src.g;
+        fb[idx + 2] = src.b;
+        fb[idx + 3] = 255;
+        return;
+    }
+    let a = src.a as u32;
+    let inv = 255 - a;
+    fb[idx] = ((src.r as u32 * a + fb[idx] as u32 * inv + 127) / 255) as u8;
+    fb[idx + 1] = ((src.g as u32 * a + fb[idx + 1] as u32 * inv + 127) / 255) as u8;
+    fb[idx + 2] = ((src.b as u32 * a + fb[idx + 2] as u32 * inv + 127) / 255) as u8;
+    fb[idx + 3] = (a + (fb[idx + 3] as u32 * inv + 127) / 255).min(255) as u8;
+}
+
+/// Bilinear RGBA8 sprite sampler for smooth glow/sprite stretching.
+#[inline]
+fn sample_rgba32_bilinear(rgba: &[u8], w: u32, h: u32, fx: f32, fy: f32) -> Rgba8 {
+    let max_x = (w - 1) as f32;
+    let max_y = (h - 1) as f32;
+    let cx = fx.clamp(0.0, max_x);
+    let cy = fy.clamp(0.0, max_y);
+    let x0 = cx as u32;
+    let y0 = cy as u32;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = cx - x0 as f32;
+    let ty = cy - y0 as f32;
+    let w00 = (1.0 - tx) * (1.0 - ty);
+    let w10 = tx * (1.0 - ty);
+    let w01 = (1.0 - tx) * ty;
+    let w11 = tx * ty;
+
+    let stride = w as usize * 4;
+    let i00 = y0 as usize * stride + x0 as usize * 4;
+    let i10 = y0 as usize * stride + x1 as usize * 4;
+    let i01 = y1 as usize * stride + x0 as usize * 4;
+    let i11 = y1 as usize * stride + x1 as usize * 4;
+
+    let ch = |c: usize| -> u8 {
+        let v = rgba[i00 + c] as f32 * w00
+            + rgba[i10 + c] as f32 * w10
+            + rgba[i01 + c] as f32 * w01
+            + rgba[i11 + c] as f32 * w11;
+        (v + 0.5).clamp(0.0, 255.0) as u8
+    };
+    Rgba8::new(ch(0), ch(1), ch(2), ch(3))
+}
+
+/// Render the Windows 7 Aero titlebar text glow (`DrawThemeTextEx` `DTT_GLOWSIZE` /
+/// `aero.msstyles` `STREAM 971` Part 55 `52x40`) into an RGBA8 framebuffer, clipped to `clip`.
+///
+/// - When `glow_sprite` is provided (`STREAM 971` Part 55 `title_text_glow`), smoothly
+///   9-slices and bilinearly stretches it across `(text_x - 14, text_y - 10, text_w + 28, text_h + 20)`.
+/// - When `glow_sprite` is `None`, computes a smooth elliptical Gaussian radial cloud
+///   (`exp(-((dx/rx)^2 + (dy/ry)^2) * 2.5)`) with `rx = text_w/2 + 14`, `ry = text_h/2 + 10`,
+///   peak alpha `0.78` active / `0.45` inactive, tapering smoothly to `0` before the bounding
+///   box edge so no rectangular white square or hard edge ever appears.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_win7_title_glow_clipped(
+    fb: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    text_x: i32,
+    text_y: i32,
+    text_w: i32,
+    text_h: i32,
+    active: bool,
+    glow_sprite: Option<(&[u8], u32, u32)>,
+    clip: Rect,
+) {
+    if text_w <= 0 || text_h <= 0 || fb_w == 0 || fb_h == 0 {
+        return;
+    }
+    const PAD_X: i32 = 14;
+    const PAD_Y: i32 = 10;
+    let glow_rect = Rect::new(
+        text_x - PAD_X,
+        text_y - PAD_Y,
+        text_w + PAD_X * 2,
+        text_h + PAD_Y * 2,
+    );
+    let draw = glow_rect
+        .intersect(clip)
+        .clamp_to_bounds(fb_w, fb_h);
+    if draw.is_empty() {
+        return;
+    }
+
+    if let Some((rgba, sw, sh)) = glow_sprite {
+        let expected = (sw as usize)
+            .saturating_mul(sh as usize)
+            .saturating_mul(4);
+        if sw >= 2 && sh >= 2 && rgba.len() >= expected {
+            let ml = (PAD_X as u32).min(sw / 2);
+            let mr = (PAD_X as u32).min(sw.saturating_sub(ml));
+            let mt = (PAD_Y as u32).min(sh / 2);
+            let mb = (PAD_Y as u32).min(sh.saturating_sub(mt));
+
+            let dst_w = glow_rect.w.max(1) as f32;
+            let dst_h = glow_rect.h.max(1) as f32;
+            let d_ml = (ml as f32).min(dst_w * 0.5);
+            let d_mr = (mr as f32).min((dst_w - d_ml).max(0.0));
+            let d_mt = (mt as f32).min(dst_h * 0.5);
+            let d_mb = (mb as f32).min((dst_h - d_mt).max(0.0));
+
+            let src_mid_w = (sw.saturating_sub(ml + mr)).max(1) as f32;
+            let src_mid_h = (sh.saturating_sub(mt + mb)).max(1) as f32;
+            let dst_mid_w = (dst_w - d_ml - d_mr).max(1.0);
+            let dst_mid_h = (dst_h - d_mt - d_mb).max(1.0);
+            let alpha_scale = if active { 1.0f32 } else { 0.45f32 / 0.78f32 };
+
+            for y in draw.y..draw.bottom() {
+                let ly = (y - glow_rect.y) as f32 + 0.5;
+                let fy = if ly < d_mt {
+                    ly * (mt as f32 / d_mt.max(1.0))
+                } else if ly >= dst_h - d_mb {
+                    (sh as f32 - mb as f32) + (ly - (dst_h - d_mb)) * (mb as f32 / d_mb.max(1.0))
+                } else {
+                    mt as f32 + ((ly - d_mt) / dst_mid_h) * src_mid_h
+                } - 0.5;
+                for x in draw.x..draw.right() {
+                    let lx = (x - glow_rect.x) as f32 + 0.5;
+                    let fx = if lx < d_ml {
+                        lx * (ml as f32 / d_ml.max(1.0))
+                    } else if lx >= dst_w - d_mr {
+                        (sw as f32 - mr as f32) + (lx - (dst_w - d_mr)) * (mr as f32 / d_mr.max(1.0))
+                    } else {
+                        ml as f32 + ((lx - d_ml) / dst_mid_w) * src_mid_w
+                    } - 0.5;
+                    let mut px = sample_rgba32_bilinear(rgba, sw, sh, fx, fy);
+                    if px.a == 0 {
+                        continue;
+                    }
+                    px.a = (px.a as f32 * alpha_scale + 0.5).clamp(0.0, 255.0) as u8;
+                    if px.a > 0 {
+                        blend_rgba8_fb(fb, fb_w, fb_h, x, y, px);
+                    }
+                }
+            }
+            return;
+        }
+    }
+
+    // Smooth elliptical Gaussian radial cloud fallback.
+    // Subtracting the r=1 floor and multiplying by (1 - r^4) keeps both value and slope
+    // equal to 0 at the ellipse boundary (r = 1), eliminating any rectangular white box.
+    let cx = text_x as f32 + text_w as f32 * 0.5;
+    let cy = text_y as f32 + text_h as f32 * 0.5;
+    let rx = text_w as f32 * 0.5 + PAD_X as f32;
+    let ry = text_h as f32 * 0.5 + PAD_Y as f32;
+    let inv_rx = 1.0 / rx;
+    let inv_ry = 1.0 / ry;
+    let peak = if active { 0.78f32 } else { 0.45f32 };
+    let edge_floor = exp_neg_f32(-2.5);
+    let inv_span = 1.0 / (1.0 - edge_floor);
+
+    for y in draw.y..draw.bottom() {
+        let ny = ((y as f32 + 0.5) - cy) * inv_ry;
+        let ny2 = ny * ny;
+        if ny2 >= 1.0 {
+            continue;
+        }
+        for x in draw.x..draw.right() {
+            let nx = ((x as f32 + 0.5) - cx) * inv_rx;
+            let r2 = nx * nx + ny2;
+            if r2 >= 1.0 {
+                continue;
+            }
+            let g = exp_neg_f32(-2.5 * r2);
+            let norm_g = ((g - edge_floor) * inv_span).clamp(0.0, 1.0);
+            let falloff = norm_g * (1.0 - r2 * r2);
+            let alpha = (peak * falloff * 255.0 + 0.5) as u8;
+            if alpha > 0 {
+                blend_rgba8_fb(fb, fb_w, fb_h, x, y, Rgba8::new(255, 255, 255, alpha));
+            }
+        }
+    }
+}
+
+/// Render the Windows 7 Aero titlebar text glow into an RGBA8 framebuffer.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_win7_title_glow(
+    fb: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    text_x: i32,
+    text_y: i32,
+    text_w: i32,
+    text_h: i32,
+    active: bool,
+    glow_sprite: Option<(&[u8], u32, u32)>,
+) {
+    draw_win7_title_glow_clipped(
+        fb,
+        fb_w,
+        fb_h,
+        text_x,
+        text_y,
+        text_w,
+        text_h,
+        active,
+        glow_sprite,
+        Rect::new(0, 0, fb_w as i32, fb_h as i32),
+    );
+}
+
+/// Convenience alias for [`draw_win7_title_glow`] operating on an RGBA8 framebuffer.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_win7_title_glow_rgba(
+    fb: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    text_x: i32,
+    text_y: i32,
+    text_w: i32,
+    text_h: i32,
+    active: bool,
+    glow_sprite: Option<(&[u8], u32, u32)>,
+) {
+    draw_win7_title_glow(fb, fb_w, fb_h, text_x, text_y, text_w, text_h, active, glow_sprite);
+}
+
 /// Draw the Windows 7 caption title with `DrawThemeTextEx` `DTT_GLOWSIZE = 12`:
-/// a soft radial white translucent halo (`rgba(255, 255, 255, 0.72)`) computed
-/// from the actual text glyph centers behind crisp `#000000` 9pt caption text.
+/// a smooth elliptical Gaussian white halo behind crisp `#000000` 9pt caption text.
 fn draw_win7_caption_title_with_glow(
     out: &mut Surface,
     metrics: &Win7FrameMetrics,
@@ -1074,60 +1307,26 @@ fn draw_win7_caption_title_with_glow(
     }
     let text_w = (char_count as i32) * char_advance - 1;
 
-    // 1. Soft radial DTT_GLOWSIZE = 12 white halo behind the text core.
-    let glow_r = WIN7_DTT_GLOWSIZE;
-    let halo_rect = Rect::new(
-        text_x0 - glow_r,
-        (text_y0 - glow_r).max(metrics.bounds.y + 2),
-        text_w + glow_r * 2,
-        (7 + glow_r * 2).min(metrics.caption_height - 3),
-    )
-    .intersect(clip)
-    .intersect(Rect::new(
+    // 1. Smooth elliptical Gaussian white halo behind the text core, clipped to the caption band.
+    let caption_clip = Rect::new(
         metrics.bounds.x + 2,
         metrics.bounds.y + 2,
         (metrics.caption_capsule.x - metrics.bounds.x - 4).max(0),
-        metrics.caption_height - 3,
-    ));
-
-    let peak_halo = if active { 0.72f32 } else { 0.48f32 };
-    let inv_r = 1.0 / (glow_r as f32);
-    let cy_min = text_y0 as f32;
-    let cy_max = (text_y0 + 6) as f32;
-    let cx_min = text_x0 as f32;
-    let cx_max = (text_x0 + text_w - 1) as f32;
-
-    for y in halo_rect.y..halo_rect.bottom() {
-        let py = y as f32;
-        let dy = if py < cy_min {
-            cy_min - py
-        } else if py > cy_max {
-            py - cy_max
-        } else {
-            0.0
-        };
-        for x in halo_rect.x..halo_rect.right() {
-            let px = x as f32;
-            let dx = if px < cx_min {
-                cx_min - px
-            } else if px > cx_max {
-                px - cx_max
-            } else {
-                0.0
-            };
-            let dist = hypot_f32(dx, dy);
-            if dist >= glow_r as f32 {
-                continue;
-            }
-            // Smooth Gaussian-like radial falloff (exp(-3.2 * (d/R)^2)).
-            let norm = dist * inv_r;
-            let falloff = exp_neg_f32(-3.2 * norm * norm);
-            let alpha = (peak_halo * falloff * 255.0 + 0.5) as u8;
-            if alpha > 0 {
-                out.blend_pixel(x, y, Rgba8::new(255, 255, 255, alpha));
-            }
-        }
-    }
+        (metrics.caption_height - 3).max(0),
+    )
+    .intersect(clip);
+    draw_win7_title_glow_clipped(
+        &mut out.pixels,
+        out.width,
+        out.height,
+        text_x0,
+        text_y0,
+        text_w,
+        7,
+        active,
+        None,
+        caption_clip,
+    );
 
     // 2. Crisp #000000 caption text (slightly softened on inactive windows).
     let text_color = if active {
@@ -1469,8 +1668,9 @@ fn draw_win7_caption_capsule(
             }
 
             // Subtle 1px outer capsule hairline (rgba(0,0,0,0.42)) + inner glass specular
-            // rim + crisp 1px inter-button dividers.
-            let ring0 = sdf_ring_coverage(sdf, 0.0);
+            // rim + crisp 1px inter-button dividers. Skip top row ring0 so the capsule sits
+            // flush under the window's top outer border without doubling over y = bounds.y + 1.
+            let ring0 = if y == cap.y { 0.0 } else { sdf_ring_coverage(sdf, 0.0) };
             let ring1 = sdf_ring_coverage(sdf, 1.0);
             if ring0 > 0.0 {
                 out.blend_pixel(x, y, Rgba8::new(0, 0, 0, (ring0 * 107.0) as u8));
@@ -1553,8 +1753,9 @@ pub fn render_win7_udwm_window_with_sprites(
 
     let w_f = win.w as f32;
     let h_f = win.h as f32;
-    let r_top = metrics.corner_radius_top as f32;
-    let r_bot = metrics.corner_radius_bottom as f32;
+    let max_r = (w_f * 0.5).min(h_f * 0.5);
+    let r_top = (metrics.corner_radius_top as f32).min(max_r);
+    let r_bot = (metrics.corner_radius_bottom as f32).min(max_r);
 
     // Subtle real uDWM Aero frame edges (no chunky double-black border):
     // outer 1px dark edge: rgba(0, 0, 0, 0.42) active (107) / 0.27 inactive (68)
@@ -2055,6 +2256,128 @@ pub fn render_win7_taskbar_with_sprites(
 }
 
 // ---------------------------------------------------------------------------
+// 6. Pixel-Exact Windows 7 / 10 / 11 System Tray Chevron (`^` / `v`)
+// ---------------------------------------------------------------------------
+
+/// Default Windows 7 Aero Glass tray overflow chevron color (`#E8F0FA`).
+pub const WIN7_TRAY_CHEVRON_COLOR: u32 = 0x00E8_F0FA;
+/// Default Windows 10 / 11 dark taskbar tray overflow chevron color (`#FFFFFF`).
+pub const WIN10_DARK_TRAY_CHEVRON_COLOR: u32 = 0x00FF_FFFF;
+/// Default Windows 10 / 11 light taskbar tray overflow chevron color (`#000000`).
+pub const WIN10_LIGHT_TRAY_CHEVRON_COLOR: u32 = 0x0000_0000;
+
+/// Draw the pixel-exact Windows 7 / 10 / 11 7x4px 1px-thick crisp tray overflow chevron
+/// (`^` when `up == true`, `v` when `up == false`) centered at `(cx, cy)`.
+///
+/// - `color`: `0x00RRGGBB` (opaque) or `0xAARRGGBB`. Typical values: `#E8F0FA` on Win 7
+///   Aero Glass, `#FFFFFF` on Win 10/11 dark taskbar, `#000000` on Win 10/11 light taskbar.
+/// - `active_bg`: when `true`, renders a subtle Aero Glass hover/active pill behind the
+///   chevron before drawing the glyph.
+/// - Light chevrons (Rec. 709 luma >= 128) receive a subtle 1px dark drop shadow at
+///   `(x, y + 1)` so the chevron remains readable against bright Aero Glass wallpaper.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_tray_chevron(
+    fb: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    cx: i32,
+    cy: i32,
+    up: bool,
+    color: u32,
+    active_bg: bool,
+) {
+    if fb_w == 0 || fb_h == 0 {
+        return;
+    }
+
+    if active_bg {
+        // Subtle 18x24 rounded glass highlight pill behind the tray chevron.
+        let pill_w = 18.0f32;
+        let pill_h = 24.0f32;
+        let x0 = cx - 9;
+        let y0 = cy - 12;
+        for py in y0..(y0 + 24) {
+            let ly = (py - y0) as f32 + 0.5;
+            for px in x0..(x0 + 18) {
+                let lx = (px - x0) as f32 + 0.5;
+                let sdf = rounded_rect_sdf(lx, ly, pill_w, pill_h, 3.0, 3.0);
+                let cov = sdf_coverage(sdf);
+                if cov <= 0.0 {
+                    continue;
+                }
+                blend_rgba8_fb(
+                    fb,
+                    fb_w,
+                    fb_h,
+                    px,
+                    py,
+                    Rgba8::new(255, 255, 255, (52.0 * cov + 0.5) as u8),
+                );
+                let ring0 = sdf_ring_coverage(sdf, 0.0);
+                if ring0 > 0.0 {
+                    blend_rgba8_fb(
+                        fb,
+                        fb_w,
+                        fb_h,
+                        px,
+                        py,
+                        Rgba8::new(0, 0, 0, (64.0 * ring0 + 0.5) as u8),
+                    );
+                } else {
+                    let ring1 = sdf_ring_coverage(sdf, 1.0);
+                    if ring1 > 0.0 {
+                        blend_rgba8_fb(
+                            fb,
+                            fb_w,
+                            fb_h,
+                            px,
+                            py,
+                            Rgba8::new(255, 255, 255, (96.0 * ring1 + 0.5) as u8),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let r = ((color >> 16) & 0xFF) as u8;
+    let g = ((color >> 8) & 0xFF) as u8;
+    let b = (color & 0xFF) as u8;
+    let hi_a = ((color >> 24) & 0xFF) as u8;
+    let a = if hi_a == 0 { 255 } else { hi_a };
+    let fg = Rgba8::new(r, g, b, a);
+
+    // Subtle 1px dark drop shadow under light chevrons on Aero Glass / dark taskbar.
+    let luma = (r as u32 * 54 + g as u32 * 183 + b as u32 * 19) >> 8;
+    let top_y = cy - 2;
+    if luma >= 128 {
+        let shadow = Rgba8::new(0, 0, 0, ((118u32 * a as u32 + 127) / 255) as u8);
+        for row in 0..4i32 {
+            let py = top_y + row + 1;
+            let dx = if up { row } else { 3 - row };
+            if dx == 0 {
+                blend_rgba8_fb(fb, fb_w, fb_h, cx, py, shadow);
+            } else {
+                blend_rgba8_fb(fb, fb_w, fb_h, cx - dx, py, shadow);
+                blend_rgba8_fb(fb, fb_w, fb_h, cx + dx, py, shadow);
+            }
+        }
+    }
+
+    // Crisp 7x4px 1px-thick chevron stroke.
+    for row in 0..4i32 {
+        let py = top_y + row;
+        let dx = if up { row } else { 3 - row };
+        if dx == 0 {
+            blend_rgba8_fb(fb, fb_w, fb_h, cx, py, fg);
+        } else {
+            blend_rgba8_fb(fb, fb_w, fb_h, cx - dx, py, fg);
+            blend_rgba8_fb(fb, fb_w, fb_h, cx + dx, py, fg);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Unit Tests
 // ---------------------------------------------------------------------------
 
@@ -2379,5 +2702,176 @@ mod tests {
             tb_out.get_pixel(2 + 27, 260 - WIN7_TASKBAR_HEIGHT - 4),
             Rgba8::new(0x20, 0xB8, 0xE8, 0xFF)
         );
+    }
+
+    #[test]
+    fn win7_title_glow_smooth_gaussian_zero_corners_and_sprite_9slice() {
+        let fb_w = 200u32;
+        let fb_h = 60u32;
+        let text_x = 50;
+        let text_y = 24;
+        let text_w = 60;
+        let text_h = 12;
+
+        // Start with transparent black framebuffer so blended glow alpha is directly observable.
+        let mut fb_active = alloc::vec![0u8; (fb_w * fb_h * 4) as usize];
+        let mut fb_inactive = alloc::vec![0u8; (fb_w * fb_h * 4) as usize];
+        draw_win7_title_glow(&mut fb_active, fb_w, fb_h, text_x, text_y, text_w, text_h, true, None);
+        draw_win7_title_glow(&mut fb_inactive, fb_w, fb_h, text_x, text_y, text_w, text_h, false, None);
+
+        let alpha_at = |buf: &[u8], x: i32, y: i32| -> u8 {
+            let idx = ((y as usize) * (fb_w as usize) + (x as usize)) * 4;
+            buf[idx + 3]
+        };
+
+        // Bounding box is (text_x - 14, text_y - 10) .. (text_x + text_w + 14, text_y + text_h + 10).
+        let x0 = text_x - 14;
+        let y0 = text_y - 10;
+        let x1 = text_x + text_w + 14 - 1;
+        let y1 = text_y + text_h + 10 - 1;
+
+        // All 4 outer bounding-box corners must have alpha == 0 (zero rectangular white box).
+        assert_eq!(alpha_at(&fb_active, x0, y0), 0, "top-left corner must be transparent");
+        assert_eq!(alpha_at(&fb_active, x1, y0), 0, "top-right corner must be transparent");
+        assert_eq!(alpha_at(&fb_active, x0, y1), 0, "bottom-left corner must be transparent");
+        assert_eq!(alpha_at(&fb_active, x1, y1), 0, "bottom-right corner must be transparent");
+
+        // Center of text must have strong smooth glow, active > inactive, and monotonic falloff.
+        let cx = text_x + text_w / 2;
+        let cy = text_y + text_h / 2;
+        let center_act = alpha_at(&fb_active, cx, cy);
+        let center_inact = alpha_at(&fb_inactive, cx, cy);
+        let mid_act = alpha_at(&fb_active, cx + 20, cy);
+        let far_act = alpha_at(&fb_active, cx + 38, cy);
+        assert!(center_act >= 190, "active peak glow should be ~0.78*255, got {center_act}");
+        assert!(center_inact >= 105 && center_inact < center_act, "inactive peak {center_inact} < active {center_act}");
+        assert!(center_act > mid_act && mid_act > far_act, "monotonic radial falloff: {center_act} > {mid_act} > {far_act}");
+
+        // Real STREAM 971 Part 55 (52x40) sprite path: radial synthetic sprite 9-slices cleanly.
+        let sw = 52u32;
+        let sh = 40u32;
+        let mut sprite = alloc::vec![0u8; (sw * sh * 4) as usize];
+        for sy in 0..sh {
+            let ny = (sy as f32 + 0.5 - sh as f32 * 0.5) / (sh as f32 * 0.5);
+            for sx in 0..sw {
+                let nx = (sx as f32 + 0.5 - sw as f32 * 0.5) / (sw as f32 * 0.5);
+                let r2 = nx * nx + ny * ny;
+                if r2 < 1.0 {
+                    let a = ((1.0 - r2) * 200.0) as u8;
+                    let idx = ((sy * sw + sx) * 4) as usize;
+                    sprite[idx] = 255;
+                    sprite[idx + 1] = 255;
+                    sprite[idx + 2] = 255;
+                    sprite[idx + 3] = a;
+                }
+            }
+        }
+        let mut fb_sprite = alloc::vec![0u8; (fb_w * fb_h * 4) as usize];
+        draw_win7_title_glow_rgba(
+            &mut fb_sprite,
+            fb_w,
+            fb_h,
+            text_x,
+            text_y,
+            text_w,
+            text_h,
+            true,
+            Some((&sprite, sw, sh)),
+        );
+        assert_eq!(alpha_at(&fb_sprite, x0, y0), 0, "sprite corner must remain transparent");
+        assert!(alpha_at(&fb_sprite, cx, cy) > 150, "sprite center must glow strongly");
+    }
+
+    #[test]
+    fn win7_window_all_four_edges_inner_specular_and_client_bevel_intact() {
+        let bg = Surface::new(360, 240, Rgba8::new(110, 140, 175, 255));
+        let mut out = bg.clone();
+        let mut scratch = GaussianBlurScratch::new();
+        let bounds = Rect::new(30, 24, 280, 170);
+        let mut spec = Win7WindowSpec::new(bounds, true, "Explorer");
+        spec.draw_shadow = false;
+
+        let m = render_win7_udwm_window(&bg, &mut out, &spec, None, &mut scratch);
+        let mid_x = bounds.x + 120;
+        let mid_y = bounds.y + 90;
+
+        // All 4 outer 1px dark edges must be darker than their adjacent 1px inner specular highlight.
+        let top_out = out.get_pixel(mid_x, bounds.y);
+        let top_in = out.get_pixel(mid_x, bounds.y + 1);
+        assert!(top_in.r > top_out.r && top_in.b > top_out.b, "top edge intact");
+
+        let bot_out = out.get_pixel(mid_x, bounds.bottom() - 1);
+        let bot_in = out.get_pixel(mid_x, bounds.bottom() - 2);
+        assert!(bot_in.r > bot_out.r && bot_in.b > bot_out.b, "bottom edge intact");
+
+        let left_out = out.get_pixel(bounds.x, mid_y);
+        let left_in = out.get_pixel(bounds.x + 1, mid_y);
+        assert!(left_in.r > left_out.r && left_in.b > left_out.b, "left edge intact");
+
+        let right_out = out.get_pixel(bounds.right() - 1, mid_y);
+        let right_in = out.get_pixel(bounds.right() - 2, mid_y);
+        assert!(right_in.r > right_out.r && right_in.b > right_out.b, "right edge intact");
+
+        // All 4 client-area inner bevel edges (1px dark adjacent to 1px light rim) must be intact.
+        let cr = m.client_rect;
+        assert!(out.get_pixel(cr.x - 2, mid_y).b > out.get_pixel(cr.x - 1, mid_y).b, "left client bevel");
+        assert!(out.get_pixel(cr.right() + 1, mid_y).b > out.get_pixel(cr.right(), mid_y).b, "right client bevel");
+        assert!(out.get_pixel(mid_x, cr.y - 2).b > out.get_pixel(mid_x, cr.y - 1).b, "top client bevel");
+        assert!(out.get_pixel(mid_x, cr.bottom() + 1).b > out.get_pixel(mid_x, cr.bottom()).b, "bottom client bevel");
+    }
+
+    #[test]
+    fn tray_chevron_pixel_exact_geometry_colors_and_active_bg() {
+        let w = 40u32;
+        let h = 40u32;
+        let cx = 20i32;
+        let cy = 20i32;
+
+        // 1. Win 7 Aero Glass up chevron (#E8F0FA) on mid-tone glass backdrop.
+        let mut fb = alloc::vec![0u8; (w * h * 4) as usize];
+        for px in fb.chunks_exact_mut(4) {
+            px[0] = 60;
+            px[1] = 100;
+            px[2] = 140;
+            px[3] = 255;
+        }
+        draw_tray_chevron(&mut fb, w, h, cx, cy, true, WIN7_TRAY_CHEVRON_COLOR, false);
+
+        let px_at = |buf: &[u8], x: i32, y: i32| -> Rgba8 {
+            let idx = ((y as usize) * (w as usize) + (x as usize)) * 4;
+            Rgba8::new(buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3])
+        };
+
+        // Exact 7x4px 1px-thick `^` coordinates: apex (cx, cy-2), legs out to (cx+-3, cy+1).
+        let expected_fg = Rgba8::new(0xE8, 0xF0, 0xFA, 255);
+        assert_eq!(px_at(&fb, cx, cy - 2), expected_fg, "apex");
+        assert_eq!(px_at(&fb, cx - 1, cy - 1), expected_fg);
+        assert_eq!(px_at(&fb, cx + 1, cy - 1), expected_fg);
+        assert_eq!(px_at(&fb, cx - 2, cy), expected_fg);
+        assert_eq!(px_at(&fb, cx + 2, cy), expected_fg);
+        assert_eq!(px_at(&fb, cx - 3, cy + 1), expected_fg, "left foot");
+        assert_eq!(px_at(&fb, cx + 3, cy + 1), expected_fg, "right foot");
+        // Subtle 1px dark drop shadow directly below apex (cx, cy - 1).
+        assert!(px_at(&fb, cx, cy - 1).b < 140, "drop shadow must darken pixel below apex");
+        // Pixel outside 7x4 bounds must remain untouched.
+        assert_eq!(px_at(&fb, cx - 4, cy + 1), Rgba8::new(60, 100, 140, 255));
+
+        // 2. Win 10/11 light taskbar down chevron (#000000) with active_bg = false has zero dark shadow.
+        let mut fb_light = alloc::vec![240u8; (w * h * 4) as usize];
+        for px in fb_light.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        draw_tray_chevron(&mut fb_light, w, h, cx, cy, false, WIN10_LIGHT_TRAY_CHEVRON_COLOR, false);
+        assert_eq!(px_at(&fb_light, cx - 3, cy - 2), Rgba8::new(0, 0, 0, 255));
+        assert_eq!(px_at(&fb_light, cx, cy + 1), Rgba8::new(0, 0, 0, 255));
+        assert_eq!(px_at(&fb_light, cx, cy + 2), Rgba8::new(240, 240, 240, 255), "no dark shadow on black chevron");
+
+        // 3. Active background pill brightens surrounding hover area.
+        let mut fb_hover = alloc::vec![60u8; (w * h * 4) as usize];
+        for px in fb_hover.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        draw_tray_chevron(&mut fb_hover, w, h, cx, cy, true, WIN10_DARK_TRAY_CHEVRON_COLOR, true);
+        assert!(px_at(&fb_hover, cx, cy - 6).r > 60, "active_bg pill must brighten interior");
     }
 }

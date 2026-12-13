@@ -24,6 +24,7 @@ mod hot_rust;
 mod legacy;
 mod native;
 mod native_win_engine;
+#[allow(dead_code)]
 mod native_win_fx;
 #[allow(dead_code)]
 mod net_backend;
@@ -32,6 +33,8 @@ mod profile;
 mod resnap;
 mod snapcache;
 mod theme;
+#[allow(dead_code)]
+mod tray_flyouts_render;
 mod ui;
 mod ui_capture;
 mod vbui;
@@ -124,7 +127,10 @@ options:
   --html-ui                with --window: draw the VM window chrome (menus, LED status bar) with
                            vibe-html from the browser vibeBox's CSS (tooling/vibebox-ui-capture.mjs)
   --seconds N              close the window after N seconds (with --window-screenshot PATH: save it first)
-  --cpus N                 CPU count (presets set it)
+  --cpus auto|host|N       CPU count (auto/host = host OS CPU pool, or 1..64; presets set default)
+  --ram MB                 guest RAM in MB (up to 65536 MB sparse on-demand; alias --memory)
+  --vram MB                SVGA VRAM in MB (up to 8192 MB sparse on-demand)
+  --unrestricted           ignore artificial CPU/RAM/VRAM caps (default on native)
   --disk N=img             attach an image as BIOS drive N (0 floppy, 0x80 hard disk);
                            N=chunks:OS[:BYTES] uses the chunk cache in /tmp/vibedos-cache/OS
   --vext PATH|URL|none     streamed hard disk extent map for drive 0x80 (presets set it)
@@ -160,7 +166,12 @@ pub struct RunOpts {
 	pub snapshot: String,
 	pub cold: bool,
 	pub memory_mb: u32,
+	pub memory_explicit: bool,
+	pub vram_mb: u32,
+	pub vram_explicit: bool,
 	pub cpus: u32,
+	pub cpus_explicit: bool,
+	pub unrestricted: bool,
 	pub disks: Vec<(u8, String)>,
 	pub vext: Option<String>,
 	pub window: bool,
@@ -282,7 +293,12 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 		snapshot: String::new(),
 		cold: false,
 		memory_mb: 0,
+		memory_explicit: false,
+		vram_mb: 0,
+		vram_explicit: false,
 		cpus: 0,
+		cpus_explicit: false,
+		unrestricted: true,
 		disks: Vec::new(),
 		vext: None,
 		window: false,
@@ -333,8 +349,28 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 			"--seconds" => o.window_seconds = Some(val()?.parse().map_err(|_| "--seconds needs a number")?),
 			"--headless" => o.window = false,
 			"--cold" => o.cold = true,
-			"--memory" | "--ram" => o.memory_mb = val()?.parse().map_err(|_| "--memory needs a number (MB)")?,
-			"--cpus" => o.cpus = val()?.parse().map_err(|_| "--cpus needs a number")?,
+			"--memory" | "--ram" => {
+				let mb: u32 = val()?.parse().map_err(|_| "--ram/--memory needs a number (MB)")?;
+				o.memory_mb = mb.clamp(4, vibe_dev::ram::MAX_RAM_MIB as u32);
+				o.memory_explicit = true;
+			}
+			"--vram" => {
+				let mb: u32 = val()?.parse().map_err(|_| "--vram needs a number (MB)")?;
+				o.vram_mb = mb.clamp(2, (vibe_dev::svga::MAX_VRAM_BYTES >> 20) as u32);
+				o.vram_explicit = true;
+			}
+			"--cpus" => {
+				let raw = val()?;
+				o.cpus = match raw.as_str() {
+					"auto" | "host" | "0" => vibe_dev::machine::host_cpu_count(),
+					_ => {
+						let n: u32 = raw.parse().map_err(|_| "--cpus needs auto, host, or 1..64")?;
+						vibe_dev::machine::resolve_cpu_count(n)
+					}
+				};
+				o.cpus_explicit = true;
+			}
+			"--unrestricted" => o.unrestricted = true,
 			"--disk" => {
 				let spec = val()?;
 				let (d, p) = spec.split_once('=').ok_or("--disk needs N=path")?;
@@ -465,6 +501,16 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 	match kind {
 		EngineKind::Rust => {
 			let mut cfg = MachineConfig::default();
+			cfg.unrestricted_resources = o.unrestricted;
+			if o.cpus_explicit {
+				cfg.cpu_count = Some(o.cpus);
+			}
+			if o.memory_explicit {
+				cfg.ram_size = Some((o.memory_mb as u64) << 20);
+			}
+			if o.vram_explicit {
+				cfg.vram_size = Some((o.vram_mb as u64) << 20);
+			}
 			for (drive, p) in &o.disks {
 				if let Some(spec) = p.strip_prefix("chunks:") {
 					cfg.disks.push((*drive, Disk::new(Box::new(chunk_disk(spec)?), *drive, false)));

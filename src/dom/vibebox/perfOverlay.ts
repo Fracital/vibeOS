@@ -873,13 +873,10 @@ export function createPerfOverlay(
 	const vmTitleEl = document.createElement('span');
 	vmTitleEl.className = 'vb-perf-vm-name';
 	vmTitleEl.textContent = options.vmName || 'Virtual Machine';
-	const engineBadgeEl = document.createElement('span');
-	engineBadgeEl.className = 'vb-perf-engine-badge';
-	engineBadgeEl.textContent = options.engineLabel || 'vibeBox';
 	const stateBadgeEl = document.createElement('span');
 	stateBadgeEl.className = 'vb-perf-state-badge';
 	stateBadgeEl.textContent = 'Running';
-	headerTitleWrap.append(vmTitleEl, engineBadgeEl, stateBadgeEl);
+	headerTitleWrap.append(vmTitleEl, stateBadgeEl);
 
 	const headerControls = document.createElement('div');
 	headerControls.className = 'vb-perf-header-controls';
@@ -1136,7 +1133,6 @@ export function createPerfOverlay(
 		if (!expanded) return;
 
 		vmTitleEl.textContent = counters.vmName || options.vmName || 'Virtual Machine';
-		engineBadgeEl.textContent = counters.engineLabel || options.engineLabel || 'vibeBox';
 		stateBadgeEl.textContent = stateText;
 		stateBadgeEl.classList.toggle('vb-perf-state-paused', paused);
 		pauseVmBtn.textContent = paused ? 'Resume' : 'Pause';

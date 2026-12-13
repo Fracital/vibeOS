@@ -54,6 +54,7 @@ use crate::hle64::{GuestPhysMem64, Hle64Bridge, Hle64Telemetry};
 use crate::display_resize::{CB_DISPLAY_RESIZE, CB_DISPLAY_RESIZE_RET, DisplayResizer};
 use crate::live_rust_replace::{CB_RUST_REPLACE, LiveRustReplacer, RustReplaceTelemetry};
 use crate::ud_intercept::{UdInterceptTelemetry, UdInterceptor, UdRecord};
+use crate::virtio_balloon::{BalloonController, ReclaimStats};
 use crate::win32k_hle::{Win32kHle, CB_GUEST_HLE};
 
 pub use vibe_cpu::{CS, DS, ES, FS, GS, SS};
@@ -123,6 +124,10 @@ pub struct Hw {
 	usb_frame_ns: u64,
 	/// Nanosecond accumulator for periodic 8042 IRQ1/IRQ12 watchdog re-arming.
 	kbd_watchdog_ns: u64,
+	/// Automatic sparse chunk zero-page / VirtIO balloon memory reclaimer.
+	pub balloon: BalloonController,
+	/// Nanosecond accumulator for periodic ChunkedRam zero-page reclamation.
+	balloon_reclaim_ns: u64,
 	/// PIT Channel 2 gate (port 0x61 bit 0), armed flag, and OUT state (port 0x61 bit 5)
 	/// for fast HAL/bootloader timer calibration loops.
 	pit2_gate: bool,
@@ -579,7 +584,7 @@ impl Hw {
 		for idx in 0..total.min(matches.len()) {
 			let apic = self.lapic_by_idx(idx);
 			let matched = if d.dest_mode == 1 {
-				(((apic.ldr >> 24) as u8) & d.dest) != 0
+				apic.matches_logical(d.dest)
 			} else {
 				d.dest == 0xFF || apic.apic_id == d.dest as u32
 			};
@@ -622,9 +627,12 @@ impl Hw {
 		}
 	}
 
-	fn route_ipi(&mut self, sender_idx: usize, is_logical: bool, ipi: Ipi) {
+	fn route_ipi(&mut self, sender_idx: usize, ipi: Ipi) {
 		let total = 1 + self.ap_lapics.len();
-		for idx in 0..total {
+		let is_logical = ipi.dest_mode == 1;
+		let mut matches = [0usize; 64];
+		let mut count = 0usize;
+		for idx in 0..total.min(matches.len()) {
 			let targeted = match ipi.shorthand {
 				APIC_SHORTHAND_SELF => idx == sender_idx,
 				APIC_SHORTHAND_ALL_INCL => true,
@@ -632,16 +640,35 @@ impl Hw {
 				APIC_SHORTHAND_NONE => {
 					let apic = self.lapic_by_idx(idx);
 					if is_logical {
-						(((apic.ldr >> 24) as u8) & ipi.dest) != 0
+						apic.matches_logical(ipi.dest)
 					} else {
 						ipi.dest == 0xFF || apic.apic_id == ipi.dest as u32
 					}
 				}
 				_ => false,
 			};
-			if !targeted {
-				continue;
+			if targeted {
+				matches[count] = idx;
+				count += 1;
 			}
+		}
+		if count == 0 {
+			return;
+		}
+		if ipi.delivery_mode == APIC_DELIVERY_LOWEST {
+			let mut best = matches[0];
+			let mut best_tpr = self.lapic_by_idx(best).tpr;
+			for &idx in &matches[1..count] {
+				let tpr = self.lapic_by_idx(idx).tpr;
+				if tpr < best_tpr {
+					best = idx;
+					best_tpr = tpr;
+				}
+			}
+			self.deliver_vector_to_cpu(best, ipi.vector as u32, false);
+			return;
+		}
+		for &idx in &matches[..count] {
 			match ipi.delivery_mode {
 				APIC_DELIVERY_INIT if idx > 0 => {
 					let ap = idx - 1;
@@ -669,7 +696,7 @@ impl Hw {
 						self.has_ap_pending = true;
 					}
 				}
-				APIC_DELIVERY_FIXED | APIC_DELIVERY_LOWEST => {
+				APIC_DELIVERY_FIXED => {
 					self.deliver_vector_to_cpu(idx, ipi.vector as u32, false);
 				}
 				_ => {}
@@ -727,11 +754,10 @@ impl Hw {
 				self.ioapic.handle_eoi(v as u32);
 			}
 			if !self.lapic.ipis.is_empty() {
-				let is_logical = self.lapic.icr_lo & (1 << 11) != 0;
 				let ipis = std::mem::take(&mut self.lapic.ipis);
 				for ipi in ipis {
 					busy = true;
-					self.route_ipi(0, is_logical, ipi);
+					self.route_ipi(0, ipi);
 				}
 			}
 			if self.ap_lapic_dirty {
@@ -746,11 +772,10 @@ impl Hw {
 						}
 					}
 					if !self.ap_lapics[i].ipis.is_empty() {
-						let is_logical = self.ap_lapics[i].icr_lo & (1 << 11) != 0;
 						let ipis = std::mem::take(&mut self.ap_lapics[i].ipis);
 						for ipi in ipis {
 							busy = true;
-							self.route_ipi(i + 1, is_logical, ipi);
+							self.route_ipi(i + 1, ipi);
 						}
 					}
 				}
@@ -840,6 +865,13 @@ impl Hw {
 			let _guard = HighRamGuard::enter(high);
 			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
 			self.audio.step_recording(&mut ctx, ns as f64 / 1e9);
+		}
+		if self.ram.allocated_chunk_count() > 0 {
+			self.balloon_reclaim_ns = self.balloon_reclaim_ns.saturating_add(ns);
+			if self.balloon_reclaim_ns >= 250_000_000 {
+				self.balloon_reclaim_ns %= 250_000_000;
+				self.ram.reclaim_sparse_chunks(&mut self.balloon);
+			}
 		}
 		self.service();
 	}
@@ -1220,7 +1252,9 @@ impl Bus for Board {
 		if (0x800..=0x83F).contains(&idx) {
 			let reg = (idx - 0x800) << 4;
 			if reg == 0x300 {
-				self.hw.active_lapic_write32(0x310, hi);
+				// x2APIC MSR 0x830 places the 32-bit destination APIC ID in EDX (low bits),
+				// whereas xAPIC ICR_HI (0x310) places the 8-bit destination ID in bits 24..31.
+				self.hw.active_lapic_write32(0x310, (hi & 0xFF) << 24);
 				self.hw.active_lapic_write32(0x300, lo);
 			} else {
 				self.hw.active_lapic_write32(reg, lo);
@@ -1276,20 +1310,79 @@ impl Bus for Board {
 	}
 }
 
-#[derive(Default)]
+/// Maximum virtual CPUs per guest machine (matches xAPIC/MADT 64-CPU topology).
+pub const MAX_VCPUS: u32 = 64;
+
+/// Returns the host OS logical CPU count clamped to `1..=MAX_VCPUS`.
+pub fn host_cpu_count() -> u32 {
+	#[cfg(not(target_arch = "wasm32"))]
+	{
+		std::thread::available_parallelism()
+			.map(|n| n.get() as u32)
+			.unwrap_or(4)
+			.clamp(1, MAX_VCPUS)
+	}
+	#[cfg(target_arch = "wasm32")]
+	{
+		8
+	}
+}
+
+/// Resolves a requested vCPU count (`0` = full host OS CPU pool) into `1..=MAX_VCPUS`.
+#[inline]
+pub fn resolve_cpu_count(requested: u32) -> u32 {
+	if requested == 0 {
+		host_cpu_count()
+	} else {
+		requested.clamp(1, MAX_VCPUS)
+	}
+}
+
 pub struct MachineConfig {
 	/// Disks by BIOS drive number (0x00 floppy A:, 0x80 first hard disk).
 	pub disks: Vec<(u8, Disk)>,
+	/// When true (default on native), ignores artificial CPU/RAM/VRAM caps and allows
+	/// using the full host OS CPU pool and on-demand sparse RAM/VRAM.
+	pub unrestricted_resources: bool,
+	/// Optional guest vCPU count floor (`Some(0)` = `host_cpu_count()`). On snapshot restore,
+	/// the snapshot's guest vCPU count is always preserved verbatim as a minimum so Windows
+	/// `KPRCB[0..N-1]` structures never BSOD when resuming on a smaller host.
+	pub cpu_count: Option<u32>,
+	/// Optional host worker thread cap (`None` = `host_cpu_count()`). Decoupled from guest
+	/// vCPU count so a 32-vCPU snapshot resumed on a 4-core host multiplexes runnable vCPUs
+	/// across 4 host threads without thread thrashing.
+	pub host_worker_threads: Option<u32>,
+	/// Optional guest RAM size override in bytes (sparse on-demand via `ChunkedRam`).
+	pub ram_size: Option<u64>,
+	/// Optional SVGA VRAM size override in bytes (sparse on-demand above flat cap).
+	pub vram_size: Option<u64>,
+}
+
+impl Default for MachineConfig {
+	fn default() -> Self {
+		MachineConfig {
+			disks: Vec::new(),
+			unrestricted_resources: cfg!(not(target_arch = "wasm32")),
+			cpu_count: None,
+			host_worker_threads: None,
+			ram_size: None,
+			vram_size: None,
+		}
+	}
 }
 
 /// Configuration for cold-booting a `Machine` without a VDS1 snapshot.
 pub struct ColdBootConfig {
-	/// Total guest RAM in bytes (default 64 MiB; supports >2 GiB via chunked RAM).
+	/// Total guest RAM in bytes (default 64 MiB; supports 64 GiB+ via sparse `ChunkedRam`).
 	pub ram_size: u64,
-	/// Number of virtual CPUs (default 1).
+	/// Number of virtual CPUs (default 1; `0` = full host OS CPU pool via `host_cpu_count()`).
 	pub cpu_count: u32,
-	/// SVGA VRAM size in bytes (default 16 MiB).
-	pub vram_size: usize,
+	/// SVGA VRAM size in bytes (default 16 MiB; supports up to 8 GiB via sparse VRAM).
+	pub vram_size: u64,
+	/// When true (default on native), ignores artificial CPU/RAM/VRAM caps.
+	pub unrestricted_resources: bool,
+	/// Optional host worker thread cap (`None` = `host_cpu_count()`).
+	pub host_worker_threads: Option<u32>,
 	/// Disks attached by BIOS drive number (0x00 floppy A:, 0x01 floppy B:,
 	/// 0x80 primary IDE master, 0x81 primary IDE slave, 0xE0 CD-ROM ISO).
 	pub disks: Vec<(u8, Disk)>,
@@ -1304,7 +1397,7 @@ pub struct ColdBootConfig {
 	/// among 0x00, 0x80, 0xE0).
 	pub boot_drive: Option<u8>,
 	/// Optional flat RAM cap override in bytes (`0` = platform default: 2 GiB native,
-	/// 256 MiB wasm32). Bytes beyond this cap use lazy 4 MiB chunked RAM.
+	/// 128 MiB wasm32). Bytes beyond this cap use lazy 4 MiB chunked RAM.
 	pub flat_ram_cap: usize,
 }
 
@@ -1314,6 +1407,8 @@ impl Default for ColdBootConfig {
 			ram_size: 64 << 20,
 			cpu_count: 1,
 			vram_size: 16 << 20,
+			unrestricted_resources: cfg!(not(target_arch = "wasm32")),
+			host_worker_threads: None,
 			disks: Vec::new(),
 			bios_rom: None,
 			vga_bios_rom: None,
@@ -1329,8 +1424,25 @@ impl ColdBootConfig {
 		self
 	}
 
+	/// Sets the guest vCPU count (`0` = full host OS CPU pool via `host_cpu_count()`,
+	/// otherwise clamped to `1..=MAX_VCPUS`).
 	pub fn with_cpu_count(mut self, count: u32) -> Self {
-		self.cpu_count = count.max(1);
+		self.cpu_count = count;
+		self
+	}
+
+	pub fn with_vram_size(mut self, bytes: u64) -> Self {
+		self.vram_size = bytes;
+		self
+	}
+
+	pub fn with_unrestricted_resources(mut self, unrestricted: bool) -> Self {
+		self.unrestricted_resources = unrestricted;
+		self
+	}
+
+	pub fn with_host_worker_threads(mut self, threads: u32) -> Self {
+		self.host_worker_threads = Some(threads.clamp(1, MAX_VCPUS));
 		self
 	}
 
@@ -1391,6 +1503,11 @@ pub struct Machine {
 	pub executor: Option<Box<dyn BlockExecutor>>,
 	/// Unified mouse router and guest cursor suppression engine.
 	pub mouse_engine: MouseEngine,
+	/// Host worker thread pool size (decoupled from guest vCPU count so e.g. a 32-vCPU
+	/// snapshot resumed on a 4-core host multiplexes runnable vCPUs across 4 host threads).
+	pub host_worker_threads: u32,
+	/// Whether artificial CPU/RAM/VRAM caps are lifted for this machine.
+	pub unrestricted_resources: bool,
 }
 
 /// A runner for compiled guest blocks, installed with `Machine::executor`. `execute` has the
@@ -1835,6 +1952,29 @@ fn reset_ap_cpu(apic_id: u32, cpu_count: u32, sipi_vector: Option<u8>, tsc: u64)
 	cpu
 }
 
+#[inline]
+fn effective_tsc(cpu: &Cpu) -> u64 {
+	cpu.sys.tsc.wrapping_add(cpu.sys.icount)
+}
+
+#[inline]
+fn set_effective_tsc(cpu: &mut Cpu, target_tsc: u64) {
+	cpu.sys.tsc = target_tsc.wrapping_sub(cpu.sys.icount);
+}
+
+/// True when the next instruction at `CS:RIP` is `PAUSE` (`F3 90`), used in SMP mode to
+/// yield a spinning vCPU's remaining quantum immediately to peer vCPUs.
+#[inline]
+fn next_insn_is_pause(cpu: &mut Cpu, board: &mut Board) -> bool {
+	let lin = match cpu.mode {
+		Mode::Bits64 => cpu.rip,
+		Mode::Bits32 => cpu.seg[CS].base.wrapping_add(cpu.rip & 0xFFFF_FFFF) & 0xFFFF_FFFF,
+		Mode::Bits16 => cpu.seg[CS].base.wrapping_add(cpu.rip & 0xFFFF) & 0xFFFF_FFFF,
+	};
+	let mut bytes = [0u8; 2];
+	cpu.read_linear(board, lin, &mut bytes) && bytes == [0xF3, 0x90]
+}
+
 /// Steps one instruction on `cpu`, intercepting Ring 3 `#UD` faults before vector 6 is
 /// dispatched to the guest IDT. Non-Ring-3 steps go straight through `Cpu::run_step`.
 fn step_cpu_with_ud_guard(
@@ -1967,7 +2107,7 @@ impl Machine {
 		let ram_size = cfg.ram_size.max(crate::ram::MIN_RAM_SIZE);
 		let mut ram = Ram::try_zeroed_with_flat_cap(ram_size, cfg.flat_ram_cap)?;
 		let vram_size = cfg.vram_size.max(16 << 20).next_power_of_two();
-		let mut svga = Svga::new(vram_size);
+		let mut svga = Svga::with_vram_bytes(vram_size);
 		let mut vga = Vga::new();
 		let mut chip = Chipset::new_u64(ram.total_size());
 		let pci = PciBus::new();
@@ -1989,7 +2129,8 @@ impl Machine {
 			}
 		}
 
-		let cpu_count = cfg.cpu_count.max(1);
+		let cpu_count = resolve_cpu_count(cfg.cpu_count);
+		let host_worker_threads = cfg.host_worker_threads.unwrap_or_else(host_cpu_count).clamp(1, MAX_VCPUS);
 		let mut cpu = reset_ap_cpu(0, cpu_count, None, 0);
 		cpu.sys.halted = false;
 
@@ -2113,6 +2254,8 @@ impl Machine {
 			audio,
 			usb_frame_ns: 0,
 			kbd_watchdog_ns: 0,
+			balloon: BalloonController::default(),
+			balloon_reclaim_ns: 0,
 			pit2_gate: false,
 			pit2_armed: false,
 			pit2_out: false,
@@ -2147,6 +2290,8 @@ impl Machine {
 			trace_irq: std::env::var_os("VIBEBOX_TRACE_IRQ").is_some(),
 			executor: None,
 			mouse_engine: MouseEngine::default(),
+			host_worker_threads,
+			unrestricted_resources: cfg.unrestricted_resources,
 		})
 	}
 
@@ -2201,10 +2346,11 @@ impl Machine {
 	fn restore_inner(vds: &[u8], backing: Option<RamBacking>, cfg: MachineConfig) -> Result<Machine, String> {
 		let snap = snapshot::parse(vds)?;
 		let meta = &snap.meta;
-		let ram_size_u64 = num(&meta["memory"], "ramSize").max(crate::ram::MIN_RAM_SIZE);
+		let snap_ram_size = num(&meta["memory"], "ramSize").max(crate::ram::MIN_RAM_SIZE);
+		let ram_size_u64 = cfg.ram_size.unwrap_or(snap_ram_size).max(snap_ram_size).max(crate::ram::MIN_RAM_SIZE);
 		let ram = match backing {
-			Some(b) => Ram::open(b, ram_size_u64 as usize)?,
-			None => {
+			Some(b) if ram_size_u64 == snap_ram_size => Ram::open(b, ram_size_u64 as usize)?,
+			_ => {
 				let mut ram = Ram::try_zeroed(ram_size_u64)?;
 				// page copies run on rayon's pool: each 4 KiB page of guest RAM has at most one
 				// source page, so the chunks are disjoint
@@ -2238,12 +2384,21 @@ impl Machine {
 			}
 		};
 		let max_vram_page = snap.vram.iter().map(|p| p.0 as usize + 1).max().unwrap_or(0) * snapshot::PAGE;
-		let vram_size = max_vram_page.max(16 << 20).next_power_of_two();
-		let mut svga = Svga::new(vram_size);
+		let vram_size = cfg
+			.vram_size
+			.unwrap_or(max_vram_page as u64)
+			.max(max_vram_page as u64)
+			.max(16 << 20)
+			.next_power_of_two();
+		let mut svga = Svga::with_vram_bytes(vram_size);
 		svga.import_state(&meta["svga"]);
 		for (idx, data) in &snap.vram {
 			let off = *idx as usize * snapshot::PAGE;
-			svga.vram[off..off + snapshot::PAGE].copy_from_slice(data);
+			if off + snapshot::PAGE <= svga.vram.len() {
+				svga.vram[off..off + snapshot::PAGE].copy_from_slice(data);
+			} else {
+				svga.lfb_write(off as u32, data);
+			}
 		}
 		let mut vga = Vga::new();
 		vga.import_state(&meta["vga"]);
@@ -2270,7 +2425,7 @@ impl Machine {
 		let mut chip = Chipset::new_u64(ram.total_size());
 		chip.import(&meta["memory"]);
 		let mut pci = PciBus::new();
-		pci.import_state(&meta["pci"], vram_size as u32);
+		pci.import_state(&meta["pci"], svga.vram.len() as u32);
 		let mut bios = Bios::default();
 		bios.import_state(&meta["bios"]);
 		let mut disks: HashMap<u8, Disk> = cfg.disks.into_iter().collect();
@@ -2312,7 +2467,19 @@ impl Machine {
 		let ap_cpu_states = meta["apCpus"].as_array();
 		let ap_apic_states = meta["apApics"].as_array();
 		let meta_cpu_count = num(&meta["machine"], "cpuCount") as u32;
-		let cpu_count = cpu.sys.cpu_count.max(meta_cpu_count).max(1 + ap_cpu_states.map_or(0, |a| a.len()) as u32);
+		// Preserve the snapshot's guest vCPU count verbatim as a floor so resuming a high-core
+		// snapshot (e.g. 32 vCPUs) on a smaller host (e.g. 4 cores) never shrinks KPRCB tables.
+		let snapshot_cpu_count = cpu
+			.sys
+			.cpu_count
+			.max(meta_cpu_count)
+			.max(1 + ap_cpu_states.map_or(0, |a| a.len()) as u32)
+			.clamp(1, MAX_VCPUS);
+		let cpu_count = match cfg.cpu_count {
+			Some(req) => resolve_cpu_count(req).max(snapshot_cpu_count),
+			None => snapshot_cpu_count,
+		};
+		let host_worker_threads = cfg.host_worker_threads.unwrap_or_else(host_cpu_count).clamp(1, MAX_VCPUS);
 		cpu.sys.cpu_count = cpu_count;
 		let ap_count = cpu_count.saturating_sub(1) as usize;
 		let mut ap_lapics = Vec::with_capacity(ap_count);
@@ -2455,6 +2622,8 @@ impl Machine {
 			audio,
 			usb_frame_ns: 0,
 			kbd_watchdog_ns: 0,
+			balloon: BalloonController::default(),
+			balloon_reclaim_ns: 0,
 			pit2_gate: false,
 			pit2_armed: false,
 			pit2_out: false,
@@ -2526,7 +2695,35 @@ impl Machine {
 			trace_irq: std::env::var_os("VIBEBOX_TRACE_IRQ").is_some(),
 			executor: None,
 			mouse_engine: MouseEngine::default(),
+			host_worker_threads,
+			unrestricted_resources: cfg.unrestricted_resources,
 		})
+	}
+
+	/// Total guest virtual CPUs (BSP + APs), preserved verbatim across snapshot restores.
+	#[inline]
+	pub fn guest_cpu_count(&self) -> u32 {
+		(1 + self.ap_cpus.len()) as u32
+	}
+
+	/// Number of guest vCPUs currently runnable (non-halted or with deliverable IRQ/NMI).
+	pub fn active_runnable_vcpus(&mut self) -> u32 {
+		let mut count = 0u32;
+		if !self.cpu.sys.halted || self.board.hw.bsp_nmi || (self.cpu.interruptible() && self.irq_pending()) {
+			count += 1;
+		}
+		for i in 0..self.ap_cpus.len() {
+			if self.ap_is_runnable(i) {
+				count += 1;
+			}
+		}
+		count
+	}
+
+	/// Host worker concurrency for the current runnable set: `min(active_runnable_vcpus, host_worker_threads)`.
+	/// Guarantees zero thread thrashing when resuming a high-vCPU snapshot on a smaller host.
+	pub fn effective_host_workers(&mut self) -> u32 {
+		self.active_runnable_vcpus().min(self.host_worker_threads.max(1))
 	}
 
 	/// Advances the PIT (and the RTC and TSC with it) to host time `now`.
@@ -2584,10 +2781,10 @@ impl Machine {
 	#[inline]
 	fn has_any_irq_candidate(&self) -> bool {
 		let hw = &self.board.hw;
-		if (hw.chip.pic[0].irr | hw.chip.pic[1].irr) != 0 {
+		if ((hw.chip.pic[0].irr & !hw.chip.pic[0].imr) | (hw.chip.pic[1].irr & !hw.chip.pic[1].imr)) != 0 {
 			return true;
 		}
-		if hw.lapic.assist.is_some() {
+		if hw.lapic.assist.as_ref().is_some_and(|a| a.enabled && a.armed) {
 			return true;
 		}
 		if hw.lapic.is_enabled() {
@@ -2653,40 +2850,50 @@ impl Machine {
 		false
 	}
 
-	/// Adaptive instruction batch size for run loops: 16,384 when no short timer (< 50 us)
-	/// is armed and no device IRQ is pending, clamping to any imminent timer deadline down
-	/// to the 4,096 base slice.
+	/// Adaptive instruction batch size for run loops: up to 65,536 when no short timer
+	/// is armed and no device IRQ is pending, clamping to the nearest PIT, HPET, LAPIC, or
+	/// USB tablet deadline down to the 4,096 base slice.
 	#[inline]
 	fn adaptive_slice(&self) -> u64 {
 		const BASE_SLICE: u64 = 4096;
-		const BURST_SLICE: u64 = 16_384;
+		const BURST_SLICE: u64 = 65_536;
 		if self.has_any_irq_candidate() || self.board.hw.wake || !self.board.hw.irq.events.is_empty() {
 			return BASE_SLICE;
 		}
 		let hw = &self.board.hw;
 		let mut slice = BURST_SLICE;
 		if let Some(c) = hw.lapic.next_timer_deadline_cycles() {
-			if c < 5_000.0 {
+			if c < BASE_SLICE as f64 {
 				return BASE_SLICE;
 			}
 			slice = slice.min(c as u64);
 		}
 		for ap_lapic in &hw.ap_lapics {
 			if let Some(c) = ap_lapic.next_timer_deadline_cycles() {
-				if c < 5_000.0 {
+				if c < BASE_SLICE as f64 {
 					return BASE_SLICE;
 				}
 				slice = slice.min(c as u64);
 			}
 		}
 		if let Some(hpet_ns) = hw.hpet.next_deadline_ns() {
-			if hpet_ns < 50_000.0 {
+			let hpet_instrs = (hpet_ns / 10.0) as u64;
+			if hpet_instrs < BASE_SLICE {
 				return BASE_SLICE;
 			}
-			slice = slice.min((hpet_ns / 10.0) as u64);
+			slice = slice.min(hpet_instrs);
 		}
-		if hw.chip.pit.ticks_to_fire() < 60 {
-			return BASE_SLICE;
+		let pit_ticks = hw.chip.pit.ticks_to_fire();
+		if pit_ticks > 0 {
+			let pit_instrs = (pit_ticks as u64).saturating_mul(1000);
+			if pit_instrs < BASE_SLICE {
+				return BASE_SLICE;
+			}
+			slice = slice.min(pit_instrs);
+		}
+		if hw.usb_tablet.is_running() {
+			let usb_instrs = 1_000_000u64.saturating_sub(hw.usb_frame_ns) / 10;
+			slice = slice.min(usb_instrs.max(BASE_SLICE));
 		}
 		slice.max(BASE_SLICE)
 	}
@@ -2698,7 +2905,7 @@ impl Machine {
 		}
 		self.board.hw.has_ap_pending = false;
 		let cpu_count = self.cpu.sys.cpu_count;
-		let bsp_tsc = self.cpu.sys.tsc;
+		let bsp_tsc = effective_tsc(&self.cpu);
 		for i in 0..self.ap_cpus.len() {
 			let p = std::mem::take(&mut self.board.hw.ap_pending[i]);
 			if p.init {
@@ -2706,8 +2913,11 @@ impl Machine {
 				self.ap_wait_for_sipi[i] = true;
 			}
 			if let Some(vec) = p.sipi {
-				// Per Intel SDM Vol 3A, ignore a second SIPI once the AP has left wait-for-SIPI.
-				if self.ap_wait_for_sipi[i] || self.ap_cpus[i].sys.halted {
+				// Per Intel SDM Vol 3A, ignore a second SIPI once the AP has left wait-for-SIPI
+				// and entered protected/long mode.
+				if self.ap_wait_for_sipi[i]
+					|| (self.ap_cpus[i].sys.halted && !self.ap_cpus[i].sys.protected())
+				{
 					self.ap_cpus[i] = reset_ap_cpu((i + 1) as u32, cpu_count, Some(vec), bsp_tsc);
 					self.ap_wait_for_sipi[i] = false;
 				}
@@ -2732,7 +2942,7 @@ impl Machine {
 			return false;
 		}
 		let apic = &self.board.hw.ap_lapics[i];
-		if apic.assist.is_some() {
+		if apic.assist.as_ref().is_some_and(|a| a.enabled && a.armed) {
 			return true;
 		}
 		if apic.is_enabled() {
@@ -2854,12 +3064,19 @@ impl Machine {
 				if let Some(k) = executor.execute(&mut self.ap_cpus[i], &mut self.board, max) {
 					debug_assert!(k >= 1 && k <= max, "ap block retired {} of {}", k, max);
 					done += k.clamp(1, max);
-					if self.board.hw.reset_requested || self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset) {
+					if self.ap_cpus[i].sys.halted
+						|| self.board.hw.reset_requested
+						|| self.board.hw.wake
+						|| self.board.hw.bsp_nmi
+						|| self.board.hw.has_ap_pending
+						|| self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset)
+					{
 						break;
 					}
 					continue;
 				}
 			}
+			let is_pause = next_insn_is_pause(&mut self.ap_cpus[i], &mut self.board);
 			step_cpu_with_ud_guard(
 				&mut self.ap_cpus[i],
 				&mut self.board,
@@ -2867,7 +3084,14 @@ impl Machine {
 				&mut self.unimplemented,
 			);
 			done += 1;
-			if self.board.hw.reset_requested || self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset) {
+			if is_pause
+				|| self.ap_cpus[i].sys.halted
+				|| self.board.hw.reset_requested
+				|| self.board.hw.wake
+				|| self.board.hw.bsp_nmi
+				|| self.board.hw.has_ap_pending
+				|| self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset)
+			{
 				break;
 			}
 		}
@@ -2879,9 +3103,10 @@ impl Machine {
 	fn sync_warp_tsc(&mut self) {
 		let warp_ns = std::mem::take(&mut self.board.hw.pit_warp_tsc_ns);
 		if warp_ns > 0 {
-			self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(warp_ns.saturating_mul(3));
+			let next_tsc = effective_tsc(&self.cpu).wrapping_add(warp_ns.saturating_mul(3));
+			set_effective_tsc(&mut self.cpu, next_tsc);
 			for ap in &mut self.ap_cpus {
-				ap.sys.tsc = self.cpu.sys.tsc;
+				set_effective_tsc(ap, next_tsc);
 			}
 		}
 	}
@@ -2910,6 +3135,10 @@ impl Machine {
 					None => self.run_slice_with(rem, |_, _, _| None),
 				};
 				total_done += done;
+				let bsp_eff = effective_tsc(&self.cpu);
+				for ap in &mut self.ap_cpus {
+					set_effective_tsc(ap, bsp_eff);
+				}
 				let step = done.max(1);
 				self.board.hw.advance_devices(done * 10, step as f64);
 				self.sync_warp_tsc();
@@ -2919,18 +3148,29 @@ impl Machine {
 				}
 				continue;
 			}
-			let tight_barrier = !self.cpu.sys.halted && !self.cpu.interruptible();
-			let quantum = if tight_barrier { 64 } else { 2048 };
+			let bsp_tight = !self.cpu.sys.halted && !self.cpu.interruptible();
+			let ap_tight = !bsp_tight
+				&& self.ap_cpus.iter().enumerate().any(|(i, ap)| {
+					!self.ap_wait_for_sipi[i] && !ap.sys.halted && !ap.interruptible()
+				});
+			let quantum = if bsp_tight {
+				64
+			} else if ap_tight {
+				256
+			} else {
+				4096
+			};
 			let slice = rem.min(quantum);
-			let base_tsc = self.cpu.sys.tsc;
+			let base_eff_tsc = effective_tsc(&self.cpu);
 
 			self.board.hw.active_cpu = 0;
 			let bsp_done = match ex.as_mut() {
 				Some(executor) => self.run_slice_with(slice, |cpu, board, max| executor.execute(cpu, board, max)),
 				None => self.run_slice_with(slice, |_, _, _| None),
 			};
-			let mut round_max_tsc = self.cpu.sys.tsc;
+			let mut round_max_tsc = effective_tsc(&self.cpu);
 			let mut round_instrs = bsp_done;
+			let mut max_vcpu_done = bsp_done;
 			self.apply_ap_pending();
 
 			let ap_count = self.ap_cpus.len();
@@ -2939,24 +3179,33 @@ impl Machine {
 				if !self.ap_is_runnable(i) {
 					continue;
 				}
-				let ap_tsc = base_tsc.max(self.ap_cpus[i].sys.tsc);
-				self.ap_cpus[i].sys.tsc = ap_tsc;
+				let ap_eff = base_eff_tsc.max(effective_tsc(&self.ap_cpus[i]));
+				set_effective_tsc(&mut self.ap_cpus[i], ap_eff);
 				let ap_done = self.run_ap_slice(i, slice, &mut ex);
-				if self.ap_cpus[i].sys.tsc > round_max_tsc {
-					round_max_tsc = self.ap_cpus[i].sys.tsc;
+				let after_eff = effective_tsc(&self.ap_cpus[i]);
+				if after_eff > round_max_tsc {
+					round_max_tsc = after_eff;
 				}
 				round_instrs += ap_done;
+				if ap_done > max_vcpu_done {
+					max_vcpu_done = ap_done;
+				}
 				if !self.board.hw.ap_lapics[i].eois.is_empty() || !self.board.hw.ap_lapics[i].ipis.is_empty() {
 					self.board.hw.ap_lapic_dirty = true;
 					self.board.hw.service();
 				}
 			}
 			self.board.hw.active_cpu = 0;
-			self.cpu.sys.tsc = round_max_tsc;
+			// Keep every vCPU on a single synchronized monotonic TSC so Windows SMP
+			// watchdogs (CLOCK_WATCHDOG_TIMEOUT / DPC_WATCHDOG_VIOLATION) never see skew.
+			set_effective_tsc(&mut self.cpu, round_max_tsc);
+			for ap in &mut self.ap_cpus {
+				set_effective_tsc(ap, round_max_tsc);
+			}
 			self.apply_ap_pending();
 
 			total_done += round_instrs;
-			let time_cycles = bsp_done.max(if round_instrs > 0 { slice } else { 1 });
+			let time_cycles = max_vcpu_done.max(1);
 			self.board.hw.advance_devices(time_cycles * 10, time_cycles as f64);
 			self.sync_warp_tsc();
 			if round_instrs == 0 {
@@ -3045,6 +3294,7 @@ impl Machine {
 	/// re-executes it and delivers the exception through the IDT.
 	pub fn run_slice_with<F: FnMut(&mut Cpu, &mut Board, u64) -> Option<u64>>(&mut self, n: u64, mut block: F) -> u64 {
 		let mut done = 0;
+		let is_smp = !self.ap_cpus.is_empty();
 		while done < n {
 			if self.board.hw.powered_off {
 				self.cpu.sys.halted = true;
@@ -3078,7 +3328,8 @@ impl Machine {
 				if let Some(k) = block(&mut self.cpu, &mut self.board, max) {
 					debug_assert!(k >= 1 && k <= max, "block retired {} of {}", k, max);
 					done += k.clamp(1, max);
-					if self.board.hw.reset_requested
+					if (is_smp && self.cpu.sys.halted)
+						|| self.board.hw.reset_requested
 						|| self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset)
 						|| self.board.hw.has_ap_pending
 					{
@@ -3087,6 +3338,7 @@ impl Machine {
 					continue;
 				}
 			}
+			let is_pause = is_smp && next_insn_is_pause(&mut self.cpu, &mut self.board);
 			step_cpu_with_ud_guard(
 				&mut self.cpu,
 				&mut self.board,
@@ -3094,7 +3346,9 @@ impl Machine {
 				&mut self.unimplemented,
 			);
 			done += 1;
-			if self.board.hw.reset_requested
+			if is_pause
+				|| (is_smp && self.cpu.sys.halted)
+				|| self.board.hw.reset_requested
 				|| self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset)
 				|| self.board.hw.has_ap_pending
 			{
@@ -3175,9 +3429,10 @@ impl Machine {
 						chip.raise_irq(0);
 						chip.tick_rtc();
 					}
-					self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(wait_ns.saturating_mul(3));
+					let next_tsc = effective_tsc(&self.cpu).wrapping_add(wait_ns.saturating_mul(3));
+					set_effective_tsc(&mut self.cpu, next_tsc);
 					for ap in &mut self.ap_cpus {
-						ap.sys.tsc = self.cpu.sys.tsc;
+						set_effective_tsc(ap, next_tsc);
 					}
 					self.idle_devices(wait_ns);
 					warp_rounds += 1;
@@ -3224,9 +3479,10 @@ impl Machine {
 					chip.raise_irq(0);
 					chip.tick_rtc();
 				}
-				self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(wait_ns.saturating_mul(3));
+				let next_tsc = effective_tsc(&self.cpu).wrapping_add(wait_ns.saturating_mul(3));
+				set_effective_tsc(&mut self.cpu, next_tsc);
 				for ap in &mut self.ap_cpus {
-					ap.sys.tsc = self.cpu.sys.tsc;
+					set_effective_tsc(ap, next_tsc);
 				}
 				self.idle_devices(wait_ns);
 				done += 1;
@@ -3237,6 +3493,13 @@ impl Machine {
 		}
 		let all_halted = self.cpu.sys.halted && self.ap_cpus.iter().all(|ap| ap.sys.halted);
 		RunStats { instructions: done, halted: all_halted, elapsed: t0.elapsed() }
+	}
+
+	/// Runs a pass of the transparent zero-page / VirtIO balloon sparse chunk reclaimer
+	/// on `ChunkedRam`, returning reclamation statistics.
+	pub fn reclaim_ram_chunks(&mut self) -> ReclaimStats {
+		let hw = &mut self.board.hw;
+		hw.ram.reclaim_sparse_chunks(&mut hw.balloon)
 	}
 
 	/// Renders the visible screen (SVGA when its DISPI mode is enabled, else VGA) into `out`
@@ -3716,7 +3979,10 @@ mod tests {
 		for (i, b) in disk_img.iter_mut().enumerate() {
 			*b = (i.wrapping_mul(37) ^ 0xA5) as u8;
 		}
-		let cfg = MachineConfig { disks: vec![(0x80, Disk::new(Box::new(crate::disk::MemSource(disk_img.clone())), 0x80, false))] };
+		let cfg = MachineConfig {
+			disks: vec![(0x80, Disk::new(Box::new(crate::disk::MemSource(disk_img.clone())), 0x80, false))],
+			..Default::default()
+		};
 		let mut m = Machine::restore(&seed_vds, cfg).unwrap();
 
 		// 1. PIT Channel 2 calibration on port 0x61 completes in <= 32 polls and sets bit 5.
@@ -3830,23 +4096,29 @@ mod tests {
 		for (i, b) in disk_img.iter_mut().enumerate() {
 			*b = (i.wrapping_mul(29) ^ 0x5A) as u8;
 		}
-		let cfg = MachineConfig { disks: vec![(0x80, Disk::new(Box::new(crate::disk::MemSource(disk_img.clone())), 0x80, false))] };
+		let cfg = MachineConfig {
+			disks: vec![(0x80, Disk::new(Box::new(crate::disk::MemSource(disk_img.clone())), 0x80, false))],
+			..Default::default()
+		};
 		let mut m = Machine::restore(&seed_vds, cfg).unwrap();
 
-		// 1. Adaptive slice bursts to 16,384 with no short timers and no pending IRQs.
-		assert_eq!(m.adaptive_slice(), 16_384);
+		// 1. Adaptive slice bursts to 65,536 with no short timers and no pending IRQs.
+		assert_eq!(m.adaptive_slice(), 65_536);
 
-		// Short HPET deadline (< 50 us) drops slice back to 4,096.
+		// Short HPET deadline (< 40.96 us) drops slice back to 4,096.
 		m.board.hw.hpet.write32(0x010, 1);
 		m.board.hw.hpet.write32(0x100, 1 << 2);
 		let mc = m.board.hw.hpet.main_counter;
 		m.board.hw.hpet.write64(0x108, mc + 200); // 20 us
 		assert_eq!(m.adaptive_slice(), 4096);
 		m.board.hw.hpet.write32(0x010, 0);
-		assert_eq!(m.adaptive_slice(), 16_384);
+		assert_eq!(m.adaptive_slice(), 65_536);
 
-		// Pending PIC IRQ drops slice back to 4,096.
+		// Masked PIC IRQ does not stall burst slicing; unmasked PIC IRQ drops slice to 4,096.
+		m.board.hw.chip.pic[0].imr = 0xFF;
 		m.board.hw.chip.pic[0].irr |= 1;
+		assert_eq!(m.adaptive_slice(), 65_536);
+		m.board.hw.chip.pic[0].imr = 0x00;
 		assert_eq!(m.adaptive_slice(), 4096);
 		m.board.hw.chip.pic[0].irr = 0;
 
@@ -4140,5 +4412,154 @@ mod tests {
 		// Execute the floppy boot sector.
 		let stats = m.run_instructions(16);
 		assert!(stats.halted);
+	}
+
+	#[test]
+	fn smp_tsc_sync_pause_yield_lowest_ipi_and_balloon_reclaim() {
+		// 3-vCPU cold-boot machine with a 4 MiB flat cap so ChunkedRam reclamation is also tested.
+		let mut mbr = vec![0u8; 512 * 16];
+		// BSP at 0000:7C00: NOP; NOP; HLT
+		mbr[0] = 0x90;
+		mbr[1] = 0x90;
+		mbr[2] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+
+		let hd0 = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(16 << 20)
+				.with_flat_ram_cap(4 << 20)
+				.with_cpu_count(3)
+				.with_disk(0x80, hd0),
+		)
+		.expect("cold boot 3-vCPU");
+
+		// 1. Simulate large BSP icount skew before waking AP 1 via INIT + SIPI.
+		m.cpu.sys.icount = 50_000_000;
+		m.cpu.sys.tsc = 1_000_000;
+		// Trampoline at 0x0000_8000 (vector 0x08): PAUSE (F3 90); HLT (F4)
+		m.board.hw.ram[0x8000..0x8003].copy_from_slice(&[0xF3, 0x90, 0xF4]);
+
+		// Send INIT then SIPI(0x08) to AP 1.
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x310, 1 << 24);
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x300, (APIC_DELIVERY_INIT as u32) << 8);
+		m.board.hw.service();
+		m.apply_ap_pending();
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x310, 1 << 24);
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x300, ((APIC_DELIVERY_SIPI as u32) << 8) | 0x08);
+		m.board.hw.service();
+		m.apply_ap_pending();
+
+		// AP 1 effective TSC must match BSP effective TSC despite AP icount == 0.
+		assert_eq!(effective_tsc(&m.ap_cpus[0]), effective_tsc(&m.cpu));
+
+		// 2. PAUSE on AP 1 yields its slice after 1 instruction instead of spinning the full quantum.
+		let mut no_ex = None;
+		let ap_done = m.run_ap_slice(0, 2048, &mut no_ex);
+		assert_eq!(ap_done, 1, "PAUSE must yield AP slice immediately");
+		assert_eq!(m.ap_cpus[0].rip, 2);
+
+		// 3. Lowest-priority IPI with ALL_EXCL delivers ONLY to the single lowest-TPR AP.
+		m.board.hw.ap_lapics[0].svr = 0x1FF;
+		m.board.hw.ap_lapics[1].svr = 0x1FF;
+		m.board.hw.ap_lapics[0].tpr = 0x40;
+		m.board.hw.ap_lapics[1].tpr = 0x10; // AP 2 has lower TPR
+		m.board.hw.lapic.write32(
+			&mut m.board.hw.ram,
+			0x300,
+			((APIC_SHORTHAND_ALL_EXCL as u32) << 18) | ((APIC_DELIVERY_LOWEST as u32) << 8) | 0x55,
+		);
+		m.board.hw.service();
+		assert_eq!(m.board.hw.ap_lapics[0].irr[0x55 >> 5] & (1 << (0x55 & 31)), 0);
+		assert_ne!(m.board.hw.ap_lapics[1].irr[0x55 >> 5] & (1 << (0x55 & 31)), 0);
+
+		// 4. Transparent zero-page reclamation via BalloonController frees zeroed ChunkedRam chunks.
+		let pa = 8u64 << 20; // inside chunked region (above 4 MiB flat cap)
+		assert!(m.board.write(pa, &[0xAB, 0xCD]));
+		assert_eq!(m.board.hw.ram.allocated_chunk_count(), 1);
+		assert!(m.board.write(pa, &[0x00, 0x00]));
+		let stats = m.reclaim_ram_chunks();
+		assert_eq!(stats.zero_chunks_freed, 1);
+		assert_eq!(m.board.hw.ram.allocated_chunk_count(), 0);
+	}
+
+	#[test]
+	fn unrestricted_32_vcpu_16gib_sparse_ram_and_4core_snapshot_resume() {
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0x90;
+		mbr[1] = 0xF4; // HLT
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+
+		// 1. Cold-boot a 32-vCPU, 16 GiB sparse ChunkedRam, 4 GiB sparse VRAM machine.
+		let sixteen_gib = 16u64 << 30;
+		let four_gib_vram = 4u64 << 30;
+		let hd0 = Disk::new(Box::new(crate::disk::MemSource(mbr.clone())), 0x80, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(sixteen_gib)
+				.with_flat_ram_cap(4 << 20)
+				.with_vram_size(four_gib_vram)
+				.with_cpu_count(32)
+				.with_host_worker_threads(4)
+				.with_unrestricted_resources(true)
+				.with_disk(0x80, hd0),
+		)
+		.expect("cold boot 32-vCPU 16 GiB sparse machine");
+
+		assert_eq!(m.guest_cpu_count(), 32);
+		assert_eq!(m.ap_cpus.len(), 31);
+		assert_eq!(m.board.hw.ioapic.io_apic_id, 32);
+		assert_eq!(m.board.hw.ram.total_size(), sixteen_gib);
+		assert_eq!(m.board.hw.ram.allocated_chunk_count(), 0);
+		assert_eq!(m.board.hw.svga.vram_size(), four_gib_vram);
+		assert_eq!(m.board.hw.svga.allocated_sparse_vram_chunks(), 0);
+		assert_eq!(m.host_worker_threads, 4);
+		assert!(m.unrestricted_resources);
+
+		// Touch 1 byte near 15 GiB: allocates exactly 1 sparse 4 MiB chunk.
+		let high_pa = crate::ram::HIGH_RAM_BASE + (11u64 << 30);
+		assert!(m.board.write(high_pa, &[0x5A, 0xA5]));
+		let mut out = [0u8; 2];
+		assert!(m.board.read(high_pa, &mut out));
+		assert_eq!(out, [0x5A, 0xA5]);
+		assert_eq!(m.board.hw.ram.allocated_chunk_count(), 1);
+
+		// Verify MADT builds cleanly for 64 vCPUs without panicking.
+		let acpi = crate::acpi::build_acpi_tables(&crate::acpi::AcpiTableOptions {
+			cpu_count: Some(MAX_VCPUS as f64),
+			..Default::default()
+		});
+		assert_eq!(crate::acpi::acpi_checksum(&acpi.madt), 0);
+
+		// 2. cpus == 0 resolves to host_cpu_count().
+		assert_eq!(resolve_cpu_count(0), host_cpu_count());
+		assert!(host_cpu_count() >= 1 && host_cpu_count() <= MAX_VCPUS);
+
+		// 3. Save a 32-vCPU snapshot and resume it on a simulated 4-core host:
+		// all 32 guest vCPUs are preserved verbatim while host workers cap at 4.
+		let hd_snap = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let snap_src = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(8 << 20)
+				.with_flat_ram_cap(4 << 20)
+				.with_cpu_count(32)
+				.with_disk(0x80, hd_snap),
+		)
+		.expect("cold boot 32-vCPU snapshot source");
+		let vds = snap_src.save().expect("save 32-vCPU snapshot");
+		let mut resumed = Machine::restore(
+			&vds,
+			MachineConfig {
+				host_worker_threads: Some(4),
+				cpu_count: Some(4), // even if caller asks for 4, snapshot's 32 guest vCPUs are preserved
+				..Default::default()
+			},
+		)
+		.expect("restore 32-vCPU snapshot on 4-core host");
+		assert_eq!(resumed.guest_cpu_count(), 32);
+		assert_eq!(resumed.host_worker_threads, 4);
+		assert!(resumed.effective_host_workers() <= 4);
 	}
 }

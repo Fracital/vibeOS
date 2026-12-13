@@ -1249,3 +1249,98 @@ fn bench_hot_paths() {
 		mips_alu_mem, dt_alu_mem, mips_alu64, dt_alu64, gbs_scasb, dt_scasb, gbs_cmpsb, dt_cmpsb
 	);
 }
+
+#[test]
+fn rep_movsb_vga_write_mode_1_latch_order() {
+	struct VgaLatchBus {
+		ram: Vec<u8>,
+		planes: Vec<u32>,
+		latch: u32,
+	}
+
+	impl Bus for VgaLatchBus {
+		fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+			if addr >= 0xA0000 && addr + buf.len() as u64 <= 0xC0000 {
+				let base = (addr - 0xA0000) as usize;
+				for (i, slot) in buf.iter_mut().enumerate() {
+					self.latch = self.planes[base + i];
+					*slot = self.latch as u8;
+				}
+				return true;
+			}
+			let a = addr as usize;
+			if a + buf.len() > self.ram.len() {
+				return false;
+			}
+			buf.copy_from_slice(&self.ram[a..a + buf.len()]);
+			true
+		}
+
+		fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+			if addr >= 0xA0000 && addr + data.len() as u64 <= 0xC0000 {
+				let base = (addr - 0xA0000) as usize;
+				for i in 0..data.len() {
+					self.planes[base + i] = self.latch;
+				}
+				return true;
+			}
+			let a = addr as usize;
+			if a + data.len() > self.ram.len() {
+				return false;
+			}
+			self.ram[a..a + data.len()].copy_from_slice(data);
+			true
+		}
+
+		fn peek(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+			if addr >= 0xA0000 && addr + buf.len() as u64 <= 0xC0000 {
+				let base = (addr - 0xA0000) as usize;
+				for (i, slot) in buf.iter_mut().enumerate() {
+					*slot = self.planes[base + i] as u8;
+				}
+				return true;
+			}
+			let a = addr as usize;
+			if a + buf.len() > self.ram.len() {
+				return false;
+			}
+			buf.copy_from_slice(&self.ram[a..a + buf.len()]);
+			true
+		}
+	}
+
+	let mut bus = VgaLatchBus {
+		ram: vec![0; 0x100000],
+		planes: vec![0; 0x20000],
+		latch: 0,
+	};
+	for i in 0..16u32 {
+		bus.planes[i as usize] = 0x1020_3000 | (i + 1);
+	}
+	// Real mode: CS=0, DS=0xA000, ES=0xA000, SI=0, DI=0x40, CX=16, REP MOVSB (F3 A4).
+	let mut cpu = Cpu::new(Mode::Bits16);
+	cpu.seg[CS] = Segment { selector: 0, base: 0, limit: 0xFFFF, big: false };
+	cpu.seg[DS] = Segment { selector: 0xA000, base: 0xA0000, limit: 0xFFFF, big: false };
+	cpu.seg[ES] = Segment { selector: 0xA000, base: 0xA0000, limit: 0xFFFF, big: false };
+	cpu.rip = 0x1000;
+	cpu.gpr[6] = 0x0000; // SI
+	cpu.gpr[7] = 0x0040; // DI
+	cpu.gpr[RCX] = 16;
+	cpu.rflags &= !flags::DF;
+	bus.ram[0x1000..0x1002].copy_from_slice(&[0xF3, 0xA4]);
+	cpu.step(&mut bus).unwrap();
+
+	assert_eq!(cpu.gpr[RCX], 0);
+	assert_eq!(cpu.gpr[6], 0x0010);
+	assert_eq!(cpu.gpr[7], 0x0050);
+	for i in 0..16usize {
+		let expected = 0x1020_3000 | (i as u32 + 1);
+		assert_eq!(
+			bus.planes[0x40 + i],
+			expected,
+			"VGA Write Mode 1 byte {i} smeared: got {:#010x}, expected {:#010x}",
+			bus.planes[0x40 + i],
+			expected
+		);
+	}
+}

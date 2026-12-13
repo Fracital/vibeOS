@@ -380,6 +380,11 @@ unsafe fn tlb_lookup_w(st: &JitState, lin: u64) -> Option<*mut u8> {
 }
 
 #[inline(always)]
+fn is_mmio_addr(addr: u64) -> bool {
+	(addr >= 0xA0000 && addr < 0xC0000) || addr >= 0xC000_0000
+}
+
+#[inline(always)]
 fn unpaged_plain_ram(st: &JitState, lin: u64, len: usize) -> bool {
 	if st.mem_base.is_null() || (st.cr0 & (1 << 31)) != 0 {
 		return false;
@@ -663,6 +668,20 @@ unsafe extern "C" fn helper_rep_stos(st: *mut JitState, di: u64, count: u64, val
 			};
 			if let Some(dst_ptr) = direct {
 				unsafe { fill_pattern_ptr(dst_ptr, chunk_bytes, size, val) };
+			} else if is_mmio_addr(d_lin) {
+				let pat = val.to_le_bytes();
+				let mut ok = true;
+				for i in 0..chunk_elems {
+					let off = i * size;
+					if unsafe { bw(st.bus_ctx, d_lin + off, pat.as_ptr(), size as u32) } != 0 {
+						done += i;
+						ok = false;
+						break;
+					}
+				}
+				if !ok {
+					break;
+				}
 			} else {
 				let buf_ptr = buf.as_mut_ptr() as *mut u8;
 				if chunk_bytes > filled {
@@ -767,22 +786,68 @@ unsafe extern "C" fn helper_rep_movs(st: *mut JitState, si: u64, di: u64, count:
 					unsafe { std::ptr::copy(sp, dp, chunk_bytes) };
 				}
 				(Some(sp), None) => {
-					if unsafe { bw(st.bus_ctx, d_lin, sp, chunk_bytes as u32) } != 0 {
+					if is_mmio_addr(d_lin) {
+						let mut ok = true;
+						for i in 0..chunk_elems {
+							let off = i * size;
+							if unsafe { bw(st.bus_ctx, d_lin + off, sp.add(off as usize), size as u32) } != 0 {
+								done += i;
+								ok = false;
+								break;
+							}
+						}
+						if !ok {
+							break;
+						}
+					} else if unsafe { bw(st.bus_ctx, d_lin, sp, chunk_bytes as u32) } != 0 {
 						break;
 					}
 				}
 				(None, Some(dp)) => {
-					if unsafe { br(st.bus_ctx, s_lin, dp, chunk_bytes as u32) } != 0 {
+					if is_mmio_addr(s_lin) {
+						let mut ok = true;
+						for i in 0..chunk_elems {
+							let off = i * size;
+							if unsafe { br(st.bus_ctx, s_lin + off, dp.add(off as usize), size as u32) } != 0 {
+								done += i;
+								ok = false;
+								break;
+							}
+						}
+						if !ok {
+							break;
+						}
+					} else if unsafe { br(st.bus_ctx, s_lin, dp, chunk_bytes as u32) } != 0 {
 						break;
 					}
 				}
 				(None, None) => {
-					let buf_ptr = buf.as_mut_ptr() as *mut u8;
-					if unsafe { br(st.bus_ctx, s_lin, buf_ptr, chunk_bytes as u32) } != 0 {
-						break;
-					}
-					if unsafe { bw(st.bus_ctx, d_lin, buf_ptr, chunk_bytes as u32) } != 0 {
-						break;
+					if is_mmio_addr(s_lin) || is_mmio_addr(d_lin) {
+						// VGA Write Mode 1 requires each read to load the 4-plane latch
+						// before its matching write stamps it; never batch read(0..N) then write(0..N).
+						let mut elem = [0u8; 8];
+						let mut ok = true;
+						for i in 0..chunk_elems {
+							let off = i * size;
+							if unsafe { br(st.bus_ctx, s_lin + off, elem.as_mut_ptr(), size as u32) } != 0
+								|| unsafe { bw(st.bus_ctx, d_lin + off, elem.as_ptr(), size as u32) } != 0
+							{
+								done += i;
+								ok = false;
+								break;
+							}
+						}
+						if !ok {
+							break;
+						}
+					} else {
+						let buf_ptr = buf.as_mut_ptr() as *mut u8;
+						if unsafe { br(st.bus_ctx, s_lin, buf_ptr, chunk_bytes as u32) } != 0 {
+							break;
+						}
+						if unsafe { bw(st.bus_ctx, d_lin, buf_ptr, chunk_bytes as u32) } != 0 {
+							break;
+						}
 					}
 				}
 			}
@@ -849,6 +914,8 @@ unsafe extern "C" fn helper_rep_scas(st: *mut JitState, di: u64, count: u64, val
 			};
 			if let Some(p) = direct {
 				unsafe { std::slice::from_raw_parts(p, chunk_bytes) }
+			} else if is_mmio_addr(d_lin) {
+				return done.saturating_sub(1);
 			} else {
 				let buf_ptr = buf.as_mut_ptr() as *mut u8;
 				if unsafe { br(st.bus_ctx, d_lin, buf_ptr, chunk_bytes as u32) } != 0 {
@@ -938,6 +1005,8 @@ unsafe extern "C" fn helper_rep_cmps(st: *mut JitState, si: u64, di: u64, count:
 					p
 				} else if unpaged_plain_ram(st, s_lin, chunk_bytes) {
 					st.mem_base.add(s_lin as usize) as *const u8
+				} else if is_mmio_addr(s_lin) {
+					return done.saturating_sub(1);
 				} else {
 					let bp = sbuf.as_mut_ptr() as *mut u8;
 					if br(st.bus_ctx, s_lin, bp, chunk_bytes as u32) != 0 {
@@ -951,6 +1020,8 @@ unsafe extern "C" fn helper_rep_cmps(st: *mut JitState, si: u64, di: u64, count:
 					p
 				} else if unpaged_plain_ram(st, d_lin, chunk_bytes) {
 					st.mem_base.add(d_lin as usize) as *const u8
+				} else if is_mmio_addr(d_lin) {
+					return done.saturating_sub(1);
 				} else {
 					let bp = dbuf.as_mut_ptr() as *mut u8;
 					if br(st.bus_ctx, d_lin, bp, chunk_bytes as u32) != 0 {

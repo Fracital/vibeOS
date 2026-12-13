@@ -188,10 +188,12 @@ impl UdInterceptor {
 		let after_op1 = pos + 2;
 
 		match op1 {
-			// 0F 01: RDTSCP (F9), XGETBV (D0), SERIALIZE (E8)
+			// 0F 01: MONITOR (C8), MWAIT (C9), XGETBV (D0), SERIALIZE (E8), RDTSCP (F9)
 			0x01 => {
 				let op2 = *bytes.get(after_op1)?;
 				match op2 {
+					0xC8 => Some(("MONITOR", after_op1 + 1)),
+					0xC9 => Some(("MWAIT", after_op1 + 1)),
 					0xF9 => {
 						let tsc = cpu.sys.tsc.wrapping_add(cpu.sys.icount);
 						write_gpr(cpu, RAX, 32, tsc as u32 as u64);
@@ -317,6 +319,7 @@ impl UdInterceptor {
 							write_xsave_header(cpu, bus, ea, false);
 							Some(("XSAVE", m.end_pos))
 						}
+						5 if !p.has_66 && !p.has_f2 && !p.has_f3 => Some(("XRSTOR", m.end_pos)),
 						6 => {
 							if p.has_66 {
 								Some(("CLWB", m.end_pos))
@@ -424,6 +427,51 @@ impl UdInterceptor {
 							Some(("RDSEED", m.end_pos))
 						}
 						_ => None,
+					}
+				} else if m.reg_field == 1 && !p.has_66 && !p.has_f2 && !p.has_f3 {
+					let ea = m.mem_linear?;
+					if cpu.mode == Mode::Bits64 && p.rex_w {
+						let mut raw = [0u8; 16];
+						if !cpu.read_linear(bus, ea, &mut raw) {
+							return None;
+						}
+						let mem_lo = u64::from_le_bytes(raw[0..8].try_into().unwrap());
+						let mem_hi = u64::from_le_bytes(raw[8..16].try_into().unwrap());
+						if cpu.gpr[RAX] == mem_lo && cpu.gpr[RDX] == mem_hi {
+							let mut out = [0u8; 16];
+							out[0..8].copy_from_slice(&cpu.gpr[RBX].to_le_bytes());
+							out[8..16].copy_from_slice(&cpu.gpr[RCX].to_le_bytes());
+							if !cpu.write_linear(bus, ea, &out) {
+								return None;
+							}
+							cpu.rflags |= flags::ZF;
+						} else {
+							cpu.gpr[RAX] = mem_lo;
+							cpu.gpr[RDX] = mem_hi;
+							cpu.rflags &= !flags::ZF;
+						}
+						Some(("CMPXCHG16B", m.end_pos))
+					} else {
+						let mut raw = [0u8; 8];
+						if !cpu.read_linear(bus, ea, &mut raw) {
+							return None;
+						}
+						let mem_lo = u32::from_le_bytes(raw[0..4].try_into().unwrap());
+						let mem_hi = u32::from_le_bytes(raw[4..8].try_into().unwrap());
+						if (cpu.gpr[RAX] as u32) == mem_lo && (cpu.gpr[RDX] as u32) == mem_hi {
+							let mut out = [0u8; 8];
+							out[0..4].copy_from_slice(&(cpu.gpr[RBX] as u32).to_le_bytes());
+							out[4..8].copy_from_slice(&(cpu.gpr[RCX] as u32).to_le_bytes());
+							if !cpu.write_linear(bus, ea, &out) {
+								return None;
+							}
+							cpu.rflags |= flags::ZF;
+						} else {
+							write_gpr(cpu, RAX, 32, mem_lo as u64);
+							write_gpr(cpu, RDX, 32, mem_hi as u64);
+							cpu.rflags &= !flags::ZF;
+						}
+						Some(("CMPXCHG8B", m.end_pos))
 					}
 				} else if m.reg_field == 4 && !p.has_66 && !p.has_f2 && !p.has_f3 {
 					let ea = m.mem_linear?;
@@ -1111,5 +1159,59 @@ mod tests {
 		assert!(!ud.try_handle(&mut r3_hle, &mut bus));
 		assert_eq!(r3_hle.rip, 0x2100);
 		assert_eq!(ud.ud_intercepted_count, 0);
+	}
+
+	#[test]
+	fn emulates_cmpxchg16b_xrstor_monitor_mwait() {
+		let mut bus = FlatBus::new(0x10000);
+		// 48 0F C7 0E : CMPXCHG16B [rsi]
+		// 0F AE 2E    : XRSTOR [rsi]
+		// 0F 01 C8    : MONITOR
+		// 0F 01 C9    : MWAIT
+		bus.load(
+			0x1000,
+			&[
+				0x48, 0x0F, 0xC7, 0x0E,
+				0x0F, 0xAE, 0x2E,
+				0x0F, 0x01, 0xC8,
+				0x0F, 0x01, 0xC9,
+			],
+		);
+		bus.mem[0x4000..0x4008].copy_from_slice(&0x1111_2222_3333_4444u64.to_le_bytes());
+		bus.mem[0x4008..0x4010].copy_from_slice(&0x5555_6666_7777_8888u64.to_le_bytes());
+
+		let mut cpu = ring3_cpu(Mode::Bits64, 0x1000);
+		cpu.gpr[RSI] = 0x4000;
+		// Mismatch first: RAX/RDX != mem -> loads mem into RAX/RDX and clears ZF.
+		cpu.gpr[RAX] = 0;
+		cpu.gpr[RDX] = 0;
+		cpu.gpr[RBX] = 0xAAAA_BBBB_CCCC_DDDD;
+		cpu.gpr[RCX] = 0x9999_8888_7777_6666;
+		cpu.rflags |= flags::ZF;
+		let mut ud = UdInterceptor::with_logging(false);
+		assert!(ud.try_handle(&mut cpu, &mut bus));
+		assert_eq!(ud.last_intercepted_opcodes().last().unwrap().mnemonic, "CMPXCHG16B");
+		assert_eq!(cpu.rflags & flags::ZF, 0);
+		assert_eq!(cpu.gpr[RAX], 0x1111_2222_3333_4444);
+		assert_eq!(cpu.gpr[RDX], 0x5555_6666_7777_8888);
+
+		// Re-run CMPXCHG16B at 0x1000 now that RAX/RDX match -> stores RBX/RCX and sets ZF.
+		cpu.rip = 0x1000;
+		assert!(ud.try_handle(&mut cpu, &mut bus));
+		assert_ne!(cpu.rflags & flags::ZF, 0);
+		assert_eq!(
+			u64::from_le_bytes(bus.mem[0x4000..0x4008].try_into().unwrap()),
+			0xAAAA_BBBB_CCCC_DDDD
+		);
+		assert_eq!(
+			u64::from_le_bytes(bus.mem[0x4008..0x4010].try_into().unwrap()),
+			0x9999_8888_7777_6666
+		);
+
+		for expected in ["XRSTOR", "MONITOR", "MWAIT"] {
+			assert!(ud.try_handle(&mut cpu, &mut bus), "failed on {}", expected);
+			assert_eq!(ud.last_intercepted_opcodes().last().unwrap().mnemonic, expected);
+		}
+		assert_eq!(cpu.rip, 0x100D);
 	}
 }

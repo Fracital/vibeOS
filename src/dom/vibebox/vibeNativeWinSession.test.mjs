@@ -44,6 +44,10 @@ const {
 	isNativeWinPreset,
 	nativeWinEditionIdForVm,
 } = await import('./vibeNativeWinSession.ts');
+const { vbVmIconUrl, vbWindowsRealIconUrl } = await import('./model.ts');
+const { join } = await import('node:path');
+
+const publicDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../public');
 
 test('nativeWinEditionIdForVm maps all 14 Windows editions accurately', () => {
 	const cases = [
@@ -106,4 +110,102 @@ test('VibeNativeWinSession parity methods execute cleanly without throwing', asy
 	assert.equal(stats.memoryMb, 512);
 	assert.equal(stats.cpuCount, 2);
 	assert.equal(session.getHostFps(), 0);
+});
+
+test('all Windows desktop sessions resolve to real extracted PNG icons on disk under /icons/windows-real/', () => {
+	const editions = [
+		{ id: 'vibedos-win31', presetKey: 'vibedos-win31', osFamily: 'win31', name: 'Windows 3.1' },
+		{ id: 'vibedos-win95', presetKey: 'vibedos-win95', osFamily: 'win95', name: 'Windows 95' },
+		{ id: 'vibedos-win98', presetKey: 'vibedos-win98', osFamily: 'win98', name: 'Windows 98' },
+		{ id: 'vibedos-winme', presetKey: 'vibedos-winme', osFamily: 'win98', name: 'Windows ME' },
+		{ id: 'vibedos-winnt4', presetKey: 'vibedos-winnt4', osFamily: 'win2k', name: 'Windows NT 4.0' },
+		{ id: 'vibedos-win2k', presetKey: 'vibedos-win2k', osFamily: 'win2k', name: 'Windows 2000' },
+		{ id: 'vibedos-winxp', presetKey: 'vibedos-winxp', osFamily: 'win2k', name: 'Windows XP' },
+		{ id: 'vibedos-tiny7', presetKey: 'vibedos-tiny7', osFamily: 'win7', name: 'Windows 7 (Tiny7)' },
+		{ id: 'vibedos-tiny81', presetKey: 'vibedos-tiny81', osFamily: 'win81', name: 'Windows 8.1 (Tiny8.1)' },
+		{ id: 'vibedos-tiny10', presetKey: 'vibedos-tiny10', osFamily: 'win10', name: 'Windows 10 (Tiny10)' },
+		{ id: 'vibedos-tiny11', presetKey: 'vibedos-tiny11', osFamily: 'win11', name: 'Windows 11 (Tiny11)' },
+	];
+
+	for (const vm of editions) {
+		for (const size of [16, 32]) {
+			const url = vbVmIconUrl(vm, size);
+			assert.equal(url, vbWindowsRealIconUrl(vm, size), `expected real icon for ${vm.id}`);
+			assert.ok(url.startsWith('/icons/windows-real/'), `${vm.id} icon must be under /icons/windows-real/: ${url}`);
+			assert.ok(url.endsWith('.png'), `${vm.id} icon must be PNG, not SVG: ${url}`);
+			const diskPath = join(publicDir, url);
+			assert.equal(existsSync(diskPath), true, `missing real icon on disk for ${vm.id} (${size}px): ${diskPath}`);
+		}
+	}
+});
+
+test('VibeNativeWinSession.requestGuestResize resizes wasm, canvas, repaints, and notifies onScreenSize immediately', () => {
+	const session = new VibeNativeWinSession({
+		id: 'test-native-resize',
+		name: 'Windows 10',
+		presetKey: 'vibedos-tiny10',
+		osFamily: 'win10',
+		memoryMb: 512,
+		cpuCount: 2,
+		audioEnabled: true,
+	});
+
+	let wasmW = 1024;
+	let wasmH = 768;
+	let resizeCalls = 0;
+	let renderCalls = 0;
+	let putImageCalls = 0;
+	const screenEvents = [];
+	const mem = new WebAssembly.Memory({ initial: 256 });
+	const prevImageData = globalThis.ImageData;
+	globalThis.ImageData = class FakeImageData {
+		constructor(data, width, height) {
+			this.data = data;
+			this.width = width;
+			this.height = height;
+		}
+	};
+
+	try {
+		const canvas = { width: 1024, height: 768 };
+		const ctx = {
+			putImageData: () => {
+				putImageCalls++;
+			},
+		};
+		session.wasm = {
+			memory: mem,
+			vibe_native_win_resize: (_h, w, h) => {
+				resizeCalls++;
+				wasmW = w;
+				wasmH = h;
+				return 0;
+			},
+			vibe_native_win_width: () => wasmW,
+			vibe_native_win_height: () => wasmH,
+			vibe_native_win_render: () => {
+				renderCalls++;
+				return 16;
+			},
+		};
+		session.handle = 1;
+		session.canvas = canvas;
+		session.ctx = ctx;
+		session.callbacks = {
+			onScreenSize: (w, h, graphical) => {
+				screenEvents.push({ w, h, graphical });
+			},
+		};
+
+		session.requestGuestResize(1440, 900);
+		assert.equal(resizeCalls, 1);
+		assert.equal(renderCalls, 1);
+		assert.equal(putImageCalls, 1);
+		assert.equal(canvas.width, 1440);
+		assert.equal(canvas.height, 900);
+		assert.deepEqual(session.getNativeDisplaySize(), { width: 1440, height: 900, isGraphical: true });
+		assert.deepEqual(screenEvents, [{ w: 1440, h: 900, graphical: true }]);
+	} finally {
+		globalThis.ImageData = prevImageData;
+	}
 });

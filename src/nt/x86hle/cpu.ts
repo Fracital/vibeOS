@@ -1054,28 +1054,51 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
-			case 0x60: { // PUSHAD
-				const origEsp = this.regs[REG.ESP];
-				this.push32(this.regs[REG.EAX]);
-				this.push32(this.regs[REG.ECX]);
-				this.push32(this.regs[REG.EDX]);
-				this.push32(this.regs[REG.EBX]);
-				this.push32(origEsp);
-				this.push32(this.regs[REG.EBP]);
-				this.push32(this.regs[REG.ESI]);
-				this.push32(this.regs[REG.EDI]);
+			case 0x60: { // PUSHAD / PUSHA
+				if (op16) {
+					const origSp = this.getReg16(REG.ESP);
+					this.push16(this.getReg16(REG.EAX));
+					this.push16(this.getReg16(REG.ECX));
+					this.push16(this.getReg16(REG.EDX));
+					this.push16(this.getReg16(REG.EBX));
+					this.push16(origSp);
+					this.push16(this.getReg16(REG.EBP));
+					this.push16(this.getReg16(REG.ESI));
+					this.push16(this.getReg16(REG.EDI));
+				} else {
+					const origEsp = this.regs[REG.ESP];
+					this.push32(this.regs[REG.EAX]);
+					this.push32(this.regs[REG.ECX]);
+					this.push32(this.regs[REG.EDX]);
+					this.push32(this.regs[REG.EBX]);
+					this.push32(origEsp);
+					this.push32(this.regs[REG.EBP]);
+					this.push32(this.regs[REG.ESI]);
+					this.push32(this.regs[REG.EDI]);
+				}
 				return STEP_OK;
 			}
 
-			case 0x61: { // POPAD
-				this.regs[REG.EDI] = this.pop32();
-				this.regs[REG.ESI] = this.pop32();
-				this.regs[REG.EBP] = this.pop32();
-				this.pop32(); // skip ESP
-				this.regs[REG.EBX] = this.pop32();
-				this.regs[REG.EDX] = this.pop32();
-				this.regs[REG.ECX] = this.pop32();
-				this.regs[REG.EAX] = this.pop32();
+			case 0x61: { // POPAD / POPA
+				if (op16) {
+					this.setReg16(REG.EDI, this.pop16());
+					this.setReg16(REG.ESI, this.pop16());
+					this.setReg16(REG.EBP, this.pop16());
+					this.pop16(); // skip SP
+					this.setReg16(REG.EBX, this.pop16());
+					this.setReg16(REG.EDX, this.pop16());
+					this.setReg16(REG.ECX, this.pop16());
+					this.setReg16(REG.EAX, this.pop16());
+				} else {
+					this.regs[REG.EDI] = this.pop32();
+					this.regs[REG.ESI] = this.pop32();
+					this.regs[REG.EBP] = this.pop32();
+					this.pop32(); // skip ESP
+					this.regs[REG.EBX] = this.pop32();
+					this.regs[REG.EDX] = this.pop32();
+					this.regs[REG.ECX] = this.pop32();
+					this.regs[REG.EAX] = this.pop32();
+				}
 				return STEP_OK;
 			}
 
@@ -1171,6 +1194,33 @@ export class X86Cpu {
 					const ovf = (src * imm) !== res;
 					this.setFlag(EFLAGS.CF, ovf);
 					this.setFlag(EFLAGS.OF, ovf);
+				}
+				return STEP_OK;
+			}
+
+			case 0x6c: // INSB (ring-3 HLE safe port read -> 0xFF)
+			case 0x6d: // INSW / INSD
+			case 0x6e: // OUTSB (ring-3 HLE safe no-op)
+			case 0x6f: { // OUTSW / OUTSD
+				if (rep !== 0 && this.regs[REG.ECX] === 0) return STEP_OK;
+				const isByte = (op & 1) === 0;
+				const size = isByte ? 1 : op16 ? 2 : 4;
+				const delta = (this.eflags & EFLAGS.DF) !== 0 ? -size : size;
+				while (true) {
+					if (op === 0x6c) {
+						this.mem.writeU8(this.regs[REG.EDI], 0xff);
+						this.regs[REG.EDI] = (this.regs[REG.EDI] + delta) >>> 0;
+					} else if (op === 0x6d) {
+						if (op16) this.mem.writeU16(this.regs[REG.EDI], 0xffff);
+						else this.mem.writeU32(this.regs[REG.EDI], 0xffff_ffff);
+						this.regs[REG.EDI] = (this.regs[REG.EDI] + delta) >>> 0;
+					} else {
+						this.regs[REG.ESI] = (this.regs[REG.ESI] + delta) >>> 0;
+					}
+					if (rep === 0) return STEP_OK;
+					const nextEcx = (this.regs[REG.ECX] - 1) >>> 0;
+					this.regs[REG.ECX] = nextEcx;
+					if (nextEcx === 0) break;
 				}
 				return STEP_OK;
 			}
@@ -1341,6 +1391,21 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
+			case 0x9a: { // CALL ptr16:32 / ptr16:16 (far call)
+				const off = op16 ? this.fetchU16() : this.fetchU32();
+				const sel = this.fetchU16();
+				if (op16) {
+					this.push16(this.segs[1]);
+					this.push16(this.eip & 0xffff);
+				} else {
+					this.push32(this.segs[1]);
+					this.push32(this.eip);
+				}
+				this.segs[1] = sel;
+				this.eip = off >>> 0;
+				return STEP_OK;
+			}
+
 			case 0x9b: // WAIT / FWAIT
 				return STEP_OK;
 
@@ -1481,8 +1546,57 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
+			case 0xca: { // RETF imm16
+				const imm = this.fetchU16();
+				if (op16) {
+					const retIp = this.pop16();
+					this.segs[1] = this.pop16();
+					this.eip = retIp;
+				} else {
+					const retIp = this.pop32();
+					this.segs[1] = this.pop32() & 0xffff;
+					this.eip = retIp;
+				}
+				this.regs[REG.ESP] = (this.regs[REG.ESP] + imm) >>> 0;
+				return STEP_OK;
+			}
+
+			case 0xcb: { // RETF
+				if (op16) {
+					const retIp = this.pop16();
+					this.segs[1] = this.pop16();
+					this.eip = retIp;
+				} else {
+					const retIp = this.pop32();
+					this.segs[1] = this.pop32() & 0xffff;
+					this.eip = retIp;
+				}
+				return STEP_OK;
+			}
+
 			case 0xcc: // INT3
 				return { kind: 'int3', eip: startEip };
+
+			case 0xcd: { // INT imm8
+				const vec = this.fetchU8();
+				if (vec === 0x03 || vec === 0x29) {
+					return { kind: 'int3', eip: startEip };
+				}
+				return STEP_OK;
+			}
+
+			case 0xcf: { // IRET / IRETD
+				if (op16) {
+					this.eip = this.pop16();
+					this.segs[1] = this.pop16();
+					this.eflags = (this.eflags & 0xffff_0000) | (this.pop16() & 0x0dd5) | 0x0000_0202;
+				} else {
+					this.eip = this.pop32();
+					this.segs[1] = this.pop32() & 0xffff;
+					this.eflags = (this.pop32() & 0x0025_0dd5) | 0x0000_0202;
+				}
+				return STEP_OK;
+			}
 
 			case 0xd0: { // Shift r/m8, 1
 				const m = this.decodeModRm(segBase);
@@ -1588,16 +1702,54 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
-			case 0xe8: { // CALL rel32
-				const disp = this.fetchI32();
-				this.push32(this.eip);
-				this.eip = (this.eip + disp) >>> 0;
+			case 0xe4: { // IN AL, imm8 (ring-3 HLE safe fallback)
+				this.fetchU8();
+				this.setReg8(REG.EAX, 0xff);
 				return STEP_OK;
 			}
 
-			case 0xe9: { // JMP rel32
-				const disp = this.fetchI32();
-				this.eip = (this.eip + disp) >>> 0;
+			case 0xe5: { // IN AX/EAX, imm8 (ring-3 HLE safe fallback)
+				this.fetchU8();
+				if (op16) this.setReg16(REG.EAX, 0xffff);
+				else this.regs[REG.EAX] = 0xffff_ffff;
+				return STEP_OK;
+			}
+
+			case 0xe6: // OUT imm8, AL (ring-3 HLE safe no-op)
+			case 0xe7: { // OUT imm8, AX/EAX
+				this.fetchU8();
+				return STEP_OK;
+			}
+
+			case 0xe8: { // CALL rel32 / rel16
+				if (op16) {
+					const disp = (this.fetchU16() << 16) >> 16;
+					this.push16(this.eip & 0xffff);
+					this.eip = ((this.eip + disp) & 0xffff) >>> 0;
+				} else {
+					const disp = this.fetchI32();
+					this.push32(this.eip);
+					this.eip = (this.eip + disp) >>> 0;
+				}
+				return STEP_OK;
+			}
+
+			case 0xe9: { // JMP rel32 / rel16
+				if (op16) {
+					const disp = (this.fetchU16() << 16) >> 16;
+					this.eip = ((this.eip + disp) & 0xffff) >>> 0;
+				} else {
+					const disp = this.fetchI32();
+					this.eip = (this.eip + disp) >>> 0;
+				}
+				return STEP_OK;
+			}
+
+			case 0xea: { // JMP ptr16:32 / ptr16:16 (far jump)
+				const off = op16 ? this.fetchU16() : this.fetchU32();
+				const sel = this.fetchU16();
+				this.segs[1] = sel;
+				this.eip = off >>> 0;
 				return STEP_OK;
 			}
 
@@ -1606,6 +1758,21 @@ export class X86Cpu {
 				this.eip = (this.eip + disp) >>> 0;
 				return STEP_OK;
 			}
+
+			case 0xec: { // IN AL, DX (ring-3 HLE safe fallback)
+				this.setReg8(REG.EAX, 0xff);
+				return STEP_OK;
+			}
+
+			case 0xed: { // IN AX/EAX, DX (ring-3 HLE safe fallback)
+				if (op16) this.setReg16(REG.EAX, 0xffff);
+				else this.regs[REG.EAX] = 0xffff_ffff;
+				return STEP_OK;
+			}
+
+			case 0xee: // OUT DX, AL (ring-3 HLE safe no-op)
+			case 0xef: // OUT DX, AX/EAX
+				return STEP_OK;
 
 			case 0xf5: // CMC
 				this.eflags ^= EFLAGS.CF;
@@ -1826,12 +1993,42 @@ export class X86Cpu {
 				break;
 			}
 
-			case 0xc4: { // 3-byte VEX prefix (BMI1 in 32-bit mode when byte1[7:6] == 11)
+			case 0xc4: { // 3-byte VEX prefix (when byte1[7:6] == 11) OR LES r32/r16, m16:32/16
 				const v1 = this.fetchU8();
 				if ((v1 & 0xc0) === 0xc0) {
 					return this.execVex3(v1, segBase, startEip);
 				}
-				break;
+				this.eip = (this.eip - 1) >>> 0;
+				const m = this.decodeModRm(segBase);
+				if (m.isMem) {
+					if (op16) {
+						this.setReg16(m.reg, this.mem.readU16(m.addr));
+						this.segs[0] = this.mem.readU16((m.addr + 2) >>> 0);
+					} else {
+						this.regs[m.reg] = this.mem.readU32(m.addr);
+						this.segs[0] = this.mem.readU16((m.addr + 4) >>> 0);
+					}
+				}
+				return STEP_OK;
+			}
+
+			case 0xc5: { // 2-byte VEX prefix (when byte1[7:6] == 11) OR LDS r32/r16, m16:32/16
+				const v1 = this.fetchU8();
+				if ((v1 & 0xc0) === 0xc0) {
+					return this.execVex2(v1, segBase, startEip);
+				}
+				this.eip = (this.eip - 1) >>> 0;
+				const m = this.decodeModRm(segBase);
+				if (m.isMem) {
+					if (op16) {
+						this.setReg16(m.reg, this.mem.readU16(m.addr));
+						this.segs[3] = this.mem.readU16((m.addr + 2) >>> 0);
+					} else {
+						this.regs[m.reg] = this.mem.readU32(m.addr);
+						this.segs[3] = this.mem.readU16((m.addr + 4) >>> 0);
+					}
+				}
+				return STEP_OK;
 			}
 
 			case 0xce: { // INTO
@@ -1901,14 +2098,42 @@ export class X86Cpu {
 						else this.writeRm32(m, this.aluDec(this.readRm32(m), 32));
 						return STEP_OK;
 					case 2: { // CALL r/m32 (used for indirect IAT calls CALL [imm32])
-						const target = this.readRm32(m);
-						this.push32(this.eip);
+						const target = op16 ? this.readRm16(m) : this.readRm32(m);
+						if (op16) this.push16(this.eip & 0xffff);
+						else this.push32(this.eip);
 						this.eip = target;
 						return STEP_OK;
 					}
+					case 3: { // CALL m16:32 / m16:16 (far indirect call)
+						if (m.isMem) {
+							const off = op16 ? this.mem.readU16(m.addr) : this.mem.readU32(m.addr);
+							const sel = this.mem.readU16((m.addr + (op16 ? 2 : 4)) >>> 0);
+							if (op16) {
+								this.push16(this.segs[1]);
+								this.push16(this.eip & 0xffff);
+							} else {
+								this.push32(this.segs[1]);
+								this.push32(this.eip);
+							}
+							this.segs[1] = sel;
+							this.eip = off >>> 0;
+							return STEP_OK;
+						}
+						break;
+					}
 					case 4: { // JMP r/m32 (used for IAT thunks JMP [imm32])
-						this.eip = this.readRm32(m);
+						this.eip = op16 ? this.readRm16(m) : this.readRm32(m);
 						return STEP_OK;
+					}
+					case 5: { // JMP m16:32 / m16:16 (far indirect jump)
+						if (m.isMem) {
+							const off = op16 ? this.mem.readU16(m.addr) : this.mem.readU32(m.addr);
+							const sel = this.mem.readU16((m.addr + (op16 ? 2 : 4)) >>> 0);
+							this.segs[1] = sel;
+							this.eip = off >>> 0;
+							return STEP_OK;
+						}
+						break;
 					}
 					case 6: // PUSH r/m
 						if (op16) this.push16(this.readRm16(m));
@@ -2016,6 +2241,55 @@ export class X86Cpu {
 		this.updateZsp(res, bits);
 		if (op16) this.writeRm16(m, res);
 		else this.writeRm32(m, res);
+	}
+
+	private execVex2(v1: number, segBase: number, startEip: number): CpuStepResult {
+		const op = this.fetchU8();
+		const vvvv = ((~v1) >>> 3) & 7;
+		const pp = v1 & 3;
+		if (op === 0x77) { // VZEROUPPER / VZEROALL
+			if ((v1 & 0x04) !== 0) {
+				// VZEROALL clears XMM0..XMM7
+				this.xmmU32.fill(0);
+			}
+			return STEP_OK;
+		}
+		const m = this.decodeModRm(segBase);
+		if (op === 0x10 || op === 0x28 || op === 0x6f) { // VMOVUPS/VMOVUPD/VMOVAPS/VMOVAPD/VMOVDQA/VMOVDQU xmm, xmm/m128
+			if (pp === 0 || pp === 1 || (op === 0x6f && pp === 2)) {
+				this.readXmm128(m, this.xmmTmpU32);
+				this.xmmU32.set(this.xmmTmpU32, m.reg * 4);
+				return STEP_OK;
+			}
+		}
+		if (op === 0x11 || op === 0x29 || op === 0x7f) { // VMOVUPS/VMOVUPD/VMOVAPS/VMOVAPD/VMOVDQA/VMOVDQU xmm/m128, xmm
+			if (pp === 0 || pp === 1 || (op === 0x7f && pp === 2)) {
+				this.writeXmm128(m, m.reg);
+				return STEP_OK;
+			}
+		}
+		if (op === 0xef && pp === 1) { // VPXOR xmm1, xmm2, xmm3/m128
+			this.readXmm128(m, this.xmmTmpU32);
+			const dst = m.reg * 4;
+			const src1 = vvvv * 4;
+			for (let i = 0; i < 4; i++) this.xmmU32[dst + i] = (this.xmmU32[src1 + i] ^ this.xmmTmpU32[i]) >>> 0;
+			return STEP_OK;
+		}
+		if (op === 0xeb && pp === 1) { // VPOR xmm1, xmm2, xmm3/m128
+			this.readXmm128(m, this.xmmTmpU32);
+			const dst = m.reg * 4;
+			const src1 = vvvv * 4;
+			for (let i = 0; i < 4; i++) this.xmmU32[dst + i] = (this.xmmU32[src1 + i] | this.xmmTmpU32[i]) >>> 0;
+			return STEP_OK;
+		}
+		if (op === 0xdb && pp === 1) { // VPAND xmm1, xmm2, xmm3/m128
+			this.readXmm128(m, this.xmmTmpU32);
+			const dst = m.reg * 4;
+			const src1 = vvvv * 4;
+			for (let i = 0; i < 4; i++) this.xmmU32[dst + i] = (this.xmmU32[src1 + i] & this.xmmTmpU32[i]) >>> 0;
+			return STEP_OK;
+		}
+		throw new X86DecodeError(`Unsupported VEX2 opcode pp=${pp} op=0x${op.toString(16)}`, startEip, op);
 	}
 
 	private execVex3(v1: number, segBase: number, startEip: number): CpuStepResult {
@@ -2385,6 +2659,30 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
+			case 0x00: { // Group 6: SLDT, STR, LLDT, LTR, VERR, VERW
+				const m = this.decodeModRm(segBase);
+				switch (m.reg) {
+					case 0: // SLDT r/m16|32
+						if (m.isMem || op16) this.writeRm16(m, 0);
+						else this.regs[m.rm] = 0;
+						return STEP_OK;
+					case 1: // STR r/m16|32
+						if (m.isMem || op16) this.writeRm16(m, 0x0040);
+						else this.regs[m.rm] = 0x0040;
+						return STEP_OK;
+					case 2: // LLDT r/m16
+					case 3: // LTR r/m16
+						return STEP_OK;
+					case 4: // VERR r/m16
+					case 5: { // VERW r/m16
+						const sel = this.readRm16(m);
+						this.setFlag(EFLAGS.ZF, (sel & 0xfffc) !== 0);
+						return STEP_OK;
+					}
+				}
+				return STEP_OK;
+			}
+
 			case 0x01: { // Group 7: RDTSCP, XGETBV, SMSW, SGDT, SIDT, SLDT, STR
 				const m = this.decodeModRm(segBase);
 				const modrmByte = (m.mod << 6) | (m.reg << 3) | m.rm;
@@ -2412,6 +2710,62 @@ export class X86Cpu {
 					this.mem.writeU32((m.addr + 2) >>> 0, 0);
 					return STEP_OK;
 				}
+				return STEP_OK;
+			}
+
+			case 0x02: { // LAR r32/r16, r/m16
+				const m = this.decodeModRm(segBase);
+				const sel = this.readRm16(m);
+				if ((sel & 0xfffc) !== 0) {
+					const ar = (sel & 0xfffc) === 0x0018 ? 0x00cf_fb00 : 0x00cf_f300;
+					if (op16) this.setReg16(m.reg, ar & 0xffff);
+					else this.regs[m.reg] = ar;
+					this.setFlag(EFLAGS.ZF, true);
+				} else {
+					this.setFlag(EFLAGS.ZF, false);
+				}
+				return STEP_OK;
+			}
+
+			case 0x03: { // LSL r32/r16, r/m16
+				const m = this.decodeModRm(segBase);
+				const sel = this.readRm16(m);
+				if ((sel & 0xfffc) !== 0) {
+					if (op16) this.setReg16(m.reg, 0xffff);
+					else this.regs[m.reg] = 0xffff_ffff;
+					this.setFlag(EFLAGS.ZF, true);
+				} else {
+					this.setFlag(EFLAGS.ZF, false);
+				}
+				return STEP_OK;
+			}
+
+			case 0x05: // SYSCALL (ring-3 HLE no-op)
+			case 0x06: // CLTS
+			case 0x08: // INVD
+			case 0x09: // WBINVD
+			case 0x30: // WRMSR
+			case 0x34: // SYSENTER
+			case 0x35: // SYSEXIT
+				return STEP_OK;
+
+			case 0x32: // RDMSR
+			case 0x33: { // RDPMC
+				this.regs[REG.EAX] = 0;
+				this.regs[REG.EDX] = 0;
+				return STEP_OK;
+			}
+
+			case 0x20: // MOV r32, CRn
+			case 0x21: { // MOV r32, DRn
+				const m = this.decodeModRm(segBase);
+				this.regs[m.rm] = (op2 === 0x20 && m.reg === 0) ? 0x8005_0033 : 0;
+				return STEP_OK;
+			}
+
+			case 0x22: // MOV CRn, r32
+			case 0x23: { // MOV DRn, r32
+				this.decodeModRm(segBase);
 				return STEP_OK;
 			}
 
@@ -3115,7 +3469,7 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
-			case 0xae: { // FXSAVE, FXRSTOR, LDMXCSR, STMXCSR, LFENCE, MFENCE, SFENCE, CLFLUSH
+			case 0xae: { // FXSAVE, FXRSTOR, LDMXCSR, STMXCSR, XSAVE, XRSTOR, XSAVEOPT, CLWB, LFENCE, MFENCE, SFENCE, CLFLUSH, CLFLUSHOPT
 				const m = this.decodeModRm(segBase);
 				if (!m.isMem) {
 					if (m.reg === 5 || m.reg === 6 || m.reg === 7) {
@@ -3125,21 +3479,46 @@ export class X86Cpu {
 					break;
 				}
 				switch (m.reg) {
-					case 0: { // FXSAVE m512byte
+					case 0: // FXSAVE m512byte
+					case 4: // XSAVE m512+byte
+					case 6: { // XSAVEOPT / CLWB (66)
+						if (m.reg === 6 && op16) return STEP_OK; // CLWB
 						this.mem.writeU16(m.addr, this.fpuControlWord);
 						this.mem.writeU16((m.addr + 2) >>> 0, this.getFpuStatusWord());
+						let abridgedTag = 0;
+						for (let i = 0; i < 8; i++) {
+							if (((this.fpuTagWord >>> (i * 2)) & 3) !== 3) abridgedTag |= 1 << i;
+						}
+						this.mem.writeU8((m.addr + 4) >>> 0, abridgedTag);
 						this.mem.writeU32((m.addr + 24) >>> 0, this.mxcsr);
 						this.mem.writeU32((m.addr + 28) >>> 0, 0xffff); // MXCSR_MASK
+						for (let i = 0; i < 8; i++) {
+							this.writeF80((m.addr + 32 + i * 16) >>> 0, this.st[(this.fpuTop + i) & 7]);
+						}
 						for (let i = 0; i < 32; i++) {
 							this.mem.writeU32((m.addr + 160 + i * 4) >>> 0, this.xmmU32[i]);
 						}
+						if (m.reg === 4) {
+							this.mem.writeU32((m.addr + 512) >>> 0, 0x3); // XSTATE_BV: x87 | SSE
+							this.mem.writeU32((m.addr + 516) >>> 0, 0);
+						}
 						return STEP_OK;
 					}
-					case 1: { // FXRSTOR m512byte
+					case 1: // FXRSTOR m512byte
+					case 5: { // XRSTOR m512+byte
 						this.fpuControlWord = this.mem.readU16(m.addr);
 						this.fpuStatusWord = this.mem.readU16((m.addr + 2) >>> 0);
 						this.fpuTop = (this.fpuStatusWord >>> FPU_SW.TOP_SHIFT) & 7;
+						const abridgedTag = this.mem.readU8((m.addr + 4) >>> 0);
+						let tagWord = 0;
+						for (let i = 0; i < 8; i++) {
+							tagWord |= ((abridgedTag & (1 << i)) !== 0 ? 0 : 3) << (i * 2);
+						}
+						this.fpuTagWord = tagWord;
 						this.mxcsr = this.mem.readU32((m.addr + 24) >>> 0);
+						for (let i = 0; i < 8; i++) {
+							this.st[(this.fpuTop + i) & 7] = this.readF80((m.addr + 32 + i * 16) >>> 0);
+						}
 						for (let i = 0; i < 32; i++) {
 							this.xmmU32[i] = this.mem.readU32((m.addr + 160 + i * 4) >>> 0);
 						}
@@ -3151,7 +3530,7 @@ export class X86Cpu {
 					case 3: // STMXCSR m32
 						this.mem.writeU32(m.addr, this.mxcsr);
 						return STEP_OK;
-					case 7: // CLFLUSH m8
+					case 7: // CLFLUSH / CLFLUSHOPT m8
 						return STEP_OK;
 				}
 				break;
@@ -3204,6 +3583,23 @@ export class X86Cpu {
 						this.writeRm32(m, this.regs[m.reg]);
 					} else {
 						this.regs[REG.EAX] = dst;
+					}
+				}
+				return STEP_OK;
+			}
+
+			case 0xb2: // LSS r32/r16, m16:32/16
+			case 0xb4: // LFS r32/r16, m16:32/16
+			case 0xb5: { // LGS r32/r16, m16:32/16
+				const m = this.decodeModRm(segBase);
+				if (m.isMem) {
+					const segIdx = op2 === 0xb2 ? 2 : op2 === 0xb4 ? 4 : 5;
+					if (op16) {
+						this.setReg16(m.reg, this.mem.readU16(m.addr));
+						this.segs[segIdx] = this.mem.readU16((m.addr + 2) >>> 0);
+					} else {
+						this.regs[m.reg] = this.mem.readU32(m.addr);
+						this.segs[segIdx] = this.mem.readU16((m.addr + 4) >>> 0);
 					}
 				}
 				return STEP_OK;
@@ -3466,6 +3862,12 @@ export class X86Cpu {
 			}
 			case 0x0b: {
 				// UD2: intentional undefined instruction trap (e.g. Chromium CHECK / IMMEDIATE_CRASH)
+				this.halted = true;
+				return { kind: 'int3', eip: startEip };
+			}
+			case 0xb9: // UD1 r32, r/m32
+			case 0xff: { // UD0 r32, r/m32
+				this.decodeModRm(segBase);
 				this.halted = true;
 				return { kind: 'int3', eip: startEip };
 			}
@@ -4860,6 +5262,25 @@ export class X86Cpu {
 							((v >>> 24) & 0xff)
 						) >>> 0);
 					}
+					return STEP_OK;
+				}
+				break;
+			}
+			case 0xf6: { // ADCX (66) / ADOX (F3) r32, r/m32
+				const a = this.regs[m.reg];
+				const b = this.readRm32(m);
+				if (rep === 0xf3) { // ADOX
+					const carry = (this.eflags & EFLAGS.OF) !== 0 ? 1 : 0;
+					const sum = a + b + carry;
+					this.regs[m.reg] = sum >>> 0;
+					this.setFlag(EFLAGS.OF, sum > 0xffff_ffff);
+					return STEP_OK;
+				}
+				if (op16) { // ADCX
+					const carry = (this.eflags & EFLAGS.CF) !== 0 ? 1 : 0;
+					const sum = a + b + carry;
+					this.regs[m.reg] = sum >>> 0;
+					this.setFlag(EFLAGS.CF, sum > 0xffff_ffff);
 					return STEP_OK;
 				}
 				break;

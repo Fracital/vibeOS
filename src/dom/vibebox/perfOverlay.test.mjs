@@ -312,8 +312,9 @@ test('createPerfOverlay toggles cleanly, switches VirtualBox tabs, updates SVG g
 		assert.equal(overlay.isEnabled(), true);
 		assert.equal(overlay.getHistory().length, 1);
 
-		// No glowing status dots and no redundant close button (toggleable via F12/View/status bar)
+		// No glowing status dots, no engine badge, and no redundant close button (toggleable via F12/View/status bar)
 		assert.equal(overlay.element.querySelector('.vb-perf-status-dot'), null);
+		assert.equal(overlay.element.querySelector('.vb-perf-engine-badge'), null);
 		assert.equal(overlay.element.querySelector('.vb-perf-close-btn'), null);
 
 		// Toggle button renders bracketless SVG '+' when collapsed and single '-' when expanded

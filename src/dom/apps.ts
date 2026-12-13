@@ -107,8 +107,10 @@ function winxpIcon(file: string): string {
 	return path;
 }
 
-function winModernIcon(relPath: string): string {
-	const path = `/icons/windows-modern/${relPath}`;
+// Registers a real extracted Windows PNG icon from public/icons/windows-real/
+// so Applications Menu, taskbar, and window titlebars resolve it directly.
+function winRealIcon(relPath: string): string {
+	const path = `/icons/windows-real/${relPath}`;
 	provideIcon(path, path);
 	return path;
 }
@@ -131,7 +133,15 @@ export function openKernelWindowsDesktop(
 	profile: KernelOsProfileId,
 	icon: string,
 ): DesktopWindow {
-	return openRealExplorerDesktop(api, profile, icon);
+	const resolvedIcon =
+		icon && !icon.includes('/icons/windows-modern/')
+			? icon
+			: profile === 'win7'
+				? winRealIcon('win7-aero/start-orb-normal.png')
+				: profile === 'win81' || profile === 'win10' || profile === 'win11'
+					? winRealIcon(`${profile}/computer.png`)
+					: winEraIcon(profile, 'computer');
+	return openRealExplorerDesktop(api, profile, resolvedIcon);
 }
 
 function wallpaperValue(value: string): string {
@@ -1910,7 +1920,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			id: 'emulator-windows95',
 			name: 'Windows 95',
 			comment: 'Windows 95 in vibeBox',
-			icon: emulatorIcon,
+			icon: winEraIcon('win95', 'computer'),
 			categories: ['System', 'Emulator'],
 			launch: () => api.openEmulator('windows95'),
 		},
@@ -2403,7 +2413,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Notepad',
 			genericName: 'Text Editor',
 			comment: 'Notepad in vibeDOS Suite',
-			icon: winxpIcon('accessories-text-editor.png'),
+			icon: winRealIcon('winxp/notepad.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'wine', 'win32', 'notepad', 'text', 'editor'],
 			accepts: 'files',
@@ -2416,7 +2426,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'win2k-notepad',
 						title: 'Notepad',
 						exePath: 'WINDOWS/system32/notepad.exe',
-						icon: winxpIcon('accessories-text-editor.png'),
+						icon: winRealIcon('winxp/notepad.png'),
 						width: 560,
 						height: 420,
 					},
@@ -2429,7 +2439,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Calculator',
 			genericName: 'Calculator',
 			comment: 'Calculator in vibeDOS Suite',
-			icon: winxpIcon('accessories-calculator.png'),
+			icon: winRealIcon('winxp/calc.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'wine', 'win32', 'calculator', 'calc', 'math'],
 			launch: (args) =>
@@ -2439,7 +2449,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'win2k-calc',
 						title: 'Calculator',
 						exePath: 'WINDOWS/system32/calc.exe',
-						icon: winxpIcon('accessories-calculator.png'),
+						icon: winRealIcon('winxp/calc.png'),
 						width: 310,
 						height: 310,
 						minWidth: 260,
@@ -2453,7 +2463,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Paint',
 			genericName: 'Image Editor',
 			comment: 'Paint in vibeDOS Suite',
-			icon: winxpIcon('applications-graphics.png'),
+			icon: winRealIcon('winxp/mspaint.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'wine', 'win32', 'paint', 'mspaint', 'draw', 'image'],
 			launch: (args) =>
@@ -2464,7 +2474,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						title: 'Paint',
 						exePath: 'WINDOWS/system32/mspaint.exe',
 						companionPaths: ['WINDOWS/system32/MFC42u.DLL'],
-						icon: winxpIcon('applications-graphics.png'),
+						icon: winRealIcon('winxp/mspaint.png'),
 						width: 680,
 						height: 500,
 					},
@@ -2616,7 +2626,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Command Prompt',
 			genericName: 'Win32 Command Prompt',
 			comment: 'Real Windows cmd.exe running in Win32 Console Host (conhost)',
-			icon: winxpIcon('utilities-terminal.png'),
+			icon: winRealIcon('winxp/cmd.png'),
 			categories: ['Wine', 'System'],
 			keywords: ['windows', 'wine', 'win32', 'cmd', 'command', 'prompt', 'conhost', 'dos', 'shell'],
 			launch: (args) =>
@@ -2626,7 +2636,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'winxp-cmd',
 						title: 'Command Prompt',
 						exePath: 'WINDOWS/system32/cmd.exe',
-						icon: winxpIcon('utilities-terminal.png'),
+						icon: winRealIcon('winxp/cmd.png'),
 						cwd: 'C:\\',
 						width: 690,
 						height: 450,
@@ -2895,7 +2905,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 11',
 			genericName: 'Virtual Machine',
 			comment: 'Windows 11 (Tiny 11 x64) in vibeBox',
-			icon: winModernIcon('brand/win11-logo.svg'),
+			icon: winRealIcon('win11/computer.png'),
 			categories: ['X-vibeOS-WindowsDesktops'],
 			keywords: ['windows', 'win11', 'windows 11', 'vibebox', 'desktop'],
 			launch: () => api.openEmulator('vibedos-tiny11'),
@@ -2905,7 +2915,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 10',
 			genericName: 'Virtual Machine',
 			comment: 'Windows 10 (Tiny 10 x86) in vibeBox',
-			icon: winModernIcon('brand/win10-flag.svg'),
+			icon: winRealIcon('win10/computer.png'),
 			categories: ['X-vibeOS-WindowsDesktops'],
 			keywords: ['windows', 'win10', 'windows 10', 'vibebox', 'desktop'],
 			launch: () => api.openEmulator('vibedos-tiny10'),
@@ -2915,7 +2925,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 8.1',
 			genericName: 'Virtual Machine',
 			comment: 'Windows 8.1 (Tiny 8.1 x86) in vibeBox',
-			icon: winModernIcon('brand/win8-flag.svg'),
+			icon: winRealIcon('win81/computer.png'),
 			categories: ['X-vibeOS-WindowsDesktops'],
 			keywords: ['windows', 'win81', 'windows 8.1', 'vibebox', 'desktop'],
 			launch: () => api.openEmulator('vibedos-tiny81'),
@@ -2925,7 +2935,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 7',
 			genericName: 'Virtual Machine',
 			comment: 'Windows 7 (Tiny 7 x86) in vibeBox',
-			icon: winModernIcon('brand/win7-orb.svg'),
+			icon: winRealIcon('win7-aero/start-orb-normal.png'),
 			categories: ['X-vibeOS-WindowsDesktops'],
 			keywords: ['windows', 'win7', 'windows 7', 'aero', 'vibebox', 'desktop'],
 			launch: () => api.openEmulator('vibedos-tiny7'),
@@ -3145,7 +3155,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 11 Notepad',
 			genericName: 'Text Editor',
 			comment: 'Windows 11 inbox Notepad (notepad.exe) with Mica theme',
-			icon: winModernIcon('fluent/notepad.svg'),
+			icon: winRealIcon('win11/notepad.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'win11', 'windows 11', 'notepad', 'text', 'editor'],
 			accepts: 'files',
@@ -3154,7 +3164,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 				openProfileWin32App(api, 'notepad', 'win11', path !== undefined ? [path] : [], {
 					id: 'win11-notepad',
 					title: 'Windows 11 Notepad',
-					icon: winModernIcon('fluent/notepad.svg'),
+					icon: winRealIcon('win11/notepad.png'),
 				});
 			},
 		},
@@ -3163,14 +3173,14 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 11 Command Prompt',
 			genericName: 'Win32 Command Prompt',
 			comment: 'Windows 11 inbox cmd.exe in Windows 11 Terminal host',
-			icon: winModernIcon('fluent/terminal.svg'),
+			icon: winRealIcon('win11/cmd.png'),
 			categories: ['Wine', 'System'],
 			keywords: ['windows', 'win11', 'windows 11', 'cmd', 'command', 'prompt', 'terminal'],
 			launch: (args) =>
 				openProfileWin32App(api, 'cmd', 'win11', args, {
 					id: 'win11-cmd',
 					title: 'Windows 11 Command Prompt',
-					icon: winModernIcon('fluent/terminal.svg'),
+					icon: winRealIcon('win11/cmd.png'),
 				}),
 		},
 		{
@@ -3178,14 +3188,14 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 11 PowerShell',
 			genericName: 'Windows PowerShell',
 			comment: 'Windows 11 inbox powershell.exe in Windows 11 Terminal host',
-			icon: winModernIcon('fluent/terminal.svg'),
+			icon: winRealIcon('win11/cmd.png'),
 			categories: ['Wine', 'System'],
 			keywords: ['windows', 'win11', 'windows 11', 'powershell', 'pwsh', 'shell', 'terminal'],
 			launch: (args) =>
 				openProfileWin32App(api, 'powershell', 'win11', args, {
 					id: 'win11-powershell',
 					title: 'Windows PowerShell',
-					icon: winModernIcon('fluent/terminal.svg'),
+					icon: winRealIcon('win11/cmd.png'),
 				}),
 		},
 		{
@@ -3193,7 +3203,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 10 Notepad',
 			genericName: 'Text Editor',
 			comment: 'Windows 10 inbox Notepad (notepad.exe) with Fluent theme',
-			icon: winModernIcon('fluent/notepad.svg'),
+			icon: winRealIcon('win10/notepad.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'win10', 'windows 10', 'notepad', 'text', 'editor'],
 			accepts: 'files',
@@ -3202,7 +3212,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 				openProfileWin32App(api, 'notepad', 'win10', path !== undefined ? [path] : [], {
 					id: 'win10-notepad',
 					title: 'Windows 10 Notepad',
-					icon: winModernIcon('fluent/notepad.svg'),
+					icon: winRealIcon('win10/notepad.png'),
 				});
 			},
 		},
@@ -3211,14 +3221,14 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 10 Command Prompt',
 			genericName: 'Win32 Command Prompt',
 			comment: 'Windows 10 inbox cmd.exe running in Win32 Console Host',
-			icon: winModernIcon('fluent/terminal.svg'),
+			icon: winRealIcon('win10/cmd.png'),
 			categories: ['Wine', 'System'],
 			keywords: ['windows', 'win10', 'windows 10', 'cmd', 'command', 'prompt', 'terminal'],
 			launch: (args) =>
 				openProfileWin32App(api, 'cmd', 'win10', args, {
 					id: 'win10-cmd',
 					title: 'Windows 10 Command Prompt',
-					icon: winModernIcon('fluent/terminal.svg'),
+					icon: winRealIcon('win10/cmd.png'),
 				}),
 		},
 		{
@@ -3226,7 +3236,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 7 Notepad',
 			genericName: 'Text Editor',
 			comment: 'Windows 7 inbox Notepad (notepad.exe) with Aero theme',
-			icon: winModernIcon('fluent/notepad.svg'),
+			icon: winRealIcon('win7/notepad.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'win7', 'windows 7', 'notepad', 'text', 'editor', 'aero'],
 			accepts: 'files',
@@ -3235,7 +3245,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 				openProfileWin32App(api, 'notepad', 'win7', path !== undefined ? [path] : [], {
 					id: 'win7-notepad',
 					title: 'Windows 7 Notepad',
-					icon: winModernIcon('fluent/notepad.svg'),
+					icon: winRealIcon('win7/notepad.png'),
 				});
 			},
 		},
@@ -3244,14 +3254,14 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 7 Command Prompt',
 			genericName: 'Win32 Command Prompt',
 			comment: 'Windows 7 inbox cmd.exe running in Win32 Console Host',
-			icon: winModernIcon('fluent/terminal.svg'),
+			icon: winRealIcon('win7/cmd.png'),
 			categories: ['Wine', 'System'],
 			keywords: ['windows', 'win7', 'windows 7', 'cmd', 'command', 'prompt', 'aero'],
 			launch: (args) =>
 				openProfileWin32App(api, 'cmd', 'win7', args, {
 					id: 'win7-cmd',
 					title: 'Windows 7 Command Prompt',
-					icon: winModernIcon('fluent/terminal.svg'),
+					icon: winRealIcon('win7/cmd.png'),
 				}),
 		},
 		{
@@ -3259,14 +3269,14 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 7 Calculator',
 			genericName: 'Calculator',
 			comment: 'Windows 7 inbox Calculator (calc.exe) with Aero theme',
-			icon: winModernIcon('fluent/calculator.svg'),
+			icon: winRealIcon('win7/calc.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'win7', 'windows 7', 'calc', 'calculator', 'aero'],
 			launch: (args) =>
 				openProfileWin32App(api, 'calc', 'win7', args, {
 					id: 'win7-calc',
 					title: 'Windows 7 Calculator',
-					icon: winModernIcon('fluent/calculator.svg'),
+					icon: winRealIcon('win7/calc.png'),
 				}),
 		},
 		{
@@ -3274,14 +3284,14 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 7 Snipping Tool',
 			genericName: 'Screenshot Tool',
 			comment: 'Windows 7 inbox Snipping Tool (SnippingTool.exe)',
-			icon: winModernIcon('fluent/paint.svg'),
+			icon: winRealIcon('win7/mspaint.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'win7', 'windows 7', 'snipping', 'snippingtool', 'screenshot'],
 			launch: (args) =>
 				openProfileWin32App(api, 'snippingtool', 'win7', args, {
 					id: 'win7-snippingtool',
 					title: 'Snipping Tool',
-					icon: winModernIcon('fluent/paint.svg'),
+					icon: winRealIcon('win7/mspaint.png'),
 				}),
 		},
 		{

@@ -297,6 +297,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 			}
 		}
 	};
+	e.set_host_cursor_active(true);
 	let engine_tag = |k: EngineKind| match k {
 		EngineKind::Native => "native",
 		EngineKind::Legacy => "ts",
@@ -309,6 +310,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 	let mut paused = false;
 	let mut px: Vec<u32> = Vec::new();
 	let (mut last_w, mut last_h) = (0u32, 0u32);
+	let mut last_cursor: Option<&'static str> = None;
 	let mut last_status = Instant::now();
 	let mut tracker = ProfileTracker::new();
 	let mut prof = ProfileState { vm_title: o.title.clone(), engine_name: e.name().to_string(), cpus: o.cpus, ..Default::default() };
@@ -358,17 +360,23 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 						Cmd::Reset => {
 							if o.engine == EngineKind::Native {
 								match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
-									Ok(next) => e = next,
+									Ok(next) => {
+										e = next;
+										e.set_host_cursor_active(true);
+									}
 									Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
 								}
 							} else {
 								match &vds {
 									Some(bytes) => match e.load(bytes) {
-										Ok(()) => {}
+										Ok(()) => e.set_host_cursor_active(true),
 										Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
 									},
 									None => match crate::open_cold_engine(&o) {
-										Ok(next) => e = next,
+										Ok(next) => {
+											e = next;
+											e.set_host_cursor_active(true);
+										}
 										Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
 									},
 								}
@@ -384,6 +392,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 								match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
 									Ok(next) => {
 										e = next;
+										e.set_host_cursor_active(true);
 										o.engine = kind;
 										println!(
 											"[vibebox] {vm}: {from} -> {} in {:.0} ms (100% Rust native boot)",
@@ -414,6 +423,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 							match crate::open_engine_with_ram(kind, &o, &state, ram_for) {
 								Ok(next) => {
 									e = next;
+									e.set_host_cursor_active(true);
 									o.engine = kind;
 									println!(
 										"[vibebox] {vm}: {from} -> {} in {:.0} ms ({})",
@@ -444,7 +454,11 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 							let _ = reply.send((w > 0).then_some((w, h, shot)));
 						}
 						Cmd::Restore(bytes, reply) => {
-							let _ = reply.send(e.load(&bytes));
+							let res = e.load(&bytes);
+							if res.is_ok() {
+								e.set_host_cursor_active(true);
+							}
+							let _ = reply.send(res);
 						}
 						Cmd::Resize(w, h) => {
 							e.request_display_resize(w, h);
@@ -468,6 +482,12 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 		let (w, h) = e.render(&mut px);
 		render_ms += r0.elapsed().as_secs_f64() * 1e3;
 		frames += 1;
+		let cur = e.cursor_name().filter(|&c| !c.is_empty() && c != "none" && c != "auto");
+		if cur != last_cursor {
+			last_cursor = cur;
+			let css = cur.unwrap_or("default");
+			post(&app, &vm, "cursor", &format!("\"cursor\":{}", json::quote(css)));
+		}
 		if w > 0 && h > 0 {
 			if (w, h) != (last_w, last_h) {
 				(last_w, last_h) = (w, h);

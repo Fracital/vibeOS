@@ -15,7 +15,7 @@ import {
 	is3dCapableController,
 	vibeBoxStore,
 	vboxIcon,
-	vibeDosEngineOf,
+	vbVmIconUrl,
 } from './model';
 import type { VmConfig, VmState } from './model';
 import { VibeDosSession } from './vibeDosBridge';
@@ -61,28 +61,26 @@ function activeNativeEngineLabel(s: VmSession): string | null {
 	return null;
 }
 
-// Rust (vibeDOS RS) is unconditionally primary for all Rust-capable presets.
-// Selecting 'native' (or presetKey === 'vibedos-native') runs the 100% Rust zero-emulation
-// Windows desktop backed by vibe-win in both desktop vibebox and browser vibe-wasm.
-// Legacy VibeDosSession is only used when explicitly requested ('ts') or when a VM requires
-// cold boot / boot menu / partfile legacy disks that vibe-dev cannot resume yet.
-function createVmSession(
+// Native Windows desktop (vibe-win in vibe-wasm) is the sole default engine for all
+// Windows editions everywhere (including web browsers). Non-Windows presets (DOS, Linux,
+// ReactOS, BSD, KolibriOS) boot on VibeRustSession (vibe-dev on vibe-cpu).
+export function createVmSession(
 	vm: VmConfig,
 	cold = false,
 	requestedEngine?: SwitchableNativeEngine
 ): VmSession {
-	if (requestedEngine === 'native' || vm.presetKey === 'vibedos-native') {
-		return new VibeNativeWinSession(vm);
-	}
 	if (requestedEngine === 'rust') {
 		return new VibeRustSession(vm);
 	}
 	if (requestedEngine === 'ts') {
 		return new VibeDosSession(vm);
 	}
+	if (requestedEngine === 'native' || isNativeWinPreset(vm)) {
+		return new VibeNativeWinSession(vm);
+	}
 	const reason = rustEngineFallbackReason(vm, { cold });
 	if (!reason) return new VibeRustSession(vm);
-	console.info(`vibeDOS RS: ${vm.name} (${vm.presetKey ?? vm.id}) cannot resume on vibe-core (${reason})`);
+	console.info(`vibeDOS: ${vm.name} (${vm.presetKey ?? vm.id}) cannot resume on vibe-core (${reason})`);
 	return new VibeDosSession(vm);
 }
 import {
@@ -382,8 +380,7 @@ export function launchVmRuntime(
 
 	let vm: VmConfig = initialVm;
 	let selectedEngineOverride: SwitchableNativeEngine | undefined =
-		vm.presetKey === 'vibedos-native' ? 'native' : undefined;
-	// a cold start or a suspended state to restore starts on the TS engine (vibe-dev cannot cold boot)
+		isNativeWinPreset(vm) ? 'native' : undefined;
 	let session: VmSession = createVmSession(
 		vm,
 		Boolean(callbacks?.cold || callbacks?.restoreSnapshotBytes || (!callbacks?.cold && vibeBoxStore.getSuspendedState(vmId))),
@@ -420,9 +417,12 @@ export function launchVmRuntime(
 	// desktop.ts openWindow adds 20px to spec.height, so subtract 20 when passing height below.
 	const initChromeH = 30 + (vm.showMenubar ? 24 : 0) + (vm.showStatusbar ? 24 : 0) + 2;
 	const cascadeOffset = (runtimeWindows.size % 6) * 28;
+	const initGuest = session instanceof VibeNativeWinSession
+		? session.getNativeDisplaySize()
+		: { width: 640, height: 480 };
 	const initBounds = computeClampedWindowBounds({
-		guestWidth: 640,
-		guestHeight: 480,
+		guestWidth: initGuest.width,
+		guestHeight: initGuest.height,
 		chromeWidth: initChromeW,
 		chromeHeight: initChromeH,
 		workarea: initWork,
@@ -438,7 +438,7 @@ export function launchVmRuntime(
 	const win = api.openWindow({
 		title: `${cleanVmDisplayName(vm.name)} [Running] - vibeBox`,
 		appId: 'vibebox-runtime',
-		icon: VBOX_WINDOW_ICON,
+		icon: vbVmIconUrl(vm, 16),
 		width: defaultWinWidth,
 		height: defaultWinHeight,
 		minWidth: Math.min(420, initWork.width),
@@ -582,6 +582,7 @@ export function launchVmRuntime(
 			const updateWindowTitle = (): void => {
 				const st = vibeBoxStore.getState(vmId);
 				windowHandle.setTitle(`${cleanVmDisplayName(vm.name)} [${stateTitleTag(st)}] - vibeBox`);
+				windowHandle.setIcon(vbVmIconUrl(vm, 16));
 			};
 
 			const showStatus = (text: string): void => {
@@ -1666,9 +1667,7 @@ export function launchVmRuntime(
 							instructions: session.getInstructionCounter(),
 							net: session.getNetCounters(),
 							vmName: cleanVmDisplayName(vm.name),
-							engineLabel:
-								activeNativeEngineLabel(session) ??
-								(vibeDosEngineOf(vm) === 'rust' ? 'vibeDOS TS (RS fallback)' : 'vibeDOS TS'),
+							engineLabel: activeNativeEngineLabel(session) ?? 'vibeDOS Native',
 							stateLabel,
 							paused: stats.paused,
 							uptimeMs: stats.uptimeMs,
@@ -1727,7 +1726,7 @@ export function launchVmRuntime(
 								relayLatencyMs: 0,
 							},
 							vmName: cleanVmDisplayName(vm.name),
-							engineLabel: activeNativeEngineLabel(session) ?? 'vibeDOS RS',
+							engineLabel: activeNativeEngineLabel(session) ?? 'vibeDOS Native',
 							stateLabel,
 							paused: stats.paused,
 							uptimeMs: stats.uptimeMs,
@@ -1750,13 +1749,7 @@ export function launchVmRuntime(
 				},
 				{
 					vmName: cleanVmDisplayName(vm.name),
-					engineLabel:
-						activeNativeEngineLabel(session) ??
-						(session instanceof VibeRustSession && session.getActiveEngine() === 'rust'
-							? 'vibeDOS RS'
-							: vibeDosEngineOf(vm) === 'rust'
-								? 'vibeDOS TS (RS fallback)'
-								: 'vibeDOS TS'),
+					engineLabel: activeNativeEngineLabel(session) ?? 'vibeDOS Native',
 					onTogglePause: () => togglePause(),
 					onClose: () => {
 						setPerfOverlayEnabled(false);
@@ -2071,6 +2064,26 @@ export function launchVmRuntime(
 				lastObservedVpW = vpW;
 				lastObservedVpH = vpH;
 				syncMiniToolbarLayout();
+				if (
+					session instanceof VibeNativeWinSession &&
+					emulatorReady &&
+					!scaledMode &&
+					!seamlessMode &&
+					vpW > 0 &&
+					vpH > 0
+				) {
+					const targetW = Math.max(320, Math.min(2560, Math.round(vpW)));
+					const targetH = Math.max(200, Math.min(2560, Math.round(vpH)));
+					const cur = session.getNativeDisplaySize();
+					if (cur.width !== targetW || cur.height !== targetH) {
+						lastGuestResizeW = targetW;
+						lastGuestResizeH = targetH;
+						lastGuestResizeAt = performance.now();
+						session.requestGuestResize(targetW, targetH);
+					}
+					applyDisplayScale(true);
+					return;
+				}
 				applyDisplayScale();
 			});
 			viewportResizeObserver.observe(viewport);
@@ -2080,10 +2093,17 @@ export function launchVmRuntime(
 			// through viewportResizeObserver, so no follow-up animation frame is needed here
 			const unsubWindowState = windowHandle.onStateChange?.(() => {
 				if (closed) return;
+				const vpW = viewport.clientWidth;
+				const vpH = viewport.clientHeight;
+				if (session instanceof VibeNativeWinSession && emulatorReady && !scaledMode && !seamlessMode && vpW > 0 && vpH > 0) {
+					const targetW = Math.max(320, Math.min(2560, Math.round(vpW)));
+					const targetH = Math.max(200, Math.min(2560, Math.round(vpH)));
+					session.requestGuestResize(targetW, targetH);
+					applyDisplayScale(true);
+					return;
+				}
 				applyDisplayScale();
 				if (autoResizeGuest && !scaledMode && !seamlessMode) {
-					const vpW = viewport.clientWidth;
-					const vpH = viewport.clientHeight;
 					if (vpW > 0 && vpH > 0) {
 						scheduleGuestResizeHint(vpW, vpH, true);
 					}
@@ -4053,7 +4073,6 @@ export function launchVmRuntime(
 				{
 					label: '_Machine',
 						rows: (): VBoxMenuRow[] => {
-							const switchable = asEngineSwitchable(session);
 							const rows: VBoxMenuRow[] = [
 								{
 									label: '_Settings...',
@@ -4066,7 +4085,7 @@ export function launchVmRuntime(
 									label: 'Take _Snapshot...',
 									icon: 'snapshot_take_32px.png',
 									accel: 'Host+T',
-									sensitive: Boolean(session.getInstance()),
+									sensitive: emulatorReady || session.isRunning() || Boolean(session.getInstance()),
 									activate: openTakeSnapshotDialog,
 								},
 								{
@@ -4076,56 +4095,6 @@ export function launchVmRuntime(
 									activate: openSessionInfoDialog,
 								},
 							];
-							rows.push({
-								label: '_Engine',
-								icon: 'vm_settings_32px.png',
-								submenu: (): VBoxMenuRow[] => {
-									const activeEngine: SwitchableNativeEngine =
-										switchable?.getActiveEngine() ??
-										(session instanceof VibeNativeWinSession
-											? 'native'
-											: session instanceof VibeRustSession
-												? 'rust'
-												: 'ts');
-									const selectEngine = (nextEngine: SwitchableNativeEngine): void => {
-										if (switchable) {
-											switchable.switchEngine(nextEngine);
-											return;
-										}
-										if (activeEngine === nextEngine) return;
-										selectedEngineOverride = nextEngine;
-										showStatus(
-											nextEngine === 'native'
-												? 'Switching to vibeDOS Native...'
-												: nextEngine === 'rust'
-													? 'Switching to vibeDOS RS (Rust x86)...'
-													: 'Switching to vibeDOS Legacy (TypeScript)...'
-										);
-										void restartWithCurrentConfig(false);
-									};
-									return [
-										{
-											label: 'vibeDOS Native',
-											kind: 'radio',
-											checked: activeEngine === 'native',
-											sensitive: Boolean(switchable) || isNativeWinPreset(vm),
-											activate: () => selectEngine('native'),
-										},
-										{
-											label: 'vibeDOS RS (Rust x86)',
-											kind: 'radio',
-											checked: activeEngine === 'rust',
-											activate: () => selectEngine('rust'),
-										},
-										{
-											label: 'vibeDOS Legacy (TypeScript)',
-											kind: 'radio',
-											checked: activeEngine === 'ts',
-											activate: () => selectEngine('ts'),
-										},
-									];
-								},
-							});
 							rows.push(
 								'separator',
 								{
@@ -4134,21 +4103,21 @@ export function launchVmRuntime(
 									accel: 'Host+P',
 									kind: 'check',
 									checked: session.isPaused(),
-									sensitive: Boolean(session.getInstance()),
+									sensitive: emulatorReady || session.isRunning() || Boolean(session.getInstance()),
 									activate: togglePause,
 								},
 								{
 									label: '_Reset',
 									icon: 'vm_reset_16px.png',
 									accel: 'Host+R',
-									sensitive: Boolean(session.getInstance()),
+									sensitive: emulatorReady || session.isRunning() || Boolean(session.getInstance()),
 									activate: openResetConfirmDialog,
 								},
 								{
 									label: '_ACPI Shutdown',
 									icon: 'vm_poweroff_16px.png',
 									accel: 'Host+H',
-									sensitive: Boolean(session.getInstance()),
+									sensitive: emulatorReady || session.isRunning() || Boolean(session.getInstance()),
 									activate: () => triggerAcpiShutdown(false),
 								},
 								'separator',
@@ -4341,7 +4310,7 @@ export function launchVmRuntime(
 									{
 										label: 'Insert _Ctrl-Alt-Del',
 										accel: 'Host+Del',
-										sensitive: Boolean(session.getInstance()),
+										sensitive: emulatorReady || session.isRunning() || Boolean(session.getInstance()),
 										activate: () => {
 											void session.sendCtrlAltDel();
 											showStatus('Sent Ctrl+Alt+Del');
@@ -4350,7 +4319,7 @@ export function launchVmRuntime(
 									{
 										label: 'Insert Ctrl-Alt-_Backspace',
 										accel: 'Host+Backspace',
-										sensitive: Boolean(session.getInstance()),
+										sensitive: emulatorReady || session.isRunning() || Boolean(session.getInstance()),
 										activate: () => {
 											void session.sendCtrlAltBackspace();
 											showStatus('Sent Ctrl+Alt+Backspace');
@@ -5024,12 +4993,14 @@ export function launchVmRuntime(
 
 			// Session lifecycle
 			const startSession = async (cold = false): Promise<void> => {
+				const isNativeWin = session instanceof VibeNativeWinSession;
 				const isRestoringSaved =
-					(!cold &&
+					!isNativeWin &&
+					((!cold &&
 						!vm.bootMenu &&
 						Boolean(vm.stateImageUrl) &&
 						!vibeBoxStore.isSavedStateDiscarded(vmId)) ||
-					Boolean(pendingRestoreBytes);
+						Boolean(pendingRestoreBytes));
 				const savedPreviewSrc = isRestoringSaved ? resolveSavedPreviewUrl() : null;
 				if (!osBootSplash && isRestoringSaved && savedPreviewSrc) {
 					showRestoreOverlay(savedPreviewSrc);
@@ -5062,7 +5033,7 @@ export function launchVmRuntime(
 							if (closed) return;
 							emulatorReady = true;
 							splashDownloadPct = 100;
-							if (pendingRestoreBytes) {
+							if (pendingRestoreBytes && !(session instanceof VibeNativeWinSession)) {
 								const bytesToRestore = pendingRestoreOwned
 									? pendingRestoreBytes
 									: pendingRestoreBytes.slice(0);
@@ -5106,6 +5077,11 @@ export function launchVmRuntime(
 							} else {
 								if (session instanceof VibeNativeWinSession) {
 									dismissOsSplashImmediate();
+									const vpW = viewport.clientWidth;
+									const vpH = viewport.clientHeight;
+									if (!scaledMode && !seamlessMode && vpW > 0 && vpH > 0) {
+										session.requestGuestResize(vpW, vpH);
+									}
 								}
 								showStatus(osBootSplash?.isVisible() ? bootProgressStatusText : 'Running');
 								maybeDismissSplash();

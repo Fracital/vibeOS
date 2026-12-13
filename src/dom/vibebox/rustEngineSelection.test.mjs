@@ -82,8 +82,8 @@ test('vibeDosEngineOf unconditionally selects Rust and store migration strips le
 	assert.equal(vibeDosEngineOf({ vibeDosEngine: undefined }), 'rust');
 	assert.equal(vibeDosEngineOf({ vibeDosEngine: 'rust' }), 'rust');
 	assert.equal(vibeDosEngineOf({ vibeDosEngine: 'ts' }), 'rust');
-	assert.equal(VIBEDOS_ENGINE_BADGES.rust, 'RS');
-	assert.equal(VIBEDOS_ENGINE_BADGES.ts, 'RS');
+	assert.equal(VIBEDOS_ENGINE_BADGES.rust, '');
+	assert.equal(VIBEDOS_ENGINE_BADGES.ts, '');
 
 	const sample = vibeBoxStore.getVms().find((vm) => vm.presetKey === 'vibedos-winxp');
 	assert.ok(sample, 'expected vibedos-winxp preset');
@@ -151,14 +151,14 @@ test('wasm32 fallback is gated strictly on >2047 MB isize::MAX limits and bypass
 	assert.equal(rustEngineFallbackReason(customAtCap), null);
 	assert.match(rustEngineFallbackReason(customOverCap) ?? '', /2047|isize::MAX/i);
 
-	// Browser WASM reports RS badge/label.
-	assert.equal(vibeDosDisplayEngineInfo().badge, 'RS');
-	assert.equal(vibeDosDisplayEngineInfo().label, 'vibeDOS RS');
+	// Engine badges are removed everywhere; vibeDOS Native is the sole display engine label.
+	assert.equal(vibeDosDisplayEngineInfo().badge, '');
+	assert.equal(vibeDosDisplayEngineInfo().label, 'vibeDOS Native');
 
-	// On 64-bit vibeDOS Native, badge/label switches to Native and >2047 MB VMs run on Rust directly.
+	// On 64-bit vibeDOS Native host, >2047 MB VMs run on Rust directly without wasm32 cap.
 	globalThis.__vibeNativeLaunchXfceApp = () => ({ ok: true });
 	try {
-		assert.equal(vibeDosDisplayEngineInfo().badge, 'Native');
+		assert.equal(vibeDosDisplayEngineInfo().badge, '');
 		assert.equal(vibeDosDisplayEngineInfo().label, 'vibeDOS Native');
 		assert.equal(rustEngineFallbackReason(vmsByPreset.get('vibedos-tiny81')), null);
 		assert.equal(rustEngineFallbackReason(vmsByPreset.get('vibedos-tiny11')), null);

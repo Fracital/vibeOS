@@ -239,7 +239,7 @@ export class VibeNativeWinSession implements VmSession {
 		});
 	}
 
-	private paintFrame(force: boolean): void {
+	private paintFrame(force: boolean, notifySize = true): void {
 		const wasm = this.wasm;
 		const canvas = this.canvas;
 		const ctx = this.ctx;
@@ -247,12 +247,13 @@ export class VibeNativeWinSession implements VmSession {
 		const w = wasm.vibe_native_win_width(this.handle);
 		const h = wasm.vibe_native_win_height(this.handle);
 		if (w <= 0 || h <= 0) return;
-		if (force || canvas.width !== w || canvas.height !== h || this.width !== w || this.height !== h) {
+		const sizeChanged = canvas.width !== w || canvas.height !== h || this.width !== w || this.height !== h;
+		if (force || sizeChanged) {
 			this.width = w;
 			this.height = h;
 			canvas.width = w;
 			canvas.height = h;
-			this.callbacks.onScreenSize?.(w, h, true);
+			if (notifySize) this.callbacks.onScreenSize?.(w, h, true);
 		}
 		const ptr = wasm.vibe_native_win_render(this.handle);
 		if (!ptr) return;
@@ -612,14 +613,28 @@ export class VibeNativeWinSession implements VmSession {
 
 	requestGuestResize(width: number, height: number): void {
 		const w = Math.max(320, Math.min(2560, Math.round(width)));
-		const h = Math.max(320, Math.min(2560, Math.round(height)));
+		const h = Math.max(200, Math.min(2560, Math.round(height)));
 		if (!this.wasm || !this.handle) {
 			this.width = w;
 			this.height = h;
+			if (this.canvas) {
+				this.canvas.width = w;
+				this.canvas.height = h;
+			}
+			this.callbacks.onScreenSize?.(w, h, true);
 			return;
 		}
 		if (this.wasm.vibe_native_win_resize(this.handle, w, h) === 0) {
-			this.paintFrame(true);
+			const actualW = this.wasm.vibe_native_win_width(this.handle) || w;
+			const actualH = this.wasm.vibe_native_win_height(this.handle) || h;
+			this.width = actualW;
+			this.height = actualH;
+			if (this.canvas) {
+				this.canvas.width = actualW;
+				this.canvas.height = actualH;
+			}
+			this.paintFrame(true, false);
+			this.callbacks.onScreenSize?.(actualW, actualH, true);
 		}
 	}
 

@@ -224,6 +224,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 			}
 		}
 	};
+	e.set_host_cursor_active(true);
 	let mut tools = Tools::new(&o);
 	let mut hot = (o.hot && o.engine == EngineKind::Legacy).then(HotWatch::new);
 	let mut rust_hot = (o.hot && o.engine == EngineKind::Rust).then(|| crate::hot_rust::RustHotWatch::new(&crate::repo_root()));
@@ -311,6 +312,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 							match crate::open_engine(kind, &o, &state) {
 								Ok(next) => {
 									e = next;
+									e.set_host_cursor_active(true);
 									o.engine = kind;
 									hot = (o.hot && o.engine == EngineKind::Legacy).then(HotWatch::new);
 									rust_hot = (o.hot && o.engine == EngineKind::Rust).then(|| crate::hot_rust::RustHotWatch::new(&crate::repo_root()));
@@ -403,6 +405,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 		if let Some(h) = &mut hot {
 			if h.changed() {
 				e = h.reload(e, &o);
+				e.set_host_cursor_active(true);
 			}
 		}
 		if let Some(rh) = &mut rust_hot {
@@ -627,6 +630,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		// Always keep the crisp 0ms host GTK4 cursor visible (never "none") while the engine
 		// suppresses guest-drawn cursors, optionally mirroring the guest cursor shape (I-beam, resize, etc.).
 		let last_host_cursor: Arc<Mutex<Option<&'static str>>> = Arc::new(Mutex::new(None));
+		let pointer_inside = std::rc::Rc::new(std::cell::Cell::new(false));
 		let sync_host_cursor = {
 			let (pic, sh, lhc) = (picture.clone(), shared.clone(), last_host_cursor.clone());
 			move |inside: bool| {
@@ -647,24 +651,27 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		};
 		let motion = gtk::EventControllerMotion::new();
 		{
-			let (t, ms, tg, sync_cur) = (tx.clone(), mouse_state.clone(), to_guest.clone(), sync_host_cursor.clone());
+			let (t, ms, tg, sync_cur, pi) = (tx.clone(), mouse_state.clone(), to_guest.clone(), sync_host_cursor.clone(), pointer_inside.clone());
 			motion.connect_enter(move |_, x, y| {
 				let (gx, gy, inside) = tg(x, y);
+				pi.set(inside);
 				sync_cur(inside);
 				let mut m = ms.lock().unwrap();
 				*m = (gx, gy, m.2);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
 			});
-			let (t, ms, tg, sync_cur) = (tx.clone(), mouse_state.clone(), to_guest.clone(), sync_host_cursor.clone());
+			let (t, ms, tg, sync_cur, pi) = (tx.clone(), mouse_state.clone(), to_guest.clone(), sync_host_cursor.clone(), pointer_inside.clone());
 			motion.connect_motion(move |_, x, y| {
 				let (gx, gy, inside) = tg(x, y);
+				pi.set(inside);
 				sync_cur(inside);
 				let mut m = ms.lock().unwrap();
 				*m = (gx, gy, m.2);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
 			});
-			let sync_cur = sync_host_cursor.clone();
+			let (sync_cur, pi) = (sync_host_cursor.clone(), pointer_inside.clone());
 			motion.connect_leave(move |_| {
+				pi.set(false);
 				sync_cur(false);
 			});
 		}
@@ -673,7 +680,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		click.set_button(0);
 		{
 			let pressed_btn = std::rc::Rc::new(std::cell::Cell::new(0u32));
-			let (t, ms, tg, pic, sync_cur, pb) = (tx.clone(), mouse_state.clone(), to_guest.clone(), picture.clone(), sync_host_cursor.clone(), pressed_btn.clone());
+			let (t, ms, tg, pic, sync_cur, pb, pi) = (tx.clone(), mouse_state.clone(), to_guest.clone(), picture.clone(), sync_host_cursor.clone(), pressed_btn.clone(), pointer_inside.clone());
 			click.connect_pressed(move |g, _, x, y| {
 				pic.grab_focus();
 				let raw = g.current_button();
@@ -681,12 +688,13 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				if bit == 0 { return; }
 				pb.set(raw);
 				let (gx, gy, inside) = tg(x, y);
+				pi.set(inside);
 				sync_cur(inside);
 				let mut m = ms.lock().unwrap();
 				*m = (gx, gy, m.2 | bit);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
 			});
-			let (t, ms, tg, sync_cur, pb) = (tx.clone(), mouse_state.clone(), to_guest.clone(), sync_host_cursor.clone(), pressed_btn.clone());
+			let (t, ms, tg, sync_cur, pb, pi) = (tx.clone(), mouse_state.clone(), to_guest.clone(), sync_host_cursor.clone(), pressed_btn.clone(), pointer_inside.clone());
 			click.connect_released(move |g, _, x, y| {
 				let raw = g.current_button();
 				let used = if raw != 0 { raw } else { pb.get() };
@@ -694,6 +702,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				let bit = match used { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
 				if bit == 0 { return; }
 				let (gx, gy, inside) = tg(x, y);
+				pi.set(inside);
 				sync_cur(inside);
 				let mut m = ms.lock().unwrap();
 				*m = (gx, gy, m.2 & !bit);
@@ -730,7 +739,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		// Release held keys, modifiers, and mouse buttons when the window loses focus (e.g. Alt+Tab)
 		// so nothing stays stuck in the guest.
 		{
-			let (t, ks, ms, sync_cur) = (tx.clone(), key_state.clone(), mouse_state.clone(), sync_host_cursor.clone());
+			let (t, ks, ms, sync_cur, pi) = (tx.clone(), key_state.clone(), mouse_state.clone(), sync_host_cursor.clone(), pointer_inside.clone());
 			win.connect_is_active_notify(move |w| {
 				if !w.is_active() {
 					let bytes = ks.lock().unwrap().release_all();
@@ -740,6 +749,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 						m.2 = 0;
 						let _ = t.send(Input::Mouse(m.0, m.1, 0));
 					}
+					pi.set(false);
 					sync_cur(false);
 				}
 			});
@@ -756,7 +766,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			let (bar2, hdr2) = (bar.clone(), header.clone());
 			let chrome: std::cell::RefCell<Option<crate::ui::HtmlChrome>> = std::cell::RefCell::new(None);
 			let chrome_failed = std::cell::Cell::new(false);
-			let (pg, vm_title) = (page_geom.clone(), vm_title.clone());
+			let (pg, vm_title, sync_cur_tick, pi_tick) = (page_geom.clone(), vm_title.clone(), sync_host_cursor.clone(), pointer_inside.clone());
 			picture.add_tick_callback(move |pic, _| {
 				let mut s = sh.lock().unwrap();
 				if let Some(err) = s.error.take() {
@@ -806,6 +816,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				}
 				let have_frame = s.w > 0;
 				drop(s);
+				sync_cur_tick(pi_tick.get());
 				if let Some((gw, gh)) = resized_guest {
 					if !w2.is_maximized() && !w2.is_fullscreen() {
 						let chrome_h = measure_window_chrome_height(&w2, pic, &hdr2, &bar2, &st, html_ui);

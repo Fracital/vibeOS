@@ -931,6 +931,18 @@ impl StartButtonMetrics {
             },
         }
     }
+
+    /// Exact 4-color Windows XP flag rectangle `(x, y, w, h)` inside the 98x30 Start pill.
+    pub const fn flag_rect(&self) -> (u32, u32, u32, u32) {
+        (self.content_margins.left, 8, 13, 14)
+    }
+
+    /// Exact `"start"` pill label origin `(x, y)` inside the 98x30 Start pill, aligned 5px to
+    /// the right of the 4-color flag and vertically centered with clearance for the `(2, 2)`
+    /// drop shadow so neither the text nor shadow is cut off.
+    pub const fn text_pos(&self) -> (u32, u32) {
+        (self.content_margins.left + 18, 6)
+    }
 }
 
 /// System tray notification well metrics from `[TrayNotifyHoriz::TrayNotify.Background]`.

@@ -2197,6 +2197,11 @@ impl<'a, B: Bus> Ctx<'a, B> {
 	}
 
 	/// Bulk page-slice executor for forward REP STOS / MOVS / SCAS / CMPS.
+	#[inline(always)]
+	fn is_mmio_phys(addr: u64) -> bool {
+		(addr >= 0xA0000 && addr < 0xC0000) || addr >= 0xC000_0000
+	}
+
 	/// Kept out-of-line so single-element string instructions do not allocate a 4 KiB buffer.
 	/// Returns `Ok(true)` when the entire REP instruction is finished, or `Ok(false)` to
 	/// continue with the single-element loop (e.g. MMIO, overlap, or 1-element page tail).
@@ -2236,6 +2241,33 @@ impl<'a, B: Bus> Ctx<'a, B> {
 					let chunk_elems = count.min(self.max_chunk_elems(ES, di, d_lin, size, a));
 					if chunk_elems < 2 {
 						return Ok(false);
+					}
+					if Self::is_mmio_phys(d_phys) {
+						let pat = self.gget(RAX, bits).to_le_bytes();
+						let sz = size as usize;
+						let mut done = 0u64;
+						while done < chunk_elems {
+							let off = done * size;
+							if !self.bus.write(d_phys + off, &pat[..sz]) {
+								break;
+							}
+							done += 1;
+						}
+						if done == 0 {
+							return Ok(false);
+						}
+						self.gset(RDI, wbits, di.wrapping_add(done * size) & mask(a));
+						let c = count - done;
+						self.gset(RCX, wbits, c);
+						self.cpu.journal.clear();
+						self.cpu.checkpoint = Some((self.cpu.gpr, self.ip, self.cpu.rflags));
+						if done < chunk_elems {
+							return Ok(false);
+						}
+						if c == 0 {
+							return Ok(true);
+						}
+						continue;
 					}
 					let chunk_bytes = (chunk_elems * size) as usize;
 					let mut probe = [0u8; 1];
@@ -2290,6 +2322,38 @@ impl<'a, B: Bus> Ctx<'a, B> {
 					if chunk_elems < 2 {
 						return Ok(false);
 					}
+					if Self::is_mmio_phys(s_phys) || Self::is_mmio_phys(d_phys) {
+						// VGA Write Mode 1 relies on each read loading the 4-plane latch
+						// before the matching write stamps it; never batch read(0..N) then write(0..N).
+						let sz = size as usize;
+						let mut elem = [0u8; 8];
+						let elem_buf = &mut elem[..sz];
+						let mut done = 0u64;
+						while done < chunk_elems {
+							let off = done * size;
+							if !self.bus.read(s_phys + off, elem_buf) || !self.bus.write(d_phys + off, elem_buf) {
+								break;
+							}
+							done += 1;
+						}
+						if done == 0 {
+							return Ok(false);
+						}
+						let done_bytes = done * size;
+						self.gset(RSI, wbits, si.wrapping_add(done_bytes) & mask(a));
+						self.gset(RDI, wbits, di.wrapping_add(done_bytes) & mask(a));
+						let c = count - done;
+						self.gset(RCX, wbits, c);
+						self.cpu.journal.clear();
+						self.cpu.checkpoint = Some((self.cpu.gpr, self.ip, self.cpu.rflags));
+						if done < chunk_elems {
+							return Ok(false);
+						}
+						if c == 0 {
+							return Ok(true);
+						}
+						continue;
+					}
 					let chunk_bytes = (chunk_elems * size) as usize;
 					// Forward overlap (s_phys < d_phys < s_phys + chunk_bytes) repeats
 					// earlier elements in element-by-element order; keep slow path there.
@@ -2315,6 +2379,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				Scasb | Scasw | Scasd | Scasq => {
 					let d_lin = self.linear(ES, di, size)?;
 					let d_phys = if paging { self.xlate(d_lin, Access::Read)? } else { d_lin };
+					if Self::is_mmio_phys(d_phys) {
+						return Ok(false);
+					}
 					let chunk_elems = count.min(self.max_chunk_elems(ES, di, d_lin, size, a));
 					if chunk_elems < 2 {
 						return Ok(false);
@@ -2384,6 +2451,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 					let s_phys = if paging { self.xlate(s_lin, Access::Read)? } else { s_lin };
 					let d_lin = self.linear(ES, di, size)?;
 					let d_phys = if paging { self.xlate(d_lin, Access::Read)? } else { d_lin };
+					if Self::is_mmio_phys(s_phys) || Self::is_mmio_phys(d_phys) {
+						return Ok(false);
+					}
 					let max_half = 2048 / size;
 					let chunk_elems = count
 						.min(max_half)

@@ -101,10 +101,14 @@ pub trait Engine {
 	fn cursor_name(&self) -> Option<&'static str> {
 		None
 	}
+	/// Tells the engine whether the host desktop cursor is active over the VM display so it
+	/// suppresses guest-drawn cursors (avoiding a detached second cursor) or restores them.
+	fn set_host_cursor_active(&mut self, _active: bool) {}
 }
 
 pub struct RustEngine {
 	pub m: Machine,
+	host_cursor_active: bool,
 	last_mouse: Option<(i32, i32)>,
 	last_buttons: u8,
 	guest_mouse_sync: GuestKernelMouseSync,
@@ -121,6 +125,7 @@ impl RustEngine {
 		m.set_host_dom_cursor_active(true, None);
 		RustEngine {
 			m,
+			host_cursor_active: true,
 			last_mouse: None,
 			last_buttons: 0,
 			guest_mouse_sync: GuestKernelMouseSync::default(),
@@ -146,14 +151,17 @@ impl RustEngine {
 	/// Polls guest cursor suppression (modern CURSOR+ACON blanking and legacy NT queue hiding)
 	/// so no second lagging guest cursor appears inside the VM framebuffer.
 	fn poll_guest_cursor_suppression(&mut self) {
-		if !self.m.host_dom_cursor_active() {
+		if self.host_cursor_active && !self.m.host_dom_cursor_active() {
 			self.m.set_host_dom_cursor_active(true, self.windows_root.as_ref());
 		}
-		if !self.m.cpu.sys.protected() || !self.m.cpu.sys.paging() || !self.m.board.hw.svga.is_enabled() {
+		if !self.m.cpu.sys.protected()
+			|| !self.m.cpu.sys.paging()
+			|| (!self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode())
+		{
 			return;
 		}
 		let now = Instant::now();
-		if self.last_cursor_poll.is_some_and(|t| now.duration_since(t) < Duration::from_millis(100)) {
+		if self.last_cursor_poll.is_some_and(|t| now.duration_since(t) < Duration::from_millis(33)) {
 			return;
 		}
 		self.last_cursor_poll = Some(now);
@@ -171,11 +179,13 @@ impl RustEngine {
 			self.last_root_scan = Some(now);
 			if let Some(root) = guest_windows::detect(&self.m.board.hw.ram, w_i32, h_i32, false) {
 				self.windows_root = Some(root);
-				self.m.set_host_dom_cursor_active(true, self.windows_root.as_ref());
+				self.m.set_host_dom_cursor_active(self.host_cursor_active, self.windows_root.as_ref());
 			}
 		}
 		if let Some(shape) = self.m.poll_cursor_suppression(self.windows_root.as_ref()) {
-			self.last_cursor_shape = Some(shape);
+			if shape.name.is_some() || self.last_cursor_shape.is_none() {
+				self.last_cursor_shape = Some(shape);
+			}
 		}
 	}
 }
@@ -209,8 +219,11 @@ impl Engine for RustEngine {
 	// 3. Win16/Win9x/NT/Win2k/WinXP direct ptCursor/gptCursorAsync RAM sync (+ XP ballistics linearization)
 	// 4. Unified fallback router (PS/2 unaccelerated / Serial / InPort / INT 33h)
 	fn mouse_abs(&mut self, x: i32, y: i32, buttons: u8) {
-		if !self.m.host_dom_cursor_active() {
+		if self.host_cursor_active && !self.m.host_dom_cursor_active() {
 			self.m.set_host_dom_cursor_active(true, self.windows_root.as_ref());
+		}
+		if self.last_cursor_poll.is_none() {
+			self.poll_guest_cursor_suppression();
 		}
 		let (sw, sh) = self.screen_dimensions();
 		let cx = x.clamp(0, (sw - 1) as i32);
@@ -226,7 +239,7 @@ impl Engine for RustEngine {
 			return;
 		}
 
-		if self.m.board.hw.svga.is_enabled() {
+		if self.m.board.hw.svga.is_enabled() || !self.m.board.hw.vga.is_text_mode() {
 			let pair_hint = self.m.mouse_engine.modern_cursor.pair_pa().map(|pa| {
 				(pa, self.m.mouse_engine.modern_cursor.ptr_bytes())
 			});
@@ -315,6 +328,11 @@ impl Engine for RustEngine {
 			"help" => Some("help"),
 			_ => Some("default"),
 		}
+	}
+
+	fn set_host_cursor_active(&mut self, active: bool) {
+		self.host_cursor_active = active;
+		self.m.set_host_dom_cursor_active(active, self.windows_root.as_ref());
 	}
 
 	fn request_display_resize(&mut self, width: u32, height: u32) -> (u32, u32) {

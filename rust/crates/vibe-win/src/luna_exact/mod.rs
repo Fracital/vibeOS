@@ -437,4 +437,75 @@ mod tests {
         assert_eq!(fb[center_idx + 3], 255);
         assert!(fb[center_idx + 2] > 150); // Strong Luna blue channel
     }
+
+    #[test]
+    fn test_luna_borders_rounded_corners_and_start_pill_alignment() {
+        for &scheme in &LunaColorScheme::ALL {
+            let m = LunaThemeMetrics::for_scheme(scheme);
+
+            // 1. 4px left, right, and bottom borders: all 4 outer-to-inner pixels intact.
+            assert_eq!(m.window.border_left, 4);
+            assert_eq!(m.window.border_right, 4);
+            assert_eq!(m.window.border_bottom, 4);
+
+            let fl = generate_sprite(scheme, LunaPart::WpFrameLeft, LunaPartState::Normal);
+            let fr = generate_sprite(scheme, LunaPart::WpFrameRight, LunaPartState::Normal);
+            let fb_bot = generate_sprite(scheme, LunaPart::WpFrameBottom, LunaPartState::Normal);
+            assert_eq!(fl.width, 4);
+            assert_eq!(fr.width, 4);
+            assert_eq!(fb_bot.height, 4);
+            let outer_rgba = m.window.active_border_outer.to_rgba(255);
+            let inner_rgba = m.window.active_border_inner.to_rgba(255);
+            assert_eq!(fl.pixel(0, 10), outer_rgba, "{scheme:?} left outer border");
+            assert_eq!(fl.pixel(3, 10), inner_rgba, "{scheme:?} left inner border");
+            assert_eq!(fr.pixel(3, 10), outer_rgba, "{scheme:?} right outer border");
+            assert_eq!(fr.pixel(0, 10), inner_rgba, "{scheme:?} right inner border");
+            assert_eq!(fb_bot.pixel(16, 3), outer_rgba, "{scheme:?} bottom outer border");
+            assert_eq!(fb_bot.pixel(16, 0), inner_rgba, "{scheme:?} bottom inner border");
+
+            // 2. 6px rounded top corners on WpCaption: every opaque pixel adjacent to a
+            // transparent corner pixel must carry the outer border color (zero gap on steep arcs).
+            let cap = generate_sprite(scheme, LunaPart::WpCaption, LunaPartState::Normal);
+            for y in 0..m.window.top_corner_radius {
+                for x in 0..cap.width {
+                    if cap.pixel(x, y).a == 0 {
+                        continue;
+                    }
+                    let touches_transparent = (x > 0 && cap.pixel(x - 1, y).a == 0)
+                        || (x + 1 < cap.width && cap.pixel(x + 1, y).a == 0)
+                        || (y > 0 && cap.pixel(x, y - 1).a == 0);
+                    if touches_transparent {
+                        assert_eq!(
+                            cap.pixel(x, y),
+                            outer_rgba,
+                            "{scheme:?} WpCaption rounded-corner outline gap at ({x}, {y})"
+                        );
+                    }
+                }
+            }
+
+            // 3. "start" pill text alignment (x, y, drop shadow) fits cleanly inside 98x30 pill.
+            let (fx, fy, fw, fh) = m.start_button.flag_rect();
+            let (tx, ty) = m.start_button.text_pos();
+            assert_eq!(m.start_button.label, "start");
+            assert!(tx >= fx + fw + 4, "{scheme:?} start text must clear flag");
+            assert!(
+                tx + (m.start_button.text_shadow.offset_x as u32)
+                    < m.start_button.width - m.start_button.right_corner_radius,
+                "{scheme:?} start text + shadow must clear rounded right edge"
+            );
+            assert!(
+                ty + 18 + (m.start_button.text_shadow.offset_y as u32) <= m.start_button.height,
+                "{scheme:?} start text + shadow must not clip at bottom"
+            );
+            assert!(fy + fh < m.start_button.height);
+
+            // Start pill right curve has unbroken bevel along its boundary.
+            let start_sp = generate_sprite(scheme, LunaPart::StartButton, LunaPartState::Normal);
+            assert_eq!(
+                start_sp.pixel(m.start_button.width - 1, m.start_button.height / 2),
+                m.start_button.bottom_bevel.to_rgba(255)
+            );
+        }
+    }
 }

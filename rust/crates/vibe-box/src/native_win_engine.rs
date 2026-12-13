@@ -17,15 +17,17 @@ use vibe_kernel::nt::registry::{NtRegistry, RegValue};
 use vibe_kernel::nt::scm::ServiceControlManager;
 use vibe_win::cmd_conhost_exact::CmdRuntime;
 use vibe_win::dwm_exact::win7_udwm_exact::{
-    CGlassColorizationParameters, GaussianBlurScratch, WIN7_DTT_GLOWSIZE, WIN7_SHOW_DESKTOP_W,
+    CGlassColorizationParameters, GaussianBlurScratch, WIN7_SHOW_DESKTOP_W,
     WIN7_START_ORB_H, WIN7_START_ORB_W, Win7AeroSpriteAtlas, Win7FrameMetrics, Win7HitTest,
     Win7TaskbarButton, Win7TaskbarSpec, Win7WindowSpec, compute_win7_taskbar_metrics,
-    gaussian_blur_2pass_dirty, render_win7_taskbar_with_sprites,
-    render_win7_udwm_window_with_sprites, shade_win7_glass_pixel,
+    draw_tray_chevron, draw_win7_title_glow_clipped, gaussian_blur_2pass_dirty,
+    render_win7_taskbar_with_sprites, render_win7_udwm_window_with_sprites,
+    shade_win7_glass_pixel,
 };
 use vibe_win::dwm_exact::{
     ButtonState, CaptionButtonStates, DwmStyle, FrameMetrics, Rect as DwmRect, Rgba8, Surface,
 };
+use vibe_win::luna_exact::{LunaColorScheme, StartButtonMetrics};
 use vibe_win::explorer_classic::{ClassicExplorerEdition, ClassicExplorerHost};
 use vibe_win::explorer_hot::{
     DesktopHostState, ExplorerEdition, ShellTrayHost, StartHotController, StartVisibility,
@@ -49,8 +51,13 @@ use vibe_win::win_inbox_apps_extra::wordpad::{CharFormat, ParagraphAlign, WordPa
 use crate::engine::{CpuState, Engine, EngineProfileProbe, RunStats};
 use crate::native_win_fx::{
     AltTabItem, WIN7_AERO_BLUE, WIN10_ACCENT_BLUE, WIN11_ACCENT_BLUE,
-    render_alt_tab_overlay, render_clock_calendar_flyout, render_snap_layouts_flyout,
-    render_snap_preview_overlay, render_volume_flyout,
+    render_alt_tab_overlay, render_snap_layouts_flyout,
+    render_snap_preview_overlay,
+};
+use crate::tray_flyouts_render::{
+    ClockCalendarState, FlyoutEra, FlyoutFontStyle, NetworkFlyoutState, TrayOverflowState,
+    VolumeFlyoutState, render_clock_calendar_flyout, render_network_flyout,
+    render_tray_overflow_flyout, render_volume_flyout,
 };
 use crate::pe_rsrc_loader::{
     RgbaSprite, Win7AeroSprites, WindowsAssetPack, find_public_dir, load_win7_aero_sprites,
@@ -1536,6 +1543,10 @@ enum FontStyle {
     UiBold,
     UiBoldItalic,
     Mono,
+    ClassicRegular,
+    ClassicBold,
+    ClassicBoldItalic,
+    ClassicMono,
     TahomaRegular,
     TahomaBold,
     TahomaBoldItalic,
@@ -1545,55 +1556,67 @@ enum FontStyle {
     Marlett,
 }
 
-fn edition_ui_regular(edition: WindowsEdition) -> FontStyle {
-    match edition {
+impl FontStyle {
+    fn is_aliased(self) -> bool {
+        matches!(
+            self,
+            Self::ClassicRegular
+                | Self::ClassicBold
+                | Self::ClassicBoldItalic
+                | Self::ClassicMono
+        )
+    }
+}
+
+fn is_classic_edition(edition: WindowsEdition) -> bool {
+    matches!(
+        edition,
         WindowsEdition::Win31
-        | WindowsEdition::Win95
-        | WindowsEdition::Win98
-        | WindowsEdition::WinMe
-        | WindowsEdition::WinNt4
-        | WindowsEdition::Win2000
-        | WindowsEdition::WinXp => FontStyle::TahomaRegular,
-        _ => FontStyle::UiRegular,
+            | WindowsEdition::Win95
+            | WindowsEdition::Win98
+            | WindowsEdition::WinMe
+            | WindowsEdition::WinNt4
+            | WindowsEdition::Win2000
+    )
+}
+
+fn edition_ui_regular(edition: WindowsEdition) -> FontStyle {
+    if is_classic_edition(edition) {
+        FontStyle::ClassicRegular
+    } else if edition == WindowsEdition::WinXp {
+        FontStyle::TahomaRegular
+    } else {
+        FontStyle::UiRegular
     }
 }
 
 fn edition_ui_bold(edition: WindowsEdition) -> FontStyle {
-    match edition {
-        WindowsEdition::Win31
-        | WindowsEdition::Win95
-        | WindowsEdition::Win98
-        | WindowsEdition::WinMe
-        | WindowsEdition::WinNt4
-        | WindowsEdition::Win2000
-        | WindowsEdition::WinXp => FontStyle::TahomaBold,
-        _ => FontStyle::UiBold,
+    if is_classic_edition(edition) {
+        FontStyle::ClassicBold
+    } else if edition == WindowsEdition::WinXp {
+        FontStyle::TahomaBold
+    } else {
+        FontStyle::UiBold
     }
 }
 
 fn edition_ui_bold_italic(edition: WindowsEdition) -> FontStyle {
-    match edition {
-        WindowsEdition::Win31
-        | WindowsEdition::Win95
-        | WindowsEdition::Win98
-        | WindowsEdition::WinMe
-        | WindowsEdition::WinNt4
-        | WindowsEdition::Win2000
-        | WindowsEdition::WinXp => FontStyle::TahomaBoldItalic,
-        _ => FontStyle::UiBoldItalic,
+    if is_classic_edition(edition) {
+        FontStyle::ClassicBoldItalic
+    } else if edition == WindowsEdition::WinXp {
+        FontStyle::TahomaBoldItalic
+    } else {
+        FontStyle::UiBoldItalic
     }
 }
 
 fn edition_mono(edition: WindowsEdition) -> FontStyle {
-    match edition {
-        WindowsEdition::Win31
-        | WindowsEdition::Win95
-        | WindowsEdition::Win98
-        | WindowsEdition::WinMe
-        | WindowsEdition::WinNt4
-        | WindowsEdition::Win2000
-        | WindowsEdition::WinXp => FontStyle::MonoClassic,
-        _ => FontStyle::Mono,
+    if is_classic_edition(edition) {
+        FontStyle::ClassicMono
+    } else if edition == WindowsEdition::WinXp {
+        FontStyle::MonoClassic
+    } else {
+        FontStyle::Mono
     }
 }
 
@@ -1669,11 +1692,42 @@ fn resolve_font_path(style: FontStyle) -> Option<PathBuf> {
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"));
         }
+        FontStyle::ClassicRegular => {
+            if let Some(ref wf) = win_fonts {
+                candidates.push(wf.join("tahoma.ttf"));
+                candidates.push(wf.join("micross.ttf"));
+            }
+            candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"));
+            candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"));
+        }
+        FontStyle::ClassicBold => {
+            if let Some(ref wf) = win_fonts {
+                candidates.push(wf.join("tahomabd.ttf"));
+                candidates.push(wf.join("tahoma.ttf"));
+            }
+            candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"));
+            candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"));
+        }
+        FontStyle::ClassicBoldItalic => {
+            if let Some(ref wf) = win_fonts {
+                candidates.push(wf.join("tahomabd.ttf"));
+                candidates.push(wf.join("tahoma.ttf"));
+            }
+            candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf"));
+            candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"));
+        }
+        FontStyle::ClassicMono => {
+            if let Some(ref wf) = win_fonts {
+                candidates.push(wf.join("lucon.ttf"));
+                candidates.push(wf.join("consola.ttf"));
+            }
+            candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"));
+            candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"));
+        }
         FontStyle::TahomaRegular => {
             if let Some(ref wf) = win_fonts {
                 candidates.push(wf.join("tahoma.ttf"));
                 candidates.push(wf.join("micross.ttf"));
-                candidates.push(wf.join("segoeui.ttf"));
             }
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"));
@@ -1682,7 +1736,6 @@ fn resolve_font_path(style: FontStyle) -> Option<PathBuf> {
             if let Some(ref wf) = win_fonts {
                 candidates.push(wf.join("tahomabd.ttf"));
                 candidates.push(wf.join("tahoma.ttf"));
-                candidates.push(wf.join("segoeuib.ttf"));
             }
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"));
@@ -1817,9 +1870,12 @@ fn measure_text_ft(style: FontStyle, px: f32, text: &str) -> (f32, f32, f32) {
     (w, asc, desc)
 }
 
-/// Draws crisp FreeType anti-aliased text where `y` is the top of the text box.
-fn draw_text_ft(
-    surf: &mut Surface,
+/// Draws FreeType text where `y` is the top of the text box.
+/// Classic styles use crisp 1-bit aliased thresholding (`cov >= 128 ? 255 : 0`) to match GDI bitmap/aliased text.
+fn draw_text_ft_rgba_slice(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
     x: i32,
     y: i32,
     style: FontStyle,
@@ -1829,12 +1885,15 @@ fn draw_text_ft(
     max_x: i32,
 ) {
     let face = ft_face(style);
-    if face < 0 {
+    if face < 0 || width == 0 || height == 0 {
         return;
     }
+    let aliased = style.is_aliased();
     let (asc, _) = ft_metrics(face, px);
     let baseline = y as f32 + asc;
     let mut pen = x as f32;
+    let w_i32 = width as i32;
+    let h_i32 = height as i32;
     for ch in text.chars() {
         let Some(g) = ft_glyph(face, px, ch as u32) else {
             pen += px * 0.45;
@@ -1847,25 +1906,51 @@ fn draw_text_ft(
         let gy = baseline.round() as i32 - g.top;
         for yy in 0..g.h {
             let py = gy + yy;
-            if py < 0 || py >= surf.height as i32 {
+            if py < 0 || py >= h_i32 {
                 continue;
             }
+            let row_off = (py as usize) * (width as usize) * 4;
             for xx in 0..g.w {
                 let px_x = gx + xx;
-                if px_x < 0 || px_x >= max_x || px_x >= surf.width as i32 {
+                if px_x < 0 || px_x >= max_x || px_x >= w_i32 {
                     continue;
                 }
-                let cov = g.cov[(yy * g.w + xx) as usize];
+                let raw_cov = g.cov[(yy * g.w + xx) as usize];
+                let cov = if aliased {
+                    if raw_cov >= 128 { 255 } else { 0 }
+                } else {
+                    raw_cov
+                };
                 if cov != 0 {
-                    let a = ((cov as u32 * col.a as u32 + 127) / 255) as u8;
+                    let a = ((cov as u32 * col.a as u32 + 127) / 255) as u32;
                     if a > 0 {
-                        surf.blend_pixel(px_x, py, Rgba8::new(col.r, col.g, col.b, a));
+                        let o = row_off + (px_x as usize) * 4;
+                        if o + 3 < pixels.len() {
+                            let inv = 255 - a;
+                            pixels[o] = ((col.r as u32 * a + pixels[o] as u32 * inv + 127) / 255) as u8;
+                            pixels[o + 1] = ((col.g as u32 * a + pixels[o + 1] as u32 * inv + 127) / 255) as u8;
+                            pixels[o + 2] = ((col.b as u32 * a + pixels[o + 2] as u32 * inv + 127) / 255) as u8;
+                            pixels[o + 3] = 255;
+                        }
                     }
                 }
             }
         }
         pen += g.advance;
     }
+}
+
+fn draw_text_ft(
+    surf: &mut Surface,
+    x: i32,
+    y: i32,
+    style: FontStyle,
+    px: f32,
+    text: &str,
+    col: Rgba8,
+    max_x: i32,
+) {
+    draw_text_ft_rgba_slice(&mut surf.pixels, surf.width, surf.height, x, y, style, px, text, col, max_x);
 }
 
 /// Draws text with genuine `comctl32.dll` v6 `DrawShadowText` Gaussian soft shadow halo.
@@ -2081,25 +2166,33 @@ struct Win7CompositedCaptionButtons {
 }
 
 impl Win7CompositedCaptionButtons {
-    /// Crops `STREAM 971`'s exact transparent outer shadow (`2px` left/right, `3px` bottom, `0px` top ->
-    /// `27x19` for Min/Max, `47x19` for Close), 9-slices the crisp 1px outer dark + 1px inner white
-    /// glass frame without bilinear border blur, and alpha-composites the 1:1 96-DPI glyph centered.
-    fn compose_one(frame: Option<&RgbaSprite>, glyph: Option<&RgbaSprite>, dst_w: u32, dst_h: u32) -> Option<RgbaSprite> {
+    /// Crops `STREAM 971`'s transparent outer shadow and redundant top highlight row so the
+    /// caption capsule sits flush under the window's top outer border (`y = bounds.y + 1`)
+    /// with clean unclipped outer/inner glass borders and zero doubled outline artifacts.
+    fn compose_one(
+        frame: Option<&RgbaSprite>,
+        glyph: Option<&RgbaSprite>,
+        dst_w: u32,
+        dst_h: u32,
+        round_bl: bool,
+        round_br: bool,
+    ) -> Option<RgbaSprite> {
         let f = frame?;
-        let visible = if f.width >= 10 && f.height >= 8 {
-            // STREAM 971 DWMWindow caption buttons carry 2px left, 2px right, 0px top, 3px bottom
-            // shadow padding around the crisp visible glass button (31x22 -> 27x19, 51x22 -> 47x19).
+        let visible = if f.width >= 10 && f.height >= 10 {
+            // Skip 2px left/right shadow, 1px top over-bright rim (already drawn by
+            // draw_win7_caption_capsule's inner glass specular line at y = bounds.y + 1),
+            // and 3px bottom shadow so the button glass aligns flush without white-bar doubling.
             let crop_x = 2u32;
-            let crop_y = 0u32;
+            let crop_y = 1u32;
             let crop_w = (f.width - 4).max(8);
-            let crop_h = (f.height - 3).max(8);
+            let crop_h = (f.height - 4).max(8);
             f.crop(crop_x, crop_y, crop_w, crop_h).unwrap_or_else(|| f.clone())
         } else {
             f.clone()
         };
 
         // Crisp 9-slice preserving 4px left/right, 2px top, and 3px bottom edges pixel-exact 1:1
-        // so the 1px dark outer rim, 1px white specular rim, and rounded bottom corners never blur.
+        // so the glass specular rim and rounded bottom corners never blur.
         let mut out_pixels = vec![0u8; (dst_w * dst_h * 4) as usize];
         let sw = visible.width;
         let sh = visible.height;
@@ -2123,6 +2216,18 @@ impl Win7CompositedCaptionButtons {
             }
             .min(sh - 1);
             for dx in 0..dst_w {
+                // Clip outer corner pixels outside the 3px rounded bottom corners of the capsule
+                // so no stray dark pixels poke past the anti-aliased capsule rim.
+                if round_bl
+                    && ((dx == 0 && dy + 2 >= dst_h) || (dx == 1 && dy + 1 == dst_h))
+                {
+                    continue;
+                }
+                if round_br
+                    && ((dx + 1 == dst_w && dy + 2 >= dst_h) || (dx + 2 == dst_w && dy + 1 == dst_h))
+                {
+                    continue;
+                }
                 let sx = if dx < left_m {
                     dx
                 } else if dx >= dst_w - right_m {
@@ -2133,7 +2238,21 @@ impl Win7CompositedCaptionButtons {
                 .min(sw - 1);
                 let si = ((sy * sw + sx) * 4) as usize;
                 let di = ((dy * dst_w + dx) * 4) as usize;
-                out_pixels[di..di + 4].copy_from_slice(&visible.pixels[si..si + 4]);
+                let r = visible.pixels[si];
+                let g = visible.pixels[si + 1];
+                let b = visible.pixels[si + 2];
+                let mut a = visible.pixels[si + 3] as u32;
+                // Soften the sprite's 1px outer perimeter so it blends smoothly with
+                // draw_win7_caption_capsule's single outer hairline and inter-button dividers.
+                if dy == 0 {
+                    a = (a * 145) / 255;
+                } else if dx == 0 || dx + 1 == dst_w || dy + 1 == dst_h {
+                    a = (a * 120) / 255;
+                }
+                out_pixels[di] = r;
+                out_pixels[di + 1] = g;
+                out_pixels[di + 2] = b;
+                out_pixels[di + 3] = a.min(255) as u8;
             }
         }
         let mut out = RgbaSprite {
@@ -2188,22 +2307,22 @@ impl Win7CompositedCaptionButtons {
         let min_f = |idx: usize| s.cap_btn_left_active[idx].as_ref().or(s.cap_btn_active[idx].as_ref());
         let min_in = s.cap_btn_left_inactive[0].as_ref().or(s.cap_btn_inactive[0].as_ref());
         Self {
-            min_normal: Self::compose_one(min_f(0), s.glyph_min[0].as_ref(), 26, 18),
-            min_hover: Self::compose_one(min_f(1), s.glyph_min[1].as_ref(), 26, 18),
-            min_pressed: Self::compose_one(min_f(2), s.glyph_min[2].as_ref(), 26, 18),
-            min_inactive: Self::compose_one(min_in, s.glyph_min[3].as_ref(), 26, 18),
-            max_normal: Self::compose_one(s.cap_btn_active[0].as_ref(), s.glyph_max[0].as_ref(), 26, 18),
-            max_hover: Self::compose_one(s.cap_btn_active[1].as_ref(), s.glyph_max[1].as_ref(), 26, 18),
-            max_pressed: Self::compose_one(s.cap_btn_active[2].as_ref(), s.glyph_max[2].as_ref(), 26, 18),
-            max_inactive: Self::compose_one(s.cap_btn_inactive[0].as_ref(), s.glyph_max[3].as_ref(), 26, 18),
-            restore_normal: Self::compose_one(s.cap_btn_active[0].as_ref(), s.glyph_restore[0].as_ref(), 26, 18),
-            restore_hover: Self::compose_one(s.cap_btn_active[1].as_ref(), s.glyph_restore[1].as_ref(), 26, 18),
-            restore_pressed: Self::compose_one(s.cap_btn_active[2].as_ref(), s.glyph_restore[2].as_ref(), 26, 18),
-            restore_inactive: Self::compose_one(s.cap_btn_inactive[0].as_ref(), s.glyph_restore[3].as_ref(), 26, 18),
-            close_normal: Self::compose_one(s.cap_close_active[0].as_ref(), s.glyph_close[0].as_ref(), 44, 18),
-            close_hover: Self::compose_one(s.cap_close_active[1].as_ref(), s.glyph_close[1].as_ref(), 44, 18),
-            close_pressed: Self::compose_one(s.cap_close_active[2].as_ref(), s.glyph_close[2].as_ref(), 44, 18),
-            close_inactive: Self::compose_one(s.cap_close_inactive[0].as_ref(), s.glyph_close[3].as_ref(), 44, 18),
+            min_normal: Self::compose_one(min_f(0), s.glyph_min[0].as_ref(), 26, 18, true, false),
+            min_hover: Self::compose_one(min_f(1), s.glyph_min[1].as_ref(), 26, 18, true, false),
+            min_pressed: Self::compose_one(min_f(2), s.glyph_min[2].as_ref(), 26, 18, true, false),
+            min_inactive: Self::compose_one(min_in, s.glyph_min[3].as_ref(), 26, 18, true, false),
+            max_normal: Self::compose_one(s.cap_btn_active[0].as_ref(), s.glyph_max[0].as_ref(), 26, 18, false, false),
+            max_hover: Self::compose_one(s.cap_btn_active[1].as_ref(), s.glyph_max[1].as_ref(), 26, 18, false, false),
+            max_pressed: Self::compose_one(s.cap_btn_active[2].as_ref(), s.glyph_max[2].as_ref(), 26, 18, false, false),
+            max_inactive: Self::compose_one(s.cap_btn_inactive[0].as_ref(), s.glyph_max[3].as_ref(), 26, 18, false, false),
+            restore_normal: Self::compose_one(s.cap_btn_active[0].as_ref(), s.glyph_restore[0].as_ref(), 26, 18, false, false),
+            restore_hover: Self::compose_one(s.cap_btn_active[1].as_ref(), s.glyph_restore[1].as_ref(), 26, 18, false, false),
+            restore_pressed: Self::compose_one(s.cap_btn_active[2].as_ref(), s.glyph_restore[2].as_ref(), 26, 18, false, false),
+            restore_inactive: Self::compose_one(s.cap_btn_inactive[0].as_ref(), s.glyph_restore[3].as_ref(), 26, 18, false, false),
+            close_normal: Self::compose_one(s.cap_close_active[0].as_ref(), s.glyph_close[0].as_ref(), 44, 18, false, true),
+            close_hover: Self::compose_one(s.cap_close_active[1].as_ref(), s.glyph_close[1].as_ref(), 44, 18, false, true),
+            close_pressed: Self::compose_one(s.cap_close_active[2].as_ref(), s.glyph_close[2].as_ref(), 44, 18, false, true),
+            close_inactive: Self::compose_one(s.cap_close_inactive[0].as_ref(), s.glyph_close[3].as_ref(), 44, 18, false, true),
         }
     }
 
@@ -2280,9 +2399,12 @@ pub struct NativeWinEngine {
     snap_layouts_hover: Option<(SnapLayoutKind, usize)>,
     clock_flyout_open: bool,
     volume_flyout_open: bool,
+    network_flyout_open: bool,
+    tray_overflow_open: bool,
     volume_pct: u8,
     volume_muted: bool,
     win7_blur_scratch: GaussianBlurScratch,
+    host_cursor_active: bool,
     ticks: u64,
 }
 
@@ -2507,9 +2629,12 @@ impl NativeWinEngine {
             snap_layouts_hover: None,
             clock_flyout_open: false,
             volume_flyout_open: false,
+            network_flyout_open: false,
+            tray_overflow_open: false,
             volume_pct: 72,
             volume_muted: false,
             win7_blur_scratch: GaussianBlurScratch::new(),
+            host_cursor_active: false,
             ticks: 0,
         };
 
@@ -2599,6 +2724,11 @@ impl NativeWinEngine {
     }
 
     #[allow(dead_code)]
+    pub fn set_host_cursor_active(&mut self, active: bool) {
+        self.host_cursor_active = active;
+    }
+
+    #[allow(dead_code)]
     pub fn sub_edition(&self) -> ClassicSubEdition {
         self.sub_edition
     }
@@ -2624,15 +2754,33 @@ impl NativeWinEngine {
     }
 
     #[allow(dead_code)]
+    pub fn is_network_flyout_open(&self) -> bool {
+        self.network_flyout_open
+    }
+
+    #[allow(dead_code)]
+    pub fn is_tray_overflow_open(&self) -> bool {
+        self.tray_overflow_open
+    }
+
+    #[allow(dead_code)]
     pub fn is_alt_tab_active(&self) -> bool {
         self.alt_tab_active
     }
 
+    fn close_all_tray_flyouts(&mut self) {
+        self.clock_flyout_open = false;
+        self.volume_flyout_open = false;
+        self.network_flyout_open = false;
+        self.tray_overflow_open = false;
+    }
+
     #[allow(dead_code)]
     pub fn toggle_clock_flyout(&mut self) -> bool {
-        self.clock_flyout_open = !self.clock_flyout_open;
-        if self.clock_flyout_open {
-            self.volume_flyout_open = false;
+        let next = !self.clock_flyout_open;
+        self.close_all_tray_flyouts();
+        self.clock_flyout_open = next;
+        if next {
             self.set_start_menu_open(false);
             self.popup_menu = None;
         }
@@ -2641,13 +2789,38 @@ impl NativeWinEngine {
 
     #[allow(dead_code)]
     pub fn toggle_volume_flyout(&mut self) -> bool {
-        self.volume_flyout_open = !self.volume_flyout_open;
-        if self.volume_flyout_open {
-            self.clock_flyout_open = false;
+        let next = !self.volume_flyout_open;
+        self.close_all_tray_flyouts();
+        self.volume_flyout_open = next;
+        if next {
             self.set_start_menu_open(false);
             self.popup_menu = None;
         }
         self.volume_flyout_open
+    }
+
+    #[allow(dead_code)]
+    pub fn toggle_network_flyout(&mut self) -> bool {
+        let next = !self.network_flyout_open;
+        self.close_all_tray_flyouts();
+        self.network_flyout_open = next;
+        if next {
+            self.set_start_menu_open(false);
+            self.popup_menu = None;
+        }
+        self.network_flyout_open
+    }
+
+    #[allow(dead_code)]
+    pub fn toggle_tray_overflow_flyout(&mut self) -> bool {
+        let next = !self.tray_overflow_open;
+        self.close_all_tray_flyouts();
+        self.tray_overflow_open = next;
+        if next {
+            self.set_start_menu_open(false);
+            self.popup_menu = None;
+        }
+        self.tray_overflow_open
     }
 
     pub fn taskbar_clock_rect(&self) -> DwmRect {
@@ -2681,6 +2854,40 @@ impl NativeWinEngine {
             WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(right - 154, ty, 54, th),
             WindowsEdition::WinXp => DwmRect::new(right - 112, ty, 48, th),
             _ => DwmRect::new(right - 96, ty + 3, 24, th - 6),
+        }
+    }
+
+    pub fn taskbar_network_rect(&self) -> DwmRect {
+        let th = self.taskbar_height();
+        if th <= 0 {
+            return DwmRect::new(0, 0, 0, 0);
+        }
+        let ty = self.height as i32 - th;
+        let right = self.width as i32;
+        match self.edition {
+            WindowsEdition::Win11 => DwmRect::new(right - 160, ty + 8, 28, 32),
+            WindowsEdition::Win10 => DwmRect::new(right - 190, ty, 24, th),
+            WindowsEdition::Win8 | WindowsEdition::Win81 => DwmRect::new(right - 190, ty, 24, th),
+            WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(right - 150, ty, 22, th),
+            WindowsEdition::WinXp => DwmRect::new(right - 106, ty, 18, th),
+            _ => DwmRect::new(0, 0, 0, 0),
+        }
+    }
+
+    pub fn taskbar_chevron_rect(&self) -> DwmRect {
+        let th = self.taskbar_height();
+        if th <= 0 {
+            return DwmRect::new(0, 0, 0, 0);
+        }
+        let ty = self.height as i32 - th;
+        let right = self.width as i32;
+        match self.edition {
+            WindowsEdition::Win11 => DwmRect::new(right - 186, ty + 8, 20, 32),
+            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+                DwmRect::new(right - 214, ty, 22, th)
+            }
+            WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(right - 172, ty, 20, th),
+            _ => DwmRect::new(0, 0, 0, 0),
         }
     }
 
@@ -3182,8 +3389,7 @@ impl NativeWinEngine {
         });
         self.focused_win = Some(id);
         self.set_start_menu_open(false);
-        self.clock_flyout_open = false;
-        self.volume_flyout_open = false;
+        self.close_all_tray_flyouts();
         self.popup_menu = None;
         id
     }
@@ -3645,8 +3851,7 @@ impl NativeWinEngine {
 
         let start_rect = self.start_button_rect();
         if start_rect.w > 0 && start_rect.contains(x, y) {
-            self.clock_flyout_open = false;
-            self.volume_flyout_open = false;
+            self.close_all_tray_flyouts();
             self.toggle_start_menu();
             return;
         }
@@ -3738,14 +3943,25 @@ impl NativeWinEngine {
                 self.toggle_clock_flyout();
                 return;
             }
+            // Check clickable Taskbar Chevron `^` -> live Tray Overflow flyout
+            let chev_r = self.taskbar_chevron_rect();
+            if chev_r.w > 0 && chev_r.contains(x, y) {
+                self.toggle_tray_overflow_flyout();
+                return;
+            }
+            // Check clickable Taskbar Network icon -> live Network flyout
+            let net_r = self.taskbar_network_rect();
+            if net_r.w > 0 && net_r.contains(x, y) {
+                self.toggle_network_flyout();
+                return;
+            }
             // Check clickable Taskbar Volume / Quick Settings tray -> live Volume flyout
             let vol_r = self.taskbar_volume_rect();
             if vol_r.w > 0 && vol_r.contains(x, y) {
                 self.toggle_volume_flyout();
                 return;
             }
-            self.clock_flyout_open = false;
-            self.volume_flyout_open = false;
+            self.close_all_tray_flyouts();
             // Win7/Vista: Show Desktop 15px glass sliver on far right toggles minimize/restore all windows.
             if matches!(self.edition, WindowsEdition::Win7 | WindowsEdition::WinVista)
                 && x >= self.width as i32 - WIN7_SHOW_DESKTOP_W
@@ -3796,8 +4012,12 @@ impl NativeWinEngine {
             return;
         }
 
-        // Dismiss open Clock or Volume flyouts when clicking outside the bottom-right flyout zone.
-        if self.clock_flyout_open || self.volume_flyout_open {
+        // Dismiss open tray flyouts when clicking outside the bottom-right flyout zone.
+        if self.clock_flyout_open
+            || self.volume_flyout_open
+            || self.network_flyout_open
+            || self.tray_overflow_open
+        {
             let work_h = (self.height as i32 - th).max(120);
             let flyout_zone = DwmRect::new((self.width as i32 - 380).max(0), (work_h - 440).max(0), 380, 440);
             if flyout_zone.contains(x, y) {
@@ -3813,8 +4033,7 @@ impl NativeWinEngine {
                 }
                 return;
             } else {
-                self.clock_flyout_open = false;
-                self.volume_flyout_open = false;
+                self.close_all_tray_flyouts();
             }
         }
 
@@ -4386,15 +4605,25 @@ impl NativeWinEngine {
                     }
                     return;
                 }
-                // 3. Body: XP Common Tasks pane OR Folders tree + Content
+                // 3. Body: XP Common Tasks pane OR Classic All Folders tree + Content
                 let body_top = client.y + 86;
                 let body_h = (client.bottom() - 22 - body_top).max(40);
-                let left_w = 186;
-                if exp.show_folders_pane || ed != WindowsEdition::WinXp {
-                    if self.handle_nav_tree_click(win_id, DwmRect::new(client.x, body_top, left_w, body_h), x, y) {
+                let is_xp = ed == WindowsEdition::WinXp;
+                let left_w = if is_xp || exp.show_folders_pane { 185 } else { 0 };
+                if exp.show_folders_pane {
+                    let left_pane = DwmRect::new(client.x, body_top, left_w, body_h);
+                    // Classic Folders header [x] close button
+                    let close_r = DwmRect::new(left_pane.right() - 17, left_pane.y + 3, 14, 14);
+                    if close_r.contains(x, y) {
+                        if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                            w.explorer.show_folders_pane = false;
+                        }
                         return;
                     }
-                } else {
+                    if self.handle_nav_tree_click(win_id, left_pane, x, y) {
+                        return;
+                    }
+                } else if is_xp {
                     // XP Common Tasks clickable links
                     let links = xp_task_pane_links(DwmRect::new(client.x, body_top, left_w, body_h));
                     for (r, loc) in links {
@@ -4404,7 +4633,8 @@ impl NativeWinEngine {
                         }
                     }
                 }
-                let content_rect = DwmRect::new(client.x + left_w, body_top, (client.w - left_w).max(80), body_h);
+                let content_x = if !is_xp && left_w > 0 { client.x + left_w + 3 } else { client.x + left_w };
+                let content_rect = DwmRect::new(content_x, body_top, (client.right() - content_x).max(80), body_h);
                 self.handle_explorer_content_click(win_id, content_rect, &exp, x, y);
             }
         }
@@ -4414,8 +4644,9 @@ impl NativeWinEngine {
         if !pane.contains(x, y) {
             return false;
         }
-        let row_h = 21;
-        let row_step = 21;
+        let classic_tree = is_classic_edition(self.edition) || self.edition == WindowsEdition::WinXp;
+        let row_h = if classic_tree { 18 } else { 21 };
+        let row_step = row_h;
         let collapsed = self
             .windows
             .iter()
@@ -4423,7 +4654,7 @@ impl NativeWinEngine {
             .map(|w| w.explorer.nav_collapsed.clone())
             .unwrap_or_default();
         let items = nav_tree_entries(self.edition);
-        let mut cy = pane.y + 4;
+        let mut cy = if classic_tree { pane.y + 24 } else { pane.y + 4 };
         for entry in items {
             if !entry.is_header {
                 if let Some(sec) = entry.section {
@@ -4434,9 +4665,13 @@ impl NativeWinEngine {
             }
             let row = DwmRect::new(pane.x + 2, cy, pane.w - 4, row_h);
             if row.contains(x, y) {
-                let icon_x = row.x + 14 + (entry.depth as i32) * 18;
-                // Clicking the disclosure triangle (8px left of icon) toggles section collapse/expand.
-                if entry.is_header && x < icon_x {
+                let icon_x = if classic_tree {
+                    pane.x + 8 + (entry.depth as i32) * 19
+                } else {
+                    row.x + 14 + (entry.depth as i32) * 18
+                };
+                // Clicking the disclosure triangle or [+]/[-] box left of icon toggles section collapse/expand.
+                if (entry.is_header || (classic_tree && entry.has_children)) && x < icon_x {
                     if let Some(sec) = entry.section {
                         if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
                             if !w.explorer.nav_collapsed.remove(sec) {
@@ -4469,7 +4704,7 @@ impl NativeWinEngine {
         }
         let user = self.active_username().to_string();
         let entries = explorer_content_entries(exp.location, self.edition, &user);
-        let rects = layout_explorer_entries(content, exp, &entries);
+        let rects = layout_explorer_entries(content, exp, &entries, self.edition);
         for (idx, r) in rects.into_iter().enumerate() {
             if r.contains(x, y) {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
@@ -5454,55 +5689,99 @@ impl NativeWinEngine {
 
             match self.edition {
                 WindowsEdition::WinXp => {
-                    draw_drop_shadow(surf, b, 6.0, 10, if active { 95 } else { 55 });
-                    // Outer Luna blue rounded-top frame (4px glossy #0054E3 side/bottom borders)
-                    let border_c = if active { Rgba8::new(0, 84, 227, 255) } else { Rgba8::new(122, 150, 223, 255) };
-                    let inner_sheen = if active { Rgba8::new(22, 106, 238, 255) } else { Rgba8::new(155, 181, 236, 255) };
-                    let outer_edge = if active { Rgba8::new(0, 60, 158, 255) } else { Rgba8::new(104, 130, 198, 255) };
-                    fill_rounded_rect_aa(surf, b, 6.0, 6.0, 0.0, 0.0, border_c);
-                    // Glossy 1px inner sheen on left/right/bottom 4px borders
-                    surf.fill_rect(DwmRect::new(b.x + 1, b.y + tb_h, 1, (b.h - tb_h - 1).max(0)), inner_sheen);
-                    surf.fill_rect(DwmRect::new(b.right() - 2, b.y + tb_h, 1, (b.h - tb_h - 1).max(0)), inner_sheen);
-                    surf.fill_rect(DwmRect::new(b.x + 1, b.bottom() - 2, (b.w - 2).max(0), 1), inner_sheen);
-                    surf.fill_rect(DwmRect::new(b.x + 3, b.y + tb_h, 1, (b.h - tb_h - 3).max(0)), outer_edge);
-                    surf.fill_rect(DwmRect::new(b.right() - 4, b.y + tb_h, 1, (b.h - tb_h - 3).max(0)), outer_edge);
-                    surf.fill_rect(DwmRect::new(b.x + 3, b.bottom() - 4, (b.w - 6).max(0), 1), outer_edge);
-
-                    // Glossy Luna titlebar (30px tall, 6px rounded top corners)
+                    draw_drop_shadow(surf, b, 6.0, 12, if active { 78 } else { 42 });
+                    let luna_real = real_xp_luna_sprites();
                     let tb = DwmRect::new(b.x, b.y, b.w, tb_h);
-                    if let Some(sp) = self.assets.luna_caption_bar.as_ref() {
-                        blit_sprite_strip_frame(surf, sp, if active { 0 } else { 1 }, 2, tb);
-                    } else if active {
-                        let active_stops = [
-                            (0.00, Rgba8::new(0, 88, 238, 255)),   // #0058EE top highlight
-                            (0.08, Rgba8::new(53, 147, 255, 255)), // #3593FF upper sheen
-                            (0.15, Rgba8::new(40, 142, 255, 255)), // #288EFF
-                            (0.24, Rgba8::new(18, 125, 255, 255)), // #127DFF
-                            (0.35, Rgba8::new(3, 111, 252, 255)),  // #036FFC
-                            (0.48, Rgba8::new(2, 98, 238, 255)),   // #0262EE
-                            (0.62, Rgba8::new(0, 87, 229, 255)),   // #0057E5
-                            (0.74, Rgba8::new(0, 84, 227, 255)),   // #0054E3
-                            (0.82, Rgba8::new(0, 85, 235, 255)),   // #0055EB
-                            (0.90, Rgba8::new(0, 91, 245, 255)),   // #005BF5
-                            (0.96, Rgba8::new(2, 106, 254, 255)),  // #026AFE
-                            (1.00, Rgba8::new(0, 98, 239, 255)),   // #0062EF bottom edge
-                        ];
-                        fill_rounded_multistop_vgrad_aa(surf, tb, 6.0, 6.0, 0.0, 0.0, &active_stops);
+                    let frame_idx = if active { 0 } else { 1 };
+                    let drew_real_frame = if let Some(lr) = luna_real {
+                        if let (Some(cap), Some(fl), Some(fr), Some(fb)) = (
+                            lr.frame_caption.as_ref(),
+                            lr.frame_left.as_ref(),
+                            lr.frame_right.as_ref(),
+                            lr.frame_bottom.as_ref(),
+                        ) {
+                            // Authentic NT 5.1 Luna Blue 9-sliced frame bitmaps (blue.ini SizingMargins)
+                            let side_h = (b.h - tb_h - 4).max(0);
+                            blit_sprite_strip_9slice(surf, cap, frame_idx, 2, (28, 35, 9, 17), tb);
+                            blit_sprite_strip_9slice(
+                                surf,
+                                fl,
+                                frame_idx,
+                                2,
+                                (2, 2, 0, 0),
+                                DwmRect::new(b.x, b.y + tb_h, 4, side_h),
+                            );
+                            blit_sprite_strip_9slice(
+                                surf,
+                                fr,
+                                frame_idx,
+                                2,
+                                (2, 2, 0, 0),
+                                DwmRect::new(b.right() - 4, b.y + tb_h, 4, side_h),
+                            );
+                            blit_sprite_strip_9slice(
+                                surf,
+                                fb,
+                                frame_idx,
+                                2,
+                                (5, 5, 2, 2),
+                                DwmRect::new(b.x, b.bottom() - 4, b.w, 4),
+                            );
+                            true
+                        } else {
+                            false
+                        }
                     } else {
-                        let inactive_stops = [
-                            (0.00, Rgba8::new(122, 150, 223, 255)), // #7A96DF
-                            (0.14, Rgba8::new(155, 181, 236, 255)), // #9BB5EC
-                            (0.38, Rgba8::new(136, 162, 226, 255)),
-                            (0.80, Rgba8::new(122, 150, 223, 255)),
-                            (1.00, Rgba8::new(117, 144, 213, 255)), // #7590D5
-                        ];
-                        fill_rounded_multistop_vgrad_aa(surf, tb, 6.0, 6.0, 0.0, 0.0, &inactive_stops);
-                    }
-                    stroke_rounded_rect_aa(surf, b, 6.0, 6.0, 0.0, 0.0, outer_edge);
+                        false
+                    };
 
-                    // Crisp 16x16 app icon at exact (8, 7) + Bold Tahoma white title with exact (1, 1) #0A1883 drop shadow
+                    if !drew_real_frame {
+                        // Fallback: procedural Luna blue rounded-top frame (4px glossy #0054E3 side/bottom borders)
+                        let border_c = if active { Rgba8::new(0, 84, 227, 255) } else { Rgba8::new(122, 150, 223, 255) };
+                        let inner_sheen = if active { Rgba8::new(22, 106, 238, 255) } else { Rgba8::new(155, 181, 236, 255) };
+                        let outer_edge = if active { Rgba8::new(0, 60, 158, 255) } else { Rgba8::new(104, 130, 198, 255) };
+                        fill_rounded_rect_aa(surf, b, 6.0, 6.0, 0.0, 0.0, border_c);
+                        surf.fill_rect(DwmRect::new(b.x + 1, b.y + tb_h, 1, (b.h - tb_h - 1).max(0)), inner_sheen);
+                        surf.fill_rect(DwmRect::new(b.right() - 2, b.y + tb_h, 1, (b.h - tb_h - 1).max(0)), inner_sheen);
+                        surf.fill_rect(DwmRect::new(b.x + 1, b.bottom() - 2, (b.w - 2).max(0), 1), inner_sheen);
+                        surf.fill_rect(DwmRect::new(b.x + 3, b.y + tb_h, 1, (b.h - tb_h - 3).max(0)), outer_edge);
+                        surf.fill_rect(DwmRect::new(b.right() - 4, b.y + tb_h, 1, (b.h - tb_h - 3).max(0)), outer_edge);
+                        surf.fill_rect(DwmRect::new(b.x + 3, b.bottom() - 4, (b.w - 6).max(0), 1), outer_edge);
+
+                        if let Some(sp) = self.assets.luna_caption_bar.as_ref() {
+                            blit_sprite_strip_frame(surf, sp, frame_idx, 2, tb);
+                        } else if active {
+                            let active_stops = [
+                                (0.00, Rgba8::new(0, 88, 238, 255)),
+                                (0.08, Rgba8::new(53, 147, 255, 255)),
+                                (0.15, Rgba8::new(40, 142, 255, 255)),
+                                (0.24, Rgba8::new(18, 125, 255, 255)),
+                                (0.35, Rgba8::new(3, 111, 252, 255)),
+                                (0.48, Rgba8::new(2, 98, 238, 255)),
+                                (0.62, Rgba8::new(0, 87, 229, 255)),
+                                (0.74, Rgba8::new(0, 84, 227, 255)),
+                                (0.82, Rgba8::new(0, 85, 235, 255)),
+                                (0.90, Rgba8::new(0, 91, 245, 255)),
+                                (0.96, Rgba8::new(2, 106, 254, 255)),
+                                (1.00, Rgba8::new(0, 98, 239, 255)),
+                            ];
+                            fill_rounded_multistop_vgrad_aa(surf, tb, 6.0, 6.0, 0.0, 0.0, &active_stops);
+                        } else {
+                            let inactive_stops = [
+                                (0.00, Rgba8::new(122, 150, 223, 255)),
+                                (0.14, Rgba8::new(155, 181, 236, 255)),
+                                (0.38, Rgba8::new(136, 162, 226, 255)),
+                                (0.80, Rgba8::new(122, 150, 223, 255)),
+                                (1.00, Rgba8::new(117, 144, 213, 255)),
+                            ];
+                            fill_rounded_multistop_vgrad_aa(surf, tb, 6.0, 6.0, 0.0, 0.0, &inactive_stops);
+                        }
+                        stroke_rounded_rect_aa(surf, b, 6.0, 6.0, 0.0, 0.0, outer_edge);
+                    }
+
+                    // Crisp 16x16 app icon vertically centered in 30px titlebar + Bold Tahoma white title with (1, 1) #0A1883 drop shadow
                     if let Some(sp) = self.sprite_for_app(win.app) {
-                        blit_sprite_scaled(surf, sp, b.x + 8, b.y + 7, 16, 16);
+                        blit_sprite_scaled(surf, sp, b.x + 8, b.y + (tb_h - 16) / 2, 16, 16);
                     }
                     let title_fg = if active { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(216, 228, 248, 255) };
                     let title_sh = if active { Rgba8::new(10, 24, 131, 255) } else { Rgba8::new(90, 118, 184, 220) };
@@ -5518,20 +5797,56 @@ impl NativeWinEngine {
                         min_btn.x - 6,
                     );
 
-                    // Glossy 21x21 Luna Minimize, Maximize/Restore, Close buttons
+                    // Real 21x21 Luna captionbutton.bmp / closebutton.bmp + real 13x13 glyphs (with fallback)
                     let mouse_down = (self.prev_buttons & 1) != 0;
                     let is_maximized = win.pre_snap_bounds.is_some();
                     let max_kind = if is_maximized { 3 } else { 1 };
-                    let min_sp = self.assets.luna_cap_min.as_ref();
-                    let max_sp = if is_maximized {
-                        self.assets.luna_cap_restore.as_ref().or(self.assets.luna_cap_max.as_ref())
+                    let drew_real_btns = if let Some(lr) = luna_real {
+                        if let (Some(cap_bg), Some(cls_bg)) = (lr.caption_button.as_ref(), lr.close_button.as_ref()) {
+                            let base = if active { 0u32 } else { 4u32 };
+                            let state_frame = |hover: bool, pressed: bool| -> u32 {
+                                base + if pressed { 2 } else if hover { 1 } else { 0 }
+                            };
+                            let blit_real_btn = |surf: &mut Surface, r: DwmRect, bg: &RgbaSprite, glyph: Option<&RgbaSprite>, f: u32| {
+                                blit_sprite_strip_9slice(surf, bg, f, 8, (5, 5, 5, 5), r);
+                                if let Some(g) = glyph {
+                                    let gw = g.width.min(r.w as u32) as i32;
+                                    let gh = (g.height / 8).min(r.h as u32) as i32;
+                                    let gr = DwmRect::new(r.x + (r.w - gw) / 2, r.y + (r.h - gh) / 2, gw, gh);
+                                    blit_sprite_strip_frame(surf, g, f, 8, gr);
+                                }
+                            };
+                            let min_f = state_frame(min_hover, min_hover && mouse_down);
+                            let max_f = state_frame(max_hover, max_hover && mouse_down);
+                            let cls_f = state_frame(close_hover, close_hover && mouse_down);
+                            blit_real_btn(surf, min_btn, cap_bg, lr.minimize_glyph.as_ref(), min_f);
+                            let max_g = if is_maximized {
+                                lr.restore_glyph.as_ref().or(lr.maximize_glyph.as_ref())
+                            } else {
+                                lr.maximize_glyph.as_ref()
+                            };
+                            blit_real_btn(surf, max_btn, cap_bg, max_g, max_f);
+                            blit_real_btn(surf, close_btn, cls_bg, lr.close_glyph.as_ref(), cls_f);
+                            true
+                        } else {
+                            false
+                        }
                     } else {
-                        self.assets.luna_cap_max.as_ref()
+                        false
                     };
-                    let cls_sp = self.assets.luna_cap_close.as_ref();
-                    draw_xp_caption_btn(surf, min_btn, false, active, min_hover, min_hover && mouse_down, 0, min_sp);
-                    draw_xp_caption_btn(surf, max_btn, false, active, max_hover, max_hover && mouse_down, max_kind, max_sp);
-                    draw_xp_caption_btn(surf, close_btn, true, active, close_hover, close_hover && mouse_down, 2, cls_sp);
+
+                    if !drew_real_btns {
+                        let min_sp = self.assets.luna_cap_min.as_ref();
+                        let max_sp = if is_maximized {
+                            self.assets.luna_cap_restore.as_ref().or(self.assets.luna_cap_max.as_ref())
+                        } else {
+                            self.assets.luna_cap_max.as_ref()
+                        };
+                        let cls_sp = self.assets.luna_cap_close.as_ref();
+                        draw_xp_caption_btn(surf, min_btn, false, active, min_hover, min_hover && mouse_down, 0, min_sp);
+                        draw_xp_caption_btn(surf, max_btn, false, active, max_hover, max_hover && mouse_down, max_kind, max_sp);
+                        draw_xp_caption_btn(surf, close_btn, true, active, close_hover, close_hover && mouse_down, 2, cls_sp);
+                    }
                 }
                 WindowsEdition::WinVista | WindowsEdition::Win7 => {
                     let mouse_down = (self.prev_buttons & 1) != 0;
@@ -5654,11 +5969,12 @@ impl NativeWinEngine {
                         blit_sprite_scaled(surf, sp, icon_r.x, icon_r.y, icon_r.w as u32, icon_r.h as u32);
                     }
 
-                    // DrawThemeTextEx DTT_GLOWSIZE = 12 radial white title halo behind crisp Segoe UI #000000 text,
-                    // aligned with exact Win7FrameMetrics::title_x() (30 restored).
+                    // Real STREAM 971 Part 55 title text glow (or C1-continuous elliptical Gaussian
+                    // fallback) behind crisp Segoe UI #000000 text at Win7FrameMetrics::title_x().
                     let title_x = metrics.title_x();
                     let title_max_x = metrics.caption_capsule.x - 10;
                     let title_y = b.y + (metrics.caption_height - 14) / 2;
+                    let glow_sprite = self.win7_sprites.as_ref().and_then(|s| s.title_text_glow.as_ref());
                     draw_win7_caption_halo_and_text(
                         surf,
                         title_x,
@@ -5668,11 +5984,12 @@ impl NativeWinEngine {
                         title_max_x,
                         &win.title,
                         active,
+                        glow_sprite,
                     );
                 }
                 WindowsEdition::Win8 | WindowsEdition::Win81 => {
                     // Authentic Windows 8.1 flat colored frame (#9BC4E2 / #4694D8) with centered title and flat #C75050 close button
-                    draw_drop_shadow(surf, b, 0.0, 12, if active { 96 } else { 52 });
+                    draw_drop_shadow(surf, b, 0.0, 14, if active { 86 } else { 46 });
                     let frame_col = if active { Rgba8::new(142, 186, 224, 255) } else { Rgba8::new(232, 232, 232, 255) };
                     let border_col = if active { Rgba8::new(72, 124, 172, 255) } else { Rgba8::new(150, 150, 150, 255) };
                     surf.fill_rect(b, frame_col);
@@ -5701,7 +6018,7 @@ impl NativeWinEngine {
                     draw_caption_glyph(surf, close_r, 2, Rgba8::new(255, 255, 255, 255));
                 }
                 WindowsEdition::Win10 => {
-                    draw_drop_shadow(surf, b, 0.0, 16, if active { 110 } else { 60 });
+                    draw_drop_shadow(surf, b, 0.0, 16, if active { 96 } else { 50 });
                     let tb_bg = if active { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(242, 242, 242, 255) };
                     surf.fill_rect(b, tb_bg);
                     let border_col = if active { Rgba8::new(0, 120, 215, 255) } else { Rgba8::new(112, 112, 112, 255) };
@@ -5721,7 +6038,7 @@ impl NativeWinEngine {
                 }
                 WindowsEdition::Win11 => {
                     // Light Mica window matching Windows 11 Light Bloom desktop
-                    draw_drop_shadow(surf, b, 8.0, 20, if active { 110 } else { 62 });
+                    draw_drop_shadow(surf, b, 8.0, 20, if active { 104 } else { 54 });
                     let mica_bg = if active { Rgba8::new(238, 243, 249, 255) } else { Rgba8::new(243, 243, 243, 255) };
                     fill_rounded_rect_aa(surf, b, 8.0, 8.0, 8.0, 8.0, mica_bg);
                     stroke_rounded_rect_aa(surf, b, 8.0, 8.0, 8.0, 8.0, Rgba8::new(0, 0, 0, if active { 34 } else { 20 }));
@@ -7842,20 +8159,35 @@ impl NativeWinEngine {
                 // Centered pinned icons + active pill indicators (Light Mica)
                 self.draw_modern_pinned_icons(surf, true);
 
-                // Right-side Win11 Light Mica system tray with live dynamic clock
+                // Right-side Win11 Light Mica system tray with live dynamic clock,
+                // every tray element centered on the vertical centerline of the 48px taskbar.
                 let right = self.width as i32;
-                let chev_r = DwmRect::new(right - 184, ty + 16, 16, 16);
-                draw_icon_glyph_ft_or_sdf(surf, FontStyle::SegoeFluentIcons, 0xE70E, UiGlyph::ChevronUp, chev_r, 11.0, 1.4, Rgba8::new(36, 36, 36, 255));
-                let qs_pill = DwmRect::new(right - 160, ty + 8, 66, 32);
-                if qs_pill.contains(self.mouse_x, self.mouse_y) {
+                let tray_cy = ty + th / 2;
+                let chev_hit = self.taskbar_chevron_rect();
+                let chev_active = self.tray_overflow_open || chev_hit.contains(self.mouse_x, self.mouse_y);
+                draw_tray_chevron(
+                    &mut surf.pixels,
+                    surf.width,
+                    surf.height,
+                    right - 176,
+                    tray_cy,
+                    !self.tray_overflow_open,
+                    0xFF242424,
+                    chev_active,
+                );
+                let qs_h = 32;
+                let qs_y = ty + (th - qs_h) / 2;
+                let qs_pill = DwmRect::new(right - 160, qs_y, 66, qs_h);
+                if qs_pill.contains(self.mouse_x, self.mouse_y) || self.volume_flyout_open || self.network_flyout_open {
                     fill_rounded_rect_aa(surf, qs_pill, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 160));
                 }
+                let icon_y = ty + (th - 16) / 2;
                 draw_icon_glyph_ft_or_sdf(
                     surf,
                     FontStyle::SegoeFluentIcons,
                     0xE701,
                     UiGlyph::Wifi,
-                    DwmRect::new(qs_pill.x + 8, qs_pill.y + 8, 16, 16),
+                    DwmRect::new(qs_pill.x + 8, icon_y, 16, 16),
                     14.0,
                     1.4,
                     Rgba8::new(28, 28, 28, 255),
@@ -7865,13 +8197,15 @@ impl NativeWinEngine {
                     FontStyle::SegoeFluentIcons,
                     0xE767,
                     UiGlyph::Speaker,
-                    DwmRect::new(qs_pill.x + 36, qs_pill.y + 8, 16, 16),
+                    DwmRect::new(qs_pill.x + 36, icon_y, 16, 16),
                     14.0,
                     1.4,
                     Rgba8::new(28, 28, 28, 255),
                 );
-                draw_text_ft(surf, right - 82, ty + tb_metrics.clock_time_y, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(26, 26, 26, 255), right - 8);
-                draw_text_ft(surf, right - 82, ty + tb_metrics.clock_date_y, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(64, 64, 64, 255), right - 8);
+                let clock_block_h = 28;
+                let clock_top = ty + (th - clock_block_h) / 2;
+                draw_text_ft(surf, right - 82, clock_top, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(26, 26, 26, 255), right - 8);
+                draw_text_ft(surf, right - 82, clock_top + 15, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(64, 64, 64, 255), right - 8);
             }
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
                 // Replay real captured Win10 taskbar, Start logo, and tray when resolution matches.
@@ -7931,45 +8265,51 @@ impl NativeWinEngine {
                     let bg_px = surf.get_pixel((right - 140).max(0), ty + th / 2);
                     surf.fill_rect(DwmRect::new(right - 132, ty + 2, 124, th - 4), bg_px);
                 }
-                draw_icon_glyph_ft_or_sdf(
-                    surf,
-                    FontStyle::SegoeMdl2,
-                    0xE70E,
-                    UiGlyph::ChevronUp,
-                    DwmRect::new(right - 210, ty + 13, 14, 14),
-                    10.0,
-                    1.4,
-                    Rgba8::new(236, 240, 246, 255),
+                let tray_cy = ty + th / 2;
+                let icon_y = ty + (th - 16) / 2;
+                let chev_hit = self.taskbar_chevron_rect();
+                let chev_active = self.tray_overflow_open || chev_hit.contains(self.mouse_x, self.mouse_y);
+                draw_tray_chevron(
+                    &mut surf.pixels,
+                    surf.width,
+                    surf.height,
+                    right - 203,
+                    tray_cy,
+                    !self.tray_overflow_open,
+                    0xFFE8ECF2,
+                    chev_active,
                 );
                 if let Some(sp) = self.assets.tray_wifi.as_ref() {
-                    blit_sprite_scaled(surf, sp, right - 184, ty + 12, 16, 16);
+                    blit_sprite_scaled(surf, sp, right - 184, icon_y, 16, 16);
                 } else {
-                    draw_ui_glyph_centered(surf, UiGlyph::Wifi, DwmRect::new(right - 184, ty + 12, 16, 16), 14, 1.4, Rgba8::new(240, 244, 250, 255));
+                    draw_ui_glyph_centered(surf, UiGlyph::Wifi, DwmRect::new(right - 184, icon_y, 16, 16), 14, 1.4, Rgba8::new(240, 244, 250, 255));
                 }
                 if let Some(sp) = self.assets.tray_volume.as_ref() {
-                    blit_sprite_scaled(surf, sp, right - 156, ty + 12, 16, 16);
+                    blit_sprite_scaled(surf, sp, right - 156, icon_y, 16, 16);
                 } else {
-                    draw_ui_glyph_centered(surf, UiGlyph::Speaker, DwmRect::new(right - 156, ty + 12, 16, 16), 14, 1.4, Rgba8::new(240, 244, 250, 255));
+                    draw_ui_glyph_centered(surf, UiGlyph::Speaker, DwmRect::new(right - 156, icon_y, 16, 16), 14, 1.4, Rgba8::new(240, 244, 250, 255));
                 }
                 let is_win10 = self.edition == WindowsEdition::Win10;
+                let clock_top = ty + (th - 28) / 2;
                 if is_win10 {
-                    draw_text_ft(surf, right - 124, ty + tb_metrics.clock_time_y, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(244, 246, 250, 255), right - 44);
-                    draw_text_ft(surf, right - 128, ty + tb_metrics.clock_date_y, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(224, 228, 236, 255), right - 44);
-                    // Action Center notification icon (Segoe MDL2 / SDF glyph)
+                    draw_text_ft(surf, right - 124, clock_top, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(244, 246, 250, 255), right - 44);
+                    draw_text_ft(surf, right - 128, clock_top + 14, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(224, 228, 236, 255), right - 44);
+                    // Action Center notification icon (Segoe MDL2 / SDF glyph) centered vertically
+                    let ac_y = ty + (th - 18) / 2;
                     draw_icon_glyph_ft_or_sdf(
                         surf,
                         FontStyle::SegoeMdl2,
                         0xE7E7,
                         UiGlyph::ActionCenter,
-                        DwmRect::new(right - 36, ty + 11, 18, 18),
+                        DwmRect::new(right - 36, ac_y, 18, 18),
                         14.0,
                         1.3,
                         Rgba8::new(236, 240, 246, 255),
                     );
                 } else {
                     // Win 8 / 8.1 tray clock sits flush next to Show Desktop sliver (no Win 10 Action Center)
-                    draw_text_ft(surf, right - 88, ty + tb_metrics.clock_time_y, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(244, 246, 250, 255), right - 10);
-                    draw_text_ft(surf, right - 92, ty + tb_metrics.clock_date_y, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(224, 228, 236, 255), right - 10);
+                    draw_text_ft(surf, right - 88, clock_top, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(244, 246, 250, 255), right - 10);
+                    draw_text_ft(surf, right - 92, clock_top + 14, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(224, 228, 236, 255), right - 10);
                 }
                 if !used_captured {
                     // Show Desktop sliver
@@ -8118,25 +8458,35 @@ impl NativeWinEngine {
                     }
                 }
 
-                // Win7 system tray icons + live dynamic clock to the left of the 15px Show Desktop sliver.
+                // Win7 system tray icons + live dynamic clock centered on the 40px taskbar vertical centerline.
                 let right = self.width as i32;
-                if let Some(sp) = self.assets.tray_chevron_light.as_ref() {
-                    blit_sprite_scaled(surf, sp, right - 168, ty + 14, 12, 12);
-                } else {
-                    draw_ui_glyph_centered(surf, UiGlyph::ChevronUp, DwmRect::new(right - 168, ty + 13, 14, 14), 10, 1.3, Rgba8::new(242, 248, 255, 255));
-                }
+                let tray_cy = ty + th / 2;
+                let icon_y = ty + (th - 16) / 2;
+                let chev_hit = self.taskbar_chevron_rect();
+                let chev_active = self.tray_overflow_open || chev_hit.contains(self.mouse_x, self.mouse_y);
+                draw_tray_chevron(
+                    &mut surf.pixels,
+                    surf.width,
+                    surf.height,
+                    right - 162,
+                    tray_cy,
+                    !self.tray_overflow_open,
+                    0xFFF2F8FF,
+                    chev_active,
+                );
                 if let Some(sp) = self.assets.tray_wifi.as_ref() {
-                    blit_sprite_scaled(surf, sp, right - 146, ty + 12, 16, 16);
+                    blit_sprite_scaled(surf, sp, right - 146, icon_y, 16, 16);
                 } else {
-                    draw_ui_glyph_centered(surf, UiGlyph::Wifi, DwmRect::new(right - 146, ty + 12, 16, 16), 14, 1.4, Rgba8::new(242, 248, 255, 255));
+                    draw_ui_glyph_centered(surf, UiGlyph::Wifi, DwmRect::new(right - 146, icon_y, 16, 16), 14, 1.4, Rgba8::new(242, 248, 255, 255));
                 }
                 if let Some(sp) = self.assets.tray_volume.as_ref() {
-                    blit_sprite_scaled(surf, sp, right - 122, ty + 12, 16, 16);
+                    blit_sprite_scaled(surf, sp, right - 122, icon_y, 16, 16);
                 } else {
-                    draw_ui_glyph_centered(surf, UiGlyph::Speaker, DwmRect::new(right - 122, ty + 12, 16, 16), 14, 1.4, Rgba8::new(242, 248, 255, 255));
+                    draw_ui_glyph_centered(surf, UiGlyph::Speaker, DwmRect::new(right - 122, icon_y, 16, 16), 14, 1.4, Rgba8::new(242, 248, 255, 255));
                 }
-                draw_text_shadow_ft(surf, right - 92, ty + tb_metrics.clock_time_y, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(255, 255, 255, 255), Rgba8::new(0, 0, 0, 165), right - WIN7_SHOW_DESKTOP_W - 4);
-                draw_text_shadow_ft(surf, right - 96, ty + tb_metrics.clock_date_y, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(240, 246, 255, 255), Rgba8::new(0, 0, 0, 165), right - WIN7_SHOW_DESKTOP_W - 4);
+                let clock_top = ty + (th - 28) / 2;
+                draw_text_shadow_ft(surf, right - 92, clock_top, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(255, 255, 255, 255), Rgba8::new(0, 0, 0, 165), right - WIN7_SHOW_DESKTOP_W - 4);
+                draw_text_shadow_ft(surf, right - 96, clock_top + 14, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(240, 246, 255, 255), Rgba8::new(0, 0, 0, 165), right - WIN7_SHOW_DESKTOP_W - 4);
             }
             WindowsEdition::WinXp => {
                 if self.replay_captured_taskbar_draw_calls(surf, true) {
@@ -8153,9 +8503,11 @@ impl NativeWinEngine {
                     draw_text_ft(surf, right - 62, ty + tb_metrics.clock_time_y, xp_font, tb_metrics.clock_time_font_px, &clock_time, fg, right - 6);
                     return;
                 }
-                // 30px Glossy Luna Royal-Blue Taskbar:
-                // #3168D5 top hairline -> #4993E6 2px bright specular highlight -> #245EDC body -> #1E52B7 lower -> #1941A5 bottom edge
-                if let Some(sp) = self.assets.luna_taskbar_bg.as_ref() {
+                // 30px Glossy Luna Royal-Blue Taskbar: prefer real NT 5.1 taskbarbackground.bmp
+                let luna_real = real_xp_luna_sprites();
+                if let Some(sp) = luna_real.and_then(|lr| lr.taskbar_bg.as_ref()) {
+                    blit_sprite_strip_9slice(surf, sp, 0, 1, (0, 0, 15, 11), bar);
+                } else if let Some(sp) = self.assets.luna_taskbar_bg.as_ref() {
                     blit_sprite_scaled(surf, sp, bar.x, bar.y, bar.w as u32, bar.h as u32);
                 } else {
                     let bar_stops = [
@@ -8170,15 +8522,41 @@ impl NativeWinEngine {
                     surf.fill_rect(DwmRect::new(0, ty + 1, self.width as i32, 2), Rgba8::new(73, 147, 230, 255));
                 }
 
-                // Iconic Green Rounded-Right Start Button (98x30, 10px radius on right side only, flush left)
+                // Real NT 5.1 Start Button (startbutton.bmp 3-frame vertical strip + startbuttonflag.bmp 24x18)
                 let start_pressed = start_open || (start_hover && (self.prev_buttons & 1) != 0);
-                if let Some(sp) = self.assets.luna_start_btn.as_ref() {
+                if let Some(sp) = luna_real.and_then(|lr| lr.start_button.as_ref()) {
+                    let frame = if start_pressed { 2 } else if start_hover { 1 } else { 0 };
+                    blit_sprite_strip_9slice(surf, sp, frame, 3, (6, 52, 13, 14), start);
+                    let ofs = if start_pressed { 1 } else { 0 };
+                    if let Some(flag_sp) = luna_real.and_then(|lr| lr.start_button_flag.as_ref()) {
+                        let fw = flag_sp.width;
+                        let fh = flag_sp.height;
+                        let fy = start.y + (start.h - fh as i32) / 2 + ofs;
+                        blit_sprite_scaled(surf, flag_sp, start.x + 8 + ofs, fy, fw, fh);
+                    } else {
+                        let flag_r = DwmRect::new(start.x + 9 + ofs, start.y + 6 + ofs, 18, 18);
+                        draw_xp_waving_flag_rect_aa(surf, flag_r);
+                    }
+                    let sb_metrics = StartButtonMetrics::for_scheme(LunaColorScheme::Blue);
+                    // blue.ini Start::Button TextShadowColor = 69 76 16, TextColor = 255 255 255
+                    draw_text_shadow_ft(
+                        surf,
+                        start.x + 34 + ofs,
+                        start.y + 6 + ofs,
+                        edition_ui_bold_italic(self.edition),
+                        15.5,
+                        sb_metrics.label,
+                        Rgba8::new(255, 255, 255, 255),
+                        Rgba8::new(69, 76, 16, 225),
+                        start.right() - 8,
+                    );
+                } else if let Some(sp) = self.assets.luna_start_btn.as_ref() {
                     let frame = if start_pressed { 2 } else if start_hover { 1 } else { 0 };
                     blit_sprite_strip_frame(surf, sp, frame, 5, start);
                 } else {
                     let start_stops = if start_pressed {
                         [
-                            (0.00, Rgba8::new(28, 107, 28, 255)),  // #1C6B1C
+                            (0.00, Rgba8::new(28, 107, 28, 255)),
                             (0.14, Rgba8::new(36, 122, 36, 255)),
                             (0.45, Rgba8::new(32, 114, 32, 255)),
                             (0.85, Rgba8::new(26, 98, 26, 255)),
@@ -8188,38 +8566,45 @@ impl NativeWinEngine {
                         [
                             (0.00, Rgba8::new(88, 198, 88, 255)),
                             (0.12, Rgba8::new(116, 220, 116, 255)),
-                            (0.28, Rgba8::new(77, 184, 77, 255)),  // #4DB84D
+                            (0.28, Rgba8::new(77, 184, 77, 255)),
                             (0.80, Rgba8::new(54, 158, 54, 255)),
                             (1.00, Rgba8::new(40, 133, 40, 255)),
                         ]
                     } else {
                         [
-                            (0.00, Rgba8::new(61, 157, 61, 255)),  // #3D9D3D
-                            (0.12, Rgba8::new(91, 185, 91, 255)),  // #5BB95B top specular
-                            (0.30, Rgba8::new(56, 149, 56, 255)),  // #389538
-                            (0.78, Rgba8::new(41, 130, 41, 255)),  // #298229
-                            (1.00, Rgba8::new(31, 117, 31, 255)),  // #1F751F bottom
+                            (0.00, Rgba8::new(61, 157, 61, 255)),
+                            (0.12, Rgba8::new(91, 185, 91, 255)),
+                            (0.30, Rgba8::new(56, 149, 56, 255)),
+                            (0.78, Rgba8::new(41, 130, 41, 255)),
+                            (1.00, Rgba8::new(31, 117, 31, 255)),
                         ]
                     };
                     fill_rounded_multistop_vgrad_aa(surf, start, 0.0, 10.0, 10.0, 0.0, &start_stops);
                     if !start_pressed {
-                        // Subtle upper dome specular highlight + inner bright edge
                         let sheen = DwmRect::new(start.x, start.y + 1, start.w - 4, 4);
                         fill_rounded_rect_aa(surf, sheen, 0.0, 6.0, 0.0, 0.0, Rgba8::new(186, 242, 186, 72));
                     } else {
-                        // Sunken top inner shadow when pressed/open
                         surf.fill_rect(DwmRect::new(start.x, start.y + 1, start.w - 8, 2), Rgba8::new(14, 58, 14, 150));
                     }
                     stroke_rounded_rect_aa(surf, start, 0.0, 10.0, 10.0, 0.0, Rgba8::new(22, 86, 22, 230));
                     let ofs = if start_pressed { 1 } else { 0 };
-                    draw_xp_waving_flag_aa(surf, start.x + 10 + ofs, start.y + 6 + ofs, 17);
+                    let sb_metrics = StartButtonMetrics::for_scheme(LunaColorScheme::Blue);
+                    let (fx, fy, fw, fh) = sb_metrics.flag_rect();
+                    let (tx, ty_ofs) = sb_metrics.text_pos();
+                    let flag_r = DwmRect::new(
+                        start.x + fx as i32 + ofs,
+                        start.y + fy as i32 + ofs,
+                        fw as i32 + 2,
+                        fh as i32 + 2,
+                    );
+                    draw_xp_waving_flag_rect_aa(surf, flag_r);
                     draw_text_shadow_ft(
                         surf,
-                        start.x + 32 + ofs,
-                        start.y + 6 + ofs,
+                        start.x + tx as i32 + 2 + ofs,
+                        start.y + ty_ofs as i32 + ofs,
                         edition_ui_bold_italic(self.edition),
                         15.5,
-                        "start",
+                        sb_metrics.label,
                         Rgba8::new(255, 255, 255, 255),
                         Rgba8::new(18, 74, 18, 220),
                         start.right() - 6,
@@ -8239,7 +8624,7 @@ impl NativeWinEngine {
                 surf.fill_rect(DwmRect::new(start.right() + 90, ty + 5, 1, th - 10), Rgba8::new(16, 56, 148, 220));
                 surf.fill_rect(DwmRect::new(start.right() + 91, ty + 5, 1, th - 10), Rgba8::new(82, 148, 248, 180));
 
-                // Open window Luna buttons (rounded 3px tabs: #3C81F3 normal, #1E52B7 sunken active, #5395FF hover)
+                // Open window Luna buttons (prefer real taskbandbutton.bmp 6-frame strip)
                 let xp_font = edition_ui_regular(self.edition);
                 for (win_id, rect) in self.taskbar_window_rects() {
                     let Some(win) = self.windows.iter().find(|w| w.id == win_id) else {
@@ -8247,81 +8632,97 @@ impl NativeWinEngine {
                     };
                     let active = Some(win_id) == self.focused_win && !win.minimized;
                     let hover = rect.contains(self.mouse_x, self.mouse_y);
-                    let stops = if active {
-                        [
-                            (0.00, Rgba8::new(22, 62, 148, 255)),
-                            (0.18, Rgba8::new(30, 82, 183, 255)),  // #1E52B7 sunken active
-                            (0.82, Rgba8::new(34, 90, 196, 255)),
-                            (1.00, Rgba8::new(26, 74, 170, 255)),
-                            (1.00, Rgba8::new(26, 74, 170, 255)),
-                        ]
-                    } else if hover {
-                        [
-                            (0.00, Rgba8::new(118, 178, 255, 255)),
-                            (0.16, Rgba8::new(83, 149, 255, 255)), // #5395FF hover
-                            (0.82, Rgba8::new(66, 134, 248, 255)),
-                            (1.00, Rgba8::new(48, 114, 232, 255)),
-                            (1.00, Rgba8::new(48, 114, 232, 255)),
-                        ]
+                    if let Some(tb_sp) = luna_real.and_then(|lr| lr.taskband_button.as_ref()) {
+                        let frame = if active {
+                            if hover { 3 } else { 2 }
+                        } else if hover {
+                            1
+                        } else {
+                            0
+                        };
+                        blit_sprite_strip_9slice(surf, tb_sp, frame, 6, (17, 5, 15, 8), rect);
                     } else {
-                        [
-                            (0.00, Rgba8::new(92, 154, 250, 255)),
-                            (0.16, Rgba8::new(60, 129, 243, 255)), // #3C81F3 normal
-                            (0.84, Rgba8::new(48, 114, 232, 255)),
-                            (1.00, Rgba8::new(36, 94, 210, 255)),
-                            (1.00, Rgba8::new(36, 94, 210, 255)),
-                        ]
-                    };
-                    fill_rounded_multistop_vgrad_aa(surf, rect, 3.0, 3.0, 3.0, 3.0, &stops);
-                    if active {
-                        // Sunken dark top/left bevel on active taskbar tab
-                        surf.fill_rect(DwmRect::new(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), 1), Rgba8::new(14, 44, 112, 220));
-                        surf.fill_rect(DwmRect::new(rect.x + 1, rect.y + 2, 1, (rect.h - 4).max(0)), Rgba8::new(14, 44, 112, 200));
-                    } else {
-                        // Crisp glossy top inner highlight on inactive/hover tab
-                        surf.fill_rect(DwmRect::new(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), 1), Rgba8::new(168, 208, 255, 160));
+                        let stops = if active {
+                            [
+                                (0.00, Rgba8::new(22, 62, 148, 255)),
+                                (0.18, Rgba8::new(30, 82, 183, 255)),
+                                (0.82, Rgba8::new(34, 90, 196, 255)),
+                                (1.00, Rgba8::new(26, 74, 170, 255)),
+                                (1.00, Rgba8::new(26, 74, 170, 255)),
+                            ]
+                        } else if hover {
+                            [
+                                (0.00, Rgba8::new(118, 178, 255, 255)),
+                                (0.16, Rgba8::new(83, 149, 255, 255)),
+                                (0.82, Rgba8::new(66, 134, 248, 255)),
+                                (1.00, Rgba8::new(48, 114, 232, 255)),
+                                (1.00, Rgba8::new(48, 114, 232, 255)),
+                            ]
+                        } else {
+                            [
+                                (0.00, Rgba8::new(92, 154, 250, 255)),
+                                (0.16, Rgba8::new(60, 129, 243, 255)),
+                                (0.84, Rgba8::new(48, 114, 232, 255)),
+                                (1.00, Rgba8::new(36, 94, 210, 255)),
+                                (1.00, Rgba8::new(36, 94, 210, 255)),
+                            ]
+                        };
+                        fill_rounded_multistop_vgrad_aa(surf, rect, 3.0, 3.0, 3.0, 3.0, &stops);
+                        if active {
+                            surf.fill_rect(DwmRect::new(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), 1), Rgba8::new(14, 44, 112, 220));
+                            surf.fill_rect(DwmRect::new(rect.x + 1, rect.y + 2, 1, (rect.h - 4).max(0)), Rgba8::new(14, 44, 112, 200));
+                        } else {
+                            surf.fill_rect(DwmRect::new(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), 1), Rgba8::new(168, 208, 255, 160));
+                        }
+                        stroke_rounded_rect_aa(
+                            surf,
+                            rect,
+                            3.0, 3.0, 3.0, 3.0,
+                            if active { Rgba8::new(14, 46, 120, 255) } else { Rgba8::new(26, 78, 184, 255) },
+                        );
                     }
-                    stroke_rounded_rect_aa(
-                        surf,
-                        rect,
-                        3.0, 3.0, 3.0, 3.0,
-                        if active { Rgba8::new(14, 46, 120, 255) } else { Rgba8::new(26, 78, 184, 255) },
-                    );
                     let ofs = if active { 1 } else { 0 };
                     if let Some(sp) = self.sprite_for_app(win.app) {
-                        blit_sprite_scaled(surf, sp, rect.x + 6 + ofs, rect.y + 4 + ofs, 16, 16);
+                        blit_sprite_scaled(surf, sp, rect.x + 6 + ofs, rect.y + (rect.h - 16) / 2 + ofs, 16, 16);
                     }
-                    draw_text_ft(surf, rect.x + 26 + ofs, rect.y + 6 + ofs, xp_font, 11.0, &win.title, Rgba8::new(255, 255, 255, 255), rect.right() - 6);
+                    draw_text_ft(surf, rect.x + 26 + ofs, rect.y + (rect.h - 11) / 2 + ofs, xp_font, 11.0, &win.title, Rgba8::new(255, 255, 255, 255), rect.right() - 6);
                 }
 
-                // Right-side light-blue System Tray Well (#0F8FEF -> #1290E9)
-                // Exact #095BC9 left dark divider + #38B0FF inner highlight + #16A3FF top specular + white Tahoma clock
+                // Right-side light-blue System Tray Well: prefer real NT 5.1 taskbartray.bmp (#FF0000 colorkey)
                 let tray_w = 112;
                 let tray_x = self.width as i32 - tray_w;
                 let tray_r = DwmRect::new(tray_x, ty, tray_w, th);
-                if let Some(sp) = self.assets.luna_taskbar_tray.as_ref() {
+                if let Some(sp) = luna_real.and_then(|lr| lr.taskbar_tray.as_ref()) {
+                    blit_sprite_strip_9slice(surf, sp, 0, 1, (34, 10, 12, 12), tray_r);
+                } else if let Some(sp) = self.assets.luna_taskbar_tray.as_ref() {
                     blit_sprite_scaled(surf, sp, tray_r.x, tray_r.y, tray_r.w as u32, tray_r.h as u32);
                 } else {
                     let tray_stops = [
-                        (0.00, Rgba8::new(22, 163, 255, 255)),  // #16A3FF top specular
-                        (0.14, Rgba8::new(15, 143, 239, 255)),  // #0F8FEF
-                        (0.55, Rgba8::new(18, 144, 233, 255)),  // #1290E9
+                        (0.00, Rgba8::new(22, 163, 255, 255)),
+                        (0.14, Rgba8::new(15, 143, 239, 255)),
+                        (0.55, Rgba8::new(18, 144, 233, 255)),
                         (0.88, Rgba8::new(14, 128, 220, 255)),
                         (1.00, Rgba8::new(11, 108, 196, 255)),
                     ];
                     fill_rounded_multistop_vgrad_aa(surf, tray_r, 0.0, 0.0, 0.0, 0.0, &tray_stops);
                     surf.fill_rect(DwmRect::new(tray_x, ty, tray_w, 1), Rgba8::new(9, 91, 201, 255));
                     surf.fill_rect(DwmRect::new(tray_x + 1, ty + 1, tray_w - 1, 2), Rgba8::new(22, 163, 255, 255));
-                    surf.fill_rect(DwmRect::new(tray_x, ty, 1, th), Rgba8::new(9, 91, 201, 255));     // #095BC9 left dark divider
-                    surf.fill_rect(DwmRect::new(tray_x + 1, ty + 1, 1, th - 1), Rgba8::new(56, 176, 255, 255)); // #38B0FF inner highlight
+                    surf.fill_rect(DwmRect::new(tray_x, ty, 1, th), Rgba8::new(9, 91, 201, 255));
+                    surf.fill_rect(DwmRect::new(tray_x + 1, ty + 1, 1, th - 1), Rgba8::new(56, 176, 255, 255));
                 }
+                let xp_icon_y = ty + (th - 16) / 2;
                 if let Some(sp) = self.assets.tray_wifi.as_ref() {
-                    blit_sprite_scaled(surf, sp, tray_x + 10, ty + 7, 16, 16);
+                    blit_sprite_scaled(surf, sp, tray_x + 14, xp_icon_y, 16, 16);
+                } else {
+                    draw_ui_glyph_centered(surf, UiGlyph::Wifi, DwmRect::new(tray_x + 14, xp_icon_y, 16, 16), 13, 1.4, Rgba8::new(255, 255, 255, 255));
                 }
                 if let Some(sp) = self.assets.tray_volume.as_ref() {
-                    blit_sprite_scaled(surf, sp, tray_x + 30, ty + 7, 16, 16);
+                    blit_sprite_scaled(surf, sp, tray_x + 34, xp_icon_y, 16, 16);
+                } else {
+                    draw_ui_glyph_centered(surf, UiGlyph::Speaker, DwmRect::new(tray_x + 34, xp_icon_y, 16, 16), 13, 1.4, Rgba8::new(255, 255, 255, 255));
                 }
-                draw_text_ft(surf, tray_x + 54, ty + tb_metrics.clock_time_y, xp_font, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(255, 255, 255, 255), self.width as i32 - 6);
+                let xp_clock_y = ty + (th - 11) / 2;
+                draw_text_ft(surf, tray_x + 56, xp_clock_y, xp_font, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(255, 255, 255, 255), self.width as i32 - 6);
             }
             _ => {
                 // Classic Windows 95/98/Me/NT4/2000 28px 3D beveled taskbar:
@@ -8397,19 +8798,23 @@ impl NativeWinEngine {
                     );
                 }
 
-                // Classic 1px EDGE_SUNKEN system tray well (#D4D0C8 with #808080 top/left, #FFFFFF bottom/right)
-                let tray_rect = DwmRect::new(self.width as i32 - 84, ty + 4, 82, 22);
+                // Classic 1px EDGE_SUNKEN system tray well (#D4D0C8 with #808080 top/left, #FFFFFF bottom/right),
+                // vertically centered inside the 28px taskbar.
+                let tray_h = 22;
+                let tray_rect = DwmRect::new(self.width as i32 - 84, ty + (th - tray_h) / 2, 82, tray_h);
                 surf.fill_rect(tray_rect, face);
                 draw_classic_sunken_1px(surf, tray_rect);
+                let spk_y = tray_rect.y + (tray_rect.h - 16) / 2;
                 draw_ui_glyph_centered(
                     surf,
                     UiGlyph::Speaker,
-                    DwmRect::new(tray_rect.x + 4, tray_rect.y + 3, 16, 16),
+                    DwmRect::new(tray_rect.x + 4, spk_y, 16, 16),
                     13,
                     1.3,
                     Rgba8::new(32, 32, 32, 255),
                 );
-                draw_text_ft(surf, tray_rect.x + 24, tray_rect.y + 5, reg_f, 11.0, &clock_time, Rgba8::new(0, 0, 0, 255), tray_rect.right() - 4);
+                let clk_y = tray_rect.y + (tray_rect.h - 12) / 2;
+                draw_text_ft(surf, tray_rect.x + 24, clk_y, reg_f, 11.0, &clock_time, Rgba8::new(0, 0, 0, 255), tray_rect.right() - 4);
             }
         }
     }
@@ -8521,9 +8926,26 @@ impl NativeWinEngine {
         exp: &ExplorerState,
     ) {
         let is_xp = self.edition == WindowsEdition::WinXp;
-        let chrome_bg = if is_xp { Rgba8::new(236, 233, 216, 255) } else { Rgba8::new(212, 208, 200, 255) };
-        let divider_col = Rgba8::new(172, 168, 153, 255);
-        surf.fill_rect(client, Rgba8::new(255, 255, 255, 255));
+        let chrome_bg = if is_xp {
+            Rgba8::new(236, 233, 216, 255)
+        } else if self.edition == WindowsEdition::Win2000 {
+            Rgba8::new(212, 208, 200, 255)
+        } else {
+            Rgba8::new(192, 192, 192, 255)
+        };
+        let sel_bg = if is_xp {
+            Rgba8::new(49, 106, 197, 255)
+        } else if self.edition == WindowsEdition::Win2000 {
+            Rgba8::new(10, 36, 106, 255)
+        } else {
+            Rgba8::new(0, 0, 128, 255)
+        };
+        let divider_col = if is_xp {
+            Rgba8::new(172, 168, 153, 255)
+        } else {
+            Rgba8::new(128, 128, 128, 255)
+        };
+        surf.fill_rect(client, chrome_bg);
 
         // 1. Menubar: File  Edit  View  Favorites  Tools  Help (24px)
         let xp_reg = edition_ui_regular(self.edition);
@@ -8537,10 +8959,10 @@ impl NativeWinEngine {
         for (idx, (label, r)) in xp_explorer_menubar_rects(client).iter().enumerate() {
             let hover = r.contains(self.mouse_x, self.mouse_y) || active_menu_idx == Some(idx);
             if hover {
-                surf.fill_rect(*r, Rgba8::new(49, 106, 197, 255));
+                surf.fill_rect(*r, sel_bg);
                 draw_text_ft(surf, r.x + 8, r.y + 5, xp_reg, xp_px, label, Rgba8::new(255, 255, 255, 255), r.right() - 2);
             } else {
-                draw_text_ft(surf, r.x + 8, r.y + 5, xp_reg, xp_px, label, Rgba8::new(16, 16, 16, 255), r.right() - 2);
+                draw_text_ft(surf, r.x + 8, r.y + 5, xp_reg, xp_px, label, Rgba8::new(0, 0, 0, 255), r.right() - 2);
             }
         }
         // Etched vertical divider + Windows flag emblem on right of menubar
@@ -8548,7 +8970,22 @@ impl NativeWinEngine {
         surf.fill_rect(DwmRect::new(client.right() - 37, client.y + 1, 1, 22), Rgba8::new(255, 255, 255, 255));
         let flag_box = DwmRect::new(client.right() - 36, client.y + 1, 35, 22);
         surf.fill_rect(flag_box, Rgba8::new(255, 255, 255, 255));
-        draw_xp_waving_flag_aa(surf, flag_box.x + 10, flag_box.y + 4, 14);
+        if is_xp {
+            if let Some(flag_sp) = real_xp_luna_sprites().and_then(|lr| lr.start_button_flag.as_ref()) {
+                blit_sprite_scaled(
+                    surf,
+                    flag_sp,
+                    flag_box.x + (flag_box.w - 20) / 2,
+                    flag_box.y + (flag_box.h - 15) / 2,
+                    20,
+                    15,
+                );
+            } else {
+                draw_xp_waving_flag_aa(surf, flag_box.x + 10, flag_box.y + 4, 14);
+            }
+        } else {
+            draw_xp_waving_flag_aa(surf, flag_box.x + 10, flag_box.y + 4, 14);
+        }
         surf.fill_rect(DwmRect::new(client.x, client.y + 23, client.w, 1), divider_col);
 
         // 2. Standard Buttons toolbar (34px): Back | Forward | Up | Search | Folders | Views
@@ -8558,6 +8995,7 @@ impl NativeWinEngine {
             surf.fill_rect(DwmRect::new(client.x, client.y + 24, client.w, 1), Rgba8::new(255, 255, 255, 255));
         } else {
             surf.fill_rect(tb, chrome_bg);
+            surf.fill_rect(DwmRect::new(client.x, client.y + 24, client.w, 1), Rgba8::new(255, 255, 255, 255));
         }
         let tb_y = client.y + 26;
         let back_r = DwmRect::new(client.x + 6, tb_y, 64, 28);
@@ -8567,49 +9005,97 @@ impl NativeWinEngine {
         let folders_r = DwmRect::new(client.x + 216, tb_y, 72, 28);
         let views_r = DwmRect::new(client.x + 296, tb_y, 56, 28);
 
-        // Back button with glossy green XP circle + crisp vector arrow
-        if back_r.contains(self.mouse_x, self.mouse_y) {
-            fill_rounded_rect_aa(surf, back_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(250, 248, 240, 255));
-            stroke_rounded_rect_aa(surf, back_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(206, 206, 195, 255));
-        }
-        let back_circ = DwmRect::new(back_r.x + 4, back_r.y + 4, 20, 20);
-        if exp.can_go_back() {
-            let g_stops = [
-                (0.00, Rgba8::new(114, 210, 102, 255)),
-                (0.45, Rgba8::new(56, 168, 56, 255)),
-                (1.00, Rgba8::new(34, 126, 34, 255)),
-            ];
-            fill_rounded_multistop_vgrad_aa(surf, back_circ, 10.0, 10.0, 10.0, 10.0, &g_stops);
-            stroke_rounded_rect_aa(surf, back_circ, 10.0, 10.0, 10.0, 10.0, Rgba8::new(28, 102, 28, 220));
-        } else {
-            fill_rounded_rect_aa(surf, back_circ, 10.0, 10.0, 10.0, 10.0, Rgba8::new(164, 176, 164, 255));
-        }
-        draw_ui_glyph_centered(surf, UiGlyph::BackArrow, back_circ, 13, 1.8, Rgba8::new(255, 255, 255, 255));
-        let back_txt = if exp.can_go_back() { Rgba8::new(16, 16, 16, 255) } else { Rgba8::new(128, 128, 128, 255) };
-        draw_text_ft(surf, back_r.x + 28, back_r.y + 8, xp_reg, xp_px, "Back", back_txt, back_r.right());
+        if is_xp {
+            // XP Luna toolbar: glossy green circles for Back/Forward and rounded hover chrome
+            if back_r.contains(self.mouse_x, self.mouse_y) {
+                fill_rounded_rect_aa(surf, back_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(250, 248, 240, 255));
+                stroke_rounded_rect_aa(surf, back_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(206, 206, 195, 255));
+            }
+            let back_circ = DwmRect::new(back_r.x + 4, back_r.y + 4, 20, 20);
+            if exp.can_go_back() {
+                let g_stops = [
+                    (0.00, Rgba8::new(114, 210, 102, 255)),
+                    (0.45, Rgba8::new(56, 168, 56, 255)),
+                    (1.00, Rgba8::new(34, 126, 34, 255)),
+                ];
+                fill_rounded_multistop_vgrad_aa(surf, back_circ, 10.0, 10.0, 10.0, 10.0, &g_stops);
+                stroke_rounded_rect_aa(surf, back_circ, 10.0, 10.0, 10.0, 10.0, Rgba8::new(28, 102, 28, 220));
+            } else {
+                fill_rounded_rect_aa(surf, back_circ, 10.0, 10.0, 10.0, 10.0, Rgba8::new(164, 176, 164, 255));
+            }
+            draw_ui_glyph_centered(surf, UiGlyph::BackArrow, back_circ, 13, 1.8, Rgba8::new(255, 255, 255, 255));
+            let back_txt = if exp.can_go_back() { Rgba8::new(16, 16, 16, 255) } else { Rgba8::new(128, 128, 128, 255) };
+            draw_text_ft(surf, back_r.x + 28, back_r.y + 8, xp_reg, xp_px, "Back", back_txt, back_r.right());
 
-        // Forward button + crisp vector arrow
-        let fwd_circ = DwmRect::new(fwd_r.x + 4, fwd_r.y + 4, 20, 20);
-        if exp.can_go_forward() {
-            let g_stops = [
-                (0.00, Rgba8::new(114, 210, 102, 255)),
-                (0.45, Rgba8::new(56, 168, 56, 255)),
-                (1.00, Rgba8::new(34, 126, 34, 255)),
-            ];
-            fill_rounded_multistop_vgrad_aa(surf, fwd_circ, 10.0, 10.0, 10.0, 10.0, &g_stops);
-            stroke_rounded_rect_aa(surf, fwd_circ, 10.0, 10.0, 10.0, 10.0, Rgba8::new(28, 102, 28, 220));
-        } else {
-            fill_rounded_rect_aa(surf, fwd_circ, 10.0, 10.0, 10.0, 10.0, Rgba8::new(164, 176, 164, 255));
-        }
-        draw_ui_glyph_centered(surf, UiGlyph::ForwardArrow, fwd_circ, 13, 1.8, Rgba8::new(255, 255, 255, 255));
+            let fwd_circ = DwmRect::new(fwd_r.x + 4, fwd_r.y + 4, 20, 20);
+            if exp.can_go_forward() {
+                let g_stops = [
+                    (0.00, Rgba8::new(114, 210, 102, 255)),
+                    (0.45, Rgba8::new(56, 168, 56, 255)),
+                    (1.00, Rgba8::new(34, 126, 34, 255)),
+                ];
+                fill_rounded_multistop_vgrad_aa(surf, fwd_circ, 10.0, 10.0, 10.0, 10.0, &g_stops);
+                stroke_rounded_rect_aa(surf, fwd_circ, 10.0, 10.0, 10.0, 10.0, Rgba8::new(28, 102, 28, 220));
+            } else {
+                fill_rounded_rect_aa(surf, fwd_circ, 10.0, 10.0, 10.0, 10.0, Rgba8::new(164, 176, 164, 255));
+            }
+            draw_ui_glyph_centered(surf, UiGlyph::ForwardArrow, fwd_circ, 13, 1.8, Rgba8::new(255, 255, 255, 255));
 
-        // Up button
-        if up_r.contains(self.mouse_x, self.mouse_y) {
-            fill_rounded_rect_aa(surf, up_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(250, 248, 240, 255));
-            stroke_rounded_rect_aa(surf, up_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(206, 206, 195, 255));
-        }
-        if let Some(sp) = self.assets.icon_folder.as_ref() {
-            blit_sprite_scaled(surf, sp, up_r.x + 6, up_r.y + 6, 16, 16);
+            if up_r.contains(self.mouse_x, self.mouse_y) {
+                fill_rounded_rect_aa(surf, up_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(250, 248, 240, 255));
+                stroke_rounded_rect_aa(surf, up_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(206, 206, 195, 255));
+            }
+            if let Some(sp) = self.assets.icon_folder.as_ref() {
+                blit_sprite_scaled(surf, sp, up_r.x + 6, up_r.y + 6, 16, 16);
+            }
+        } else {
+            // Classic Windows 95/98/ME/NT4/2000 flat/beveled square toolbar buttons (no XP circles)
+            let draw_classic_tb_btn = |surf: &mut Surface, r: DwmRect, hover: bool, pressed: bool| {
+                if pressed {
+                    // Subtle dithered/lightened pressed background + 1px sunken square bevel
+                    let light = Rgba8::new(
+                        chrome_bg.r.saturating_add(24),
+                        chrome_bg.g.saturating_add(24),
+                        chrome_bg.b.saturating_add(24),
+                        255,
+                    );
+                    for py in (r.y + 1)..(r.bottom() - 1) {
+                        for px in (r.x + 1)..(r.right() - 1) {
+                            let c = if ((px + py) & 1) == 0 { light } else { chrome_bg };
+                            surf.set_pixel(px, py, c);
+                        }
+                    }
+                    draw_bevel_3d(surf, r, false);
+                } else if hover {
+                    draw_bevel_3d(surf, r, true);
+                }
+            };
+
+            draw_classic_tb_btn(surf, back_r, back_r.contains(self.mouse_x, self.mouse_y), false);
+            let back_icon_r = DwmRect::new(back_r.x + 5, back_r.y + 6, 16, 16);
+            if exp.can_go_back() {
+                draw_ui_glyph_centered(surf, UiGlyph::BackArrow, back_icon_r, 12, 1.8, Rgba8::new(0, 128, 0, 255));
+                draw_text_ft(surf, back_r.x + 25, back_r.y + 8, xp_reg, xp_px, "Back", Rgba8::new(0, 0, 0, 255), back_r.right() - 2);
+            } else {
+                draw_ui_glyph_centered(surf, UiGlyph::BackArrow, DwmRect::new(back_icon_r.x + 1, back_icon_r.y + 1, 16, 16), 12, 1.8, Rgba8::new(255, 255, 255, 255));
+                draw_ui_glyph_centered(surf, UiGlyph::BackArrow, back_icon_r, 12, 1.8, Rgba8::new(128, 128, 128, 255));
+                draw_text_ft(surf, back_r.x + 26, back_r.y + 9, xp_reg, xp_px, "Back", Rgba8::new(255, 255, 255, 255), back_r.right() - 2);
+                draw_text_ft(surf, back_r.x + 25, back_r.y + 8, xp_reg, xp_px, "Back", Rgba8::new(128, 128, 128, 255), back_r.right() - 2);
+            }
+
+            draw_classic_tb_btn(surf, fwd_r, fwd_r.contains(self.mouse_x, self.mouse_y), false);
+            let fwd_icon_r = DwmRect::new(fwd_r.x + 6, fwd_r.y + 6, 16, 16);
+            if exp.can_go_forward() {
+                draw_ui_glyph_centered(surf, UiGlyph::ForwardArrow, fwd_icon_r, 12, 1.8, Rgba8::new(0, 128, 0, 255));
+            } else {
+                draw_ui_glyph_centered(surf, UiGlyph::ForwardArrow, DwmRect::new(fwd_icon_r.x + 1, fwd_icon_r.y + 1, 16, 16), 12, 1.8, Rgba8::new(255, 255, 255, 255));
+                draw_ui_glyph_centered(surf, UiGlyph::ForwardArrow, fwd_icon_r, 12, 1.8, Rgba8::new(128, 128, 128, 255));
+            }
+
+            draw_classic_tb_btn(surf, up_r, up_r.contains(self.mouse_x, self.mouse_y), false);
+            if let Some(sp) = self.assets.icon_folder.as_ref() {
+                blit_sprite_scaled(surf, sp, up_r.x + 6, up_r.y + 6, 16, 16);
+            }
         }
 
         // Etched toolbar separator
@@ -8622,30 +9108,61 @@ impl NativeWinEngine {
             (folders_r, "Folders", exp.show_folders_pane, self.assets.icon_folder.as_ref(), false),
             (views_r, "Views", false, None, false),
         ] {
-            if pressed {
-                fill_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(225, 224, 212, 255));
-                stroke_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(156, 154, 140, 255));
+            if is_xp {
+                if pressed {
+                    fill_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(225, 224, 212, 255));
+                    stroke_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(156, 154, 140, 255));
+                } else if btn_r.contains(self.mouse_x, self.mouse_y) {
+                    fill_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(250, 248, 240, 255));
+                    stroke_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(206, 206, 195, 255));
+                }
+            } else if pressed {
+                let light = Rgba8::new(
+                    chrome_bg.r.saturating_add(24),
+                    chrome_bg.g.saturating_add(24),
+                    chrome_bg.b.saturating_add(24),
+                    255,
+                );
+                for py in (btn_r.y + 1)..(btn_r.bottom() - 1) {
+                    for px in (btn_r.x + 1)..(btn_r.right() - 1) {
+                        let c = if ((px + py) & 1) == 0 { light } else { chrome_bg };
+                        surf.set_pixel(px, py, c);
+                    }
+                }
+                draw_bevel_3d(surf, btn_r, false);
             } else if btn_r.contains(self.mouse_x, self.mouse_y) {
-                fill_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(250, 248, 240, 255));
-                stroke_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(206, 206, 195, 255));
+                draw_bevel_3d(surf, btn_r, true);
             }
+            let press_off = if !is_xp && pressed { 1 } else { 0 };
             let text_x = if is_search {
                 draw_ui_glyph_centered(
                     surf,
                     UiGlyph::SearchMagnifier,
-                    DwmRect::new(btn_r.x + 5, btn_r.y + 6, 16, 16),
+                    DwmRect::new(btn_r.x + 5 + press_off, btn_r.y + 6 + press_off, 16, 16),
                     13,
                     1.5,
                     Rgba8::new(42, 92, 168, 255),
                 );
-                btn_r.x + 24
+                btn_r.x + 24 + press_off
             } else if let Some(sp) = icon_opt {
-                blit_sprite_scaled(surf, sp, btn_r.x + 5, btn_r.y + 6, 16, 16);
-                btn_r.x + 24
+                blit_sprite_scaled(surf, sp, btn_r.x + 5 + press_off, btn_r.y + 6 + press_off, 16, 16);
+                btn_r.x + 24 + press_off
             } else {
-                btn_r.x + 10
+                btn_r.x + 8 + press_off
             };
-            draw_text_ft(surf, text_x, btn_r.y + 8, xp_reg, xp_px, label, Rgba8::new(16, 16, 16, 255), btn_r.right() - 2);
+            draw_text_ft(surf, text_x, btn_r.y + 8 + press_off, xp_reg, xp_px, label, Rgba8::new(0, 0, 0, 255), btn_r.right() - 2);
+            if label == "Views" {
+                draw_icon_glyph_ft_or_sdf(
+                    surf,
+                    FontStyle::Marlett,
+                    0x36,
+                    UiGlyph::ChevronDown,
+                    DwmRect::new(btn_r.right() - 14 + press_off, btn_r.y + 8 + press_off, 10, 12),
+                    8.5,
+                    1.2,
+                    Rgba8::new(48, 48, 48, 255),
+                );
+            }
         }
         surf.fill_rect(DwmRect::new(client.x, client.y + 57, client.w, 1), divider_col);
 
@@ -8653,46 +9170,78 @@ impl NativeWinEngine {
         let ab = DwmRect::new(client.x, client.y + 58, client.w, 28);
         surf.fill_rect(ab, chrome_bg);
         surf.fill_rect(DwmRect::new(client.x, client.y + 58, client.w, 1), Rgba8::new(255, 255, 255, 255));
-        draw_text_ft(surf, client.x + 8, ab.y + 7, xp_reg, xp_px, "Address", Rgba8::new(100, 100, 92, 255), client.x + 58);
+        let addr_lbl_col = if is_xp { Rgba8::new(100, 100, 92, 255) } else { Rgba8::new(0, 0, 0, 255) };
+        draw_text_ft(surf, client.x + 8, ab.y + 8, xp_reg, xp_px, "Address", addr_lbl_col, client.x + 58);
         let addr_box = DwmRect::new(client.x + 60, ab.y + 3, (client.w - 118).max(80), 22);
         surf.fill_rect(addr_box, Rgba8::new(255, 255, 255, 255));
-        stroke_rect(surf, addr_box, Rgba8::new(127, 157, 185, 255));
+        if is_xp {
+            stroke_rect(surf, addr_box, Rgba8::new(127, 157, 185, 255));
+        } else {
+            draw_classic_edge_sunken(surf, addr_box, chrome_bg);
+        }
         if let Some(sp) = self.explorer_location_icon(exp.location) {
             blit_sprite_scaled(surf, sp, addr_box.x + 4, addr_box.y + 3, 16, 16);
         }
         let addr_str = exp.location.address_path(self.edition, user);
-        draw_text_ft(surf, addr_box.x + 24, addr_box.y + 5, xp_reg, xp_px, &addr_str, Rgba8::new(16, 16, 16, 255), addr_box.right() - 20);
-        // Glossy XP Luna combobox dropdown button
+        draw_text_ft(surf, addr_box.x + 24, addr_box.y + 5, xp_reg, xp_px, &addr_str, Rgba8::new(0, 0, 0, 255), addr_box.right() - 20);
         let dd = DwmRect::new(addr_box.right() - 18, addr_box.y + 2, 16, 18);
-        fill_vgradient(surf, dd, Rgba8::new(212, 228, 252, 255), Rgba8::new(164, 194, 240, 255));
-        stroke_rect(surf, dd, Rgba8::new(127, 157, 185, 255));
-        draw_icon_glyph_ft_or_sdf(surf, FontStyle::Marlett, 0x36, UiGlyph::ChevronDown, dd, 11.0, 1.5, Rgba8::new(42, 68, 120, 255));
-        // Glossy green Go button with white right arrow + Go text
         let go_r = DwmRect::new(addr_box.right() + 5, ab.y + 3, 46, 22);
-        let go_stops = [
-            (0.00, Rgba8::new(108, 202, 98, 255)),
-            (0.45, Rgba8::new(56, 168, 56, 255)),
-            (1.00, Rgba8::new(34, 126, 34, 255)),
-        ];
-        fill_rounded_multistop_vgrad_aa(surf, go_r, 3.0, 3.0, 3.0, 3.0, &go_stops);
-        stroke_rounded_rect_aa(surf, go_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(28, 102, 28, 220));
-        draw_ui_glyph_centered(surf, UiGlyph::ForwardArrow, DwmRect::new(go_r.x + 3, go_r.y + 4, 14, 14), 10, 1.6, Rgba8::new(255, 255, 255, 255));
-        draw_text_ft(surf, go_r.x + 20, go_r.y + 5, xp_bold, xp_px, "Go", Rgba8::new(255, 255, 255, 255), go_r.right() - 2);
+        if is_xp {
+            // Glossy XP Luna combobox dropdown button
+            fill_vgradient(surf, dd, Rgba8::new(212, 228, 252, 255), Rgba8::new(164, 194, 240, 255));
+            stroke_rect(surf, dd, Rgba8::new(127, 157, 185, 255));
+            draw_icon_glyph_ft_or_sdf(surf, FontStyle::Marlett, 0x36, UiGlyph::ChevronDown, dd, 11.0, 1.5, Rgba8::new(42, 68, 120, 255));
+            // Authentic NT 5.1 Explorer Go button (shell/browseui/address.cpp):
+            // Flat on #ECE9D8 (hover highlight only on mouseover) + 20x20 green square icon with white right arrow + plain black Tahoma "Go"
+            if go_r.contains(self.mouse_x, self.mouse_y) {
+                fill_rounded_rect_aa(surf, go_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(250, 248, 240, 255));
+                stroke_rounded_rect_aa(surf, go_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(206, 206, 195, 255));
+            }
+            let go_icon = DwmRect::new(go_r.x + 1, go_r.y + 1, 20, 20);
+            let go_stops = [
+                (0.00, Rgba8::new(124, 214, 108, 255)),
+                (0.45, Rgba8::new(56, 172, 56, 255)),
+                (1.00, Rgba8::new(34, 126, 34, 255)),
+            ];
+            fill_rounded_multistop_vgrad_aa(surf, go_icon, 2.0, 2.0, 2.0, 2.0, &go_stops);
+            stroke_rounded_rect_aa(surf, go_icon, 2.0, 2.0, 2.0, 2.0, Rgba8::new(28, 104, 28, 235));
+            draw_ui_glyph_centered(surf, UiGlyph::ForwardArrow, go_icon, 11, 1.7, Rgba8::new(255, 255, 255, 255));
+            let _ = xp_bold;
+            draw_text_ft(surf, go_r.x + 25, go_r.y + 5, xp_reg, xp_px, "Go", Rgba8::new(0, 0, 0, 255), go_r.right() - 2);
+        } else {
+            // Classic 3D beveled combobox dropdown button + classic #D4D0C8/#C0C0C0 beveled Go button
+            surf.fill_rect(dd, chrome_bg);
+            draw_classic_edge_raised(surf, dd, chrome_bg, false);
+            draw_icon_glyph_ft_or_sdf(surf, FontStyle::Marlett, 0x36, UiGlyph::ChevronDown, dd, 10.0, 1.4, Rgba8::new(0, 0, 0, 255));
+            surf.fill_rect(go_r, chrome_bg);
+            draw_classic_edge_raised(surf, go_r, chrome_bg, false);
+            draw_ui_glyph_centered(surf, UiGlyph::ForwardArrow, DwmRect::new(go_r.x + 4, go_r.y + 4, 14, 14), 10, 1.6, Rgba8::new(0, 128, 0, 255));
+            draw_text_ft(surf, go_r.x + 21, go_r.y + 5, xp_reg, xp_px, "Go", Rgba8::new(0, 0, 0, 255), go_r.right() - 2);
+        }
         surf.fill_rect(DwmRect::new(client.x, client.y + 85, client.w, 1), divider_col);
 
-        // 4. Body: XP Blue Common Tasks left pane (185px) OR Folders tree + Content
+        // 4. Body: XP Blue Common Tasks left pane (185px) OR Classic All Folders tree + Content
         let body_top = client.y + 86;
         let status_h = 22;
         let body_h = (client.bottom() - status_h - body_top).max(40);
-        let left_w = 185;
-        let left_pane = DwmRect::new(client.x, body_top, left_w, body_h);
-        if is_xp && !exp.show_folders_pane {
-            self.draw_xp_common_tasks_pane(surf, left_pane, exp, user);
-        } else {
-            self.draw_nav_tree_pane(surf, left_pane, exp, false);
+        let left_w = if is_xp || exp.show_folders_pane { 185 } else { 0 };
+        if is_xp {
+            let left_pane = DwmRect::new(client.x, body_top, left_w, body_h);
+            if !exp.show_folders_pane {
+                self.draw_xp_common_tasks_pane(surf, left_pane, exp, user);
+            } else {
+                self.draw_classic_folders_pane(surf, left_pane, exp);
+            }
+        } else if exp.show_folders_pane {
+            let left_pane = DwmRect::new(client.x, body_top, left_w, body_h);
+            self.draw_classic_folders_pane(surf, left_pane, exp);
+            // Classic 3px 3D splitter bar between Folders pane and Main View
+            surf.fill_rect(DwmRect::new(client.x + left_w, body_top, 3, body_h), chrome_bg);
         }
 
-        let content_rect = DwmRect::new(client.x + left_w, body_top, (client.w - left_w).max(80), body_h);
+        let content_x = if !is_xp && left_w > 0 { client.x + left_w + 3 } else { client.x + left_w };
+        let content_w = (client.right() - content_x).max(80);
+        let content_rect = DwmRect::new(content_x, body_top, content_w, body_h);
         let entries = explorer_content_entries(exp.location, self.edition, user);
         self.draw_explorer_content(surf, content_rect, exp, &entries, false, false);
 
@@ -8701,15 +9250,21 @@ impl NativeWinEngine {
         surf.fill_rect(sb, chrome_bg);
         surf.fill_rect(DwmRect::new(sb.x, sb.y, sb.w, 1), divider_col);
         surf.fill_rect(DwmRect::new(sb.x, sb.y + 1, sb.w, 1), Rgba8::new(255, 255, 255, 255));
-        let count_str = format!("{} objects", entries.len());
-        draw_text_ft(surf, sb.x + 8, sb.y + 5, xp_reg, xp_px, &count_str, Rgba8::new(24, 24, 24, 255), sb.x + 180);
-        surf.fill_rect(DwmRect::new(sb.right() - 150, sb.y + 3, 1, sb.h - 6), divider_col);
-        surf.fill_rect(DwmRect::new(sb.right() - 149, sb.y + 3, 1, sb.h - 6), Rgba8::new(255, 255, 255, 255));
+        let count_str = format!("{} object(s)", entries.len());
+        let count_lbl = if is_xp { format!("{} objects", entries.len()) } else { count_str };
+        if !is_xp {
+            draw_bevel_3d(surf, DwmRect::new(sb.x + 2, sb.y + 2, (sb.w - 156).max(40), sb.h - 4), false);
+            draw_bevel_3d(surf, DwmRect::new(sb.right() - 151, sb.y + 2, 149, sb.h - 4), false);
+        } else {
+            surf.fill_rect(DwmRect::new(sb.right() - 150, sb.y + 3, 1, sb.h - 6), divider_col);
+            surf.fill_rect(DwmRect::new(sb.right() - 149, sb.y + 3, 1, sb.h - 6), Rgba8::new(255, 255, 255, 255));
+        }
+        draw_text_ft(surf, sb.x + 8, sb.y + 5, xp_reg, xp_px, &count_lbl, Rgba8::new(0, 0, 0, 255), sb.x + 180);
         if let Some(sp) = self.explorer_location_icon(exp.location) {
-            blit_sprite_scaled(surf, sp, sb.right() - 142, sb.y + 3, 15, 15);
+            blit_sprite_scaled(surf, sp, sb.right() - 144, sb.y + 3, 15, 15);
         }
         let loc_title = exp.location.display_title(self.edition, user);
-        draw_text_ft(surf, sb.right() - 122, sb.y + 5, xp_reg, xp_px, &loc_title, Rgba8::new(24, 24, 24, 255), sb.right() - 6);
+        draw_text_ft(surf, sb.right() - 124, sb.y + 5, xp_reg, xp_px, &loc_title, Rgba8::new(0, 0, 0, 255), sb.right() - 6);
     }
 
     fn draw_xp_common_tasks_pane(&self, surf: &mut Surface, pane: DwmRect, exp: &ExplorerState, user: &str) {
@@ -8720,19 +9275,29 @@ impl NativeWinEngine {
         let xp_reg = edition_ui_regular(self.edition);
         let xp_bold = edition_ui_bold(self.edition);
 
+        let luna_real = real_xp_luna_sprites();
         let draw_card_shell = |surf: &mut Surface, rect: DwmRect, title: &str| {
             // Card body (#D6DFF7) with crisp 1px white border
             fill_rounded_rect_aa(surf, rect, 4.0, 4.0, 0.0, 0.0, Rgba8::new(214, 223, 247, 255));
-            // Rounded-top collapsible header (#FFFFFF -> #C6D3F7)
+            // Rounded-top collapsible header: prefer real normalgrouphead.bmp
             let hdr = DwmRect::new(rect.x, rect.y, rect.w, 23);
-            fill_rounded_hgrad_aa(surf, hdr, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 255), Rgba8::new(198, 211, 247, 255));
+            if let Some(sp) = luna_real.and_then(|lr| lr.normal_group_head.as_ref()) {
+                blit_sprite_strip_9slice(surf, sp, 0, 1, (10, 10, 6, 6), hdr);
+            } else {
+                fill_rounded_hgrad_aa(surf, hdr, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 255), Rgba8::new(198, 211, 247, 255));
+            }
             stroke_rounded_rect_aa(surf, rect, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 240));
             draw_text_ft(surf, rect.x + 10, rect.y + 6, xp_bold, 11.0, title, Rgba8::new(33, 93, 198, 255), rect.right() - 26);
             // Authentic XP circular collapse chevron button on top-right of card header
-            let chev_c = DwmRect::new(rect.right() - 21, rect.y + 4, 15, 15);
-            fill_rounded_rect_aa(surf, chev_c, 7.5, 7.5, 7.5, 7.5, Rgba8::new(255, 255, 255, 235));
-            stroke_rounded_rect_aa(surf, chev_c, 7.5, 7.5, 7.5, 7.5, Rgba8::new(168, 188, 232, 255));
-            draw_ui_glyph_centered(surf, UiGlyph::ChevronUp, chev_c, 8, 1.4, Rgba8::new(33, 93, 198, 255));
+            let chev_c = DwmRect::new(rect.right() - 21, rect.y + 2, 19, 19);
+            if let Some(sp) = luna_real.and_then(|lr| lr.normal_group_collapse.as_ref()) {
+                blit_sprite_strip_frame(surf, sp, 0, 3, chev_c);
+            } else {
+                let fallback_c = DwmRect::new(rect.right() - 21, rect.y + 4, 15, 15);
+                fill_rounded_rect_aa(surf, fallback_c, 7.5, 7.5, 7.5, 7.5, Rgba8::new(255, 255, 255, 235));
+                stroke_rounded_rect_aa(surf, fallback_c, 7.5, 7.5, 7.5, 7.5, Rgba8::new(168, 188, 232, 255));
+                draw_ui_glyph_centered(surf, UiGlyph::ChevronUp, fallback_c, 8, 1.4, Rgba8::new(33, 93, 198, 255));
+            }
         };
 
         if exp.location == ExplorerLocation::ControlPanel {
@@ -9359,8 +9924,191 @@ impl NativeWinEngine {
         draw_text_ft(surf, sb.x + 12, sb.y + 5, FontStyle::UiRegular, 12.0, &count_str, Rgba8::new(68, 72, 80, 255), sb.right() - 40);
     }
 
+    /// Authentic Classic Windows 95/98/ME/NT4/2000/XP Folders sidebar (`treeview.c` geometry):
+    /// Header bar (`All Folders` / `Folders` + `[x]` close button), sunken 3D white TreeView box,
+    /// 9x9 `[+]`/`[-]` boxes, 1px dotted `#808080` vertical & horizontal connecting lines, and
+    /// classic solid navy label selection with crisp 1-bit aliased text.
+    fn draw_classic_folders_pane(&self, surf: &mut Surface, pane: DwmRect, exp: &ExplorerState) {
+        let is_xp = self.edition == WindowsEdition::WinXp;
+        let chrome_bg = if is_xp {
+            Rgba8::new(236, 233, 216, 255)
+        } else if self.edition == WindowsEdition::Win2000 {
+            Rgba8::new(212, 208, 200, 255)
+        } else {
+            Rgba8::new(192, 192, 192, 255)
+        };
+        let sel_bg = if is_xp {
+            Rgba8::new(49, 106, 197, 255)
+        } else if self.edition == WindowsEdition::Win2000 {
+            Rgba8::new(10, 36, 106, 255)
+        } else {
+            Rgba8::new(0, 0, 128, 255)
+        };
+        let ui_reg = edition_ui_regular(self.edition);
+        let ui_px = edition_ui_px(self.edition);
+
+        // 1. Header bar (20px): "All Folders" (Win95/98/ME/NT4) or "Folders" (Win2000/XP) + [x] close button
+        let hdr_h = 20;
+        let hdr = DwmRect::new(pane.x, pane.y, pane.w, hdr_h);
+        surf.fill_rect(hdr, chrome_bg);
+        draw_bevel_3d(surf, hdr, true);
+        let hdr_label = match self.edition {
+            WindowsEdition::Win2000 | WindowsEdition::WinXp => "Folders",
+            _ => "All Folders",
+        };
+        draw_text_ft(surf, hdr.x + 6, hdr.y + 4, ui_reg, ui_px, hdr_label, Rgba8::new(0, 0, 0, 255), hdr.right() - 22);
+        let close_r = DwmRect::new(hdr.right() - 17, hdr.y + 3, 14, 14);
+        if close_r.contains(self.mouse_x, self.mouse_y) {
+            draw_bevel_3d(surf, close_r, true);
+        }
+        // Crisp 1px classic 'x' close glyph inside close_r
+        let cx = close_r.x + 4;
+        let cy_x = close_r.y + 4;
+        let x_col = Rgba8::new(0, 0, 0, 255);
+        for k in 0..6 {
+            surf.set_pixel(cx + k, cy_x + k, x_col);
+            surf.set_pixel(cx + 5 - k, cy_x + k, x_col);
+        }
+
+        // 2. TreeView client area with classic 2px sunken 3D border and pure white interior
+        let tree_outer = DwmRect::new(pane.x, pane.y + hdr_h, pane.w, (pane.h - hdr_h).max(20));
+        surf.fill_rect(tree_outer, Rgba8::new(255, 255, 255, 255));
+        if is_xp {
+            stroke_rect(surf, tree_outer, Rgba8::new(127, 157, 185, 255));
+        } else {
+            draw_classic_edge_sunken(surf, tree_outer, chrome_bg);
+        }
+        let tree = DwmRect::new(tree_outer.x + 2, tree_outer.y + 2, (tree_outer.w - 4).max(20), (tree_outer.h - 4).max(16));
+
+        let raw_items = nav_tree_entries(self.edition);
+        // Filter out items belonging to a collapsed section so tree line continuation is exact.
+        let visible: Vec<&NavTreeEntry> = raw_items
+            .iter()
+            .filter(|entry| {
+                if !entry.is_header {
+                    if let Some(sec) = entry.section {
+                        if exp.nav_collapsed.contains(sec) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            })
+            .collect();
+
+        let row_h = 18;
+        let indent = 19;
+        let dot_col = Rgba8::new(128, 128, 128, 255);
+        let box_border = Rgba8::new(128, 128, 128, 255);
+        let box_fg = Rgba8::new(0, 0, 0, 255);
+        let white = Rgba8::new(255, 255, 255, 255);
+
+        let draw_dotted_v = |surf: &mut Surface, lx: i32, y0: i32, y1: i32| {
+            let y_start = y0.max(tree.y);
+            let y_end = y1.min(tree.bottom());
+            for py in y_start..y_end {
+                if ((lx + py) & 1) == 0 {
+                    surf.set_pixel(lx, py, dot_col);
+                }
+            }
+        };
+        let draw_dotted_h = |surf: &mut Surface, x0: i32, x1: i32, ly: i32| {
+            if ly < tree.y || ly >= tree.bottom() {
+                return;
+            }
+            let x_start = x0.max(tree.x);
+            let x_end = x1.min(tree.right());
+            for px in x_start..x_end {
+                if ((px + ly) & 1) == 0 {
+                    surf.set_pixel(px, ly, dot_col);
+                }
+            }
+        };
+
+        let mut cy = tree.y + 2;
+        for (idx, entry) in visible.iter().enumerate() {
+            if cy + row_h > tree.bottom() {
+                break;
+            }
+            let d = entry.depth as i32;
+            let row_cy = cy + row_h / 2;
+            // Icon left X: depth 0 at tree.x + 6 (center at tree.x + 14), +19px per depth.
+            let icon_x = tree.x + 6 + d * indent;
+
+            // Draw 1px dotted #808080 vertical continuation lines for ancestor levels
+            for anc in 0..d {
+                let line_x = tree.x + 14 + anc * indent;
+                let has_later_at_child = visible[(idx + 1)..]
+                    .iter()
+                    .take_while(|n| (n.depth as i32) > anc)
+                    .any(|n| (n.depth as i32) == anc + 1);
+                if anc + 1 == d {
+                    // Direct parent vertical stem: top of row down to row_cy (and to bottom if more siblings follow)
+                    let v_end = if has_later_at_child { cy + row_h } else { row_cy + 1 };
+                    draw_dotted_v(surf, line_x, cy, v_end);
+                    // Horizontal dotted connector from parent's vertical line to this item's icon
+                    draw_dotted_h(surf, line_x, icon_x - 1, row_cy);
+                } else if has_later_at_child {
+                    // Continuing ancestor vertical line across full row height
+                    draw_dotted_v(surf, line_x, cy, cy + row_h);
+                }
+            }
+
+            // If this node is expanded and has visible children directly below, start its downward vertical stem
+            // from just under its 16x16 icon down to the bottom of this row.
+            let next_is_child = visible.get(idx + 1).is_some_and(|n| n.depth > entry.depth);
+            if next_is_child {
+                let own_stem_x = icon_x + 8;
+                draw_dotted_v(surf, own_stem_x, cy + row_h - 2, cy + row_h);
+            }
+
+            // Classic NT 5.1 treeview.c 9x9 [+]/[-] box for expandable nodes (depth >= 1)
+            if entry.has_children && d > 0 {
+                let box_cx = tree.x + 14 + (d - 1) * indent;
+                let box_r = DwmRect::new(box_cx - 4, row_cy - 4, 9, 9);
+                surf.fill_rect(box_r, white);
+                stroke_rect(surf, box_r, box_border);
+                // Horizontal 5px minus bar
+                for dx in -2..=2 {
+                    surf.set_pixel(box_cx + dx, row_cy, box_fg);
+                }
+                let expanded = if entry.is_header {
+                    entry.section.is_none_or(|sec| !exp.nav_collapsed.contains(sec))
+                } else {
+                    next_is_child
+                };
+                if !expanded {
+                    // Vertical 5px plus bar
+                    for dy in -2..=2 {
+                        surf.set_pixel(box_cx, row_cy + dy, box_fg);
+                    }
+                }
+            }
+
+            if let Some(sp) = self.sprite_for_entry_icon(entry.icon) {
+                blit_sprite_scaled(surf, sp, icon_x, cy + (row_h - 16) / 2, 16, 16);
+            }
+
+            let is_cur = entry.target == Some(exp.location);
+            let text_x = icon_x + 19;
+            let text_max_x = tree.right() - 2;
+            let (tw, _, _) = measure_text_ft(ui_reg, ui_px, &entry.label);
+            let label_w = (tw.ceil() as i32 + 4).min((text_max_x - text_x).max(8));
+            let label_r = DwmRect::new(text_x - 2, cy + 1, label_w, row_h - 2);
+            if is_cur {
+                surf.fill_rect(label_r, sel_bg);
+                draw_text_ft(surf, text_x, cy + 3, ui_reg, ui_px, &entry.label, white, text_max_x);
+            } else {
+                draw_text_ft(surf, text_x, cy + 3, ui_reg, ui_px, &entry.label, Rgba8::new(0, 0, 0, 255), text_max_x);
+            }
+            cy += row_h;
+        }
+    }
+
     fn draw_nav_tree_pane(&self, surf: &mut Surface, pane: DwmRect, exp: &ExplorerState, dark: bool) {
         let is_win7 = matches!(self.edition, WindowsEdition::Win7 | WindowsEdition::WinVista);
+        let nav_font = edition_ui_regular(self.edition);
+        let nav_px = edition_ui_px(self.edition);
         let bg = if dark {
             Rgba8::new(28, 32, 40, 255)
         } else if is_win7 {
@@ -9423,7 +10171,7 @@ impl NativeWinEngine {
                 Rgba8::new(0, 0, 0, 255)
             };
             let text_max_x = if entry.pinned { row.right() - 18 } else { row.right() - 4 };
-            draw_text_ft(surf, icon_x + 20, row.y + (row_h - 12) / 2, FontStyle::UiRegular, 12.0, &entry.label, fg, text_max_x);
+            draw_text_ft(surf, icon_x + 20, row.y + (row_h - 12) / 2, nav_font, nav_px, &entry.label, fg, text_max_x);
             if entry.pinned {
                 // Quick access pin glyph on right side of pinned Win10/11 rows
                 let pin_r = DwmRect::new(row.right() - 16, row.y + 4, 12, 12);
@@ -9447,10 +10195,35 @@ impl NativeWinEngine {
         dark: bool,
         show_capacity_bars: bool,
     ) {
+        let is_classic = is_classic_edition(self.edition);
+        let is_xp = self.edition == WindowsEdition::WinXp;
+        let ui_reg = edition_ui_regular(self.edition);
+        let ui_bold = edition_ui_bold(self.edition);
+        let ui_px = edition_ui_px(self.edition);
+        let chrome_bg = if self.edition == WindowsEdition::Win2000 {
+            Rgba8::new(212, 208, 200, 255)
+        } else {
+            Rgba8::new(192, 192, 192, 255)
+        };
+        let classic_sel_bg = if self.edition == WindowsEdition::Win2000 {
+            Rgba8::new(10, 36, 106, 255)
+        } else {
+            Rgba8::new(0, 0, 128, 255)
+        };
+
         let bg = if dark { Rgba8::new(25, 29, 36, 255) } else { Rgba8::new(255, 255, 255, 255) };
         surf.fill_rect(content, bg);
+        if is_classic {
+            draw_classic_edge_sunken(surf, content, chrome_bg);
+        }
 
-        let text_primary = if dark { Rgba8::new(242, 245, 250, 255) } else { Rgba8::new(22, 26, 34, 255) };
+        let text_primary = if dark {
+            Rgba8::new(242, 245, 250, 255)
+        } else if is_classic {
+            Rgba8::new(0, 0, 0, 255)
+        } else {
+            Rgba8::new(22, 26, 34, 255)
+        };
         let text_secondary = if dark { Rgba8::new(164, 172, 188, 255) } else { Rgba8::new(92, 100, 114, 255) };
         let header_col = if dark {
             Rgba8::new(146, 206, 255, 255)
@@ -9460,13 +10233,9 @@ impl NativeWinEngine {
         let line_col = if dark { Rgba8::new(255, 255, 255, 22) } else { Rgba8::new(218, 226, 238, 255) };
 
         if entries.is_empty() {
-            draw_text_ft(surf, content.x + 24, content.y + 24, FontStyle::UiRegular, 12.5, "This folder is empty.", text_secondary, content.right() - 12);
+            draw_text_ft(surf, content.x + 24, content.y + 24, ui_reg, ui_px, "This folder is empty.", text_secondary, content.right() - 12);
             return;
         }
-
-        let is_xp = self.edition == WindowsEdition::WinXp;
-        let ui_reg = edition_ui_regular(self.edition);
-        let ui_bold = edition_ui_bold(self.edition);
 
         if exp.view_mode == ExplorerViewMode::Details && exp.location != ExplorerLocation::Computer && exp.location != ExplorerLocation::ControlPanel {
             if is_xp {
@@ -9491,22 +10260,38 @@ impl NativeWinEngine {
                     surf.fill_rect(DwmRect::new(cr.right() - 2, cr.y + 3, 1, cr.h - 7), Rgba8::new(203, 199, 184, 255));
                     surf.fill_rect(DwmRect::new(cr.right() - 1, cr.y + 3, 1, cr.h - 7), Rgba8::new(255, 255, 255, 255));
                 }
+            } else if is_classic {
+                // Classic Windows 95/98/ME/NT4/2000 3D raised column header buttons
+                let hdr_bar = DwmRect::new(content.x + 2, content.y + 2, (content.w - 4).max(40), 20);
+                surf.fill_rect(hdr_bar, chrome_bg);
+                let cols = [
+                    ("Name", hdr_bar.x, 220),
+                    ("Type", hdr_bar.x + 220, 152),
+                    ("Size", hdr_bar.x + 372, (hdr_bar.w - 372).max(56)),
+                ];
+                for (label, cx, cw) in cols {
+                    let cr = DwmRect::new(cx, hdr_bar.y, cw, hdr_bar.h);
+                    draw_classic_edge_raised(surf, cr, chrome_bg, false);
+                    draw_text_ft(surf, cr.x + 6, cr.y + 4, ui_reg, ui_px, label, Rgba8::new(0, 0, 0, 255), cr.right() - 4);
+                }
             } else {
                 let hy = content.y + 8;
-                draw_text_ft(surf, content.x + 34, hy, FontStyle::UiBold, 11.5, "Name", text_secondary, content.x + 220);
-                draw_text_ft(surf, content.x + 230, hy, FontStyle::UiBold, 11.5, "Type", text_secondary, content.x + 380);
-                draw_text_ft(surf, content.x + 390, hy, FontStyle::UiBold, 11.5, "Size", text_secondary, content.right() - 8);
+                draw_text_ft(surf, content.x + 34, hy, ui_bold, 11.5, "Name", text_secondary, content.x + 220);
+                draw_text_ft(surf, content.x + 230, hy, ui_bold, 11.5, "Type", text_secondary, content.x + 380);
+                draw_text_ft(surf, content.x + 390, hy, ui_bold, 11.5, "Size", text_secondary, content.right() - 8);
                 surf.fill_rect(DwmRect::new(content.x + 8, hy + 18, content.w - 16, 1), line_col);
             }
-            let rects = layout_explorer_entries(content, exp, entries);
+            let rects = layout_explorer_entries(content, exp, entries, self.edition);
             for (idx, (entry, r)) in entries.iter().zip(rects.iter()).enumerate() {
                 if r.bottom() > content.bottom() - 4 {
                     break;
                 }
                 let selected = exp.selected_item == Some(idx);
                 let hover = r.contains(self.mouse_x, self.mouse_y);
-                if selected || hover {
-                    let hi = if is_xp {
+                if selected || (hover && !is_classic) {
+                    let hi = if is_classic {
+                        classic_sel_bg
+                    } else if is_xp {
                         if selected { Rgba8::new(49, 106, 197, 255) } else { Rgba8::new(236, 243, 254, 255) }
                     } else if dark {
                         if selected { Rgba8::new(76, 194, 255, 52) } else { Rgba8::new(255, 255, 255, 18) }
@@ -9520,12 +10305,11 @@ impl NativeWinEngine {
                 if let Some(sp) = self.sprite_for_entry_icon(entry.icon) {
                     blit_sprite_scaled(surf, sp, r.x + 6, r.y + 3, 16, 16);
                 }
-                let row_fg = if is_xp && selected { Rgba8::new(255, 255, 255, 255) } else { text_primary };
-                let row_sub = if is_xp && selected { Rgba8::new(232, 240, 255, 255) } else { text_secondary };
-                let row_px = if is_xp { 11.0 } else { 12.0 };
-                draw_text_ft(surf, r.x + 28, r.y + 4, ui_reg, row_px, &entry.label, row_fg, r.x + 220);
-                draw_text_ft(surf, r.x + 224, r.y + 4, ui_reg, row_px, entry.type_str, row_sub, r.x + 374);
-                draw_text_ft(surf, r.x + 384, r.y + 4, ui_reg, row_px, entry.size_str, row_sub, r.right() - 22);
+                let row_fg = if (is_xp || is_classic) && selected { Rgba8::new(255, 255, 255, 255) } else { text_primary };
+                let row_sub = if (is_xp || is_classic) && selected { Rgba8::new(232, 240, 255, 255) } else { text_secondary };
+                draw_text_ft(surf, r.x + 28, r.y + 4, ui_reg, ui_px, &entry.label, row_fg, r.x + 220);
+                draw_text_ft(surf, r.x + 224, r.y + 4, ui_reg, ui_px, entry.type_str, row_sub, r.x + 374);
+                draw_text_ft(surf, r.x + 384, r.y + 4, ui_reg, ui_px, entry.size_str, row_sub, r.right() - 22);
             }
             if is_xp && content.w > 40 {
                 let sb = DwmRect::new(content.right() - 17, content.y + 22, 17, (content.h - 22).max(34));
@@ -9535,10 +10319,10 @@ impl NativeWinEngine {
         }
 
         // Grouped tile/icon view (My Computer, Computer, This PC, Control Panel, Folders)
-        let rects = layout_explorer_entries(content, exp, entries);
+        let rects = layout_explorer_entries(content, exp, entries, self.edition);
         let mut last_group = "";
         for (idx, (entry, r)) in entries.iter().zip(rects.iter()).enumerate() {
-            if !entry.group.is_empty() && entry.group != last_group {
+            if !is_classic && !entry.group.is_empty() && entry.group != last_group {
                 let gy = r.y - 20;
                 if gy >= content.y + 2 && gy < content.bottom() - 16 {
                     if is_xp {
@@ -9552,8 +10336,8 @@ impl NativeWinEngine {
                             Rgba8::new(255, 255, 255, 255),
                         );
                     } else {
-                        draw_text_ft(surf, content.x + 14, gy, FontStyle::UiRegular, 12.0, entry.group, header_col, content.right() - 12);
-                        let (gw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, entry.group);
+                        draw_text_ft(surf, content.x + 14, gy, ui_reg, ui_px, entry.group, header_col, content.right() - 12);
+                        let (gw, _, _) = measure_text_ft(ui_reg, ui_px, entry.group);
                         let lx = content.x + 14 + gw.round() as i32 + 8;
                         if lx < content.right() - 14 {
                             surf.fill_rect(DwmRect::new(lx, gy + 7, content.right() - 14 - lx, 1), line_col);
@@ -9567,31 +10351,11 @@ impl NativeWinEngine {
             }
             let selected = exp.selected_item == Some(idx);
             let hover = r.contains(self.mouse_x, self.mouse_y);
-            if selected || hover {
-                let hi = if dark {
-                    if selected { Rgba8::new(76, 194, 255, 56) } else { Rgba8::new(255, 255, 255, 20) }
-                } else if selected {
-                    Rgba8::new(204, 232, 255, 255)
-                } else {
-                    Rgba8::new(229, 243, 255, 255)
-                };
-                fill_rounded_rect_aa(surf, *r, 4.0, 4.0, 4.0, 4.0, hi);
-                if selected {
-                    stroke_rounded_rect_aa(surf, *r, 4.0, 4.0, 4.0, 4.0, Rgba8::new(76, 168, 245, 210));
-                }
-            }
-            // Classic / XP Control Panel icon grid (32x32 centered icon + 2-line label, matching XP capture)
-            let is_classic_cpl = exp.location == ExplorerLocation::ControlPanel
-                && matches!(
-                    self.edition,
-                    WindowsEdition::Win95
-                        | WindowsEdition::Win98
-                        | WindowsEdition::WinMe
-                        | WindowsEdition::WinNt4
-                        | WindowsEdition::Win2000
-                        | WindowsEdition::WinXp
-                );
-            if is_classic_cpl {
+
+            // Classic Large Icons grid (Win95/98/ME/NT4/2000 My Computer, Folders, Control Panel) + XP Control Panel
+            let is_classic_large_icons = is_classic
+                || (exp.location == ExplorerLocation::ControlPanel && is_xp);
+            if is_classic_large_icons {
                 let icon_sz: u32 = 32;
                 let sp = entry
                     .cpl_icon_key
@@ -9600,15 +10364,14 @@ impl NativeWinEngine {
                 if let Some(sp) = sp {
                     blit_sprite_scaled(surf, sp, r.x + (r.w - icon_sz as i32) / 2, r.y + 4, icon_sz, icon_sz);
                 }
-                let f = edition_ui_regular(self.edition);
-                let fpx = 10.5;
+                let fpx = if is_classic { ui_px } else { 10.5 };
                 let max_w = (r.w - 4) as f32;
                 let words: Vec<&str> = entry.label.split_whitespace().collect();
                 let mut lines: Vec<String> = Vec::new();
                 let mut cur = String::new();
                 for w in words {
                     let cand = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
-                    let (cw, _, _) = measure_text_ft(f, fpx, &cand);
+                    let (cw, _, _) = measure_text_ft(ui_reg, fpx, &cand);
                     if cw <= max_w || cur.is_empty() {
                         cur = cand;
                     } else {
@@ -9623,12 +10386,33 @@ impl NativeWinEngine {
                     lines.push(cur);
                 }
                 for (li, line) in lines.iter().enumerate() {
-                    let (lw, _, _) = measure_text_ft(f, fpx, line);
+                    let (lw, _, _) = measure_text_ft(ui_reg, fpx, line);
                     let lx = (r.x + ((r.w as f32 - lw) * 0.5).round() as i32).max(r.x + 2);
                     let ly = r.y + 40 + (li as i32) * 13;
-                    draw_text_ft(surf, lx, ly, f, fpx, line, text_primary, r.right() - 2);
+                    if selected {
+                        let box_w = (lw.ceil() as i32 + 4).min(r.w - 2);
+                        let sel_r = DwmRect::new((lx - 2).max(r.x + 1), ly - 1, box_w, 13);
+                        surf.fill_rect(sel_r, if is_xp { Rgba8::new(49, 106, 197, 255) } else { classic_sel_bg });
+                        draw_text_ft(surf, lx, ly, ui_reg, fpx, line, Rgba8::new(255, 255, 255, 255), r.right() - 2);
+                    } else {
+                        draw_text_ft(surf, lx, ly, ui_reg, fpx, line, text_primary, r.right() - 2);
+                    }
                 }
                 continue;
+            }
+
+            if selected || hover {
+                let hi = if dark {
+                    if selected { Rgba8::new(76, 194, 255, 56) } else { Rgba8::new(255, 255, 255, 20) }
+                } else if selected {
+                    Rgba8::new(204, 232, 255, 255)
+                } else {
+                    Rgba8::new(229, 243, 255, 255)
+                };
+                fill_rounded_rect_aa(surf, *r, 4.0, 4.0, 4.0, 4.0, hi);
+                if selected {
+                    stroke_rounded_rect_aa(surf, *r, 4.0, 4.0, 4.0, 4.0, Rgba8::new(76, 168, 245, 210));
+                }
             }
 
             let icon_sz: u32 = if entry.capacity_pct.is_some() { 36 } else { 32 };
@@ -9638,14 +10422,14 @@ impl NativeWinEngine {
             let tx = r.x + icon_sz as i32 + 14;
             let single_line = entry.capacity_pct.is_none() && entry.sublabel.is_empty();
             let label_y = if single_line { r.y + (r.h - 12) / 2 } else { r.y + 5 };
-            draw_text_ft(surf, tx, label_y, FontStyle::UiRegular, 12.0, &entry.label, text_primary, r.right() - 6);
+            draw_text_ft(surf, tx, label_y, ui_reg, ui_px, &entry.label, text_primary, r.right() - 6);
             if let Some(pct) = entry.capacity_pct {
                 if show_capacity_bars {
                     let bar_r = DwmRect::new(tx, r.y + 22, (r.w - (tx - r.x) - 10).max(60), 10);
                     draw_capacity_bar(surf, bar_r, pct, dark);
-                    draw_text_ft(surf, tx, r.y + 35, FontStyle::UiRegular, 10.5, &entry.sublabel, text_secondary, r.right() - 4);
+                    draw_text_ft(surf, tx, r.y + 35, ui_reg, 10.5, &entry.sublabel, text_secondary, r.right() - 4);
                 } else if !entry.sublabel.is_empty() {
-                    draw_text_ft(surf, tx, r.y + 22, FontStyle::UiRegular, 11.0, &entry.sublabel, text_secondary, r.right() - 4);
+                    draw_text_ft(surf, tx, r.y + 22, ui_reg, 11.0, &entry.sublabel, text_secondary, r.right() - 4);
                 }
             } else if !entry.sublabel.is_empty() {
                 draw_text_ft(surf, tx, r.y + 22, ui_reg, if is_xp { 10.5 } else { 11.0 }, &entry.sublabel, text_secondary, r.right() - 4);
@@ -9664,13 +10448,14 @@ impl NativeWinEngine {
         let active_menu_idx = self.popup_menu.as_ref().and_then(|m| {
             if m.source_win == Some(win.id) { m.source_menu_idx } else { None }
         });
+        let pm_bold = edition_ui_bold(self.edition);
         for (idx, (label, r)) in progman_menubar_rects(client).iter().enumerate() {
             let hover = r.contains(self.mouse_x, self.mouse_y) || active_menu_idx == Some(idx);
             if hover {
                 surf.fill_rect(*r, Rgba8::new(0, 0, 128, 255));
-                draw_text_ft(surf, r.x + 8, r.y + 4, FontStyle::UiBold, 12.0, label, Rgba8::new(255, 255, 255, 255), r.right());
+                draw_text_ft(surf, r.x + 8, r.y + 4, pm_bold, 11.0, label, Rgba8::new(255, 255, 255, 255), r.right());
             } else {
-                draw_text_ft(surf, r.x + 8, r.y + 4, FontStyle::UiBold, 12.0, label, Rgba8::new(0, 0, 0, 255), r.right());
+                draw_text_ft(surf, r.x + 8, r.y + 4, pm_bold, 11.0, label, Rgba8::new(0, 0, 0, 255), r.right());
             }
         }
         surf.fill_rect(DwmRect::new(client.x, client.y + 21, client.w, 1), Rgba8::new(0, 0, 0, 255));
@@ -9817,16 +10602,18 @@ impl NativeWinEngine {
                 Rgba8::new(20, 24, 30, 255)
             };
             let tx = if menu.rounded && !menu.dark { ir.x + 30 } else { ir.x + 10 };
-            draw_text_ft(surf, tx, ir.y + 5, FontStyle::UiRegular, 12.0, &it.label, fg, ir.right() - 48);
+            let menu_font = edition_ui_regular(self.edition);
+            let menu_px = edition_ui_px(self.edition);
+            draw_text_ft(surf, tx, ir.y + 5, menu_font, menu_px, &it.label, fg, ir.right() - 48);
             if !it.shortcut.is_empty() {
                 if it.shortcut == ">" {
                     let sc = if hover && !menu.dark && !menu.rounded { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(108, 114, 126, 255) };
                     draw_ui_glyph_centered(surf, UiGlyph::ChevronRight, DwmRect::new(ir.right() - 18, ir.y + 5, 12, 14), 9, 1.4, sc);
                 } else {
-                    let (sw, _, _) = measure_text_ft(FontStyle::UiRegular, 11.0, it.shortcut);
+                    let (sw, _, _) = measure_text_ft(menu_font, (menu_px - 1.0).max(10.0), it.shortcut);
                     let sx = (ir.right() - 8 - sw.round() as i32).max(tx + 60);
                     let sc = if hover && !menu.dark && !menu.rounded { Rgba8::new(230, 236, 248, 255) } else { Rgba8::new(128, 134, 146, 255) };
-                    draw_text_ft(surf, sx, ir.y + 6, FontStyle::UiRegular, 11.0, it.shortcut, sc, ir.right() - 4);
+                    draw_text_ft(surf, sx, ir.y + 6, menu_font, (menu_px - 1.0).max(10.0), it.shortcut, sc, ir.right() - 4);
                 }
             }
         }
@@ -10015,9 +10802,12 @@ impl NativeWinEngine {
                 return;
             }
             WindowsEdition::Win7 | WindowsEdition::WinVista => {
-                draw_drop_shadow(surf, menu, 7.0, 20, 130);
+                draw_drop_shadow(surf, menu, 7.0, 18, 118);
                 fill_rounded_rect_aa(surf, menu, 7.0, 7.0, 0.0, 0.0, Rgba8::new(24, 48, 82, 242));
-                stroke_rounded_rect_aa(surf, menu, 7.0, 7.0, 0.0, 0.0, Rgba8::new(178, 220, 255, 225));
+                // Crisp 1px inner Aero glass highlight + 1px dark outer hairline
+                let inner_menu = DwmRect::new(menu.x + 1, menu.y + 1, (menu.w - 2).max(1), (menu.h - 1).max(1));
+                stroke_rounded_rect_aa(surf, inner_menu, 6.0, 6.0, 0.0, 0.0, Rgba8::new(196, 230, 255, 195));
+                stroke_rounded_rect_aa(surf, menu, 7.0, 7.0, 0.0, 0.0, Rgba8::new(18, 38, 66, 230));
                 // White left column
                 let left_col = DwmRect::new(menu.x + 8, menu.y + 8, 232, menu.h - 48);
                 fill_rounded_rect_aa(surf, left_col, 4.0, 4.0, 4.0, 4.0, Rgba8::new(252, 253, 255, 255));
@@ -10167,33 +10957,55 @@ impl NativeWinEngine {
             WindowsEdition::WinXp => {
                 let xp_reg = edition_ui_regular(self.edition);
                 let xp_bold = edition_ui_bold(self.edition);
-                draw_drop_shadow(surf, menu, 6.0, 14, 120);
-                fill_rounded_rect_aa(surf, menu, 6.0, 6.0, 0.0, 0.0, Rgba8::new(211, 229, 250, 255));
+                let luna_real = real_xp_luna_sprites();
+                draw_drop_shadow(surf, menu, 6.0, 14, 96);
+                let has_real_hdr = luna_real.and_then(|lr| lr.start_user_panel.as_ref()).is_some();
+                if has_real_hdr {
+                    surf.fill_rect(
+                        DwmRect::new(menu.x, menu.y + 54, menu.w, (menu.h - 54).max(0)),
+                        Rgba8::new(211, 229, 250, 255),
+                    );
+                } else {
+                    fill_rounded_rect_aa(surf, menu, 6.0, 6.0, 0.0, 0.0, Rgba8::new(211, 229, 250, 255));
+                }
 
-                // Glossy blue 54px User Header (#1D56C8 -> #4282E6)
-                let header_stops = [
-                    (0.00, Rgba8::new(29, 86, 200, 255)),  // #1D56C8
-                    (0.14, Rgba8::new(66, 130, 230, 255)), // #4282E6
-                    (0.45, Rgba8::new(42, 114, 224, 255)),
-                    (0.85, Rgba8::new(29, 86, 200, 255)),
-                    (1.00, Rgba8::new(22, 72, 178, 255)),
-                ];
-                fill_rounded_multistop_vgrad_aa(surf, DwmRect::new(menu.x, menu.y, menu.w, 54), 6.0, 6.0, 0.0, 0.0, &header_stops);
+                // Glossy blue 54px User Header: prefer real NT 5.1 startuserpanel.bmp
+                let hdr_rect = DwmRect::new(menu.x, menu.y, menu.w, 54);
+                if let Some(sp) = luna_real.and_then(|lr| lr.start_user_panel.as_ref()) {
+                    blit_sprite_strip_9slice(surf, sp, 0, 1, (59, 60, 12, 12), hdr_rect);
+                } else {
+                    let header_stops = [
+                        (0.00, Rgba8::new(29, 86, 200, 255)),
+                        (0.14, Rgba8::new(66, 130, 230, 255)),
+                        (0.45, Rgba8::new(42, 114, 224, 255)),
+                        (0.85, Rgba8::new(29, 86, 200, 255)),
+                        (1.00, Rgba8::new(22, 72, 178, 255)),
+                    ];
+                    fill_rounded_multistop_vgrad_aa(surf, hdr_rect, 6.0, 6.0, 0.0, 0.0, &header_stops);
+                }
 
-                // 48x48 framed user avatar + bold white User with drop shadow
-                let av = DwmRect::new(menu.x + 8, menu.y + 3, 48, 48);
-                fill_rounded_rect_aa(surf, av, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 245));
-                let av_inner = DwmRect::new(av.x + 2, av.y + 2, av.w - 4, av.h - 4);
+                // 46x46 framed user avatar (using real usertilebackground.bmp / startpanelusertileoutline.bmp when present)
+                let av = DwmRect::new(menu.x + 8, menu.y + 4, 46, 46);
+                if let Some(sp) = luna_real.and_then(|lr| lr.start_user_tile_bg.as_ref()) {
+                    blit_sprite_strip_9slice(surf, sp, 0, 1, (6, 10, 6, 10), av);
+                } else {
+                    fill_rounded_rect_aa(surf, av, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 245));
+                }
+                let av_inner = DwmRect::new(av.x + 4, av.y + 4, av.w - 8, av.h - 8);
                 let av_stops = [
                     (0.00, Rgba8::new(152, 204, 255, 255)),
                     (0.50, Rgba8::new(92, 162, 244, 255)),
                     (1.00, Rgba8::new(52, 118, 212, 255)),
                 ];
                 fill_rounded_multistop_vgrad_aa(surf, av_inner, 3.0, 3.0, 3.0, 3.0, &av_stops);
-                stroke_rounded_rect_aa(surf, av, 4.0, 4.0, 4.0, 4.0, Rgba8::new(16, 56, 140, 200));
+                if let Some(sp) = luna_real.and_then(|lr| lr.start_user_tile_outline.as_ref()) {
+                    blit_sprite_strip_9slice(surf, sp, 0, 1, (5, 5, 5, 5), av);
+                } else {
+                    stroke_rounded_rect_aa(surf, av, 4.0, 4.0, 4.0, 4.0, Rgba8::new(16, 56, 140, 200));
+                }
                 draw_text_shadow_ft(
                     surf,
-                    av.x + 16,
+                    av.x + 17,
                     av.y + 13,
                     xp_bold,
                     19.0,
@@ -10210,7 +11022,7 @@ impl NativeWinEngine {
                     14.5,
                     user,
                     Rgba8::new(255, 255, 255, 255),
-                    Rgba8::new(10, 38, 108, 210),
+                    Rgba8::new(9, 66, 139, 220),
                     menu.right() - 12,
                 );
 
@@ -10228,11 +11040,27 @@ impl NativeWinEngine {
                     Rgba8::new(224, 136, 42, 255),
                 );
 
-                // Left column (190px, #FFFFFF): Pinned + separator + MFU + All Programs with green circular right-arrow badge
+                // Left column (190px, #FFFFFF) & Right column (190px, #D3E5FA): prefer real MFU & Places BMPs
                 let footer_h = 42;
                 let body_h = menu.h - 56 - footer_h;
                 let left_col = DwmRect::new(menu.x + 2, menu.y + 56, 188, body_h);
-                surf.fill_rect(left_col, Rgba8::new(255, 255, 255, 255));
+                if let Some(sp) = luna_real.and_then(|lr| lr.start_mfu_bg.as_ref()) {
+                    blit_sprite_strip_9slice(surf, sp, 0, 1, (2, 153, 3, 0), DwmRect::new(menu.x, menu.y + 56, 190, body_h));
+                } else {
+                    surf.fill_rect(left_col, Rgba8::new(255, 255, 255, 255));
+                }
+                if let Some(sp) = luna_real.and_then(|lr| lr.start_places_bg.as_ref()) {
+                    blit_sprite_strip_9slice(
+                        surf,
+                        sp,
+                        0,
+                        1,
+                        (172, 7, 3, 1),
+                        DwmRect::new(menu.x + 190, menu.y + 56, menu.w - 190, body_h),
+                    );
+                } else {
+                    surf.fill_rect(DwmRect::new(menu.x + 190, menu.y + 56, 1, body_h), Rgba8::new(149, 189, 238, 255));
+                }
                 // Pinned / MFU horizontal fade separator after first 2 pinned apps
                 let pin_sep_y = menu.y + 62 + 2 * 38 + 3;
                 fill_hgradient(surf, DwmRect::new(left_col.x + 10, pin_sep_y, (left_col.w - 20) / 2, 1), Rgba8::new(255, 255, 255, 255), Rgba8::new(211, 211, 218, 255));
@@ -10257,18 +11085,26 @@ impl NativeWinEngine {
                     if ap_hover { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(24, 24, 24, 255) },
                     left_col.right() - 34,
                 );
-                let ap_circ = DwmRect::new(left_col.right() - 30, ap_row.y + 3, 18, 18);
-                let ap_stops = [
-                    (0.00, Rgba8::new(112, 206, 102, 255)),
-                    (0.45, Rgba8::new(56, 168, 56, 255)),
-                    (1.00, Rgba8::new(34, 128, 34, 255)),
-                ];
-                fill_rounded_multistop_vgrad_aa(surf, ap_circ, 9.0, 9.0, 9.0, 9.0, &ap_stops);
-                stroke_rounded_rect_aa(surf, ap_circ, 9.0, 9.0, 9.0, 9.0, Rgba8::new(26, 98, 26, 220));
-                draw_ui_glyph_centered(surf, UiGlyph::ChevronRight, ap_circ, 10, 1.8, Rgba8::new(255, 255, 255, 255));
+                let more_arrow = if ap_hover {
+                    luna_real.and_then(|lr| lr.start_more_prog_arrow_hot.as_ref().or(lr.start_more_prog_arrow.as_ref()))
+                } else {
+                    luna_real.and_then(|lr| lr.start_more_prog_arrow.as_ref())
+                };
+                if let Some(sp) = more_arrow {
+                    blit_sprite_scaled(surf, sp, left_col.right() - 28, ap_row.y, sp.width, sp.height);
+                } else {
+                    let ap_circ = DwmRect::new(left_col.right() - 30, ap_row.y + 3, 18, 18);
+                    let ap_stops = [
+                        (0.00, Rgba8::new(112, 206, 102, 255)),
+                        (0.45, Rgba8::new(56, 168, 56, 255)),
+                        (1.00, Rgba8::new(34, 128, 34, 255)),
+                    ];
+                    fill_rounded_multistop_vgrad_aa(surf, ap_circ, 9.0, 9.0, 9.0, 9.0, &ap_stops);
+                    stroke_rounded_rect_aa(surf, ap_circ, 9.0, 9.0, 9.0, 9.0, Rgba8::new(26, 98, 26, 220));
+                    draw_ui_glyph_centered(surf, UiGlyph::ChevronRight, ap_circ, 10, 1.8, Rgba8::new(255, 255, 255, 255));
+                }
 
-                // Right column (190px, #D3E5FA with #95BDEE left border)
-                surf.fill_rect(DwmRect::new(menu.x + 190, menu.y + 56, 1, body_h), Rgba8::new(149, 189, 238, 255)); // #95BDEE
+                // Right column (190px, #D3E5FA)
                 let rx = menu.x + 194;
                 let rw = menu.w - 198;
                 let xp_places: [(i32, &str, bool, bool, Option<&RgbaSprite>); 11] = [
@@ -10296,7 +11132,6 @@ impl NativeWinEngine {
                         let ic = if hover { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(34, 86, 168, 255) };
                         draw_ui_glyph_centered(surf, UiGlyph::SearchMagnifier, DwmRect::new(pr.x + 5, pr.y + 4, 15, 15), 12, 1.5, ic);
                     } else if label == "Help and Support" {
-                        // Iconic XP green/blue Help '?' badge
                         let badge = DwmRect::new(pr.x + 5, pr.y + 4, 15, 15);
                         fill_rounded_rect_aa(surf, badge, 7.5, 7.5, 7.5, 7.5, Rgba8::new(42, 148, 56, 255));
                         draw_text_ft(surf, badge.x + 4, badge.y + 1, xp_bold, 10.5, "?", Rgba8::new(255, 255, 255, 255), badge.right());
@@ -10313,17 +11148,21 @@ impl NativeWinEngine {
                     }
                 }
 
-                // Footer (42px, glossy blue #3A75E3 -> #1D56C8): Amber Log Off + Red Turn Off Computer
+                // Footer (42px): prefer real NT 5.1 startpanellogoffbackground.bmp
                 let ftr = DwmRect::new(menu.x, menu.bottom() - footer_h, menu.w, footer_h);
-                let ftr_stops = [
-                    (0.00, Rgba8::new(58, 117, 227, 255)),  // #3A75E3
-                    (0.20, Rgba8::new(48, 108, 220, 255)),
-                    (0.82, Rgba8::new(29, 86, 200, 255)),   // #1D56C8
-                    (1.00, Rgba8::new(22, 70, 174, 255)),
-                ];
-                fill_rounded_multistop_vgrad_aa(surf, ftr, 0.0, 0.0, 0.0, 0.0, &ftr_stops);
-                surf.fill_rect(DwmRect::new(ftr.x + 1, ftr.y, ftr.w - 2, 1), Rgba8::new(22, 70, 168, 255));
-                surf.fill_rect(DwmRect::new(ftr.x + 1, ftr.y + 1, ftr.w - 2, 1), Rgba8::new(98, 152, 246, 200));
+                if let Some(sp) = luna_real.and_then(|lr| lr.start_logoff_bg.as_ref()) {
+                    blit_sprite_strip_9slice(surf, sp, 0, 1, (49, 47, 0, 38), ftr);
+                } else {
+                    let ftr_stops = [
+                        (0.00, Rgba8::new(58, 117, 227, 255)),
+                        (0.20, Rgba8::new(48, 108, 220, 255)),
+                        (0.82, Rgba8::new(29, 86, 200, 255)),
+                        (1.00, Rgba8::new(22, 70, 174, 255)),
+                    ];
+                    fill_rounded_multistop_vgrad_aa(surf, ftr, 0.0, 0.0, 0.0, 0.0, &ftr_stops);
+                    surf.fill_rect(DwmRect::new(ftr.x + 1, ftr.y, ftr.w - 2, 1), Rgba8::new(22, 70, 168, 255));
+                    surf.fill_rect(DwmRect::new(ftr.x + 1, ftr.y + 1, ftr.w - 2, 1), Rgba8::new(98, 152, 246, 200));
+                }
 
                 let logoff_r = DwmRect::new(ftr.right() - 242, ftr.y + 9, 24, 24);
                 if let Some(sp) = self.assets.icon_logoff.as_ref() {
@@ -10355,10 +11194,17 @@ impl NativeWinEngine {
                 }
                 draw_text_shadow_ft(surf, ftr.right() - 124, ftr.y + 15, xp_reg, 11.0, "Turn Off Computer", Rgba8::new(255, 255, 255, 255), Rgba8::new(12, 42, 110, 190), ftr.right() - 6);
 
-                stroke_rounded_rect_aa(surf, menu, 6.0, 6.0, 0.0, 0.0, Rgba8::new(16, 62, 162, 255));
+                if luna_real.and_then(|lr| lr.start_user_panel.as_ref()).is_none() {
+                    let inner_xp = DwmRect::new(menu.x + 1, menu.y + 1, (menu.w - 2).max(1), (menu.h - 1).max(1));
+                    stroke_rounded_rect_aa(surf, inner_xp, 5.0, 5.0, 0.0, 0.0, Rgba8::new(112, 168, 248, 180));
+                    stroke_rounded_rect_aa(surf, menu, 6.0, 6.0, 0.0, 0.0, Rgba8::new(16, 62, 162, 255));
+                }
             }
             _ => {
                 // Classic Windows 95 / 98 / ME / NT4 / 2000 single-column Start Menu with vertical banner
+                if matches!(self.edition, WindowsEdition::Win2000 | WindowsEdition::WinMe) {
+                    draw_drop_shadow(surf, menu, 0.0, 6, 64);
+                }
                 let face = if matches!(self.edition, WindowsEdition::Win2000 | WindowsEdition::WinMe) {
                     Rgba8::new(212, 208, 200, 255)
                 } else {
@@ -10503,6 +11349,10 @@ impl Engine for NativeWinEngine {
         "Windows Native"
     }
 
+    fn set_host_cursor_active(&mut self, active: bool) {
+        NativeWinEngine::set_host_cursor_active(self, active);
+    }
+
     fn run(&mut self, _n: u64) -> RunStats {
         self.ticks = self.ticks.saturating_add(1);
         for w in &mut self.windows {
@@ -10637,9 +11487,12 @@ impl Engine for NativeWinEngine {
             } else if self.snap_layouts_win.is_some() {
                 self.snap_layouts_win = None;
                 self.snap_layouts_hover = None;
-            } else if self.clock_flyout_open || self.volume_flyout_open {
-                self.clock_flyout_open = false;
-                self.volume_flyout_open = false;
+            } else if self.clock_flyout_open
+                || self.volume_flyout_open
+                || self.network_flyout_open
+                || self.tray_overflow_open
+            {
+                self.close_all_tray_flyouts();
             } else if self.popup_menu.is_some() {
                 self.popup_menu = None;
             } else if self.is_start_menu_open() {
@@ -10829,31 +11682,134 @@ impl Engine for NativeWinEngine {
         self.draw_start_menu(&mut frame);
         let work_h = (self.height as i32 - self.taskbar_height()).max(120);
         let ui_font = edition_ui_regular(self.edition);
+        let ui_bold = edition_ui_bold(self.edition);
+        let flyout_era = match self.edition {
+            WindowsEdition::Win11 => FlyoutEra::Win11,
+            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => FlyoutEra::Win10,
+            WindowsEdition::Win7 | WindowsEdition::WinVista => FlyoutEra::Win7,
+            WindowsEdition::WinXp => FlyoutEra::WinXp,
+            _ => FlyoutEra::Classic,
+        };
+        let is_light_flyout = matches!(self.edition, WindowsEdition::Win11);
+        let mut draw_flyout_text = |buf: &mut [u8],
+                                    bw: usize,
+                                    bh: usize,
+                                    x: i32,
+                                    y: i32,
+                                    px: f32,
+                                    style: FlyoutFontStyle,
+                                    rgba: [u8; 4],
+                                    max_x: i32,
+                                    text: &str| {
+            let f = match style {
+                FlyoutFontStyle::Bold | FlyoutFontStyle::Semibold => ui_bold,
+                FlyoutFontStyle::Regular | FlyoutFontStyle::Light => ui_font,
+            };
+            draw_text_ft_rgba_slice(
+                buf,
+                bw as u32,
+                bh as u32,
+                x,
+                y,
+                f,
+                px,
+                text,
+                Rgba8::new(rgba[0], rgba[1], rgba[2], rgba[3]),
+                max_x,
+            );
+        };
         if self.clock_flyout_open {
             let (year, month, day, hour, min, sec) = live_datetime_parts();
+            let state = ClockCalendarState {
+                today_year: year,
+                today_month: month as u8,
+                today_day: day as u8,
+                view_year: year,
+                view_month: month as u8,
+                selected_day: None,
+                hour: hour as u8,
+                minute: min as u8,
+                second: sec as u8,
+                settings_hovered: false,
+                light_theme: is_light_flyout,
+            };
+            let fw = frame.width as usize;
+            let fh = frame.height as usize;
             let _ = render_clock_calendar_flyout(
-                &mut frame,
-                self.edition,
-                self.width as i32,
+                &mut frame.pixels,
+                fw,
+                fh,
+                flyout_era,
+                self.width as i32 - 8,
                 work_h,
-                year,
-                month,
-                day,
-                hour,
-                min,
-                sec,
-                |s, x, y, px, txt, col, max_x| draw_text_ft(s, x, y, ui_font, px, txt, col, max_x),
+                &state,
+                Some(&mut draw_flyout_text),
             );
         }
         if self.volume_flyout_open {
+            let state = VolumeFlyoutState {
+                volume: self.volume_pct,
+                muted: self.volume_muted,
+                light_theme: is_light_flyout,
+                ..VolumeFlyoutState::default()
+            };
+            let fw = frame.width as usize;
+            let fh = frame.height as usize;
+            let vol_r = self.taskbar_volume_rect();
+            let anchor_x = if vol_r.w > 0 { vol_r.right() + 24 } else { self.width as i32 - 8 };
             let _ = render_volume_flyout(
-                &mut frame,
-                self.edition,
-                self.width as i32,
+                &mut frame.pixels,
+                fw,
+                fh,
+                flyout_era,
+                anchor_x,
                 work_h,
-                self.volume_pct,
-                self.volume_muted,
-                |s, x, y, px, txt, col, max_x| draw_text_ft(s, x, y, ui_font, px, txt, col, max_x),
+                &state,
+                Some(&mut draw_flyout_text),
+            );
+        }
+        if self.network_flyout_open {
+            let state = NetworkFlyoutState {
+                light_theme: is_light_flyout,
+                ..NetworkFlyoutState::default()
+            };
+            let fw = frame.width as usize;
+            let fh = frame.height as usize;
+            let net_r = self.taskbar_network_rect();
+            let anchor_x = if net_r.w > 0 { net_r.right() + 48 } else { self.width as i32 - 8 };
+            let _ = render_network_flyout(
+                &mut frame.pixels,
+                fw,
+                fh,
+                flyout_era,
+                anchor_x,
+                work_h,
+                &state,
+                Some(&mut draw_flyout_text),
+            );
+        }
+        if self.tray_overflow_open {
+            let state = TrayOverflowState {
+                light_theme: is_light_flyout,
+                ..TrayOverflowState::default()
+            };
+            let fw = frame.width as usize;
+            let fh = frame.height as usize;
+            let chev_r = self.taskbar_chevron_rect();
+            let chev_cx = if chev_r.w > 0 {
+                chev_r.x + chev_r.w / 2
+            } else {
+                self.width as i32 - 168
+            };
+            let _ = render_tray_overflow_flyout(
+                &mut frame.pixels,
+                fw,
+                fh,
+                flyout_era,
+                chev_cx,
+                work_h,
+                &state,
+                Some(&mut draw_flyout_text),
             );
         }
         self.draw_popup_menu(&mut frame);
@@ -10884,7 +11840,9 @@ impl Engine for NativeWinEngine {
                 |s, x, y, px, txt, col, max_x| draw_text_ft(s, x, y, ui_font, px, txt, col, max_x),
             );
         }
-        self.draw_cursor(&mut frame);
+        if !self.host_cursor_active {
+            self.draw_cursor(&mut frame);
+        }
 
         let pixel_count = (self.width as usize) * (self.height as usize);
         out.clear();
@@ -10899,6 +11857,8 @@ impl Engine for NativeWinEngine {
             && self.popup_menu.is_none()
             && !self.clock_flyout_open
             && !self.volume_flyout_open
+            && !self.network_flyout_open
+            && !self.tray_overflow_open
             && !self.alt_tab_active
         {
             if let Some(ref atlas) = self.captured_atlas {
@@ -11315,29 +12275,86 @@ fn blit_loaded_sprite_to_surface(surf: &mut Surface, sp: &LoadedSprite, dst_x: i
 }
 
 fn blit_sprite_scaled(surf: &mut Surface, sp: &RgbaSprite, dx: i32, dy: i32, dw: u32, dh: u32) {
-    let resized;
-    let src = if sp.width == dw && sp.height == dh {
-        sp
-    } else {
-        resized = sp.resize_bilinear(dw, dh);
-        &resized
-    };
-    for sy in 0..src.height as i32 {
+    if dw == 0 || dh == 0 || sp.width == 0 || sp.height == 0 {
+        return;
+    }
+    // Exact 1:1 unresampled pixel copy when source and destination dimensions match.
+    if sp.width == dw && sp.height == dh {
+        for sy in 0..sp.height as i32 {
+            let py = dy + sy;
+            if py < 0 || py >= surf.height as i32 {
+                continue;
+            }
+            for sx in 0..sp.width as i32 {
+                let px = dx + sx;
+                if px < 0 || px >= surf.width as i32 {
+                    continue;
+                }
+                let o = ((sy as u32 * sp.width + sx as u32) * 4) as usize;
+                let a = sp.pixels[o + 3];
+                if a == 0 {
+                    continue;
+                }
+                let c = Rgba8::new(sp.pixels[o], sp.pixels[o + 1], sp.pixels[o + 2], a);
+                if a == 255 {
+                    surf.set_pixel(px, py, c);
+                } else {
+                    surf.blend_pixel(px, py, c);
+                }
+            }
+        }
+        return;
+    }
+
+    // Use crisp nearest-neighbor for small UI/Explorer/desktop/taskbar icons so 1px icon
+    // outlines and pixel-art edges stay razor-sharp without bilinear blur.
+    if dw <= 48 && dh <= 48 && sp.width <= 64 && sp.height <= 64 {
+        for y in 0..dh as i32 {
+            let py = dy + y;
+            if py < 0 || py >= surf.height as i32 {
+                continue;
+            }
+            let src_y = ((y as u64 * sp.height as u64) / dh as u64).min(sp.height as u64 - 1) as u32;
+            let row_off = (src_y * sp.width) as usize;
+            for x in 0..dw as i32 {
+                let px = dx + x;
+                if px < 0 || px >= surf.width as i32 {
+                    continue;
+                }
+                let src_x = ((x as u64 * sp.width as u64) / dw as u64).min(sp.width as u64 - 1) as u32;
+                let o = (row_off + src_x as usize) * 4;
+                let a = sp.pixels[o + 3];
+                if a == 0 {
+                    continue;
+                }
+                let c = Rgba8::new(sp.pixels[o], sp.pixels[o + 1], sp.pixels[o + 2], a);
+                if a == 255 {
+                    surf.set_pixel(px, py, c);
+                } else {
+                    surf.blend_pixel(px, py, c);
+                }
+            }
+        }
+        return;
+    }
+
+    let resized = sp.resize_bilinear(dw, dh);
+    for sy in 0..resized.height as i32 {
         let py = dy + sy;
         if py < 0 || py >= surf.height as i32 {
             continue;
         }
-        for sx in 0..src.width as i32 {
+        for sx in 0..resized.width as i32 {
             let px = dx + sx;
             if px < 0 || px >= surf.width as i32 {
                 continue;
             }
-            let o = ((sy as u32 * src.width + sx as u32) * 4) as usize;
-            let a = src.pixels[o + 3];
+            let o = ((sy as u32 * resized.width + sx as u32) * 4) as usize;
+            let a = resized.pixels[o + 3];
             if a == 0 {
                 continue;
             }
-            let c = Rgba8::new(src.pixels[o], src.pixels[o + 1], src.pixels[o + 2], a);
+            let c = Rgba8::new(resized.pixels[o], resized.pixels[o + 1], resized.pixels[o + 2], a);
             if a == 255 {
                 surf.set_pixel(px, py, c);
             } else {
@@ -11515,6 +12532,272 @@ fn fill_rounded_hgrad_aa(
     }
 }
 
+/// Cached real Windows XP Luna Blue theme sprites loaded directly from the NT 5.1
+/// `shell/themes/themedir/luna/blue/` `.bmp` files (with clean fallback to `luna_exact` when absent).
+struct RealXpLunaSprites {
+    start_button: Option<RgbaSprite>,
+    start_button_flag: Option<RgbaSprite>,
+    frame_caption: Option<RgbaSprite>,
+    frame_left: Option<RgbaSprite>,
+    frame_right: Option<RgbaSprite>,
+    frame_bottom: Option<RgbaSprite>,
+    caption_button: Option<RgbaSprite>,
+    close_button: Option<RgbaSprite>,
+    minimize_glyph: Option<RgbaSprite>,
+    maximize_glyph: Option<RgbaSprite>,
+    restore_glyph: Option<RgbaSprite>,
+    close_glyph: Option<RgbaSprite>,
+    taskbar_bg: Option<RgbaSprite>,
+    taskbar_tray: Option<RgbaSprite>,
+    taskband_button: Option<RgbaSprite>,
+    start_user_panel: Option<RgbaSprite>,
+    start_logoff_bg: Option<RgbaSprite>,
+    start_user_tile_bg: Option<RgbaSprite>,
+    start_user_tile_outline: Option<RgbaSprite>,
+    start_more_prog_arrow: Option<RgbaSprite>,
+    start_more_prog_arrow_hot: Option<RgbaSprite>,
+    start_mfu_bg: Option<RgbaSprite>,
+    start_places_bg: Option<RgbaSprite>,
+    normal_group_head: Option<RgbaSprite>,
+    normal_group_collapse: Option<RgbaSprite>,
+}
+
+const NT51_LUNA_BLUE_DIR: &str = "/home/dev/src/NT5.1/Source/XPSP1/NT/shell/themes/themedir/luna/blue";
+
+/// Zero-dependency decoder for uncompressed 8-bit palettized, 24-bit BGR, and 32-bit BGRA Windows BMPs.
+/// Converts `colorkey` (typically `#FF00FF` magenta or `#FF0000` red per `blue.ini`) to `alpha = 0`
+/// for 8-bit and 24-bit bitmaps, while preserving straight alpha channels on 32-bit bitmaps.
+fn decode_windows_bmp_rgba(bytes: &[u8], colorkey: Option<(u8, u8, u8)>) -> Option<RgbaSprite> {
+    if bytes.len() < 54 || &bytes[0..2] != b"BM" {
+        return None;
+    }
+    let px_off = u32::from_le_bytes(bytes[10..14].try_into().ok()?) as usize;
+    let dib_size = u32::from_le_bytes(bytes[14..18].try_into().ok()?) as usize;
+    let width = i32::from_le_bytes(bytes[18..22].try_into().ok()?);
+    let height = i32::from_le_bytes(bytes[22..26].try_into().ok()?);
+    let bpp = u16::from_le_bytes(bytes[28..30].try_into().ok()?);
+    let compression = u32::from_le_bytes(bytes[30..34].try_into().ok()?);
+    let clr_used = u32::from_le_bytes(bytes[46..50].try_into().ok()?) as usize;
+    if width <= 0 || height == 0 || compression != 0 || px_off >= bytes.len() {
+        return None;
+    }
+    let w = width as u32;
+    let h = height.unsigned_abs();
+    let top_down = height < 0;
+    let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+
+    match bpp {
+        32 => {
+            let stride = (w as usize) * 4;
+            if px_off + stride * (h as usize) > bytes.len() {
+                return None;
+            }
+            for y in 0..h as usize {
+                let src_y = if top_down { y } else { (h as usize) - 1 - y };
+                let row = &bytes[px_off + src_y * stride..px_off + (src_y + 1) * stride];
+                let dst_row = &mut pixels[y * stride..(y + 1) * stride];
+                for x in 0..w as usize {
+                    let s = x * 4;
+                    dst_row[s] = row[s + 2];
+                    dst_row[s + 1] = row[s + 1];
+                    dst_row[s + 2] = row[s];
+                    dst_row[s + 3] = row[s + 3];
+                }
+            }
+        }
+        24 => {
+            let stride = ((w as usize) * 3 + 3) & !3;
+            if px_off + stride * (h as usize) > bytes.len() {
+                return None;
+            }
+            for y in 0..h as usize {
+                let src_y = if top_down { y } else { (h as usize) - 1 - y };
+                let row = &bytes[px_off + src_y * stride..px_off + (src_y + 1) * stride];
+                let dst_row = &mut pixels[y * (w as usize) * 4..(y + 1) * (w as usize) * 4];
+                for x in 0..w as usize {
+                    let b = row[x * 3];
+                    let g = row[x * 3 + 1];
+                    let r = row[x * 3 + 2];
+                    let a = if colorkey == Some((r, g, b)) { 0 } else { 255 };
+                    let d = x * 4;
+                    dst_row[d] = r;
+                    dst_row[d + 1] = g;
+                    dst_row[d + 2] = b;
+                    dst_row[d + 3] = a;
+                }
+            }
+        }
+        8 => {
+            let pal_off = 14 + dib_size;
+            let ncolors = if clr_used > 0 { clr_used.min(256) } else { 256 };
+            if pal_off + ncolors * 4 > bytes.len() {
+                return None;
+            }
+            let stride = ((w as usize) + 3) & !3;
+            if px_off + stride * (h as usize) > bytes.len() {
+                return None;
+            }
+            for y in 0..h as usize {
+                let src_y = if top_down { y } else { (h as usize) - 1 - y };
+                let row = &bytes[px_off + src_y * stride..px_off + (src_y + 1) * stride];
+                let dst_row = &mut pixels[y * (w as usize) * 4..(y + 1) * (w as usize) * 4];
+                for x in 0..w as usize {
+                    let idx = (row[x] as usize).min(ncolors.saturating_sub(1));
+                    let po = pal_off + idx * 4;
+                    let b = bytes[po];
+                    let g = bytes[po + 1];
+                    let r = bytes[po + 2];
+                    let a = if colorkey == Some((r, g, b)) { 0 } else { 255 };
+                    let d = x * 4;
+                    dst_row[d] = r;
+                    dst_row[d + 1] = g;
+                    dst_row[d + 2] = b;
+                    dst_row[d + 3] = a;
+                }
+            }
+        }
+        _ => return None,
+    }
+
+    Some(RgbaSprite { width: w, height: h, pixels })
+}
+
+fn load_luna_bmp(dir: &std::path::Path, filename: &str, colorkey: Option<(u8, u8, u8)>) -> Option<RgbaSprite> {
+    let bytes = std::fs::read(dir.join(filename)).ok()?;
+    decode_windows_bmp_rgba(&bytes, colorkey)
+}
+
+fn real_xp_luna_sprites() -> Option<&'static RealXpLunaSprites> {
+    static CACHE: OnceLock<Option<RealXpLunaSprites>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let dir = std::path::Path::new(NT51_LUNA_BLUE_DIR);
+            if !dir.is_dir() {
+                return None;
+            }
+            let magenta = Some((255, 0, 255));
+            let red = Some((255, 0, 0));
+            let sprites = RealXpLunaSprites {
+                start_button: load_luna_bmp(dir, "startbutton.bmp", magenta),
+                start_button_flag: load_luna_bmp(dir, "startbuttonflag.bmp", None),
+                frame_caption: load_luna_bmp(dir, "framecaption.bmp", magenta),
+                frame_left: load_luna_bmp(dir, "frameleft.bmp", None),
+                frame_right: load_luna_bmp(dir, "frameright.bmp", None),
+                frame_bottom: load_luna_bmp(dir, "framebottom.bmp", None),
+                caption_button: load_luna_bmp(dir, "captionbutton.bmp", None),
+                close_button: load_luna_bmp(dir, "closebutton.bmp", None),
+                minimize_glyph: load_luna_bmp(dir, "minimizeglyph.bmp", magenta),
+                maximize_glyph: load_luna_bmp(dir, "maximizeglyph.bmp", magenta),
+                restore_glyph: load_luna_bmp(dir, "restoreglyph.bmp", magenta),
+                close_glyph: load_luna_bmp(dir, "closeglyph.bmp", None),
+                taskbar_bg: load_luna_bmp(dir, "taskbarbackground.bmp", None),
+                taskbar_tray: load_luna_bmp(dir, "taskbartray.bmp", red),
+                taskband_button: load_luna_bmp(dir, "taskbandbutton.bmp", magenta),
+                start_user_panel: load_luna_bmp(dir, "startuserpanel.bmp", magenta),
+                start_logoff_bg: load_luna_bmp(dir, "startpanellogoffbackground.bmp", None),
+                start_user_tile_bg: load_luna_bmp(dir, "usertilebackground.bmp", None),
+                start_user_tile_outline: load_luna_bmp(dir, "startpanelusertileoutline.bmp", magenta),
+                start_more_prog_arrow: load_luna_bmp(dir, "startpanelmoreprogarrow.bmp", None),
+                start_more_prog_arrow_hot: load_luna_bmp(dir, "startpanelmoreprogarrowhot.bmp", None),
+                start_mfu_bg: load_luna_bmp(dir, "startpanelmfubackground.bmp", None),
+                start_places_bg: load_luna_bmp(dir, "startpanelplacesbackground.bmp", None),
+                normal_group_head: load_luna_bmp(dir, "normalgrouphead.bmp", magenta),
+                normal_group_collapse: load_luna_bmp(dir, "normalgroupcollapse.bmp", magenta),
+            };
+            if sprites.start_button.is_some() || sprites.frame_caption.is_some() {
+                Some(sprites)
+            } else {
+                None
+            }
+        })
+        .as_ref()
+}
+
+/// Blits a single vertical frame `frame_idx` out of `total_frames` using uxtheme 9-slice
+/// sizing margins `(left, right, top, bottom)` so rounded corners stay crisp 1:1 while
+/// the center stretches smoothly.
+#[allow(clippy::too_many_arguments)]
+fn blit_sprite_strip_9slice(
+    surf: &mut Surface,
+    sp: &RgbaSprite,
+    frame_idx: u32,
+    total_frames: u32,
+    margins: (u32, u32, u32, u32),
+    dst: DwmRect,
+) {
+    if sp.width == 0 || sp.height == 0 || total_frames == 0 || dst.w <= 0 || dst.h <= 0 {
+        return;
+    }
+    let frame_h = (sp.height / total_frames).max(1);
+    let clamped_idx = frame_idx.min(total_frames - 1);
+    let src_y0 = clamped_idx * frame_h;
+    let sw = sp.width;
+    let dw = dst.w as u32;
+    let dh = dst.h as u32;
+
+    let (mut ml, mut mr, mut mt, mut mb) = margins;
+    if ml + mr > sw {
+        ml = (ml * sw) / (ml + mr).max(1);
+        mr = sw.saturating_sub(ml);
+    }
+    if ml + mr > dw {
+        ml = (ml * dw) / (ml + mr).max(1);
+        mr = dw.saturating_sub(ml);
+    }
+    if mt + mb > frame_h {
+        mt = (mt * frame_h) / (mt + mb).max(1);
+        mb = frame_h.saturating_sub(mt);
+    }
+    if mt + mb > dh {
+        mt = (mt * dh) / (mt + mb).max(1);
+        mb = dh.saturating_sub(mt);
+    }
+
+    let src_mid_w = sw.saturating_sub(ml + mr);
+    let dst_mid_w = dw.saturating_sub(ml + mr);
+    let src_mid_h = frame_h.saturating_sub(mt + mb);
+    let dst_mid_h = dh.saturating_sub(mt + mb);
+
+    let clamped = dst.clamp_to_bounds(surf.width, surf.height);
+    for py in clamped.y..clamped.bottom() {
+        let dy = (py - dst.y) as u32;
+        let fy = if dy < mt {
+            dy
+        } else if dy >= dh - mb {
+            frame_h - (dh - dy)
+        } else if src_mid_h > 0 && dst_mid_h > 0 {
+            mt + ((dy - mt) * src_mid_h) / dst_mid_h
+        } else {
+            mt.min(frame_h - 1)
+        };
+        let sy = src_y0 + fy.min(frame_h - 1);
+        for px in clamped.x..clamped.right() {
+            let dx = (px - dst.x) as u32;
+            let sx = if dx < ml {
+                dx
+            } else if dx >= dw - mr {
+                sw - (dw - dx)
+            } else if src_mid_w > 0 && dst_mid_w > 0 {
+                ml + ((dx - ml) * src_mid_w) / dst_mid_w
+            } else {
+                ml.min(sw - 1)
+            }
+            .min(sw - 1);
+            let off = ((sy * sw + sx) * 4) as usize;
+            if off + 3 < sp.pixels.len() {
+                let a = sp.pixels[off + 3];
+                if a > 0 {
+                    surf.blend_pixel(
+                        px,
+                        py,
+                        Rgba8::new(sp.pixels[off], sp.pixels[off + 1], sp.pixels[off + 2], a),
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Blits a single vertical frame `frame_idx` out of `total_frames` from a Windows msstyles sprite strip.
 fn blit_sprite_strip_frame(surf: &mut Surface, sp: &RgbaSprite, frame_idx: u32, total_frames: u32, dst: DwmRect) {
     if sp.width == 0 || sp.height == 0 || total_frames == 0 || dst.w <= 0 || dst.h <= 0 {
@@ -11615,8 +12898,10 @@ fn draw_xp_luna_button(
     draw_text_ft(surf, tx, r.y + (r.h - 12) / 2, font, px, label, Rgba8::new(0, 0, 0, 255), r.right() - 2);
 }
 
-/// Draw Windows 7 `DrawThemeTextEx` `DTT_GLOWSIZE = 12` radial white title halo
-/// behind crisp Segoe UI `#000000` (active) / `#202020` (inactive) caption text.
+/// Draw Windows 7 Aero title glow using real `STREAM 971` Part 55 `title_text_glow`
+/// (falling back to Wave 252's C1-continuous elliptical Gaussian cloud) behind crisp
+/// Segoe UI `#000000` (active) / `#202020` (inactive) caption text.
+#[allow(clippy::too_many_arguments)]
 fn draw_win7_caption_halo_and_text(
     surf: &mut Surface,
     text_x: i32,
@@ -11626,6 +12911,7 @@ fn draw_win7_caption_halo_and_text(
     max_x: i32,
     title: &str,
     active: bool,
+    title_text_glow: Option<&RgbaSprite>,
 ) {
     if title.is_empty() || text_x >= max_x {
         return;
@@ -11637,7 +12923,6 @@ fn draw_win7_caption_halo_and_text(
         return;
     }
     let text_h = 12;
-    let glow_r = WIN7_DTT_GLOWSIZE;
     let caption_clip = DwmRect::new(
         bounds.x + 2,
         bounds.y + 2,
@@ -11645,51 +12930,20 @@ fn draw_win7_caption_halo_and_text(
         (caption_height - 3).max(0),
     )
     .clamp_to_bounds(surf.width, surf.height);
-    let halo_rect = DwmRect::new(
-        text_x - glow_r,
-        text_y - glow_r,
-        text_w + glow_r * 2,
-        text_h + glow_r * 2,
-    )
-    .intersect(caption_clip);
 
-    let peak_halo = if active { 0.72f32 } else { 0.48f32 };
-    let inv_r = 1.0 / (glow_r as f32);
-    let cx_min = text_x as f32;
-    let cx_max = (text_x + text_w - 1) as f32;
-    let cy_min = (text_y + 1) as f32;
-    let cy_max = (text_y + text_h - 2) as f32;
-
-    for y in halo_rect.y..halo_rect.bottom() {
-        let py = y as f32;
-        let dy = if py < cy_min {
-            cy_min - py
-        } else if py > cy_max {
-            py - cy_max
-        } else {
-            0.0
-        };
-        for x in halo_rect.x..halo_rect.right() {
-            let px = x as f32;
-            let dx = if px < cx_min {
-                cx_min - px
-            } else if px > cx_max {
-                px - cx_max
-            } else {
-                0.0
-            };
-            let dist = dx.hypot(dy);
-            if dist >= glow_r as f32 {
-                continue;
-            }
-            let norm = dist * inv_r;
-            let falloff = (-3.2 * norm * norm).exp();
-            let alpha = (peak_halo * falloff * 255.0 + 0.5) as u8;
-            if alpha > 0 {
-                surf.blend_pixel(x, y, Rgba8::new(255, 255, 255, alpha));
-            }
-        }
-    }
+    let glow_slice = title_text_glow.map(|sp| (sp.pixels.as_slice(), sp.width, sp.height));
+    draw_win7_title_glow_clipped(
+        &mut surf.pixels,
+        surf.width,
+        surf.height,
+        text_x,
+        text_y,
+        text_w,
+        text_h,
+        active,
+        glow_slice,
+        caption_clip,
+    );
 
     let text_col = if active {
         Rgba8::new(0, 0, 0, 255)
@@ -11734,22 +12988,66 @@ fn sprite_dominant_color(sp: Option<&RgbaSprite>, fallback: Rgba8) -> Rgba8 {
     )
 }
 
+/// Smooth multi-ring Gaussian diffused DWM drop shadow (tight contact ring + wide
+/// softly offset penumbra with C1-continuous taper so zero rectangular banding appears).
 fn draw_drop_shadow(surf: &mut Surface, r: DwmRect, radius: f32, spread: i32, max_alpha: u8) {
-    let shadow_rect = DwmRect::new(r.x - spread, r.y - spread / 2 + 3, r.w + spread * 2, r.h + spread + 4);
+    if spread <= 0 || max_alpha == 0 || r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    let y_ofs = (spread / 4).clamp(2, 5);
+    let shadow_rect = DwmRect::new(
+        r.x - spread,
+        r.y - spread + y_ofs / 2,
+        r.w + spread * 2,
+        r.h + spread * 2 + y_ofs,
+    );
     let clamped = shadow_rect.clamp_to_bounds(surf.width, surf.height);
-    let inv_s = 1.0 / (spread.max(1) as f32);
+    let spread_f = spread as f32;
+    let inv_s = 1.0 / spread_f;
+    let inv_2s_tight = 1.0 / (2.0 * (spread_f * 0.17).powi(2));
+    let inv_2s_wide = 1.0 / (2.0 * (spread_f * 0.44).powi(2));
+    let max_a = max_alpha as f32;
+
     for py in clamped.y..clamped.bottom() {
         for px in clamped.x..clamped.right() {
             if px >= r.x + 2 && px < r.right() - 2 && py >= r.y + 2 && py < r.bottom() - 2 {
                 continue;
             }
-            let d = rounded_rect_sdf(px as f32 + 0.5, (py - 3) as f32 + 0.5, r, radius, radius, radius, radius);
-            if d > 0.0 && d < spread as f32 {
-                let falloff = (1.0 - d * inv_s).powi(2);
-                let a = (falloff * max_alpha as f32).round() as u8;
-                if a > 0 {
-                    surf.blend_pixel(px, py, Rgba8::new(0, 0, 0, a));
-                }
+            let d_tight = rounded_rect_sdf(
+                px as f32 + 0.5,
+                (py - 1) as f32 + 0.5,
+                r,
+                radius,
+                radius,
+                radius,
+                radius,
+            );
+            let d_wide = rounded_rect_sdf(
+                px as f32 + 0.5,
+                (py - y_ofs) as f32 + 0.5,
+                r,
+                radius,
+                radius,
+                radius,
+                radius,
+            );
+            if d_wide >= spread_f && d_tight >= spread_f {
+                continue;
+            }
+            let mut sum = 0.0f32;
+            if d_tight > 0.0 && d_tight < spread_f {
+                let u = d_tight * inv_s;
+                let taper = (1.0 - u * u * u * u).max(0.0);
+                sum += 0.30 * (-d_tight * d_tight * inv_2s_tight).exp() * taper;
+            }
+            if d_wide > 0.0 && d_wide < spread_f {
+                let u = d_wide * inv_s;
+                let taper = (1.0 - u * u * u * u).max(0.0);
+                sum += 0.70 * (-d_wide * d_wide * inv_2s_wide).exp() * taper;
+            }
+            let a = (sum * max_a + 0.5).clamp(0.0, 255.0) as u8;
+            if a > 0 {
+                surf.blend_pixel(px, py, Rgba8::new(0, 0, 0, a));
             }
         }
     }
@@ -11833,17 +13131,29 @@ fn draw_xp_caption_btn(
             (1.00, Rgba8::new(16, 70, 184, 255)),
         ]
     };
-    fill_rounded_multistop_vgrad_aa(surf, r, 3.0, 3.0, 3.0, 3.0, &stops);
+    // Clean dark blue/red outer rounded border + crisp 1px #FFFFFF inner bevel with zero cut-off corners.
+    let outer_border = if is_close {
+        if active {
+            Rgba8::new(152, 32, 10, 255)
+        } else {
+            Rgba8::new(164, 96, 82, 255)
+        }
+    } else if active {
+        Rgba8::new(0, 56, 152, 255)
+    } else {
+        Rgba8::new(102, 128, 186, 255)
+    };
+    fill_rounded_rect_aa(surf, r, 3.0, 3.0, 3.0, 3.0, outer_border);
+    let inner = DwmRect::new(r.x + 1, r.y + 1, (r.w - 2).max(1), (r.h - 2).max(1));
+    fill_rounded_multistop_vgrad_aa(surf, inner, 2.0, 2.0, 2.0, 2.0, &stops);
     // Glossy upper dome highlight
     if !pressed {
         let dome = DwmRect::new(r.x + 2, r.y + 2, (r.w - 4).max(1), 6);
-        fill_rounded_rect_aa(surf, dome, 2.0, 2.0, 0.0, 0.0, Rgba8::new(255, 255, 255, if active { 64 } else { 36 }));
+        fill_rounded_rect_aa(surf, dome, 1.5, 1.5, 0.0, 0.0, Rgba8::new(255, 255, 255, if active { 68 } else { 36 }));
     }
-    // Crisp 1px white inner border + subtle dark bottom bevel
-    let white_a = if active { 235 } else { 180 };
-    stroke_rounded_rect_aa(surf, r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(255, 255, 255, white_a));
-    let bot_bevel = if is_close { Rgba8::new(124, 24, 10, 140) } else { Rgba8::new(0, 44, 132, 140) };
-    surf.fill_rect(DwmRect::new(r.x + 2, r.bottom() - 2, (r.w - 4).max(1), 1), bot_bevel);
+    // Crisp 1px #FFFFFF inner bevel inside the dark outer border
+    let white_a = if active { 235 } else { 175 };
+    stroke_rounded_rect_aa(surf, inner, 2.0, 2.0, 2.0, 2.0, Rgba8::new(255, 255, 255, white_a));
     let glyph_r = if pressed { DwmRect::new(r.x + 1, r.y + 1, r.w, r.h) } else { r };
     draw_caption_glyph(surf, glyph_r, kind, Rgba8::new(255, 255, 255, if active { 255 } else { 220 }));
 }
@@ -12113,39 +13423,105 @@ fn draw_win11_logo_aa(surf: &mut Surface, x: i32, y: i32, size: i32) {
     }
 }
 
-/// Crisp anti-aliased waving 4-color Windows XP flag for the Luna Start button.
-fn draw_xp_waving_flag_aa(surf: &mut Surface, x: i32, y: i32, size: i32) {
-    let sf = size as f32;
-    let colors = [
-        Rgba8::new(242, 80, 34, 255),  // red-orange
-        Rgba8::new(127, 186, 0, 255),  // green
-        Rgba8::new(0, 164, 239, 255),  // blue
-        Rgba8::new(255, 185, 0, 255),  // yellow
+/// Crisp 4x4 supersampled waving 4-color Windows XP flag (red `#F25022`, green `#7FBA00`,
+/// blue `#00A4EF`, yellow `#FFB900`) with 3D cloth wave shading and subtle drop shadow.
+fn draw_xp_waving_flag_rect_aa(surf: &mut Surface, r: DwmRect) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    let colors: [[f32; 3]; 4] = [
+        [242.0, 80.0, 34.0],  // #F25022 red-orange
+        [127.0, 186.0, 0.0],  // #7FBA00 green
+        [0.0, 164.0, 239.0],  // #00A4EF blue
+        [255.0, 185.0, 0.0],  // #FFB900 yellow
     ];
-    for py in 0..size {
-        for px in 0..size {
-            let u = (px as f32 + 0.5) / sf;
-            let wave = (u * std::f32::consts::PI * 2.0 - 0.5).sin() * 0.08;
-            let v = (py as f32 + 0.5) / sf + wave;
-            if !(0.08..=0.92).contains(&v) || !(0.06..=0.94).contains(&u) {
-                continue;
+    let wf = r.w as f32;
+    let hf = r.h as f32;
+    let sample_flag = |u: f32, v: f32| -> Option<[f32; 3]> {
+        // Authentic XP flag forward tilt + smooth S-curve vertical wave
+        let tilt_u = u - (v - 0.5) * 0.14;
+        let phase = tilt_u * std::f32::consts::PI * 1.85 - 0.35;
+        let wave_v = v + phase.sin() * 0.095;
+        if !(0.05..=0.95).contains(&tilt_u) || !(0.07..=0.93).contains(&wave_v) {
+            return None;
+        }
+        // Clean cross gap between the 4 waving panes
+        if (tilt_u - 0.50).abs() < 0.052 || (wave_v - 0.50).abs() < 0.056 {
+            return None;
+        }
+        let idx = (if tilt_u > 0.50 { 1 } else { 0 }) + (if wave_v > 0.50 { 2 } else { 0 });
+        let base = colors[idx];
+        // 3D cloth wave lighting: bright specular ridge on the wave slope + soft trough
+        let slope = phase.cos();
+        let shade = (0.94 + 0.14 * slope + 0.08 * (1.0 - wave_v)).clamp(0.76, 1.16);
+        let spec = (slope.max(0.0).powi(3) * 34.0).min(38.0);
+        Some([
+            (base[0] * shade + spec).min(255.0),
+            (base[1] * shade + spec).min(255.0),
+            (base[2] * shade + spec).min(255.0),
+        ])
+    };
+
+    // Pass 1: subtle (1, 1) dark green drop shadow so the flag lifts off the green Start pill
+    for py in 0..=r.h {
+        for px in 0..=r.w {
+            let mut hits = 0u32;
+            for sy in 0..4 {
+                let v = (py as f32 - 1.0 + (sy as f32 + 0.5) * 0.25) / hf;
+                for sx in 0..4 {
+                    let u = (px as f32 - 1.0 + (sx as f32 + 0.5) * 0.25) / wf;
+                    if sample_flag(u, v).is_some() {
+                        hits += 1;
+                    }
+                }
             }
-            if (u - 0.50).abs() < 0.055 || (v - 0.50).abs() < 0.055 {
-                continue;
+            if hits > 0 {
+                let a = ((hits as f32 / 16.0) * 135.0 + 0.5) as u8;
+                surf.blend_pixel(r.x + px, r.y + py, Rgba8::new(10, 44, 10, a));
             }
-            let idx = (if u > 0.50 { 1 } else { 0 }) + (if v > 0.50 { 2 } else { 0 });
-            let c = colors[idx];
-            // Subtle glossy highlight on upper-left of each pane
-            let shade = 0.88 + 0.12 * (1.0 - (v - 0.5).abs());
-            let out = Rgba8::new(
-                (c.r as f32 * shade).min(255.0) as u8,
-                (c.g as f32 * shade).min(255.0) as u8,
-                (c.b as f32 * shade).min(255.0) as u8,
-                255,
-            );
-            surf.blend_pixel(x + px, y + py, out);
         }
     }
+
+    // Pass 2: 4x4 supersampled vibrant 4-color waving flag
+    for py in 0..r.h {
+        for px in 0..r.w {
+            let mut r_acc = 0.0f32;
+            let mut g_acc = 0.0f32;
+            let mut b_acc = 0.0f32;
+            let mut hits = 0u32;
+            for sy in 0..4 {
+                let v = (py as f32 + (sy as f32 + 0.5) * 0.25) / hf;
+                for sx in 0..4 {
+                    let u = (px as f32 + (sx as f32 + 0.5) * 0.25) / wf;
+                    if let Some(rgb) = sample_flag(u, v) {
+                        r_acc += rgb[0];
+                        g_acc += rgb[1];
+                        b_acc += rgb[2];
+                        hits += 1;
+                    }
+                }
+            }
+            if hits > 0 {
+                let inv = 1.0 / hits as f32;
+                let a = ((hits as f32 / 16.0) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                surf.blend_pixel(
+                    r.x + px,
+                    r.y + py,
+                    Rgba8::new(
+                        (r_acc * inv + 0.5) as u8,
+                        (g_acc * inv + 0.5) as u8,
+                        (b_acc * inv + 0.5) as u8,
+                        a,
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// Crisp anti-aliased waving 4-color Windows XP flag for square icon slots.
+fn draw_xp_waving_flag_aa(surf: &mut Surface, x: i32, y: i32, size: i32) {
+    draw_xp_waving_flag_rect_aa(surf, DwmRect::new(x, y, size, size));
 }
 
 fn fill_rect_alpha(surf: &mut Surface, r: DwmRect, col: Rgba8) {
@@ -12218,7 +13594,7 @@ fn draw_classic_edge_raised(surf: &mut Surface, r: DwmRect, face: Rgba8, outer_f
     let white = Rgba8::new(255, 255, 255, 255);
     let light = Rgba8::new(223, 223, 223, 255);
     let shadow = Rgba8::new(128, 128, 128, 255);
-    let dkshadow = Rgba8::new(64, 64, 64, 255);
+    let dkshadow = Rgba8::new(0, 0, 0, 255);
     let outer_tl = if outer_frame { face } else { white };
     let inner_tl = if outer_frame { white } else { light };
     // Outer 1px
@@ -12249,7 +13625,7 @@ fn draw_classic_edge_sunken(surf: &mut Surface, r: DwmRect, face: Rgba8) {
     }
     let white = Rgba8::new(255, 255, 255, 255);
     let shadow = Rgba8::new(128, 128, 128, 255);
-    let dkshadow = Rgba8::new(64, 64, 64, 255);
+    let dkshadow = Rgba8::new(0, 0, 0, 255);
     // Outer 1px: dark shadow top-left, white bottom-right
     for x in r.x..r.right() {
         surf.set_pixel(x, r.y, dkshadow);
@@ -12486,6 +13862,7 @@ struct NavTreeEntry {
     depth: u8,
     section: Option<&'static str>,
     is_header: bool,
+    has_children: bool,
     pinned: bool,
 }
 
@@ -12597,6 +13974,7 @@ fn nav_tree_entries(edition: WindowsEdition) -> Vec<NavTreeEntry> {
                 depth: row.depth,
                 section: current_sec,
                 is_header: row.depth == 0 && row.has_children,
+                has_children: row.has_children,
                 pinned: row.pinned,
                 label: row.label,
             });
@@ -12617,6 +13995,7 @@ fn nav_tree_entries(edition: WindowsEdition) -> Vec<NavTreeEntry> {
             depth: row.depth,
             section: current_sec,
             is_header: row.depth == 0 && row.has_children,
+            has_children: row.has_children,
             pinned: row.pinned,
             label: row.label,
         });
@@ -12702,6 +14081,17 @@ fn explorer_content_entries(loc: ExplorerLocation, edition: WindowsEdition, user
             WindowsEdition::Win7 | WindowsEdition::WinVista => vec![
                 ExplorerEntry { label: "Local Disk (C:)".into(), sublabel: "38.4 GB free of 64.0 GB".into(), icon: ExplorerEntryIcon::SystemDrive, cpl_icon_key: None, group: "Hard Disk Drives (1)", target_loc: Some(ExplorerLocation::DriveC), target_app: None, capacity_pct: Some(0.40), type_str: "Local Disk", size_str: "64.0 GB" },
                 ExplorerEntry { label: "DVD RW Drive (D:)".into(), sublabel: "CD-ROM".into(), icon: ExplorerEntryIcon::CdDrive, cpl_icon_key: None, group: "Devices with Removable Storage (1)", target_loc: None, target_app: None, capacity_pct: None, type_str: "CD Drive", size_str: "" },
+            ],
+            WindowsEdition::Win31
+            | WindowsEdition::Win95
+            | WindowsEdition::Win98
+            | WindowsEdition::WinMe
+            | WindowsEdition::WinNt4
+            | WindowsEdition::Win2000 => vec![
+                ExplorerEntry { label: "3½ Floppy (A:)".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Floppy, cpl_icon_key: None, group: "", target_loc: None, target_app: None, capacity_pct: None, type_str: "3½-Inch Floppy Disk", size_str: "1.44 MB" },
+                ExplorerEntry { label: "Local Disk (C:)".into(), sublabel: "".into(), icon: ExplorerEntryIcon::HardDisk, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::DriveC), target_app: None, capacity_pct: None, type_str: "Local Disk", size_str: "64.0 GB" },
+                ExplorerEntry { label: "CD Drive (D:)".into(), sublabel: "".into(), icon: ExplorerEntryIcon::CdDrive, cpl_icon_key: None, group: "", target_loc: None, target_app: None, capacity_pct: None, type_str: "CD Drive", size_str: "" },
+                ExplorerEntry { label: "Control Panel".into(), sublabel: "".into(), icon: ExplorerEntryIcon::ControlPanel, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::ControlPanel), target_app: None, capacity_pct: None, type_str: "System Folder", size_str: "" },
             ],
             _ => vec![
                 ExplorerEntry { label: "Shared Documents".into(), sublabel: "File Folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Files Stored on This Computer", target_loc: Some(ExplorerLocation::UsersDir), target_app: None, capacity_pct: None, type_str: "File Folder", size_str: "" },
@@ -12818,7 +14208,12 @@ fn explorer_content_entries(loc: ExplorerLocation, edition: WindowsEdition, user
     }
 }
 
-fn layout_explorer_entries(content: DwmRect, exp: &ExplorerState, entries: &[ExplorerEntry]) -> Vec<DwmRect> {
+fn layout_explorer_entries(
+    content: DwmRect,
+    exp: &ExplorerState,
+    entries: &[ExplorerEntry],
+    edition: WindowsEdition,
+) -> Vec<DwmRect> {
     if exp.view_mode == ExplorerViewMode::Details && exp.location != ExplorerLocation::Computer && exp.location != ExplorerLocation::ControlPanel {
         return entries
             .iter()
@@ -12826,8 +14221,10 @@ fn layout_explorer_entries(content: DwmRect, exp: &ExplorerState, entries: &[Exp
             .map(|(i, _)| DwmRect::new(content.x + 8, content.y + 30 + (i as i32) * 24, (content.w - 16).max(60), 22))
             .collect();
     }
-    if exp.location == ExplorerLocation::ControlPanel && entries.first().is_some_and(|e| e.cpl_icon_key.is_some()) {
-        // Classic / XP Control Panel compact icon grid (7-column style at 800x600 / 5-6 columns in Explorer pane)
+    if is_classic_edition(edition)
+        || (exp.location == ExplorerLocation::ControlPanel && entries.first().is_some_and(|e| e.cpl_icon_key.is_some()))
+    {
+        // Classic Windows 95/98/ME/NT4/2000 Large Icons grid + XP Control Panel icon grid (32x32 centered icon + label below)
         let cell_w = 88;
         let cell_h = 72;
         let cols = ((content.w - 16) / cell_w).max(1) as usize;
@@ -13895,5 +15292,147 @@ mod tests {
             eng.mouse_abs(eng.width as i32 - 5, ty + 20, 0);
             assert!(eng.windows.iter().any(|w| w.id == exp_id && !w.minimized), "Second Show Desktop click must restore windows");
         }
+    }
+
+    #[test]
+    fn wave251_classic_aliased_fonts_and_per_edition_explorer_parity() {
+        // 1. Strict era-locked fonts: Classic editions MUST use 1-bit aliased Classic* fonts (never Segoe UI).
+        for ed in [
+            WindowsEdition::Win31,
+            WindowsEdition::Win95,
+            WindowsEdition::Win98,
+            WindowsEdition::WinMe,
+            WindowsEdition::WinNt4,
+            WindowsEdition::Win2000,
+        ] {
+            let reg = edition_ui_regular(ed);
+            let bold = edition_ui_bold(ed);
+            assert!(reg.is_aliased(), "{ed:?} regular font must be 1-bit aliased");
+            assert!(bold.is_aliased(), "{ed:?} bold font must be 1-bit aliased");
+            assert_eq!(edition_ui_px(ed), 11.0, "{ed:?} UI size must be 11px (8pt @ 96 DPI)");
+            if let Some(p) = resolve_font_path(reg) {
+                let s = p.to_string_lossy().to_ascii_lowercase();
+                assert!(!s.contains("segoe"), "{ed:?} must NEVER resolve to Segoe UI, got {s}");
+            }
+        }
+        assert_eq!(edition_ui_regular(WindowsEdition::WinXp), FontStyle::TahomaRegular);
+        assert_eq!(edition_ui_px(WindowsEdition::WinXp), 11.0);
+        assert_eq!(edition_ui_regular(WindowsEdition::Win7), FontStyle::UiRegular);
+        assert_eq!(edition_ui_regular(WindowsEdition::Win10), FontStyle::UiRegular);
+        assert_eq!(edition_ui_regular(WindowsEdition::Win11), FontStyle::UiRegular);
+
+        // 2. Classic My Computer must be a plain 4-object Large Icons grid with ZERO XP group headers.
+        for ed in [WindowsEdition::Win95, WindowsEdition::Win98, WindowsEdition::Win2000] {
+            let entries = explorer_content_entries(ExplorerLocation::Computer, ed, "User");
+            assert_eq!(entries.len(), 4, "{ed:?} My Computer must have 4 classic objects");
+            assert!(
+                entries.iter().all(|e| e.group.is_empty()),
+                "{ed:?} My Computer must not have XP group headers"
+            );
+            assert_eq!(entries[0].label, "3½ Floppy (A:)");
+            assert_eq!(entries[1].label, "Local Disk (C:)");
+            assert_eq!(entries[2].label, "CD Drive (D:)");
+            assert_eq!(entries[3].label, "Control Panel");
+        }
+
+        // 3. WinXP My Computer must retain XP grouped views (Files Stored on This Computer / Hard Disk Drives).
+        let xp_entries = explorer_content_entries(ExplorerLocation::Computer, WindowsEdition::WinXp, "User");
+        assert!(xp_entries.iter().any(|e| e.group == "Files Stored on This Computer"));
+        assert!(xp_entries.iter().any(|e| e.group == "Hard Disk Drives"));
+        assert!(xp_entries.iter().any(|e| e.group == "Devices with Removable Storage"));
+
+        // 4. Render Explorer frames for Win2000, Win98, and WinXP and verify distinct edition output.
+        for (ed, out_path) in [
+            (WindowsEdition::Win2000, "/tmp/win2k-v4.png"),
+            (WindowsEdition::Win98, "/tmp/win98-v4.png"),
+            (WindowsEdition::WinXp, "/tmp/winxp-v4.png"),
+        ] {
+            let mut eng = NativeWinEngine::new(ed);
+            let _ = eng.open_explorer_at(ExplorerLocation::Computer);
+            let mut px = Vec::new();
+            let (w, h) = eng.render(&mut px);
+            assert_eq!((w, h), (DEFAULT_WIDTH, DEFAULT_HEIGHT));
+            assert_eq!(px.len(), (w * h) as usize);
+            save_rgba_u32_png(out_path, w, h, &px);
+        }
+    }
+
+    #[test]
+    fn wave266_real_xp_luna_sprites_and_explorer_go_button() {
+        // 1. Verify RealXpLunaSprites loads real NT 5.1 Luna Blue BMPs when present on disk.
+        if std::path::Path::new(NT51_LUNA_BLUE_DIR).is_dir() {
+            let lr = real_xp_luna_sprites().expect("RealXpLunaSprites must load from NT5.1 luna/blue");
+            let sb = lr.start_button.as_ref().expect("startbutton.bmp");
+            assert_eq!((sb.width, sb.height), (99, 99));
+            let sbf = lr.start_button_flag.as_ref().expect("startbuttonflag.bmp");
+            assert_eq!((sbf.width, sbf.height), (24, 18));
+            let fc = lr.frame_caption.as_ref().expect("framecaption.bmp");
+            assert_eq!((fc.width, fc.height), (66, 58));
+            assert!(lr.caption_button.is_some());
+            assert!(lr.close_button.is_some());
+            assert!(lr.minimize_glyph.is_some());
+            assert!(lr.maximize_glyph.is_some());
+            assert!(lr.restore_glyph.is_some());
+            assert!(lr.close_glyph.is_some());
+            assert!(lr.taskbar_bg.is_some());
+            assert!(lr.taskbar_tray.is_some());
+            assert!(lr.taskband_button.is_some());
+            assert!(lr.start_user_panel.is_some());
+            assert!(lr.start_logoff_bg.is_some());
+            assert!(lr.start_more_prog_arrow.is_some());
+            // Verify magenta transparency key on startbutton.bmp bottom-right corner
+            let br_off = (((sb.height - 1) * sb.width + (sb.width - 1)) * 4) as usize;
+            assert_eq!(sb.pixels[br_off + 3], 0, "startbutton.bmp #FF00FF must decode to alpha=0");
+            // Verify red transparency key on taskbartray.bmp top-left corner
+            let tray = lr.taskbar_tray.as_ref().unwrap();
+            assert_eq!(tray.pixels[3], 0, "taskbartray.bmp #FF0000 must decode to alpha=0");
+        }
+
+        // 2. Render WinXP with My Computer Explorer (positioned cleanly beside Start Menu) + Start Menu open.
+        let mut eng = NativeWinEngine::new(WindowsEdition::WinXp);
+        // Disable captured atlas replay if any so the real Luna BMP sprites are rendered directly.
+        eng.captured_atlas = None;
+        let exp_id = eng.open_explorer_at(ExplorerLocation::Computer);
+        if let Some(w) = eng.windows.iter_mut().find(|w| w.id == exp_id) {
+            w.bounds = DwmRect::new(404, 48, 592, 460);
+        }
+        // Verify the flat XP Explorer Go button sits on #ECE9D8 (not a green pill behind the "Go" text).
+        let mut px_no_menu = Vec::new();
+        let (w, h) = eng.render(&mut px_no_menu);
+        assert_eq!((w, h), (DEFAULT_WIDTH, DEFAULT_HEIGHT));
+        let exp_bounds = eng.windows.iter().find(|w| w.id == exp_id).unwrap().bounds;
+        let (_, _, _, client, _) = eng.window_layout(exp_bounds);
+        let addr_box_right = client.x + 60 + (client.w - 118).max(80);
+        let go_r = DwmRect::new(addr_box_right + 5, client.y + 61, 46, 22);
+        // Right side behind "Go" text (top-right corner of go_r) must be flat #ECE9D8, not green!
+        let sample_x = (go_r.right() - 2) as usize;
+        let sample_y = (go_r.y + 1) as usize;
+        let p = px_no_menu[sample_y * (w as usize) + sample_x];
+        let (r, g, b) = ((p & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, ((p >> 16) & 0xFF) as u8);
+        assert!(
+            r > 220 && g > 220 && b > 200,
+            "XP Go button background must be flat #ECE9D8, got RGB=({r},{g},{b})"
+        );
+        // Left 20x20 icon inside go_r must be green!
+        let gx = (go_r.x + 4) as usize;
+        let gy = (go_r.y + 4) as usize;
+        let gp = px_no_menu[gy * (w as usize) + gx];
+        let (gr, gg, gb) = ((gp & 0xFF) as u8, ((gp >> 8) & 0xFF) as u8, ((gp >> 16) & 0xFF) as u8);
+        assert!(
+            gg > gr + 30 && gg > gb + 30,
+            "XP Go 20x20 icon must be green, got RGB=({gr},{gg},{gb})"
+        );
+
+        // Open Start Menu so /tmp/winxp-v6-real-luna.png shows desktop + Explorer + Start Menu + Taskbar!
+        let sb_rect = eng.start_button_rect();
+        eng.mouse_abs(sb_rect.x + 20, sb_rect.y + 12, 1);
+        eng.mouse_abs(sb_rect.x + 20, sb_rect.y + 12, 0);
+        assert!(eng.is_start_menu_open(), "Clicking XP Start button must open Start Menu");
+        // Move cursor away from Start button flag so the real flag + "start" text are unobstructed in the PNG.
+        eng.mouse_abs(240, 180, 0);
+
+        let mut px = Vec::new();
+        let (w, h) = eng.render(&mut px);
+        save_rgba_u32_png("/tmp/winxp-v6-real-luna.png", w, h, &px);
     }
 }

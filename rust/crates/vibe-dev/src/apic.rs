@@ -26,6 +26,8 @@ pub const LOCAL_APIC_BASE: u64 = 0xFEE0_0000;
 pub const LOCAL_APIC_SIZE: u64 = 0x1000;
 pub const IO_APIC_BASE: u64 = 0xFEC0_0000;
 pub const IO_APIC_SIZE: u64 = 0x1000;
+/// Maximum number of virtual CPUs supported by the xAPIC/MADT topology.
+pub const MAX_APIC_CPUS: u32 = 64;
 
 pub const APIC_DELIVERY_FIXED: u8 = 0;
 pub const APIC_DELIVERY_LOWEST: u8 = 1;
@@ -44,6 +46,7 @@ const TIMER_DIVISORS: [u32; 8] = [2, 4, 8, 16, 32, 64, 128, 1];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ipi {
 	pub dest: u8,
+	pub dest_mode: u8,
 	pub delivery_mode: u8,
 	pub vector: u8,
 	pub shorthand: u8,
@@ -166,6 +169,19 @@ impl LocalApic {
 
 	pub fn is_enabled(&self) -> bool {
 		self.svr & 0x100 != 0
+	}
+
+	/// Matches a logical destination byte against this APIC's LDR/DFR (Flat or Cluster model).
+	#[inline]
+	pub fn matches_logical(&self, dest: u8) -> bool {
+		let logical_id = (self.ldr >> 24) as u8;
+		if (self.dfr >> 28) == 0 {
+			// Cluster model: upper nibble is cluster ID, lower nibble is logical APIC bitmask.
+			(logical_id >> 4) == (dest >> 4) && ((logical_id & 0x0F) & (dest & 0x0F)) != 0
+		} else {
+			// Flat model (default DFR 0xFFFFFFFF): 8-bit logical destination bitmask.
+			(logical_id & dest) != 0
+		}
 	}
 
 	pub fn timer_divisor(&self) -> u32 {
@@ -370,12 +386,13 @@ impl LocalApic {
 				self.icr_lo = v & !(1 << 12);
 				let vector = (v & 0xFF) as u8;
 				let mode = ((v >> 8) & 7) as u8;
+				let dest_mode = ((v >> 11) & 1) as u8;
 				let shorthand = ((v >> 18) & 3) as u8;
 				let dest = ((self.icr_hi >> 24) & 0xFF) as u8;
 				// INIT level de-assert carries no IPI
 				let deassert = mode == APIC_DELIVERY_INIT && (v >> 14) & 3 == 2;
 				if !deassert {
-					self.ipis.push(Ipi { dest, delivery_mode: mode, vector, shorthand });
+					self.ipis.push(Ipi { dest, dest_mode, delivery_mode: mode, vector, shorthand });
 				}
 			}
 			0x310 => self.icr_hi = v & 0xFF00_0000,
@@ -524,7 +541,7 @@ pub struct IoApic {
 
 impl IoApic {
 	pub fn new(id: u32) -> IoApic {
-		IoApic { io_apic_id: id & 0xF, reg_sel: 0, redir_lo: [0x10000; IOAPIC_ENTRIES], redir_hi: [0; IOAPIC_ENTRIES], irq_line_state: 0, remote_irr: 0, delivered: Vec::new() }
+		IoApic { io_apic_id: id & 0xFF, reg_sel: 0, redir_lo: [0x10000; IOAPIC_ENTRIES], redir_hi: [0; IOAPIC_ENTRIES], irq_line_state: 0, remote_irr: 0, delivered: Vec::new() }
 	}
 
 	pub fn reset(&mut self) {
@@ -607,7 +624,7 @@ impl IoApic {
 
 	fn read_indirect(&self, sel: u32) -> u32 {
 		match sel {
-			0x00 | 0x02 => (self.io_apic_id & 0xF) << 24,
+			0x00 | 0x02 => (self.io_apic_id & 0xFF) << 24,
 			// version 0x11, 24 redirection entries
 			0x01 => 0x0017_0011,
 			0x10..=0x3F => {
@@ -628,7 +645,7 @@ impl IoApic {
 
 	fn write_indirect(&mut self, sel: u32, v: u32) {
 		if sel == 0 {
-			self.io_apic_id = (v >> 24) & 0xF;
+			self.io_apic_id = (v >> 24) & 0xFF;
 			return;
 		}
 		if !(0x10..=0x3F).contains(&sel) {
@@ -708,7 +725,7 @@ impl IoApic {
 	}
 
 	pub fn import(&mut self, v: &Value) {
-		self.io_apic_id = u32_of(v, "ioApicId", 0) & 0xF;
+		self.io_apic_id = u32_of(v, "ioApicId", 0) & 0xFF;
 		self.reg_sel = u32_of(v, "regSel", 0) & 0xFF;
 		for i in 0..IOAPIC_ENTRIES {
 			self.redir_lo[i] = v["redirLo"][i].as_u64().map(|x| x as u32).unwrap_or(0x10000);

@@ -2,6 +2,7 @@
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../types';
 import { fetchCachedSnapshotBytes, prefetchSnapshot } from './vibeDosBridge';
 import { VibeRustSession } from './vibeRustEngine';
+import { VibeNativeWinSession, isNativeWinPreset } from './vibeNativeWinSession';
 import { createPerfOverlay, type PerfOverlay } from './perfOverlay';
 import { listLiveWin32Processes } from '../win32ProcessRegistry';
 import { prefetchSelectedVm } from './vmBootPrefetch';
@@ -47,7 +48,6 @@ import {
 	defaultEnable3d,
 	defaultGraphicsController,
 	is3dCapableController,
-	isVibeNativeHost,
 	vibeBoxStore,
 	vibeDosDisplayEngineInfo,
 	type PortForwardRule,
@@ -59,7 +59,7 @@ import { connectedVmIds } from './network';
 import { powerOffVmRuntime, saveVmStateAndClose, sendVmAcpiShutdown } from './runtime';
 import { runningSessions } from './session';
 import { openVmSettings } from './settings';
-import { openNewVmWizard, vbIconEl, vbIconHtml, vbIconUrl, vbOsIconFile, vbStateIconFile } from './wizard';
+import { openNewVmWizard, vbIconEl, vbIconHtml, vbIconUrl, vbStateIconFile, vbVmIconEl } from './wizard';
 import {
 	VBOX_WINDOW_ICON,
 	ChildDialogTracker,
@@ -203,7 +203,7 @@ export function resolveWinlogonFastDesktopTarget(vm: VmConfig): WinlogonFastDesk
 			kind: 'explorer',
 			winlogonEra: 'win7',
 			explorerProfile: 'win7',
-			icon: getWindowsEraIcon('win7', 'start-flag'),
+			icon: getWindowsEraIcon('win7', 'computer'),
 			label: 'Windows 7',
 		};
 	}
@@ -212,7 +212,7 @@ export function resolveWinlogonFastDesktopTarget(vm: VmConfig): WinlogonFastDesk
 			kind: 'explorer',
 			winlogonEra: 'win81',
 			explorerProfile: 'win81',
-			icon: getWindowsEraIcon('win81', 'start-flag'),
+			icon: getWindowsEraIcon('win81', 'computer'),
 			label: 'Windows 8.1',
 		};
 	}
@@ -221,7 +221,7 @@ export function resolveWinlogonFastDesktopTarget(vm: VmConfig): WinlogonFastDesk
 			kind: 'explorer',
 			winlogonEra: 'win10',
 			explorerProfile: 'win10',
-			icon: getWindowsEraIcon('win10', 'start-flag'),
+			icon: getWindowsEraIcon('win10', 'computer'),
 			label: 'Windows 10',
 		};
 	}
@@ -230,7 +230,7 @@ export function resolveWinlogonFastDesktopTarget(vm: VmConfig): WinlogonFastDesk
 			kind: 'explorer',
 			winlogonEra: 'win11',
 			explorerProfile: 'win11',
-			icon: getWindowsEraIcon('win11', 'start-flag'),
+			icon: getWindowsEraIcon('win11', 'computer'),
 			label: 'Windows 11',
 		};
 	}
@@ -668,6 +668,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 		const vm = vibeBoxStore.getVm(vmId);
 		if (
 			vm &&
+			!isNativeWinPreset(vm) &&
 			!opts?.cold &&
 			!opts?.headless &&
 			!opts?.fullVm &&
@@ -1963,7 +1964,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 						const iconSpan = document.createElement('span');
 						iconSpan.className = 'vibebox-vm-icon';
-						iconSpan.appendChild(vbIconEl(vbOsIconFile(vm.osFamily, vm.id), 32));
+						iconSpan.appendChild(vbVmIconEl(vm, 32));
 
 						const meta = document.createElement('div');
 						meta.className = 'vibebox-vm-meta';
@@ -1971,12 +1972,6 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						const nameEl = document.createElement('div');
 						nameEl.className = 'vibebox-vm-name';
 						nameEl.textContent = cleanVmDisplayName(vm.name);
-						const engineInfo = vibeDosDisplayEngineInfo();
-						const badge = document.createElement('span');
-						badge.className = 'vibebox-engine-badge vibebox-engine-rust';
-						badge.textContent = engineInfo.badge;
-						badge.title = `Engine: ${engineInfo.label}`;
-						nameEl.append(' ', badge);
 
 						const stateEl = document.createElement('div');
 						stateEl.className = 'vibebox-vm-state';
@@ -2201,22 +2196,14 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					hda: 'Hard Disk',
 				};
 				const engineInfo = vibeDosDisplayEngineInfo();
-				const nativeHost = isVibeNativeHost();
 				const cpuCount = Math.max(1, vm.cpuCount ?? 2);
 				const coreWord = cpuCount === 1 ? 'core' : 'cores';
-				const engineLabel = `${engineInfo.label} (${cpuCount} ${coreWord}, ${engineInfo.runtimeDesc}${cpuCount > 1 ? ' SMP' : ''})`;
 				leftCol.appendChild(
 					makeDetailsCard(vm, 'system', 'System', 'chipset_24px.png', 'system', [
-						['Engine:', engineInfo.label],
 						['Base Memory:', `${vm.memoryMb} MB`],
-						[
-							'Processors:',
-							nativeHost
-								? `${cpuCount} (${cpuCount > 1 ? 'Rust Native SMP Threads' : 'Rust Native Thread'})`
-								: `${cpuCount} (${cpuCount > 1 ? 'Rust WASM SMP Workers' : 'Rust WASM Worker'})`,
-						],
+						['Processors:', `${cpuCount} ${coreWord}`],
 						['Boot Order:', vm.bootOrder.map((b) => bootNames[b]).join(', ')],
-						['Acceleration:', `${engineLabel}${vm.acpi ? ', ACPI' : ''}${vm.fastBoot ? ', Fast Boot' : ''}`],
+						['Acceleration:', `${engineInfo.label}${vm.acpi ? ', ACPI' : ''}${vm.fastBoot ? ', Fast Boot' : ''}`],
 					])
 				);
 
@@ -2609,6 +2596,35 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						const stateText = s.paused ? 'Paused' : s.running ? 'Running' : 'Stopped';
 
 						const engineInfo = vibeDosDisplayEngineInfo();
+						if (liveSession instanceof VibeNativeWinSession) {
+							return {
+								hostFps: s.paused ? 0 : liveSession.getHostFps(),
+								guestFrames: liveSession.getPaintedFrames(),
+								instructions: 0,
+								net: {
+									framesFromGuest: 0,
+									framesToGuest: 0,
+									bytesFromGuest: 0,
+									bytesToGuest: 0,
+									tcpActive: 0,
+									relayLatencyMs: 0,
+								},
+								vmName: cleanVmDisplayName(vm.name),
+								engineLabel: engineInfo.label,
+								stateLabel: stateText,
+								paused: s.paused,
+								uptimeMs: s.uptimeMs,
+								guestRamMb: s.memoryMb,
+								vramMb: vm.vgaMemoryMb,
+								cpuCount: s.cpuCount ?? vm.cpuCount ?? 1,
+								gpuBackend: 'vibe-win DWM',
+								diskReads: 0,
+								diskWrites: 0,
+								audioActive,
+								resolution,
+								processes,
+							};
+						}
 						if (liveSession instanceof VibeRustSession && liveSession.getActiveEngine() === 'rust') {
 							const renderStats = liveSession.getRenderStats();
 							return {
@@ -2663,7 +2679,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								instructions: liveSession.getInstructionCounter?.() ?? 0,
 								net: legacyCap.getNetCounters(),
 								vmName: cleanVmDisplayName(vm.name),
-								engineLabel: 'vibeDOS (Legacy TS fallback)',
+								engineLabel: engineInfo.label,
 								stateLabel: stateText,
 								paused: s.paused,
 								uptimeMs: s.uptimeMs,
@@ -2699,10 +2715,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					},
 					{
 						vmName: cleanVmDisplayName(vm.name),
-						engineLabel:
-							session instanceof VibeRustSession && session.getActiveEngine() === 'ts'
-								? 'vibeDOS (Legacy TS fallback)'
-								: vibeDosDisplayEngineInfo().label,
+						engineLabel: vibeDosDisplayEngineInfo().label,
 						embedded: true,
 						defaultExpanded: true,
 						defaultTab: 'graphs',
@@ -2749,7 +2762,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				const left = document.createElement('div');
 				left.className = 'vibebox-vm-header-left';
-				const osIc = vbIconEl(vbOsIconFile(vm.osFamily, vm.id), 28);
+				const osIc = vbVmIconEl(vm, 28);
 				const title = document.createElement('div');
 				title.className = 'vibebox-vm-header-title';
 				title.textContent = cleanVmDisplayName(vm.name);

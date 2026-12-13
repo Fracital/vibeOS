@@ -17,11 +17,11 @@ use super::luna_metrics::{
 pub enum LunaPart {
     /// `WP_CAPTION` (window title bar with 6px rounded top corners).
     WpCaption,
-    /// `WP_FRAMELEFT` (3px left window frame border).
+    /// `WP_FRAMELEFT` (4px left window frame border).
     WpFrameLeft,
-    /// `WP_FRAMERIGHT` (3px right window frame border).
+    /// `WP_FRAMERIGHT` (4px right window frame border).
     WpFrameRight,
-    /// `WP_FRAMEBOTTOM` (3px bottom window frame border).
+    /// `WP_FRAMEBOTTOM` (4px bottom window frame border).
     WpFrameBottom,
     /// `WP_CLOSEBUTTON` (21x21 rounded-square close button with `X` glyph).
     WpCloseButton,
@@ -413,7 +413,9 @@ fn gen_wp_caption(m: &LunaThemeMetrics, state: LunaPartState) -> LunaSprite {
             let is_edge = y == 0
                 || x == 0
                 || x == w - 1
-                || (y > 0 && outside_top_rounded_corner(x, y - 1, w, r));
+                || (y > 0 && outside_top_rounded_corner(x, y - 1, w, r))
+                || (x > 0 && outside_top_rounded_corner(x - 1, y, w, r))
+                || (x + 1 < w && outside_top_rounded_corner(x + 1, y, w, r));
             if is_edge {
                 c.set_rgb(x, y, border);
             } else if y == 1 || y == 2 {
@@ -437,7 +439,11 @@ fn gen_wp_caption(m: &LunaThemeMetrics, state: LunaPartState) -> LunaSprite {
 }
 
 fn gen_wp_frame_side(m: &LunaThemeMetrics, part: LunaPart, state: LunaPartState) -> LunaSprite {
-    let w = m.window.border_left;
+    let w = if part == LunaPart::WpFrameLeft {
+        m.window.border_left
+    } else {
+        m.window.border_right
+    };
     let h = 32u32;
     let inactive = matches!(state, LunaPartState::Inactive | LunaPartState::Disabled);
     let outer = if inactive {
@@ -731,30 +737,39 @@ fn gen_start_button(m: &LunaThemeMetrics, state: LunaPartState) -> LunaSprite {
         GradientStop::new(256, sb.bottom_bevel),
     ];
 
+    let outside_start_pill = |px: u32, py: u32| -> bool {
+        if r <= 1 || px < w.saturating_sub(r) {
+            return false;
+        }
+        let rad = r - 1;
+        let dx = px - (w - r);
+        if py < r {
+            let dy = rad - py;
+            dx * dx + dy * dy > rad * rad
+        } else if py >= h.saturating_sub(r) {
+            let dy = py - (h - r);
+            dx * dx + dy * dy > rad * rad
+        } else {
+            false
+        }
+    };
+
     let mut c = Canvas::new(w, h);
     for y in 0..h {
         let t = (y * 256) / (h - 1);
         let row_col = sample_gradient(&stops, t);
         for x in 0..w {
             // Rounded right pill (right top & right bottom corners transparent)
-            if r > 1 && x >= w.saturating_sub(r) {
-                let rad = r - 1;
-                let dx = x - (w - r);
-                if y < r {
-                    let dy = rad - y;
-                    if dx * dx + dy * dy > rad * rad {
-                        continue;
-                    }
-                } else if y >= h.saturating_sub(r) {
-                    let dy = y - (h - r);
-                    if dx * dx + dy * dy > rad * rad {
-                        continue;
-                    }
-                }
+            if outside_start_pill(x, y) {
+                continue;
             }
+            let on_right_curve = x == w - 1
+                || (x + 1 < w && outside_start_pill(x + 1, y))
+                || (y > 0 && outside_start_pill(x, y - 1))
+                || (y + 1 < h && outside_start_pill(x, y + 1));
             let col = if y == 0 {
                 sb.top_specular
-            } else if y == h - 1 {
+            } else if y == h - 1 || on_right_curve {
                 sb.bottom_bevel
             } else {
                 row_col
@@ -839,7 +854,14 @@ fn gen_taskband_button(m: &LunaThemeMetrics, state: LunaPartState) -> LunaSprite
             if outside_all_rounded_corners(x, y, w, h, 3) {
                 continue;
             }
-            let is_border = x == 0 || x == w - 1 || y == 0 || y == h - 1;
+            let is_border = x == 0
+                || x == w - 1
+                || y == 0
+                || y == h - 1
+                || outside_all_rounded_corners(x.saturating_sub(1), y, w, h, 3)
+                || outside_all_rounded_corners(x + 1, y, w, h, 3)
+                || outside_all_rounded_corners(x, y.saturating_sub(1), w, h, 3)
+                || outside_all_rounded_corners(x, y + 1, w, h, 3);
             c.set_rgb(x, y, if is_border { border } else { grad });
         }
     }
@@ -882,7 +904,15 @@ fn gen_push_button(m: &LunaThemeMetrics, state: LunaPartState) -> LunaSprite {
             if outside_all_rounded_corners(x, y, w, h, 3) {
                 continue;
             }
-            if x == 0 || x == w - 1 || y == 0 || y == h - 1 {
+            let is_border = x == 0
+                || x == w - 1
+                || y == 0
+                || y == h - 1
+                || outside_all_rounded_corners(x.saturating_sub(1), y, w, h, 3)
+                || outside_all_rounded_corners(x + 1, y, w, h, 3)
+                || outside_all_rounded_corners(x, y.saturating_sub(1), w, h, 3)
+                || outside_all_rounded_corners(x, y + 1, w, h, 3);
+            if is_border {
                 c.set_rgb(x, y, border);
             } else if let Some(accent) = inner_ring {
                 if x == 1 || x == w - 2 || y == 1 || y == h - 2 {
@@ -1030,7 +1060,13 @@ fn gen_tab_item(m: &LunaThemeMetrics, state: LunaPartState) -> LunaSprite {
             if outside_top_rounded_corner(x, y, w, 3) {
                 continue;
             }
-            if y == 0 || x == 0 || x == w - 1 {
+            let is_border = y == 0
+                || x == 0
+                || x == w - 1
+                || (y > 0 && outside_top_rounded_corner(x, y - 1, w, 3))
+                || (x > 0 && outside_top_rounded_corner(x - 1, y, w, 3))
+                || (x + 1 < w && outside_top_rounded_corner(x + 1, y, w, 3));
+            if is_border {
                 c.set_rgb(x, y, ctrl.tab_border);
             } else if (y == 1 || y == 2) && matches!(state, LunaPartState::Hot) {
                 c.set_rgb(x, y, ctrl.tab_hover_accent);
@@ -1066,7 +1102,15 @@ fn gen_scroll_thumb_vert(m: &LunaThemeMetrics, state: LunaPartState) -> LunaSpri
             if outside_all_rounded_corners(x, y, w, h, 2) {
                 continue;
             }
-            if x == 0 || x == w - 1 || y == 0 || y == h - 1 {
+            let is_border = x == 0
+                || x == w - 1
+                || y == 0
+                || y == h - 1
+                || outside_all_rounded_corners(x.saturating_sub(1), y, w, h, 3)
+                || outside_all_rounded_corners(x + 1, y, w, h, 3)
+                || outside_all_rounded_corners(x, y.saturating_sub(1), w, h, 3)
+                || outside_all_rounded_corners(x, y + 1, w, h, 3);
+            if is_border {
                 c.set_rgb(x, y, border);
             } else {
                 let t = (x * 256) / (w - 1);
@@ -1114,7 +1158,15 @@ fn gen_scroll_arrow(m: &LunaThemeMetrics, state: LunaPartState) -> LunaSprite {
             if outside_all_rounded_corners(x, y, w, h, 2) {
                 continue;
             }
-            if x == 0 || x == w - 1 || y == 0 || y == h - 1 {
+            let is_border = x == 0
+                || x == w - 1
+                || y == 0
+                || y == h - 1
+                || outside_all_rounded_corners(x.saturating_sub(1), y, w, h, 3)
+                || outside_all_rounded_corners(x + 1, y, w, h, 3)
+                || outside_all_rounded_corners(x, y.saturating_sub(1), w, h, 3)
+                || outside_all_rounded_corners(x, y + 1, w, h, 3);
+            if is_border {
                 c.set_rgb(x, y, border);
             } else {
                 c.set_rgb(x, y, grad);

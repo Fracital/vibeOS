@@ -22,15 +22,16 @@ import {
 import {
 	DEFAULT_WISP_RELAY,
 	GRAPHICS_CONTROLLERS,
-	VIBEDOS_ENGINE_LABELS,
+	VIBEDOS_MAX_CPUS,
 	VIBEDOS_MAX_MEMORY_MB,
+	VIBEDOS_MAX_VRAM_MB,
 	VM_GROUPS,
 	createDefaultVms,
 	defaultEnable3d,
 	defaultGraphicsController,
 	generateMac,
+	getHostCpuCount,
 	is3dCapableController,
-	isVibeNativeHost,
 	vibeBoxStore,
 	type GraphicsControllerType,
 	type NetworkAdapterType,
@@ -445,12 +446,8 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	mbPane.setLayout(form);
 
 	draft.engine = 'vibedos';
-	// the engine is chosen per VM and takes effect the next time the VM starts
-	const engineCombo = new QComboBox();
-	engineCombo.addItem(`${VIBEDOS_ENGINE_LABELS.rust} (Rust)`, 'rust');
-	engineCombo.addItem('vibeDOS Native', 'native');
-	engineCombo.setCurrentData(isVibeNativeHost() ? 'native' : 'rust');
-	form.addRow('Engine:', engineCombo);
+	delete draft.vibeDosEngine;
+	draft.unrestrictedResources = draft.unrestrictedResources ?? true;
 
 	const maxMem = VIBEDOS_MAX_MEMORY_MB;
 	const recommendedMem = (() => {
@@ -462,16 +459,19 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 		if (draft.osFamily === 'win11') return 1024;
 		return 256;
 	})();
-	const memOptimalMax = 1024;
-	const memWarningMax = 2048;
+	const memOptimalMax = 16384;
+	const memWarningMax = 32768;
 	const memNote = document.createElement('div');
 	memNote.className = 'vibebox-note';
 	const updateMemNote = (val: number): void => {
-		if (val > memWarningMax) {
-			memNote.textContent = `Warning: ${val} MB exceeds ${memWarningMax} MB of host browser tab RAM and may fail to allocate or slow down the browser (recommended: ${recommendedMem} MB).`;
+		if (draft.unrestrictedResources !== false) {
+			memNote.textContent = `Sparse on-demand RAM enabled (${val} MB configured, up to 64 GB; 4 MiB chunks allocate only when touched). Recommended: ${recommendedMem} MB.`;
+			memNote.style.color = '';
+		} else if (val > memWarningMax) {
+			memNote.textContent = `High guest RAM (${val} MB). Ensure your host system has sufficient free RAM (recommended: ${recommendedMem} MB).`;
 			memNote.style.color = '#d94238';
 		} else if (val > memOptimalMax) {
-			memNote.textContent = `High host browser memory (${val} MB). Ensure your host system has sufficient free RAM (recommended: ${recommendedMem} MB).`;
+			memNote.textContent = `Large guest memory (${val} MB). Ensure your host system has sufficient free RAM (recommended: ${recommendedMem} MB).`;
 			memNote.style.color = '#e69f28';
 		} else if (val < recommendedMem) {
 			memNote.textContent = `Recommended memory size for ${cleanVmDisplayName(draft.osLabel) || 'this OS'} is ${recommendedMem} MB.`;
@@ -487,9 +487,9 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 		step: 4,
 		value: Math.min(maxMem, draft.memoryMb),
 		minLabel: '4 MB',
-		maxLabel: `${maxMem} MB`,
+		maxLabel: `${maxMem} MB (64 GB)`,
 		suffix: 'MB',
-		toolTip: 'Controls the amount of RAM (in megabytes) allocated to the virtual machine.',
+		toolTip: 'Controls the amount of RAM (in megabytes) allocated to the virtual machine. Sparse ChunkedRam allocates 4 MiB blocks on demand.',
 		segments: [
 			{ from: 4, to: memOptimalMax, tone: 'optimal' },
 			{ from: memOptimalMax, to: memWarningMax, tone: 'warning' },
@@ -637,10 +637,22 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	bootMenuCheck.toggled.connect((v) => {
 		draft.bootMenu = v;
 	});
+	const unrestrictedCheck = new QCheckBox(
+		'Unrestricted Host Resources (Full CPU Pool & Sparse RAM/VRAM)',
+		draft.unrestrictedResources !== false
+	);
+	unrestrictedCheck.setToolTip(
+		'Ignores artificial CPU, RAM, and VRAM caps, using the full host CPU pool and on-demand sparse memory.'
+	);
+	unrestrictedCheck.toggled.connect((v) => {
+		draft.unrestrictedResources = v;
+		updateMemNote(Math.min(maxMem, draft.memoryMb));
+	});
 
 	flagsLayout.addWidget(acpiCheck);
 	flagsLayout.addWidget(fastBootCheck);
 	flagsLayout.addWidget(bootMenuCheck);
+	flagsLayout.addWidget(unrestrictedCheck);
 	form.addRow('Extended Features:', flagsWrap);
 
 	tabs.addTab(mbPane, 'Motherboard');
@@ -651,12 +663,12 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const cpuForm = new QFormLayout();
 	cpuPane.setLayout(cpuForm);
 
-	const hostCores = Math.max(1, typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 8);
-	const maxCpus = Math.max(32, hostCores);
+	const hostCores = getHostCpuCount();
+	const maxCpus = Math.min(VIBEDOS_MAX_CPUS, Math.max(VIBEDOS_MAX_CPUS, Math.max(32, hostCores)));
 	const defaultCpuCount = Math.min(maxCpus, 2);
 
 	const cpuOptimalEnd = Math.max(1, Math.min(maxCpus - 2, hostCores));
-	const cpuWarningEnd = Math.max(cpuOptimalEnd + 1, Math.min(maxCpus - 1, Math.max(hostCores * 2, 16)));
+	const cpuWarningEnd = Math.max(cpuOptimalEnd + 1, Math.min(maxCpus - 1, Math.max(hostCores * 2, 32)));
 	const initialCpus = Math.max(1, Math.min(maxCpus, draft.cpuCount ?? defaultCpuCount));
 	draft.cpuCount = initialCpus;
 	const cpuSlider = createColorScaleSliderRow({
@@ -666,7 +678,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 		value: initialCpus,
 		minLabel: '1 CPU',
 		maxLabel: `${maxCpus} CPUs`,
-		toolTip: 'Controls the number of virtual CPUs in the virtual machine. You need hardware virtualization support on your host system to use more than one virtual CPU.',
+		toolTip: 'Controls the number of virtual CPUs in the virtual machine (up to 64 vCPUs; host workers multiplex runnable vCPUs across available host cores).',
 		segments: [
 			{ from: 1, to: cpuOptimalEnd, tone: 'optimal' },
 			{ from: cpuOptimalEnd, to: cpuWarningEnd, tone: 'warning' },
@@ -676,7 +688,28 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 			draft.cpuCount = val;
 		},
 	});
-	cpuForm.addRow('Processor(s):', cpuSlider.element);
+	const cpuRowWrap = document.createElement('div');
+	cpuRowWrap.style.display = 'flex';
+	cpuRowWrap.style.flexDirection = 'column';
+	cpuRowWrap.style.gap = '4px';
+	cpuRowWrap.style.width = '100%';
+	const cpuHostBar = document.createElement('div');
+	cpuHostBar.style.display = 'flex';
+	cpuHostBar.style.alignItems = 'center';
+	cpuHostBar.style.justifyContent = 'space-between';
+	cpuHostBar.style.gap = '8px';
+	const cpuHostNote = document.createElement('span');
+	cpuHostNote.className = 'vibebox-note';
+	cpuHostNote.textContent = `Host OS CPU pool: ${hostCores} logical CPUs (max ${maxCpus} vCPUs).`;
+	const matchHostBtn = new QPushButton(`Match Host CPUs (${hostCores})`);
+	matchHostBtn.setToolTip(`Set virtual CPUs to match the host OS pool (${hostCores} CPUs).`);
+	matchHostBtn.clicked.connect(() => {
+		draft.cpuCount = hostCores;
+		cpuSlider.setValue(hostCores);
+	});
+	cpuHostBar.append(cpuHostNote, matchHostBtn.element);
+	cpuRowWrap.append(cpuSlider.element, cpuHostBar);
+	cpuForm.addRow('Processor(s):', cpuRowWrap);
 
 	const initialCap = Math.max(1, Math.min(100, draft.cpuExecutionCap ?? 100));
 	draft.cpuExecutionCap = initialCap;
@@ -752,26 +785,9 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	accelStatusLabel.setWordWrap(true);
 	accelForm.addRow('Acceleration State:', accelStatusLabel);
 
-	const showEngine = (mode: 'rust' | 'native'): void => {
-		if (mode === 'native') {
-			accelBackendLabel.setText('vibeDOS Native (vibe-dev on vibe-cpu, 100% Native Rust)');
-			accelStatusLabel.setText(
-				'Active: vibe-cpu native 64-bit Rust engine with multi-threaded tile rendering and full guest RAM support'
-			);
-			jitCheck.setChecked(true);
-			return;
-		}
-		accelBackendLabel.setText('vibeDOS RS (vibe-dev on vibe-cpu, Rust WASM32)');
-		accelStatusLabel.setText(
-			'Active: vibe-cpu Rust engine in WebAssembly Worker with parallel tile rendering'
-		);
-		jitCheck.setChecked(false);
-	};
-	showEngine(isVibeNativeHost() ? 'native' : 'rust');
-	engineCombo.currentDataChanged.connect((val) => {
-		delete draft.vibeDosEngine;
-		showEngine(val === 'native' ? 'native' : 'rust');
-	});
+	accelBackendLabel.setText('vibeDOS Native');
+	accelStatusLabel.setText('Active: vibeDOS Native runtime');
+	jitCheck.setChecked(true);
 
 	tabs.addTab(accelPane, 'Acceleration');
 
@@ -788,9 +804,9 @@ function buildDisplayPage(draft: VmConfig): HTMLElement {
 	const form = new QFormLayout();
 	screenPane.setLayout(form);
 
-	const maxVram = 128;
-	const vramOptimalMax = Math.max(4, Math.round(maxVram * 0.75));
-	const vramWarningMax = Math.max(vramOptimalMax, Math.round(maxVram * 0.9));
+	const maxVram = VIBEDOS_MAX_VRAM_MB;
+	const vramOptimalMax = 2048;
+	const vramWarningMax = 4096;
 	const initialVram = Math.max(2, Math.min(maxVram, draft.vramMb ?? draft.vgaMemoryMb ?? 8));
 	draft.vgaMemoryMb = initialVram;
 	draft.vramMb = initialVram;
@@ -800,9 +816,9 @@ function buildDisplayPage(draft: VmConfig): HTMLElement {
 		step: 1,
 		value: initialVram,
 		minLabel: '2 MB',
-		maxLabel: `${maxVram} MB`,
+		maxLabel: `${maxVram} MB (8 GB)`,
 		suffix: 'MB',
-		toolTip: 'Controls the amount of video memory (VRAM) allocated to the virtual graphics adapter.',
+		toolTip: 'Controls the amount of video memory (VRAM) allocated to the virtual graphics adapter (sparse on-demand up to 8 GB).',
 		segments: [
 			{ from: 2, to: vramOptimalMax, tone: 'optimal' },
 			{ from: vramOptimalMax, to: vramWarningMax, tone: 'warning' },
@@ -813,7 +829,16 @@ function buildDisplayPage(draft: VmConfig): HTMLElement {
 			draft.vramMb = val;
 		},
 	});
-	form.addRow('Video Memory:', vramControl.element);
+	const vramWrap = document.createElement('div');
+	vramWrap.style.display = 'flex';
+	vramWrap.style.flexDirection = 'column';
+	vramWrap.style.gap = '4px';
+	vramWrap.style.width = '100%';
+	const vramNote = document.createElement('div');
+	vramNote.className = 'vibebox-note';
+	vramNote.textContent = `Sparse on-demand VRAM up to ${maxVram} MB (8 GB); memory allocates only when touched.`;
+	vramWrap.append(vramControl.element, vramNote);
+	form.addRow('Video Memory:', vramWrap);
 
 	const monSpin = new QSpinBox(1, 1, 1);
 	monSpin.setEnabled(false);

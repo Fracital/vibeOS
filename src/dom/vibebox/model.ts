@@ -16,13 +16,13 @@ export function isVibeNativeHost(): boolean {
 }
 
 export const VIBEDOS_ENGINE_LABELS: Record<VibeDosEngine, string> = {
-	ts: 'vibeDOS (Legacy TS)',
-	rust: 'vibeDOS RS',
+	ts: 'vibeDOS Native',
+	rust: 'vibeDOS Native',
 };
 
 export const VIBEDOS_ENGINE_BADGES: Record<VibeDosEngine, string> = {
-	ts: 'RS',
-	rust: 'RS',
+	ts: '',
+	rust: '',
 };
 
 export function vibeDosEngineOf(_vm?: Pick<VmConfig, 'vibeDosEngine'>): VibeDosEngine {
@@ -30,17 +30,10 @@ export function vibeDosEngineOf(_vm?: Pick<VmConfig, 'vibeDosEngine'>): VibeDosE
 }
 
 export function vibeDosDisplayEngineInfo(): { badge: string; label: string; runtimeDesc: string } {
-	if (isVibeNativeHost()) {
-		return {
-			badge: 'Native',
-			label: 'vibeDOS Native',
-			runtimeDesc: 'vibe-cpu Native Rust',
-		};
-	}
 	return {
-		badge: 'RS',
-		label: 'vibeDOS RS',
-		runtimeDesc: 'vibe-cpu WASM32',
+		badge: '',
+		label: 'vibeDOS Native',
+		runtimeDesc: 'vibe-win / vibe-cpu',
 	};
 }
 
@@ -231,6 +224,7 @@ export interface VmConfig {
 	cpuExecutionCap?: number;
 	paeNx?: boolean;
 	nestedVirt?: boolean;
+	unrestrictedResources?: boolean;
 	memoryMb: number;
 	vgaMemoryMb: number;
 	vramMb?: number;
@@ -282,7 +276,17 @@ export const VIBEDOS_NET_TOOLS_SLOT: VmStorageSlot = {
 	url: '/vibedos-extras/vibeos-net-tools.img',
 	size: 2_621_440,
 };
-export const VIBEDOS_MAX_MEMORY_MB = 3584;
+export const VIBEDOS_MAX_MEMORY_MB = 65536;
+export const VIBEDOS_MAX_CPUS = 64;
+export const VIBEDOS_MAX_VRAM_MB = 8192;
+
+export function getHostCpuCount(): number {
+	const hw =
+		typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
+			? Math.floor(navigator.hardwareConcurrency)
+			: 16;
+	return Math.max(1, Math.min(VIBEDOS_MAX_CPUS, hw || 16));
+}
 const STORAGE_KEY = 'vibebox.v1';
 const edgeImageUrl = (name: string): string => `https://pages.eli.gift/vibedos/images/${name}`;
 const edgeExtentUrl = (osId: string): string =>
@@ -1421,6 +1425,7 @@ export function createDefaultVms(): VmConfig[] {
 		description: seed.description,
 		engine,
 		cpuCount: Math.max(2, seed.cpuCount ?? 2),
+		unrestrictedResources: true,
 		memoryMb: seed.memoryMb ?? 128,
 		vgaMemoryMb,
 		vramMb: vgaMemoryMb,
@@ -1646,7 +1651,9 @@ export class VibeBoxStore {
 	private normalizeVm(vm: VmConfig): VmConfig {
 		const copy = cloneVmConfig(vm);
 		copy.engine = 'vibedos';
-		copy.cpuCount = Math.max(2, Math.floor(copy.cpuCount ?? 2));
+		copy.unrestrictedResources = copy.unrestrictedResources ?? true;
+		copy.cpuCount = Math.max(1, Math.min(VIBEDOS_MAX_CPUS, Math.floor(copy.cpuCount ?? 2)));
+		copy.memoryMb = Math.max(4, Math.min(VIBEDOS_MAX_MEMORY_MB, Math.round(copy.memoryMb || 128)));
 		// Rust (vibeDOS RS / vibeDOS Native) is unconditionally the default engine;
 		// clear any legacy persisted 'ts' override during normalization.
 		delete copy.vibeDosEngine;
@@ -1666,12 +1673,17 @@ export class VibeBoxStore {
 			});
 		}
 		if (copy.serialPorts.length === 0) copy.serialPorts = createDefaultSerialPorts();
-		const resolvedVram =
-			typeof copy.vgaMemoryMb === 'number' && Number.isFinite(copy.vgaMemoryMb) && copy.vgaMemoryMb > 0
-				? Math.round(copy.vgaMemoryMb)
-				: typeof copy.vramMb === 'number' && Number.isFinite(copy.vramMb) && copy.vramMb > 0
-					? Math.round(copy.vramMb)
-					: 8;
+		const resolvedVram = Math.max(
+			2,
+			Math.min(
+				VIBEDOS_MAX_VRAM_MB,
+				typeof copy.vgaMemoryMb === 'number' && Number.isFinite(copy.vgaMemoryMb) && copy.vgaMemoryMb > 0
+					? Math.round(copy.vgaMemoryMb)
+					: typeof copy.vramMb === 'number' && Number.isFinite(copy.vramMb) && copy.vramMb > 0
+						? Math.round(copy.vramMb)
+						: 8
+			)
+		);
 		copy.vgaMemoryMb = resolvedVram;
 		copy.vramMb = resolvedVram;
 		if (
@@ -2069,6 +2081,68 @@ export function vbOsIconFile(osFamily: VmOsFamily, vmId?: string): string {
 	}
 }
 
+// Real extracted Windows icons in public/icons/windows-real/<era>/ for every Windows desktop session.
+export function vbWindowsRealIconUrl(
+	vm: Pick<VmConfig, 'osFamily'> & Partial<Pick<VmConfig, 'id' | 'presetKey' | 'name'>>,
+	size: 16 | 32 = 32
+): string | null {
+	const id = `${vm.id ?? ''} ${vm.presetKey ?? ''}`.toLowerCase();
+	const text = `${id} ${vm.name ?? ''}`.toLowerCase();
+	if (vm.osFamily === 'reactos' || text.includes('reactos')) return null;
+
+	const classicSuffix = size <= 16 ? '16' : '32';
+	if (id.includes('winnt31') || id.includes('winnt35') || text.includes('nt 3.1') || text.includes('nt 3.5')) {
+		return '/icons/windows-real/win31/computer.png';
+	}
+	if (
+		vm.osFamily === 'win31' ||
+		id.includes('win101') ||
+		id.includes('win203') ||
+		id.includes('win30') ||
+		id.includes('win31')
+	) {
+		return '/icons/windows-real/win31/progman.png';
+	}
+	if (id.includes('winme') || text.includes('millennium') || /\bwindows\s+me\b/.test(text)) {
+		return `/icons/windows-real/winme/computer-${classicSuffix}.png`;
+	}
+	if (vm.osFamily === 'win95' || id.includes('win95')) {
+		return `/icons/windows-real/win95/computer-${classicSuffix}.png`;
+	}
+	if (vm.osFamily === 'win98' || id.includes('win98')) {
+		return `/icons/windows-real/win98/computer-${classicSuffix}.png`;
+	}
+	if (id.includes('winnt4') || text.includes('nt 4')) {
+		return `/icons/windows-real/winnt4/computer-${classicSuffix}.png`;
+	}
+	if (id.includes('winxp') || text.includes('windows xp') || id.includes('sandboxp')) {
+		return '/icons/windows-real/winxp/computer.png';
+	}
+	if (vm.osFamily === 'win2k' || id.includes('win2k')) {
+		return `/icons/windows-real/win2k/computer-${classicSuffix}.png`;
+	}
+	if (vm.osFamily === 'win7' || id.includes('tiny7') || id.includes('win7') || id.includes('vista')) {
+		return '/icons/windows-real/win7/computer.png';
+	}
+	if (vm.osFamily === 'win81' || id.includes('tiny81') || id.includes('win81') || id.includes('win8')) {
+		return '/icons/windows-real/win81/computer.png';
+	}
+	if (vm.osFamily === 'win11' || id.includes('tiny11') || id.includes('win11')) {
+		return '/icons/windows-real/win11/computer.png';
+	}
+	if (vm.osFamily === 'win10' || id.includes('tiny10') || id.includes('win10') || vm.presetKey === 'vibedos-native') {
+		return '/icons/windows-real/win10/computer.png';
+	}
+	return null;
+}
+
+export function vbVmIconUrl(
+	vm: Pick<VmConfig, 'osFamily'> & Partial<Pick<VmConfig, 'id' | 'presetKey' | 'name'>>,
+	size: 16 | 32 = 32
+): string {
+	return vbWindowsRealIconUrl(vm, size) ?? `/vibebox-icons/${vbOsIconFile(vm.osFamily, vm.id)}`;
+}
+
 export function getDefaultVms(): VmConfig[] {
 	return createDefaultVms();
 }
@@ -2116,16 +2190,8 @@ const ICON_BODIES: Record<string, string> = {
 	'shared-folders': '<path d="M3 7a2 2 0 0 1 2-2h4.5l2 2H19a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" fill="#fff3cd" stroke="#b8860b" stroke-width="1.7"/>',
 	'user-interface': '<rect x="3" y="4" width="18" height="16" rx="2" fill="#f7f9fc" stroke="#3c6ea8" stroke-width="1.7"/><path d="M3 8.5h18M3 16.5h18" stroke="#3c6ea8" stroke-width="1.5"/>',
 
-	// OS badges
+	// OS badges (non-Windows fallbacks; Windows editions use real extracted PNGs in public/icons/windows-real/)
 	os_dos: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#1e1e1e" stroke="#555" stroke-width="1.5"/><text x="5" y="14.5" fill="#33ff66" font-family="monospace" font-size="8.5" font-weight="700">C:\\&gt;</text>',
-	os_win31: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#1f4e8c" stroke="#143563" stroke-width="1.5"/><rect x="6" y="6.5" width="5.2" height="5" fill="#e74c3c"/><rect x="12.8" y="6.5" width="5.2" height="5" fill="#2ecc71"/><rect x="6" y="12.8" width="5.2" height="5" fill="#3498db"/><rect x="12.8" y="12.8" width="5.2" height="5" fill="#f1c40f"/>',
-	os_win95: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#008080" stroke="#005757" stroke-width="1.5"/><path d="M6 7.5l5.5-1v5H6v-4zm6.5-1.1L18 5.5v6h-5.5V6.4zM6 12.5h5.5v5l-5.5-1v-4zm6.5 0H18v6l-5.5-0.9V12.5z" fill="#ffffff" fill-opacity="0.9"/>',
-	os_win98: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#1d6fa5" stroke="#144f78" stroke-width="1.5"/><rect x="6" y="6.5" width="5.2" height="5" rx="0.5" fill="#ff5a36"/><rect x="12.8" y="6.5" width="5.2" height="5" rx="0.5" fill="#4cd964"/><rect x="6" y="12.8" width="5.2" height="5" rx="0.5" fill="#5ac8fa"/><rect x="12.8" y="12.8" width="5.2" height="5" rx="0.5" fill="#ffcc00"/>',
-	os_win2k: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#2a579a" stroke="#1b3a6b" stroke-width="1.5"/><rect x="5.5" y="6.5" width="5.5" height="5" fill="#e85d3f"/><rect x="13" y="6.5" width="5.5" height="5" fill="#6cc24a"/><rect x="5.5" y="13" width="5.5" height="5" fill="#4fa8e0"/><rect x="13" y="13" width="5.5" height="5" fill="#f5c542"/>',
-	os_win7: '<circle cx="12" cy="12" r="9" fill="#1e6fb8" stroke="#124a7d" stroke-width="1.5"/><rect x="6.5" y="6.5" width="4.8" height="4.8" fill="#f25022"/><rect x="12.7" y="6.5" width="4.8" height="4.8" fill="#7fba00"/><rect x="6.5" y="12.7" width="4.8" height="4.8" fill="#00a4ef"/><rect x="12.7" y="12.7" width="4.8" height="4.8" fill="#ffb900"/>',
-	os_win81: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#0078d7" stroke="#00539c" stroke-width="1.5"/><path d="M6 7.8l5-0.8v4.5H6V7.8zm6-0.9l6-0.9v5.5h-6V6.9zM6 12.5h5v4.5l-5-0.8v-3.7zm6 0h6V18l-6-0.9v-4.6z" fill="#50e6ff"/>',
-	os_win10: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#0078d4" stroke="#005499" stroke-width="1.5"/><path d="M6 7.8l5-0.8v4.5H6V7.8zm6-0.9l6-0.9v5.5h-6V6.9zM6 12.5h5v4.5l-5-0.8v-3.7zm6 0h6V18l-6-0.9v-4.6z" fill="#ffffff"/>',
-	os_win11: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#0067c0" stroke="#004582" stroke-width="1.5"/><rect x="6" y="6.5" width="5.2" height="5" fill="#4cc2ff"/><rect x="12.8" y="6.5" width="5.2" height="5" fill="#6fd0ff"/><rect x="6" y="12.8" width="5.2" height="5" fill="#6fd0ff"/><rect x="12.8" y="12.8" width="5.2" height="5" fill="#99e0ff"/>',
 	os_reactos: '<circle cx="12" cy="12" r="9" fill="#0e4a80" stroke="#082d4f" stroke-width="1.5"/><ellipse cx="12" cy="12" rx="6.5" ry="2.6" stroke="#66d9ff" stroke-width="1.3"/><ellipse cx="12" cy="12" rx="6.5" ry="2.6" transform="rotate(60 12 12)" stroke="#66d9ff" stroke-width="1.3"/><ellipse cx="12" cy="12" rx="6.5" ry="2.6" transform="rotate(-60 12 12)" stroke="#66d9ff" stroke-width="1.3"/><circle cx="12" cy="12" r="1.8" fill="#ffffff"/>',
 	os_linux: '<circle cx="12" cy="12" r="9" fill="#263238" stroke="#102027" stroke-width="1.5"/><ellipse cx="12" cy="14.2" rx="4.6" ry="5" fill="#ffffff"/><circle cx="10.2" cy="8.5" r="1.1" fill="#ffffff"/><circle cx="13.8" cy="8.5" r="1.1" fill="#ffffff"/><polygon points="10.2,10.5 13.8,10.5 12,12.5" fill="#f5a623"/>',
 	os_kolibri: '<circle cx="12" cy="12" r="9" fill="#1976d2" stroke="#0d47a1" stroke-width="1.5"/><path d="M6.5 14.5c3-5.5 7-7 11-7-2.2 3.2-4.2 5.2-6 8.5-1.6-0.5-3.3-0.9-5-1.5z" fill="#64d8ff"/><circle cx="14.5" cy="9.5" r="1" fill="#0d47a1"/>',

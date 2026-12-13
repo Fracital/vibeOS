@@ -565,14 +565,15 @@ impl<'a> PeResourceTable<'a> {
                 break;
             }
             let w = if grp[o] == 0 { 256 } else { grp[o] as i32 };
-            let bpp = u16_le(grp, o + 6).unwrap_or(0) as i32;
+            let raw_bpp = u16_le(grp, o + 6).unwrap_or(0) as i32;
+            let bpp = if raw_bpp == 0 && w >= 48 { 32 } else { raw_bpp };
             let icon_id = u16_le(grp, o + 12).unwrap_or(0);
-            // Score: prefer size closest to preferred_size (slightly preferring larger over smaller)
-            // and higher bit depth (32bpp > 24bpp > 8bpp > 4bpp).
+            // Score: prefer size closest to preferred_size and 32bpp RGBA; cap overshoot penalty
+            // so high-res 256x256 PNG frames always beat tiny 16x16 fallbacks.
             let size_penalty = if w >= preferred_size as i32 {
-                (w - preferred_size as i32) * 2
+                (w - preferred_size as i32).min(64)
             } else {
-                (preferred_size as i32 - w) * 4
+                (preferred_size as i32 - w) * 6
             };
             let score = bpp * 8 - size_penalty;
             if best.is_none_or(|(bs, _)| score > bs) {
@@ -827,6 +828,36 @@ pub fn rsrc_cache_dir(edition: WindowsEdition) -> PathBuf {
     home.join(".cache").join("vibebox").join("rsrc").join(edition_slug(edition))
 }
 
+/// Extracts `RT_GROUP_ICON` specs at 48x48 (preferring 48x48 / 32bpp RGBA / embedded PNG)
+/// from a single PE resource file (`imageres.dll`, `imageres.dll.mun`, `shell32.dll`, etc.)
+/// into `cache_dir` when any target PNG is missing.
+fn extract_icon_specs_from_pe(cache_dir: &Path, pe_path: &Path, specs: &[(&str, &[u32])]) {
+    if !pe_path.is_file() {
+        return;
+    }
+    if !specs.iter().any(|(png_name, _)| !cache_dir.join(png_name).exists()) {
+        return;
+    }
+    let Ok(bytes) = fs::read(pe_path) else {
+        return;
+    };
+    let Ok(table) = PeResourceTable::parse(&bytes) else {
+        return;
+    };
+    for &(png_name, group_ids) in specs {
+        let out_path = cache_dir.join(png_name);
+        if out_path.exists() {
+            continue;
+        }
+        for &gid in group_ids {
+            if let Some(sprite) = table.extract_icon_group(&ResourceKey::Id(gid), 48) {
+                let _ = sprite.save_png(&out_path);
+                break;
+            }
+        }
+    }
+}
+
 /// Extracts cached icon/bitmap sprites from any real Windows PE binaries placed in
 /// `~/.cache/vibebox/rsrc/<edition>/pe/` (e.g. `shell32.dll`, `imageres.dll`, `explorer.exe`).
 fn extract_pe_cache_if_present(cache_dir: &Path, edition: WindowsEdition) {
@@ -834,6 +865,46 @@ fn extract_pe_cache_if_present(cache_dir: &Path, edition: WindowsEdition) {
     let Ok(entries) = fs::read_dir(&pe_dir) else {
         return;
     };
+
+    // Extract high-res (48x48 / 32bpp RGBA) Explorer drive, folder, and shell icons from
+    // `imageres.dll(.mun)` first (Vista/7/8/10/11), then `shell32.dll(.mun)` (XP and fallback).
+    const IMAGERES_SPECS: &[(&str, &[u32])] = &[
+        ("system-drive.png", &[36]),
+        ("hard-disk.png", &[32]),
+        ("cd-drive.png", &[30, 61]),
+        ("floppy.png", &[28]),
+        ("folder.png", &[3, 4]),
+        ("user-folder.png", &[123]),
+        ("computer.png", &[109]),
+        ("network.png", &[25]),
+        ("control-panel.png", &[27]),
+        ("recycle-bin-empty.png", &[55]),
+        ("recycle-bin-full.png", &[54]),
+    ];
+    const SHELL32_SPECS: &[(&str, &[u32])] = &[
+        ("hard-disk.png", &[9]),
+        ("cd-drive.png", &[12]),
+        ("floppy.png", &[7]),
+        ("folder.png", &[4]),
+        ("computer.png", &[16]),
+        ("network.png", &[18]),
+        ("control-panel.png", &[137, 22]),
+        ("recycle-bin-empty.png", &[32]),
+        ("recycle-bin-full.png", &[33]),
+    ];
+    const SHELL32_XP_USER_FOLDER: &[(&str, &[u32])] = &[("user-folder.png", &[235])];
+
+    for imageres_name in ["imageres.dll.mun", "imageres.dll"] {
+        extract_icon_specs_from_pe(cache_dir, &pe_dir.join(imageres_name), IMAGERES_SPECS);
+    }
+    for shell32_name in ["shell32.dll.mun", "shell32.dll"] {
+        let p = pe_dir.join(shell32_name);
+        extract_icon_specs_from_pe(cache_dir, &p, SHELL32_SPECS);
+        if edition == WindowsEdition::WinXp {
+            extract_icon_specs_from_pe(cache_dir, &p, SHELL32_XP_USER_FOLDER);
+        }
+    }
+
     let taskmgr_id = if matches!(edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
         30651
     } else {
@@ -1039,15 +1110,58 @@ impl WindowsAssetPack {
         pack.icon_shutdown = load_from_any(&["shutdown.png", "shut-down-32.png"]);
         pack.icon_start_flag = load_from_any(&["start-flag.png"]);
 
-        // Drives & user folder icons
-        pack.icon_hard_disk = load_from_any(&["hard-disk-16.png", "hard-disk.png", "hard-disk-32.png"])
-            .or_else(|| pack.icon_computer.clone());
-        pack.icon_system_drive = load_from_any(&["system-drive-16.png"])
-            .or_else(|| pack.icon_hard_disk.clone());
-        pack.icon_cd_drive = load_from_any(&["cd-drive-16.png"])
-            .or_else(|| pack.icon_hard_disk.clone());
-        pack.icon_floppy = load_from_any(&["floppy-16.png"])
-            .or_else(|| pack.icon_hard_disk.clone());
+        // Drives & user folder icons: prefer high-res (48x48 / 32x32) PE-extracted icons first,
+        // falling back to adjacent edition PE caches when this edition's PE dir lacks
+        // `imageres.dll(.mun)` / `shell32.dll(.mun)`, and only using 16x16 PNGs as last resort.
+        let fallback_pe_editions: &[WindowsEdition] = match edition {
+            WindowsEdition::Win11 => &[WindowsEdition::Win10, WindowsEdition::Win7],
+            WindowsEdition::Win8 | WindowsEdition::Win81 => &[WindowsEdition::Win7],
+            _ => &[],
+        };
+        let load_drive_icon = |hires_names: &[&str], lowres_fallback: Option<&str>| -> Option<RgbaSprite> {
+            if let Some(s) = load_from_any(hires_names) {
+                return Some(s);
+            }
+            for &fb_ed in fallback_pe_editions {
+                let fb_cache = rsrc_cache_dir(fb_ed);
+                extract_pe_cache_if_present(&fb_cache, fb_ed);
+                for &name in hires_names {
+                    let p = fb_cache.join(name);
+                    if p.is_file() {
+                        if let Some(s) = RgbaSprite::load_file(&p) {
+                            return Some(s);
+                        }
+                    }
+                }
+            }
+            lowres_fallback.and_then(load_from)
+        };
+
+        pack.icon_hard_disk = load_drive_icon(
+            &["hard-disk.png", "hard-disk-48.png", "hard-disk-32.png"],
+            Some("hard-disk-16.png"),
+        )
+        .or_else(|| pack.icon_computer.clone());
+        pack.icon_system_drive = load_from_any(&["system-drive.png", "system-drive-48.png", "system-drive-32.png"])
+            .or_else(|| {
+                if matches!(edition, WindowsEdition::Win8 | WindowsEdition::Win81) {
+                    load_drive_icon(&["system-drive.png"], None)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| pack.icon_hard_disk.clone())
+            .or_else(|| load_from("system-drive-16.png"));
+        pack.icon_cd_drive = load_drive_icon(
+            &["cd-drive.png", "cd-drive-48.png", "cd-drive-32.png"],
+            Some("cd-drive-16.png"),
+        )
+        .or_else(|| pack.icon_hard_disk.clone());
+        pack.icon_floppy = load_drive_icon(
+            &["floppy.png", "floppy-48.png", "floppy-32.png"],
+            Some("floppy-16.png"),
+        )
+        .or_else(|| pack.icon_hard_disk.clone());
         pack.icon_user_folder = load_from_any(&["user-folder.png", "my-documents-32.png"])
             .or_else(|| pack.icon_folder.clone());
 
@@ -1784,6 +1898,54 @@ mod tests {
         if rsrc_cache_dir(WindowsEdition::Win11).join("msstyles").join("aero.msstyles").is_file() {
             let w11 = load_win11_dwm_atlas().expect("win11 DWM atlas");
             assert_eq!((w11.width, w11.height), (601, 800));
+        }
+    }
+
+    #[test]
+    fn loads_high_res_explorer_drive_and_shell_icons() {
+        for ed in [
+            WindowsEdition::WinXp,
+            WindowsEdition::Win7,
+            WindowsEdition::Win10,
+            WindowsEdition::Win11,
+        ] {
+            let pack = WindowsAssetPack::load(ed);
+            for (name, icon_opt) in [
+                ("system_drive", &pack.icon_system_drive),
+                ("hard_disk", &pack.icon_hard_disk),
+                ("cd_drive", &pack.icon_cd_drive),
+                ("floppy", &pack.icon_floppy),
+                ("folder", &pack.icon_folder),
+                ("user_folder", &pack.icon_user_folder),
+                ("computer", &pack.icon_computer),
+                ("network", &pack.icon_network),
+                ("control_panel", &pack.icon_control_panel),
+                ("recycle_bin", &pack.icon_recycle_bin),
+            ] {
+                let icon = icon_opt
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{ed:?} missing {name} icon"));
+                assert!(
+                    icon.width >= 32 && icon.height >= 32,
+                    "{ed:?} {name} icon should be >= 32x32 (never 16x16), got {}x{}",
+                    icon.width,
+                    icon.height
+                );
+            }
+            // Drive icons extracted from PE DLLs should be native 48x48.
+            for (name, icon_opt) in [
+                ("system_drive", &pack.icon_system_drive),
+                ("hard_disk", &pack.icon_hard_disk),
+                ("cd_drive", &pack.icon_cd_drive),
+                ("floppy", &pack.icon_floppy),
+            ] {
+                let icon = icon_opt.as_ref().unwrap();
+                assert_eq!(
+                    (icon.width, icon.height),
+                    (48, 48),
+                    "{ed:?} {name} icon should be 48x48 from PE resources"
+                );
+            }
         }
     }
 }

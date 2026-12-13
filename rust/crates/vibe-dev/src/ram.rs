@@ -35,6 +35,11 @@ pub const MAX_FLAT_RAM_WASM: usize = 128 * 1024 * 1024;
 /// Minimum guest RAM size (1 MiB + 64 KiB HMA).
 pub const MIN_RAM_SIZE: u64 = 0x11_0000;
 
+/// Soft ceiling exposed to UI/CLI presets (64 GiB = 65,536 MiB). `ChunkedRam` itself
+/// imposes no artificial cap above this limit and allocates 4 MiB chunks strictly on demand.
+pub const MAX_RAM_MIB: u64 = 65_536;
+pub const MAX_RAM_SIZE: u64 = MAX_RAM_MIB << 20;
+
 enum FlatRam {
 	Owned(Vec<u8>),
 	#[cfg(not(target_arch = "wasm32"))]
@@ -186,6 +191,26 @@ pub enum RamBacking {
 	Owned(Vec<u8>),
 }
 
+/// Allocates a zeroed `Vec<u8>` via `alloc_zeroed` (`calloc`) so untouched pages stay
+/// demand-paged by the host OS instead of faulting physical RSS upfront.
+fn alloc_zeroed_vec(len: usize) -> Result<Vec<u8>, String> {
+	if len == 0 {
+		return Ok(Vec::new());
+	}
+	if len > isize::MAX as usize {
+		return Err(format!("guest RAM flat allocation {} bytes exceeds address space", len));
+	}
+	let layout = std::alloc::Layout::from_size_align(len, 1)
+		.map_err(|_| format!("invalid guest RAM layout for {} bytes", len))?;
+	// SAFETY: `len > 0` and `layout` is valid with alignment 1, matching `Vec<u8>`.
+	let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+	if ptr.is_null() {
+		return Err(format!("failed to allocate {} bytes of guest RAM", len));
+	}
+	// SAFETY: `ptr` was allocated with the global allocator using `Layout::array::<u8>(len)`.
+	Ok(unsafe { Vec::from_raw_parts(ptr, len, len) })
+}
+
 /// Platform default cap for the contiguous flat RAM buffer.
 #[inline]
 pub fn default_flat_ram_cap() -> usize {
@@ -231,10 +256,7 @@ impl Ram {
 		}
 		.max(MIN_RAM_SIZE as usize);
 		let flat_len = (total.min(PCI_HOLE_START) as usize).min(effective_cap);
-		let mut buf = Vec::new();
-		buf.try_reserve_exact(flat_len)
-			.map_err(|_| format!("failed to allocate {} bytes of guest RAM", flat_len))?;
-		buf.resize(flat_len, 0);
+		let buf = alloc_zeroed_vec(flat_len)?;
 		Ok(Ram {
 			flat: FlatRam::Owned(buf),
 			total_bytes: total,
@@ -379,6 +401,17 @@ impl Ram {
 	/// Number of 4 MiB chunked RAM blocks currently allocated on the host.
 	pub fn allocated_chunk_count(&self) -> usize {
 		self.high.allocated_chunks()
+	}
+
+	/// Reclaims all-zero or fully balloon-inflated 4 MiB sparse chunks from `ChunkedRam`.
+	pub fn reclaim_sparse_chunks(
+		&mut self,
+		balloon: &mut crate::virtio_balloon::BalloonController,
+	) -> crate::virtio_balloon::ReclaimStats {
+		if self.high.chunks.is_empty() {
+			return crate::virtio_balloon::ReclaimStats::default();
+		}
+		balloon.reclaim_chunk_map(&mut self.high.chunks, RAM_CHUNK_SIZE)
 	}
 
 	/// True when guest RAM extends beyond the contiguous flat slice into `ChunkedRam`.

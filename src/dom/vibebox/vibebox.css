@@ -656,29 +656,6 @@
 	white-space: nowrap;
 }
 
-/* the engine a VM runs on (Settings > System > Engine): TS for vibeDOS, RS for vibeDOS RS */
-.vibebox-engine-badge {
-	display: inline-block;
-	margin-left: 4px;
-	padding: 0 3px;
-	border: 1px solid currentColor;
-	border-radius: 2px;
-	font-size: 9px;
-	font-weight: 700;
-	line-height: 12px;
-	vertical-align: 1px;
-	opacity: 0.7;
-}
-
-.vibebox-engine-rust {
-	color: #b7410e;
-	opacity: 1;
-}
-
-.vo-window .vibebox-vm-row.vqt-selected .vibebox-engine-badge {
-	color: inherit;
-}
-
 .vibebox-vm-state {
 	display: inline-flex;
 	align-items: center;
@@ -1451,8 +1428,8 @@
 .vibebox-viewport {
 	position: relative;
 	display: flex;
-	align-items: safe center;
-	justify-content: safe center;
+	align-items: center;
+	justify-content: center;
 	flex: 1 1 auto;
 	min-width: 0;
 	min-height: 0;
@@ -2741,16 +2718,6 @@
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
-}
-
-.vb-perf-engine-badge {
-	padding: 1px 5px;
-	border-radius: 2px;
-	background: rgba(45, 125, 210, 0.26);
-	border: 1px solid #2d7dd2;
-	color: #93c5fd;
-	font: 600 9.5px/1.3 'Roboto Mono', monospace;
-	white-space: nowrap;
 }
 
 .vb-perf-state-badge {
