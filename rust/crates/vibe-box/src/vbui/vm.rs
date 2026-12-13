@@ -21,7 +21,7 @@ use crate::EngineKind;
 enum Cmd {
 	Keys(Vec<u8>),
 	Mouse(i32, i32, u8),
-	Wheel(i32, u8),
+	Wheel(i32),
 	Type(String),
 	Pause(bool),
 	Reset,
@@ -74,7 +74,7 @@ impl Machines {
 			}
 			"vm.wheel" => {
 				let n = |k: &str| a.get(k).and_then(Json::as_f64).unwrap_or(0.0);
-				ok(self.send(&id, Cmd::Wheel(n("delta") as i32, n("buttons") as u8)))
+				ok(self.send(&id, Cmd::Wheel(n("delta") as i32)))
 			}
 			"vm.type" => ok(self.send(&id, Cmd::Type(a.get("text").and_then(Json::as_str).unwrap_or("").to_string()))),
 			"vm.pause" => ok(self.send(&id, Cmd::Pause(a.get("paused").and_then(Json::as_bool).unwrap_or(true)))),
@@ -319,9 +319,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 			match c {
 				Cmd::Keys(k) => k.into_iter().for_each(|b| e.key(b)),
 				Cmd::Mouse(x, y, b) => e.mouse_abs(x, y, b),
-				// one wheel notch: PS/2 has no wheel without the IntelliMouse handshake, so the
-				// engines take it as a relative move with the button state unchanged
-				Cmd::Wheel(_, b) => e.mouse_rel(0, 0, b),
+				Cmd::Wheel(delta) => e.mouse_wheel(delta),
 				Cmd::Type(t) => crate::type_text(e.as_mut(), &t),
 				Cmd::Pause(p) => paused = p,
 				Cmd::Reset => {

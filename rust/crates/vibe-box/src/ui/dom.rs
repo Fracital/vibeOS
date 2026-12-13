@@ -33,12 +33,14 @@ unsafe extern "C" {
 	fn vibe_html_render(px: *mut u8, w: c_int, h: c_int, stride: c_int) -> c_int;
 	fn vibe_html_timings(out: *mut Timings);
 	fn html_dom_body() -> HtmlElem;
+	#[allow(dead_code)]
 	fn html_dom_by_id(id: *const c_char) -> HtmlElem;
 	fn html_dom_query(root: HtmlElem, sel: *const c_char) -> HtmlElem;
 	fn html_dom_create(tag: *const c_char, id: *const c_char) -> HtmlElem;
 	fn html_dom_create_text(text: *const c_char) -> HtmlElem;
 	fn html_dom_append(parent: HtmlElem, child: HtmlElem);
 	fn html_dom_insert_html(r: HtmlElem, pos: c_int, html: *const c_char);
+	#[allow(dead_code)]
 	fn html_dom_remove(e: HtmlElem);
 	fn html_dom_set_text(e: HtmlElem, text: *const c_char);
 	fn html_dom_set_attr(e: HtmlElem, name: *const c_char, value: *const c_char);
@@ -90,6 +92,7 @@ pub fn body() -> El {
 	El(unsafe { html_dom_body() })
 }
 
+#[allow(dead_code)]
 pub fn by_id(id: &str) -> Option<El> {
 	let e = unsafe { html_dom_by_id(c(id).as_ptr()) };
 	(e != 0).then_some(El(e))
@@ -170,6 +173,7 @@ impl El {
 		self
 	}
 
+	#[allow(dead_code)]
 	pub fn remove(self) {
 		unsafe { html_dom_remove(self.0) }
 	}

@@ -20,8 +20,8 @@ import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessi
 import { fetchCachedSnapshotBytes, loadDiskSlotBytes } from './vibeDosBridge';
 import { fetchPersistedSmallAsset } from './vmBootPrefetch';
 import { PRIORITY_BLOCKING } from './vmAssetScheduler';
-import { ensureVibeHotLoaded } from '../../dos/vibeHot';
-import { computePaintedVideoRect, mapClientToGuestCoords } from '../../dos/mouseSync';
+import { ensureVibeHotLoaded } from './core/vibeHot';
+import { computePaintedVideoRect, mapClientToGuestCoords } from './core/mouseSync';
 import { domCodeToPs2Scancodes, type GuestWindowInfo, type VibeDosSplashReleaseReason } from './vibeDosProtocol';
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 import type { WindowsBootSplashKind } from './osBootSplash';

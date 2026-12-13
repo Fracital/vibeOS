@@ -80,6 +80,7 @@ fn scene_size(dir: &Path, scene: &str) -> (u32, u32) {
 }
 
 /// Builds `scene` with the Rust UI (or replays the captured markup) and renders it.
+#[allow(dead_code)]
 pub fn render_scene(dir: &Path, scene: &str, replay: bool) -> Result<Rendered, String> {
 	render_scene_dpr(dir, scene, replay, 1.0)
 }

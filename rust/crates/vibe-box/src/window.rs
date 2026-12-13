@@ -836,6 +836,7 @@ fn snapshot_widget(win: &gtk::ApplicationWindow, path: &str) -> Result<(), Strin
 /// (a child `vibebox run --window` process, so several can run at once and a crashing guest
 /// cannot take the list down), on the engine picked here; the display window's Engine menu
 /// switches engines live after that.
+#[allow(dead_code)]
 pub fn launcher() -> Result<(), String> {
 	let desktop_theme = crate::theme::detect_desktop_theme();
 	let exe = std::env::current_exe().map_err(|e| format!("cannot find the vibebox binary: {e}"))?;

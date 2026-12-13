@@ -95,7 +95,8 @@ import {
 	type ReactOsShellImages,
 } from '../nt/reactosSystem';
 import { vibeBoxStore } from './vibebox/model';
-import { ensureVibeHotLoaded } from '../dos/vibeHot';
+import { ensureVibeHotLoaded } from './vibebox/core/vibeHot';
+import { loadLegacyDosMachine } from './vibebox/legacyDosLoader';
 import {
 	createVmMountedNtFs,
 	registerPresetVmDisk,
@@ -566,7 +567,7 @@ async function tryLoadCatalogCompanionDll(
 			if (!res.ok) return null;
 			const compressed = new Uint8Array(await res.arrayBuffer());
 			await ensureVibeHotLoaded().catch(() => null);
-			const { brotliDecode } = await import('../dos/brotliDecode');
+			const { brotliDecode } = await import('./vibebox/core/brotliDecode');
 			const raw = brotliDecode(compressed);
 			if (raw.byteLength >= 64) {
 				catalogCompanionCache.set(key, raw);
@@ -5998,7 +5999,7 @@ export function openWin32ExeFromVmDisk(
 					// in-process DOS HLE loader (accelerated by vibe-hot.wasm) instead of failing in the PE loader.
 					if (vmBinKind === 'mz' || vmBinKind === 'com') {
 						void ensureVibeHotLoaded();
-						const { VibeDosMachine, MemoryDosFs } = await import('../dos/vibeDos');
+						const { VibeDosMachine, MemoryDosFs } = await loadLegacyDosMachine();
 						if (disposed) return;
 						const dosFs = new MemoryDosFs();
 						dosFs.writeFile(exeName, exeBytes);
@@ -10420,7 +10421,7 @@ export function openPortableVapp(
 					// 16-bit DOS MZ / COM path: run in the in-process DOS HLE VGA console (accelerated by vibe-hot.wasm).
 					if (kind === 'mz' || kind === 'com') {
 						void ensureVibeHotLoaded();
-						const { VibeDosMachine, MemoryDosFs } = await import('../dos/vibeDos');
+						const { VibeDosMachine, MemoryDosFs } = await loadLegacyDosMachine();
 						if (disposed) return;
 
 						const dosFs = new MemoryDosFs();

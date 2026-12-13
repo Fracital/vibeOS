@@ -1,7 +1,7 @@
 // Zero-emulation 100% Rust Windows desktop session (vibedos-native) backed by vibe-win in vibe-wasm.
 // Runs in both desktop vibebox and web browsers without any x86 emulator or Microsoft EXE/DLL binaries.
 import { assetUrl } from '../types';
-import { computePaintedVideoRect, mapClientToGuestCoords } from '../../dos/mouseSync';
+import { computePaintedVideoRect, mapClientToGuestCoords } from './core/mouseSync';
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 import { domCodeToPs2Scancodes } from './vibeDosProtocol';
 import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
@@ -19,6 +19,7 @@ interface NativeWinWasmExports {
 	vibe_native_win_width(handle: number): number;
 	vibe_native_win_height(handle: number): number;
 	vibe_native_win_mouse(handle: number, x: number, y: number, buttons: number): number;
+	vibe_native_win_wheel?(handle: number, notches: number): number;
 	vibe_native_win_key(handle: number, scancode: number, pressed: number): number;
 	vibe_native_win_launch(handle: number, ptr: number, len: number): number;
 	vibe_native_win_tick(handle: number, dtMs: number): number;
@@ -28,18 +29,29 @@ interface NativeWinWasmExports {
 
 export function nativeWinEditionIdForVm(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): number {
 	const text = `${vm.presetKey ?? ''} ${vm.osFamily ?? ''} ${vm.name ?? ''}`.toLowerCase();
-	if (text.includes('win101') || text.includes('win203') || text.includes('win30') || text.includes('win31') || text.includes('windows 3')) return 0;
+	if (
+		text.includes('win101') ||
+		text.includes('windows 1.') ||
+		text.includes('win203') ||
+		text.includes('windows 2.') ||
+		text.includes('win30') ||
+		text.includes('win31') ||
+		text.includes('windows 3')
+	) {
+		return 0;
+	}
 	if (text.includes('win95') || text.includes('windows 95')) return 1;
 	if (text.includes('win98') || text.includes('windows 98')) return 2;
 	if (text.includes('winme') || text.includes('windows me')) return 3;
-	if (text.includes('winnt') || text.includes('windows nt')) return 4;
+	if (text.includes('winnt4') || text.includes('winnt3') || text.includes('winnt') || text.includes('windows nt')) return 4;
 	if (text.includes('win2k') || text.includes('windows 2000')) return 5;
-	if (text.includes('winxp') || text.includes('windows xp')) return 6;
+	if (text.includes('winxp') || text.includes('windows xp') || text.includes('sandboxp')) return 6;
 	if (text.includes('vista')) return 7;
 	if (text.includes('tiny7') || text.includes('win7') || text.includes('windows 7')) return 8;
 	if (text.includes('tiny81') || text.includes('win81') || text.includes('windows 8.1')) return 10;
 	if (text.includes('win8') || text.includes('windows 8')) return 9;
 	if (text.includes('tiny11') || text.includes('win11') || text.includes('windows 11')) return 12;
+	if (text.includes('tiny10') || text.includes('win10') || text.includes('windows 10')) return 11;
 	return 11; // Windows 10 default
 }
 
@@ -51,8 +63,32 @@ export function isNativeWinPreset(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 
 	}
 	return /^(win101|win203|win30|win31|win95|win98|winme|winnt|winnt3|winnt4|win2k|winxp|winvista|win7|win8|win81|win10|win11)$/.test(
 		vm.osFamily
-	) || /(windows|win101|win203|win30|win31|win95|win98|winme|winnt|win2k|winxp|tiny7|tiny81|tiny10|tiny11)/.test(text);
+	) || /(windows|win101|win203|win30|win31|win95|win98|winme|winnt|win2k|winxp|vista|tiny7|tiny81|tiny10|tiny11)/.test(text);
 }
+
+// US keyboard layout map for sendText/sendKeys so punctuation and symbols work cleanly.
+const NATIVE_TEXT_KEYS: ReadonlyMap<string, { code: string; shift: boolean }> = (() => {
+	const m = new Map<string, { code: string; shift: boolean }>();
+	const pairs: [string, string, string][] = [
+		['`', '~', 'Backquote'], ['-', '_', 'Minus'], ['=', '+', 'Equal'], ['[', '{', 'BracketLeft'],
+		[']', '}', 'BracketRight'], ['\\', '|', 'Backslash'], [';', ':', 'Semicolon'], ["'", '"', 'Quote'],
+		[',', '<', 'Comma'], ['.', '>', 'Period'], ['/', '?', 'Slash'],
+	];
+	')!@#$%^&*('.split('').forEach((e, i) => pairs.push([String(i), e, `Digit${i}`]));
+	for (let c = 0; c < 26; c++) {
+		const lower = String.fromCharCode(97 + c);
+		pairs.push([lower, lower.toUpperCase(), `Key${lower.toUpperCase()}`]);
+	}
+	pairs.forEach(([plain, shifted, code]) => {
+		m.set(plain, { code, shift: false });
+		m.set(shifted, { code, shift: true });
+	});
+	m.set(' ', { code: 'Space', shift: false });
+	m.set('\n', { code: 'Enter', shift: false });
+	m.set('\r', { code: 'Enter', shift: false });
+	m.set('\t', { code: 'Tab', shift: false });
+	return m;
+})();
 
 let cachedNativeModule: Promise<WebAssembly.Module> | null = null;
 
@@ -101,6 +137,9 @@ export class VibeNativeWinSession implements VmSession {
 	private height = 768;
 	private buttons = 0;
 	private paintedFrames = 0;
+	private hostFps = 60;
+	private fpsWindowStart = 0;
+	private fpsWindowTicks = 0;
 	private lastPreview: string | null = null;
 	private lastScreenshot: string | null = null;
 	private readonly keyTracker = new VmKeyboardTracker();
@@ -119,13 +158,18 @@ export class VibeNativeWinSession implements VmSession {
 		return this.paintedFrames;
 	}
 
+	getHostFps(): number {
+		if (!this.running || this.paused) return 0;
+		return this.hostFps > 0 ? this.hostFps : 60;
+	}
+
 	async start(screenContainer: HTMLElement, callbacks: VmSessionCallbacks = {}): Promise<void> {
 		this.callbacks = callbacks;
 		this.container = screenContainer;
 		this.destroyed = false;
 		activeVmSessions.set(this.vmId, this);
 		vibeBoxStore.setState(this.vmId, 'running');
-		callbacks.onProgress?.(`Starting ${this.config.name} (Native 100% Rust)...`, 0.2);
+		callbacks.onProgress?.(`Starting ${this.config.name}...`, 0.2);
 
 		try {
 			const mod = await loadNativeWinWasmModule();
@@ -154,12 +198,15 @@ export class VibeNativeWinSession implements VmSession {
 			this.attachDisplay(screenContainer);
 			this.startedAt = Date.now();
 			this.lastTickMs = performance.now();
+			this.fpsWindowStart = this.lastTickMs;
+			this.fpsWindowTicks = 0;
+			this.hostFps = 60;
 			this.running = true;
 			this.paused = false;
 			this.paintFrame(true);
 			this.callbacks.onScreenSize?.(this.width, this.height, true);
 			this.scheduleLoop();
-			callbacks.onProgress?.('Running (Native 100% Rust)', 1);
+			callbacks.onProgress?.('Running', 1);
 			callbacks.onReady?.();
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
@@ -177,6 +224,13 @@ export class VibeNativeWinSession implements VmSession {
 			if (!this.paused && this.wasm && this.handle) {
 				const dt = Math.max(0, Math.min(100, now - this.lastTickMs));
 				this.lastTickMs = now;
+				this.fpsWindowTicks++;
+				const span = now - this.fpsWindowStart;
+				if (span >= 500) {
+					this.hostFps = Math.max(1, (this.fpsWindowTicks * 1000) / span);
+					this.fpsWindowStart = now;
+					this.fpsWindowTicks = 0;
+				}
 				if (this.wasm.vibe_native_win_tick(this.handle, dt) !== 0) {
 					this.paintFrame(false);
 				}
@@ -257,6 +311,20 @@ export class VibeNativeWinSession implements VmSession {
 		};
 		const keydown = (ev: KeyboardEvent): void => {
 			if (!isKeyTargetActive(ev)) return;
+			// Handle Win+R cleanly by opening Command Prompt inside the native Rust desktop.
+			if (ev.metaKey && ev.code === 'KeyR') {
+				ev.preventDefault();
+				ev.stopPropagation();
+				void this.launchNativeCommand('cmd.exe');
+				return;
+			}
+			// Keep Alt+Tab inside the native desktop so the browser does not steal focus.
+			if (ev.altKey && ev.code === 'Tab') {
+				ev.preventDefault();
+				ev.stopPropagation();
+				deliverScancodes([0x38, 0x0f, 0x8f, 0xb8]);
+				return;
+			}
 			const res = this.keyTracker.handleKeyDown(ev, { hostKey });
 			if (res.handled) {
 				ev.preventDefault();
@@ -300,15 +368,43 @@ export class VibeNativeWinSession implements VmSession {
 			if (ev.type === 'pointerdown') {
 				container.focus({ preventScroll: true });
 				nextButtons |= pointerButtonBit(ev.button);
+				try {
+					canvas.setPointerCapture?.(ev.pointerId);
+				} catch {
+					// Ignore synthetic or non-capturable pointer events so the click is still delivered.
+				}
 			} else if (ev.type === 'pointerup') {
 				nextButtons &= ~pointerButtonBit(ev.button);
+				try {
+					if (canvas.hasPointerCapture?.(ev.pointerId)) canvas.releasePointerCapture?.(ev.pointerId);
+				} catch {
+					// Ignore release errors on synthetic events.
+				}
 			}
 			this.buttons = nextButtons;
 			sendMouse(ev, nextButtons);
 		};
+		const releaseButtons = (): void => {
+			if (this.buttons === 0) return;
+			this.buttons = 0;
+			if (this.mouseEnabled && this.wasm && this.handle && this.running && !this.paused) {
+				this.wasm.vibe_native_win_mouse(this.handle, 0, 0, 0);
+			}
+		};
+		const onWheel = (ev: WheelEvent): void => {
+			if (!this.mouseEnabled || !this.wasm || !this.handle || !this.running || this.paused) return;
+			ev.preventDefault();
+			const step = ev.deltaMode === 0 ? ev.deltaY / 100 : ev.deltaY;
+			const notches = step > 0 ? Math.max(1, Math.round(step)) : step < 0 ? Math.min(-1, Math.round(step)) : 0;
+			if (notches !== 0 && typeof this.wasm.vibe_native_win_wheel === 'function') {
+				if (this.wasm.vibe_native_win_wheel(this.handle, notches) !== 0) {
+					this.paintFrame(false);
+				}
+			}
+		};
 		const onContext = (ev: Event): void => ev.preventDefault();
 		const onBlur = (): void => {
-			this.buttons = 0;
+			releaseButtons();
 			const codes = this.keyTracker.releaseAll();
 			if (codes.length > 0) deliverScancodes(codes);
 		};
@@ -319,6 +415,8 @@ export class VibeNativeWinSession implements VmSession {
 		canvas.addEventListener('pointermove', onMove);
 		canvas.addEventListener('pointerdown', onButtons);
 		canvas.addEventListener('pointerup', onButtons);
+		canvas.addEventListener('pointercancel', releaseButtons);
+		canvas.addEventListener('wheel', onWheel, { passive: false });
 		canvas.addEventListener('contextmenu', onContext);
 
 		this.cleanup.push(() => {
@@ -328,6 +426,8 @@ export class VibeNativeWinSession implements VmSession {
 			canvas.removeEventListener('pointermove', onMove);
 			canvas.removeEventListener('pointerdown', onButtons);
 			canvas.removeEventListener('pointerup', onButtons);
+			canvas.removeEventListener('pointercancel', releaseButtons);
+			canvas.removeEventListener('wheel', onWheel);
 			canvas.removeEventListener('contextmenu', onContext);
 		});
 	}
@@ -358,15 +458,35 @@ export class VibeNativeWinSession implements VmSession {
 		this.paused = false;
 		this.running = true;
 		this.lastTickMs = performance.now();
+		this.fpsWindowStart = this.lastTickMs;
+		this.fpsWindowTicks = 0;
 		this.scheduleLoop();
 		vibeBoxStore.setState(this.vmId, 'running');
 	}
 
+	setPaused(paused: boolean): void {
+		if (paused) {
+			void this.pause();
+		} else {
+			this.resume();
+		}
+	}
+
 	reset(): void {
+		this.buttons = 0;
+		this.keyTracker.releaseAll();
 		if (!this.wasm || !this.handle) return;
-		this.wasm.vibe_native_win_destroy(this.handle);
-		this.handle = this.wasm.vibe_native_win_create(nativeWinEditionIdForVm(this.config), this.width, this.height);
-		this.paintFrame(true);
+		try {
+			this.wasm.vibe_native_win_destroy(this.handle);
+			this.handle = this.wasm.vibe_native_win_create(nativeWinEditionIdForVm(this.config), this.width, this.height);
+			this.startedAt = Date.now();
+			this.lastTickMs = performance.now();
+			this.fpsWindowStart = this.lastTickMs;
+			this.fpsWindowTicks = 0;
+			if (this.handle) this.paintFrame(true);
+		} catch {
+			this.handle = 0;
+		}
 	}
 
 	restart(): void {
@@ -409,29 +529,47 @@ export class VibeNativeWinSession implements VmSession {
 	}
 
 	async sendText(text: string): Promise<void> {
+		if (!text) return;
 		for (const ch of text) {
-			const code = ch === '\r' || ch === '\n' ? 'Enter' : ch === ' ' ? 'Space' : /^[a-zA-Z]$/.test(ch) ? `Key${ch.toUpperCase()}` : /^[0-9]$/.test(ch) ? `Digit${ch}` : null;
-			if (!code) continue;
-			const make = domCodeToPs2Scancodes(code, false);
-			const brk = domCodeToPs2Scancodes(code, true);
+			const entry = NATIVE_TEXT_KEYS.get(ch);
+			if (!entry) continue;
+			const make = domCodeToPs2Scancodes(entry.code, false);
+			const brk = domCodeToPs2Scancodes(entry.code, true);
 			if (make && brk) {
-				const shifted = ch >= 'A' && ch <= 'Z';
-				await this.sendScancodes(shifted ? [0x2a, ...make, ...brk, 0xaa] : [...make, ...brk]);
+				await this.sendScancodes(entry.shift ? [0x2a, ...make, ...brk, 0xaa] : [...make, ...brk]);
 			}
 		}
 	}
 
+	async sendKeys(keys: string | number[]): Promise<void> {
+		if (Array.isArray(keys)) {
+			await this.sendScancodes(keys);
+			return;
+		}
+		if (typeof keys === 'string') {
+			await this.sendText(keys);
+		}
+	}
+
 	async launchNativeCommand(cmd: string): Promise<number> {
-		if (!this.wasm || !this.handle) return -1;
+		if (!this.wasm || !this.handle || !cmd) return -1;
 		const encoded = new TextEncoder().encode(cmd);
+		if (encoded.length === 0) return -1;
 		const ptr = this.wasm.vibe_alloc(encoded.length);
+		if (!ptr) return -1;
 		try {
 			new Uint8Array(this.wasm.memory.buffer, ptr, encoded.length).set(encoded);
 			const pid = this.wasm.vibe_native_win_launch(this.handle, ptr, encoded.length);
 			this.paintFrame(false);
 			return pid;
+		} catch {
+			return -1;
 		} finally {
-			this.wasm.vibe_free(ptr, encoded.length);
+			try {
+				this.wasm.vibe_free(ptr, encoded.length);
+			} catch {
+				// Ignore free errors if WASM instance was torn down.
+			}
 		}
 	}
 
@@ -473,12 +611,20 @@ export class VibeNativeWinSession implements VmSession {
 	}
 
 	requestGuestResize(width: number, height: number): void {
-		if (!this.wasm || !this.handle) return;
 		const w = Math.max(320, Math.min(2560, Math.round(width)));
 		const h = Math.max(320, Math.min(2560, Math.round(height)));
+		if (!this.wasm || !this.handle) {
+			this.width = w;
+			this.height = h;
+			return;
+		}
 		if (this.wasm.vibe_native_win_resize(this.handle, w, h) === 0) {
 			this.paintFrame(true);
 		}
+	}
+
+	requestDisplayResize(width: number, height: number): void {
+		this.requestGuestResize(width, height);
 	}
 
 	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean } {

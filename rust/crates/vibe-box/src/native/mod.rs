@@ -83,6 +83,7 @@ impl Mods {
 	}
 }
 
+#[allow(dead_code)]
 pub enum Input {
 	/// Pointer position in CSS px of the page.
 	MouseMove { x: f32, y: f32 },
@@ -114,6 +115,7 @@ pub enum Input {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum AppEvent {
 	Frame { view: String },
 	ViewOpen { id: String, x: f32, y: f32, w: f32, h: f32 },
@@ -150,6 +152,7 @@ pub(crate) struct View {
 
 /// Frame and input timing counters (`AppHandle::stats`).
 #[derive(Default, Clone, Debug)]
+#[allow(dead_code)]
 pub struct Stats {
 	pub frames: u64,
 	pub last_render_ms: f64,
@@ -202,6 +205,7 @@ impl AppHandle {
 	}
 
 	/// The views the app has open: id and rect in CSS px of the page.
+	#[allow(dead_code)]
 	pub fn views(&self) -> Vec<(String, f32, f32, f32, f32)> {
 		self.shared.views.lock().unwrap().iter().map(|v| (v.id.clone(), v.x, v.y, v.w, v.h)).collect()
 	}
@@ -225,6 +229,7 @@ impl AppHandle {
 		self.shared.stats.lock().unwrap().clone()
 	}
 
+	#[allow(dead_code)]
 	pub fn name(&self) -> &str {
 		&self.shared.name
 	}
@@ -237,6 +242,7 @@ impl AppHandle {
 		}
 	}
 
+	#[allow(dead_code)]
 	pub fn is_running(&self) -> bool {
 		self.thread.lock().unwrap().as_ref().map(|t| !t.is_finished()).unwrap_or(false)
 	}
@@ -316,6 +322,7 @@ impl Surface {
 	}
 
 	/// Copies `src` (w x h, `stride` bytes per row, BGRA when `bgra`) in, resizing as needed.
+	#[allow(dead_code)]
 	pub fn put(&self, src: &[u8], w: u32, h: u32, stride: usize, bgra: bool) {
 		self.resize(w, h);
 		self.write(|dst, w, h| {

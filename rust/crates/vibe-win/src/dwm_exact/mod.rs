@@ -15,6 +15,7 @@
 
 pub mod aero_blur;
 pub mod udwm_frame;
+pub mod win7_udwm_exact;
 
 pub use aero_blur::{
     BlurScratch, ColorizationParams, Rect, Rgba8, Surface, acrylic_noise_grain,
@@ -25,6 +26,18 @@ pub use udwm_frame::{
     ButtonState, CaptionButtonStates, DwmStyle, FrameMetrics, WindowFrameSpec,
     render_acrylic_frame, render_aero_frame, render_classic_frame, render_mica_frame,
     render_window_frame,
+};
+pub use win7_udwm_exact::{
+    CGlassColorizationParameters, EffectiveGlassBalances, GaussianBlurScratch,
+    WIN7_BTN_CLOSE_W, WIN7_BTN_H_MAXIMIZED, WIN7_BTN_H_NORMAL, WIN7_BTN_MAX_W, WIN7_BTN_MIN_W,
+    WIN7_CAPTION_INNER_H, WIN7_CAPTION_TOTAL_H, WIN7_DTT_GLOWSIZE, WIN7_GAUSSIAN_RADIUS,
+    WIN7_GAUSSIAN_SIGMA, WIN7_OUTER_FRAME_PX, WIN7_SHADOW_RADIUS_ACTIVE,
+    WIN7_SHADOW_RADIUS_INACTIVE, WIN7_SHOW_DESKTOP_W, WIN7_START_ORB_H, WIN7_START_ORB_W,
+    WIN7_TASKBAR_BTN_H, WIN7_TASKBAR_BTN_W, WIN7_TASKBAR_HEIGHT, WIN7_TOP_CORNER_RADIUS,
+    Win7FrameMetrics, Win7HitTest, Win7TaskbarButton, Win7TaskbarMetrics, Win7TaskbarSpec,
+    Win7WindowSpec, compute_win7_taskbar_metrics, gaussian_blur_2pass_dirty,
+    render_win7_drop_shadow, render_win7_taskbar, render_win7_udwm_window,
+    shade_win7_glass_pixel, win7_gaussian_kernel_f32, win7_screen_space_reflection_streak,
 };
 
 #[cfg(test)]

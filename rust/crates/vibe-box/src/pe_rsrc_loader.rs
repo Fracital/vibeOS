@@ -16,6 +16,7 @@ use vibe_win::native_win_host::WindowsEdition;
 
 use crate::native::ffi::{stbi_image_free, stbi_load_from_memory};
 
+#[allow(dead_code)]
 pub const RT_BITMAP: u32 = 2;
 pub const RT_ICON: u32 = 3;
 pub const RT_GROUP_ICON: u32 = 14;
@@ -362,12 +363,14 @@ pub enum ResourceKey {
 }
 
 impl ResourceKey {
+    #[allow(dead_code)]
     fn matches_name(&self, name: &str) -> bool {
         matches!(self, Self::Name(n) if n.eq_ignore_ascii_case(name))
     }
 }
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct PeResourceEntry {
     pub rtype: ResourceKey,
     pub name: ResourceKey,
@@ -454,6 +457,7 @@ impl<'a> PeResourceTable<'a> {
         Ok(table)
     }
 
+    #[allow(dead_code)]
     pub fn list_resources(&self) -> &[PeResourceEntry] {
         &self.entries
     }
@@ -465,11 +469,13 @@ impl<'a> PeResourceTable<'a> {
         self.bytes.get(entry.data_offset..entry.data_offset + entry.data_size)
     }
 
+    #[allow(dead_code)]
     pub fn extract_bitmap(&self, name: &ResourceKey) -> Option<RgbaSprite> {
         let raw = self.extract_raw(&ResourceKey::Id(RT_BITMAP), name)?;
         decode_dib_bitmap(raw, false)
     }
 
+    #[allow(dead_code)]
     pub fn extract_image_resource(&self, type_name: &str, name: &ResourceKey) -> Option<RgbaSprite> {
         let entry = self.entries.iter().find(|e| {
             e.rtype.matches_name(type_name) && keys_eq(&e.name, name)

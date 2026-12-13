@@ -50,7 +50,7 @@ pub struct EthernetAdapter {
 impl Default for EthernetAdapter {
     fn default() -> Self {
         Self {
-            name: "Ethernet (vibeDOS Virtual NIC)".to_string(),
+            name: "Ethernet".to_string(),
             connected: true,
             speed_mbps: 1000,
             ipv4: "10.0.2.15".to_string(),

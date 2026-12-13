@@ -448,7 +448,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	// the engine is chosen per VM and takes effect the next time the VM starts
 	const engineCombo = new QComboBox();
 	engineCombo.addItem(`${VIBEDOS_ENGINE_LABELS.rust} (Rust)`, 'rust');
-	engineCombo.addItem('vibeDOS Native (100% Rust)', 'native');
+	engineCombo.addItem('vibeDOS Native', 'native');
 	engineCombo.setCurrentData(isVibeNativeHost() ? 'native' : 'rust');
 	form.addRow('Engine:', engineCombo);
 

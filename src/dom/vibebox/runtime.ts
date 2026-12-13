@@ -53,9 +53,9 @@ function asEngineSwitchable(s: VmSession): EngineSwitchableSession | null {
 }
 
 function activeNativeEngineLabel(s: VmSession): string | null {
-	if (s instanceof VibeNativeWinSession) return 'vibeDOS Native (100% Rust)';
+	if (s instanceof VibeNativeWinSession) return 'vibeDOS Native';
 	const eng = asEngineSwitchable(s)?.getActiveEngine();
-	if (eng === 'native') return 'vibeDOS Native (100% Rust)';
+	if (eng === 'native') return 'vibeDOS Native';
 	if (eng === 'rust') return 'vibeDOS RS';
 	if (eng === 'ts') return 'vibeDOS TS';
 	return null;
@@ -79,10 +79,6 @@ function createVmSession(
 	}
 	if (requestedEngine === 'ts') {
 		return new VibeDosSession(vm);
-	}
-	// Default ALL Windows editions to 100% Rust zero-emulation NativeWinEngine (0% MS EXE).
-	if (!cold && isNativeWinPreset(vm)) {
-		return new VibeNativeWinSession(vm);
 	}
 	const reason = rustEngineFallbackReason(vm, { cold });
 	if (!reason) return new VibeRustSession(vm);
@@ -1688,7 +1684,7 @@ export function launchVmRuntime(
 					}
 					if (session instanceof VibeNativeWinSession) {
 						return {
-							hostFps: 60,
+							hostFps: stats.paused ? 0 : session.getHostFps(),
 							guestFrames: session.getPaintedFrames(),
 							instructions: 0,
 							net: {
@@ -1700,7 +1696,7 @@ export function launchVmRuntime(
 								relayLatencyMs: 0,
 							},
 							vmName: cleanVmDisplayName(vm.name),
-							engineLabel: 'vibeDOS Native (100% Rust)',
+							engineLabel: 'vibeDOS Native',
 							stateLabel,
 							paused: stats.paused,
 							uptimeMs: stats.uptimeMs,
@@ -4043,7 +4039,7 @@ export function launchVmRuntime(
 										selectedEngineOverride = nextEngine;
 										showStatus(
 											nextEngine === 'native'
-												? 'Switching to vibeDOS Native (100% Rust)...'
+												? 'Switching to vibeDOS Native...'
 												: nextEngine === 'rust'
 													? 'Switching to vibeDOS RS (Rust x86)...'
 													: 'Switching to vibeDOS Legacy (TypeScript)...'
@@ -4052,7 +4048,7 @@ export function launchVmRuntime(
 									};
 									return [
 										{
-											label: 'vibeDOS Native (100% Rust, 0% MS EXE)',
+											label: 'vibeDOS Native',
 											kind: 'radio',
 											checked: activeEngine === 'native',
 											sensitive: Boolean(switchable) || isNativeWinPreset(vm),
@@ -5051,6 +5047,9 @@ export function launchVmRuntime(
 										}
 									});
 							} else {
+								if (session instanceof VibeNativeWinSession) {
+									dismissOsSplashImmediate();
+								}
 								showStatus(osBootSplash?.isVisible() ? bootProgressStatusText : 'Running');
 								maybeDismissSplash();
 							}

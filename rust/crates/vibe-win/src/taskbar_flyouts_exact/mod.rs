@@ -549,7 +549,7 @@ mod tests {
         let mut vol = VolumeMixerFlyout::new(WindowsEdition::Win10);
         assert_eq!(
             vol.active_device().unwrap().name,
-            "Speakers (vibeDOS High Definition Audio)"
+            "Speakers (High Definition Audio Device)"
         );
         assert!(vol.select_output_device("dev_headphones"));
         assert_eq!(vol.active_device().unwrap().name, "Headphones");

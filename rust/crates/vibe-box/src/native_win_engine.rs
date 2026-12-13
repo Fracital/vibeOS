@@ -1919,6 +1919,7 @@ fn draw_icon_glyph_ft_or_sdf(
     draw_ui_glyph_centered(surf, fallback, container, px.round() as i32, stroke, col);
 }
 
+#[allow(dead_code)]
 fn user_profile_dir(edition: WindowsEdition) -> &'static str {
     match edition {
         WindowsEdition::Win31 | WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinMe => "C:\\WINDOWS",
@@ -2353,6 +2354,7 @@ impl NativeWinEngine {
         self.sub_edition
     }
 
+    #[allow(dead_code)]
     pub fn effective_edition_name(&self) -> &'static str {
         match self.sub_edition {
             ClassicSubEdition::Win101 => "Windows 1.01",
@@ -2652,10 +2654,12 @@ impl NativeWinEngine {
         }
     }
 
+    #[allow(dead_code)]
     pub fn has_popup_menu(&self) -> bool {
         self.popup_menu.is_some()
     }
 
+    #[allow(dead_code)]
     pub fn explorer_location(&self, win_id: u32) -> Option<ExplorerLocation> {
         self.windows.iter().find(|w| w.id == win_id && w.app == NativeAppKind::Explorer).map(|w| w.explorer.location)
     }

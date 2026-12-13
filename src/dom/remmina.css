@@ -57,7 +57,7 @@
 }
 
 .vo-remmina-icon-btn:hover:not(:disabled) {
-	background: #404552;
+	background: var(--vgtk-color-theme_base_color, #404552);
 	border-color: var(--vgtk-color-borders, #2b2e39);
 }
 
@@ -82,7 +82,7 @@
 	height: 26px;
 	border-radius: 2px;
 	border: 1px solid var(--vgtk-color-borders, #2b2e39);
-	background: #404552;
+	background: var(--vgtk-color-theme_base_color, #404552);
 	overflow: hidden;
 }
 
@@ -116,7 +116,7 @@
 	height: 100%;
 	padding: 0 8px;
 	border: 0;
-	background: #404552;
+	background: var(--vgtk-color-theme_base_color, #404552);
 	color: var(--vgtk-color-theme_fg_color, #d3dae3);
 	font-family: inherit;
 	font-size: 12px;
@@ -258,7 +258,7 @@
 }
 
 .vo-remmina-group-row:hover {
-	background: #404552;
+	background: var(--vgtk-color-theme_base_color, #404552);
 }
 
 .vo-remmina-group-row td {

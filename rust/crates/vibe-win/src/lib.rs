@@ -41,6 +41,8 @@
 //! - [`clr_scripting`]: `wscript`/`cscript` WSH, `powershell` pipeline/cmdlets, and `mscoree.dll` .NET CLR/CLI.
 //! - [`wireless_bt`]: `wlanapi`, `bluetooth`/BLE GATT, `winusb`, `portabledeviceapi` WPD/MTP, and `sensors`/`location`.
 
+extern crate alloc;
+
 pub mod accessibility;
 pub mod accessibility_ime_dlls;
 pub mod advapi32_hot;
@@ -83,6 +85,7 @@ pub mod inbox_editors;
 pub mod inbox_media_tools;
 pub mod input_io;
 pub mod kernel32_hot;
+pub mod libernt_drivers;
 pub mod logon;
 pub mod media_codec_dlls;
 pub mod media_imaging_fonts_dlls;
@@ -96,6 +99,10 @@ pub mod net_sec_core_dlls;
 pub mod net_web_mgmt_dlls;
 pub mod netstack;
 pub mod newdev;
+pub mod nt51_explorer_tray;
+pub mod nt51_mvdm_wow;
+pub mod nt51_taskmgr_notepad;
+pub mod nt51_win32k_gdi;
 pub mod ntdll;
 pub mod ole32_hot;
 pub mod pe_native_loader;

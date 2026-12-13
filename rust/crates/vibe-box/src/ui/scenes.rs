@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use super::dom::{self, El, div, el};
+use super::dom::{El, div, el};
 use super::serde_json_lite::{self as json, Value};
 use super::widgets::*;
 

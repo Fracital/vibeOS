@@ -101,7 +101,7 @@ impl VolumeMixerFlyout {
             devices: vec![
                 AudioOutputDevice::new(
                     "dev_speakers",
-                    "Speakers (vibeDOS High Definition Audio)",
+                    "Speakers (High Definition Audio Device)",
                     AudioDeviceKind::Speakers,
                     true,
                 ),

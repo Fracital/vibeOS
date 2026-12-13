@@ -101,14 +101,17 @@ impl ProfileHistory {
 		self.samples.push_back(sample);
 	}
 
+	#[allow(dead_code)]
 	pub fn len(&self) -> usize {
 		self.samples.len()
 	}
 
+	#[allow(dead_code)]
 	pub fn is_empty(&self) -> bool {
 		self.samples.is_empty()
 	}
 
+	#[allow(dead_code)]
 	pub fn capacity(&self) -> usize {
 		self.capacity
 	}

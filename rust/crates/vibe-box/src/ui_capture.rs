@@ -623,6 +623,7 @@ pub fn blit_rgba(dst: &mut [u32], dst_w: u32, dst_h: u32, src: &[u32], src_w: u3
 }
 
 /// Fills a rectangle in `dst` with alpha-blended `rgba`.
+#[allow(dead_code)]
 fn fill_rect_rgba(dst: &mut [u32], dst_w: u32, dst_h: u32, rect: [u32; 4], rgba: [u8; 4]) {
 	let [rx, ry, rw, rh] = rect;
 	let [sr, sg, sb, sa] = rgba;
@@ -651,6 +652,7 @@ fn fill_rect_rgba(dst: &mut [u32], dst_w: u32, dst_h: u32, rect: [u32; 4], rgba:
 }
 
 /// Renders a 9-slice sprite stretched into `dst_rect = [dx, dy, dw, dh]` with `border = [left, top, right, bottom]`.
+#[allow(dead_code)]
 fn blit_nine_slice(dst: &mut [u32], dst_w: u32, dst_h: u32, src: &LoadedSprite, dst_rect: [u32; 4], border: [u32; 4]) {
 	let [dx, dy, dw, dh] = dst_rect;
 	let [bl, bt, br, bb] = border;
@@ -776,6 +778,7 @@ impl CapturedUiAtlas {
 	}
 
 	/// Replays the base desktop/taskbar/Start/tray draw calls onto `fb`.
+	#[allow(dead_code)]
 	pub fn replay_base(&self, fb: &mut [u32], w: u32, h: u32) {
 		for dc in &self.manifest.draw_calls {
 			match dc {

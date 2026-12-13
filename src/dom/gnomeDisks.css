@@ -20,7 +20,7 @@
 	align-items: stretch;
 	height: 40px;
 	min-height: 40px;
-	background: var(--vgtk-color-headerbar_bg_color, var(--gtk-header-bg, #2f343f));
+	background: var(--vgtk-color-headerbar_bg_color, var(--vgtk-color-theme_bg_color, var(--gtk-header-bg, #2f343f)));
 	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
 	flex-shrink: 0;
 }
@@ -207,7 +207,7 @@
 	padding: 0 10px;
 	border-radius: 3px;
 	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
-	background: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552));
+	background: var(--vgtk-color-button_bg_color, var(--vgtk-color-theme_bg_color, var(--gtk-button-bg, #404552)));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	font-family: inherit;
 	font-size: 12px;
@@ -217,7 +217,7 @@
 }
 
 .vo-disks-btn:hover:not(:disabled) {
-	background: var(--vgtk-color-button_hover_bg_color, #4c5262);
+	background: var(--vgtk-color-button_hover_bg_color, var(--vgtk-color-theme_bg_color, #4c5262));
 }
 
 .vo-disks-btn:disabled {
@@ -445,7 +445,7 @@
 }
 
 .vo-disks-vol-cell:hover:not(.vo-selected) {
-	background: var(--vgtk-color-button_hover_bg_color, #444959);
+	background: var(--vgtk-color-button_hover_bg_color, var(--vgtk-color-theme_bg_color, #444959));
 }
 
 .vo-disks-vol-cell.vo-free-space {
@@ -511,7 +511,7 @@
 	padding: 0;
 	border-radius: 2px;
 	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
-	background: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #444956));
+	background: var(--vgtk-color-button_bg_color, var(--vgtk-color-theme_bg_color, var(--gtk-button-bg, #444956)));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	cursor: pointer;
 	box-sizing: border-box;
@@ -529,7 +529,7 @@
 }
 
 .vo-disks-tool-btn:hover:not(:disabled) {
-	background: var(--vgtk-color-button_hover_bg_color, #4f5565);
+	background: var(--vgtk-color-button_hover_bg_color, var(--vgtk-color-theme_bg_color, #4f5565));
 }
 
 .vo-disks-tool-btn:disabled {
@@ -675,7 +675,7 @@
 	align-items: center;
 	justify-content: space-between;
 	padding: 9px 14px;
-	background: var(--vgtk-color-headerbar_bg_color, var(--gtk-header-bg, #2f343f));
+	background: var(--vgtk-color-headerbar_bg_color, var(--vgtk-color-theme_bg_color, var(--gtk-header-bg, #2f343f)));
 	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
 }
 
@@ -699,7 +699,7 @@
 	gap: 8px;
 	padding: 10px 14px;
 	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
-	background: var(--vgtk-color-headerbar_bg_color, var(--gtk-header-bg, #2f343f));
+	background: var(--vgtk-color-headerbar_bg_color, var(--vgtk-color-theme_bg_color, var(--gtk-header-bg, #2f343f)));
 }
 
 .vo-disks-field {

@@ -668,6 +668,7 @@ impl DesktopIconMetrics {
 
     /// Computes the `(col, row)` cell rectangle on the desktop for a 0-based icon index
     /// flowing top-to-bottom within `work_height`.
+    #[allow(dead_code)]
     pub fn cell_rect_for_index(&self, index: usize, work_height: i32) -> Rect {
         let usable_h = (work_height - self.desktop_pad_top * 2).max(self.cell_height);
         let rows_per_col = (usable_h / self.cell_height).max(1) as usize;
@@ -682,6 +683,7 @@ impl DesktopIconMetrics {
     }
 
     /// Returns the centered icon bitmap rectangle inside a desktop cell.
+    #[allow(dead_code)]
     pub const fn icon_rect_in_cell(&self, cell: Rect) -> Rect {
         let ix = cell.x + (cell.w - self.icon_size) / 2;
         let iy = cell.y + 4;
@@ -689,6 +691,7 @@ impl DesktopIconMetrics {
     }
 
     /// Returns the top Y coordinate for the first label line inside a desktop cell.
+    #[allow(dead_code)]
     pub const fn label_top_in_cell(&self, cell: Rect) -> i32 {
         cell.y + 4 + self.icon_size + self.icon_to_label_gap
     }
@@ -919,6 +922,7 @@ impl TaskbarMetrics {
     }
 
     /// Computes the Start button or orb bounding rectangle for a screen of `(screen_w, screen_h)`.
+    #[allow(dead_code)]
     pub fn start_button_rect(&self, screen_w: i32, screen_h: i32, pinned_count: usize) -> Rect {
         if self.height <= 0 {
             return Rect::new(0, 0, 0, 0);
@@ -947,6 +951,7 @@ impl TaskbarMetrics {
     }
 
     /// Returns the Show Desktop sliver rectangle at the right edge of the taskbar.
+    #[allow(dead_code)]
     pub const fn show_desktop_rect(&self, screen_w: i32, screen_h: i32) -> Rect {
         if self.height <= 0 || self.show_desktop_width <= 0 {
             return Rect::new(0, 0, 0, 0);
@@ -960,6 +965,7 @@ impl TaskbarMetrics {
     }
 
     /// Returns the notification clock rectangle immediately to the left of the Show Desktop sliver.
+    #[allow(dead_code)]
     pub const fn clock_rect(&self, screen_w: i32, screen_h: i32) -> Rect {
         if self.height <= 0 || self.clock_width <= 0 {
             return Rect::new(0, 0, 0, 0);
@@ -1180,6 +1186,7 @@ impl ExplorerChromeMetrics {
     }
 
     /// Computes exact non-overlapping sub-rectangles for an Explorer client area.
+    #[allow(dead_code)]
     pub fn layout_client(&self, client: Rect, ribbon_expanded: bool) -> ExplorerClientLayout {
         let mut y = client.y;
         let x = client.x;
@@ -1275,6 +1282,7 @@ impl ExplorerChromeMetrics {
 
 /// Partitioned Explorer client regions computed by [`ExplorerChromeMetrics::layout_client`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub struct ExplorerClientLayout {
     pub menubar: Rect,
     pub ribbon_tabs: Rect,
@@ -1420,6 +1428,7 @@ where
 
 /// Start menu geometry and typography metrics per Windows edition.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
 pub struct StartMenuMetrics {
     /// Nominal width and height in pixels at 96 DPI.
     pub width: i32,
@@ -1454,6 +1463,7 @@ pub struct StartMenuMetrics {
     pub centered: bool,
 }
 
+#[allow(dead_code)]
 impl StartMenuMetrics {
     pub const fn for_edition(edition: WindowsEdition) -> Self {
         match edition {
@@ -1593,6 +1603,7 @@ impl StartMenuMetrics {
 
 /// Vector chrome icons rasterized with anti-aliased signed-distance fields (zero ASCII fallbacks).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum UiGlyph {
     BackArrow,
     ForwardArrow,

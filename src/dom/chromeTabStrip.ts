@@ -26,13 +26,53 @@ const tearSideThreshold = 90;
 const reorderHysteresis = 7;
 const settleDuration = 175;
 const edgeScrollZone = 30;
-const minReadableTabContent = 64;
+const minReadableTabContent = 72;
+const maxTabContentWidth = 212;
+const australisWingMargin = 14;
+const australisOverlap = 1;
+const tabSizeSmall = 88;
+const tabSizeSmaller = 62;
+const tabSizeMini = 48;
+let nextAustralisInstance = 0;
+
+function buildAustralisDefs(id: number): SVGSVGElement {
+	const ns = 'http://www.w3.org/2000/svg';
+	const svg = document.createElementNS(ns, 'svg');
+	svg.setAttribute('class', 'vibe-australis-defs');
+	svg.setAttribute('aria-hidden', 'true');
+	svg.setAttribute('width', '0');
+	svg.setAttribute('height', '0');
+	svg.innerHTML = [
+		'<defs>',
+		`<linearGradient id="vibe-australis-active-${id}" x1="0" y1="0" x2="0" y2="1">`,
+		'<stop offset="0%" stop-color="#fafafa"/>',
+		'<stop offset="55%" stop-color="#f5f5f5"/>',
+		'<stop offset="100%" stop-color="#f1f1f1"/>',
+		'</linearGradient>',
+		`<linearGradient id="vibe-australis-hover-${id}" x1="0" y1="0" x2="0" y2="1">`,
+		'<stop offset="0%" stop-color="rgba(255,255,255,0.16)"/>',
+		'<stop offset="100%" stop-color="rgba(255,255,255,0.06)"/>',
+		'</linearGradient>',
+		`<symbol id="vibe-australis-left-${id}" viewBox="0 0 214 31">`,
+		'<path class="australis-tab-fill" d="M0 31 C6.5 31 9.5 24 11.5 13.5 C13.5 4 15.8 1 22.5 1 L214 1 L214 31 Z"/>',
+		'<path class="australis-tab-stroke" d="M0 30.5 C6.5 30.5 9.5 23.5 11.5 13 C13.5 3.5 15.8 0.5 22.5 0.5 L214 0.5" fill="none" stroke-width="1"/>',
+		'<path class="australis-tab-highlight" d="M1.2 30.5 C7.5 30.5 10.5 23.5 12.5 13.5 C14.5 4.5 16.5 1.5 22.5 1.5 L214 1.5" fill="none" stroke-width="1"/>',
+		'</symbol>',
+		`<symbol id="vibe-australis-right-${id}" viewBox="0 0 214 31">`,
+		`<use href="#vibe-australis-left-${id}"/>`,
+		'</symbol>',
+		'</defs>',
+	].join('');
+	return svg;
+}
 
 export class VibeChromeTabs extends ChromeTabs {
 	private drag: TabDrag | null = null;
 	private frame = 0;
 	private settleAnimation: Animation | null = null;
 	private settleTimer = 0;
+	private readonly australisId = ++nextAustralisInstance;
+	private defsEl: SVGSVGElement | null = null;
 	private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 	private readonly onResize = () => {
@@ -51,7 +91,7 @@ export class VibeChromeTabs extends ChromeTabs {
 		const container = this.tabContentEl.getBoundingClientRect();
 		const viewport = this.el.getBoundingClientRect();
 		const tabs = this.tabEls;
-		const positions = this.tabPositions;
+		const positions = this.australisTabPositions();
 		this.drag = {
 			tab,
 			pointerId: event.pointerId,
@@ -214,7 +254,7 @@ export class VibeChromeTabs extends ChromeTabs {
 			return;
 		}
 		const index = this.tabEls.indexOf(drag.tab);
-		const target = this.tabPositions[index] ?? drag.position;
+		const target = this.australisTabPositions()[index] ?? drag.position;
 		if(!this.reducedMotion.matches && Math.abs(drag.position - target) > 0.5){
 			drag.tab.classList.add('chrome-tab-is-settling');
 			this.settleAnimation = drag.tab.animate([
@@ -234,6 +274,40 @@ export class VibeChromeTabs extends ChromeTabs {
 		}
 	};
 
+	init(element: HTMLElement): void {
+		super.init(element);
+		this.el.style.setProperty('--tab-content-margin', `${australisWingMargin}px`);
+		this.el.style.setProperty('--australis-active-fill', `url(#vibe-australis-active-${this.australisId})`);
+		this.el.style.setProperty('--australis-hover-fill', `url(#vibe-australis-hover-${this.australisId})`);
+		this.defsEl?.remove();
+		this.defsEl = buildAustralisDefs(this.australisId);
+		this.el.prepend(this.defsEl);
+		this.layoutTabs();
+	}
+
+	createNewTabEl(): HTMLElement {
+		const id = this.australisId;
+		const div = document.createElement('div');
+		div.innerHTML = [
+			'<div class="chrome-tab">',
+			'  <div class="chrome-tab-dividers"></div>',
+			'  <div class="chrome-tab-background">',
+			'    <svg version="1.1" xmlns="http://www.w3.org/2000/svg">',
+			`      <svg width="52%" height="100%"><use href="#vibe-australis-left-${id}" width="214" height="31" class="chrome-tab-geometry"/></svg>`,
+			`      <g transform="scale(-1, 1)"><svg width="52%" height="100%" x="-100%" y="0"><use href="#vibe-australis-right-${id}" width="214" height="31" class="chrome-tab-geometry"/></svg></g>`,
+			'    </svg>',
+			'  </div>',
+			'  <div class="chrome-tab-content">',
+			'    <div class="chrome-tab-favicon"></div>',
+			'    <div class="chrome-tab-title"></div>',
+			'    <div class="chrome-tab-drag-handle"></div>',
+			'    <div class="chrome-tab-close"></div>',
+			'  </div>',
+			'</div>',
+		].join('');
+		return div.firstElementChild as HTMLElement;
+	}
+
 	setupEvents(): void {
 		window.addEventListener('resize', this.onResize);
 		this.el.addEventListener('pointerdown', this.onPointerDown, true);
@@ -250,20 +324,89 @@ export class VibeChromeTabs extends ChromeTabs {
 	// This replaces upstream Draggabilly event handlers, not Chrome Tabs layout.
 	setupDraggabilly(): void {}
 
+	get tabContentWidths(): number[] {
+		const numberOfTabs = this.tabEls.length;
+		if(!numberOfTabs)return [];
+		const tabsContentWidth = this.tabContentEl.clientWidth;
+		const cumulativeOverlap = (numberOfTabs - 1) * australisOverlap;
+		const targetWidth = (tabsContentWidth - (2 * australisWingMargin) + cumulativeOverlap) / numberOfTabs;
+		const clamped = Math.max(minReadableTabContent, Math.min(maxTabContentWidth, targetWidth));
+		const floored = Math.floor(clamped);
+		const totalUsingTarget = (floored * numberOfTabs) + (2 * australisWingMargin) - cumulativeOverlap;
+		let extraRemaining = Math.max(0, tabsContentWidth - totalUsingTarget);
+		const widths: number[] = [];
+		for(let i = 0; i < numberOfTabs; i++){
+			const extra = floored < maxTabContentWidth && extraRemaining > 0 ? 1 : 0;
+			widths.push(floored + extra);
+			if(extraRemaining > 0)extraRemaining -= 1;
+		}
+		return widths;
+	}
+
+	get tabContentPositions(): number[] {
+		const positions: number[] = [];
+		let position = australisWingMargin;
+		this.tabContentWidths.forEach((width, i) => {
+			positions.push(position - i * australisOverlap);
+			position += width;
+		});
+		return positions;
+	}
+
+	private australisTabPositions(): number[] {
+		return this.tabContentPositions.map((contentPosition) => contentPosition - australisWingMargin);
+	}
+
+	private syncAdjacentActive(): void {
+		const tabs = this.tabEls;
+		const activeIndex = tabs.findIndex((tab) => tab.hasAttribute('active'));
+		tabs.forEach((tab, index) => {
+			tab.toggleAttribute('data-before-active', activeIndex > 0 && index === activeIndex - 1);
+			tab.toggleAttribute('data-after-active', activeIndex >= 0 && index === activeIndex + 1);
+		});
+	}
+
 	layoutTabs(): void {
 		// Avoid the package's 24px minimum, which leaves almost no safe drag
 		// surface beside the close button. Scroll rather than crush tab targets.
-		const count = this.tabEls.length;
-		this.tabContentEl.style.minWidth = count ? `${count * (minReadableTabContent - 1) + 19}px` : '';
-		super.layoutTabs();
+		const tabs = this.tabEls;
+		const count = tabs.length;
+		this.tabContentEl.style.minWidth = count
+			? `${count * (minReadableTabContent - australisOverlap) + australisWingMargin * 2 + australisOverlap}px`
+			: '';
+		const widths = this.tabContentWidths;
+		const positions = this.australisTabPositions();
+		let lastRight = 0;
+		tabs.forEach((tabEl, i) => {
+			const contentWidth = widths[i] ?? minReadableTabContent;
+			const width = contentWidth + (2 * australisWingMargin);
+			tabEl.style.width = `${width}px`;
+			tabEl.toggleAttribute('is-small', contentWidth < tabSizeSmall);
+			tabEl.toggleAttribute('is-smaller', contentWidth < tabSizeSmaller);
+			tabEl.toggleAttribute('is-mini', contentWidth < tabSizeMini);
+			lastRight = (positions[i] ?? 0) + width;
+		});
+		const instanceId = this.el.getAttribute('data-chrome-tabs-instance-id') ?? '0';
+		let styleHTML = '';
+		positions.forEach((position, i) => {
+			styleHTML += `.chrome-tabs[data-chrome-tabs-instance-id="${instanceId}"] .chrome-tab:nth-child(${i + 1}){transform:translate3d(${position}px,0,0)}`;
+		});
+		if(this.styleEl)this.styleEl.textContent = styleHTML;
+		this.syncAdjacentActive();
+		const host = this.el.parentElement;
+		if(host){
+			const clampedEnd = Math.min(lastRight, this.el.clientWidth);
+			host.style.setProperty('--tabs-end', `${Math.max(0, Math.round(clampedEnd))}px`);
+		}
 	}
 
 	setCurrentTab(tab: HTMLElement): void {
 		super.setCurrentTab(tab);
+		this.syncAdjacentActive();
 		if(this.drag)return;
 		const index = this.tabEls.indexOf(tab);
 		if(index < 0)return;
-		const left = this.tabPositions[index];
+		const left = this.australisTabPositions()[index];
 		const right = left + tab.offsetWidth;
 		const scrollLeft = this.el.scrollLeft;
 		const inset = 8;
@@ -279,6 +422,7 @@ export class VibeChromeTabs extends ChromeTabs {
 		this.interruptSettle();
 		if(!this.reducedMotion.matches)this.el.classList.add('chrome-tabs-is-sorting');
 		super.animateTabMove(tab, from, to);
+		this.syncAdjacentActive();
 		if(!this.reducedMotion.matches){
 			this.settleTimer = window.setTimeout(() => this.interruptSettle(), settleDuration + 25);
 		}
@@ -287,11 +431,13 @@ export class VibeChromeTabs extends ChromeTabs {
 	addTab(properties?: {id?: string; title?: string; favicon?: string | false}, options?: {animate?: boolean; background?: boolean}): void {
 		this.cancelDrag();
 		super.addTab(properties, options);
+		this.syncAdjacentActive();
 	}
 
 	removeTab(tab: HTMLElement): void {
 		this.cancelDrag();
 		super.removeTab(tab);
+		this.syncAdjacentActive();
 	}
 
 	cancelDrag = (): void => {
@@ -311,6 +457,8 @@ export class VibeChromeTabs extends ChromeTabs {
 		window.removeEventListener('blur', this.cancelDrag);
 		document.removeEventListener('visibilitychange', this.onVisibility);
 		this.el.removeEventListener('wheel', this.onWheel);
+		this.defsEl?.remove();
+		this.defsEl = null;
 		this.styleEl?.remove();
 	}
 }

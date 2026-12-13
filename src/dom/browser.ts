@@ -131,12 +131,13 @@ function placeFrame(panel: HTMLElement, frame: HTMLIFrameElement): boolean {
 }
 
 // what may cover a window's panel: other windows, and the desktop's and the window's own menus
-const windowMenus = '.vibe-browser-menu, .vibe-browser-tab-menu, .vibe-browser-install-popover';
+const windowMenus = '.vibe-browser-menu, .vibe-browser-tab-menu, .vibe-browser-install-popover, .vibe-browser-menubar-dropdown, .vibe-browser-popover';
 const overlayCovers = [
 	...[
 		'.vo-window', '.vo-application-menu', '.vo-context-menu', '.vo-desktop-popup', '.vo-panel-popup',
 		'.vo-desktop-icon-menu', '.vo-desktop-icon-dialog', '.vo-directory-menu-popup', '.vo-session-overlay',
 		'.vibe-browser-menu', '.vibe-browser-tab-menu', '.vibe-browser-install-popover',
+		'.vibe-browser-menubar-dropdown', '.vibe-browser-popover',
 	].map((selector) => `#vibeos-root ${selector}`),
 	// (the taskbar's popup and the window menu are the page body's)
 	'body > .vo-docklike-popup', 'body > .vo-window-popup',
@@ -475,21 +476,6 @@ function resolveAddress(text: string): string | null {
 	return `https://duckduckgo.com/?q=${encodeURIComponent(input)}`;
 }
 
-function toolButton(label: string, icon: string): HTMLButtonElement {
-	const button = document.createElement('button');
-	button.type = 'button';
-	button.className = 'vibe-browser-tool';
-	button.title = label;
-	button.setAttribute('aria-label', label);
-	const image = document.createElement('img');
-	image.src = iconUrl(icon);
-	image.alt = '';
-	image.width = 16;
-	image.height = 16;
-	button.appendChild(image);
-	return button;
-}
-
 interface BrowserTab {
 	id: number;
 	button: HTMLElement;
@@ -586,6 +572,217 @@ const createOpenAppIcon = (): SVGSVGElement => createOmniboxSvg([
 	'M13.5 2.5L7.5 8.5',
 ]);
 
+const AUSTRALIS_START_TITLE = 'Mozilla Firefox Start Page';
+const READING_LIST_KEY = 'vibeos-browser-reading-list';
+
+interface ReadingListItem {
+	url: string;
+	title: string;
+	icon: string;
+}
+
+interface HistoryEntry {
+	url: string;
+	title: string;
+	icon: string;
+	time: number;
+}
+
+function loadReadingList(): ReadingListItem[] {
+	try {
+		const raw = localStorage.getItem(READING_LIST_KEY);
+		if (!raw) return [];
+		const parsed = JSON.parse(raw);
+		if (!Array.isArray(parsed)) return [];
+		return parsed.filter(
+			(item): item is ReadingListItem =>
+				!!item && typeof item.url === 'string' && typeof item.title === 'string' && typeof item.icon === 'string',
+		);
+	} catch {
+		return [];
+	}
+}
+
+function saveReadingList(items: ReadingListItem[]): void {
+	try {
+		localStorage.setItem(READING_LIST_KEY, JSON.stringify(items.slice(0, 50)));
+	} catch {
+		// Ignore storage quota or privacy restrictions.
+	}
+}
+
+const foxFaviconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs><radialGradient id="g" cx="42%" cy="32%" r="60%"><stop offset="0%" stop-color="#45c8ff"/><stop offset="55%" stop-color="#1465c0"/><stop offset="100%" stop-color="#082e6e"/></radialGradient><linearGradient id="f" x1="15%" y1="10%" x2="85%" y2="90%"><stop offset="0%" stop-color="#ff9d1c"/><stop offset="45%" stop-color="#f25711"/><stop offset="100%" stop-color="#c92409"/></linearGradient><linearGradient id="t" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#fff478"/><stop offset="55%" stop-color="#ffab1a"/><stop offset="100%" stop-color="#ea4d0e"/></linearGradient></defs><circle cx="16.5" cy="15.5" r="11.5" fill="url(#g)"/><path d="M10.5 6.5c-4.5 3-6.5 8.8-4.7 14.3 2 6.1 8.4 9.6 14.7 8.1 5.6-1.3 9.2-6.5 8.8-12.2-.3-4.1-2.5-7.6-5.8-9.5 1.8 3.2 2.1 7.2.4 10.6-1.9 3.7-6.1 5.8-10.3 4.8-3.2-.8-5.3-3.6-5.1-6.9.2-2.8 1.9-5.2 4.5-6.1-1.3-.3-2.6-.1-3.7.5.4-1.4 1.1-2.7 1.2-3.6z" fill="url(#f)"/><path d="M23.2 6.8c2.4 2.4 3.8 5.9 3.2 9.6-.7 4.4-4 7.7-8.1 8.6 3.8-1.9 5.9-5.8 5.4-10.1-.3-2.9-1.4-5.7-.5-8.1z" fill="url(#t)"/><path d="M9.8 6.4l1.9 3.6 3.4-.9c1.2.4 2 1.3 2.4 2.3-1.4.4-2.8.8-3.8 1.8-1.1 1.1-1.6 2.5-1.3 4 .5 2.1 2.5 3.4 4.6 3.1 1.3-.2 2.4-.8 3.2-1.7-1.1.2-2.2 0-3.1-.7-.8-.6-1.2-1.5-1.1-2.5.1-1 .8-1.8 1.8-2.1 1-.3 2.1-.1 2.9.6-.2-2.1-1.3-4.1-3.2-5.1-1.2-.7-2.6-.9-4-.7L9.8 6.4z" fill="#ff7c18"/></svg>`;
+const foxFaviconDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(foxFaviconSvg)}`;
+
+function createSvgIcon(viewBox: string, markup: string, size = 16, className?: string): SVGSVGElement {
+	const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+	svg.setAttribute('viewBox', viewBox);
+	svg.setAttribute('width', String(size));
+	svg.setAttribute('height', String(size));
+	svg.setAttribute('aria-hidden', 'true');
+	if (className) svg.setAttribute('class', className);
+	svg.innerHTML = markup;
+	return svg;
+}
+
+const createBackIcon = (): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	'<path d="M13.5 8H4.2M8.2 3.8L3.7 8l4.5 4.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+	16,
+);
+
+const createForwardIcon = (): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	'<path d="M2.5 8h9.3M7.8 3.8L12.3 8l-4.5 4.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+	16,
+);
+
+const createReloadIcon = (): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	'<path d="M12.6 8a4.6 4.6 0 1 1-1.2-3.1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M11.6 2.5v3.2H8.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>',
+	14,
+);
+
+const createStopIcon = (): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	'<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+	14,
+);
+
+const createSearchGlassIcon = (size = 14): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	'<circle cx="6.7" cy="6.7" r="4.3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.1 10.1l3.6 3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>',
+	size,
+);
+
+const createGoArrowIcon = (size = 14): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	'<path d="M3 8h9.2M8.6 4.4L12.4 8l-3.8 3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+	size,
+);
+
+const createStarIcon = (filled: boolean): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	filled
+		? '<path d="M8 1.6l1.95 4.1 4.55.6-3.32 3.16.82 4.54L8 11.8l-4 2.2.82-4.54L1.5 6.3l4.55-.6z" fill="currentColor" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/>'
+		: '<path d="M8 1.9l1.85 3.9 4.35.58-3.16 3.02.78 4.32L8 11.64l-3.82 2.08.78-4.32L1.8 6.38l4.35-.58z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>',
+	16,
+);
+
+const createBookmarksMenuIcon = (): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	'<rect x="2.2" y="2.5" width="11.6" height="11" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 2.5v11M7.6 5.6h4.2M7.6 8.2h4.2M7.6 10.8h3.1" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>',
+	16,
+);
+
+const createDownloadsIcon = (size = 16): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	'<path d="M8 2.2v7.6M4.7 7.1L8 10.5l3.3-3.4M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+	size,
+);
+
+const createHomeIcon = (): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	'<path d="M2 7.8L8 2.6l6 5.2v5.7a.6.6 0 0 1-.6.6H9.8V9.8H6.2v4.3H2.6a.6.6 0 0 1-.6-.6z" fill="currentColor"/>',
+	16,
+);
+
+const createPocketIcon = (): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	'<path d="M2.4 3.2h11.2a.9.9 0 0 1 .9.9v3.6c0 3.7-2.9 6.5-6.5 6.5S1.5 11.4 1.5 7.7V4.1a.9.9 0 0 1 .9-.9z" fill="currentColor"/><path d="M5.1 6.7L8 9.6l2.9-2.9" fill="none" stroke="#f0f0f0" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+	16,
+);
+
+const createHamburgerIcon = (): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	'<path d="M2.5 4h11M2.5 8h11M2.5 12h11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+	16,
+);
+
+const createPadlockIcon = (): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	'<rect x="3.5" y="7" width="9" height="6.8" rx="1.2" fill="#4f9446"/><path d="M5.4 7V5.1a2.6 2.6 0 0 1 5.2 0V7" fill="none" stroke="#4f9446" stroke-width="1.6" stroke-linecap="round"/>',
+	14,
+);
+
+const createInfoIcon = (): SVGSVGElement => createSvgIcon(
+	'0 0 16 16',
+	'<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.2v3.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="4.9" r="0.9" fill="currentColor"/>',
+	14,
+);
+
+let nextStartLogoId = 0;
+
+function createAustralisFoxLogo(): SVGSVGElement {
+	const id = ++nextStartLogoId;
+	const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+	svg.setAttribute('viewBox', '0 0 180 180');
+	svg.setAttribute('width', '156');
+	svg.setAttribute('height', '156');
+	svg.setAttribute('class', 'vibe-australis-logo');
+	svg.setAttribute('aria-hidden', 'true');
+	svg.innerHTML = [
+		'<defs>',
+		`<radialGradient id="fx-shadow-${id}" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="rgba(0,0,0,0.22)"/><stop offset="70%" stop-color="rgba(0,0,0,0.06)"/><stop offset="100%" stop-color="rgba(0,0,0,0)"/></radialGradient>`,
+		`<radialGradient id="fx-globe-${id}" cx="42%" cy="28%" r="65%"><stop offset="0%" stop-color="#6ce0ff"/><stop offset="28%" stop-color="#22a7f0"/><stop offset="66%" stop-color="#0d54a8"/><stop offset="100%" stop-color="#062259"/></radialGradient>`,
+		`<radialGradient id="fx-gloss-${id}" cx="44%" cy="18%" r="48%"><stop offset="0%" stop-color="rgba(255,255,255,0.68)"/><stop offset="55%" stop-color="rgba(255,255,255,0.14)"/><stop offset="100%" stop-color="rgba(255,255,255,0)"/></radialGradient>`,
+		`<linearGradient id="fx-body-${id}" x1="18%" y1="8%" x2="82%" y2="94%"><stop offset="0%" stop-color="#ffaa22"/><stop offset="35%" stop-color="#f76314"/><stop offset="72%" stop-color="#df320a"/><stop offset="100%" stop-color="#9e1206"/></linearGradient>`,
+		`<linearGradient id="fx-head-${id}" x1="12%" y1="12%" x2="88%" y2="88%"><stop offset="0%" stop-color="#ffbf2f"/><stop offset="50%" stop-color="#f66213"/><stop offset="100%" stop-color="#cb2708"/></linearGradient>`,
+		`<linearGradient id="fx-tail-${id}" x1="60%" y1="5%" x2="35%" y2="95%"><stop offset="0%" stop-color="#fff99e"/><stop offset="32%" stop-color="#ffd52e"/><stop offset="68%" stop-color="#ff7d14"/><stop offset="100%" stop-color="#dc2d09"/></linearGradient>`,
+		'</defs>',
+		`<ellipse cx="90" cy="164" rx="54" ry="8" fill="url(#fx-shadow-${id})"/>`,
+		`<circle cx="92" cy="88" r="64" fill="url(#fx-globe-${id})"/>`,
+		'<path d="M58 46c12-10 30-15 47-11 10 3 18 9 23 18-6-2-14-1-19 5-4 5-2 12-8 16-7 5-18 3-24 9-5 5-4 13-11 17-7 4-17 0-21-7-5-11 0-34 13-47z" fill="rgba(16,138,219,0.45)"/>',
+		'<path d="M112 72c10 1 19 8 23 18 3 9 0 21-7 28-6 6-15 10-23 9 2-7 8-12 8-20 0-8-8-14-7-22 1-5 3-10 6-13z" fill="rgba(10,64,138,0.5)"/>',
+		`<ellipse cx="89" cy="54" rx="46" ry="26" fill="url(#fx-gloss-${id})"/>`,
+		`<path d="M46 32c-22 18-32 49-23 78 10 34 45 55 81 48 34-6 58-36 57-71-1-24-14-46-35-58 10 18 13 41 4 62-9 22-33 34-57 29-19-4-32-20-31-39 1-16 11-29 26-34-7-2-15-1-22 3 2-8 5-14 7-19-3 1-5 1-7 1z" fill="url(#fx-body-${id})"/>`,
+		`<path d="M126 30c15 12 27 32 28 56 1 30-18 56-47 64-17 5-35 3-49-4 17 4 36 0 51-11 18-14 27-37 24-60-2-16-8-31-7-45z" fill="url(#fx-tail-${id})"/>`,
+		'<path d="M138 41c7 11 11 26 9 41-2 17-12 33-26 42 11-11 18-26 19-42 1-14-2-28-2-41z" fill="#fff7a8" opacity="0.72"/>',
+		`<path d="M47 26l11 20c8-4 18-4 27-1l11-10-4 16c6 4 11 10 13 17-8 2-15 5-20 11-5 6-7 14-5 21 3 10 13 16 24 14 7-1 13-5 17-10-6 1-12 0-17-3-5-3-8-9-7-15 1-6 6-11 12-12 5-1 11 0 15 4-1-12-8-24-19-30-7-4-16-5-24-4L47 26z" fill="url(#fx-head-${id})"/>`,
+		'<path d="M87 62c5 1 10 4 13 8-4 1-8 3-11 6-3-4-4-9-2-14z" fill="#ffd95a" opacity="0.85"/>',
+		'<path d="M62 112c11 8 27 11 41 6 11-4 20-12 26-22-4 14-14 27-29 32-16 6-35 2-46-11 2-2 5-4 8-5z" fill="rgba(120,12,0,0.34)"/>',
+	].join('');
+	return svg;
+}
+
+function createStartSnippetIcon(): SVGSVGElement {
+	return createSvgIcon(
+		'0 0 36 40',
+		'<path d="M4 2h28a2.5 2.5 0 0 1 2.5 2.5v23A2.5 2.5 0 0 1 32 30H23.5L18 37.5 12.5 30H4a2.5 2.5 0 0 1-2.5-2.5v-23A2.5 2.5 0 0 1 4 2z" fill="#3299dd"/><path d="M18 7.5L8.5 16h2.6v8.5h13.8V16h2.6L18 7.5z" fill="#ffffff"/><circle cx="15.2" cy="17.3" r="1.15" fill="#3299dd"/><circle cx="20.8" cy="17.3" r="1.15" fill="#3299dd"/><path d="M14.6 20.5c1 1.6 2.2 2.2 3.4 2.2s2.4-.6 3.4-2.2" fill="none" stroke="#3299dd" stroke-width="1.5" stroke-linecap="round"/>',
+		32,
+		'vibe-australis-snippet-icon',
+	);
+}
+
+const createLauncherSvg = (kind: 'downloads' | 'bookmarks' | 'history' | 'addons' | 'sync' | 'options' | 'restore'): SVGSVGElement => {
+	switch (kind) {
+		case 'downloads':
+			return createSvgIcon('0 0 32 32', '<path d="M12.5 5h7v10h5.2L16 24.5 7.3 15h5.2z" fill="currentColor"/><rect x="6" y="26" width="20" height="2.6" rx="1" fill="currentColor"/>', 30);
+		case 'bookmarks':
+			return createSvgIcon('0 0 32 32', '<path d="M16 4.2l3.6 7.4 8.2 1.1-6 5.8 1.5 8.1L16 22.7l-7.3 3.9 1.5-8.1-6-5.8 8.2-1.1z" fill="currentColor"/>', 30);
+		case 'history':
+			return createSvgIcon('0 0 32 32', '<circle cx="16" cy="16" r="11" fill="none" stroke="currentColor" stroke-width="2.8"/><path d="M16 9.5V16l4.6 3.2" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>', 30);
+		case 'addons':
+			return createSvgIcon('0 0 32 32', '<path d="M13.5 5.5a2.6 2.6 0 1 1 5 0v2h4.2a1.3 1.3 0 0 1 1.3 1.3v4.2h2a2.6 2.6 0 1 1 0 5h-2v4.7a1.3 1.3 0 0 1-1.3 1.3h-4.7v-2a2.6 2.6 0 1 0-5 0v2H8.3A1.3 1.3 0 0 1 7 22.7v-4.7h2a2.6 2.6 0 1 0 0-5H7V8.8a1.3 1.3 0 0 1 1.3-1.3h5.2z" fill="currentColor"/>', 30);
+		case 'sync':
+			return createSvgIcon('0 0 32 32', '<path d="M23.5 12.2A8.5 8.5 0 0 0 9.4 10.6M8.5 19.8a8.5 8.5 0 0 0 14.1 1.6" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><path d="M24.2 7.5v5.3h-5.3M7.8 24.5v-5.3h5.3" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>', 30);
+		case 'options':
+			return createSvgIcon('0 0 32 32', '<path d="M13.6 4.5h4.8l.8 3.1a9 9 0 0 1 2.2.9l2.7-1.7 3.4 3.4-1.7 2.7c.4.7.7 1.4.9 2.2l3.1.8v4.8l-3.1.8a9 9 0 0 1-.9 2.2l1.7 2.7-3.4 3.4-2.7-1.7c-.7.4-1.4.7-2.2.9l-.8 3.1h-4.8l-.8-3.1a9 9 0 0 1-2.2-.9l-2.7 1.7-3.4-3.4 1.7-2.7a9 9 0 0 1-.9-2.2l-3.1-.8v-4.8l3.1-.8c.2-.8.5-1.5.9-2.2L4.5 10.2l3.4-3.4 2.7 1.7c.7-.4 1.4-.7 2.2-.9zM16 11.6a4.4 4.4 0 1 0 0 8.8 4.4 4.4 0 0 0 0-8.8z" fill="currentColor" fill-rule="evenodd"/>', 30);
+		case 'restore':
+			return createSvgIcon('0 0 36 36', '<circle cx="18" cy="18" r="15.5" fill="none" stroke="currentColor" stroke-width="3"/><path d="M11.6 14.6a7.5 7.5 0 1 1-.3 6.3" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round"/><path d="M9.8 10.4v5.1h5.1" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>', 36);
+	}
+};
+
+function createAustralisNavButton(label: string, icon: SVGSVGElement, extraClass = ''): HTMLButtonElement {
+	const button = document.createElement('button');
+	button.type = 'button';
+	button.className = extraClass ? `vibe-browser-nav ${extraClass}` : 'vibe-browser-nav';
+	button.title = label;
+	button.setAttribute('aria-label', label);
+	button.append(icon);
+	return button;
+}
+
 let cachedInstalledList: InstalledSite[] | null = null;
 const invalidateInstalledCache = (): void => {
 	cachedInstalledList = null;
@@ -614,12 +811,6 @@ function findInstalledForUrl(current: string | null): InstalledSite | null {
 	} catch {
 		return null;
 	}
-}
-
-function browserButton(label: string, icon: string): HTMLButtonElement {
-	const button = toolButton(label, icon);
-	button.classList.add('vibe-browser-nav');
-	return button;
 }
 
 // A network failure replaces the failed tab content; it is not an overlay.
@@ -668,9 +859,45 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 		render: (win) => {
 			const root = document.createElement('div');
 			root.className = 'vibe-browser';
+
+			// Classic Alt-togglable menu bar, hidden by default.
+			const menuBar = document.createElement('div');
+			menuBar.className = 'vibe-browser-menubar';
+			menuBar.setAttribute('role', 'menubar');
+			menuBar.setAttribute('aria-label', 'Browser menu');
+			menuBar.hidden = true;
+			const menuBarItems: Array<{ key: string; id: string; html: string; button: HTMLButtonElement }> = [];
+			const menuBarDefs: Array<{ key: string; id: string; html: string }> = [
+				{ key: 'f', id: 'file', html: '<u>F</u>ile' },
+				{ key: 'e', id: 'edit', html: '<u>E</u>dit' },
+				{ key: 'v', id: 'view', html: '<u>V</u>iew' },
+				{ key: 's', id: 'history', html: 'Hi<u>s</u>tory' },
+				{ key: 'b', id: 'bookmarks', html: '<u>B</u>ookmarks' },
+				{ key: 't', id: 'tools', html: '<u>T</u>ools' },
+				{ key: 'h', id: 'help', html: '<u>H</u>elp' },
+			];
+			for (const def of menuBarDefs) {
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.className = 'vibe-browser-menubar-item';
+				btn.setAttribute('role', 'menuitem');
+				btn.setAttribute('aria-haspopup', 'menu');
+				btn.setAttribute('aria-expanded', 'false');
+				btn.dataset.menuId = def.id;
+				btn.innerHTML = def.html;
+				menuBar.append(btn);
+				menuBarItems.push({ ...def, button: btn });
+			}
+			const menuBarDropdown = document.createElement('div');
+			menuBarDropdown.className = 'vibe-browser-menubar-dropdown';
+			menuBarDropdown.setAttribute('role', 'menu');
+			menuBarDropdown.hidden = true;
+
 			const tabStrip = document.createElement('div');
 			tabStrip.className = 'vibe-browser-tabstrip';
 			tabStrip.title = 'Drag a tab out to detach it, or drag empty space to move or combine browser windows';
+			const tabArea = document.createElement('div');
+			tabArea.className = 'vibe-browser-tab-area';
 			const tabList = document.createElement('div');
 			tabList.className = 'vibe-browser-tablist chrome-tabs';
 			const tabContent = document.createElement('div');
@@ -682,27 +909,34 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			add.type = 'button';
 			add.className = 'vibe-browser-new-tab';
 			add.textContent = '+';
-			add.title = 'New tab (Ctrl+T)';
+			add.title = 'Open a new tab (Ctrl+T)';
 			add.setAttribute('aria-label', 'New tab');
+			tabArea.append(tabList, add);
 			// Reuse the exact window-manager controls, rather than create browser buttons.
 			win.controls.dataset.noWindowDrag = 'true';
-			tabStrip.append(tabList, add, win.controls);
+			tabStrip.append(tabArea, win.controls);
 			const stopDrag = win.bindTitlebar(tabStrip);
 
 			const toolbar = document.createElement('form');
 			toolbar.className = 'vibe-browser-toolbar';
-			const back = browserButton('Back', 'actions/16/go-previous.png');
-			const forward = browserButton('Forward', 'actions/16/go-next.png');
-			const reload = browserButton('Reload', 'actions/16/view-refresh.png');
+			const back = createAustralisNavButton('Go back one page (Alt+Left)', createBackIcon(), 'vibe-browser-back');
+			const forward = createAustralisNavButton('Go forward one page (Alt+Right)', createForwardIcon(), 'vibe-browser-forward');
+			forward.hidden = true;
+
 			const omnibox = document.createElement('div');
 			omnibox.className = 'vibe-browser-omnibox';
+			const identityBadge = document.createElement('button');
+			identityBadge.type = 'button';
+			identityBadge.className = 'vibe-browser-identity is-brand';
+			identityBadge.title = 'Mozilla Firefox Start Page';
+			identityBadge.setAttribute('aria-label', 'Site identity');
 			const address = document.createElement('input');
 			address.type = 'text';
 			address.className = 'vibe-browser-address';
 			address.autocomplete = 'off';
 			address.spellcheck = false;
-			address.placeholder = 'Search or enter an address';
-			address.setAttribute('aria-label', 'Address or search');
+			address.placeholder = 'Search or enter address';
+			address.setAttribute('aria-label', 'Search or enter address');
 			const installAppBtn = document.createElement('button');
 			installAppBtn.type = 'button';
 			installAppBtn.className = 'vibe-browser-install-btn';
@@ -710,12 +944,12 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			installAppBtn.setAttribute('aria-haspopup', 'dialog');
 			installAppBtn.setAttribute('aria-expanded', 'false');
 			installAppBtn.append(createInstallAppIcon());
-			const star = document.createElement('button');
-			star.type = 'button';
-			star.className = 'vibe-browser-star';
-			star.textContent = '☆';
-			star.title = 'Bookmark this page';
-			star.setAttribute('aria-label', 'Bookmark this page');
+			const reload = document.createElement('button');
+			reload.type = 'button';
+			reload.className = 'vibe-browser-url-reload';
+			reload.title = 'Reload current page (Ctrl+R)';
+			reload.setAttribute('aria-label', 'Reload');
+			reload.append(createReloadIcon());
 			const installPopover = document.createElement('div');
 			installPopover.className = 'vibe-browser-install-popover';
 			installPopover.setAttribute('role', 'dialog');
@@ -764,33 +998,170 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			installConfirm.textContent = 'Install';
 			installActions.append(installCancel, installConfirm);
 			installPopover.append(installTitle, installBody, installError, installActions);
-			omnibox.append(address, installAppBtn, star, installPopover);
+			omnibox.append(identityBadge, address, installAppBtn, reload, installPopover);
+
+			// Separate Australis Search Bar
+			const searchBox = document.createElement('div');
+			searchBox.className = 'vibe-browser-searchbox';
+			const searchIconWrap = document.createElement('span');
+			searchIconWrap.className = 'vibe-browser-search-icon';
+			searchIconWrap.append(createSearchGlassIcon(13));
+			const searchInput = document.createElement('input');
+			searchInput.type = 'text';
+			searchInput.className = 'vibe-browser-search-input';
+			searchInput.autocomplete = 'off';
+			searchInput.spellcheck = false;
+			searchInput.placeholder = 'Search';
+			searchInput.setAttribute('aria-label', 'Search the web');
+			const searchGoBtn = document.createElement('button');
+			searchGoBtn.type = 'button';
+			searchGoBtn.className = 'vibe-browser-search-go';
+			searchGoBtn.title = 'Search';
+			searchGoBtn.setAttribute('aria-label', 'Search');
+			searchGoBtn.append(createGoArrowIcon(13));
+			searchBox.append(searchIconWrap, searchInput, searchGoBtn);
+
+			// Right Toolbar Icons (exact Australis order)
+			const rightActions = document.createElement('div');
+			rightActions.className = 'vibe-browser-actions';
+			const bookmarkSplit = document.createElement('div');
+			bookmarkSplit.className = 'vibe-browser-bookmarks-split';
+			const star = document.createElement('button');
+			star.type = 'button';
+			star.className = 'vibe-browser-star vibe-browser-action-btn';
+			star.title = 'Bookmark this page (Ctrl+D)';
+			star.setAttribute('aria-label', 'Bookmark this page');
+			star.append(createStarIcon(false));
+			const bookmarksBtn = document.createElement('button');
+			bookmarksBtn.type = 'button';
+			bookmarksBtn.className = 'vibe-browser-action-btn vibe-browser-bookmarks-btn';
+			bookmarksBtn.title = 'Display your bookmarks';
+			bookmarksBtn.setAttribute('aria-label', 'Display your bookmarks');
+			bookmarksBtn.setAttribute('aria-haspopup', 'menu');
+			bookmarksBtn.setAttribute('aria-expanded', 'false');
+			bookmarksBtn.append(createBookmarksMenuIcon());
+			bookmarkSplit.append(star, bookmarksBtn);
+
+			const downloadsBtn = document.createElement('button');
+			downloadsBtn.type = 'button';
+			downloadsBtn.className = 'vibe-browser-action-btn';
+			downloadsBtn.title = 'Display the progress of ongoing downloads';
+			downloadsBtn.setAttribute('aria-label', 'Downloads');
+			downloadsBtn.append(createDownloadsIcon(16));
+
+			const homeBtn = document.createElement('button');
+			homeBtn.type = 'button';
+			homeBtn.className = 'vibe-browser-action-btn';
+			homeBtn.title = 'Home (Alt+Home)';
+			homeBtn.setAttribute('aria-label', 'Home');
+			homeBtn.append(createHomeIcon());
+
+			const pocketBtn = document.createElement('button');
+			pocketBtn.type = 'button';
+			pocketBtn.className = 'vibe-browser-action-btn vibe-browser-pocket-btn';
+			pocketBtn.title = 'Save to Reading List';
+			pocketBtn.setAttribute('aria-label', 'Reading List');
+			pocketBtn.append(createPocketIcon());
+
+			const toolbarSep = document.createElement('span');
+			toolbarSep.className = 'vibe-browser-toolbar-sep';
+			toolbarSep.setAttribute('aria-hidden', 'true');
+
 			const menuWrap = document.createElement('div');
 			menuWrap.className = 'vibe-browser-menu-wrap';
 			const menuToggle = document.createElement('button');
 			menuToggle.type = 'button';
-			menuToggle.className = 'vibe-browser-menu-toggle';
-			menuToggle.textContent = '⚙';
-			menuToggle.title = 'Page and application options';
-			menuToggle.setAttribute('aria-label', 'Page and application options');
+			menuToggle.className = 'vibe-browser-menu-toggle vibe-browser-action-btn';
+			menuToggle.title = 'Open menu';
+			menuToggle.setAttribute('aria-label', 'Open menu');
 			menuToggle.setAttribute('aria-haspopup', 'menu');
 			menuToggle.setAttribute('aria-expanded', 'false');
+			menuToggle.append(createHamburgerIcon());
+
+			// Australis 3-column Hamburger Panel Menu
 			const menu = document.createElement('div');
-			menu.className = 'vibe-browser-menu vgtk-theme';
+			menu.className = 'vibe-browser-menu vibe-australis-panel';
 			menu.setAttribute('role', 'menu');
 			menu.hidden = true;
+
+			const editRow = document.createElement('div');
+			editRow.className = 'vibe-australis-panel-row';
+			const editLabel = document.createElement('span');
+			editLabel.className = 'vibe-australis-panel-row-label';
+			editLabel.textContent = 'Edit';
+			const editGroup = document.createElement('div');
+			editGroup.className = 'vibe-australis-panel-segmented';
+			const panelCut = document.createElement('button');
+			panelCut.type = 'button';
+			panelCut.textContent = 'Cut';
+			panelCut.title = 'Cut';
+			const panelCopy = document.createElement('button');
+			panelCopy.type = 'button';
+			panelCopy.textContent = 'Copy';
+			panelCopy.title = 'Copy';
+			const panelPaste = document.createElement('button');
+			panelPaste.type = 'button';
+			panelPaste.textContent = 'Paste';
+			panelPaste.title = 'Paste';
+			editGroup.append(panelCut, panelCopy, panelPaste);
+			editRow.append(editLabel, editGroup);
+
+			const zoomRow = document.createElement('div');
+			zoomRow.className = 'vibe-australis-panel-row';
+			const zoomLabel = document.createElement('span');
+			zoomLabel.className = 'vibe-australis-panel-row-label';
+			zoomLabel.textContent = 'Zoom';
+			const zoomGroup = document.createElement('div');
+			zoomGroup.className = 'vibe-australis-panel-segmented';
+			const panelZoomOut = document.createElement('button');
+			panelZoomOut.type = 'button';
+			panelZoomOut.textContent = '-';
+			panelZoomOut.title = 'Zoom Out (Ctrl+-)';
+			const panelZoomReset = document.createElement('button');
+			panelZoomReset.type = 'button';
+			panelZoomReset.className = 'vibe-australis-zoom-value';
+			panelZoomReset.textContent = '100%';
+			panelZoomReset.title = 'Reset Zoom (Ctrl+0)';
+			const panelZoomIn = document.createElement('button');
+			panelZoomIn.type = 'button';
+			panelZoomIn.textContent = '+';
+			panelZoomIn.title = 'Zoom In (Ctrl++)';
+			zoomGroup.append(panelZoomOut, panelZoomReset, panelZoomIn);
+			zoomRow.append(zoomLabel, zoomGroup);
+
+			const panelGrid = document.createElement('div');
+			panelGrid.className = 'vibe-australis-panel-grid';
+			const makePanelTile = (label: string, iconSvg: SVGSVGElement, onClick: () => void): HTMLButtonElement => {
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.className = 'vibe-australis-panel-tile';
+				btn.setAttribute('role', 'menuitem');
+				const span = document.createElement('span');
+				span.textContent = label;
+				btn.append(iconSvg, span);
+				btn.addEventListener('click', onClick);
+				return btn;
+			};
+
 			const installStomp = document.createElement('button');
 			installStomp.type = 'button';
+			installStomp.className = 'vibe-australis-panel-action';
 			installStomp.textContent = 'Install STomp app';
 			installStomp.setAttribute('role', 'menuitem');
 			const installPwa = document.createElement('button');
 			installPwa.type = 'button';
+			installPwa.className = 'vibe-australis-panel-action';
 			installPwa.textContent = 'Install PWA';
 			installPwa.setAttribute('role', 'menuitem');
 			const external = document.createElement('button');
 			external.type = 'button';
+			external.className = 'vibe-australis-panel-action';
 			external.textContent = 'Open in browser';
 			external.setAttribute('role', 'menuitem');
+			const panelActionsRow = document.createElement('div');
+			panelActionsRow.className = 'vibe-australis-panel-actions';
+			panelActionsRow.append(installStomp, installPwa, external);
+
 			const installedSection = document.createElement('div');
 			installedSection.className = 'vibe-browser-installed-section';
 			const installedHeading = document.createElement('div');
@@ -805,22 +1176,40 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			menuStatus.className = 'vibe-browser-menu-status';
 			menuStatus.setAttribute('role', 'status');
 			menuStatus.hidden = true;
-			menu.append(installStomp, installPwa, external, installedSection, menuStatus);
-			// an embedded desktop's browser has the host's menu, the same one its own view shows;
-			// Open in browser is the window's, on the tab strip's context menu
-			if(browserHost){
+
+			const panelFooter = document.createElement('div');
+			panelFooter.className = 'vibe-australis-panel-footer';
+			const panelCustomize = document.createElement('button');
+			panelCustomize.type = 'button';
+			panelCustomize.className = 'vibe-australis-panel-customize';
+			panelCustomize.textContent = 'Customize';
+			const panelHelp = document.createElement('button');
+			panelHelp.type = 'button';
+			panelHelp.className = 'vibe-australis-panel-footer-icon';
+			panelHelp.textContent = '?';
+			panelHelp.title = 'Help';
+			const panelQuit = document.createElement('button');
+			panelQuit.type = 'button';
+			panelQuit.className = 'vibe-australis-panel-footer-icon';
+			panelQuit.title = 'Close browser window';
+			panelQuit.append(createSvgIcon('0 0 16 16', '<path d="M8 2.2v5.2M5.1 4.2a4.8 4.8 0 1 0 5.8 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>', 14));
+			panelFooter.append(panelCustomize, panelHelp, panelQuit);
+
+			menu.append(editRow, zoomRow, panelGrid, panelActionsRow, installedSection, menuStatus, panelFooter);
+			if (browserHost) {
 				installStomp.hidden = true;
 				installPwa.hidden = true;
 				installedSection.hidden = true;
 			}
 			menuWrap.append(menuToggle, menu);
-			toolbar.append(back, forward, reload, omnibox, menuWrap);
+			rightActions.append(bookmarkSplit, downloadsBtn, homeBtn, pocketBtn, toolbarSep, menuWrap);
+			toolbar.append(back, forward, omnibox, searchBox, rightActions);
 
 			const bookmarksBar = document.createElement('div');
 			bookmarksBar.className = 'vibe-browser-bookmarks';
 			bookmarksBar.setAttribute('aria-label', 'Bookmarks');
-			// Chromium's bookmark bar never scrolls: entries that do not fit
-			// whole are hidden and listed by a chevron menu at the right end.
+			bookmarksBar.hidden = true;
+			// Entries that do not fit whole are hidden and listed by a chevron menu at the right end.
 			const bookmarkItems = document.createElement('div');
 			bookmarkItems.className = 'vibe-browser-bookmark-items';
 			const bookmarkOverflow = document.createElement('button');
@@ -846,13 +1235,45 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			bookmarkMenu.hidden = true;
 			const display = document.createElement('div');
 			display.className = 'vibe-browser-display';
-			root.append(tabStrip, toolbar, bookmarksBar, display);
+
+			// Inline Find Bar (Ctrl+F)
+			const findBar = document.createElement('div');
+			findBar.className = 'vibe-browser-findbar';
+			findBar.hidden = true;
+			const findClose = document.createElement('button');
+			findClose.type = 'button';
+			findClose.className = 'vibe-browser-find-close';
+			findClose.textContent = '×';
+			findClose.title = 'Close find bar (Esc)';
+			const findInput = document.createElement('input');
+			findInput.type = 'text';
+			findInput.className = 'vibe-browser-find-input';
+			findInput.placeholder = 'Find in page';
+			findInput.setAttribute('aria-label', 'Find in page');
+			const findPrev = document.createElement('button');
+			findPrev.type = 'button';
+			findPrev.className = 'vibe-browser-find-btn';
+			findPrev.textContent = 'Prev';
+			const findNext = document.createElement('button');
+			findNext.type = 'button';
+			findNext.className = 'vibe-browser-find-btn';
+			findNext.textContent = 'Next';
+			const findStatus = document.createElement('span');
+			findStatus.className = 'vibe-browser-find-status';
+			findBar.append(findClose, findInput, findPrev, findNext, findStatus);
+
+			const toolbarPopover = document.createElement('div');
+			toolbarPopover.className = 'vibe-browser-popover';
+			toolbarPopover.setAttribute('role', 'dialog');
+			toolbarPopover.hidden = true;
+
+			root.append(menuBar, tabStrip, toolbar, bookmarksBar, display, findBar);
 			const tabMenu = document.createElement('div');
 			tabMenu.className = 'vibe-browser-tab-menu vgtk-theme';
 			tabMenu.setAttribute('role', 'menu');
 			tabMenu.setAttribute('aria-label', 'Tab options');
 			tabMenu.hidden = true;
-			root.append(tabMenu, bookmarkMenu);
+			root.append(tabMenu, bookmarkMenu, menuBarDropdown, toolbarPopover);
 			win.content.appendChild(root);
 
 			const chromeTabs = new VibeChromeTabs();
@@ -869,7 +1290,49 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			let releasing = false;
 			const hostTabGone = new Set<BrowserTab>();
 			let bookmarks = loadBrowserBookmarks();
+			let readingList = loadReadingList();
+			const visitHistory: HistoryEntry[] = [];
+			const downloadsList: Array<{ name: string; url: string; time: number }> = [];
 			const recentlyClosed: Array<{url: string | null; title: string; icon: string}> = [];
+			let menubarPinned = false;
+			let menubarTempVisible = false;
+			let activeMenubarId: string | null = null;
+			let activePopoverKind: string | null = null;
+			let altSoloPending = false;
+			const syncMenubarVisibility = () => {
+				menuBar.hidden = !(menubarPinned || menubarTempVisible);
+				if (menuBar.hidden) {
+					menuBarDropdown.hidden = true;
+					activeMenubarId = null;
+					for (const item of menuBarItems) {
+						item.button.classList.remove('is-open');
+						item.button.setAttribute('aria-expanded', 'false');
+					}
+				}
+			};
+			const dismissMenubarDropdown = (hideTempBar = false) => {
+				menuBarDropdown.hidden = true;
+				menuBarDropdown.replaceChildren();
+				activeMenubarId = null;
+				for (const item of menuBarItems) {
+					item.button.classList.remove('is-open');
+					item.button.setAttribute('aria-expanded', 'false');
+				}
+				if (hideTempBar && !menubarPinned) {
+					menubarTempVisible = false;
+					syncMenubarVisibility();
+				}
+			};
+			const dismissToolbarPopover = () => {
+				if (toolbarPopover.hidden) return;
+				toolbarPopover.hidden = true;
+				toolbarPopover.replaceChildren();
+				activePopoverKind = null;
+				bookmarksBtn.setAttribute('aria-expanded', 'false');
+				bookmarksBtn.classList.remove('is-open');
+				downloadsBtn.classList.remove('is-open');
+				pocketBtn.classList.remove('is-open');
+			};
 			const dismissBookmarkMenu = () => {
 				if(bookmarkMenu.hidden)return;
 				bookmarkMenu.hidden = true;
@@ -881,6 +1344,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				tabMenu.hidden = true;
 				dismissBookmarkMenu();
 				dismissInstallPopover();
+				dismissToolbarPopover();
+				dismissMenubarDropdown(false);
 			};
 			let draggedBookmark: string | null = null;
 			const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -1187,10 +1652,44 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				if(last && last !== draggedBookmark)dropBookmark(last, true);
 				else clearBookmarkDrop();
 			});
+			const recordVisit = (url: string | null, title: string, icon: string) => {
+				if (!url || !/^https?:\/\//i.test(url)) return;
+				const existingIdx = visitHistory.findIndex((entry) => entry.url === url);
+				if (existingIdx >= 0) visitHistory.splice(existingIdx, 1);
+				visitHistory.unshift({ url, title: title || url, icon: icon || browserFallbackIcon(), time: Date.now() });
+				if (visitHistory.length > 40) visitHistory.length = 40;
+			};
+			const syncIdentityBadge = (current: string | null) => {
+				identityBadge.replaceChildren();
+				identityBadge.classList.remove('is-brand', 'is-secure', 'is-insecure');
+				if (!current) {
+					identityBadge.classList.add('is-brand');
+					const img = document.createElement('img');
+					img.src = foxFaviconDataUrl;
+					img.alt = '';
+					img.width = 16;
+					img.height = 16;
+					const label = document.createElement('span');
+					label.textContent = 'Firefox';
+					identityBadge.append(img, label);
+					identityBadge.title = AUSTRALIS_START_TITLE;
+					return;
+				}
+				if (/^https:\/\//i.test(current)) {
+					identityBadge.classList.add('is-secure');
+					identityBadge.append(createPadlockIcon());
+					identityBadge.title = 'Verified connection (HTTPS)';
+				} else {
+					identityBadge.classList.add('is-insecure');
+					identityBadge.append(createInfoIcon());
+					identityBadge.title = 'Site information';
+				}
+			};
 			const updateActive = (force = false) => {
 				if (closed || !active) return;
 				const current = activeUrl();
 				if (force || document.activeElement !== address) address.value = current ?? '';
+				syncIdentityBadge(current);
 				// Navigation metadata can throw while a proxied iframe is crossing
 				// origins or committing a navigation. Treat that state as unavailable.
 				const host = active.host;
@@ -1202,12 +1701,22 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				} catch { /* transient frame navigation / cross-origin document */ }
 				back.disabled = !canBack;
 				forward.disabled = !canForward;
-				reload.disabled = !current || !(active.frame || active.runner || host || !active.errorPage.hidden);
+				forward.hidden = !canForward;
+				const loading = active.button.classList.contains('is-loading');
+				reload.classList.toggle('is-loading', loading);
+				reload.replaceChildren(loading ? createStopIcon() : createReloadIcon());
+				reload.title = loading ? 'Stop loading this page' : 'Reload current page (Ctrl+R)';
+				reload.setAttribute('aria-label', loading ? 'Stop' : 'Reload');
+				reload.disabled = !loading && (!current || !(active.frame || active.runner || host || !active.errorPage.hidden));
 				star.disabled = !current;
 				const saved = !!current && bookmarks.some(item => item.url === current);
-				star.textContent = saved ? '★' : '☆';
-				star.title = saved ? 'Remove bookmark' : 'Bookmark this page';
+				star.classList.toggle('is-bookmarked', saved);
+				star.replaceChildren(createStarIcon(saved));
+				star.title = saved ? 'Edit or remove bookmark (Ctrl+D)' : 'Bookmark this page (Ctrl+D)';
 				star.setAttribute('aria-label', star.title);
+				const inReadingList = !!current && readingList.some(item => item.url === current);
+				pocketBtn.classList.toggle('is-saved', inReadingList);
+				pocketBtn.title = inReadingList ? 'Saved in Reading List' : 'Save to Reading List';
 				installStomp.disabled = !current;
 				installPwa.disabled = !current;
 				external.disabled = !current;
@@ -1240,7 +1749,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 						}
 						installAppBtn.classList.remove('is-installed');
 						let fallbackTitle = active.title;
-						if (!fallbackTitle || fallbackTitle === 'New Tab') {
+						if (!fallbackTitle || fallbackTitle === AUSTRALIS_START_TITLE) {
 							try { fallbackTitle = new URL(current).hostname.replace(/^www\./i, ''); } catch { fallbackTitle = current; }
 						}
 						const label = `Install ${fallbackTitle} as app`;
@@ -1250,7 +1759,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 						installPwa.textContent = 'Install PWA';
 					}
 				}
-				win.setTitle(active.title === 'New Tab' ? 'New Tab - vibeBrowser' : active.title + ' - vibeBrowser');
+				win.setTitle(active.title === AUSTRALIS_START_TITLE ? `${AUSTRALIS_START_TITLE} - Mozilla Firefox` : `${active.title} - Mozilla Firefox`);
 			};
 			const updateTab = (tab: BrowserTab) => {
 				chromeTabs.updateTab(tab.button, {title: tab.title, favicon: tab.favicon});
@@ -1326,6 +1835,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					tab.iframe.hidden = false;
 				}
 				if (tab.frame.title) tab.title = tab.frame.title.slice(0, 160);
+				if (current) recordVisit(current, tab.title, tab.favicon);
 				updateTab(tab);
 				if (inspect) void refreshMetadata(tab);
 			};
@@ -1832,59 +2342,132 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				const tab = tabs.find((entry) => entry.button === element);
 				if(tab && !tab.closed)closeTab(tab, true);
 			});
+			const goHome = (tab: BrowserTab) => {
+				if (closed || tab.closed) return;
+				tab.request++;
+				tab.metadataRequest++;
+				tab.lastMetadataUrl = null;
+				tab.url = null;
+				tab.title = AUSTRALIS_START_TITLE;
+				tab.favicon = foxFaviconDataUrl;
+				tab.button.classList.remove('is-loading');
+				clearError(tab);
+				tab.iframe.hidden = true;
+				tab.home.hidden = false;
+				void renderHome(tab);
+				updateTab(tab);
+				if (tab === active) updateActive(true);
+			};
 			const renderHome = async (tab: BrowserTab) => {
 				const page = document.createElement('div');
-				page.className = 'vibe-browser-newtab-page';
-				const header = document.createElement('header');
-				header.className = 'vibe-browser-apps-header';
-				const heading = document.createElement('h1');
-				heading.textContent = 'Apps';
-				const subtitle = document.createElement('p');
-				subtitle.textContent = 'Your apps and STomp shortcuts';
-				header.append(heading, subtitle);
-				const grid = document.createElement('div');
-				grid.className = 'vibe-browser-app-grid';
-				grid.setAttribute('role', 'group');
-				grid.setAttribute('aria-label', 'Installed apps and web shortcuts');
-				const builtinUrls = new Set(defaultStompBookmarks.map((bookmark) => bookmark.url));
-				const shortcuts = [
-					...defaultStompBookmarks,
-					...bookmarks.filter((bookmark) => !builtinUrls.has(bookmark.url)),
-				];
-				for(const bookmark of shortcuts){
-					const link = makeEntry(bookmark.title, bookmarkIcon(bookmark), () => void navigate(tab, bookmark.url), bookmark.url);
-					link.className = 'vibe-browser-app-tile';
-					link.title = bookmark.description || bookmark.url;
-					grid.append(link);
-				}
-				const footer = document.createElement('footer');
-				footer.className = 'vibe-browser-apps-footer';
-				const pageDot = document.createElement('span');
-				pageDot.className = 'vibe-browser-apps-page-dot';
-				pageDot.setAttribute('aria-label', 'Apps page');
-				const pageName = document.createElement('span');
-				pageName.textContent = 'Apps';
-				footer.append(pageDot, pageName);
-				page.append(header, grid, footer);
-				tab.home.replaceChildren(page);
-				try {
-					const entries = await installedSites();
-					if(closed || tab.closed || tab.url)return;
-					for(const entry of entries){
-						const destination = resolveAddress(entry.startUrl || entry.url);
-						if(!destination)continue;
-						const linkIcon = siteIcon(entry.icon, destination);
-						const tile = makeEntry(entry.title, linkIcon, () => void navigate(tab, destination), destination);
-						tile.className = 'vibe-browser-app-tile';
-						tile.title = entry.description || destination;
-						grid.append(tile);
+				page.className = 'vibe-australis-start';
+
+				const wordmark = document.createElement('div');
+				wordmark.className = 'vibe-australis-wordmark';
+				wordmark.textContent = 'mozilla';
+
+				const hero = document.createElement('div');
+				hero.className = 'vibe-australis-hero';
+				const logo = createAustralisFoxLogo();
+
+				const searchForm = document.createElement('form');
+				searchForm.className = 'vibe-australis-start-search';
+				const searchIcon = document.createElement('span');
+				searchIcon.className = 'vibe-australis-start-search-icon';
+				searchIcon.append(createSearchGlassIcon(16));
+				const startInput = document.createElement('input');
+				startInput.type = 'text';
+				startInput.className = 'vibe-browser-start-search-input';
+				startInput.placeholder = 'Search';
+				startInput.autocomplete = 'off';
+				startInput.spellcheck = false;
+				startInput.setAttribute('aria-label', 'Search');
+				const startSubmit = document.createElement('button');
+				startSubmit.type = 'submit';
+				startSubmit.className = 'vibe-australis-start-submit';
+				startSubmit.title = 'Search';
+				startSubmit.setAttribute('aria-label', 'Search');
+				startSubmit.append(createGoArrowIcon(16));
+				searchForm.append(searchIcon, startInput, startSubmit);
+				searchForm.addEventListener('submit', (event) => {
+					event.preventDefault();
+					const q = startInput.value.trim();
+					if (!q) {
+						startInput.focus();
+						return;
 					}
-				} catch {
-					const message = document.createElement('p');
-					message.className = 'vibe-browser-app-empty';
-					message.textContent = 'Installed apps are temporarily unavailable.';
-					grid.append(message);
-				}
+					const dest = resolveAddress(q);
+					if (dest) void navigate(tab, dest);
+				});
+
+				const snippet = document.createElement('div');
+				snippet.className = 'vibe-australis-snippet';
+				const snippetText = document.createElement('p');
+				snippetText.className = 'vibe-australis-snippet-text';
+				snippetText.append(
+					document.createTextNode('Thanks for choosing Firefox! To get the most out of your browser, learn more about the '),
+				);
+				const featuresLink = document.createElement('button');
+				featuresLink.type = 'button';
+				featuresLink.className = 'vibe-australis-snippet-link';
+				featuresLink.textContent = 'latest features';
+				featuresLink.addEventListener('click', () => openToolbarPopover('about', featuresLink));
+				snippetText.append(featuresLink, document.createTextNode('.'));
+				snippet.append(createStartSnippetIcon(), snippetText);
+
+				hero.append(logo, searchForm, snippet);
+
+				const launcher = document.createElement('div');
+				launcher.className = 'vibe-australis-launcher';
+				const launcherGroup = document.createElement('div');
+				launcherGroup.className = 'vibe-australis-launcher-group';
+				const makeLauncherBtn = (
+					label: string,
+					kind: 'downloads' | 'bookmarks' | 'history' | 'addons' | 'sync' | 'options',
+					onClick: (btn: HTMLButtonElement) => void,
+				): HTMLButtonElement => {
+					const btn = document.createElement('button');
+					btn.type = 'button';
+					btn.className = 'vibe-australis-launcher-btn';
+					const text = document.createElement('span');
+					text.textContent = label;
+					btn.append(createLauncherSvg(kind), text);
+					btn.addEventListener('click', () => onClick(btn));
+					return btn;
+				};
+				launcherGroup.append(
+					makeLauncherBtn('Downloads', 'downloads', () => openToolbarPopover('downloads', downloadsBtn)),
+					makeLauncherBtn('Bookmarks', 'bookmarks', () => openToolbarPopover('bookmarks', bookmarksBtn)),
+					makeLauncherBtn('History', 'history', (btn) => openToolbarPopover('history', btn)),
+					makeLauncherBtn('Add-ons', 'addons', (btn) => openToolbarPopover('addons', btn)),
+					makeLauncherBtn('Sync', 'sync', (btn) => openToolbarPopover('sync', btn)),
+					makeLauncherBtn('Options', 'options', (btn) => openToolbarPopover('options', btn)),
+				);
+
+				const launcherDivider = document.createElement('span');
+				launcherDivider.className = 'vibe-australis-launcher-divider';
+				launcherDivider.setAttribute('aria-hidden', 'true');
+
+				const restoreBtn = document.createElement('button');
+				restoreBtn.type = 'button';
+				restoreBtn.className = 'vibe-australis-restore-btn';
+				const restoreText = document.createElement('span');
+				restoreText.textContent = 'Restore Previous Session';
+				restoreBtn.append(createLauncherSvg('restore'), restoreText);
+				restoreBtn.addEventListener('click', () => {
+					if (recentlyClosed.length) {
+						const last = recentlyClosed.shift();
+						if (last) createTab(last.url || undefined, true);
+					} else if (visitHistory.length) {
+						void navigate(tab, visitHistory[0].url);
+					} else {
+						openToolbarPopover('history', restoreBtn);
+					}
+				});
+
+				launcher.append(launcherGroup, launcherDivider, restoreBtn);
+				page.append(wordmark, hero, launcher);
+				tab.home.replaceChildren(page);
 			};
 			// Moves another window's live iframe into this tab's panel in place of
 			// its fresh one. Returns false, leaving the source untouched, when the
@@ -1933,7 +2516,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				if (closed) return;
 				const id = ++nextBrowserTabId;
 				// a host's tab arrives as it is, at once: it is already open
-				chromeTabs.addTab({id: String(id), title: 'New Tab', favicon: browserFallbackIcon()}, {
+				chromeTabs.addTab({id: String(id), title: AUSTRALIS_START_TITLE, favicon: foxFaviconDataUrl}, {
 					animate: !adopted && !reducedMotion.matches, background: true,
 				});
 				const button = chromeTabs.tabEls.at(-1);
@@ -1972,8 +2555,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				const tab: BrowserTab = {
 					id, button, label, icon, close, panel, iframe, home, errorPage,
 					frame: null, owner: null, runner: null, connection: null, frameNavigate: null, frameLoad: null, bridgeLoad: null,
-					innerDocument: null, url: null, title: 'New Tab',
-					favicon: browserFallbackIcon(), request: 0, metadataRequest: 0, lastMetadataUrl: null, metadataTimer: 0, closed: false,
+					innerDocument: null, url: null, title: AUSTRALIS_START_TITLE,
+					favicon: foxFaviconDataUrl, request: 0, metadataRequest: 0, lastMetadataUrl: null, metadataTimer: 0, closed: false,
 					host: null, unbindHost: null,
 				};
 				tab.bridgeLoad = () => attachDocument(tab);
@@ -2063,6 +2646,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			};
 			let pageZoom = 1;
 			const applyPageZoom = () => {
+				panelZoomReset.textContent = `${Math.round(pageZoom * 100)}%`;
 				for(const tab of tabs){
 					if(pageZoom === 1)tab.home.style.removeProperty('zoom');
 					else tab.home.style.zoom = String(pageZoom);
@@ -2084,6 +2668,525 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					}
 				}
 			};
+			const adjustZoom = (delta: number | 'reset') => {
+				pageZoom = delta === 'reset' ? 1 : Math.min(2, Math.max(0.5, Math.round((pageZoom + delta) * 10) / 10));
+				applyPageZoom();
+			};
+			const openFindBar = () => {
+				findBar.hidden = false;
+				findInput.focus();
+				findInput.select();
+			};
+			const closeFindBar = () => {
+				findBar.hidden = true;
+				findStatus.textContent = '';
+			};
+			const runFind = (backwards = false) => {
+				const term = findInput.value;
+				if (!term) {
+					findStatus.textContent = '';
+					return;
+				}
+				const targetWin = (active && !active.iframe.hidden ? active.iframe.contentWindow : null) ?? window;
+				const finder = (targetWin as Window & { find?: (q: string, c?: boolean, b?: boolean, w?: boolean) => boolean }).find;
+				if (typeof finder === 'function') {
+					try {
+						const found = finder.call(targetWin, term, false, backwards, true);
+						findStatus.textContent = found ? '' : 'Phrase not found';
+						return;
+					} catch {
+						// Cross-origin frame cannot be searched directly.
+					}
+				}
+				findStatus.textContent = 'Unavailable on this page';
+			};
+			const toggleBookmarksToolbar = () => {
+				bookmarksBar.hidden = !bookmarksBar.hidden;
+				if (!bookmarksBar.hidden) layoutBookmarks();
+			};
+			const positionPopup = (popup: HTMLElement, anchor: HTMLElement, alignRight = true) => {
+				const bounds = root.getBoundingClientRect();
+				const rect = anchor.getBoundingClientRect();
+				const popRect = popup.getBoundingClientRect();
+				const top = Math.round(rect.bottom - bounds.top + 2);
+				const rawLeft = alignRight ? rect.right - bounds.left - popRect.width : rect.left - bounds.left;
+				const left = Math.round(Math.max(4, Math.min(rawLeft, bounds.width - popRect.width - 4)));
+				popup.style.left = `${left}px`;
+				popup.style.top = `${Math.max(4, Math.min(top, bounds.height - Math.min(popRect.height, 260) - 4))}px`;
+				popup.style.maxHeight = `${Math.max(120, bounds.height - top - 8)}px`;
+			};
+			const openToolbarPopover = (
+				kind: 'bookmarks' | 'downloads' | 'history' | 'pocket' | 'addons' | 'sync' | 'options' | 'about',
+				anchor: HTMLElement,
+			) => {
+				if (!toolbarPopover.hidden && activePopoverKind === kind) {
+					dismissToolbarPopover();
+					return;
+				}
+				dismissTabMenu();
+				updateMenu(false);
+				activePopoverKind = kind;
+				toolbarPopover.replaceChildren();
+				const header = document.createElement('div');
+				header.className = 'vibe-browser-popover-header';
+				const body = document.createElement('div');
+				body.className = 'vibe-browser-popover-body';
+
+				const addActionItem = (label: string, onClick: () => void, iconSrc?: string, sub?: string) => {
+					const btn = document.createElement('button');
+					btn.type = 'button';
+					btn.className = 'vibe-browser-popover-item';
+					if (iconSrc) {
+						const img = document.createElement('img');
+						img.src = iconSrc;
+						img.alt = '';
+						img.width = 16;
+						img.height = 16;
+						img.onerror = () => { img.onerror = null; img.src = browserFallbackIcon(); };
+						btn.append(img);
+					}
+					const textWrap = document.createElement('span');
+					textWrap.className = 'vibe-browser-popover-item-text';
+					textWrap.textContent = label;
+					btn.append(textWrap);
+					if (sub) {
+						const meta = document.createElement('span');
+						meta.className = 'vibe-browser-popover-item-sub';
+						meta.textContent = sub;
+						btn.append(meta);
+					}
+					btn.addEventListener('click', () => {
+						dismissToolbarPopover();
+						onClick();
+					});
+					body.append(btn);
+				};
+
+				if (kind === 'bookmarks') {
+					header.textContent = 'Bookmarks';
+					bookmarksBtn.setAttribute('aria-expanded', 'true');
+					bookmarksBtn.classList.add('is-open');
+					const current = activeUrl();
+					if (current) {
+						const isSaved = bookmarks.some((item) => item.url === current);
+						addActionItem(isSaved ? 'Remove This Page from Bookmarks' : 'Bookmark This Page', () => star.click());
+					}
+					addActionItem(bookmarksBar.hidden ? 'Show Bookmarks Toolbar' : 'Hide Bookmarks Toolbar', toggleBookmarksToolbar);
+					const sep = document.createElement('div');
+					sep.className = 'vibe-browser-popover-sep';
+					body.append(sep);
+					const builtinUrls = new Set(defaultStompBookmarks.map((b) => b.url));
+					const allBookmarks = [...bookmarks, ...defaultStompBookmarks.filter((b) => !bookmarks.some((x) => x.url === b.url))];
+					if (!allBookmarks.length) {
+						const empty = document.createElement('div');
+						empty.className = 'vibe-browser-popover-empty';
+						empty.textContent = 'No bookmarks saved yet.';
+						body.append(empty);
+					} else {
+						for (const bm of allBookmarks) {
+							addActionItem(
+								bm.title,
+								() => {
+									if (active) void navigate(active, bm.url);
+									else createTab(bm.url);
+								},
+								bookmarkIcon(bm),
+								builtinUrls.has(bm.url) ? 'Shortcut' : undefined,
+							);
+						}
+					}
+				} else if (kind === 'downloads') {
+					header.textContent = 'Downloads';
+					downloadsBtn.classList.add('is-open');
+					if (!downloadsList.length) {
+						const empty = document.createElement('div');
+						empty.className = 'vibe-browser-popover-empty';
+						empty.textContent = 'There are no downloads.';
+						body.append(empty);
+					} else {
+						for (const dl of downloadsList) {
+							addActionItem(dl.name, () => window.open(dl.url, '_blank', 'noopener,noreferrer'));
+						}
+					}
+				} else if (kind === 'history') {
+					header.textContent = 'Recent History';
+					if (recentlyClosed.length) {
+						addActionItem('Reopen Closed Tab', () => {
+							const last = recentlyClosed.shift();
+							if (last) createTab(last.url || undefined);
+						}, undefined, 'Ctrl+Shift+T');
+						const sep = document.createElement('div');
+						sep.className = 'vibe-browser-popover-sep';
+						body.append(sep);
+					}
+					if (!visitHistory.length) {
+						const empty = document.createElement('div');
+						empty.className = 'vibe-browser-popover-empty';
+						empty.textContent = 'No pages visited in this session yet.';
+						body.append(empty);
+					} else {
+						for (const entry of visitHistory.slice(0, 15)) {
+							addActionItem(entry.title, () => {
+								if (active) void navigate(active, entry.url);
+								else createTab(entry.url);
+							}, entry.icon);
+						}
+						const sep = document.createElement('div');
+						sep.className = 'vibe-browser-popover-sep';
+						body.append(sep);
+						addActionItem('Clear Recent History', () => {
+							visitHistory.length = 0;
+						});
+					}
+				} else if (kind === 'pocket') {
+					header.textContent = 'Reading List';
+					pocketBtn.classList.add('is-open');
+					const current = activeUrl();
+					if (current && active) {
+						const idx = readingList.findIndex((item) => item.url === current);
+						addActionItem(
+							idx >= 0 ? 'Remove Current Page from Reading List' : 'Save Current Page to Reading List',
+							() => {
+								if (idx >= 0) readingList.splice(idx, 1);
+								else readingList.unshift({ url: current, title: active?.title || current, icon: active?.favicon || browserFallbackIcon() });
+								saveReadingList(readingList);
+								updateActive();
+							},
+						);
+						const sep = document.createElement('div');
+						sep.className = 'vibe-browser-popover-sep';
+						body.append(sep);
+					}
+					if (!readingList.length) {
+						const empty = document.createElement('div');
+						empty.className = 'vibe-browser-popover-empty';
+						empty.textContent = 'Save articles and pages to read later.';
+						body.append(empty);
+					} else {
+						for (const item of readingList) {
+							addActionItem(item.title, () => {
+								if (active) void navigate(active, item.url);
+								else createTab(item.url);
+							}, item.icon);
+						}
+					}
+				} else if (kind === 'addons') {
+					header.textContent = 'Add-ons & Installed Apps';
+					const sites = installedSites();
+					if (!sites.length) {
+						const empty = document.createElement('div');
+						empty.className = 'vibe-browser-popover-empty';
+						empty.textContent = 'No installed web apps yet. Visit a site and use Install PWA or Install STomp app.';
+						body.append(empty);
+					} else {
+						for (const site of sites) {
+							addActionItem(site.title, () => launchSiteWindow(site), siteIcon(site.icon, site.startUrl || site.url));
+						}
+					}
+				} else if (kind === 'sync') {
+					header.textContent = 'Firefox Sync';
+					const info = document.createElement('div');
+					info.className = 'vibe-browser-popover-empty';
+					info.textContent = 'Bookmarks and reading list are stored locally in your vibeOS profile.';
+					body.append(info);
+				} else if (kind === 'options') {
+					header.textContent = 'Options';
+					addActionItem(menubarPinned ? 'Hide Menu Bar' : 'Always Show Menu Bar', () => {
+						menubarPinned = !menubarPinned;
+						if (!menubarPinned) menubarTempVisible = false;
+						syncMenubarVisibility();
+					});
+					addActionItem(bookmarksBar.hidden ? 'Show Bookmarks Toolbar' : 'Hide Bookmarks Toolbar', toggleBookmarksToolbar);
+					addActionItem('Reset Zoom (100%)', () => adjustZoom('reset'));
+					addActionItem('Go to Start Page', () => { if (active) goHome(active); });
+				} else if (kind === 'about') {
+					header.textContent = 'Mozilla Firefox (Australis)';
+					const info = document.createElement('div');
+					info.className = 'vibe-browser-popover-empty';
+					info.textContent = 'Firefox 52 ESR Australis UI powered by vibeBrowser and Stomp proxy. Press Alt for the classic menu bar, Ctrl+T for a new tab, Ctrl+F to find, or Ctrl+Shift+B for the bookmarks toolbar.';
+					body.append(info);
+				}
+
+				toolbarPopover.append(header, body);
+				toolbarPopover.hidden = false;
+				positionPopup(toolbarPopover, anchor, true);
+			};
+
+			const openMenubarDropdown = (menuId: string) => {
+				dismissBookmarkMenu();
+				dismissInstallPopover();
+				dismissToolbarPopover();
+				updateMenu(false);
+				tabMenu.hidden = true;
+				activeMenubarId = menuId;
+				const match = menuBarItems.find((item) => item.id === menuId);
+				if (!match) return;
+				for (const item of menuBarItems) {
+					const open = item.id === menuId;
+					item.button.classList.toggle('is-open', open);
+					item.button.setAttribute('aria-expanded', String(open));
+				}
+				menuBarDropdown.replaceChildren();
+				const addItem = (label: string, onClick: () => void, shortcut = '', disabled = false, checked?: boolean) => {
+					const btn = document.createElement('button');
+					btn.type = 'button';
+					btn.setAttribute('role', 'menuitem');
+					btn.disabled = disabled;
+					const left = document.createElement('span');
+					left.className = 'vibe-menubar-dd-label';
+					left.textContent = checked === undefined ? label : `${checked ? '✓ ' : '   '}${label}`;
+					btn.append(left);
+					if (shortcut) {
+						const sc = document.createElement('span');
+						sc.className = 'vibe-menubar-dd-shortcut';
+						sc.textContent = shortcut;
+						btn.append(sc);
+					}
+					btn.addEventListener('click', () => {
+						dismissMenubarDropdown(true);
+						onClick();
+					});
+					menuBarDropdown.append(btn);
+				};
+				const addSep = () => {
+					const sep = document.createElement('div');
+					sep.className = 'vibe-menubar-dd-sep';
+					sep.setAttribute('role', 'separator');
+					menuBarDropdown.append(sep);
+				};
+
+				const current = activeUrl();
+				if (menuId === 'file') {
+					addItem('New Tab', () => createTab(), 'Ctrl+T');
+					addItem('New Window', () => api.openBrowser(), 'Ctrl+N');
+					addItem('Open Location...', () => { address.focus(); address.select(); }, 'Ctrl+L');
+					addSep();
+					addItem('Close Tab', () => { if (active) closeTab(active); }, 'Ctrl+W', !active);
+					addItem('Save Page As...', () => {
+						if (current) window.open(current, '_blank', 'noopener,noreferrer');
+					}, 'Ctrl+S', !current);
+					addItem('Print...', () => {
+						try { active?.iframe.contentWindow?.print(); } catch { window.print(); }
+					}, 'Ctrl+P');
+					addSep();
+					addItem('Open in External Browser', () => {
+						if (current) window.open(current, '_blank', 'noopener,noreferrer');
+					}, '', !current);
+					addItem('Exit', () => win.close(), 'Ctrl+Q');
+				} else if (menuId === 'edit') {
+					addItem('Undo', () => { try { document.execCommand('undo'); } catch { /* noop */ } }, 'Ctrl+Z');
+					addItem('Redo', () => { try { document.execCommand('redo'); } catch { /* noop */ } }, 'Ctrl+Y');
+					addSep();
+					addItem('Cut', () => { try { document.execCommand('cut'); } catch { /* noop */ } }, 'Ctrl+X');
+					addItem('Copy', () => { try { document.execCommand('copy'); } catch { /* noop */ } }, 'Ctrl+C');
+					addItem('Paste', () => { try { document.execCommand('paste'); } catch { /* noop */ } }, 'Ctrl+V');
+					addItem('Select All', () => { try { document.execCommand('selectAll'); } catch { /* noop */ } }, 'Ctrl+A');
+					addSep();
+					addItem('Find', () => openFindBar(), 'Ctrl+F');
+				} else if (menuId === 'view') {
+					addItem('Menu Bar', () => {
+						menubarPinned = !menubarPinned;
+						menubarTempVisible = menubarPinned;
+						syncMenubarVisibility();
+					}, '', false, menubarPinned);
+					addItem('Bookmarks Toolbar', toggleBookmarksToolbar, 'Ctrl+Shift+B', false, !bookmarksBar.hidden);
+					addSep();
+					addItem('Stop', () => void command('stop'), 'Esc', !active?.button.classList.contains('is-loading'));
+					addItem('Reload', () => void command('reload'), 'Ctrl+R', reload.disabled);
+					addSep();
+					addItem('Zoom In', () => adjustZoom(0.1), 'Ctrl++');
+					addItem('Zoom Out', () => adjustZoom(-0.1), 'Ctrl+-');
+					addItem('Reset Zoom', () => adjustZoom('reset'), 'Ctrl+0');
+					addSep();
+					addItem('Full Screen', () => win.toggleMaximize(), 'F11', false, win.isMaximized());
+				} else if (menuId === 'history') {
+					addItem('Back', () => void command('back'), 'Alt+Left', back.disabled);
+					addItem('Forward', () => void command('forward'), 'Alt+Right', forward.disabled);
+					addItem('Home', () => { if (active) goHome(active); }, 'Alt+Home');
+					addSep();
+					addItem('Reopen Closed Tab', () => {
+						const last = recentlyClosed.shift();
+						if (last) createTab(last.url || undefined);
+					}, 'Ctrl+Shift+T', recentlyClosed.length === 0);
+					if (visitHistory.length) {
+						addSep();
+						for (const entry of visitHistory.slice(0, 10)) {
+							addItem(entry.title.slice(0, 44), () => {
+								if (active) void navigate(active, entry.url);
+								else createTab(entry.url);
+							});
+						}
+						addSep();
+						addItem('Clear Recent History', () => { visitHistory.length = 0; });
+					}
+				} else if (menuId === 'bookmarks') {
+					addItem(
+						current && bookmarks.some((b) => b.url === current) ? 'Remove Bookmark' : 'Bookmark This Page',
+						() => star.click(),
+						'Ctrl+D',
+						!current,
+					);
+					addItem('Bookmarks Toolbar', toggleBookmarksToolbar, 'Ctrl+Shift+B', false, !bookmarksBar.hidden);
+					if (bookmarks.length) {
+						addSep();
+						for (const bm of bookmarks.slice(0, 14)) {
+							addItem(bm.title.slice(0, 44), () => {
+								if (active) void navigate(active, bm.url);
+								else createTab(bm.url);
+							});
+						}
+					}
+				} else if (menuId === 'tools') {
+					addItem('Downloads', () => openToolbarPopover('downloads', downloadsBtn), 'Ctrl+J');
+					addItem('Add-ons', () => openToolbarPopover('addons', menuToggle), 'Ctrl+Shift+A');
+					addItem('Reading List', () => openToolbarPopover('pocket', pocketBtn));
+					if (!browserHost) {
+						addSep();
+						addItem('Install STomp App', () => void install('stomp'), '', !current);
+						addItem('Install PWA', () => openInstallPopover(), '', !current);
+					}
+					addSep();
+					addItem('Options', () => openToolbarPopover('options', menuToggle));
+				} else if (menuId === 'help') {
+					addItem('Firefox Start Page', () => { if (active) goHome(active); });
+					addItem('Latest Features', () => openToolbarPopover('about', menuToggle));
+					addSep();
+					addItem('About Firefox', () => openToolbarPopover('about', menuToggle));
+				}
+
+				menuBarDropdown.hidden = false;
+				positionPopup(menuBarDropdown, match.button, false);
+			};
+
+			for (const item of menuBarItems) {
+				item.button.addEventListener('click', (event) => {
+					event.stopPropagation();
+					if (activeMenubarId === item.id && !menuBarDropdown.hidden) {
+						dismissMenubarDropdown(false);
+					} else {
+						openMenubarDropdown(item.id);
+					}
+				});
+				item.button.addEventListener('pointerenter', () => {
+					if (activeMenubarId && activeMenubarId !== item.id && !menuBarDropdown.hidden) {
+						openMenubarDropdown(item.id);
+					}
+				});
+			}
+
+			// Populate Australis 3-column Panel Menu grid
+			panelGrid.append(
+				makePanelTile('New Window', createSvgIcon('0 0 24 24', '<rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 9h18M12 12v5M9.5 14.5h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>', 24), () => {
+					updateMenu(false);
+					api.openBrowser();
+				}),
+				makePanelTile('Save Page', createSvgIcon('0 0 24 24', '<path d="M12 4v11M7.5 11.5L12 16l4.5-4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>', 24), () => {
+					updateMenu(false);
+					const current = activeUrl();
+					if (current) window.open(current, '_blank', 'noopener,noreferrer');
+				}),
+				makePanelTile('Print', createSvgIcon('0 0 24 24', '<path d="M7 8V4h10v4M6 16H4v-5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v5h-2M7 14h10v6H7z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>', 24), () => {
+					updateMenu(false);
+					try { active?.iframe.contentWindow?.print(); } catch { window.print(); }
+				}),
+				makePanelTile('History', createSvgIcon('0 0 24 24', '<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.5V12l3.4 2.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>', 24), () => {
+					updateMenu(false);
+					openToolbarPopover('history', menuToggle);
+				}),
+				makePanelTile('Full Screen', createSvgIcon('0 0 24 24', '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>', 24), () => {
+					updateMenu(false);
+					win.toggleMaximize();
+				}),
+				makePanelTile('Find', createSvgIcon('0 0 24 24', '<circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 15l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>', 24), () => {
+					updateMenu(false);
+					openFindBar();
+				}),
+				makePanelTile('Options', createSvgIcon('0 0 24 24', '<circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3v2.4M12 18.6V21M3 12h2.4M18.6 12H21M5.6 5.6l1.7 1.7M16.7 16.7l1.7 1.7M18.4 5.6l-1.7 1.7M7.3 16.7l-1.7 1.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>', 24), () => {
+					updateMenu(false);
+					openToolbarPopover('options', menuToggle);
+				}),
+				makePanelTile('Add-ons', createSvgIcon('0 0 24 24', '<path d="M10.2 4.5a2 2 0 1 1 3.6 0V6h3.2a1 1 0 0 1 1 1v3.2h1.5a2 2 0 1 1 0 3.6H18V17a1 1 0 0 1-1 1h-3.2v-1.5a2 2 0 1 0-3.6 0V18H7a1 1 0 0 1-1-1v-3.2h1.5a2 2 0 1 0 0-3.6H6V7a1 1 0 0 1 1-1h3.2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>', 24), () => {
+					updateMenu(false);
+					openToolbarPopover('addons', menuToggle);
+				}),
+				makePanelTile('Menu Bar', createSvgIcon('0 0 24 24', '<rect x="3.5" y="4.5" width="17" height="15" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 9h17M6.5 6.8h2.5M11 6.8h2.5M15.5 6.8h2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>', 24), () => {
+					updateMenu(false);
+					menubarPinned = !menubarPinned;
+					menubarTempVisible = menubarPinned;
+					syncMenubarVisibility();
+				}),
+			);
+
+			panelCut.addEventListener('click', () => { updateMenu(false); try { document.execCommand('cut'); } catch { /* noop */ } });
+			panelCopy.addEventListener('click', () => { updateMenu(false); try { document.execCommand('copy'); } catch { /* noop */ } });
+			panelPaste.addEventListener('click', () => { updateMenu(false); try { document.execCommand('paste'); } catch { /* noop */ } });
+			panelZoomOut.addEventListener('click', () => adjustZoom(-0.1));
+			panelZoomReset.addEventListener('click', () => adjustZoom('reset'));
+			panelZoomIn.addEventListener('click', () => adjustZoom(0.1));
+			panelCustomize.addEventListener('click', () => { updateMenu(false); toggleBookmarksToolbar(); });
+			panelHelp.addEventListener('click', () => { updateMenu(false); openToolbarPopover('about', menuToggle); });
+			panelQuit.addEventListener('click', () => { updateMenu(false); win.close(); });
+
+			findClose.addEventListener('click', closeFindBar);
+			findPrev.addEventListener('click', () => runFind(true));
+			findNext.addEventListener('click', () => runFind(false));
+			findInput.addEventListener('keydown', (event) => {
+				if (event.key === 'Enter') {
+					event.preventDefault();
+					runFind(event.shiftKey);
+				} else if (event.key === 'Escape') {
+					event.preventDefault();
+					closeFindBar();
+				}
+			});
+
+			const runSearchBar = () => {
+				const query = searchInput.value.trim();
+				if (!query) {
+					searchInput.focus();
+					return;
+				}
+				const targetUrl = `https://duckduckgo.com/?q=${encodeURIComponent(query)}`;
+				if (active) void navigate(active, targetUrl);
+				else createTab(targetUrl);
+			};
+			searchInput.addEventListener('keydown', (event) => {
+				if (event.key === 'Enter') {
+					event.preventDefault();
+					event.stopPropagation();
+					runSearchBar();
+				}
+			});
+			searchGoBtn.addEventListener('click', runSearchBar);
+			identityBadge.addEventListener('click', () => {
+				if (!activeUrl()) {
+					openToolbarPopover('about', identityBadge);
+				} else {
+					address.focus();
+					address.select();
+				}
+			});
+			bookmarksBtn.addEventListener('click', () => openToolbarPopover('bookmarks', bookmarksBtn));
+			downloadsBtn.addEventListener('click', () => openToolbarPopover('downloads', downloadsBtn));
+			homeBtn.addEventListener('click', () => {
+				if (active) goHome(active);
+			});
+			pocketBtn.addEventListener('click', () => openToolbarPopover('pocket', pocketBtn));
+
+			const onKeyUp = (event: KeyboardEvent) => {
+				if (closed || !win.element.classList.contains('vo-active')) return;
+				if (event.key === 'Alt' && altSoloPending) {
+					altSoloPending = false;
+					event.preventDefault();
+					if (!menubarPinned) {
+						menubarTempVisible = !menubarTempVisible;
+						syncMenubarVisibility();
+					} else if (!menuBarDropdown.hidden) {
+						dismissMenubarDropdown(false);
+					}
+				}
+			};
+
 			const onShortcut = (event: KeyboardEvent) => {
 				if (closed || !win.element.classList.contains('vo-active'))return;
 				if (event.currentTarget === document && document.activeElement !== document.body && !win.element.contains(document.activeElement)) return;
@@ -2093,16 +3196,34 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					event.preventDefault();
 					event.stopPropagation();
 				};
+				if (event.key === 'Alt' && !ctrl && !event.shiftKey) {
+					if (!event.repeat) altSoloPending = true;
+					return;
+				}
+				if (altSoloPending) altSoloPending = false;
 				if(key === 'escape' && !ctrl && !event.altKey){
-						if(!installPopover.hidden){handled();dismissInstallPopover(true);}
-						else if(!bookmarkMenu.hidden){handled();dismissBookmarkMenu();bookmarkOverflow.focus();}
-						else if(!tabMenu.hidden){handled();dismissTabMenu();}
-						else if(!menu.hidden){handled();updateMenu(false);}
+					if(!installPopover.hidden){handled();dismissInstallPopover(true);}
+					else if(!menuBarDropdown.hidden){handled();dismissMenubarDropdown(true);}
+					else if(!toolbarPopover.hidden){handled();dismissToolbarPopover();}
+					else if(!bookmarkMenu.hidden){handled();dismissBookmarkMenu();bookmarkOverflow.focus();}
+					else if(!tabMenu.hidden){handled();dismissTabMenu();}
+					else if(!menu.hidden){handled();updateMenu(false);}
+					else if(!findBar.hidden){handled();closeFindBar();}
+					else if(!menuBar.hidden && !menubarPinned){handled();menubarTempVisible = false;syncMenubarVisibility();}
 					return;
 				}
 				if(key === 'f5' && !ctrl){handled();void command('reload');return;}
-				if(event.altKey && !ctrl){
+				if(event.altKey && !ctrl && !event.shiftKey){
+					const menubarMatch = menuBarItems.find((item) => item.key === key);
+					if (menubarMatch) {
+						handled();
+						menubarTempVisible = true;
+						syncMenubarVisibility();
+						openMenubarDropdown(menubarMatch.id);
+						return;
+					}
 					if(key === 'd'){handled();address.focus();address.select();}
+					else if(key === 'home' && active){handled();goHome(active);}
 					else if(key === 'arrowleft'){handled();void command('back');}
 					else if(key === 'arrowright'){handled();void command('forward');}
 					return;
@@ -2135,11 +3256,17 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					syncTabOrder();
 					const index = key === '9' ? tabs.length - 1 : Math.min(tabs.length - 1, Number(key) - 1);
 					if(tabs[index])switchTab(tabs[index]);
-				}else if(key === 'l' || key === 'k'){
+				}else if(key === 'l'){
 					handled();
 					address.focus();
-					if(key === 'l')address.select();
-					else address.value = '';
+					address.select();
+				}else if(key === 'k'){
+					handled();
+					searchInput.focus();
+					searchInput.select();
+				}else if(key === 'f' && !event.shiftKey){
+					handled();
+					openFindBar();
 				}else if(key === 'r'){
 					handled();
 					void command('reload');
@@ -2148,11 +3275,10 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					star.click();
 				}else if(key === 'b' && event.shiftKey){
 					handled();
-					bookmarksBar.hidden = !bookmarksBar.hidden;
+					toggleBookmarksToolbar();
 				}else if(['+', '=', '-', '_', '0'].includes(key)){
 					handled();
-					pageZoom = key === '0' ? 1 : Math.min(2, Math.max(0.5, Math.round((pageZoom + (key === '-' || key === '_' ? -0.1 : 0.1)) * 10) / 10));
-					applyPageZoom();
+					adjustZoom(key === '0' ? 'reset' : (key === '-' || key === '_' ? -0.1 : 0.1));
 				}
 			};
 			const navigateCurrent = () => {
@@ -2322,7 +3448,10 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			});
 			back.addEventListener('click', () => void command('back'));
 			forward.addEventListener('click', () => void command('forward'));
-			reload.addEventListener('click', () => void command('reload'));
+			reload.addEventListener('click', () => {
+				if (active?.button.classList.contains('is-loading')) void command('stop');
+				else void command('reload');
+			});
 			add.addEventListener('click', () => createTab());
 			star.addEventListener('click', () => {
 				const current = activeUrl();
@@ -2363,9 +3492,15 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				updateMenu(false);
 			});
 			const outside = (event: Event) => {
-				if (installPopover.hidden && bookmarkMenu.hidden && tabMenu.hidden && menu.hidden) return;
 				const target = event.target as Node;
+				if (!menuBar.hidden && !menubarPinned && !menuBar.contains(target) && !menuBarDropdown.contains(target)) {
+					dismissMenubarDropdown(true);
+				} else if (!menuBarDropdown.hidden && !menuBar.contains(target) && !menuBarDropdown.contains(target)) {
+					dismissMenubarDropdown(false);
+				}
+				if (installPopover.hidden && bookmarkMenu.hidden && tabMenu.hidden && menu.hidden && toolbarPopover.hidden) return;
 				if(!installPopover.hidden && !installPopover.contains(target) && !installAppBtn.contains(target))dismissInstallPopover();
+				if(!toolbarPopover.hidden && !toolbarPopover.contains(target) && !bookmarksBtn.contains(target) && !downloadsBtn.contains(target) && !pocketBtn.contains(target) && !identityBadge.contains(target))dismissToolbarPopover();
 				if(!bookmarkMenu.hidden && !bookmarkMenu.contains(target) && !bookmarkOverflow.contains(target))dismissBookmarkMenu();
 				if(!tabMenu.hidden && !tabMenu.contains(target))dismissTabMenu();
 				if (!menuWrap.contains(target)) updateMenu(false);
@@ -2373,6 +3508,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			const dismissAllMenus = () => {
 				dismissInstallPopover();
 				dismissBookmarkMenu();
+				dismissToolbarPopover();
+				dismissMenubarDropdown(true);
 				dismissTabMenu();
 				updateMenu(false);
 			};
@@ -2380,6 +3517,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				const source = (event as CustomEvent<{ source?: unknown }>).detail?.source;
 				if (!tabMenu.hidden && source !== tabMenu) dismissTabMenu();
 				if (!bookmarkMenu.hidden && source !== bookmarkMenu) dismissBookmarkMenu();
+				if (!toolbarPopover.hidden && source !== toolbarPopover) dismissToolbarPopover();
+				if (!menuBarDropdown.hidden && source !== menuBarDropdown) dismissMenubarDropdown(true);
 				if (!menu.hidden && source !== menu) updateMenu(false);
 			};
 			const syncBookmarks = () => {
@@ -2397,6 +3536,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				}
 			};
 			document.addEventListener('keydown', onShortcut, true);
+			document.addEventListener('keyup', onKeyUp, true);
 			document.addEventListener('pointerdown', outside, true);
 			document.addEventListener('mousedown', outside, true);
 			document.addEventListener('contextmenu', outside, true);
@@ -2530,6 +3670,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				chromeTabs.dispose();
 				browserWindows.delete(registration);
 				document.removeEventListener('keydown', onShortcut, true);
+				document.removeEventListener('keyup', onKeyUp, true);
 				document.removeEventListener('pointerdown', outside, true);
 				document.removeEventListener('mousedown', outside, true);
 				document.removeEventListener('contextmenu', outside, true);
