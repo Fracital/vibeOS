@@ -81,7 +81,11 @@ impl Machines {
 			"vm.reset" => ok(self.send(&id, Cmd::Reset)),
 			"vm.acpi" => ok(self.send(&id, Cmd::Acpi)),
 			"vm.engine" => {
-				let kind = if a.get("engine").and_then(Json::as_str) == Some("ts") { EngineKind::Legacy } else { EngineKind::Rust };
+				let kind = match a.get("engine").and_then(Json::as_str) {
+					Some("ts") => EngineKind::Legacy,
+					Some("native") => EngineKind::Native,
+					_ => EngineKind::Rust,
+				};
 				ok(self.send(&id, Cmd::SwitchEngine(kind)))
 			}
 			"vm.save" => {
@@ -157,7 +161,11 @@ impl Machines {
 		let root = crate::repo_root();
 		let public = root.join("public");
 		let state = a.get("state").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
-		let engine = if a.get("engine").and_then(Json::as_str) == Some("ts") { "--engine=legacy" } else { "--engine=rust" };
+		let engine = match a.get("engine").and_then(Json::as_str) {
+			Some("ts") => "--engine=legacy",
+			Some("native") => "--engine=native",
+			_ => "--engine=rust",
+		};
 		let mut args: Vec<String> = vec![engine.into()];
 		if let Some(n) = a.get("cpuCount").and_then(Json::as_f64) {
 			args.push("--cpus".into());
@@ -250,7 +258,10 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 		post(&app, &vm, "stopped", "");
 	};
 	let has_disk = !o.disks.is_empty() || o.vext.is_some();
-	let (vds, ram): (Option<crate::snapcache::SnapBytes>, Option<PathBuf>) = if o.cold || o.snapshot.is_empty() {
+	let (mut vds, mut ram): (Option<crate::snapcache::SnapBytes>, Option<PathBuf>) = if o.engine == EngineKind::Native {
+		post(&app, &vm, "progress", "\"label\":\"Booting 100% Rust native Windows...\",\"fraction\":0.5");
+		(None, None)
+	} else if o.cold || o.snapshot.is_empty() {
 		post(&app, &vm, "progress", "\"label\":\"Cold booting from disk...\",\"fraction\":0.5");
 		(None, None)
 	} else {
@@ -266,20 +277,31 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 			Err(e) => return fail(e),
 		}
 	};
-	let mut e: Box<dyn Engine> = match &vds {
-		Some(bytes) => match crate::open_engine_with_ram(o.engine, &o, bytes, ram.clone()) {
+	let mut e: Box<dyn Engine> = if o.engine == EngineKind::Native {
+		match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
 			Ok(e) => e,
 			Err(err) => return fail(err),
-		},
-		None => {
-			o.engine = EngineKind::Legacy;
-			match crate::open_cold_engine(&o) {
+		}
+	} else {
+		match &vds {
+			Some(bytes) => match crate::open_engine_with_ram(o.engine, &o, bytes, ram.clone()) {
 				Ok(e) => e,
 				Err(err) => return fail(err),
+			},
+			None => {
+				o.engine = EngineKind::Legacy;
+				match crate::open_cold_engine(&o) {
+					Ok(e) => e,
+					Err(err) => return fail(err),
+				}
 			}
 		}
 	};
-	let engine_tag = |k: EngineKind| if k == EngineKind::Legacy { "ts" } else { "rust" };
+	let engine_tag = |k: EngineKind| match k {
+		EngineKind::Native => "native",
+		EngineKind::Legacy => "ts",
+		EngineKind::Rust | EngineKind::Node => "rust",
+	};
 	post(&app, &vm, "engine", &format!("\"engine\":\"{}\"", engine_tag(o.engine)));
 	post(&app, &vm, "ready", "");
 	let mut tools = Tools::new(&o);
@@ -302,22 +324,53 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 				Cmd::Wheel(_, b) => e.mouse_rel(0, 0, b),
 				Cmd::Type(t) => crate::type_text(e.as_mut(), &t),
 				Cmd::Pause(p) => paused = p,
-				Cmd::Reset => match &vds {
-					Some(bytes) => match e.load(bytes) {
-						Ok(()) => {}
-						Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
-					},
-					None => match crate::open_cold_engine(&o) {
-						Ok(next) => e = next,
-						Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
-					},
-				},
+				Cmd::Reset => {
+					if o.engine == EngineKind::Native {
+						match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
+							Ok(next) => e = next,
+							Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
+						}
+					} else {
+						match &vds {
+							Some(bytes) => match e.load(bytes) {
+								Ok(()) => {}
+								Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
+							},
+							None => match crate::open_cold_engine(&o) {
+								Ok(next) => e = next,
+								Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
+							},
+						}
+					}
+				}
 				// the ACPI power button is not wired in vibe-dev; Ctrl+Alt+Del is the closest a
 				// guest gets to a shutdown request through the keyboard
 				Cmd::Acpi => [0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D].into_iter().for_each(|b| e.key(b)),
 				Cmd::SwitchEngine(kind) if kind != o.engine => {
 					let t = Instant::now();
 					let from = e.name();
+					if kind == EngineKind::Native {
+						match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
+							Ok(next) => {
+								e = next;
+								o.engine = kind;
+								println!(
+									"[vibebox] {vm}: {from} -> {} in {:.0} ms (100% Rust native boot)",
+									e.name(),
+									t.elapsed().as_secs_f64() * 1e3
+								);
+								post(&app, &vm, "engine", &format!("\"engine\":\"{}\"", engine_tag(kind)));
+							}
+							Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("switching engines: {err}")))),
+						}
+						continue;
+					}
+					if vds.is_none() && !o.snapshot.is_empty() {
+						if let Ok((b, _, loaded_ram)) = crate::snapcache::load_with_ram(&o.snapshot) {
+							vds = Some(b);
+							ram = loaded_ram;
+						}
+					}
 					let (state, resumed) = match e.save() {
 						Some(b) => (Some(b), true),
 						None => (vds.as_ref().map(|b| b.to_vec()), false),

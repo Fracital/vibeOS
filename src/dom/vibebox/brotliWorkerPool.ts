@@ -1,7 +1,7 @@
 // Off-main-thread Brotli decoding for extent packs. Up to POOL_MAX workers
 // decode in parallel while other downloads continue; without Worker support
 // (node tests, a failed worker start) it decodes inline.
-import { brotliDecode } from '../../dos/brotliDecode';
+import { brotliDecode } from './core/brotliDecode';
 
 interface DecodeReply {
 	id: number;

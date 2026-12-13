@@ -3,7 +3,7 @@
 import type { VmConfig } from '../../../../../src/dom/vibebox/model';
 import { NativeVmSession } from './nativeSession';
 
-export { RUST_FALLBACK_PRESETS, rustEngineFallbackReason } from '../../../../../src/dom/vibebox/vibeRustEngine';
+export { RUST_FALLBACK_PRESETS, VIBE_CORE_WASM_URL, rustEngineFallbackReason } from '../../../../../src/dom/vibebox/vibeRustEngine';
 
 export class VibeRustSession extends NativeVmSession {
 	constructor(config: VmConfig) {

@@ -378,6 +378,10 @@ impl Default for Chipset {
 
 impl Chipset {
 	pub fn new(ram_size: usize) -> Chipset {
+		Self::new_u64(ram_size as u64)
+	}
+
+	pub fn new_u64(ram_size: u64) -> Chipset {
 		let mut c = Chipset {
 			pic: [Pic::new(0x08), Pic::new(0x70)],
 			pit: Pit::default(),
@@ -419,14 +423,20 @@ impl Chipset {
 		c.cmos[0x14] = 0x25;
 		c.cmos[0x15] = 0x80;
 		c.cmos[0x16] = 0x02;
-		let ext_kb = (ram_size.saturating_sub(0x100000) / 1024).min(0xFFFF);
+		let below_4g = ram_size.min(crate::ram::PCI_HOLE_START);
+		let ext_kb = (below_4g.saturating_sub(0x100000) / 1024).min(0xFFFF);
 		c.cmos[0x17] = ext_kb as u8;
 		c.cmos[0x18] = (ext_kb >> 8) as u8;
 		c.cmos[0x30] = ext_kb as u8;
 		c.cmos[0x31] = (ext_kb >> 8) as u8;
-		let blocks = (ram_size.saturating_sub(16 << 20) / 65536).min(0xFFFF);
+		let blocks = (below_4g.saturating_sub(16 << 20) / 65536).min(0xFFFF);
 		c.cmos[0x34] = blocks as u8;
 		c.cmos[0x35] = (blocks >> 8) as u8;
+		// QEMU/SeaBIOS CMOS registers 0x5B..0x5D: RAM above 4 GiB in 64 KiB blocks.
+		let high_blocks = (ram_size.saturating_sub(crate::ram::PCI_HOLE_START) / 65536).min(0xFF_FFFF);
+		c.cmos[0x5B] = high_blocks as u8;
+		c.cmos[0x5C] = (high_blocks >> 8) as u8;
+		c.cmos[0x5D] = (high_blocks >> 16) as u8;
 		c
 	}
 

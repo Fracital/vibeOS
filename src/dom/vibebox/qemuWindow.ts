@@ -6,9 +6,26 @@ import { iconUrl } from '../types';
 import { getHostProcess } from '../hostProcessRegistry';
 import { VIBEDOS_NET_TOOLS_SLOT, getDefaultVms, vibeBoxStore } from './model';
 import type { VmConfig } from './model';
-import { VibeDosSession, type VibeDosGpuInfo, type VibeDosShaderMode } from './vibeDosBridge';
+import { VibeRustSession } from './vibeRustEngine';
+import type { VibeDosCpuRegs, VibeDosGpuInfo, VibeDosShaderMode } from './vibeDosProtocol';
 import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
 import type { VmProcessMeta, VmSession } from './session';
+
+interface OptionalSessionCapabilities {
+	getGpuInfo?: () => VibeDosGpuInfo | null;
+	onGpuInfoChange?: (listener: (info: VibeDosGpuInfo | null) => void) => () => void;
+	setShaderMode?: (mode: VibeDosShaderMode) => void;
+	getGuestFrameCounter?: () => number;
+	getNetCounters?: () => {
+		framesFromGuest: number;
+		framesToGuest: number;
+		bytesFromGuest: number;
+		bytesToGuest: number;
+		tcpActive: number;
+		relayLatencyMs: number;
+	} | null;
+	getRegs?: () => Promise<VibeDosCpuRegs | null>;
+}
 
 export type StandaloneEngine = 'vibedos';
 
@@ -327,12 +344,30 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			vgaPage.append(vgaStage, overlay, picker);
 
 			const perfOverlay = createPerfOverlay(vgaPage, () => {
-				if (!(session instanceof VibeDosSession)) return null;
+				if (!session) return null;
+				if (session instanceof VibeRustSession) {
+					const renderStats = session.getRenderStats();
+					const s = session.getStats();
+					return {
+						hostFps: renderStats.hostFps,
+						guestFrames: session.getPaintedFrames(),
+						instructions: session.getInstructionCounter(),
+						net: {
+							framesFromGuest: s.net.txPackets,
+							framesToGuest: s.net.rxPackets,
+							bytesFromGuest: s.net.txBytes,
+							bytesToGuest: s.net.rxBytes,
+							tcpActive: 0,
+							relayLatencyMs: 0,
+						},
+					};
+				}
+				const cap = session as VmSession & OptionalSessionCapabilities;
 				return {
-					hostFps: session.getGpuInfo()?.uploadsPerSec ?? null,
-					guestFrames: session.getGuestFrameCounter(),
-					instructions: session.getInstructionCounter(),
-					net: session.getNetCounters(),
+					hostFps: cap.getGpuInfo?.()?.uploadsPerSec ?? null,
+					guestFrames: cap.getGuestFrameCounter?.() ?? 0,
+					instructions: session.getInstructionCounter?.() ?? 0,
+					net: cap.getNetCounters?.() ?? null,
 				};
 			});
 			perfOverlay.setEnabled(isPerfOverlayEnabled());
@@ -450,10 +485,18 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			};
 
 			statusGpuBtn.addEventListener('click', () => {
-				if (!(session instanceof VibeDosSession)) return;
-				const current = session.getGpuInfo()?.shaderMode ?? 'nearest';
-				session.setShaderMode(nextShaderMode(current));
-				updateGpuStatus(session.getGpuInfo());
+				if (!session) return;
+				const cap = session as VmSession & OptionalSessionCapabilities;
+				if (cap.getGpuInfo && cap.setShaderMode) {
+					const current = cap.getGpuInfo()?.shaderMode ?? 'nearest';
+					cap.setShaderMode(nextShaderMode(current));
+					updateGpuStatus(cap.getGpuInfo());
+				} else if (session instanceof VibeRustSession) {
+					const current = (statusGpuBtn.dataset.shaderMode as VibeDosShaderMode | undefined) ?? 'nearest';
+					const next = nextShaderMode(current);
+					session.setShaderMode(next);
+					statusGpuBtn.dataset.shaderMode = next;
+				}
 			});
 
 			const updateTitle = (): void => {
@@ -775,7 +818,8 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 							return;
 						}
 						const insns = session.getInstructionCounter?.() ?? 0;
-						const regs = await (session as VibeDosSession).getRegs?.();
+						const cap = session as VmSession & OptionalSessionCapabilities;
+						const regs = await cap.getRegs?.();
 						if (regs) {
 							appendMonitor(`AX=${hex16(regs.ax)} BX=${hex16(regs.bx)} CX=${hex16(regs.cx)} DX=${hex16(regs.dx)}`);
 							appendMonitor(`SI=${hex16(regs.si)} DI=${hex16(regs.di)} BP=${hex16(regs.bp)} SP=${hex16(regs.sp)}`);
@@ -792,8 +836,9 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 							return;
 						}
 						const native = session.getNativeDisplaySize();
-						if (engine === 'vibedos' && session instanceof VibeDosSession) {
-							const gpu = session.getGpuInfo();
+						const cap = session as VmSession & OptionalSessionCapabilities;
+						if (engine === 'vibedos' && cap.getGpuInfo) {
+							const gpu = cap.getGpuInfo();
 							if (gpu) {
 								appendMonitor(`Controller:       ${gpu.graphicsController ?? activeConfig?.graphicsController ?? 'VBoxSVGA'}`);
 								appendMonitor(`Video Memory:     ${gpu.vramMb ?? activeConfig?.vgaMemoryMb ?? 8} MiB`);
@@ -957,15 +1002,16 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				updateTitle();
 				updateStatusBar();
 
-				const nextSession: VmSession = new VibeDosSession(cfg, options.processMeta);
+				const nextSession: VmSession = new VibeRustSession(cfg);
 				session = nextSession;
 				nextSession.setMouseIntegration?.(mouseIntegration);
-				if (nextSession instanceof VibeDosSession) {
-					unsubGpuInfo = nextSession.onGpuInfoChange((info) => {
+				const cap = nextSession as VmSession & OptionalSessionCapabilities;
+				if (cap.onGpuInfoChange && cap.getGpuInfo) {
+					unsubGpuInfo = cap.onGpuInfoChange((info) => {
 						if (session !== nextSession || disposed) return;
 						updateGpuStatus(info);
 					});
-					updateGpuStatus(nextSession.getGpuInfo());
+					updateGpuStatus(cap.getGpuInfo());
 				}
 
 				try {
@@ -1438,7 +1484,10 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				const now = performance.now();
 				const dtSec = Math.max(0.1, (now - lastSampleMs) / 1000);
 				lastSampleMs = now;
-				const fps = session instanceof VibeDosSession ? (session.getGpuInfo()?.uploadsPerSec ?? 0) : 0;
+				const fps =
+					session instanceof VibeRustSession
+						? Math.round(session.getRenderStats().hostFps)
+						: ((session as (VmSession & OptionalSessionCapabilities) | null)?.getGpuInfo?.()?.uploadsPerSec ?? 0);
 
 				if (!running || paused) {
 					statusPerf.textContent = '0 FPS';

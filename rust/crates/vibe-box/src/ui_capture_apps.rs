@@ -14,9 +14,10 @@ use crate::ui::serde_json_lite::{self as json, Value};
 
 use super::{
 	CapturedDrawCall, CapturedStatePatch, compute_dirty_rect, copy_rect_between, crop_rgba,
-	edition_shell_rects, extract_diff_patch, fmt_u32_4, json_quote, move_mouse_smooth,
-	parse_str_field, parse_u32_4_field, parse_u32_field, press_escape, render_opaque, step_ms,
-	write_rgba_png,
+	diff_pixel_count_masked, edition_shell_rects, extract_diff_patch, fmt_u32_4, json_quote,
+	move_mouse_smooth, parse_str_field, parse_u32_4_field, parse_u32_field,
+	pre_baseline_warm_settle, press_alt_f4, press_alt_key, press_escape, render_opaque, step_ms,
+	type_text_paced, write_rgba_png,
 };
 
 /// Default inbox app list swept when `--apps` or `--apps all` is requested.
@@ -184,6 +185,10 @@ pub fn app_launch_spec_for_preset(preset: &str, raw: &str) -> AppLaunchSpec {
 	let mut spec = app_launch_spec(raw);
 	if matches!(preset, "win95" | "win98" | "winme") && spec.id == "cmd" {
 		spec.command = "command.com".into();
+	}
+	if preset == "tiny7" {
+		spec.launch_wait_ms = (spec.launch_wait_ms * 13) / 10;
+		spec.max_wait_ms = (spec.max_wait_ms * 15) / 10;
 	}
 	if matches!(preset, "tiny81" | "tiny10" | "tiny11") {
 		spec.launch_wait_ms = (spec.launch_wait_ms * 16) / 10;
@@ -395,6 +400,27 @@ pub fn extract_dominant_window_rect(
 	}
 }
 
+/// Returns true if a captured dirty rect represents a genuine application window rather
+/// than a stray cursor move or small transient tooltip.
+pub fn is_valid_window_capture(rect: [u32; 4], changed_px: u32) -> bool {
+	changed_px >= 2500 && rect[2] >= 120 && rect[3] >= 80
+}
+
+/// Returns true if a captured dirty rect represents a genuine Run dialog (filtering out
+/// tiny cursor-only diffs).
+pub fn is_valid_run_dialog(rect: [u32; 4], changed_px: u32) -> bool {
+	changed_px > 4000 && rect[2] >= 120 && rect[3] >= 80
+}
+
+/// Returns true if `rect` matches a tall bottom-left Start Menu anchored to `taskbar_rect`
+/// rather than a compact Run dialog.
+pub fn is_start_menu_rect(rect: [u32; 4], taskbar_rect: [u32; 4]) -> bool {
+	if taskbar_rect[1] == 0 {
+		return false;
+	}
+	rect[0] <= 8 && rect[3] >= 300 && rect[1].saturating_add(rect[3]) >= taskbar_rect[1].saturating_sub(12)
+}
+
 fn count_diff_pixels(a: &[u32], b: &[u32]) -> u32 {
 	a.iter().zip(b.iter()).filter(|(x, y)| x != y).count() as u32
 }
@@ -587,15 +613,13 @@ impl AppSweepReport {
 
 fn press_win_r(e: &mut dyn Engine) {
 	e.key(0xE0);
-	step_ms(e, 25);
-	e.key(0x5B); // Left Win make
-	step_ms(e, 60);
+	e.key(0x5B); // Left Win make (back-to-back extended scancode)
+	step_ms(e, 150);
 	e.key(0x13); // R make
-	step_ms(e, 70);
+	step_ms(e, 120);
 	e.key(0x93); // R break
-	step_ms(e, 60);
+	step_ms(e, 120);
 	e.key(0xE0);
-	step_ms(e, 25);
 	e.key(0xDB); // Left Win break
 }
 
@@ -607,38 +631,6 @@ fn press_ctrl_esc_local(e: &mut dyn Engine) {
 	e.key(0x81); // Esc break
 	step_ms(e, 45);
 	e.key(0x9D); // Left Ctrl break
-}
-
-fn press_alt_key(e: &mut dyn Engine, scancode: u8) {
-	e.key(0x38); // Left Alt make
-	step_ms(e, 50);
-	e.key(scancode);
-	step_ms(e, 70);
-	e.key(scancode | 0x80);
-	step_ms(e, 50);
-	e.key(0xB8); // Left Alt break
-}
-
-fn press_alt_f4(e: &mut dyn Engine) {
-	press_alt_key(e, 0x3E); // F4 make = 0x3E
-}
-
-fn type_text_paced(e: &mut dyn Engine, text: &str) {
-	for c in text.chars() {
-		let Some((sc, shift)) = crate::scancode(c) else { continue };
-		if shift {
-			e.key(0x2A);
-			step_ms(e, 20);
-		}
-		e.key(sc);
-		step_ms(e, 30);
-		e.key(sc | 0x80);
-		step_ms(e, 25);
-		if shift {
-			e.key(0xAA);
-			step_ms(e, 20);
-		}
-	}
 }
 
 /// Polls the guest framebuffer until a region of at least `min_changed` pixels differs from
@@ -673,7 +665,7 @@ fn wait_for_window_paint(
 		}
 		last.clone_from(out);
 	}
-	best
+	best.filter(|(_, c)| *c >= min_changed)
 }
 
 fn wait_for_desktop_clean(
@@ -720,11 +712,15 @@ pub fn capture_apps_for_preset(
 		return Err(format!("{preset}: initial framebuffer is {w0}x{h0}"));
 	}
 
-	// Capture cursor-free `desktop_idle` baseline by parking the pointer in two corners.
-	press_escape(e.as_mut());
+	let (taskbar_rect0, _start_btn_rect0, tray_rect0) = edition_shell_rects(preset, w0, h0);
+
+	// Pre-baseline warm-settle (dismiss transient balloons / startup windows), then capture
+	// cursor-free `desktop_idle` baseline by parking the pointer in two corners.
 	let mut mouse_pos = (0i32, 0i32);
 	e.mouse_abs(0, 0, 0);
 	step_ms(e.as_mut(), 150);
+	pre_baseline_warm_settle(preset, e.as_mut(), &mut mouse_pos, w0, h0, taskbar_rect0, tray_rect0);
+	press_escape(e.as_mut());
 
 	let park_alt_x = (w0 as i32 - 1).max(0);
 	let park_alt_y = (h0 as i32 / 2).max(0);
@@ -744,7 +740,7 @@ pub fn capture_apps_for_preset(
 		copy_rect_between(&mut fb_base, &fb_clean_corner, w, h, corner);
 	}
 
-	let (taskbar_rect, _start_btn_rect, _tray_rect) = edition_shell_rects(preset, w, h);
+	let (taskbar_rect, start_btn_rect, _tray_rect) = edition_shell_rects(preset, w, h);
 	// Mask out taskbar (and top-right 32x32 cursor park corner is handled per-diff via desktop_idle).
 	write_rgba_png(&apps_root.join("desktop_idle.png"), w, h, &fb_base)?;
 
@@ -760,16 +756,24 @@ pub fn capture_apps_for_preset(
 		let app_dir = apps_root.join(&spec.id);
 		std::fs::create_dir_all(&app_dir).map_err(|err| format!("{}: {err}", app_dir.display()))?;
 
-		// Ensure pointer is parked at top-right before launching.
+		// Click an empty desktop spot to ensure explorer.exe has focus before Win+R, then
+		// park pointer at top-right so the cursor does not obscure the Run dialog or app.
+		let empty_x = (w / 2) as i32;
+		let empty_y = (h / 2) as i32;
+		move_mouse_smooth(e.as_mut(), &mut mouse_pos, empty_x, empty_y, 0);
+		e.mouse_abs(empty_x, empty_y, 1);
+		step_ms(e.as_mut(), 70);
+		e.mouse_abs(empty_x, empty_y, 0);
+		step_ms(e.as_mut(), 200);
 		move_mouse_smooth(e.as_mut(), &mut mouse_pos, park_x, park_y, 0);
-		step_ms(e.as_mut(), 120);
+		step_ms(e.as_mut(), 150);
 		render_opaque(e.as_mut(), &mut fb_cur);
 
-		// 1. Open Run dialog via Win+R (or fall back to Start Menu Search via Ctrl+Esc
-		//    on Windows 7/10 if Win+R does not open a Run dialog).
-		let slow_shell = matches!(preset, "tiny81" | "tiny10" | "tiny11");
-		let run_min_ms = if slow_shell { 950 } else { 550 };
-		let run_max_ms = if slow_shell { 5200 } else { 2400 };
+		// 1. Open Run dialog via Win+R and verify a genuine Run dialog (> 4000 changed px,
+		//    >= 120x80) appeared, falling back to Start Menu Search via Ctrl+Esc if needed.
+		let slow_shell = matches!(preset, "tiny7" | "tiny81" | "tiny10" | "tiny11");
+		let run_min_ms = if slow_shell { 1100 } else { 550 };
+		let run_max_ms = if slow_shell { 6500 } else { 2800 };
 		let before_run = fb_cur.clone();
 		let mut used_start_search = false;
 		press_win_r(e.as_mut());
@@ -782,43 +786,81 @@ pub fn capture_apps_for_preset(
 			&mut fb_cur,
 			run_min_ms,
 			run_max_ms,
-			3000,
+			4001,
 			256,
 		);
-		if run_dialog.map(|(_, c)| c < 3000).unwrap_or(true) {
-			// Fallback: open Start Menu via Ctrl+Esc. On Win7/Win10 focus is immediately in
-			// the Start Search/Run box; on Win9x/2k/XP pressing 'r' opens the Run dialog.
-			press_ctrl_esc_local(e.as_mut());
-			let _ = wait_for_window_paint(
-				e.as_mut(),
-				&before_run,
-				w,
-				h,
-				taskbar_rect,
-				&mut fb_cur,
-				if slow_shell { 1100 } else { 650 },
-				if slow_shell { 5200 } else { 2600 },
-				8000,
-				256,
-			);
-			if preset.starts_with("tiny7") || preset.starts_with("tiny10") || preset.starts_with("tiny11") {
+		let start_menu_opened = run_dialog
+			.map(|(r, c)| is_valid_run_dialog(r, c) && is_start_menu_rect(r, taskbar_rect))
+			.unwrap_or(false);
+		let run_opened = run_dialog
+			.map(|(r, c)| is_valid_run_dialog(r, c) && !is_start_menu_rect(r, taskbar_rect))
+			.unwrap_or(false);
+		if !run_opened {
+			if !start_menu_opened {
+				// Fallback: click the Start button directly (reliable on Win7 where Win+R
+				// or Ctrl+Esc can lag), falling back to Ctrl+Esc if click did not open Start.
+				let mut start_shown = false;
+				if start_btn_rect[2] > 0 && start_btn_rect[3] > 0 {
+					let sx = (start_btn_rect[0] + (start_btn_rect[2] / 2).min(24)) as i32;
+					let sy = h.saturating_sub(14) as i32;
+					move_mouse_smooth(e.as_mut(), &mut mouse_pos, sx, sy, 0);
+					e.mouse_abs(sx, sy, 1);
+					step_ms(e.as_mut(), 90);
+					e.mouse_abs(sx, sy, 0);
+					let st = wait_for_window_paint(
+						e.as_mut(),
+						&before_run,
+						w,
+						h,
+						taskbar_rect,
+						&mut fb_cur,
+						if slow_shell { 1100 } else { 700 },
+						if slow_shell { 5200 } else { 3200 },
+						8000,
+						256,
+					);
+					start_shown = st.is_some();
+				}
+				if !start_shown {
+					press_ctrl_esc_local(e.as_mut());
+					let _ = wait_for_window_paint(
+						e.as_mut(),
+						&before_run,
+						w,
+						h,
+						taskbar_rect,
+						&mut fb_cur,
+						if slow_shell { 1100 } else { 650 },
+						if slow_shell { 5200 } else { 2800 },
+						8000,
+						256,
+					);
+				}
+			}
+			if preset.starts_with("tiny7")
+				|| preset.starts_with("tiny81")
+				|| preset.starts_with("tiny10")
+				|| preset.starts_with("tiny11")
+			{
 				used_start_search = true;
 			} else {
 				type_text_paced(e.as_mut(), "r");
 				step_ms(e.as_mut(), 800);
+				render_opaque(e.as_mut(), &mut fb_cur);
 			}
 		}
+		let fb_launcher = fb_cur.clone();
 
 		// 2. Type `<app>.exe` + Enter and wait for the real app window to paint and stabilize.
 		if used_start_search {
 			type_text_paced(e.as_mut(), &spec.command);
-			step_ms(e.as_mut(), 750);
+			step_ms(e.as_mut(), 1500);
 			type_text_paced(e.as_mut(), "\r");
 		} else {
 			let launch_line = format!("{}\r", spec.command);
 			type_text_paced(e.as_mut(), &launch_line);
 		}
-		let win_info = wait_for_window_paint(
+		let raw_win_info = wait_for_window_paint(
 			e.as_mut(),
 			&before_run,
 			w,
@@ -827,9 +869,21 @@ pub fn capture_apps_for_preset(
 			&mut fb_win,
 			spec.launch_wait_ms,
 			spec.max_wait_ms,
-			6000,
+			2500,
 			256,
 		);
+		let diff_vs_launcher = diff_pixel_count_masked(&fb_launcher, &fb_win, w, h, taskbar_rect);
+		let win_info = raw_win_info.filter(|(r, c)| {
+			is_valid_window_capture(*r, *c)
+				&& !is_start_menu_rect(*r, taskbar_rect)
+				&& diff_vs_launcher >= 2500
+		});
+		if win_info.is_none() {
+			println!(
+				"[capture-ui/apps] {preset}/{}: diag run_opened={run_opened} start_opened={start_menu_opened} raw_win={raw_win_info:?} diff_vs_launcher={diff_vs_launcher}",
+				spec.id
+			);
+		}
 
 		let mut draw_calls = Vec::new();
 		let mut states = BTreeMap::new();
@@ -1002,19 +1056,31 @@ pub fn capture_apps_for_preset(
 			press_escape(e.as_mut());
 			press_escape(e.as_mut());
 
-			// 5. Close app via Alt+F4 and wait for desktop to return to clean baseline.
+			// 5. Close app via Alt+F4 and wait for desktop to return near `desktop_idle`.
 			press_alt_f4(e.as_mut());
-			let closed = wait_for_desktop_clean(e.as_mut(), &before_run, w, h, taskbar_rect, &mut fb_cur, 2800);
+			let mut closed = wait_for_desktop_clean(e.as_mut(), &fb_base, w, h, taskbar_rect, &mut fb_cur, 3500);
 			if !closed {
 				press_escape(e.as_mut());
 				press_alt_f4(e.as_mut());
-				let _ = wait_for_desktop_clean(e.as_mut(), &before_run, w, h, taskbar_rect, &mut fb_cur, 1500);
+				closed = wait_for_desktop_clean(e.as_mut(), &fb_base, w, h, taskbar_rect, &mut fb_cur, 2500);
+			}
+			if !closed {
+				// Last-resort close: click the captured window's top-right Close (X) button.
+				let cx = (wrect[0] + wrect[2].saturating_sub(14)).min(w.saturating_sub(1)) as i32;
+				let cy = (wrect[1] + 12).min(h.saturating_sub(1)) as i32;
+				move_mouse_smooth(e.as_mut(), &mut mouse_pos, cx, cy, 0);
+				e.mouse_abs(cx, cy, 1);
+				step_ms(e.as_mut(), 80);
+				e.mouse_abs(cx, cy, 0);
+				move_mouse_smooth(e.as_mut(), &mut mouse_pos, park_x, park_y, 0);
+				let _ = wait_for_desktop_clean(e.as_mut(), &fb_base, w, h, taskbar_rect, &mut fb_cur, 2500);
 			}
 		} else {
-			println!("[capture-ui/apps] {preset}/{}: no window diff detected after launching {}", spec.id, spec.command);
+			println!("[capture-ui/apps] {preset}/{}: no valid window diff detected after launching {}", spec.id, spec.command);
+			// Dismiss any open Run dialog or Start menu without sending Alt+F4 to an empty desktop.
 			press_escape(e.as_mut());
-			press_alt_f4(e.as_mut());
-			step_ms(e.as_mut(), 600);
+			press_escape(e.as_mut());
+			let _ = wait_for_desktop_clean(e.as_mut(), &fb_base, w, h, taskbar_rect, &mut fb_cur, 1500);
 		}
 
 		let capture_ms = app_t0.elapsed().as_millis() as u64;
@@ -1248,5 +1314,29 @@ mod tests {
 		let r_json = report.to_json();
 		let r_parsed = AppSweepReport::from_json(&r_json).unwrap();
 		assert_eq!(r_parsed, report);
+	}
+
+	#[test]
+	fn window_and_run_dialog_validation_rejects_cursor_noise() {
+		// Tiny cursor-only diffs must be rejected.
+		assert!(!is_valid_window_capture([799, 0, 1, 8], 8));
+		assert!(!is_valid_window_capture([200, 100, 20, 20], 400));
+		assert!(!is_valid_window_capture([100, 100, 119, 100], 5000));
+		assert!(!is_valid_window_capture([100, 100, 200, 79], 5000));
+		assert!(!is_valid_window_capture([100, 100, 200, 120], 2499));
+		// Genuine app windows pass.
+		assert!(is_valid_window_capture([100, 100, 120, 80], 2500));
+		assert!(is_valid_window_capture([40, 30, 500, 360], 140_000));
+
+		// Run dialog requires > 4000 changed px and >= 120x80 bounds.
+		assert!(!is_valid_run_dialog([799, 0, 1, 8], 8));
+		assert!(!is_valid_run_dialog([10, 400, 340, 170], 4000));
+		assert!(is_valid_run_dialog([10, 400, 340, 170], 4001));
+		assert!(is_valid_run_dialog([10, 400, 340, 170], 32_000));
+
+		// Start menu vs Run dialog detection.
+		let tb7 = [0, 560, 800, 40];
+		assert!(is_start_menu_rect([0, 167, 412, 393], tb7));
+		assert!(!is_start_menu_rect([10, 380, 340, 170], tb7));
 	}
 }

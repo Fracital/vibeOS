@@ -24,7 +24,6 @@ mod hot_rust;
 mod legacy;
 mod native;
 mod native_win_engine;
-#[allow(dead_code)]
 mod native_win_fx;
 mod pe_rsrc_loader;
 mod profile;

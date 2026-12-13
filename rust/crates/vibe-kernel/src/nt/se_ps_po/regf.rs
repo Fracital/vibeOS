@@ -20,6 +20,8 @@ pub const NK_FLAG_ROOT: u16 = 0x0004;
 pub const NK_FLAG_COMP_NAME: u16 = 0x0020;
 pub const VK_FLAG_COMP_NAME: u16 = 0x0001;
 pub const VK_DATA_INLINE_BIT: u32 = 0x8000_0000;
+/// Maximum payload bytes stored in a single data cell before NT splits into a `db` big-data cell.
+pub const BIG_DATA_SEGMENT_SIZE: usize = 16344;
 
 pub const REG_NONE: u32 = 0;
 pub const REG_SZ: u32 = 1;
@@ -534,7 +536,28 @@ fn parse_vk_cell(bins: &[u8], offset: u32) -> Result<(String, CmValue), HiveErro
 		inline[..data_len.min(4)].to_vec()
 	} else {
 		let data_cell = get_cell_payload(bins, data_offset)?;
-		data_cell[..data_len.min(data_cell.len())].to_vec()
+		if data_len > BIG_DATA_SEGMENT_SIZE && data_cell.len() >= 8 && &data_cell[0..2] == b"db" {
+			let seg_count = read_u16_le(data_cell, 2) as usize;
+			let seg_list_off = read_u32_le(data_cell, 4);
+			let seg_list = get_cell_payload(bins, seg_list_off)?;
+			if seg_count * 4 > seg_list.len() {
+				return Err(HiveError::Truncated);
+			}
+			let mut assembled = Vec::with_capacity(data_len);
+			for i in 0..seg_count {
+				if assembled.len() >= data_len {
+					break;
+				}
+				let seg_off = read_u32_le(seg_list, i * 4);
+				let seg_bytes = get_cell_payload(bins, seg_off)?;
+				let remaining = data_len - assembled.len();
+				let take = remaining.min(BIG_DATA_SEGMENT_SIZE).min(seg_bytes.len());
+				assembled.extend_from_slice(&seg_bytes[..take]);
+			}
+			assembled
+		} else {
+			data_cell[..data_len.min(data_cell.len())].to_vec()
+		}
 	};
 
 	Ok((name, CmValue::from_raw_bytes(data_type, &raw_bytes)))
@@ -702,6 +725,23 @@ impl HbinWriter {
 				(raw_data.len() as u32) | VK_DATA_INLINE_BIT,
 				u32::from_le_bytes(inline),
 			)
+		} else if raw_data.len() > BIG_DATA_SEGMENT_SIZE {
+			// Split large value data into 16344-byte segments referenced by a `db` cell.
+			let mut seg_offsets = Vec::new();
+			for chunk in raw_data.chunks(BIG_DATA_SEGMENT_SIZE) {
+				seg_offsets.push(self.alloc_cell(chunk));
+			}
+			let mut seg_list = Vec::with_capacity(seg_offsets.len() * 4);
+			for off in &seg_offsets {
+				seg_list.extend_from_slice(&off.to_le_bytes());
+			}
+			let seg_list_off = self.alloc_cell(&seg_list);
+			let mut db = [0u8; 8];
+			db[0..2].copy_from_slice(b"db");
+			write_u16_le(&mut db, 2, seg_offsets.len() as u16);
+			write_u32_le(&mut db, 4, seg_list_off);
+			let db_off = self.alloc_cell(&db);
+			(raw_data.len() as u32, db_off)
 		} else {
 			let off = self.alloc_cell(raw_data);
 			(raw_data.len() as u32, off)

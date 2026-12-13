@@ -1,12 +1,11 @@
 // Icons of .exe (and .scr, .cpl) files on VM disks for the file manager, read the cheap way:
 //   - only the PE headers, the resource directory and the one RT_ICON image are read, with
 //     ranged reads (a 32x32 icon of a 4 MB program costs about 4 KiB of file data)
-//   - the image is decoded and PNG-encoded on the host worker pool (src/dos/hostPool.ts),
-//     inline where the pool is unavailable
+//   - the image is decoded and PNG-encoded via src/dom/vibebox/core/peIconPng.ts
 //   - identical icon images share one decoded PNG and one blob URL
 //   - results persist in IndexedDB keyed by disk, path, size and mtime, so a folder shows
 //     its icons from the cache on the next visit and after a reload
-import { iconImageToPng } from '../dos/hostPoolPeIcon';
+import { iconImageToPng } from './vibebox/core/peIconPng';
 
 export interface ExeIconSource {
 	size: number;
@@ -197,21 +196,7 @@ async function pngUrlFor(img: IconImageBytes): Promise<{ url: string; png: Uint8
 			if (img.kind === 'png') {
 				png = img.bytes.slice();
 			} else {
-				// loaded on first use: node tooling imports this module, and hostPool.ts needs a browser
-				const pool = (await import('../dos/hostPool')).getHostPool();
-				if (pool) {
-					const input = new Uint8Array(img.bytes.length + 1);
-					input[0] = img.kind === 'ne' ? 1 : 0;
-					input.set(img.bytes, 1);
-					try {
-						const out = await pool.run('pe-icon-png', input);
-						png = out.length ? out.slice() : null;
-					} catch {
-						png = iconImageToPng(img.kind, img.bytes);
-					}
-				} else {
-					png = iconImageToPng(img.kind, img.bytes);
-				}
+				png = iconImageToPng(img.kind, img.bytes);
 			}
 			return png ? { url: URL.createObjectURL(new Blob([png as BlobPart], { type: 'image/png' })), png } : null;
 		})();

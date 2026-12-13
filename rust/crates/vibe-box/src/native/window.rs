@@ -143,17 +143,29 @@ pub fn forward_input(widget: &impl IsA<gtk::Widget>, key_target: &impl IsA<gtk::
 	let click = gtk::GestureClick::new();
 	click.set_button(0);
 	{
-		let (a, w) = (app.clone(), widget.clone());
+		let pressed_btn = std::rc::Rc::new(std::cell::Cell::new(0u32));
+		let (a, w, pb) = (app.clone(), widget.clone(), pressed_btn.clone());
 		click.connect_pressed(move |g, _, x, y| {
 			w.grab_focus();
-			let b = match g.current_button() { 1 => 0, 3 => 1, 2 => 2, _ => return };
+			let raw = g.current_button();
+			let b = match raw { 1 => 0, 3 => 1, 2 => 2, _ => return };
+			pb.set(raw);
 			a.send(Input::MouseMove { x: x as f32 + origin.0, y: y as f32 + origin.1 });
 			a.send(Input::MouseButton { button: b, down: true, mods: mods_of(g.current_event_state()) });
 		});
-		let a = app.clone();
+		let (a, pb) = (app.clone(), pressed_btn.clone());
 		click.connect_released(move |g, _, x, y| {
-			let b = match g.current_button() { 1 => 0, 3 => 1, 2 => 2, _ => return };
+			let raw = g.current_button();
+			let used = if raw != 0 { raw } else { pb.get() };
+			pb.set(0);
+			let b = match used { 1 => 0, 3 => 1, 2 => 2, _ => return };
 			a.send(Input::MouseMove { x: x as f32 + origin.0, y: y as f32 + origin.1 });
+			a.send(Input::MouseButton { button: b, down: false, mods: mods_of(g.current_event_state()) });
+		});
+		let (a, pb) = (app.clone(), pressed_btn.clone());
+		click.connect_cancel(move |g, _| {
+			let used = pb.replace(0);
+			let b = match used { 1 => 0, 3 => 1, 2 => 2, _ => return };
 			a.send(Input::MouseButton { button: b, down: false, mods: mods_of(g.current_event_state()) });
 		});
 	}

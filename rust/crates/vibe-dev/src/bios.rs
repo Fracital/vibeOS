@@ -246,6 +246,160 @@ impl Bios {
 		}
 	}
 
+	/// Populates the IVT, BIOS Data Area (BDA), VGA mode 03h text buffer, and HLE BIOS ROM
+	/// stubs at `0xF0000..0xFFFFF` for a cold-booted machine without an external BIOS ROM.
+	pub fn install(
+		&mut self,
+		ram: &mut [u8],
+		vga: &mut crate::vga::Vga,
+		disks: &std::collections::HashMap<u8, crate::disk::Disk>,
+	) {
+		if ram.len() < 0x10_0000 {
+			return;
+		}
+		let write_rom = |ram: &mut [u8], off: u32, bytes: &[u8]| {
+			let phys = ((BIOS_ROM_SEG << 4) + (off & 0xFFFF)) as usize;
+			if let Some(dst) = ram.get_mut(phys..phys + bytes.len()) {
+				dst.copy_from_slice(bytes);
+			}
+		};
+		let set_ivt = |ram: &mut [u8], vec: u8, seg: u16, off: u16| {
+			let base = (vec as usize) * 4;
+			ram[base..base + 2].copy_from_slice(&off.to_le_bytes());
+			ram[base + 2..base + 4].copy_from_slice(&seg.to_le_bytes());
+		};
+		let install_cb = |ram: &mut [u8], vec: u8, cb_id: u8| {
+			let off = 0x1000u32 + (cb_id as u32) * 8;
+			let stub = [0xFE, 0x38, cb_id, 0xCF];
+			write_rom(ram, off, &stub);
+			set_ivt(ram, vec, BIOS_ROM_SEG as u16, off as u16);
+		};
+
+		// Default IRET stub for all 256 interrupt vectors.
+		let def_off = 0x1000u32 + (CB_DEFAULT_IRET as u32) * 8;
+		write_rom(ram, def_off, &[0xFE, 0x38, CB_DEFAULT_IRET, 0xCF]);
+		for vec in 0..=255u8 {
+			set_ivt(ram, vec, BIOS_ROM_SEG as u16, def_off as u16);
+		}
+
+		// Default specific-EOI stubs for unclaimed hardware IRQs (2-7, 8-11, 13-15).
+		const HWIRQ_DEFAULT_ROM_OFF: u32 = 0xF400;
+		const HWIRQ_DEFAULT_STUB_SIZE: u32 = 16;
+		const HWIRQ_IRQS: [u8; 13] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15];
+		for irq in HWIRQ_IRQS {
+			let off = HWIRQ_DEFAULT_ROM_OFF + (irq as u32) * HWIRQ_DEFAULT_STUB_SIZE;
+			if irq < 8 {
+				write_rom(ram, off, &[0x50, 0xB0, 0x60 | irq, 0xE6, 0x20, 0x58, 0xCF]);
+				set_ivt(ram, 0x08 + irq, BIOS_ROM_SEG as u16, off as u16);
+			} else {
+				write_rom(
+					ram,
+					off,
+					&[0x50, 0xB0, 0x60 | (irq - 8), 0xE6, 0xA0, 0xB0, 0x62, 0xE6, 0x20, 0x58, 0xCF],
+				);
+				set_ivt(ram, 0x70 + (irq - 8), BIOS_ROM_SEG as u16, off as u16);
+			}
+		}
+
+		// INT 08h (IRQ 0): HLE tick update, EOI, INT 1Ch, IRET.
+		const INT08_ROM_OFF: u32 = 0xFEA5;
+		write_rom(ram, INT08_ROM_OFF, &[0xFE, 0x38, CB_INT08, 0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCD, 0x1C, 0xCF]);
+		set_ivt(ram, 0x08, BIOS_ROM_SEG as u16, INT08_ROM_OFF as u16);
+
+		// INT 09h (IRQ 1): HLE scancode translate/enqueue, EOI, IRET.
+		const INT09_ROM_OFF: u32 = 0xE987;
+		write_rom(ram, INT09_ROM_OFF, &[0xFE, 0x38, CB_INT09, 0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]);
+		set_ivt(ram, 0x09, BIOS_ROM_SEG as u16, INT09_ROM_OFF as u16);
+
+		// INT 10h: HLE video BIOS + real OUT DX, AX loop for port table at cs:[0xF100].
+		const INT10_ROM_OFF: u32 = 0xF065;
+		write_rom(
+			ram,
+			INT10_ROM_OFF,
+			&[
+				0xFE, 0x38, CB_INT10,
+				0x2E, 0x83, 0x3E, 0x00, 0xF1, 0x00,
+				0x74, 0x1A,
+				0x50, 0x52, 0x56,
+				0xBE, 0x00, 0xF1,
+				0x2E, 0x8B, 0x14,
+				0x85, 0xD2,
+				0x74, 0x0A,
+				0x2E, 0x8B, 0x44, 0x02,
+				0xEF,
+				0x83, 0xC6, 0x04,
+				0xEB, 0xEF,
+				0x5E, 0x5A, 0x58,
+				0xCF,
+			],
+		);
+		write_rom(ram, INT10_PORT_TABLE_OFF, &[0, 0]);
+		set_ivt(ram, 0x10, BIOS_ROM_SEG as u16, INT10_ROM_OFF as u16);
+
+		install_cb(ram, 0x11, CB_INT11);
+		install_cb(ram, 0x12, CB_INT12);
+
+		// INT 13h: FDC DOR poke for floppy 0 + HLE INT 13h + IRET.
+		const INT13_ROM_OFF: u32 = 0xEC59;
+		write_rom(
+			ram,
+			INT13_ROM_OFF,
+			&[
+				0xF6, 0xC2, 0x80,
+				0x75, 0x0F,
+				0x80, 0xFA, 0x00,
+				0x75, 0x0A,
+				0x50, 0x52,
+				0xB0, 0x1C,
+				0xBA, 0xF2, 0x03,
+				0xEE,
+				0x5A, 0x58,
+				0xFE, 0x38, CB_INT13,
+				0xCF,
+			],
+		);
+		set_ivt(ram, 0x13, BIOS_ROM_SEG as u16, INT13_ROM_OFF as u16);
+
+		install_cb(ram, 0x15, CB_INT15);
+		install_cb(ram, 0x16, CB_INT16);
+		install_cb(ram, 0x1A, CB_INT1A);
+		install_cb(ram, 0x1C, CB_INT1C);
+		install_cb(ram, 0x33, CB_INT33);
+
+		// INT 74h (IRQ 12): PS/2 mouse BIOS stub.
+		self.refresh_rom_stubs(ram);
+		set_ivt(ram, 0x74, BIOS_ROM_SEG as u16, INT74_ROM_OFF as u16);
+
+		// System configuration table at F000:E6F5 for INT 15h AH=C0h.
+		write_rom(ram, 0xE6F5, &[0x08, 0x00, 0xFC, 0x01, 0x00, 0x70, 0x00, 0x00, 0x00, 0x00]);
+		// BIOS date at F000:FFF5 and IBM AT model byte at F000:FFFE.
+		write_rom(ram, 0xFFF5, b"01/01/99");
+		write_rom(ram, 0xFFFE, &[0xFC]);
+		// Fallback reset vector at F000:FFF0 (far jmp 0000:7C00).
+		write_rom(ram, 0xFFF0, &[0xEA, 0x00, 0x7C, 0x00, 0x00]);
+
+		// BIOS Data Area (0x0400..0x04FF).
+		ram[0x0400..0x0500].fill(0);
+		ram[BDA_EBDA_SEG..BDA_EBDA_SEG + 2].copy_from_slice(&0x9FC0u16.to_le_bytes());
+		let floppies = (disks.contains_key(&0x00) as u16) + (disks.contains_key(&0x01) as u16);
+		let mut equip: u16 = 0x0026; // FPU + PS/2 mouse + 80x25 color video
+		if floppies > 0 {
+			equip |= 0x0001 | ((floppies - 1) << 6);
+		}
+		ram[BDA_EQUIPMENT..BDA_EQUIPMENT + 2].copy_from_slice(&equip.to_le_bytes());
+		ram[BDA_MEM_KB..BDA_MEM_KB + 2].copy_from_slice(&639u16.to_le_bytes());
+		ram[BDA_KBD_HEAD..BDA_KBD_HEAD + 2].copy_from_slice(&0x001Eu16.to_le_bytes());
+		ram[BDA_KBD_TAIL..BDA_KBD_TAIL + 2].copy_from_slice(&0x001Eu16.to_le_bytes());
+		ram[BDA_KBD_BUF_PTR_START..BDA_KBD_BUF_PTR_START + 2].copy_from_slice(&0x001Eu16.to_le_bytes());
+		ram[BDA_KBD_BUF_PTR_END..BDA_KBD_BUF_PTR_END + 2].copy_from_slice(&0x003Eu16.to_le_bytes());
+		let hdd_count = disks.keys().filter(|&&d| (0x80..0xE0).contains(&d)).count().min(255) as u8;
+		ram[0x0475] = hdd_count;
+
+		// Initialize standard 80x25 VGA color text mode 03h (clears 0xB8000 and sets BDA video fields).
+		vga.set_mode(ram, 0x03);
+		self.current_vbe_mode = 0x0003;
+	}
+
 	/// Dispatches a `FE 38 id` trap. Unknown ids are recorded and treated as no-ops so a
 	/// snapshot with an HLE service this port lacks keeps running.
 	pub fn callback(&mut self, cpu: &mut Cpu, hw: &mut Hw, id: u8) -> bool {
@@ -1084,16 +1238,17 @@ impl Bios {
 	fn int15(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
 		let ax = r16(cpu, AX);
 		let ah = hi(cpu, AX);
-		let ram_size = hw.ram.len() as u64;
+		let ram_size = hw.ram.total_size();
+		let low_ram = ram_size.min(crate::ram::PCI_HOLE_START);
 		if ah == 0x88 {
-			set16(cpu, AX, ((ram_size.saturating_sub(0x100000)) / 1024).min(0xFC00) as u16);
+			set16(cpu, AX, ((low_ram.saturating_sub(0x100000)) / 1024).min(0xFC00) as u16);
 			Self::set_cf(cpu, hw, false);
 			return;
 		}
 		if ax == 0xE801 {
-			let ext = ram_size.saturating_sub(0x100000) / 1024;
+			let ext = low_ram.saturating_sub(0x100000) / 1024;
 			let a = ext.min(15 * 1024) as u16;
-			let b = (ram_size.saturating_sub(16 << 20) / 65536).min(0xFFFF) as u16;
+			let b = (low_ram.saturating_sub(16 << 20) / 65536).min(0xFFFF) as u16;
 			set16(cpu, AX, a);
 			set16(cpu, BX, b);
 			set16(cpu, CX, a);
@@ -1107,8 +1262,8 @@ impl Bios {
 				Self::set_cf(cpu, hw, true);
 				return;
 			}
-			let high_end = ram_size.min(0xE000_0000);
-			let mut e = [(0u64, 0u64, 0u32); 5];
+			let high_end = low_ram;
+			let mut e = [(0u64, 0u64, 0u32); 6];
 			e[0] = (0, 0x9FC00, 1);
 			e[1] = (0x9FC00, 1024, 2);
 			e[2] = (0xA0000, 0x60000, 2);
@@ -1117,8 +1272,12 @@ impl Bios {
 				e[e_len] = (0x100000, high_end - 0x100000, 1);
 				e_len += 1;
 			}
-			e[e_len] = (0xE000_0000, 0x2000_0000, 2);
+			e[e_len] = (crate::ram::PCI_HOLE_START, crate::ram::HIGH_RAM_BASE - crate::ram::PCI_HOLE_START, 2);
 			e_len += 1;
+			if ram_size > crate::ram::PCI_HOLE_START {
+				e[e_len] = (crate::ram::HIGH_RAM_BASE, ram_size - crate::ram::PCI_HOLE_START, 1);
+				e_len += 1;
+			}
 			let idx = cpu.gpr[BX] as u32 as usize;
 			if idx >= e_len {
 				Self::set_cf(cpu, hw, true);

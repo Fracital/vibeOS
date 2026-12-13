@@ -4,6 +4,7 @@
 //! - `fsrtl_is_name_in_expression` (NT DOS/Win32 wildcard matching)
 
 use alloc::collections::VecDeque;
+use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -619,6 +620,320 @@ pub fn fsrtl_is_name_in_expression(expression: &str, name: &str, ignore_case: bo
 	}
 
 	next_row[0]
+}
+
+// ============================================================================
+// FsRtlDissectName
+// ============================================================================
+
+/// Splits an NT pathname into its first component and remaining path (`FsRtlDissectName`).
+///
+/// Strips a single leading backslash if present, then splits at the first remaining `\`.
+/// If no `\` remains, `remaining_part` is empty.
+pub fn fsrtl_dissect_name(path: &str) -> (&str, &str) {
+	let trimmed = path.strip_prefix('\\').unwrap_or(path);
+	if trimmed.is_empty() {
+		return ("", "");
+	}
+	match trimmed.find('\\') {
+		Some(idx) => (&trimmed[..idx], &trimmed[idx + 1..]),
+		None => (trimmed, ""),
+	}
+}
+
+// ============================================================================
+// FsRtlNotifyFullChangeDirectory (Directory Change Notifications)
+// ============================================================================
+
+/// Returned when a change notification buffer overflows; the caller must re-enumerate.
+pub const STATUS_NOTIFY_ENUM_DIR: u32 = 0x0000_010C;
+/// Returned when a directory watch is cancelled on handle cleanup.
+pub const STATUS_NOTIFY_CLEANUP: u32 = 0x0000_010B;
+
+pub const FILE_NOTIFY_CHANGE_FILE_NAME: u32 = 0x0000_0001;
+pub const FILE_NOTIFY_CHANGE_DIR_NAME: u32 = 0x0000_0002;
+pub const FILE_NOTIFY_CHANGE_ATTRIBUTES: u32 = 0x0000_0004;
+pub const FILE_NOTIFY_CHANGE_SIZE: u32 = 0x0000_0008;
+pub const FILE_NOTIFY_CHANGE_LAST_WRITE: u32 = 0x0000_0010;
+pub const FILE_NOTIFY_CHANGE_LAST_ACCESS: u32 = 0x0000_0020;
+pub const FILE_NOTIFY_CHANGE_CREATION: u32 = 0x0000_0040;
+pub const FILE_NOTIFY_CHANGE_EA: u32 = 0x0000_0080;
+pub const FILE_NOTIFY_CHANGE_SECURITY: u32 = 0x0000_0100;
+pub const FILE_NOTIFY_CHANGE_STREAM_NAME: u32 = 0x0000_0200;
+pub const FILE_NOTIFY_CHANGE_STREAM_SIZE: u32 = 0x0000_0400;
+pub const FILE_NOTIFY_CHANGE_STREAM_WRITE: u32 = 0x0000_0800;
+
+pub const FILE_ACTION_ADDED: u32 = 0x0000_0001;
+pub const FILE_ACTION_REMOVED: u32 = 0x0000_0002;
+pub const FILE_ACTION_MODIFIED: u32 = 0x0000_0003;
+pub const FILE_ACTION_RENAMED_OLD_NAME: u32 = 0x0000_0004;
+pub const FILE_ACTION_RENAMED_NEW_NAME: u32 = 0x0000_0005;
+
+/// One directory change record (`FILE_NOTIFY_INFORMATION`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileNotifyInformation {
+	pub action: u32,
+	pub file_name: String,
+}
+
+impl FileNotifyInformation {
+	/// Serialized byte length of this record (4-byte aligned, matching NT `FILE_NOTIFY_INFORMATION`).
+	pub fn encoded_len(&self) -> usize {
+		let name_bytes = self.file_name.encode_utf16().count() * 2;
+		let raw = 12 + name_bytes;
+		(raw + 3) & !3
+	}
+}
+
+/// Encodes a list of `FileNotifyInformation` records into the NT `FILE_NOTIFY_INFORMATION`
+/// binary buffer format (`NextEntryOffset`, `Action`, `FileNameLength`, UTF-16LE `FileName`).
+pub fn encode_file_notify_information(entries: &[FileNotifyInformation]) -> Vec<u8> {
+	let mut out = Vec::new();
+	for (idx, entry) in entries.iter().enumerate() {
+		let utf16: Vec<u16> = entry.file_name.encode_utf16().collect();
+		let name_bytes = utf16.len() * 2;
+		let aligned_len = (12 + name_bytes + 3) & !3;
+		let next_offset: u32 = if idx + 1 == entries.len() {
+			0
+		} else {
+			aligned_len as u32
+		};
+		out.extend_from_slice(&next_offset.to_le_bytes());
+		out.extend_from_slice(&entry.action.to_le_bytes());
+		out.extend_from_slice(&(name_bytes as u32).to_le_bytes());
+		for u in utf16 {
+			out.extend_from_slice(&u.to_le_bytes());
+		}
+		let pad = aligned_len - (12 + name_bytes);
+		for _ in 0..pad {
+			out.push(0);
+		}
+	}
+	out
+}
+
+/// Completed directory change notification returned to a waiting caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotifyCompletion {
+	pub watch_id: u64,
+	pub fs_context: u64,
+	pub status: u32,
+	pub entries: Vec<FileNotifyInformation>,
+}
+
+#[derive(Debug, Clone)]
+struct NotifyWatch {
+	watch_id: u64,
+	fs_context: u64,
+	directory: String,
+	watch_tree: bool,
+	completion_filter: u32,
+	buffer_size: usize,
+	ignore_case: bool,
+	armed: bool,
+	buffered: Vec<FileNotifyInformation>,
+	buffered_bytes: usize,
+	overflowed: bool,
+}
+
+fn normalize_dir_path(path: &str) -> String {
+	let mut s = path.replace('/', "\\");
+	while s.len() > 1 && s.ends_with('\\') {
+		s.pop();
+	}
+	s
+}
+
+fn match_relative_path<'a>(dir: &str, target: &'a str, ignore_case: bool) -> Option<&'a str> {
+	if dir == "\\" {
+		let rel = target.strip_prefix('\\')?;
+		return if rel.is_empty() { None } else { Some(rel) };
+	}
+	let dir_bytes = dir.as_bytes();
+	let tgt_bytes = target.as_bytes();
+	if tgt_bytes.len() <= dir_bytes.len() {
+		return None;
+	}
+	let prefix_matches = if ignore_case {
+		dir.eq_ignore_ascii_case(&target[..dir.len()])
+	} else {
+		dir == &target[..dir.len()]
+	};
+	if !prefix_matches || tgt_bytes[dir_bytes.len()] != b'\\' {
+		return None;
+	}
+	let rel = &target[dir.len() + 1..];
+	if rel.is_empty() {
+		None
+	} else {
+		Some(rel)
+	}
+}
+
+/// Kernel directory change notification table (`FsRtlNotifyFullChangeDirectory` /
+/// `FsRtlNotifyFullReportChange` / `FsRtlNotifyCleanup`).
+#[derive(Debug, Default)]
+pub struct NotifyList {
+	next_watch_id: u64,
+	watches: Vec<NotifyWatch>,
+}
+
+impl NotifyList {
+	pub fn new() -> Self {
+		Self {
+			next_watch_id: 1,
+			watches: Vec::new(),
+		}
+	}
+
+	pub fn active_watch_count(&self) -> usize {
+		self.watches.len()
+	}
+
+	/// Registers or re-arms a directory change watch (`FsRtlNotifyFullChangeDirectory`).
+	///
+	/// If a watch for `fs_context` already exists with buffered changes, it drains and returns
+	/// `Some(NotifyCompletion)` immediately. Otherwise it arms the watch and returns `None`
+	/// (analogous to `STATUS_PENDING`).
+	#[allow(clippy::too_many_arguments)]
+	pub fn fsrtl_notify_full_change_directory(
+		&mut self,
+		fs_context: u64,
+		full_directory_name: &str,
+		watch_tree: bool,
+		completion_filter: u32,
+		buffer_size: usize,
+		ignore_case: bool,
+	) -> (u64, Option<NotifyCompletion>) {
+		if let Some(existing) = self.watches.iter_mut().find(|w| w.fs_context == fs_context) {
+			let watch_id = existing.watch_id;
+			if existing.overflowed {
+				existing.overflowed = false;
+				existing.buffered.clear();
+				existing.buffered_bytes = 0;
+				existing.armed = false;
+				return (
+					watch_id,
+					Some(NotifyCompletion {
+						watch_id,
+						fs_context,
+						status: STATUS_NOTIFY_ENUM_DIR,
+						entries: Vec::new(),
+					}),
+				);
+			}
+			if !existing.buffered.is_empty() {
+				let entries = core::mem::take(&mut existing.buffered);
+				existing.buffered_bytes = 0;
+				existing.armed = false;
+				return (
+					watch_id,
+					Some(NotifyCompletion {
+						watch_id,
+						fs_context,
+						status: STATUS_SUCCESS,
+						entries,
+					}),
+				);
+			}
+			existing.armed = true;
+			return (watch_id, None);
+		}
+
+		let watch_id = self.next_watch_id;
+		self.next_watch_id += 1;
+		self.watches.push(NotifyWatch {
+			watch_id,
+			fs_context,
+			directory: normalize_dir_path(full_directory_name),
+			watch_tree,
+			completion_filter,
+			buffer_size: buffer_size.max(32),
+			ignore_case,
+			armed: true,
+			buffered: Vec::new(),
+			buffered_bytes: 0,
+			overflowed: false,
+		});
+		(watch_id, None)
+	}
+
+	/// Reports a filesystem change (`FsRtlNotifyFullReportChange`) and returns completions
+	/// for every armed watch that matches the path, `watch_tree`, and `completion_filter`.
+	pub fn fsrtl_notify_full_report_change(
+		&mut self,
+		full_target_name: &str,
+		filter_match: u32,
+		action: u32,
+	) -> Vec<NotifyCompletion> {
+		let target = normalize_dir_path(full_target_name);
+		let mut completions = Vec::new();
+
+		for watch in &mut self.watches {
+			if (watch.completion_filter & filter_match) == 0 {
+				continue;
+			}
+			let Some(rel) = match_relative_path(&watch.directory, &target, watch.ignore_case) else {
+				continue;
+			};
+			if !watch.watch_tree && rel.contains('\\') {
+				continue;
+			}
+
+			let record = FileNotifyInformation {
+				action,
+				file_name: rel.to_string(),
+			};
+			let needed = record.encoded_len();
+
+			if watch.armed {
+				watch.armed = false;
+				if needed > watch.buffer_size {
+					completions.push(NotifyCompletion {
+						watch_id: watch.watch_id,
+						fs_context: watch.fs_context,
+						status: STATUS_NOTIFY_ENUM_DIR,
+						entries: Vec::new(),
+					});
+				} else {
+					completions.push(NotifyCompletion {
+						watch_id: watch.watch_id,
+						fs_context: watch.fs_context,
+						status: STATUS_SUCCESS,
+						entries: vec![record],
+					});
+				}
+			} else if !watch.overflowed {
+				if watch.buffered_bytes + needed > watch.buffer_size {
+					watch.overflowed = true;
+					watch.buffered.clear();
+					watch.buffered_bytes = 0;
+				} else {
+					watch.buffered_bytes += needed;
+					watch.buffered.push(record);
+				}
+			}
+		}
+
+		completions
+	}
+
+	/// Cleans up all directory watches associated with `fs_context` (`FsRtlNotifyCleanup`).
+	/// Returns a `STATUS_NOTIFY_CLEANUP` completion if an armed watch was waiting.
+	pub fn fsrtl_notify_cleanup(&mut self, fs_context: u64) -> Option<NotifyCompletion> {
+		let pos = self.watches.iter().position(|w| w.fs_context == fs_context)?;
+		let watch = self.watches.remove(pos);
+		if watch.armed {
+			Some(NotifyCompletion {
+				watch_id: watch.watch_id,
+				fs_context: watch.fs_context,
+				status: STATUS_NOTIFY_CLEANUP,
+				entries: Vec::new(),
+			})
+		} else {
+			None
+		}
+	}
 }
 
 #[cfg(test)]

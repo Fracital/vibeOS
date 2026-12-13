@@ -28,7 +28,7 @@ import {
 } from './vibebox/model';
 import type { VmSession } from './vibebox/session';
 import type { BlockDevice, DiskFilesystem, DiskStat, DiskStatfs } from '../storage/fs/blockDevice';
-import type { CatalogExtentBlockDevice } from '../dos/catalogExtentBlockDevice';
+import type { CatalogExtentBlockDevice } from './vibebox/core/catalogExtentBlockDevice';
 import type { DwmStyleProfile } from '../nt/x86hle/dwmCompositor';
 import type { Win32WindowsTheme } from '../nt/x86hle/htmlRenderer';
 import type { NtFsLike, NtFsStat } from '../nt/types';
@@ -44,7 +44,7 @@ import {
 } from '../nt/peStubPack';
 import { gvfsManager } from '../gvfs/manager';
 import type { GVfsBackend, GVfsChangeEvent, GVfsStat, GVfsStatFs } from '../gvfs/types';
-import { brotliDecode } from '../dos/brotliDecode';
+import { brotliDecode } from './vibebox/core/brotliDecode';
 import {
 	OverlayBlockDevice,
 	loadSidecarDirs,
@@ -641,7 +641,7 @@ export class ExtentSlotBlockDevice implements BlockDevice {
 		}
 		this.initPromise = (async () => {
 			const [{ CatalogExtentBlockDevice: VextDev }, raw] = await Promise.all([
-				import('../dos/catalogExtentBlockDevice'),
+				import('./vibebox/core/catalogExtentBlockDevice'),
 				this.fetchBytes(url),
 			]);
 			const dev = VextDev.fromExtentMapBytes(raw, { readOnly: true });

@@ -1,7 +1,7 @@
-// Real /bin/vibedos CLI host command launching standalone QEMU GTK windows.
+// Real /bin/vibedos CLI host command launching standalone vibeDOS Rust VM windows.
 import type { BootReplResult, FSBackend } from '@nightnetwork/dusk';
 import type { DesktopAPI } from '../types';
-import { v86Images } from '../v86files';
+import { v86Images as builtinDiskImages } from '../v86files';
 import { createDefaultAdapters, vibeBoxStore } from './model';
 import type { VmConfig, VmStorageSlot } from './model';
 import { openQemuWindow } from './qemuWindow';
@@ -79,7 +79,7 @@ function cleanVmDisplayName(name: string): string {
 
 function formatUsage(engine: StandaloneEngine): string {
 	const cmd = engine;
-	const desc = 'Launch a standalone vibeDOS x86 emulator in a QEMU GTK window.';
+	const desc = 'Launch a standalone vibeDOS Rust x86 emulator window.';
 	const examples = [
 		'  vibedos',
 		'  vibedos --vm "Windows 1.01"',
@@ -227,7 +227,27 @@ function findSavedVm(name: string, _engine: StandaloneEngine): VmConfig | undefi
 				(vm.presetKey?.toLowerCase().includes(needle) ?? false)
 		);
 
-	return search(all);
+	const direct = search(all) ?? vibeBoxStore.resolveVm(name);
+	if (direct) return direct;
+	const stripped = needle.replace(/^(?:v86|vibedos-ts|vibedos-rust|vibedos-native)-/, '');
+	if (stripped && stripped !== needle) {
+		return vibeBoxStore.resolveVm(`vibedos-${stripped}`) ?? vibeBoxStore.resolveVm(stripped);
+	}
+	return undefined;
+}
+
+function findPresetStorageSlot(kind: 'hda' | 'fda' | 'cdrom', bareName: string): VmStorageSlot | undefined {
+	const lower = bareName.toLowerCase();
+	for (const vm of vibeBoxStore.getVms()) {
+		const slots = [vm.storage.hda, vm.storage.fda, vm.storage.cdrom];
+		for (const slot of slots) {
+			if (!slot) continue;
+			if (slot.image?.toLowerCase() === lower || slot.label.toLowerCase() === lower) {
+				return { ...slot, kind };
+			}
+		}
+	}
+	return undefined;
 }
 
 async function resolveStorageSlot(
@@ -249,14 +269,18 @@ async function resolveStorageSlot(
 	}
 
 	const bareName = trimmed.replace(/^.*\//, '');
-	if (!trimmed.startsWith('/') && !trimmed.startsWith('./') && !trimmed.startsWith('../') && Object.hasOwn(v86Images, bareName)) {
-		return {
-			kind,
-			source: 'preset',
-			label: bareName,
-			image: bareName,
-			size: v86Images[bareName].size,
-		};
+	if (!trimmed.startsWith('/') && !trimmed.startsWith('./') && !trimmed.startsWith('../')) {
+		const presetSlot = findPresetStorageSlot(kind, bareName);
+		if (presetSlot) return presetSlot;
+		if (Object.hasOwn(builtinDiskImages, bareName)) {
+			return {
+				kind,
+				source: 'preset',
+				label: bareName,
+				image: bareName,
+				size: builtinDiskImages[bareName].size,
+			};
+		}
 	}
 
 	const fullPath = normalizePath(trimmed, cwd);
@@ -287,6 +311,7 @@ function buildBaseConfig(engine: StandaloneEngine, name: string): VmConfig {
 		cpuCount: 2,
 		memoryMb: 16,
 		vgaMemoryMb: 2,
+		vramMb: 2,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		acpi: true,
 		fastBoot: false,
@@ -347,6 +372,7 @@ async function buildVmConfigFromCli(
 			serialPorts: matched.serialPorts.map((s) => ({ ...s })),
 			sharedFolders: matched.sharedFolders.map((f) => ({ ...f })),
 		};
+		delete config.vibeDosEngine;
 	} else {
 		const fallbackName =
 			parsed.hda?.split('/').pop() ||

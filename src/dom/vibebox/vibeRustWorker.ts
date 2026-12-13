@@ -12,9 +12,9 @@
 // packed into one transferable buffer for the page, which puts each at its rectangle. No full RGBA
 // frame exists on this path. A frame is sent only after the page acknowledged the previous one;
 // changes in between accumulate in Rust and go out with the next frame.
-import { CatalogExtentBlockDevice } from '../../dos/catalogExtentBlockDevice';
-import { brotliDecode, isVds1Snapshot } from '../../dos/brotliDecode';
-import { ensureVibeHotLoaded, isVibeHotReady } from '../../dos/vibeHot';
+import { CatalogExtentBlockDevice } from './core/catalogExtentBlockDevice';
+import { brotliDecode, isVds1Snapshot } from './core/brotliDecode';
+import { ensureVibeHotLoaded, isVibeHotReady } from './core/vibeHot';
 import { classifyBootFrame, type WindowsBootSplashKind } from './osBootSplash';
 import type { GuestWindowEra, GuestWindowInfo, VibeDosSplashReleaseReason } from './vibeDosProtocol';
 import { RustGuestPointer } from './vibeRustGuestPointer';
@@ -243,6 +243,10 @@ function pollCursor(now: number, force = false): void {
 	}
 	const report = pointer.cursor();
 	if (!report) return;
+	if (report.type === 'cursorGuestOwned') {
+		post(report);
+		return;
+	}
 	if (report.type === 'cursorImage') {
 		if (report.rgba) post(report, [report.rgba.buffer as ArrayBuffer]);
 		// Hold last valid guest cursor on transient null Win16 image instead of reverting to host cursor.
@@ -431,6 +435,7 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	ramView = null;
 	restoredMachine = true;
 	pointer.reset();
+	pointer.setHostDomCursorActive(hostDomCursorActive);
 	lastValidCursorSet = cursorEraSet;
 	lastValidCursorName = 'arrow';
 	lastModernShapeKey = '';
@@ -737,6 +742,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				break;
 			case 'hostDomCursor':
 				hostDomCursorActive = Boolean(msg.active);
+				pointer.setHostDomCursorActive(hostDomCursorActive);
 				if (x && h) x.vibe_set_host_dom_cursor_active?.(h, hostDomCursorActive ? 1 : 0);
 				break;
 			case 'cursorEra':

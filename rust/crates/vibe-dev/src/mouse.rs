@@ -140,10 +140,22 @@ impl MouseRouter {
 		self.last_y = Some(y.max(0.0));
 	}
 
-	/// Splits a PS/2 relative delta `(dx, dy)` (PS/2 Y-up sign) into `MAX_UNACCEL_MOUSE_STEP`-bounded
-	/// micro-packets so Windows 9x/NT/2k/XP never applies ballistic pointer acceleration.
+	/// Splits a PS/2 relative delta `(dx, dy)` (PS/2 Y-up sign) into sequential PS/2 packets:
+	/// - Small deltas (up to `MAX_UNACCEL_MOUSE_STEP * MAX_PS2_UNACCEL_PACKETS`, 24 px) use
+	///   `MAX_UNACCEL_MOUSE_STEP` (2 px) micro-packets so Windows 9x/NT/2k/XP never applies
+	///   ballistic pointer acceleration.
+	/// - Large jumps split into `(-127..=127)` signed 8-bit delta packets so they respect the
+	///   PS/2 8042 aux queue and guest driver ring-buffer capacity instead of evicting packets.
 	fn push_ps2_unaccel(chip: &mut Chipset, dx: i32, dy: i32, buttons: u8, prev_buttons: u8) {
-		let limit = MAX_UNACCEL_MOUSE_STEP.max(1);
+		const MAX_PS2_PACKET_STEP: i32 = 127;
+		const MAX_PS2_UNACCEL_PACKETS: i32 = 12;
+		let unaccel = MAX_UNACCEL_MOUSE_STEP.max(1);
+		let max_delta = dx.abs().max(dy.abs());
+		let limit = if max_delta <= unaccel * MAX_PS2_UNACCEL_PACKETS {
+			unaccel
+		} else {
+			MAX_PS2_PACKET_STEP
+		};
 		let mut rx = dx;
 		let mut ry = dy;
 		if rx == 0 && ry == 0 {
@@ -2093,5 +2105,57 @@ mod tests {
 			z_vals.push(b3);
 		}
 		assert_eq!(z_vals, vec![2, -1], "PS/2 IntelliMouse wheel Z bytes must match signed notches");
+	}
+
+	#[test]
+	fn ps2_move_abs_large_jump_splits_into_signed_8bit_packets_summing_exact() {
+		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+		// Enable PS/2 AUX reporting without unmasked IRQ 12 (worst-case 48-byte aux buffer cap)
+		// to verify large jumps never evict packets out of the 8042 queue.
+		chip.set_aux_state(true, true, Some(true));
+		let mut engine = MouseEngine::default();
+		engine.router.set_last_pos(0.0, 0.0);
+
+		let tr = {
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 1024,
+				screen_h: 768,
+			};
+			engine.router.move_abs(&mut targets, 512.0, 384.0, 0)
+		};
+		assert_eq!(tr, MouseTransport::Ps2Aux);
+		assert_eq!(engine.router.last_pos(), Some((512, 384)));
+
+		// Drain 3-byte PS/2 packets: every packet must fit signed 8-bit (-127..=127)
+		// and their screen-space sum (dx, -dy) must equal (512, 384) exactly.
+		let mut sum_x = 0i32;
+		let mut sum_y_screen = 0i32;
+		let mut packets = 0usize;
+		while chip.kbd_queue_len().1 >= 3 {
+			let b0 = chip.in8(0x60);
+			let b1 = chip.in8(0x60);
+			let b2 = chip.in8(0x60);
+			let dx = if (b0 & 0x10) != 0 { (b1 as i32) - 256 } else { b1 as i32 };
+			let dy = if (b0 & 0x20) != 0 { (b2 as i32) - 256 } else { b2 as i32 };
+			assert!((-127..=127).contains(&dx), "PS/2 packet dx={dx} outside -127..=127");
+			assert!((-127..=127).contains(&dy), "PS/2 packet dy={dy} outside -127..=127");
+			sum_x += dx;
+			sum_y_screen += -dy;
+			packets += 1;
+		}
+		assert_eq!(chip.kbd_queue_len().1, 0, "no trailing partial PS/2 packet bytes");
+		assert!(packets > 1, "expected multi-packet PS/2 split, got {packets}");
+		assert_eq!((sum_x, sum_y_screen), (512, 384));
 	}
 }

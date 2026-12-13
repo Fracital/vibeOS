@@ -4,17 +4,14 @@
 // pointer into the guest's own cursor position (USER.EXE ptCursor, win32k gptCursorAsync) and sends
 // a one-count PS/2 nudge so USER or win32k moves, redraws and sends WM_MOUSEMOVE; the cursor states
 // read which cursor the guest shows (system cursor name per era, or a Win16/9x CURSORSHAPE image).
-import { GuestKernelMouseSync, type GuestMouseMachineLike } from '../../dos/guestMouseSync';
+import { GuestKernelMouseSync, type GuestMouseMachineLike } from './core/guestMouseSync';
 import {
 	NT4_LOGICAL_CURSOR_LAYOUT,
 	NtGuestCursorState,
 	NtLogicalCursorState,
 	WIN2K_LOGICAL_CURSOR_LAYOUT,
-	Win16GuestCursorState,
 	XP_CURSOR_LAYOUT,
-	decodeWin16CursorShape,
-	type Win16CpuLike,
-} from '../../dos/guestCursorState';
+} from './core/guestCursorState';
 
 export interface RustPointerCore {
 	ram(): Uint8Array;
@@ -30,25 +27,24 @@ export interface RustPointerCore {
 
 export type RustCursorReport =
 	| { type: 'cursorShape'; set: string; name: string | null; hidden: boolean }
-	| { type: 'cursorImage'; id: number; width: number; height: number; hotX: number; hotY: number; rgba: Uint8Array | null };
+	| { type: 'cursorImage'; id: number; width: number; height: number; hotX: number; hotY: number; rgba: Uint8Array | null }
+	| { type: 'cursorGuestOwned'; active: boolean };
 
 // vibe_cpu_reg indices
-const REG_CR0 = 0;
 const REG_CR3 = 1;
 const REG_CR4 = 2;
 const REG_EIP = 3;
-const REG_LDTR = 4;
 
 export class RustGuestPointer {
 	private readonly sync = new GuestKernelMouseSync();
 	private readonly xpCursor = new NtGuestCursorState();
 	private readonly ntCursor = new NtLogicalCursorState();
-	private readonly win16Cursor = new Win16GuestCursorState();
 	private lastX: number | null = null;
 	private lastY: number | null = null;
 	private lastButtons = 0;
 	private lastShapeKey = '';
-	private lastWin16Handle = -1;
+	private lastGuestOwned: boolean | null = null;
+	private hostDomCursorActive = true;
 	private readonly machine: GuestMouseMachineLike;
 
 	constructor(private readonly core: RustPointerCore) {
@@ -74,12 +70,20 @@ export class RustGuestPointer {
 		this.sync.reset();
 		this.xpCursor.reset();
 		this.ntCursor.reset();
-		this.win16Cursor.reset();
 		this.lastX = null;
 		this.lastY = null;
 		this.lastButtons = 0;
 		this.lastShapeKey = '';
-		this.lastWin16Handle = -1;
+		this.lastGuestOwned = null;
+	}
+
+	setHostDomCursorActive(active: boolean): void {
+		const next = Boolean(active);
+		if (this.hostDomCursorActive === next) return;
+		this.hostDomCursorActive = next;
+		if (!next && this.ntCursor.isLocated()) {
+			this.ntCursor.restoreSystemCursors(this.core.ram(), this.core.reg(REG_CR4));
+		}
 	}
 
 	// the host pointer at guest pixel (x, y) with PS/2 button bits
@@ -141,18 +145,15 @@ export class RustGuestPointer {
 		const eip = this.core.reg(REG_EIP);
 		// session space (win32k: 0xa0000000 on NT 4.0 and 2000, 0xbf800000 on XP) or user mode
 		const inSession = (eip >= 0xa0000000 && eip < 0xc0000000) || eip < 0x80000000;
-		if (target.kind === 'win16-user') {
-			const cpu: Win16CpuLike = {
-				ldtr: { base: this.core.reg(REG_LDTR) },
-				mmu: { cr0: this.core.reg(REG_CR0), cr3: this.core.reg(REG_CR3), cr4 },
-			};
-			const hit = this.win16Cursor.read(ram, cpu, target.addr);
-			const handle = hit ? hit.handle : 0;
-			if (handle === this.lastWin16Handle) return null;
-			this.lastWin16Handle = handle;
-			if (!hit) return { type: 'cursorImage', id: 0, width: 0, height: 0, hotX: 0, hotY: 0, rgba: null };
-			const img = decodeWin16CursorShape(ram, hit.shapePa, hit.handle);
-			return { type: 'cursorImage', id: img.handle, width: img.width, height: img.height, hotX: img.hotX, hotY: img.hotY, rgba: img.rgba };
+		// Win 1.x/2.x/3.x/9x (DISPLAY.DRV) and NT 3.1 paint their software cursor directly into
+		// VGA/SVGA VRAM and the Rust tile renderer does not erase it from VRAM. Hide the host DOM
+		// cursor so only the guest's authentic cursor is rendered (preventing double cursors and
+		// shape mismatches such as Paintbrush hourglass + crosshair overlap).
+		if (target.kind === 'win16-user' || target.kind === 'winnt31-gpsi') {
+			if (this.lastGuestOwned === true) return null;
+			this.lastGuestOwned = true;
+			this.lastShapeKey = '';
+			return { type: 'cursorGuestOwned', active: true };
 		}
 		let set = 'xp';
 		let shape;
@@ -164,16 +165,35 @@ export class RustGuestPointer {
 			set = target.kind === 'winnt4-user' ? 'nt4' : 'win2k';
 			this.ntCursor.setLayout(target.kind === 'winnt4-user' ? NT4_LOGICAL_CURSOR_LAYOUT : WIN2K_LOGICAL_CURSOR_LAYOUT);
 			if (inSession) this.ntCursor.noteCr3(this.core.reg(REG_CR3));
+			if (!this.hostDomCursorActive) {
+				this.ntCursor.restoreSystemCursors(ram, cr4);
+				return null;
+			}
 			shape = this.ntCursor.read(ram, cr4, target.addr);
 			// NT 4.0 and 2000 paint their pointer into the framebuffer: blank the system cursor
-			// images in guest RAM while the host draws the cursor, as the TS engine does
-			if (shape) this.ntCursor.blankSystemCursors(ram, cr4);
+			// images in guest RAM while the host draws the cursor, as the TS engine does.
+			const blanked = shape ? this.ntCursor.blankSystemCursors(ram, cr4) : 0;
+			// Before system cursors are blanked (e.g. NT 3.51 or pre-locate), or when an app
+			// displays a custom non-system cursor on NT 4.0 (which blankSystemCursors does not
+			// blank and guest_windows::hide_cursor cannot suppress), hide the host DOM cursor so
+			// only the guest's software cursor is visible.
+			const guestDrawsCustom = target.kind === 'winnt4-user' && shape != null && shape.name === null && shape.level >= 0;
+			if (blanked === 0 || guestDrawsCustom) {
+				if (this.lastGuestOwned === true) return null;
+				this.lastGuestOwned = true;
+				this.lastShapeKey = '';
+				return { type: 'cursorGuestOwned', active: true };
+			}
 		} else {
 			return null;
 		}
 		const name = shape?.name ?? null;
 		const hidden = shape != null && shape.level < 0;
 		const key = `${set}|${name}|${hidden}`;
+		if (this.lastGuestOwned !== false) {
+			this.lastGuestOwned = false;
+			this.lastShapeKey = '';
+		}
 		if (key === this.lastShapeKey) return null;
 		this.lastShapeKey = key;
 		return { type: 'cursorShape', set, name, hidden };

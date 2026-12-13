@@ -25,14 +25,12 @@ import {
 	VIBEDOS_ENGINE_LABELS,
 	VIBEDOS_MAX_MEMORY_MB,
 	VM_GROUPS,
-	vibeDosEngineOf,
-	guestKernelHleOf,
-	type VibeDosEngine,
 	createDefaultVms,
 	defaultEnable3d,
 	defaultGraphicsController,
 	generateMac,
 	is3dCapableController,
+	isVibeNativeHost,
 	vibeBoxStore,
 	type GraphicsControllerType,
 	type NetworkAdapterType,
@@ -449,9 +447,9 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	draft.engine = 'vibedos';
 	// the engine is chosen per VM and takes effect the next time the VM starts
 	const engineCombo = new QComboBox();
-	engineCombo.addItem(`${VIBEDOS_ENGINE_LABELS.rust} (Rust, default)`, 'rust');
-	engineCombo.addItem(`${VIBEDOS_ENGINE_LABELS.ts} (TypeScript)`, 'ts');
-	engineCombo.setCurrentData(vibeDosEngineOf(draft));
+	engineCombo.addItem(`${VIBEDOS_ENGINE_LABELS.rust} (Rust)`, 'rust');
+	engineCombo.addItem('vibeDOS Native (100% Rust)', 'native');
+	engineCombo.setCurrentData(isVibeNativeHost() ? 'native' : 'rust');
 	form.addRow('Engine:', engineCombo);
 
 	const maxMem = VIBEDOS_MAX_MEMORY_MB;
@@ -749,36 +747,30 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	jitCheck.setEnabled(false);
 	accelForm.addRow('Hardware Virtualization:', jitCheck);
 
-	// the kill switch for src/dos/guestKernelHle.ts and win32kHle.ts; applies at the next start
-	const hleCheck = new QCheckBox('Run win32k pointer, input and GDI routines as host code (TypeScript engine)', guestKernelHleOf(draft));
-	hleCheck.toggled.connect((v) => {
-		draft.guestKernelHle = v;
-	});
-	accelForm.addRow('Guest Kernel HLE:', hleCheck);
-
 	const accelStatusLabel = new QLabel('');
 	accelStatusLabel.element.className = 'vibebox-note';
 	accelStatusLabel.setWordWrap(true);
 	accelForm.addRow('Acceleration State:', accelStatusLabel);
 
-	const showEngine = (engine: VibeDosEngine): void => {
-		if (engine === 'rust') {
-			accelBackendLabel.setText('vibeDOS RS (vibe-dev on vibe-cpu, Rust WASM32)');
-			accelStatusLabel.setText('Active: vibe-cpu x86 interpreter in WASM32 on the page thread, boot processor only');
-			jitCheck.setChecked(false);
+	const showEngine = (mode: 'rust' | 'native'): void => {
+		if (mode === 'native') {
+			accelBackendLabel.setText('vibeDOS Native (vibe-dev on vibe-cpu, 100% Native Rust)');
+			accelStatusLabel.setText(
+				'Active: vibe-cpu native 64-bit Rust engine with multi-threaded tile rendering and full guest RAM support'
+			);
+			jitCheck.setChecked(true);
 			return;
 		}
-		accelBackendLabel.setText('vibeDOS (Native TS/WASM)');
+		accelBackendLabel.setText('vibeDOS RS (vibe-dev on vibe-cpu, Rust WASM32)');
 		accelStatusLabel.setText(
-			'Active: WASM32 Inline-Memory JIT (4096-block cache, branch hints, PAE AOT) + SharedArrayBuffer SMP AP Workers (up to 32 vCPUs) + Hyper-V TLFS + SIMD128 Bulk Ops'
+			'Active: vibe-cpu Rust engine in WebAssembly Worker with parallel tile rendering'
 		);
-		jitCheck.setChecked(true);
+		jitCheck.setChecked(false);
 	};
-	showEngine(vibeDosEngineOf(draft));
+	showEngine(isVibeNativeHost() ? 'native' : 'rust');
 	engineCombo.currentDataChanged.connect((val) => {
-		if (val === 'ts') draft.vibeDosEngine = 'ts';
-		else delete draft.vibeDosEngine;
-		showEngine(vibeDosEngineOf(draft));
+		delete draft.vibeDosEngine;
+		showEngine(val === 'native' ? 'native' : 'rust');
 	});
 
 	tabs.addTab(accelPane, 'Acceleration');

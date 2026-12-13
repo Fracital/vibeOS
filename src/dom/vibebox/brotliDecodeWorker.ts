@@ -1,6 +1,6 @@
 // Decodes .vpack.br extent packs for the parent page's vibeDOS bridge, so a
 // multi-megabyte Brotli decode never stalls the desktop's main thread.
-import { brotliDecode } from '../../dos/brotliDecode';
+import { brotliDecode } from './core/brotliDecode';
 
 interface DecodeRequest {
 	id: number;

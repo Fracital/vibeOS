@@ -40,6 +40,6 @@ pub mod vga;
 pub mod win32k_hle;
 pub mod wisp_net;
 
-pub use machine::Machine;
+pub use machine::{ColdBootConfig, Machine, MachineConfig};
 pub use mouse::modern_mouse_sync;
 pub use ud_intercept::{UdInterceptTelemetry, UdInterceptor, UdRecord};

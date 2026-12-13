@@ -1083,6 +1083,56 @@ fn evaluate_audit(
 	false
 }
 
+/// Checks whether `token` holds an enabled `privilege` (`SeSinglePrivilegeCheck`).
+///
+/// Exact NT semantics:
+/// - Kernel-mode callers (`previous_mode_kernel == true`) always pass.
+/// - Impersonation tokens below `SecurityImpersonationLevel::Impersonation` fail.
+/// - Otherwise returns `token.has_enabled_privilege(privilege)`.
+pub fn se_single_privilege_check(
+	privilege: Privilege,
+	token: &AccessToken,
+	previous_mode_kernel: bool,
+) -> bool {
+	if previous_mode_kernel {
+		return true;
+	}
+	if let TokenType::Impersonation(level) = token.token_type {
+		if level < SecurityImpersonationLevel::Impersonation {
+			return false;
+		}
+	}
+	token.has_enabled_privilege(privilege)
+}
+
+/// Checks a set of privileges against `token` (`SePrivilegeCheck`).
+///
+/// When `all_required` is `true`, every privilege in `required` must be enabled;
+/// otherwise at least one enabled privilege suffices.
+pub fn se_privilege_check(
+	required: &[Privilege],
+	all_required: bool,
+	token: &AccessToken,
+	previous_mode_kernel: bool,
+) -> bool {
+	if previous_mode_kernel {
+		return true;
+	}
+	if let TokenType::Impersonation(level) = token.token_type {
+		if level < SecurityImpersonationLevel::Impersonation {
+			return false;
+		}
+	}
+	if required.is_empty() {
+		return true;
+	}
+	if all_required {
+		required.iter().all(|&p| token.has_enabled_privilege(p))
+	} else {
+		required.iter().any(|&p| token.has_enabled_privilege(p))
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;

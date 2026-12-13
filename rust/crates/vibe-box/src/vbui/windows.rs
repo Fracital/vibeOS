@@ -219,9 +219,12 @@ fn wire_input(id: &str, picture: &gtk::Picture, app: &AppHandle) {
 	let click = gtk::GestureClick::new();
 	click.set_button(0);
 	{
-		let (a, o, id) = (app.clone(), origin.clone(), id.to_string());
+		let pressed_btn = std::rc::Rc::new(std::cell::Cell::new(0u32));
+		let (a, o, id, pb) = (app.clone(), origin.clone(), id.to_string(), pressed_btn.clone());
 		click.connect_pressed(move |g, _, x, y| {
 			let button = g.current_button();
+			let Some(glfw_btn) = dom_button(button) else { return };
+			pb.set(button);
 			if let (Some(dev), Some(ev)) = (g.current_event_device(), g.current_event()) {
 				let time = ev.time();
 				with_ui(|ui| {
@@ -233,14 +236,25 @@ fn wire_input(id: &str, picture: &gtk::Picture, app: &AppHandle) {
 			let (ox, oy) = o();
 			let m = mods(g.current_event_state());
 			a.send(Input::MouseMove { x: (ox + x) as f32, y: (oy + y) as f32 });
-			a.send(Input::MouseButton { button: dom_button(button), down: true, mods: m });
+			a.send(Input::MouseButton { button: glfw_btn, down: true, mods: m });
 		});
-		let (a, o) = (app.clone(), origin.clone());
+		let (a, o, pb) = (app.clone(), origin.clone(), pressed_btn.clone());
 		click.connect_released(move |g, _, x, y| {
+			let raw = g.current_button();
+			let btn = if raw != 0 { raw } else { pb.get() };
+			pb.set(0);
+			let Some(glfw_btn) = dom_button(btn) else { return };
 			let (ox, oy) = o();
 			let m = mods(g.current_event_state());
 			a.send(Input::MouseMove { x: (ox + x) as f32, y: (oy + y) as f32 });
-			a.send(Input::MouseButton { button: dom_button(g.current_button()), down: false, mods: m });
+			a.send(Input::MouseButton { button: glfw_btn, down: false, mods: m });
+		});
+		let (a, pb) = (app.clone(), pressed_btn.clone());
+		click.connect_cancel(move |g, _| {
+			let btn = pb.replace(0);
+			if let Some(glfw_btn) = dom_button(btn) {
+				a.send(Input::MouseButton { button: glfw_btn, down: false, mods: mods(g.current_event_state()) });
+			}
 		});
 	}
 	picture.add_controller(click);
@@ -259,11 +273,12 @@ fn wire_input(id: &str, picture: &gtk::Picture, app: &AppHandle) {
 }
 
 /// GTK buttons (1 left, 2 middle, 3 right) to the runtime's GLFW numbering (0, 2, 1).
-fn dom_button(b: u32) -> u8 {
+fn dom_button(b: u32) -> Option<u8> {
 	match b {
-		3 => 1,
-		2 => 2,
-		_ => 0,
+		1 => Some(0),
+		3 => Some(1),
+		2 => Some(2),
+		_ => None,
 	}
 }
 

@@ -2170,17 +2170,15 @@ class VibeDosHostApp {
 			}
 
 			case 'guest-cursor-image': {
-				if (!msg.rgba || msg.width <= 0 || msg.height <= 0) {
-					this.guestSystemCursor = null;
-				} else {
+				if (msg.rgba && msg.width > 0 && msg.height > 0) {
 					let url = this.guestCursorImageUrls.get(msg.id);
 					if (!url) {
 						url = rgbaToPngDataUrl(msg.width, msg.height, msg.rgba);
 						if (url) this.guestCursorImageUrls.set(msg.id, url);
 					}
-					this.guestSystemCursor = url
-						? { dataUrl: url, width: msg.width, height: msg.height, hotX: msg.hotX, hotY: msg.hotY }
-						: null;
+					if (url) {
+						this.guestSystemCursor = { dataUrl: url, width: msg.width, height: msg.height, hotX: msg.hotX, hotY: msg.hotY };
+					}
 				}
 				this.guestCursorHidden = false;
 				this.updateCanvasCursor();
@@ -2779,7 +2777,7 @@ class VibeDosHostApp {
 			};
 		} else if (hot) {
 			this.guestSystemCursor = { dataUrl: `/vibedos-boot/cursors-xp/${name}.png`, width: 32, height: 32, hotX: hot[0], hotY: hot[1] };
-		} else {
+		} else if (!this.guestSystemCursor) {
 			this.guestSystemCursor = null;
 		}
 		this.updateCanvasCursor();
@@ -3060,10 +3058,10 @@ class VibeDosHostApp {
 			'vibebox-guest-cursor-active',
 			hideHostCursor && (locked || showDom || guestDrawsOwn)
 		);
-		this.canvas.style.cursor = cursor;
-		this.container.style.cursor = cursor;
-		if (document.body) document.body.style.cursor = cursor;
-		if (document.documentElement) document.documentElement.style.cursor = cursor;
+		this.canvas.style.setProperty('cursor', cursor, 'important');
+		this.container.style.setProperty('cursor', cursor, 'important');
+		if (document.body) document.body.style.setProperty('cursor', cursor, 'important');
+		if (document.documentElement) document.documentElement.style.setProperty('cursor', cursor, 'important');
 
 		if (showDom && picked && !css) {
 			const { bitmap, kind } = picked;
@@ -3353,6 +3351,9 @@ class VibeDosHostApp {
 			event: PointerEvent,
 			edge: 'enter' | 'move' | 'down' | 'up' = 'move'
 		): void => {
+			if (edge === 'enter' || edge === 'move' || edge === 'down') {
+				this.pointerInsideContainer = true;
+			}
 			// the visible cursor follows the host pointer first, whatever the guest is doing
 			this.lastPointerClientX = event.clientX;
 			this.lastPointerClientY = event.clientY;

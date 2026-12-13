@@ -3,8 +3,9 @@
 //! `\LsaAuthenticationPort`, and `\RPC Control\*` through `NtObjectManager`.
 
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use super::object_manager::{
@@ -541,6 +542,676 @@ impl AlpcBus {
 			.filter(|p| p.open)
 			.map(|p| p.port_name.clone())
 			.collect()
+	}
+}
+
+// ============================================================================
+// Queued NT ALPC Port Manager (PORT_MESSAGE, Section Views, Accept/SendWaitReceive)
+// ============================================================================
+
+/// NT 64-bit `PORT_MESSAGE` fixed header size in bytes (40 bytes).
+pub const PORT_MESSAGE_HEADER_SIZE_64: usize = 40;
+/// NT 32-bit `PORT_MESSAGE` fixed header size in bytes (24 bytes).
+pub const PORT_MESSAGE_HEADER_SIZE_32: usize = 24;
+/// Message exceeds the port's configured maximum message length.
+pub const STATUS_PORT_MESSAGE_TOO_LONG: u32 = 0xC000_002F;
+
+pub const LPC_REQUEST: u16 = 1;
+pub const LPC_REPLY: u16 = 2;
+pub const LPC_DATAGRAM: u16 = 3;
+pub const LPC_LOST_REPLY: u16 = 4;
+pub const LPC_PORT_CLOSED: u16 = 5;
+pub const LPC_CLIENT_DIED: u16 = 6;
+pub const LPC_EXCEPTION: u16 = 7;
+pub const LPC_DEBUG_EVENT: u16 = 8;
+pub const LPC_ERROR_EVENT: u16 = 9;
+pub const LPC_CONNECTION_REQUEST: u16 = 10;
+
+pub const ALPC_MSGFLG_REPLY_MESSAGE: u32 = 0x0000_0001;
+pub const ALPC_MSGFLG_LPC_MODE: u32 = 0x0000_0002;
+pub const ALPC_MSGFLG_RELEASE_MESSAGE: u32 = 0x0001_0000;
+pub const ALPC_MSGFLG_SYNC_REQUEST: u32 = 0x0002_0000;
+
+/// Exact NT `PORT_MESSAGE` frame (header + inline payload).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortMessage {
+	pub msg_type: u16,
+	pub data_info_offset: u16,
+	pub client_pid: u64,
+	pub client_tid: u64,
+	pub message_id: u32,
+	pub callback_id: u32,
+	pub payload: Vec<u8>,
+}
+
+impl PortMessage {
+	pub fn new(msg_type: u16, client_pid: u64, client_tid: u64, payload: Vec<u8>) -> Self {
+		Self {
+			msg_type,
+			data_info_offset: 0,
+			client_pid,
+			client_tid,
+			message_id: 0,
+			callback_id: 0,
+			payload,
+		}
+	}
+
+	pub fn data_length(&self) -> u16 {
+		self.payload.len() as u16
+	}
+
+	pub fn total_length_64(&self) -> u16 {
+		(PORT_MESSAGE_HEADER_SIZE_64 + self.payload.len()) as u16
+	}
+
+	/// Serializes into a 64-bit Windows `PORT_MESSAGE` byte buffer.
+	pub fn to_bytes_64(&self) -> Vec<u8> {
+		let total = PORT_MESSAGE_HEADER_SIZE_64 + self.payload.len();
+		let mut buf = vec![0u8; total];
+		buf[0..2].copy_from_slice(&self.data_length().to_le_bytes());
+		buf[2..4].copy_from_slice(&(total as u16).to_le_bytes());
+		buf[4..6].copy_from_slice(&self.msg_type.to_le_bytes());
+		buf[6..8].copy_from_slice(&self.data_info_offset.to_le_bytes());
+		buf[8..16].copy_from_slice(&self.client_pid.to_le_bytes());
+		buf[16..24].copy_from_slice(&self.client_tid.to_le_bytes());
+		buf[24..28].copy_from_slice(&self.message_id.to_le_bytes());
+		buf[28..32].copy_from_slice(&0u32.to_le_bytes());
+		buf[32..36].copy_from_slice(&self.callback_id.to_le_bytes());
+		buf[36..40].copy_from_slice(&0u32.to_le_bytes());
+		buf[PORT_MESSAGE_HEADER_SIZE_64..].copy_from_slice(&self.payload);
+		buf
+	}
+
+	/// Parses a 64-bit Windows `PORT_MESSAGE` byte buffer.
+	pub fn from_bytes_64(bytes: &[u8]) -> Option<Self> {
+		if bytes.len() < PORT_MESSAGE_HEADER_SIZE_64 {
+			return None;
+		}
+		let data_len = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+		let total_len = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;
+		if total_len < PORT_MESSAGE_HEADER_SIZE_64
+			|| total_len > bytes.len()
+			|| PORT_MESSAGE_HEADER_SIZE_64 + data_len > total_len
+		{
+			return None;
+		}
+		let msg_type = u16::from_le_bytes([bytes[4], bytes[5]]);
+		let data_info_offset = u16::from_le_bytes([bytes[6], bytes[7]]);
+		let client_pid = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
+		let client_tid = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
+		let message_id = u32::from_le_bytes(bytes[24..28].try_into().ok()?);
+		let callback_id = u32::from_le_bytes(bytes[32..36].try_into().ok()?);
+		let payload = bytes[PORT_MESSAGE_HEADER_SIZE_64..PORT_MESSAGE_HEADER_SIZE_64 + data_len]
+			.to_vec();
+		Some(Self {
+			msg_type,
+			data_info_offset,
+			client_pid,
+			client_tid,
+			message_id,
+			callback_id,
+			payload,
+		})
+	}
+}
+
+/// Port creation attributes (`ALPC_PORT_ATTRIBUTES`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlpcPortAttributes {
+	pub flags: u32,
+	pub max_message_length: usize,
+	pub max_section_size: usize,
+	pub max_view_size: usize,
+	pub max_total_section_size: usize,
+}
+
+impl Default for AlpcPortAttributes {
+	fn default() -> Self {
+		Self {
+			flags: 0,
+			max_message_length: 4096,
+			max_section_size: 1024 * 1024,
+			max_view_size: 256 * 1024,
+			max_total_section_size: 4 * 1024 * 1024,
+		}
+	}
+}
+
+/// Shared section view attribute attached to an ALPC message (`ALPC_DATA_VIEW_ATTR`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlpcDataViewAttr {
+	pub flags: u32,
+	pub section_handle: u64,
+	pub view_base: u64,
+	pub view_size: usize,
+}
+
+/// Optional attributes carried alongside an ALPC message (`ALPC_MESSAGE_ATTRIBUTES`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AlpcMessageAttributes {
+	pub context_value: u64,
+	pub data_view: Option<AlpcDataViewAttr>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueuedPortRole {
+	ConnectionPort,
+	ServerCommunication { peer_client_port: u64, connection_port: u64 },
+	ClientCommunication { peer_server_port: Option<u64>, connection_port: u64 },
+}
+
+struct QueuedAlpcPort {
+	port_name: Option<String>,
+	owner_pid: u32,
+	role: QueuedPortRole,
+	attributes: AlpcPortAttributes,
+	open: bool,
+	queue: VecDeque<(PortMessage, Option<AlpcMessageAttributes>)>,
+	context_value: u64,
+}
+
+struct PendingConnection {
+	client_port_handle: u64,
+	connection_port_handle: u64,
+	client_pid: u32,
+	client_tid: u32,
+}
+
+struct AlpcPortSection {
+	data: Vec<u8>,
+}
+
+struct AlpcMappedView {
+	section_handle: u64,
+	owner_port: u64,
+	offset: usize,
+	size: usize,
+}
+
+/// Queue-based NT ALPC Port Manager supporting `NtAlpcCreatePort`, `NtAlpcConnectPort`,
+/// `NtAlpcAcceptConnectPort`, `NtAlpcSendWaitReceivePort`, `PORT_MESSAGE` framing, and
+/// shared ALPC section views for CSRSS/LSASS/DWM/Explorer IPC.
+#[derive(Default)]
+pub struct AlpcPortManager {
+	next_port_handle: u64,
+	next_message_id: u32,
+	next_section_handle: u64,
+	next_view_base: u64,
+	ports: BTreeMap<u64, QueuedAlpcPort>,
+	named_ports: BTreeMap<String, u64>,
+	pending_connections: BTreeMap<u32, PendingConnection>,
+	sections: BTreeMap<u64, AlpcPortSection>,
+	views: BTreeMap<u64, AlpcMappedView>,
+}
+
+impl AlpcPortManager {
+	pub fn new() -> Self {
+		Self {
+			next_port_handle: 0x100,
+			next_message_id: 1,
+			next_section_handle: 0x1000,
+			next_view_base: 0x0000_7FF0_0000_0000,
+			ports: BTreeMap::new(),
+			named_ports: BTreeMap::new(),
+			pending_connections: BTreeMap::new(),
+			sections: BTreeMap::new(),
+			views: BTreeMap::new(),
+		}
+	}
+
+	fn alloc_port_handle(&mut self) -> u64 {
+		let h = self.next_port_handle;
+		self.next_port_handle += 4;
+		h
+	}
+
+	fn alloc_message_id(&mut self) -> u32 {
+		let id = self.next_message_id;
+		self.next_message_id = self.next_message_id.wrapping_add(1).max(1);
+		id
+	}
+
+	/// Creates a named or unnamed ALPC connection port (`NtAlpcCreatePort`).
+	pub fn nt_alpc_create_port(
+		&mut self,
+		port_name: Option<&str>,
+		server_pid: u32,
+		attributes: AlpcPortAttributes,
+	) -> Result<u64, u32> {
+		let norm_name = port_name.map(normalize_nt_path);
+		if let Some(ref name) = norm_name {
+			let key = name.to_ascii_lowercase();
+			if self.named_ports.contains_key(&key) {
+				return Err(STATUS_OBJECT_NAME_COLLISION);
+			}
+			let handle = self.alloc_port_handle();
+			self.named_ports.insert(key, handle);
+			self.ports.insert(
+				handle,
+				QueuedAlpcPort {
+					port_name: Some(name.clone()),
+					owner_pid: server_pid,
+					role: QueuedPortRole::ConnectionPort,
+					attributes,
+					open: true,
+					queue: VecDeque::new(),
+					context_value: 0,
+				},
+			);
+			Ok(handle)
+		} else {
+			let handle = self.alloc_port_handle();
+			self.ports.insert(
+				handle,
+				QueuedAlpcPort {
+					port_name: None,
+					owner_pid: server_pid,
+					role: QueuedPortRole::ConnectionPort,
+					attributes,
+					open: true,
+					queue: VecDeque::new(),
+					context_value: 0,
+				},
+			);
+			Ok(handle)
+		}
+	}
+
+	/// Initiates a client connection to a named ALPC connection port (`NtAlpcConnectPort`).
+	///
+	/// Enqueues an `LPC_CONNECTION_REQUEST` `PortMessage` onto the server connection port
+	/// and returns `(client_port_handle, connection_message_id)`.
+	pub fn nt_alpc_connect_port(
+		&mut self,
+		port_name: &str,
+		client_pid: u32,
+		client_tid: u32,
+		connect_payload: Vec<u8>,
+		send_attr: Option<AlpcMessageAttributes>,
+	) -> Result<(u64, u32), u32> {
+		let key = normalize_nt_path(port_name).to_ascii_lowercase();
+		let &conn_port_handle = self
+			.named_ports
+			.get(&key)
+			.ok_or(STATUS_OBJECT_NAME_NOT_FOUND)?;
+		let (max_len, open) = {
+			let p = self
+				.ports
+				.get(&conn_port_handle)
+				.ok_or(STATUS_INVALID_PORT_HANDLE)?;
+			(p.attributes.max_message_length, p.open)
+		};
+		if !open {
+			return Err(STATUS_PORT_DISCONNECTED);
+		}
+		if connect_payload.len() > max_len {
+			return Err(STATUS_PORT_MESSAGE_TOO_LONG);
+		}
+
+		let client_handle = self.alloc_port_handle();
+		let msg_id = self.alloc_message_id();
+
+		self.ports.insert(
+			client_handle,
+			QueuedAlpcPort {
+				port_name: None,
+				owner_pid: client_pid,
+				role: QueuedPortRole::ClientCommunication {
+					peer_server_port: None,
+					connection_port: conn_port_handle,
+				},
+				attributes: AlpcPortAttributes {
+					max_message_length: max_len,
+					..AlpcPortAttributes::default()
+				},
+				open: true,
+				queue: VecDeque::new(),
+				context_value: 0,
+			},
+		);
+
+		self.pending_connections.insert(
+			msg_id,
+			PendingConnection {
+				client_port_handle: client_handle,
+				connection_port_handle: conn_port_handle,
+				client_pid,
+				client_tid,
+			},
+		);
+
+		let mut req = PortMessage::new(
+			LPC_CONNECTION_REQUEST,
+			client_pid as u64,
+			client_tid as u64,
+			connect_payload,
+		);
+		req.message_id = msg_id;
+		if let Some(conn_port) = self.ports.get_mut(&conn_port_handle) {
+			conn_port.queue.push_back((req, send_attr));
+		}
+
+		Ok((client_handle, msg_id))
+	}
+
+	/// Accepts or rejects a pending `LPC_CONNECTION_REQUEST` (`NtAlpcAcceptConnectPort`).
+	///
+	/// When `accept == true`, creates a server communication port bound to the client port,
+	/// enqueues the `LPC_REPLY` on the client port, and returns `Ok(Some(server_comm_port))`.
+	/// When `accept == false`, closes the pending client port and returns `Ok(None)`.
+	pub fn nt_alpc_accept_connect_port(
+		&mut self,
+		connection_port_handle: u64,
+		connection_message_id: u32,
+		accept: bool,
+		port_context: u64,
+		reply_payload: Vec<u8>,
+		reply_attr: Option<AlpcMessageAttributes>,
+	) -> Result<Option<u64>, u32> {
+		let pending = self
+			.pending_connections
+			.remove(&connection_message_id)
+			.ok_or(STATUS_INVALID_PARAMETER)?;
+		if pending.connection_port_handle != connection_port_handle {
+			return Err(STATUS_INVALID_PORT_HANDLE);
+		}
+		let (server_pid, attrs) = {
+			let cp = self
+				.ports
+				.get(&connection_port_handle)
+				.ok_or(STATUS_INVALID_PORT_HANDLE)?;
+			(cp.owner_pid, cp.attributes)
+		};
+
+		if !accept {
+			if let Some(client) = self.ports.get_mut(&pending.client_port_handle) {
+				client.open = false;
+				let mut closed = PortMessage::new(
+					LPC_PORT_CLOSED,
+					server_pid as u64,
+					0,
+					reply_payload,
+				);
+				closed.message_id = connection_message_id;
+				client.queue.push_back((closed, None));
+			}
+			return Ok(None);
+		}
+
+		let server_comm_handle = self.alloc_port_handle();
+		self.ports.insert(
+			server_comm_handle,
+			QueuedAlpcPort {
+				port_name: None,
+				owner_pid: server_pid,
+				role: QueuedPortRole::ServerCommunication {
+					peer_client_port: pending.client_port_handle,
+					connection_port: connection_port_handle,
+				},
+				attributes: attrs,
+				open: true,
+				queue: VecDeque::new(),
+				context_value: port_context,
+			},
+		);
+
+		if let Some(client) = self.ports.get_mut(&pending.client_port_handle) {
+			client.role = QueuedPortRole::ClientCommunication {
+				peer_server_port: Some(server_comm_handle),
+				connection_port: connection_port_handle,
+			};
+			let mut reply = PortMessage::new(
+				LPC_REPLY,
+				pending.client_pid as u64,
+				pending.client_tid as u64,
+				reply_payload,
+			);
+			reply.message_id = connection_message_id;
+			client.queue.push_back((reply, reply_attr));
+		}
+
+		Ok(Some(server_comm_handle))
+	}
+
+	/// Sends an optional message and/or dequeues the next waiting message on `port_handle`
+	/// (`NtAlpcSendWaitReceivePort`).
+	pub fn nt_alpc_send_wait_receive_port(
+		&mut self,
+		port_handle: u64,
+		flags: u32,
+		send_message: Option<PortMessage>,
+		send_attr: Option<AlpcMessageAttributes>,
+		receive: bool,
+	) -> Result<Option<(PortMessage, Option<AlpcMessageAttributes>)>, u32> {
+		let (role, open, max_len, ctx_val) = {
+			let p = self.ports.get(&port_handle).ok_or(STATUS_INVALID_PORT_HANDLE)?;
+			(p.role, p.open, p.attributes.max_message_length, p.context_value)
+		};
+		if !open {
+			return Err(STATUS_PORT_DISCONNECTED);
+		}
+
+		if let Some(mut msg) = send_message {
+			if msg.payload.len() > max_len {
+				return Err(STATUS_PORT_MESSAGE_TOO_LONG);
+			}
+			let is_reply =
+				(flags & ALPC_MSGFLG_REPLY_MESSAGE) != 0 || msg.msg_type == LPC_REPLY;
+			if !is_reply && msg.message_id == 0 {
+				msg.message_id = self.alloc_message_id();
+			}
+
+			match role {
+				QueuedPortRole::ClientCommunication {
+					peer_server_port,
+					connection_port,
+				} => {
+					if peer_server_port.is_none() {
+						return Err(STATUS_PORT_DISCONNECTED);
+					}
+					// In NT ALPC, server receives client requests on its connection port queue
+					// tagged with the server communication port's context.
+					let mut attr = send_attr.unwrap_or_default();
+					if let Some(srv_h) = peer_server_port {
+						if let Some(srv) = self.ports.get(&srv_h) {
+							if !srv.open {
+								return Err(STATUS_PORT_DISCONNECTED);
+							}
+							if attr.context_value == 0 {
+								attr.context_value = srv.context_value;
+							}
+						}
+					}
+					let target = self
+						.ports
+						.get_mut(&connection_port)
+						.ok_or(STATUS_PORT_DISCONNECTED)?;
+					if !target.open {
+						return Err(STATUS_PORT_DISCONNECTED);
+					}
+					target.queue.push_back((msg, Some(attr)));
+				}
+				QueuedPortRole::ServerCommunication { peer_client_port, .. } => {
+					let mut attr = send_attr;
+					if let Some(ref mut a) = attr {
+						if a.context_value == 0 {
+							a.context_value = ctx_val;
+						}
+					}
+					let target = self
+						.ports
+						.get_mut(&peer_client_port)
+						.ok_or(STATUS_PORT_DISCONNECTED)?;
+					if !target.open {
+						return Err(STATUS_PORT_DISCONNECTED);
+					}
+					target.queue.push_back((msg, attr));
+				}
+				QueuedPortRole::ConnectionPort => {
+					return Err(STATUS_INVALID_PORT_HANDLE);
+				}
+			}
+		}
+
+		if receive {
+			let port = self
+				.ports
+				.get_mut(&port_handle)
+				.ok_or(STATUS_INVALID_PORT_HANDLE)?;
+			Ok(port.queue.pop_front())
+		} else {
+			Ok(None)
+		}
+	}
+
+	/// Creates an ALPC port section for zero-copy bulk transfers (`NtAlpcCreatePortSection`).
+	pub fn nt_alpc_create_port_section(
+		&mut self,
+		port_handle: u64,
+		size: usize,
+	) -> Result<u64, u32> {
+		let port = self.ports.get(&port_handle).ok_or(STATUS_INVALID_PORT_HANDLE)?;
+		if !port.open {
+			return Err(STATUS_PORT_DISCONNECTED);
+		}
+		if size == 0 || size > port.attributes.max_section_size {
+			return Err(STATUS_INVALID_PARAMETER);
+		}
+		let sh = self.next_section_handle;
+		self.next_section_handle += 4;
+		self.sections.insert(
+			sh,
+			AlpcPortSection {
+				data: vec![0u8; size],
+			},
+		);
+		Ok(sh)
+	}
+
+	/// Maps a view of an ALPC port section (`NtAlpcCreateSectionView`).
+	pub fn nt_alpc_create_section_view(
+		&mut self,
+		port_handle: u64,
+		section_handle: u64,
+		offset: usize,
+		size: usize,
+	) -> Result<AlpcDataViewAttr, u32> {
+		let port = self.ports.get(&port_handle).ok_or(STATUS_INVALID_PORT_HANDLE)?;
+		if !port.open {
+			return Err(STATUS_PORT_DISCONNECTED);
+		}
+		let sec = self
+			.sections
+			.get(&section_handle)
+			.ok_or(STATUS_INVALID_HANDLE)?;
+		if size == 0 || offset.saturating_add(size) > sec.data.len() {
+			return Err(STATUS_INVALID_PARAMETER);
+		}
+		let base = self.next_view_base;
+		self.next_view_base += ((size as u64 + 0xFFFF) & !0xFFFF).max(0x10000);
+		self.views.insert(
+			base,
+			AlpcMappedView {
+				section_handle,
+				owner_port: port_handle,
+				offset,
+				size,
+			},
+		);
+		Ok(AlpcDataViewAttr {
+			flags: 0,
+			section_handle,
+			view_base: base,
+			view_size: size,
+		})
+	}
+
+	/// Unmaps a previously mapped ALPC section view (`NtAlpcDeleteSectionView`).
+	pub fn nt_alpc_delete_section_view(
+		&mut self,
+		port_handle: u64,
+		view_base: u64,
+	) -> Result<(), u32> {
+		let view = self.views.get(&view_base).ok_or(STATUS_INVALID_PARAMETER)?;
+		if view.owner_port != port_handle {
+			return Err(STATUS_INVALID_PORT_HANDLE);
+		}
+		self.views.remove(&view_base);
+		Ok(())
+	}
+
+	/// Writes bytes into a mapped ALPC section view.
+	pub fn write_section_view(&mut self, view_base: u64, offset: usize, data: &[u8]) -> Result<(), u32> {
+		let view = self.views.get(&view_base).ok_or(STATUS_INVALID_PARAMETER)?;
+		if offset.saturating_add(data.len()) > view.size {
+			return Err(STATUS_INVALID_PARAMETER);
+		}
+		let sec_h = view.section_handle;
+		let base_off = view.offset + offset;
+		let sec = self.sections.get_mut(&sec_h).ok_or(STATUS_INVALID_HANDLE)?;
+		sec.data[base_off..base_off + data.len()].copy_from_slice(data);
+		Ok(())
+	}
+
+	/// Reads bytes from a mapped ALPC section view.
+	pub fn read_section_view(&self, view_base: u64, offset: usize, len: usize) -> Result<&[u8], u32> {
+		let view = self.views.get(&view_base).ok_or(STATUS_INVALID_PARAMETER)?;
+		if offset.saturating_add(len) > view.size {
+			return Err(STATUS_INVALID_PARAMETER);
+		}
+		let sec = self
+			.sections
+			.get(&view.section_handle)
+			.ok_or(STATUS_INVALID_HANDLE)?;
+		let start = view.offset + offset;
+		Ok(&sec.data[start..start + len])
+	}
+
+	/// Disconnects a port and notifies its peer with `LPC_PORT_CLOSED` (`NtAlpcDisconnectPort`).
+	pub fn nt_alpc_disconnect_port(&mut self, port_handle: u64) -> Result<(), u32> {
+		let (role, owner_pid, port_name) = {
+			let port = self
+				.ports
+				.get_mut(&port_handle)
+				.ok_or(STATUS_INVALID_PORT_HANDLE)?;
+			port.open = false;
+			(port.role, port.owner_pid, port.port_name.clone())
+		};
+		if let Some(name) = port_name {
+			self.named_ports.remove(&name.to_ascii_lowercase());
+		}
+		match role {
+			QueuedPortRole::ClientCommunication {
+				peer_server_port: Some(srv_h),
+				connection_port,
+			} => {
+				let ctx = self.ports.get(&srv_h).map(|p| p.context_value).unwrap_or(0);
+				if let Some(conn) = self.ports.get_mut(&connection_port) {
+					conn.queue.push_back((
+						PortMessage::new(LPC_PORT_CLOSED, owner_pid as u64, 0, Vec::new()),
+						Some(AlpcMessageAttributes {
+							context_value: ctx,
+							data_view: None,
+						}),
+					));
+				}
+			}
+			QueuedPortRole::ServerCommunication { peer_client_port, .. } => {
+				if let Some(client) = self.ports.get_mut(&peer_client_port) {
+					client.queue.push_back((
+						PortMessage::new(LPC_PORT_CLOSED, owner_pid as u64, 0, Vec::new()),
+						None,
+					));
+				}
+			}
+			_ => {}
+		}
+		Ok(())
+	}
+
+	pub fn pending_message_count(&self, port_handle: u64) -> usize {
+		self.ports.get(&port_handle).map(|p| p.queue.len()).unwrap_or(0)
 	}
 }
 

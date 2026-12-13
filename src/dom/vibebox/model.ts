@@ -6,23 +6,42 @@ export type VmState = 'powered-off' | 'running' | 'paused' | 'saved' | 'aborted'
 
 export type VmEngine = 'vibedos';
 
-// which implementation of the vibeDOS PC runs a VM: 'rust' is vibeDOS RS (the default), vibe-dev on
-// vibe-cpu built to public/vibedos-wasm/, 'ts' is the TypeScript engine in src/dos. A VM the Rust
-// engine cannot run yet starts on 'ts' by itself (rustEngineFallbackReason in vibeRustEngine.ts).
+// Rust (vibeDOS RS, vibe-dev on vibe-cpu built to public/vibedos-wasm/, or vibeDOS Native)
+// is unconditionally the primary/default engine. Legacy 'ts' is retained in the type only
+// for migration compatibility while src/dos/ is decommissioned.
 export type VibeDosEngine = 'ts' | 'rust';
 
+export function isVibeNativeHost(): boolean {
+	return typeof (globalThis as { __vibeNativeLaunchXfceApp?: unknown }).__vibeNativeLaunchXfceApp === 'function';
+}
+
 export const VIBEDOS_ENGINE_LABELS: Record<VibeDosEngine, string> = {
-	ts: 'vibeDOS',
+	ts: 'vibeDOS (Legacy TS)',
 	rust: 'vibeDOS RS',
 };
 
 export const VIBEDOS_ENGINE_BADGES: Record<VibeDosEngine, string> = {
-	ts: 'TS',
+	ts: 'RS',
 	rust: 'RS',
 };
 
-export function vibeDosEngineOf(vm: Pick<VmConfig, 'vibeDosEngine'>): VibeDosEngine {
-	return vm.vibeDosEngine === 'ts' ? 'ts' : 'rust';
+export function vibeDosEngineOf(_vm?: Pick<VmConfig, 'vibeDosEngine'>): VibeDosEngine {
+	return 'rust';
+}
+
+export function vibeDosDisplayEngineInfo(): { badge: string; label: string; runtimeDesc: string } {
+	if (isVibeNativeHost()) {
+		return {
+			badge: 'Native',
+			label: 'vibeDOS Native',
+			runtimeDesc: 'vibe-cpu Native Rust',
+		};
+	}
+	return {
+		badge: 'RS',
+		label: 'vibeDOS RS',
+		runtimeDesc: 'vibe-cpu WASM32',
+	};
 }
 
 // presets whose guest kernel HLE (src/dos/guestKernelHle.ts, with the win32k.sys pointer, input and
@@ -1628,8 +1647,9 @@ export class VibeBoxStore {
 		const copy = cloneVmConfig(vm);
 		copy.engine = 'vibedos';
 		copy.cpuCount = Math.max(2, Math.floor(copy.cpuCount ?? 2));
-		// only an explicit choice of the TypeScript engine is stored; no field means the default, Rust
-		if (copy.vibeDosEngine !== 'ts') delete copy.vibeDosEngine;
+		// Rust (vibeDOS RS / vibeDOS Native) is unconditionally the default engine;
+		// clear any legacy persisted 'ts' override during normalization.
+		delete copy.vibeDosEngine;
 		delete (copy as { unkernelDistro?: unknown }).unkernelDistro;
 		while (copy.adapters.length < 4) {
 			const idx = copy.adapters.length;

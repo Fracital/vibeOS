@@ -95,6 +95,7 @@ import {
 	type ReactOsShellImages,
 } from '../nt/reactosSystem';
 import { vibeBoxStore } from './vibebox/model';
+import { ensureVibeHotLoaded } from '../dos/vibeHot';
 import {
 	createVmMountedNtFs,
 	registerPresetVmDisk,
@@ -564,6 +565,7 @@ async function tryLoadCatalogCompanionDll(
 			});
 			if (!res.ok) return null;
 			const compressed = new Uint8Array(await res.arrayBuffer());
+			await ensureVibeHotLoaded().catch(() => null);
 			const { brotliDecode } = await import('../dos/brotliDecode');
 			const raw = brotliDecode(compressed);
 			if (raw.byteLength >= 64) {
@@ -1108,6 +1110,8 @@ const WIN32_COMMAND_ALIASES: Readonly<Record<string, string>> = {
 	vscode: 'vscode',
 	code: 'vscode',
 	vibedos: 'vibedos-emulator',
+	vibebox: 'vibedos-emulator',
+	v86: 'vibedos-emulator',
 	java: 'vibedos-java',
 	javaw: 'vibedos-java',
 	minecraft: 'game-minecraft-1122',
@@ -1311,6 +1315,10 @@ export function launchWin32Command(
 	}
 
 	const mappedId = WIN32_COMMAND_ALIASES[rawBase] ?? WIN32_COMMAND_ALIASES[base];
+	if (mappedId === 'vibedos-emulator') {
+		api.openEmulator(args[0]);
+		return true;
+	}
 	if (mappedId === 'winxp-supermium') {
 		openSupermiumWin32App(api, args);
 		return true;
@@ -5986,9 +5994,10 @@ export function openWin32ExeFromVmDisk(
 						};
 						return;
 					}
-					// Route 16-bit MS-DOS MZ/COM binaries (e.g. DOSREP.EXE, COMMAND.COM) to vibeDOS
-					// instead of failing in the 32/64-bit PE loader.
+					// Route 16-bit MS-DOS MZ/COM binaries (e.g. DOSREP.EXE, COMMAND.COM) through the
+					// in-process DOS HLE loader (accelerated by vibe-hot.wasm) instead of failing in the PE loader.
 					if (vmBinKind === 'mz' || vmBinKind === 'com') {
+						void ensureVibeHotLoaded();
 						const { VibeDosMachine, MemoryDosFs } = await import('../dos/vibeDos');
 						if (disposed) return;
 						const dosFs = new MemoryDosFs();
@@ -10408,8 +10417,9 @@ export function openPortableVapp(
 					const exeBasename = basenameOf(installResult.entrypointWinPath) || `${appId}.exe`;
 					const kind = detectPortableBinaryKind(exeBytes, exeBasename);
 
-					// 16-bit DOS MZ / COM path: run natively in a lightweight VibeDosMachine VGA console.
+					// 16-bit DOS MZ / COM path: run in the in-process DOS HLE VGA console (accelerated by vibe-hot.wasm).
 					if (kind === 'mz' || kind === 'com') {
+						void ensureVibeHotLoaded();
 						const { VibeDosMachine, MemoryDosFs } = await import('../dos/vibeDos');
 						if (disposed) return;
 

@@ -7,18 +7,17 @@
 // A cross-origin isolated page gets vibe-core-mt.wasm, whose tile conversion runs on a pool of Web
 // Workers over shared memory; otherwise vibe-core.wasm converts on the machine Worker alone.
 //
-// A VM the Rust engine cannot run yet starts on the TypeScript engine instead (VibeDosSession), with
-// a console line saying why: cold boots and boot menus (vibe-dev only resumes saved states), the
-// presets in RUST_FALLBACK_PRESETS, and any VM whose Rust machine fails to load or restore.
+// vibeDOS RS is the unconditional primary engine for vibeBox VMs. vibeRustEngine.ts runs
+// exclusively on the Rust vibe-core WASM engine with zero VibeDosSession fallback.
 import { assetUrl } from '../types';
 import { isVextUrl } from '../vmDiskMount';
 import { GuestWindowLayer } from './guestWindowLayer';
 import { BrowserMicCapture } from './micCapture';
 import { RustCursor } from './vibeRustCursor';
 import { alignGuestDisplaySize } from './seamlessMode';
-import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
+import { isVibeNativeHost, vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
-import { VibeDosSession, fetchCachedSnapshotBytes, loadDiskSlotBytes } from './vibeDosBridge';
+import { fetchCachedSnapshotBytes, loadDiskSlotBytes } from './vibeDosBridge';
 import { fetchPersistedSmallAsset } from './vmBootPrefetch';
 import { PRIORITY_BLOCKING } from './vmAssetScheduler';
 import { ensureVibeHotLoaded } from '../../dos/vibeHot';
@@ -45,26 +44,27 @@ type EngineWorkerEvent =
 export const VIBE_CORE_WASM_URL = '/vibedos-wasm/vibe-core.wasm';
 export const VIBE_CORE_MT_WASM_URL = '/vibedos-wasm/vibe-core-mt.wasm';
 
-// presets whose saved state does not run correctly on vibe-dev yet, with the reason the console shows
-// (checked 2026-12-12 in Chromium and in vibebox native, which shows the same failures)
+// wasm32 Vec capacity ceiling (isize::MAX == 2 GiB - 1 == 2047 MiB).
+export const WASM32_MAX_GUEST_RAM_MB = 2047;
+
+// Presets whose VDS1 snapshot RAM (2048 MB) exceeds wasm32 isize::MAX in vibe-core.wasm.
+// On 64-bit vibeDOS Native there is no wasm32 cap and these run on Rust directly.
 export const RUST_FALLBACK_PRESETS: ReadonlyMap<string, string> = new Map<string, string>([
-	['vibedos-win95', 'vibe-dev resumes the Windows 95 desktop, but the first key press drops it to a black 720x400 text screen'],
-	['vibedos-win98', 'vibe-dev shows a black 720x400 text screen instead of the Windows 98 desktop after the resume'],
-	['vibedos-winme', 'vibe-dev resumes Windows ME into "An error has occurred" on a black text screen'],
-	['vibedos-winxp', 'the Windows XP win32k pointer, input and GDI traps (src/dos/win32kHle.ts) run on the TypeScript engine'],
-	['vibedos-tiny7', 'vibe-dev resumes Tiny 7 into STOP 0x0000000A IRQL_NOT_LESS_OR_EQUAL within 5 s'],
-	// the image has no tcpip.sys or NIC driver; its Winsock reaches the network only through the
-	// TypeScript engine's ws2_32 traps (src/dos/guestWinsockHle.ts), which vibe-dev does not have
-	['vibedos-winnt4', 'Windows NT 4.0 networking (Internet Explorer) runs through the TypeScript engine\'s Winsock traps, which vibe-dev does not have yet'],
-	// checked in Chromium 2026-12-12: hover and icon selection work, the Start menu and My Computer
-	// do not open within 10 s, as on XP whose input win32k takes from the TS engine's traps
-	['vibedos-win2k', 'Windows 2000 resumes on vibe-dev, but the Start menu and My Computer do not open (win32k input from the TypeScript engine\'s traps)'],
-	['vibedos-win2k-smp', 'the two-processor Windows 2000 needs an application processor, and vibe-dev runs only the boot processor'],
-	['vibedos-tiny81', '2048 MB guest RAM exceeds wasm32 isize::MAX (2 GiB - 1), causing Vec capacity overflow in vibe-core.wasm'],
-	['vibedos-tiny11', '2048 MB guest RAM exceeds wasm32 isize::MAX (2 GiB - 1), causing Vec capacity overflow in vibe-core.wasm'],
+	['vibedos-tiny81', '2048 MB x64 snapshot RAM exceeds wasm32 isize::MAX (2047 MB) in vibe-core.wasm'],
+	['vibedos-tiny11', '2048 MB x64 snapshot RAM exceeds wasm32 isize::MAX (2047 MB) in vibe-core.wasm'],
 ]);
 
-// why this VM starts on the TypeScript engine, or null when the Rust engine runs it
+// Guests whose display driver paints an unsuppressed software cursor directly into VGA/SVGA VRAM
+// on vibeDOS RS (Win 1.x/2.x/3.x/9x DISPLAY.DRV and NT 3.1/3.51). For these editions the host DOM
+// cursor stays hidden (`cursor: none`) over the VM viewport so only the guest's authentic cursor is
+// shown, avoiding double cursors and shape mismatches (such as Paintbrush hourglass + crosshair).
+export function guestDrawsSoftwareCursorByDefault(config: Pick<VmConfig, 'osFamily' | 'presetKey'>): boolean {
+	if (config.osFamily === 'win31' || config.osFamily === 'win95' || config.osFamily === 'win98') return true;
+	const key = (config.presetKey ?? '').toLowerCase();
+	return key.includes('winnt31') || key.includes('winnt35');
+}
+
+// Why this VM cannot run on browser vibe-core.wasm yet, or null when Rust runs it directly.
 export function rustEngineFallbackReason(vm: VmConfig, options?: { cold?: boolean }): string | null {
 	if (options?.cold) return 'cold boot requested, and vibeDOS RS only resumes saved states';
 	if (vm.bootMenu) return 'the boot menu is on, and vibeDOS RS only resumes saved states';
@@ -75,18 +75,23 @@ export function rustEngineFallbackReason(vm: VmConfig, options?: { cold?: boolea
 		Boolean(vm.storage.hda.useParts) &&
 		!isVextUrl(vm.storage.hda.url)
 	) {
-		return 'partfile-streamed remote disk runs on the TypeScript engine';
+		return 'partfile-streamed remote disk runs on the legacy TypeScript engine';
 	}
-	// localStorage vibebox.rustEngine.force = 1 skips the preset list, to check a listed preset on
-	// vibe-dev (cold boots still need the TS engine)
+	// On 64-bit vibeDOS Native there is no wasm32 isize::MAX 2047 MB memory ceiling.
+	if (isVibeNativeHost()) return null;
+	// localStorage vibebox.rustEngine.force = 1 bypasses the wasm32 memory guard for testing.
 	let forced = false;
 	try {
 		forced = localStorage.getItem('vibebox.rustEngine.force') === '1';
 	} catch {
-		// storage blocked: the list applies
+		// storage blocked: guard applies
 	}
-	const preset = vm.presetKey && !forced ? RUST_FALLBACK_PRESETS.get(vm.presetKey) : undefined;
+	if (forced) return null;
+	const preset = vm.presetKey ? RUST_FALLBACK_PRESETS.get(vm.presetKey) : undefined;
 	if (preset) return preset;
+	if (!vm.presetKey && vm.memoryMb > WASM32_MAX_GUEST_RAM_MB) {
+		return `${vm.memoryMb} MB guest RAM exceeds wasm32 isize::MAX (${WASM32_MAX_GUEST_RAM_MB} MB) in vibe-core.wasm`;
+	}
 	return null;
 }
 
@@ -216,8 +221,6 @@ export class VibeRustSession implements VmSession {
 	readonly config: VmConfig;
 	readonly engine = 'vibedos' as const;
 
-	// set when this VM runs on the TypeScript engine instead; every call goes there
-	private fb: VmSession | null = null;
 	private worker: Worker | null = null;
 	private bootAbort: AbortController | null = null;
 	private waiters: { type: EngineWorkerEvent['type']; resolve: (ev: EngineWorkerEvent) => void; reject: (err: Error) => void }[] = [];
@@ -278,7 +281,13 @@ export class VibeRustSession implements VmSession {
 				this.send({ type: 'micPcm', samples, sampleRate }, [samples.buffer]);
 			},
 		});
-		this.cursor = new RustCursor(() => this.canvas, config.osFamily !== 'dos', /^(win7|win81|win10|win11)$/.test(config.osFamily));
+		const guestDrawsCursor = guestDrawsSoftwareCursorByDefault(config);
+		this.cursor = new RustCursor(
+			() => this.canvas,
+			config.osFamily !== 'dos' && !guestDrawsCursor,
+			/^(win7|win81|win10|win11)$/.test(config.osFamily),
+			guestDrawsCursor
+		);
 		this.lastCursorSet = this.defaultCursorSet();
 		if (!rustEngineFallbackReason(config)) {
 			void prewarmRustWasm();
@@ -286,6 +295,7 @@ export class VibeRustSession implements VmSession {
 	}
 
 	private defaultCursorSet(): string | null {
+		if (guestDrawsSoftwareCursorByDefault(this.config)) return null;
 		const fam = this.config.osFamily;
 		if (fam === 'dos') return null;
 		if (fam === 'win11' || fam === 'win10' || fam === 'win81' || fam === 'win7') return fam;
@@ -297,6 +307,10 @@ export class VibeRustSession implements VmSession {
 	private syncHostDomCursor(active: boolean): void {
 		this.hostDomCursorActive = active;
 		if (this.worker) this.send({ type: 'hostDomCursor', active });
+		if (this.cursor.isGuestDrawsCursor()) {
+			this.cursor.refresh();
+			return;
+		}
 		if (active && this.config.osFamily !== 'dos' && !this.cursor.hasKnownCursor()) {
 			const set = this.lastCursorSet ?? this.defaultCursorSet();
 			if (set) this.cursor.shape(set, this.lastCursorName || 'arrow', false);
@@ -319,12 +333,14 @@ export class VibeRustSession implements VmSession {
 	}
 
 	async start(screenContainer: HTMLElement, callbacks: VmSessionCallbacks = {}, options?: { cold?: boolean }): Promise<void> {
-		if (this.fb) return this.fb.start(screenContainer, callbacks, options);
 		this.callbacks = callbacks;
 		this.container = screenContainer;
 		this.destroyed = false;
 		const reason = rustEngineFallbackReason(this.config, options);
-		if (reason) return this.startFallback(reason, options);
+		if (reason) {
+			this.fail(reason);
+			return;
+		}
 		const gen = ++this.generation;
 		activeVmSessions.set(this.vmId, this);
 		vibeBoxStore.setState(this.vmId, 'running');
@@ -334,7 +350,7 @@ export class VibeRustSession implements VmSession {
 		} catch (err) {
 			if (gen !== this.generation || this.destroyed) return;
 			const msg = err instanceof Error ? err.message : String(err);
-			return this.startFallback(`the Rust machine failed to start: ${msg}`, options);
+			this.fail(`the Rust machine failed to start: ${msg}`);
 		}
 	}
 
@@ -415,32 +431,6 @@ export class VibeRustSession implements VmSession {
 		cb.onReady?.();
 	}
 
-	private async startFallback(reason: string, options?: { cold?: boolean }): Promise<void> {
-		console.info(`vibeDOS RS: ${this.config.name} (${this.config.presetKey ?? this.vmId}) runs on vibeDOS (TS): ${reason}`);
-		this.generation++;
-		this.stopWorker();
-		this.detachDisplay();
-		if (this.canvas) this.canvas.getContext('2d')?.clearRect(0, 0, this.canvas.width, this.canvas.height);
-		this.canvas = null;
-		this.ctx = null;
-		const fb = new VibeDosSession(this.config);
-		const forceCold = Boolean(
-			options?.cold ||
-				this.config.bootMenu ||
-				!this.config.stateImageUrl ||
-				vibeBoxStore.isSavedStateDiscarded(this.vmId)
-		);
-		if (this.splashReleaseListener) fb.setSplashReleaseListener(this.splashReleaseListener);
-		if (this.splashHoldKind !== null && !forceCold) fb.setSplashHold(this.splashHoldKind);
-		if (this.pendingGuestResize) {
-			fb.requestGuestResize(this.pendingGuestResize.width, this.pendingGuestResize.height);
-		}
-		this.fb = fb;
-		await fb.start(this.container!, this.callbacks, forceCold ? { ...options, cold: true } : options);
-		// the runtime looks VMs up here; keep this wrapper, which forwards to the TS session
-		if (!this.destroyed) activeVmSessions.set(this.vmId, this);
-	}
-
 	private send(msg: EngineWorkerRequest, transfer: Transferable[] = []): void {
 		this.worker?.postMessage(msg, transfer);
 	}
@@ -488,7 +478,11 @@ export class VibeRustSession implements VmSession {
 				this.lastWindows = ev.windows;
 				if (this.windowCanvases) this.layer?.update(ev.windows, this.width, this.height, this.canvas ?? undefined);
 				break;
+			case 'cursorGuestOwned':
+				this.cursor.setGuestDrawsCursor(ev.active);
+				break;
 			case 'cursorShape': {
+				this.cursor.setGuestDrawsCursor(false);
 				const set = ev.set || this.lastCursorSet || this.defaultCursorSet();
 				const name = ev.name || this.lastCursorName || 'arrow';
 				if (set) {
@@ -501,6 +495,7 @@ export class VibeRustSession implements VmSession {
 			case 'cursorImage':
 				// Never clear to host vibeOS cursor on transient null Win16 frames.
 				if (ev.rgba && ev.width > 0 && ev.height > 0) {
+					this.cursor.setGuestDrawsCursor(false);
 					this.cursor.image(ev.id, ev.width, ev.height, ev.hotX, ev.hotY, ev.rgba);
 				}
 				break;
@@ -824,7 +819,6 @@ export class VibeRustSession implements VmSession {
 	}
 
 	async stop(): Promise<void> {
-		if (this.fb) return this.fb.stop();
 		this.running = false;
 		this.paused = false;
 		this.syncMicCaptureState();
@@ -834,7 +828,6 @@ export class VibeRustSession implements VmSession {
 	}
 
 	async pause(): Promise<void> {
-		if (this.fb) return this.fb.pause();
 		if (!this.running || this.paused) return;
 		this.paused = true;
 		this.syncMicCaptureState();
@@ -843,7 +836,6 @@ export class VibeRustSession implements VmSession {
 	}
 
 	resume(): void {
-		if (this.fb) return this.fb.resume();
 		if (!this.worker || this.destroyed) return;
 		this.paused = false;
 		this.running = true;
@@ -854,7 +846,6 @@ export class VibeRustSession implements VmSession {
 
 	// vibe-dev has no reset line yet, so reset goes back to the saved state the VM resumed from
 	reset(): void {
-		if (this.fb) return this.fb.reset();
 		if (this.destroyed || !this.container) return;
 		const gen = ++this.generation;
 		this.running = false;
@@ -863,37 +854,30 @@ export class VibeRustSession implements VmSession {
 	}
 
 	restart(): void {
-		if (this.fb) return this.fb.restart();
 		this.reset();
 	}
 
 	acpiShutdown(): void {
-		if (this.fb) return this.fb.acpiShutdown();
 		void this.stop();
 	}
 
 	focus(): void {
-		if (this.fb) return this.fb.focus();
 		this.container?.focus({ preventScroll: true });
 	}
 
 	async sendCtrlAltDel(): Promise<void> {
-		if (this.fb) return this.fb.sendCtrlAltDel();
 		this.sendBytes([0x1d, 0x38, 0xe0, 0x53, 0xe0, 0xd3, 0xb8, 0x9d]);
 	}
 
 	async sendCtrlAltBackspace(): Promise<void> {
-		if (this.fb) return this.fb.sendCtrlAltBackspace();
 		this.sendBytes([0x1d, 0x38, 0x0e, 0x8e, 0xb8, 0x9d]);
 	}
 
 	async sendScancodes(codes: number[]): Promise<void> {
-		if (this.fb) return this.fb.sendScancodes(codes);
 		this.sendBytes(codes);
 	}
 
 	async sendText(text: string): Promise<void> {
-		if (this.fb) return this.fb.sendText(text);
 		for (const ch of text) {
 			const key = TEXT_KEYS.get(ch);
 			if (!key) continue;
@@ -904,41 +888,31 @@ export class VibeRustSession implements VmSession {
 		}
 	}
 
-	sendSerial(data: string): void {
-		this.fb?.sendSerial?.(data);
-	}
+	sendSerial(_data: string): void {}
 
 	getInstructionCounter(): number {
-		if (this.fb) return this.fb.getInstructionCounter?.() ?? 0;
 		return this.totalInstructions;
 	}
 
 	getHostPid(): number | null {
-		return this.fb?.getHostPid?.() ?? null;
+		return null;
 	}
 
 	setKeyboardEnabled(enabled: boolean): void {
-		if (this.fb) return this.fb.setKeyboardEnabled(enabled);
 		this.keyboardEnabled = enabled;
 		if (!enabled) this.releaseAllHeldKeys();
 	}
 
 	setMouseEnabled(enabled: boolean): void {
-		if (this.fb) return this.fb.setMouseEnabled(enabled);
 		this.mouseEnabled = enabled;
 	}
 
 	setMouseIntegration(enabled: boolean): void {
-		if (this.fb) {
-			this.fb.setMouseIntegration?.(enabled);
-			return;
-		}
 		const locked = Boolean(this.canvas) && document.pointerLockElement === this.canvas;
 		this.syncHostDomCursor(enabled && !locked);
 	}
 
 	lockMouse(): void {
-		if (this.fb) return this.fb.lockMouse();
 		const canvas = this.canvas;
 		if (!canvas || typeof canvas.requestPointerLock !== 'function') return;
 		if (document.pointerLockElement === canvas) return;
@@ -966,59 +940,40 @@ export class VibeRustSession implements VmSession {
 	}
 
 	unlockMouse(): void {
-		if (this.fb) return this.fb.unlockMouse?.();
 		if (document.pointerLockElement === this.canvas) document.exitPointerLock();
 	}
 
 	isPointerLocked(): boolean {
-		if (this.fb) return this.fb.isPointerLocked?.() ?? false;
 		return Boolean(this.canvas) && document.pointerLockElement === this.canvas;
 	}
 
 	// vibe-dev's sound devices have no host output in the browser build yet; mute still gates mic capture
 	setAudioMuted(muted: boolean): void {
-		if (this.fb) return this.fb.setAudioMuted(muted);
 		this.audioMuted = muted;
 		this.syncMicCaptureState();
 	}
 
-	setCableConnected(connected: boolean): void {
-		this.fb?.setCableConnected(connected);
-	}
+	setCableConnected(_connected: boolean): void {}
 
-	async attachSecondaryDisk(slot: VmStorageSlot | null): Promise<void> {
-		await this.fb?.attachSecondaryDisk?.(slot);
-	}
+	async attachSecondaryDisk(_slot: VmStorageSlot | null): Promise<void> {}
 
 	setFocused(focused: boolean): void {
-		if (this.fb) {
-			this.fb.setFocused(focused);
-			return;
-		}
 		this.focused = focused;
 		if (!focused) this.releaseAllHeldKeys();
 	}
 
-	setVisible(visible: boolean): void {
-		this.fb?.setVisible(visible);
-	}
+	setVisible(_visible: boolean): void {}
 
 	// the runtime sizes .vibebox-screen from getNativeDisplaySize and the canvas fills it
-	setScale(mode: 'fit' | 'fill' | 'fixed', scale?: number): void {
-		if (this.fb) return this.fb.setScale(mode, scale);
+	setScale(_mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {
 		requestAnimationFrame(() => this.placeOverlay());
 	}
 
-	// the host size the guest's EDID and dynamic VBE modes report (vibe_request_display_resize), as
-	// the TS engine's request-display-resize
+	// the host size the guest's EDID and dynamic VBE modes report (vibe_request_display_resize)
 	requestGuestResize(width: number, height: number): void {
 		const aligned = alignGuestDisplaySize(width, height);
 		if (!aligned) return;
 		this.pendingGuestResize = aligned;
-		if (this.fb) {
-			this.fb.requestGuestResize?.(aligned.width, aligned.height);
-			return;
-		}
 		if (this.worker) {
 			this.send({ type: 'displayResize', width: aligned.width, height: aligned.height });
 		}
@@ -1026,18 +981,13 @@ export class VibeRustSession implements VmSession {
 
 	// nearest keeps guest pixels square; linear and crt both smooth (the 2D canvas has no CRT pass)
 	setShaderMode(mode: 'nearest' | 'linear' | 'crt'): void {
-		this.fb && (this.fb as { setShaderMode?: (m: string) => void }).setShaderMode?.(mode);
 		if (this.canvas) this.canvas.style.imageRendering = mode === 'nearest' ? 'pixelated' : 'auto';
 	}
 
 	// Holds boot frames in the Rust worker while the page's Windows boot splash covers the VM,
-	// releasing on desktop or BSOD identically to VibeDosSession.setSplashHold.
+	// releasing on desktop or BSOD.
 	setSplashHold(kind: WindowsBootSplashKind | null): void {
 		this.splashHoldKind = kind;
-		if (this.fb instanceof VibeDosSession) {
-			this.fb.setSplashHold(kind);
-			return;
-		}
 		if (this.worker) {
 			this.send({ type: 'splashHold', kind });
 		}
@@ -1045,24 +995,20 @@ export class VibeRustSession implements VmSession {
 
 	setSplashReleaseListener(listener: ((reason: VibeDosSplashReleaseReason) => void) | null): void {
 		this.splashReleaseListener = listener;
-		if (this.fb instanceof VibeDosSession) {
-			this.fb.setSplashReleaseListener(listener);
-		}
 	}
 
 	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean } {
-		if (this.fb) return this.fb.getNativeDisplaySize();
 		return { width: this.width, height: this.height, isGraphical: this.isGraphical };
 	}
 
 	getInstance(): unknown {
-		if (this.fb) return this.fb.getInstance();
 		return this.worker;
 	}
 
-	// which engine runs this VM now: 'rust', or 'ts' after a fallback
+	// Always returns 'rust': vibeRustEngine runs strictly on Rust without TS fallback.
+	// Return type keeps 'ts' in the union for callers (e.g. manager.ts) migrating off fallback checks.
 	getActiveEngine(): 'rust' | 'ts' {
-		return this.fb ? 'ts' : 'rust';
+		return 'rust';
 	}
 
 	// per-window canvases on or off (on by default; off leaves the single screen canvas, for A/B
@@ -1100,35 +1046,30 @@ export class VibeRustSession implements VmSession {
 
 	// the guest text screen, for tests and the debugger (refreshed twice a second)
 	getTextScreen(): string {
-		if (this.fb) return (this.fb as { getTextScreen?: () => string }).getTextScreen?.() ?? '';
 		return this.text;
 	}
 
 	isRunning(): boolean {
-		if (this.fb) return this.fb.isRunning();
 		return this.running;
 	}
 
 	isPaused(): boolean {
-		if (this.fb) return this.fb.isPaused();
 		return this.paused;
 	}
 
 	isAudioMuted(): boolean {
-		if (this.fb) return this.fb.isAudioMuted();
 		return this.audioMuted;
 	}
 
 	isCableConnected(): boolean {
-		return this.fb?.isCableConnected() ?? false;
+		return false;
 	}
 
 	isRemote(): boolean {
-		return this.fb?.isRemote() ?? false;
+		return false;
 	}
 
 	capturePreview(): string | null {
-		if (this.fb) return this.fb.capturePreview();
 		if (!this.canvas || !this.worker) return this.lastPreview;
 		// the preview keeps the guest resolution (the canvas is sized to the frame). Shrinking it
 		// to 320 px wide here, then again into the manager's preview box, blurred 8pt guest text
@@ -1138,7 +1079,6 @@ export class VibeRustSession implements VmSession {
 	}
 
 	captureScreenshot(): string | null {
-		if (this.fb) return this.fb.captureScreenshot();
 		if (!this.canvas || !this.worker) return this.lastScreenshot;
 		this.lastScreenshot = this.canvas.toDataURL('image/png');
 		return this.lastScreenshot;
@@ -1147,9 +1087,8 @@ export class VibeRustSession implements VmSession {
 	// Seamless: the runtime keys the wallpaper out of requestSeamlessFrame's frames into its own
 	// canvas (runtime.ts compositeSeamlessFrame), so the display canvas turns invisible but keeps
 	// taking input, the guest window canvases stay on top, and the guest is asked for the size of
-	// the vibeOS desktop (the browser window less the 26 px panel), as the TS session does.
-	setSeamlessMode(enabled: boolean, onPointerNorm?: (normX: number, normY: number) => void): void {
-		if (this.fb) return this.fb.setSeamlessMode?.(enabled, onPointerNorm);
+	// the vibeOS desktop (the browser window less the 26 px panel).
+	setSeamlessMode(enabled: boolean, _onPointerNorm?: (normX: number, normY: number) => void): void {
 		this.seamless = enabled;
 		this.seamlessFrame = null;
 		if (this.canvas) this.canvas.style.opacity = enabled ? '0' : '';
@@ -1160,7 +1099,6 @@ export class VibeRustSession implements VmSession {
 	// the display canvas read back once per painted frame; the same object until something changes,
 	// which the runtime takes as "no new frame"
 	requestSeamlessFrame(): { width: number; height: number; rgba: Uint8ClampedArray } | null {
-		if (this.fb) return this.fb.requestSeamlessFrame?.() ?? null;
 		if ((!this.seamless && this.paintedFrames === 0) || !this.ctx || !this.canvas || this.width <= 0 || this.height <= 0) return null;
 		if (this.seamlessFrame && this.seamlessFrameAt === this.paintedFrames) return this.seamlessFrame;
 		const img = this.ctx.getImageData(0, 0, this.width, this.height);
@@ -1170,12 +1108,10 @@ export class VibeRustSession implements VmSession {
 	}
 
 	async saveState(): Promise<ArrayBuffer> {
-		if (this.fb) return this.fb.saveState();
 		throw new Error('vibeDOS RS cannot save a running machine yet (vibe-dev restores VDS1 states but does not write them).');
 	}
 
 	async restoreState(buf: ArrayBuffer): Promise<void> {
-		if (this.fb) return this.fb.restoreState(buf);
 		if (!this.worker) throw new Error('vibeDOS RS is not running');
 		this.guestMicDemanded = false;
 		this.micCapture.stop();
@@ -1194,21 +1130,18 @@ export class VibeRustSession implements VmSession {
 	}
 
 	async getLiveDiskInfo(): Promise<{ size: number; sectorSize: number; drive: number; readOnly: boolean } | null> {
-		return (await this.fb?.getLiveDiskInfo?.()) ?? null;
+		return null;
 	}
 
-	async readLiveDisk(offset: number, length: number): Promise<Uint8Array> {
-		if (this.fb?.readLiveDisk) return this.fb.readLiveDisk(offset, length);
+	async readLiveDisk(_offset: number, _length: number): Promise<Uint8Array> {
 		throw new Error('vibeDOS RS has no live disk access yet');
 	}
 
-	async writeLiveDisk(offset: number, data: Uint8Array): Promise<void> {
-		if (this.fb?.writeLiveDisk) return this.fb.writeLiveDisk(offset, data);
+	async writeLiveDisk(_offset: number, _data: Uint8Array): Promise<void> {
 		throw new Error('vibeDOS RS has no live disk access yet');
 	}
 
 	getStats(): VmSessionStats {
-		if (this.fb) return this.fb.getStats();
 		return {
 			running: this.running,
 			paused: this.paused,
@@ -1227,13 +1160,6 @@ export class VibeRustSession implements VmSession {
 		if (this.destroyed) return;
 		this.destroyed = true;
 		this.generation++;
-		if (this.fb) {
-			const fb = this.fb;
-			this.fb = null;
-			await fb.destroy();
-			if (activeVmSessions.get(this.vmId) === this) activeVmSessions.delete(this.vmId);
-			return;
-		}
 		this.running = false;
 		this.paused = false;
 		this.unlockMouse();

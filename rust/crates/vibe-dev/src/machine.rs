@@ -138,6 +138,9 @@ pub struct Hw {
 	pub wake: bool,
 	/// The guest wrote SLP_EN with the soft-off sleep type.
 	pub powered_off: bool,
+	/// Optional external system BIOS ROM image, aliased at the top of the 4 GiB address space
+	/// (`0x1_0000_0000 - rom.len() .. 0x1_0000_0000`) as well as `0xE0000..0x100000`.
+	pub bios_rom: Option<Vec<u8>>,
 }
 
 impl Hw {
@@ -203,6 +206,18 @@ impl Hw {
 		true
 	}
 
+	#[inline]
+	fn read_bios_rom_top_byte(&self, a: u64) -> Option<u8> {
+		let rom = self.bios_rom.as_ref()?;
+		let top = crate::ram::HIGH_RAM_BASE;
+		let base = top.checked_sub(rom.len() as u64)?;
+		if a >= base && a < top {
+			Some(rom[(a - base) as usize])
+		} else {
+			None
+		}
+	}
+
 	fn read_byte(&mut self, a: u64) -> u8 {
 		if (0xA0000..0xC0000).contains(&a) {
 			if a < 0xB0000 && self.svga.banked_enabled() {
@@ -210,8 +225,17 @@ impl Hw {
 			}
 			return self.vga.read_mem(&self.ram, a as u32);
 		}
-		if (a as usize) < self.ram.len() {
+		if a < self.ram.len() as u64 {
 			return self.ram[a as usize];
+		}
+		if self.ram.is_chunked_range(a, 1) {
+			let mut b = [0u8; 1];
+			if self.ram.read_phys(a, &mut b) {
+				return b[0];
+			}
+		}
+		if let Some(b) = self.read_bios_rom_top_byte(a) {
+			return b;
 		}
 		if let Some((dev, off)) = self.mmio_dev(a) {
 			return self.mmio_dev_read(dev, off, 1) as u8;
@@ -240,8 +264,16 @@ impl Hw {
 			// the BIOS ROM is read-only to the guest
 			return;
 		}
-		if (a as usize) < self.ram.len() {
+		if a < self.ram.len() as u64 {
 			self.ram[a as usize] = v;
+			return;
+		}
+		if self.ram.is_chunked_range(a, 1) {
+			let _ = self.ram.write_phys(a, &[v]);
+			return;
+		}
+		if self.read_bios_rom_top_byte(a).is_some() {
+			// top-of-4G BIOS ROM alias is read-only to the guest
 			return;
 		}
 		if let Some((dev, off)) = self.mmio_dev(a) {
@@ -903,6 +935,9 @@ impl Bus for Hw {
 			buf.copy_from_slice(&self.ram[s..s + buf.len()]);
 			return true;
 		}
+		if self.ram.is_chunked_range(a, buf.len()) && self.ram.read_phys(a, buf) {
+			return true;
+		}
 		if a >= 0xA0000 && a + buf.len() as u64 <= 0xC0000 && (a >= 0xB0000 || !self.svga.banked_enabled()) {
 			self.vga.read_mem_slice(&self.ram, a as u32, buf);
 			return true;
@@ -938,6 +973,11 @@ impl Bus for Hw {
 			self.note_code_write(a, data.len());
 			return true;
 		}
+		if self.ram.is_chunked_range(a, data.len()) {
+			let _ = self.ram.write_phys(a, data);
+			self.note_code_write(a, data.len());
+			return true;
+		}
 		if a >= 0xA0000 && a + data.len() as u64 <= 0xC0000 && (a >= 0xB0000 || !self.svga.banked_enabled()) {
 			self.vga.write_mem_slice(&mut self.ram, a as u32, data);
 			return true;
@@ -966,10 +1006,25 @@ impl Bus for Hw {
 
 	fn peek(&mut self, addr: u64, buf: &mut [u8]) -> bool {
 		let a = self.a20(addr);
-		let end = a as usize + buf.len();
-		if end <= self.ram.len() && !(a < 0xC0000 && end > 0xA0000) {
-			buf.copy_from_slice(&self.ram[a as usize..end]);
+		let Some(end) = a.checked_add(buf.len() as u64) else {
+			return false;
+		};
+		if end <= self.ram.len() as u64 && !(a < 0xC0000 && end > 0xA0000) {
+			buf.copy_from_slice(&self.ram[a as usize..end as usize]);
 			return true;
+		}
+		if self.ram.is_chunked_range(a, buf.len()) {
+			return self.ram.read_phys(a, buf);
+		}
+		if let Some(rom) = self.bios_rom.as_ref() {
+			let top = crate::ram::HIGH_RAM_BASE;
+			if let Some(base) = top.checked_sub(rom.len() as u64) {
+				if a >= base && end <= top {
+					let off = (a - base) as usize;
+					buf.copy_from_slice(&rom[off..off + buf.len()]);
+					return true;
+				}
+			}
 		}
 		false
 	}
@@ -1038,35 +1093,15 @@ impl Bus for Hw {
 
 impl GuestPhysMem64 for Hw {
 	fn size(&self) -> usize {
-		self.ram.len()
+		self.ram.total_size().min(usize::MAX as u64) as usize
 	}
 
 	fn read_phys_bytes(&self, pa: u64, out: &mut [u8]) -> bool {
-		let Ok(start) = usize::try_from(pa) else {
-			return false;
-		};
-		let Some(end) = start.checked_add(out.len()) else {
-			return false;
-		};
-		if end > self.ram.len() {
-			return false;
-		}
-		out.copy_from_slice(&self.ram[start..end]);
-		true
+		self.ram.read_phys(pa, out)
 	}
 
 	fn write_phys_bytes(&mut self, pa: u64, data: &[u8]) -> bool {
-		let Ok(start) = usize::try_from(pa) else {
-			return false;
-		};
-		let Some(end) = start.checked_add(data.len()) else {
-			return false;
-		};
-		if end > self.ram.len() {
-			return false;
-		}
-		self.ram[start..end].copy_from_slice(data);
-		true
+		self.ram.write_phys(pa, data)
 	}
 
 	fn note_code_write(&mut self, pa: u64, len: usize) {
@@ -1204,6 +1239,84 @@ impl Bus for Board {
 pub struct MachineConfig {
 	/// Disks by BIOS drive number (0x00 floppy A:, 0x80 first hard disk).
 	pub disks: Vec<(u8, Disk)>,
+}
+
+/// Configuration for cold-booting a `Machine` without a VDS1 snapshot.
+pub struct ColdBootConfig {
+	/// Total guest RAM in bytes (default 64 MiB; supports >2 GiB via chunked RAM).
+	pub ram_size: u64,
+	/// Number of virtual CPUs (default 1).
+	pub cpu_count: u32,
+	/// SVGA VRAM size in bytes (default 16 MiB).
+	pub vram_size: usize,
+	/// Disks attached by BIOS drive number (0x00 floppy A:, 0x01 floppy B:,
+	/// 0x80 primary IDE master, 0x81 primary IDE slave, 0xE0 CD-ROM ISO).
+	pub disks: Vec<(u8, Disk)>,
+	/// Optional system BIOS ROM image (e.g. 64 KiB, 128 KiB, or 256 KiB SeaBIOS/Bochs BIOS).
+	/// Loaded at the top of the 1 MiB BIOS region (`0x100000 - min(len, 0x20000)`) and aliased
+	/// at the top of 4 GiB (`0x100000000 - len`). When present, the BSP resets to real-mode
+	/// `CS=0xF000, IP=0xFFF0`.
+	pub bios_rom: Option<Vec<u8>>,
+	/// Optional VGA Option ROM image, loaded at `0xC0000`.
+	pub vga_bios_rom: Option<Vec<u8>>,
+	/// Preferred boot drive when `bios_rom` is `None` (default: auto-select first attached
+	/// among 0x00, 0x80, 0xE0).
+	pub boot_drive: Option<u8>,
+	/// Optional flat RAM cap override in bytes (`0` = platform default: 2 GiB native,
+	/// 256 MiB wasm32). Bytes beyond this cap use lazy 4 MiB chunked RAM.
+	pub flat_ram_cap: usize,
+}
+
+impl Default for ColdBootConfig {
+	fn default() -> Self {
+		ColdBootConfig {
+			ram_size: 64 << 20,
+			cpu_count: 1,
+			vram_size: 16 << 20,
+			disks: Vec::new(),
+			bios_rom: None,
+			vga_bios_rom: None,
+			boot_drive: None,
+			flat_ram_cap: 0,
+		}
+	}
+}
+
+impl ColdBootConfig {
+	pub fn with_ram_size(mut self, bytes: u64) -> Self {
+		self.ram_size = bytes;
+		self
+	}
+
+	pub fn with_cpu_count(mut self, count: u32) -> Self {
+		self.cpu_count = count.max(1);
+		self
+	}
+
+	pub fn with_disk(mut self, drive: u8, disk: Disk) -> Self {
+		self.disks.push((drive, disk));
+		self
+	}
+
+	pub fn with_bios_rom(mut self, rom: Vec<u8>) -> Self {
+		self.bios_rom = Some(rom);
+		self
+	}
+
+	pub fn with_vga_bios_rom(mut self, rom: Vec<u8>) -> Self {
+		self.vga_bios_rom = Some(rom);
+		self
+	}
+
+	pub fn with_boot_drive(mut self, drive: u8) -> Self {
+		self.boot_drive = Some(drive);
+		self
+	}
+
+	pub fn with_flat_ram_cap(mut self, cap: usize) -> Self {
+		self.flat_ram_cap = cap;
+		self
+	}
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1717,7 +1830,284 @@ fn step_cpu_with_ud_guard(
 	}
 }
 
+/// Parses an El Torito boot record from a 2048-byte-sector ISO image attached as `disk`,
+/// returning `(boot_drive, init_cs, init_ip, load_phys, payload)`.
+fn try_load_el_torito(disk: &mut Disk) -> Option<(u8, u16, u16, usize, Vec<u8>)> {
+	const ISO_SECTOR: u64 = 2048;
+	if disk.size_bytes() < 18 * ISO_SECTOR {
+		return None;
+	}
+	// Boot Record Volume Descriptor sits at ISO sector 17 (LBA 68 in 512-byte sectors).
+	let mut brvd = [0u8; 2048];
+	disk.read_sectors(17 * 4, 4, &mut brvd);
+	if brvd[0] != 0x00 || &brvd[1..6] != b"CD001" || brvd[6] != 0x01 {
+		return None;
+	}
+	if &brvd[7..30] != b"EL TORITO SPECIFICATION" {
+		return None;
+	}
+	let catalog_lba = u32::from_le_bytes(brvd[0x47..0x4B].try_into().ok()?) as u64;
+	if catalog_lba * ISO_SECTOR + ISO_SECTOR > disk.size_bytes() {
+		return None;
+	}
+	let mut cat = [0u8; 2048];
+	disk.read_sectors(catalog_lba * 4, 4, &mut cat);
+	// Validation entry: header ID 0x01, key bytes 0x55 0xAA at offsets 30..32.
+	if cat[0] != 0x01 || cat[30] != 0x55 || cat[31] != 0xAA {
+		return None;
+	}
+	// Initial/Default entry at offset 32: boot indicator 0x88.
+	let entry = &cat[32..64];
+	if entry[0] != 0x88 {
+		return None;
+	}
+	let media_type = entry[1] & 0x0F;
+	let load_seg = {
+		let s = u16::from_le_bytes([entry[2], entry[3]]);
+		if s == 0 { 0x07C0 } else { s }
+	};
+	let sector_count = u16::from_le_bytes([entry[6], entry[7]]).max(1) as usize;
+	let load_rba = u32::from_le_bytes(entry[8..12].try_into().ok()?) as u64;
+	let load_phys = (load_seg as usize) << 4;
+	let (init_cs, init_ip) = if load_seg == 0x07C0 { (0x0000, 0x7C00) } else { (load_seg, 0x0000) };
+	let boot_drive = match media_type {
+		0 => 0xE0,
+		1..=3 => 0x00,
+		4 => 0x80,
+		_ => return None,
+	};
+	let byte_len = sector_count * 512;
+	let mut payload = vec![0u8; byte_len];
+	disk.read_sectors(load_rba * 4, sector_count as u32, &mut payload);
+	Some((boot_drive, init_cs, init_ip, load_phys, payload))
+}
+
+/// Loads the initial real-mode boot payload (El Torito ISO or 512-byte MBR / floppy boot sector)
+/// from `requested_drive`. Returns `(boot_drive, init_cs, init_ip, load_phys, payload)`.
+fn load_cold_boot_payload(
+	disks: &mut HashMap<u8, Disk>,
+	requested_drive: u8,
+) -> Result<(u8, u16, u16, usize, Vec<u8>), String> {
+	let disk = disks
+		.get_mut(&requested_drive)
+		.ok_or_else(|| format!("boot drive {:#04x} is not attached", requested_drive))?;
+	if requested_drive == 0xE0 {
+		disk.sector_size = 2048;
+		if let Some(el) = try_load_el_torito(disk) {
+			return Ok(el);
+		}
+	}
+	if disk.size_bytes() < 512 {
+		return Err(format!("boot disk {:#04x} is smaller than 512 bytes", requested_drive));
+	}
+	let mut sector = vec![0u8; 512];
+	disk.read_sectors(0, 1, &mut sector);
+	let has_boot_sig = sector[510] == 0x55 && sector[511] == 0xAA;
+	let total_size = disk.size_bytes();
+	// Early 160/180/320/360 KiB PC/86-DOS floppies predate the 0x55AA signature.
+	let is_legacy_floppy = requested_drive < 0x80
+		&& matches!(total_size, 163_840 | 184_320 | 327_680 | 368_640)
+		&& matches!(sector[0], 0xEB | 0xE9 | 0xFA | 0xFC | 0x31 | 0x33 | 0xB8 | 0xBC | 0xEA);
+	if !has_boot_sig && !is_legacy_floppy {
+		return Err(format!(
+			"boot sector on drive {:#04x} missing 0x55AA signature (found {:02X} {:02X})",
+			requested_drive, sector[510], sector[511]
+		));
+	}
+	let boot_drive = if requested_drive == 0xE0 { 0x80 } else { requested_drive };
+	Ok((boot_drive, 0x0000, 0x7C00, 0x7C00, sector))
+}
+
 impl Machine {
+	/// Cold-boots a fresh PC from either an external BIOS ROM (`CS=0xF000, IP=0xFFF0`) or a
+	/// bootable floppy/HDD/CD-ROM disk using the built-in HLE BIOS (`0x7C00` MBR / El Torito
+	/// loader), with no VDS1 snapshot required.
+	pub fn boot_cold(cfg: ColdBootConfig) -> Result<Machine, String> {
+		let ram_size = cfg.ram_size.max(crate::ram::MIN_RAM_SIZE);
+		let mut ram = Ram::try_zeroed_with_flat_cap(ram_size, cfg.flat_ram_cap)?;
+		let vram_size = cfg.vram_size.max(16 << 20).next_power_of_two();
+		let mut svga = Svga::new(vram_size);
+		let mut vga = Vga::new();
+		let mut chip = Chipset::new_u64(ram.total_size());
+		let pci = PciBus::new();
+		let mut bios = Bios::default();
+
+		let mut disks: HashMap<u8, Disk> = cfg.disks.into_iter().collect();
+
+		// Populate CMOS floppy drive type byte (0x10: high nibble = drive 0, low nibble = drive 1).
+		let fd0_type = disks.get(&0x00).map(|d| d.geometry.drive_type & 0x0F).unwrap_or(0);
+		let fd1_type = disks.get(&0x01).map(|d| d.geometry.drive_type & 0x0F).unwrap_or(0);
+		chip.cmos[0x10] = (fd0_type << 4) | fd1_type;
+
+		// Attach HDDs 0x80 and 0x81 to the primary ATA/IDE channel, sharing backing sectors with INT 13h.
+		let mut ide = IdeController::default();
+		for slot in 0..2u8 {
+			if let Some(d) = disks.get(&(0x80 + slot)) {
+				let read_only = d.read_only;
+				ide.attach_drive(slot as usize, Box::new(d.clone()), DriveOptions { read_only, ..Default::default() });
+			}
+		}
+
+		let cpu_count = cfg.cpu_count.max(1);
+		let mut cpu = reset_ap_cpu(0, cpu_count, None, 0);
+		cpu.sys.halted = false;
+
+		let bios_rom = if let Some(rom) = cfg.bios_rom {
+			if rom.len() < 16 {
+				return Err(format!("BIOS ROM too small ({} bytes, need at least 16)", rom.len()));
+			}
+			// Initialize VGA text mode 03h first so 0xB8000 is ready for minimal ROMs.
+			vga.set_mode(&mut ram, 0x03);
+			if let Some(vrom) = cfg.vga_bios_rom.as_ref() {
+				let vlen = vrom.len().min(0x20000);
+				ram[0xC0000..0xC0000 + vlen].copy_from_slice(&vrom[..vlen]);
+			}
+			// Map the trailing up to 128 KiB of the BIOS ROM into 0xE0000..0x100000.
+			let copy_len = rom.len().min(0x20000);
+			let src_off = rom.len() - copy_len;
+			let dst_off = 0x10_0000 - copy_len;
+			ram[dst_off..0x10_0000].copy_from_slice(&rom[src_off..]);
+
+			// Real-mode hardware reset vector: CS=0xF000 (base 0xF0000), IP=0xFFF0, IF=0.
+			cpu.seg[CS].selector = 0xF000;
+			cpu.seg[CS].base = 0xF_0000;
+			cpu.rip = 0xFFF0;
+			cpu.rflags = 0x0002;
+			cpu.update_mode();
+			cpu.sys.flush_tlb();
+			Some(rom)
+		} else {
+			// HLE BIOS cold boot: install IVT, BDA, VGA mode 03h, and ROM stubs, then load MBR/El Torito.
+			bios.install(&mut ram, &mut vga, &disks);
+			if let Some(vrom) = cfg.vga_bios_rom.as_ref() {
+				let vlen = vrom.len().min(0x20000);
+				ram[0xC0000..0xC0000 + vlen].copy_from_slice(&vrom[..vlen]);
+			}
+
+			let requested_drive = cfg
+				.boot_drive
+				.or_else(|| [0x00u8, 0x80, 0xE0].into_iter().find(|d| disks.contains_key(d)))
+				.or_else(|| disks.keys().copied().min())
+				.ok_or_else(|| "cold boot requires either a BIOS ROM or a bootable disk".to_string())?;
+
+			let (boot_drive, init_cs, init_ip, load_phys, payload) = load_cold_boot_payload(&mut disks, requested_drive)?;
+			let end = load_phys.checked_add(payload.len()).ok_or_else(|| "boot payload address overflow".to_string())?;
+			if end > ram.len() {
+				return Err(format!("boot payload ({} bytes at {:#x}) exceeds flat RAM", payload.len(), load_phys));
+			}
+			ram[load_phys..end].copy_from_slice(&payload);
+
+			cpu.seg[CS].selector = init_cs;
+			cpu.seg[CS].base = (init_cs as u64) << 4;
+			cpu.rip = init_ip as u64;
+			cpu.gpr[4] = 0x7C00; // SP
+			cpu.gpr[2] = boot_drive as u64; // DL = boot drive
+			cpu.rflags = 0x0202; // IF=1
+			cpu.update_mode();
+			cpu.sys.flush_tlb();
+			None
+		};
+
+		vga.dac_dirty = true;
+		vga.dirty = true;
+		svga.dirty = true;
+		svga.dirty_y0 = 0;
+		svga.dirty_y1 = svga.yres;
+
+		let ap_count = cpu_count.saturating_sub(1) as usize;
+		let mut ap_lapics = Vec::with_capacity(ap_count);
+		let mut ap_cpus = Vec::with_capacity(ap_count);
+		let mut ap_wait_for_sipi = Vec::with_capacity(ap_count);
+		for i in 0..ap_count {
+			let apic_id = (i + 1) as u32;
+			ap_lapics.push(LocalApic::new(apic_id));
+			ap_cpus.push(reset_ap_cpu(apic_id, cpu_count, None, 0));
+			ap_wait_for_sipi.push(true);
+		}
+		let ap_pending = vec![ApPending::default(); ap_count];
+		let lapic = LocalApic::new(0);
+		let ioapic = IoApic::new(cpu_count);
+		let mut hpet = Hpet::new();
+		hpet.read_tick_ns = Some(crate::hpet::HPET_TICK_NS);
+		let mut acpi_pm = AcpiPm::new(0.0);
+		acpi_pm.read_tick_ns = Some(280.0);
+		let hyperv = HyperV::new(Some(cpu_count as f64), Some(cpu_count as f64), true, 0.0);
+		let hv_ref_tsc = HvRefTscPage::new(DEFAULT_HV_TSC_FREQ_HZ as f64, 0);
+		let serial_mouse = SerialMouse::default();
+		let inport_mouse = InPortMouse::default();
+		let usb_tablet = UsbTablet::default();
+		let vmm_dev = VBoxVmmDev::default();
+		let dma = DualDma::new();
+		let audio = AudioHardware::new(0.0);
+
+		let mut hw = Hw {
+			ram,
+			chip,
+			vga,
+			svga,
+			pci,
+			disks,
+			unknown_ports: Default::default(),
+			reset_requested: false,
+			code_pages: Vec::new(),
+			code_writes: Vec::new(),
+			ide,
+			lapic,
+			ap_lapics,
+			active_cpu: 0,
+			ap_pending,
+			has_ap_pending: false,
+			ap_lapic_dirty: false,
+			bsp_nmi: false,
+			ioapic,
+			hpet,
+			acpi_pm,
+			hyperv,
+			hv_ref_tsc,
+			serial_mouse,
+			inport_mouse,
+			usb_tablet,
+			vmm_dev,
+			dma,
+			audio,
+			usb_frame_ns: 0,
+			kbd_watchdog_ns: 0,
+			pit2_gate: false,
+			pit2_armed: false,
+			pit2_out: false,
+			pit_warp_tsc_ns: 0,
+			irq: IrqSink::default(),
+			now_ns: 0,
+			wake: false,
+			powered_off: false,
+			bios_rom,
+		};
+		hw.service();
+		let now = Instant::now();
+		Ok(Machine {
+			cpu,
+			ap_cpus,
+			ap_wait_for_sipi,
+			board: Board {
+				hw,
+				bios,
+				win32k: Win32kHle::default(),
+				hle64: Hle64Bridge::new(),
+				display_resize: DisplayResizer::default(),
+			},
+			ud_intercept: UdInterceptor::new(),
+			unimplemented: Vec::new(),
+			pit_time: now,
+			pit_frac: 0.0,
+			start: now,
+			total_instructions: 0,
+			trace: std::env::var("VIBEBOX_TRACE").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
+			trace_irq: std::env::var_os("VIBEBOX_TRACE_IRQ").is_some(),
+			executor: None,
+			mouse_engine: MouseEngine::default(),
+		})
+	}
+
 	/// Restores a VDS1 snapshot (already brotli-decoded).
 	pub fn restore(vds: &[u8], cfg: MachineConfig) -> Result<Machine, String> {
 		Self::restore_inner(vds, None, cfg)
@@ -2016,6 +2406,7 @@ impl Machine {
 			now_ns: guest_time_ns,
 			wake: false,
 			powered_off: false,
+			bios_rom: None,
 		};
 		if hw.serial_mouse.is_mouse_attached() {
 			hw.serial_mouse.attach_bda(&mut hw.ram);
@@ -3509,5 +3900,170 @@ mod tests {
 		assert_eq!(m2.ap_cpus.len(), 1);
 		assert_eq!(m2.ap_cpus[0].gpr[0] as u32, 0x1234_5678);
 		assert_eq!(m2.board.hw.ap_lapics[0].svr, 0x1FF);
+	}
+
+	#[test]
+	fn cold_boot_mbr_executes_at_7c00_and_writes_vga_text_without_snapshot() {
+		// Synthetic 512-byte MBR boot sector (0x55 0xAA) executed purely in Rust vibe-dev:
+		//   mov ax, 0xB800; mov es, ax
+		//   mov word ptr es:[0], 0x0F56 ('V')
+		//   mov word ptr es:[2], 0x0F49 ('I')
+		//   mov word ptr es:[4], 0x0F42 ('B')
+		//   mov word ptr es:[6], 0x0F45 ('E')
+		//   mov ah, 0x02; xor bh, bh; mov dx, 0x0004; int 0x10 (set cursor to row 0, col 4)
+		//   mov ax, 0x0E21; int 0x10 (HLE BIOS teletype '!')
+		//   cli; hlt
+		let mut mbr = vec![0u8; 512];
+		let code: &[u8] = &[
+			0xB8, 0x00, 0xB8, // mov ax, 0xB800
+			0x8E, 0xC0, // mov es, ax
+			0x26, 0xC7, 0x06, 0x00, 0x00, b'V', 0x0F, // mov word es:[0], 0x0F56
+			0x26, 0xC7, 0x06, 0x02, 0x00, b'I', 0x0F, // mov word es:[2], 0x0F49
+			0x26, 0xC7, 0x06, 0x04, 0x00, b'B', 0x0F, // mov word es:[4], 0x0F42
+			0x26, 0xC7, 0x06, 0x06, 0x00, b'E', 0x0F, // mov word es:[6], 0x0F45
+			0xB4, 0x02, // mov ah, 0x02 (set cursor pos)
+			0x31, 0xDB, // xor bx, bx (page 0)
+			0xBA, 0x04, 0x00, // mov dx, 0x0004 (row 0, col 4)
+			0xCD, 0x10, // int 0x10
+			0xB8, b'!', 0x0E, // mov ax, 0x0E21 (INT 10h teletype '!')
+			0xCD, 0x10, // int 0x10
+			0xFA, // cli
+			0xF4, // hlt
+		];
+		mbr[..code.len()].copy_from_slice(code);
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+
+		let disk = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(4 << 20)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot MBR");
+
+		assert_eq!(m.cpu.seg[CS].selector, 0x0000);
+		assert_eq!(m.cpu.rip, 0x7C00);
+		assert_eq!(m.cpu.gpr[4] as u16, 0x7C00);
+		assert_eq!(m.cpu.gpr[2] as u8, 0x80);
+
+		let stats = m.run_instructions(256);
+		assert!(stats.halted, "MBR should halt cleanly");
+		assert!(stats.instructions > 0);
+
+		// Verify direct VGA text buffer writes at 0xB8000..0xB8008 plus INT 10h teletype '!' at col 4.
+		assert_eq!(
+			&m.board.hw.ram[0xB8000..0xB8008],
+			&[b'V', 0x0F, b'I', 0x0F, b'B', 0x0F, b'E', 0x0F]
+		);
+		let screen = m.text_screen();
+		assert!(screen.starts_with("VIBE!"), "unexpected text screen: {:?}", screen.lines().next());
+		assert!(
+			m.board.bios.console_output.contains('!'),
+			"expected INT 10h teletype '!' in console output, got {:?}",
+			m.board.bios.console_output
+		);
+	}
+
+	#[test]
+	fn cold_boot_bios_rom_starts_at_f000_fff0_and_loads_vga_rom() {
+		// Synthetic 64 KiB BIOS ROM mapped at 0xF0000..0x100000 and aliased at 0xFFFF0000..0x100000000.
+		let mut rom = vec![0x90u8; 64 * 1024];
+		// Reset vector at F000:FFF0 -> far jmp F000:0000.
+		rom[0xFFF0..0xFFF5].copy_from_slice(&[0xEA, 0x00, 0x00, 0x00, 0xF0]);
+		// Entry at F000:0000: write "BIOS" to VGA text buffer 0xB8000 and halt.
+		let entry: &[u8] = &[
+			0xB8, 0x00, 0xB8, // mov ax, 0xB800
+			0x8E, 0xC0, // mov es, ax
+			0x26, 0xC7, 0x06, 0x00, 0x00, b'B', 0x0A,
+			0x26, 0xC7, 0x06, 0x02, 0x00, b'I', 0x0A,
+			0x26, 0xC7, 0x06, 0x04, 0x00, b'O', 0x0A,
+			0x26, 0xC7, 0x06, 0x06, 0x00, b'S', 0x0A,
+			0xFA, // cli
+			0xF4, // hlt
+		];
+		rom[..entry.len()].copy_from_slice(entry);
+
+		// Synthetic VGA Option ROM header at 0xC0000.
+		let vga_rom = vec![0x55, 0xAA, 0x40, 0xEB, 0x00, 0xCB];
+
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(4 << 20)
+				.with_bios_rom(rom)
+				.with_vga_bios_rom(vga_rom.clone()),
+		)
+		.expect("cold boot BIOS ROM");
+
+		assert_eq!(m.cpu.seg[CS].selector, 0xF000);
+		assert_eq!(m.cpu.seg[CS].base, 0xF_0000);
+		assert_eq!(m.cpu.rip, 0xFFF0);
+		assert_eq!(&m.board.hw.ram[0xC0000..0xC0000 + vga_rom.len()], &vga_rom[..]);
+
+		// Top-of-4G alias at 0xFFFF_FFF0 exposes the same reset vector bytes.
+		let mut top_vec = [0u8; 5];
+		assert!(m.board.read(0xFFFF_FFF0, &mut top_vec));
+		assert_eq!(top_vec, [0xEA, 0x00, 0x00, 0x00, 0xF0]);
+
+		let stats = m.run_instructions(256);
+		assert!(stats.halted, "BIOS ROM should halt cleanly");
+		assert_eq!(
+			&m.board.hw.ram[0xB8000..0xB8008],
+			&[b'B', 0x0A, b'I', 0x0A, b'O', 0x0A, b'S', 0x0A]
+		);
+		assert!(m.text_screen().starts_with("BIOS"));
+	}
+
+	#[test]
+	fn cold_boot_large_chunked_ram_over_2gib_and_disk_geometry_autodetect() {
+		// 1.44 MiB floppy (0x00) with boot signature + 10 MiB HDD (0x80) on a 4 GiB machine
+		// with a 4 MiB flat cap so chunked RAM above flat and above 4 GiB are exercised cleanly.
+		let mut floppy = vec![0u8; 1_474_560];
+		floppy[0] = 0xFA; // cli
+		floppy[1] = 0xF4; // hlt
+		floppy[510] = 0x55;
+		floppy[511] = 0xAA;
+		let hdd = vec![0u8; 10 * 1024 * 1024];
+
+		let fd0 = Disk::new(Box::new(crate::disk::MemSource(floppy)), 0x00, false);
+		let hd0 = Disk::new(Box::new(crate::disk::MemSource(hdd)), 0x80, false);
+		assert_eq!(fd0.geometry.drive_type, 4); // 1.44 MiB
+		assert_eq!(fd0.geometry.sectors_per_track, 18);
+		assert_eq!(hd0.geometry.sectors_per_track, 63);
+
+		let four_gib = 4u64 << 30;
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(four_gib)
+				.with_flat_ram_cap(4 << 20)
+				.with_disk(0x00, fd0)
+				.with_disk(0x80, hd0),
+		)
+		.expect("cold boot 4 GiB");
+
+		assert_eq!(m.board.hw.ram.total_size(), four_gib);
+		assert_eq!(m.board.hw.ram.len(), 4 << 20);
+		assert_eq!(m.board.hw.chip.cmos[0x10], 0x40); // floppy A = 1.44M
+		// High RAM above 4 GiB = 4 GiB - 3.5 GiB = 512 MiB = 8192 * 64 KiB blocks (0x002000).
+		let high_blocks = (m.board.hw.chip.cmos[0x5B] as u32)
+			| ((m.board.hw.chip.cmos[0x5C] as u32) << 8)
+			| ((m.board.hw.chip.cmos[0x5D] as u32) << 16);
+		assert_eq!(high_blocks, (512 << 20) / 65536);
+
+		// Bus read/write above 2 GiB (0x9000_0000) and above 4 GiB (0x1_0000_1000).
+		let pat = [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0];
+		assert!(m.board.write(0x9000_0000, &pat));
+		assert!(m.board.write(0x1_0000_1000, &pat));
+		let mut out1 = [0u8; 8];
+		let mut out2 = [0u8; 8];
+		assert!(m.board.read(0x9000_0000, &mut out1));
+		assert!(m.board.read(0x1_0000_1000, &mut out2));
+		assert_eq!(out1, pat);
+		assert_eq!(out2, pat);
+		assert_eq!(m.board.hw.ram.allocated_chunk_count(), 2);
+
+		// Execute the floppy boot sector.
+		let stats = m.run_instructions(16);
+		assert!(stats.halted);
 	}
 }

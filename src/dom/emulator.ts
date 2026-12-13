@@ -2,10 +2,36 @@ import type { BrowserHost, DesktopAPI, DesktopWindow } from './types';
 import './vibebox/vibebox.css';
 import { openVibeBoxManager } from './vibebox/manager';
 import { vibeBoxStore } from './vibebox/model';
+import type { VmConfig } from './vibebox/model';
 import { focusVmRuntime, launchVmRuntime } from './vibebox/runtime';
 import { openVmSettings } from './vibebox/settings';
 import { launchStandaloneVibeDos } from './vibebox/qemuWindow';
 import type { StandaloneEngine } from './vibebox/qemuWindow';
+
+const LEGACY_PROFILE_PREFIX_RE = /^(?:v86|vibedos-ts|vibedos-rust|vibedos-native)-(.+)$/i;
+
+function resolveRustVmProfile(profile?: string): VmConfig | undefined {
+	const requested = profile?.trim();
+	if (!requested) return undefined;
+	const direct = vibeBoxStore.resolveVm(requested);
+	if (direct) return direct;
+	const legacyMatch = LEGACY_PROFILE_PREFIX_RE.exec(requested);
+	if (!legacyMatch) return undefined;
+	const rest = legacyMatch[1].trim();
+	if (!rest) return undefined;
+	return vibeBoxStore.resolveVm(`vibedos-${rest}`) ?? vibeBoxStore.resolveVm(rest);
+}
+
+function ensureRustVmInStore(vm: VmConfig): VmConfig {
+	const existing = vibeBoxStore.getVm(vm.id);
+	if (!existing || existing.engine !== 'vibedos' || existing.vibeDosEngine === 'ts') {
+		const normalized: VmConfig = { ...vm, engine: 'vibedos' };
+		delete normalized.vibeDosEngine;
+		vibeBoxStore.upsertVm(normalized);
+		return vibeBoxStore.getVm(normalized.id) ?? normalized;
+	}
+	return existing;
+}
 
 let emulatorHost: BrowserHost | null = null;
 
@@ -35,17 +61,16 @@ export function launchStandaloneEmulator(
 	_engine: StandaloneEngine = 'vibedos',
 	profile?: string
 ): void {
-	launchStandaloneVibeDos(api, profile);
+	const matched = resolveRustVmProfile(profile);
+	if (matched) ensureRustVmInStore(matched);
+	launchStandaloneVibeDos(api, matched?.presetKey ?? matched?.id ?? profile);
 }
 
 export function launchEmulator(api: DesktopAPI, profile?: string): void {
-	const requested = profile?.trim();
-	const matched = requested ? vibeBoxStore.resolveVm(requested) : undefined;
-	if (matched && !vibeBoxStore.getVm(matched.id)) {
-		vibeBoxStore.upsertVm(matched);
-	}
+	const matched = resolveRustVmProfile(profile);
+	const resolved = matched ? ensureRustVmInStore(matched) : undefined;
 	openVibeBoxManager(api, {
-		...(matched ? { selectVmId: matched.id, autoStartVmId: matched.id } : {}),
+		...(resolved ? { selectVmId: resolved.id, autoStartVmId: resolved.id } : {}),
 		startVm,
 		showVm: focusVmRuntime,
 	});

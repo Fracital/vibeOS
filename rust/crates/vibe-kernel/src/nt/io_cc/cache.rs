@@ -599,6 +599,86 @@ impl CacheManager {
 		}
 		Ok(report)
 	}
+
+	/// Purges cached VACBs for `file_id` (`CcPurgeCacheSection`).
+	///
+	/// If `file_offset` is `None`, all cached views for `file_id` are targeted.
+	/// If `file_offset` is `Some(offset)` and `length == 0`, views from `offset` to EOF are
+	/// targeted. Otherwise views overlapping `[offset, offset + length)` are targeted.
+	///
+	/// Returns `Ok(false)` without removing any view if any targeted VACB is currently pinned.
+	/// Returns `Ok(true)` if no cache map exists or all targeted VACBs were purged.
+	pub fn cc_purge_cache_section(
+		&mut self,
+		file_id: u64,
+		file_offset: Option<u64>,
+		length: usize,
+		uninitialize_cache_maps: bool,
+	) -> Result<bool, u32> {
+		let Some(map) = self.shared_maps.get(&file_id) else {
+			return Ok(true);
+		};
+
+		let target_views: Vec<(u64, u64)> = match file_offset {
+			None => map.vacb_indices.iter().map(|(&v, &id)| (v, id)).collect(),
+			Some(offset) => {
+				let start_view = offset / VACB_MAPPING_GRANULARITY_U64;
+				if length == 0 {
+					map.vacb_indices
+						.range(start_view..)
+						.map(|(&v, &id)| (v, id))
+						.collect()
+				} else {
+					let end_view = offset
+						.saturating_add(length as u64 - 1)
+						/ VACB_MAPPING_GRANULARITY_U64;
+					map.vacb_indices
+						.range(start_view..=end_view)
+						.map(|(&v, &id)| (v, id))
+						.collect()
+				}
+			}
+		};
+
+		// NT refuses to purge if any targeted view is pinned.
+		for &(_, vacb_id) in &target_views {
+			if self.vacbs.get(&vacb_id).is_some_and(|v| v.pin_count > 0) {
+				return Ok(false);
+			}
+		}
+
+		if let Some(map) = self.shared_maps.get_mut(&file_id) {
+			for &(view_index, vacb_id) in &target_views {
+				map.vacb_indices.remove(&view_index);
+				self.vacbs.remove(&vacb_id);
+			}
+			let empty = map.vacb_indices.is_empty();
+			if uninitialize_cache_maps && empty {
+				self.shared_maps.remove(&file_id);
+			}
+		}
+
+		Ok(true)
+	}
+
+	/// Number of VACBs currently marked dirty and awaiting flush or lazy-writer writeback.
+	pub fn dirty_vacb_count(&self) -> usize {
+		self.vacbs.values().filter(|v| v.dirty).count()
+	}
+
+	/// Number of dirty 4 KiB pages across all cached VACBs for lazy-writer throttling.
+	pub fn dirty_page_count(&self) -> usize {
+		const PAGE_SIZE: usize = 4096;
+		self.vacbs
+			.values()
+			.filter(|v| v.dirty && v.dirty_start < v.dirty_end)
+			.map(|v| {
+				let first_page = v.dirty_start / PAGE_SIZE;
+				let last_page = (v.dirty_end - 1) / PAGE_SIZE;
+				(last_page - first_page) + 1
+			})
+			.sum()
+	}
 }
 
 pub fn cc_status_ok() -> u32 {

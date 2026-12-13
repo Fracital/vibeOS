@@ -72,9 +72,12 @@ export type RustWorkerEvent =
 	// frame = vibe_get_framebuffer (one full RGBA frame, the path before the tile display) + copy
 	| { type: 'bench'; width: number; height: number; tiles: number; tileMs: number; frameMs: number; threads: number }
 	// the guest's cursor: a system cursor by name from public/vibedos-boot/cursors-<set> (name null for
-	// an application cursor), or a Win16/9x cursor image read from guest memory (rgba null: none known)
+	// an application cursor), a Win16/9x cursor image read from guest memory (rgba null: none known),
+	// or cursorGuestOwned when the guest paints an unsuppressed software cursor into VGA/SVGA VRAM
+	// and the host DOM cursor must hide (`cursor: none`) to prevent double cursors.
 	| { type: 'cursorShape'; set: string; name: string | null; hidden: boolean }
 	| { type: 'cursorImage'; id: number; width: number; height: number; hotX: number; hotY: number; rgba: Uint8Array | null }
+	| { type: 'cursorGuestOwned'; active: boolean }
 	// true while the guest has an active unpaused SB16 ADC DMA recording transfer
 	| { type: 'micDemand'; active: boolean }
 	| { type: 'error'; message: string; panic: string };

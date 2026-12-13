@@ -75,6 +75,8 @@ export class RustCursor {
 	private current: CursorBitmap | null = null;
 	private hidden = false;
 	private known = false;
+	private guestDrawsCursor = false;
+	private readonly target: () => HTMLElement | null;
 	private readonly fallback: CursorBitmap | null;
 	private readonly images = new Map<string, string>();
 	private readonly css = new Map<string, string | null>();
@@ -82,13 +84,33 @@ export class RustCursor {
 	private scale = 1;
 
 	// `windows`: the guest is a Windows that draws an arrow (DOS keeps the browser's own pointer
-	// until the guest's cursor is known); `aero`: Windows 7 or later
+	// until the guest's cursor is known); `aero`: Windows 7 or later; `guestDrawsCursor`: the
+	// guest draws an unsuppressed software cursor directly into VGA/SVGA VRAM, so the host DOM
+	// cursor must stay `none` to avoid double cursors.
 	constructor(
-		private readonly target: () => HTMLElement | null,
+		target: () => HTMLElement | null,
 		windows: boolean,
-		aero: boolean
+		aero: boolean,
+		guestDrawsCursor = false
 	) {
-		this.fallback = windows ? (aero ? AERO_ARROW : CLASSIC_ARROW) : null;
+		this.target = target;
+		this.guestDrawsCursor = Boolean(guestDrawsCursor);
+		this.fallback = windows && !this.guestDrawsCursor ? (aero ? AERO_ARROW : CLASSIC_ARROW) : null;
+	}
+
+	setGuestDrawsCursor(active: boolean): void {
+		const next = Boolean(active);
+		if (this.guestDrawsCursor === next) return;
+		this.guestDrawsCursor = next;
+		this.apply();
+	}
+
+	isGuestDrawsCursor(): boolean {
+		return this.guestDrawsCursor;
+	}
+
+	refresh(): void {
+		this.apply();
 	}
 
 	// CSS pixels per guest pixel
@@ -144,6 +166,7 @@ export class RustCursor {
 
 	// which cursor is on screen, for tests: 'none', 'default', or the image URL
 	describe(): string {
+		if (this.guestDrawsCursor) return 'none';
 		if (this.hidden && this.known) return 'none';
 		return (this.current ?? this.fallback)?.url ?? 'default';
 	}
@@ -153,15 +176,23 @@ export class RustCursor {
 	}
 
 	private setElementCursor(el: HTMLElement, value: string): void {
-		// Use inline !important so stylesheet rules like `.vibebox-screen * { cursor: inherit !important }`
-		// cannot override the guest cursor or `cursor: none` on the VM canvas.
+		// Use inline !important on the canvas and enclosing VM viewport containers so
+		// stylesheet rules or 1px bottom letterbox gaps never revert to the host vibeOS cursor.
 		el.style.setProperty('cursor', value, 'important');
+		if (typeof el.closest === 'function') {
+			const screen = el.closest<HTMLElement>('.vibebox-screen');
+			if (screen) screen.style.setProperty('cursor', value, 'important');
+			const viewport = el.closest<HTMLElement>('.vibebox-viewport');
+			if (viewport) viewport.style.setProperty('cursor', value, 'important');
+			const central = el.closest<HTMLElement>('.vibebox-runtime-central');
+			if (central) central.style.setProperty('cursor', value, 'important');
+		}
 	}
 
 	private apply(): void {
 		const el = this.target();
 		if (!el) return;
-		if (this.hidden && this.known) {
+		if (this.guestDrawsCursor || (this.hidden && this.known)) {
 			this.setElementCursor(el, 'none');
 			return;
 		}

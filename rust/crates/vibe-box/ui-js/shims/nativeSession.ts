@@ -3,15 +3,15 @@
 // guest frame reaches the runtime window's .vibebox-canvas as a vibeNative Surface, so no pixel
 // passes through JS; keys and pointer go out as host calls, status comes back as 'vm' messages.
 //
-// Both engines of the binary sit behind it: 'rust' (vibe-dev on vibe-cpu with vibe-jit) and 'ts'
-// (the TypeScript engine of src/dos in a V8 isolate of its own), and Machine > Engine hands a
-// running guest from one to the other without a restart.
+// All three engines of the binary sit behind it: 'native' (100% Rust native Windows engine),
+// 'rust' (vibe-dev on vibe-cpu with vibe-jit), and 'ts' (the TypeScript engine of src/dos in a
+// V8 isolate of its own), and Machine > Engine switches a running guest between them.
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from '../../../../../src/dom/vibebox/session';
 import { vibeBoxStore, type VmConfig, type VmStorageSlot } from '../../../../../src/dom/vibebox/model';
 import { VmKeyboardTracker, isEditableOrMenuTarget } from '../../../../../src/dom/vibebox/keyboardShortcuts';
 import { host, native, on } from './vn';
 
-type NativeEngine = 'rust' | 'ts';
+export type NativeEngine = 'native' | 'rust' | 'ts';
 
 interface VmEvent {
 	vmId: string;
@@ -113,6 +113,7 @@ export class NativeVmSession implements VmSession {
 	}
 
 	private engineLabel(): string {
+		if (this.nativeEngine === 'native') return 'vibeDOS Native (100% Rust)';
 		return this.nativeEngine === 'rust' ? 'vibeDOS RS' : 'vibeDOS (TypeScript in V8)';
 	}
 
@@ -170,6 +171,12 @@ export class NativeVmSession implements VmSession {
 			if (codes.length > 0 && this.running && !this.paused) {
 				host('vm.keys', { vmId: this.vmId, codes });
 			}
+			if (this.buttons !== 0) {
+				this.buttons = 0;
+				if (this.running && !this.paused) {
+					host('vm.mouse', { vmId: this.vmId, x: 0, y: 0, buttons: 0 });
+				}
+			}
 		};
 		const guestXY = (ev: MouseEvent): { x: number; y: number } | null => {
 			if (!this.canvas) return null;
@@ -186,18 +193,21 @@ export class NativeVmSession implements VmSession {
 			if (p) host('vm.mouse', { vmId: this.vmId, x: p.x, y: p.y, buttons: this.buttons });
 		};
 		const onMove = (ev: MouseEvent): void => {
+			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
 			if (live()) sendMouse(ev);
 		};
 		const onDown = (ev: MouseEvent): void => {
 			if (!live()) return;
-			this.buttons |= bit(ev.button);
+			const base = typeof ev.buttons === 'number' ? ev.buttons & 7 : this.buttons;
+			this.buttons = base | bit(ev.button);
 			container.focus({ preventScroll: true });
 			sendMouse(ev);
 			ev.preventDefault();
 		};
 		const onUp = (ev: MouseEvent): void => {
+			const base = typeof ev.buttons === 'number' ? ev.buttons & 7 : this.buttons;
+			this.buttons = base & ~bit(ev.button);
 			if (!live()) return;
-			this.buttons &= ~bit(ev.button);
 			sendMouse(ev);
 		};
 		const onWheel = (ev: WheelEvent): void => {

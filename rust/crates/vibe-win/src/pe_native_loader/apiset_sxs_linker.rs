@@ -5,9 +5,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use super::apiset_schema_v6::{
+    API_SET_SCHEMA_VERSION, schema_v6_host_exception, schema_v6_lookup, schema_v6_table,
+};
 use super::pe_ne_parser::{
     ExecutableImage, ImportLookup, MappedImage, NeImage, ParseError, PeFormat, PeImage,
     apply_relocations, map_image, parse_executable,
+};
+use super::tls_seh_runtime::{
+    ExceptionContext, ExceptionDispatchResult, ExceptionRecord, FunctionEntryLookup, SehRuntime,
+    TlsRuntime,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +158,14 @@ impl ApiSetResolver {
         self.resolve_with_parent(virtual_dll, None)
     }
 
+    pub fn schema_version(&self) -> u32 {
+        API_SET_SCHEMA_VERSION
+    }
+
+    pub fn builtin_contract_count(&self) -> usize {
+        schema_v6_table().len()
+    }
+
     pub fn resolve_with_parent(
         &self,
         virtual_dll: &str,
@@ -163,8 +178,11 @@ impl ApiSetResolver {
 
         if let Some(parent) = parent_dll {
             let p_norm = normalize_dll_name(parent);
-            if let Some(host) = self.host_exceptions.get(&(stem.clone(), p_norm)) {
+            if let Some(host) = self.host_exceptions.get(&(stem.clone(), p_norm.clone())) {
                 return Some(host.clone());
+            }
+            if let Some(host) = schema_v6_host_exception(&stem, &p_norm) {
+                return Some(host.to_string());
             }
         }
 
@@ -178,139 +196,11 @@ impl ApiSetResolver {
             }
         }
 
-        Self::builtin_schema_v6_lookup(&stem).map(str::to_string)
+        schema_v6_lookup(&stem).map(str::to_string)
     }
 
     pub fn resolve_or_self(&self, dll: &str) -> String {
         self.resolve(dll).unwrap_or_else(|| normalize_dll_name(dll))
-    }
-
-    fn builtin_schema_v6_lookup(stem: &str) -> Option<&'static str> {
-        // 1. Universal CRT (api-ms-win-crt-*)
-        if stem.starts_with("api-ms-win-crt-") {
-            return Some("ucrtbase.dll");
-        }
-
-        // 2. Core OS API-Sets (api-ms-win-core-*)
-        if let Some(rest) = stem.strip_prefix("api-ms-win-core-") {
-            // COM / WinRT core sets -> combase.dll
-            if rest.starts_with("com")
-                || rest.starts_with("winrt")
-                || rest.starts_with("marshal")
-            {
-                return Some("combase.dll");
-            }
-            // RTL / XState / NT support -> ntdll.dll
-            if rest.starts_with("rtlsupport")
-                || rest.starts_with("xstate")
-                || rest.starts_with("ntdll")
-            {
-                return Some("ntdll.dll");
-            }
-            // Shell / URL / SHLWAPI core sets -> shcore.dll
-            if rest.starts_with("shlwapi") || rest.starts_with("url") {
-                return Some("shcore.dll");
-            }
-            // Kernel32-only legacy / side-by-side / toolhelp sets -> kernel32.dll
-            if rest.starts_with("kernel32-legacy")
-                || rest.starts_with("kernel32-private")
-                || rest.starts_with("sidebyside")
-                || rest.starts_with("toolhelp")
-                || rest.starts_with("atoms")
-                || rest.starts_with("privateprofile")
-                || rest.starts_with("perfcounters")
-            {
-                return Some("kernel32.dll");
-            }
-            // Delayload / registry / memory / heap / file / synch / processthreads /
-            // libraryloader / sysinfo / localization / handle / errorhandling /
-            // debug / datetime / profile / string / console / fibers / namedpipe /
-            // io / interlocked / util / timezone / realtime / threadpool / wow64 /
-            // path / psapi / version / processenvironment / job / namespace / etc.
-            return Some("kernelbase.dll");
-        }
-
-        // 3. Security API-Sets (api-ms-win-security-*)
-        if let Some(rest) = stem.strip_prefix("api-ms-win-security-") {
-            if rest.starts_with("base") || rest.starts_with("appcontainer") {
-                return Some("kernelbase.dll");
-            }
-            if rest.starts_with("sddl")
-                || rest.starts_with("lsalookup")
-                || rest.starts_with("lsapolicy")
-                || rest.starts_with("capability")
-            {
-                return Some("sechost.dll");
-            }
-            return Some("advapi32.dll");
-        }
-
-        // 4. Service & Eventing API-Sets
-        if stem.starts_with("api-ms-win-service-") || stem.starts_with("api-ms-win-eventing-") {
-            return Some("sechost.dll");
-        }
-
-        // 5. SHCore & Shell API-Sets
-        if stem.starts_with("api-ms-win-shcore-") {
-            return Some("shcore.dll");
-        }
-        if stem.starts_with("api-ms-win-shell-") {
-            return Some("shell32.dll");
-        }
-
-        // 6. GDI / User / Devices / Downlevel
-        if stem.starts_with("api-ms-win-gdi-") {
-            return Some("gdi32.dll");
-        }
-        if stem.starts_with("api-ms-win-ntuser-") {
-            return Some("user32.dll");
-        }
-        if stem.starts_with("api-ms-win-downlevel-kernel32") {
-            return Some("kernelbase.dll");
-        }
-        if stem.starts_with("api-ms-win-downlevel-advapi32") {
-            return Some("advapi32.dll");
-        }
-        if stem.starts_with("api-ms-win-downlevel-user32") {
-            return Some("user32.dll");
-        }
-        if stem.starts_with("api-ms-win-downlevel-shlwapi") {
-            return Some("shcore.dll");
-        }
-        if stem.starts_with("api-ms-win-downlevel-ole32") {
-            return Some("combase.dll");
-        }
-
-        // 7. Extension API-Sets (ext-ms-win-*)
-        if stem.starts_with("ext-ms-win-ntuser-") || stem.starts_with("ext-ms-win-user-") {
-            return Some("user32.dll");
-        }
-        if stem.starts_with("ext-ms-win-gdi-") {
-            return Some("gdi32.dll");
-        }
-        if stem.starts_with("ext-ms-win-advapi32-") || stem.starts_with("ext-ms-win-security-") {
-            return Some("advapi32.dll");
-        }
-        if stem.starts_with("ext-ms-win-shell-") {
-            return Some("shell32.dll");
-        }
-        if stem.starts_with("ext-ms-win-com-") || stem.starts_with("ext-ms-win-ole32-") {
-            return Some("combase.dll");
-        }
-        if stem.starts_with("ext-ms-win-kernel32-") {
-            return Some("kernel32.dll");
-        }
-        if stem.starts_with("ext-ms-win-ntdll-") {
-            return Some("ntdll.dll");
-        }
-        if stem.starts_with("ext-ms-win-sechost-") {
-            return Some("sechost.dll");
-        }
-        if stem.starts_with("ext-ms-win-shcore-") {
-            return Some("shcore.dll");
-        }
-
-        None
     }
 }
 
@@ -398,6 +288,7 @@ impl ActCtxManager {
     }
 
     pub fn parse_manifest_xml(xml: &str) -> ParsedManifest {
+        let xml = xml.strip_prefix('\u{FEFF}').unwrap_or(xml);
         let mut identity: Option<AssemblyIdentity> = None;
         let mut dependencies: Vec<AssemblyIdentity> = Vec::new();
         let mut dpi_awareness = DpiAwareness::Unaware;
@@ -416,6 +307,14 @@ impl ActCtxManager {
                 break;
             };
             let tag_start = idx + lt_rel;
+            if xml[tag_start..].starts_with("<!--") {
+                if let Some(end_rel) = xml[tag_start + 4..].find("-->") {
+                    idx = tag_start + 4 + end_rel + 3;
+                    continue;
+                } else {
+                    break;
+                }
+            }
             let Some(gt_rel) = xml[tag_start..].find('>') else {
                 break;
             };
@@ -752,14 +651,43 @@ pub struct LoadedModule {
     pub kind: LoadedModuleKind,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelayLoadNotify {
+    StartProcessing,
+    PreLoadLibrary,
+    PreGetProcAddress,
+    EndProcessing,
+    Unloaded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelayLoadEvent {
+    pub caller_module: String,
+    pub target_dll: String,
+    pub iat_rva: u32,
+    pub notify: DelayLoadNotify,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedExport {
+    pub final_module: String,
+    pub final_symbol: Option<String>,
+    pub final_ordinal: Option<u16>,
+    pub address: u64,
+    pub forwarder_chain: Vec<String>,
+}
+
 pub struct NativeModuleLinker {
     pub apiset: ApiSetResolver,
     pub actctx: ActCtxManager,
+    pub tls: TlsRuntime,
+    pub seh: SehRuntime,
     image_store: BTreeMap<String, Vec<u8>>,
     modules_by_name: BTreeMap<String, LoadedModule>,
     handle_to_name: BTreeMap<u64, String>,
     loading_stack: Vec<String>,
     dll_main_events: Vec<DllMainEvent>,
+    delay_load_events: Vec<DelayLoadEvent>,
     next_host_handle: u64,
     next_pe32_base: u64,
     next_pe64_base: u64,
@@ -777,16 +705,32 @@ impl NativeModuleLinker {
         Self {
             apiset: ApiSetResolver::new(),
             actctx: ActCtxManager::new(),
+            tls: TlsRuntime::new(),
+            seh: SehRuntime::new(),
             image_store: BTreeMap::new(),
             modules_by_name: BTreeMap::new(),
             handle_to_name: BTreeMap::new(),
             loading_stack: Vec::new(),
             dll_main_events: Vec::new(),
+            delay_load_events: Vec::new(),
             next_host_handle: 0x7FF0_0000_0000,
             next_pe32_base: 0x1000_0000,
             next_pe64_base: 0x0000_0001_4000_0000,
             next_ne_handle: 0x0001_0000,
         }
+    }
+
+    /// Creates a `NativeModuleLinker` pre-populated with standard `vibe-win` host DLLs,
+    /// forwarded exports (`KERNEL32.HeapAlloc -> NTDLL.RtlAllocateHeap`, etc.), and
+    /// classic ordinal-to-name export tables (`ws2_32.dll`, `comctl32.dll`, `oleaut32.dll`).
+    pub fn with_vibe_win_defaults() -> Self {
+        let mut linker = Self::new();
+        linker.register_default_vibe_win_dlls();
+        linker
+    }
+
+    pub fn delay_load_log(&self) -> &[DelayLoadEvent] {
+        &self.delay_load_events
     }
 
     pub fn register_image(&mut self, name: &str, bytes: Vec<u8>) {
@@ -1066,16 +1010,27 @@ impl NativeModuleLinker {
             return Err(err);
         }
 
-        // Phase 2: Write bound addresses into the module's IAT and record DllMain
-        if let Some(module) = self.modules_by_name.get_mut(&name) {
+        // Phase 2: Write bound addresses into the module's IAT, run TLS callbacks, and record DllMain
+        let tls_dir_opt = if let Some(module) = self.modules_by_name.get_mut(&name) {
             module.dependencies = dep_names;
+            let mut tls_out = None;
             if let LoadedModuleKind::Pe(pe_mod) = &mut module.kind {
                 for (iat_rva, target_va) in iat_patches {
                     pe_mod.mapped.write_pointer_at_rva(iat_rva, target_va)?;
                 }
+                if let Some(tls_dir) = pe_mod.pe.tls.clone() {
+                    let _ = self
+                        .tls
+                        .register_pe_tls(&name, handle, &tls_dir, &mut pe_mod.mapped);
+                    tls_out = Some(tls_dir);
+                }
             }
             module.dll_main_attached = true;
-        }
+            tls_out
+        } else {
+            None
+        };
+        let _ = tls_dir_opt;
 
         self.dll_main_events.push(DllMainEvent {
             module_name: name,
@@ -1260,6 +1215,7 @@ impl NativeModuleLinker {
         };
 
         if should_unload {
+            self.tls.unregister_pe_tls(handle);
             self.dll_main_events.push(DllMainEvent {
                 module_name: mod_name.clone(),
                 handle,
@@ -1355,5 +1311,765 @@ impl NativeModuleLinker {
         }
 
         Ok(proc_addr)
+    }
+
+    /// `__delayLoadHelper2`: MSVC / Windows on-demand delay-load helper.
+    /// Given `caller_handle` and the RVA of the delay-load IAT slot being invoked,
+    /// locates the matching `DelayImportDescriptor` and `ImportEntry`, checks if the
+    /// target DLL handle is already cached at `module_handle_rva`, lazily loads it
+    /// via `LdrLoadDll` if needed, resolves the procedure via `LdrGetProcedureAddress`,
+    /// patches the delay IAT slot, and records `DelayLoadEvent` notifications.
+    pub fn delay_load_helper2(
+        &mut self,
+        caller_handle: u64,
+        iat_entry_rva: u32,
+    ) -> Result<u64, LinkError> {
+        let caller_name = self
+            .handle_to_name
+            .get(&caller_handle)
+            .cloned()
+            .ok_or(LinkError::InvalidHandle(caller_handle))?;
+
+        let (dll_name, module_handle_rva, cached_handle, entry_lookup) = {
+            let caller = self
+                .modules_by_name
+                .get(&caller_name)
+                .ok_or(LinkError::InvalidHandle(caller_handle))?;
+            let LoadedModuleKind::Pe(pe_mod) = &caller.kind else {
+                return Err(LinkError::DelayImportNotFound {
+                    module: caller_name,
+                    dll: format!("iat_rva:0x{iat_entry_rva:X}"),
+                });
+            };
+            let mut found = None;
+            for desc in &pe_mod.pe.delay_imports {
+                if let Some(entry) = desc.entries.iter().find(|e| e.iat_rva == iat_entry_rva) {
+                    let cached = if desc.module_handle_rva != 0 {
+                        pe_mod
+                            .mapped
+                            .read_pointer_at_rva(desc.module_handle_rva)
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    found = Some((
+                        desc.dll_name.clone(),
+                        desc.module_handle_rva,
+                        cached,
+                        entry.lookup.clone(),
+                    ));
+                    break;
+                }
+            }
+            found.ok_or_else(|| LinkError::DelayImportNotFound {
+                module: caller_name.clone(),
+                dll: format!("iat_rva:0x{iat_entry_rva:X}"),
+            })?
+        };
+
+        self.delay_load_events.push(DelayLoadEvent {
+            caller_module: caller_name.clone(),
+            target_dll: dll_name.clone(),
+            iat_rva: iat_entry_rva,
+            notify: DelayLoadNotify::StartProcessing,
+        });
+
+        let target_handle = if cached_handle != 0 && self.handle_to_name.contains_key(&cached_handle)
+        {
+            cached_handle
+        } else {
+            self.delay_load_events.push(DelayLoadEvent {
+                caller_module: caller_name.clone(),
+                target_dll: dll_name.clone(),
+                iat_rva: iat_entry_rva,
+                notify: DelayLoadNotify::PreLoadLibrary,
+            });
+            let h = self.ldr_load_dll_internal(&dll_name, Some(&caller_name))?;
+            if module_handle_rva != 0 {
+                if let Some(LoadedModule {
+                    kind: LoadedModuleKind::Pe(pe_mod),
+                    ..
+                }) = self.modules_by_name.get_mut(&caller_name)
+                {
+                    let _ = pe_mod.mapped.write_pointer_at_rva(module_handle_rva, h);
+                }
+            }
+            h
+        };
+
+        self.delay_load_events.push(DelayLoadEvent {
+            caller_module: caller_name.clone(),
+            target_dll: dll_name.clone(),
+            iat_rva: iat_entry_rva,
+            notify: DelayLoadNotify::PreGetProcAddress,
+        });
+
+        let lookup = match &entry_lookup {
+            ImportLookup::ByName { name, .. } => ProcLookup::ByName(name),
+            ImportLookup::ByOrdinal(ord) => ProcLookup::ByOrdinal(*ord),
+        };
+        let proc_addr = self.ldr_get_procedure_address(target_handle, lookup)?;
+
+        if let Some(LoadedModule {
+            kind: LoadedModuleKind::Pe(pe_mod),
+            ..
+        }) = self.modules_by_name.get_mut(&caller_name)
+        {
+            pe_mod.mapped.write_pointer_at_rva(iat_entry_rva, proc_addr)?;
+        }
+
+        self.delay_load_events.push(DelayLoadEvent {
+            caller_module: caller_name,
+            target_dll: dll_name,
+            iat_rva: iat_entry_rva,
+            notify: DelayLoadNotify::EndProcessing,
+        });
+
+        Ok(proc_addr)
+    }
+
+    /// `__FUnloadDelayLoadedDLL2`: restores the caller's delay-load IAT from
+    /// `unload_iat_rva` (if present, else zeros the slots), clears `module_handle_rva`,
+    /// and calls `LdrUnloadDll` on the cached handle.
+    pub fn unload_delay_loaded_dll(
+        &mut self,
+        caller_handle: u64,
+        dll_name: &str,
+    ) -> Result<bool, LinkError> {
+        let caller_name = self
+            .handle_to_name
+            .get(&caller_handle)
+            .cloned()
+            .ok_or(LinkError::InvalidHandle(caller_handle))?;
+
+        let target_norm = normalize_dll_name(dll_name);
+        let (cached_handle, desc_iat_rva) = {
+            let caller = self
+                .modules_by_name
+                .get_mut(&caller_name)
+                .ok_or(LinkError::InvalidHandle(caller_handle))?;
+            let LoadedModuleKind::Pe(pe_mod) = &mut caller.kind else {
+                return Err(LinkError::DelayImportNotFound {
+                    module: caller_name,
+                    dll: dll_name.to_string(),
+                });
+            };
+            let desc = pe_mod
+                .pe
+                .delay_imports
+                .iter()
+                .find(|d| normalize_dll_name(&d.dll_name) == target_norm)
+                .ok_or_else(|| LinkError::DelayImportNotFound {
+                    module: caller_name.clone(),
+                    dll: dll_name.to_string(),
+                })?;
+
+            let cached = if desc.module_handle_rva != 0 {
+                pe_mod
+                    .mapped
+                    .read_pointer_at_rva(desc.module_handle_rva)
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+
+            let step: u32 = match pe_mod.mapped.format {
+                PeFormat::Pe32 => 4,
+                PeFormat::Pe32Plus => 8,
+            };
+            for (idx, entry) in desc.entries.iter().enumerate() {
+                let restored = if desc.unload_iat_rva != 0 {
+                    pe_mod
+                        .mapped
+                        .read_pointer_at_rva(desc.unload_iat_rva.saturating_add((idx as u32) * step))
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                let _ = pe_mod.mapped.write_pointer_at_rva(entry.iat_rva, restored);
+            }
+            if desc.module_handle_rva != 0 {
+                let _ = pe_mod
+                    .mapped
+                    .write_pointer_at_rva(desc.module_handle_rva, 0);
+            }
+            (cached, desc.iat_rva)
+        };
+
+        self.delay_load_events.push(DelayLoadEvent {
+            caller_module: caller_name,
+            target_dll: dll_name.to_string(),
+            iat_rva: desc_iat_rva,
+            notify: DelayLoadNotify::Unloaded,
+        });
+
+        if cached_handle != 0 && self.handle_to_name.contains_key(&cached_handle) {
+            return self.ldr_unload_dll(cached_handle);
+        }
+        Ok(false)
+    }
+
+    /// Notifies all loaded modules and TLS callbacks of a new thread (`DLL_THREAD_ATTACH`).
+    pub fn notify_thread_attach(&mut self, thread_id: u32) {
+        self.tls.attach_thread(thread_id);
+        let mods: Vec<(String, u64)> = self
+            .modules_by_name
+            .values()
+            .filter(|m| matches!(m.kind, LoadedModuleKind::Pe(_)) && m.dll_main_attached)
+            .map(|m| (m.name.clone(), m.handle))
+            .collect();
+        for (module_name, handle) in mods {
+            self.dll_main_events.push(DllMainEvent {
+                module_name,
+                handle,
+                reason: DllMainReason::ThreadAttach,
+            });
+        }
+    }
+
+    /// Notifies all loaded modules and TLS callbacks of a thread exit (`DLL_THREAD_DETACH`).
+    pub fn notify_thread_detach(&mut self, thread_id: u32) {
+        self.tls.detach_thread(thread_id);
+        let mods: Vec<(String, u64)> = self
+            .modules_by_name
+            .values()
+            .filter(|m| matches!(m.kind, LoadedModuleKind::Pe(_)) && m.dll_main_attached)
+            .map(|m| (m.name.clone(), m.handle))
+            .collect();
+        for (module_name, handle) in mods.into_iter().rev() {
+            self.dll_main_events.push(DllMainEvent {
+                module_name,
+                handle,
+                reason: DllMainReason::ThreadDetach,
+            });
+        }
+    }
+
+    /// `RtlLookupFunctionEntry` across all loaded PE32+ modules and dynamic tables.
+    pub fn rtl_lookup_function_entry(&self, control_pc: u64) -> Option<FunctionEntryLookup> {
+        let pe_mods: Vec<(&PeImage, &MappedImage)> = self
+            .modules_by_name
+            .values()
+            .filter_map(|m| match &m.kind {
+                LoadedModuleKind::Pe(p) => Some((&p.pe, &p.mapped)),
+                _ => None,
+            })
+            .collect();
+        self.seh.rtl_lookup_function_entry(control_pc, &pe_mods)
+    }
+
+    /// Dispatches an exception through VEH -> VCH -> x64 `.pdata` `RtlLookupFunctionEntry`.
+    pub fn dispatch_exception(
+        &self,
+        record: &ExceptionRecord,
+        context: &mut ExceptionContext,
+    ) -> ExceptionDispatchResult {
+        let pe_mods: Vec<(&PeImage, &MappedImage)> = self
+            .modules_by_name
+            .values()
+            .filter_map(|m| match &m.kind {
+                LoadedModuleKind::Pe(p) => Some((&p.pe, &p.mapped)),
+                _ => None,
+            })
+            .collect();
+        self.seh.dispatch_exception(record, context, &pe_mods)
+    }
+
+    /// Resolves an export ordinal to its symbol name in a loaded Host, PE, or NE module.
+    pub fn resolve_ordinal_to_name(&self, handle: u64, ordinal: u16) -> Option<String> {
+        let mod_name = self.handle_to_name.get(&handle)?;
+        let module = self.modules_by_name.get(mod_name)?;
+        match &module.kind {
+            LoadedModuleKind::Host(host) => host
+                .exports_by_ordinal
+                .get(&ordinal)
+                .map(|e| e.name.clone()),
+            LoadedModuleKind::Pe(pe_mod) => pe_mod
+                .pe
+                .exports
+                .as_ref()?
+                .exports
+                .iter()
+                .find(|e| e.ordinal == ordinal)
+                .and_then(|e| e.name.clone()),
+            LoadedModuleKind::Ne(ne) => ne
+                .resident_names
+                .iter()
+                .chain(ne.non_resident_names.iter())
+                .find(|n| n.ordinal == ordinal)
+                .map(|n| n.name.clone()),
+        }
+    }
+
+    /// Resolves an export symbol name to its ordinal in a loaded Host, PE, or NE module.
+    pub fn resolve_name_to_ordinal(&self, handle: u64, name: &str) -> Option<u16> {
+        let mod_name = self.handle_to_name.get(&handle)?;
+        let module = self.modules_by_name.get(mod_name)?;
+        match &module.kind {
+            LoadedModuleKind::Host(host) => host
+                .exports_by_name
+                .get(&name.to_ascii_lowercase())
+                .and_then(|e| e.ordinal),
+            LoadedModuleKind::Pe(pe_mod) => pe_mod
+                .pe
+                .exports
+                .as_ref()?
+                .exports
+                .iter()
+                .find(|e| {
+                    e.name
+                        .as_deref()
+                        .is_some_and(|en| en.eq_ignore_ascii_case(name))
+                })
+                .map(|e| e.ordinal),
+            LoadedModuleKind::Ne(ne) => ne.find_export_ordinal(name),
+        }
+    }
+
+    /// Resolves an export and returns the full forwarder resolution chain and final target metadata.
+    pub fn resolve_forwarder_chain(
+        &mut self,
+        handle: u64,
+        lookup: ProcLookup<'_>,
+    ) -> Result<ResolvedExport, LinkError> {
+        let mut visited = BTreeSet::new();
+        let mut chain = Vec::new();
+        self.resolve_forwarder_chain_recursive(handle, lookup, &mut visited, &mut chain)
+    }
+
+    fn resolve_forwarder_chain_recursive(
+        &mut self,
+        handle: u64,
+        lookup: ProcLookup<'_>,
+        visited: &mut BTreeSet<String>,
+        chain: &mut Vec<String>,
+    ) -> Result<ResolvedExport, LinkError> {
+        let mod_name = self
+            .handle_to_name
+            .get(&handle)
+            .cloned()
+            .ok_or(LinkError::InvalidHandle(handle))?;
+
+        let visit_key = match lookup {
+            ProcLookup::ByName(n) => format!("{mod_name}!{}", n.to_ascii_lowercase()),
+            ProcLookup::ByOrdinal(o) => format!("{mod_name}!#{o}"),
+        };
+        if !visited.insert(visit_key.clone()) {
+            return Err(LinkError::ForwarderCycle(visit_key));
+        }
+
+        enum Step {
+            Resolved {
+                symbol: Option<String>,
+                ordinal: Option<u16>,
+                address: u64,
+            },
+            Forward(String),
+        }
+
+        let step = {
+            let module = self
+                .modules_by_name
+                .get(&mod_name)
+                .ok_or(LinkError::InvalidHandle(handle))?;
+            match &module.kind {
+                LoadedModuleKind::Host(host) => {
+                    let sym = match lookup {
+                        ProcLookup::ByName(n) => host.exports_by_name.get(&n.to_ascii_lowercase()),
+                        ProcLookup::ByOrdinal(o) => host.exports_by_ordinal.get(&o),
+                    }
+                    .ok_or_else(|| match lookup {
+                        ProcLookup::ByName(n) => LinkError::SymbolNotFound {
+                            module: mod_name.clone(),
+                            symbol: n.to_string(),
+                        },
+                        ProcLookup::ByOrdinal(o) => LinkError::OrdinalNotFound {
+                            module: mod_name.clone(),
+                            ordinal: o,
+                        },
+                    })?;
+                    if let Some(fwd) = &sym.forwarder {
+                        Step::Forward(fwd.clone())
+                    } else {
+                        Step::Resolved {
+                            symbol: Some(sym.name.clone()),
+                            ordinal: sym.ordinal,
+                            address: sym.address,
+                        }
+                    }
+                }
+                LoadedModuleKind::Pe(pe_mod) => {
+                    let exp_dir = pe_mod.pe.exports.as_ref().ok_or_else(|| match lookup {
+                        ProcLookup::ByName(n) => LinkError::SymbolNotFound {
+                            module: mod_name.clone(),
+                            symbol: n.to_string(),
+                        },
+                        ProcLookup::ByOrdinal(o) => LinkError::OrdinalNotFound {
+                            module: mod_name.clone(),
+                            ordinal: o,
+                        },
+                    })?;
+                    let sym = match lookup {
+                        ProcLookup::ByName(n) => exp_dir.exports.iter().find(|e| {
+                            e.name
+                                .as_deref()
+                                .is_some_and(|en| en.eq_ignore_ascii_case(n))
+                        }),
+                        ProcLookup::ByOrdinal(o) => exp_dir.exports.iter().find(|e| e.ordinal == o),
+                    }
+                    .ok_or_else(|| match lookup {
+                        ProcLookup::ByName(n) => LinkError::SymbolNotFound {
+                            module: mod_name.clone(),
+                            symbol: n.to_string(),
+                        },
+                        ProcLookup::ByOrdinal(o) => LinkError::OrdinalNotFound {
+                            module: mod_name.clone(),
+                            ordinal: o,
+                        },
+                    })?;
+                    if let Some(fwd) = &sym.forwarder {
+                        Step::Forward(fwd.clone())
+                    } else {
+                        Step::Resolved {
+                            symbol: sym.name.clone(),
+                            ordinal: Some(sym.ordinal),
+                            address: pe_mod.mapped.base_address.wrapping_add(sym.rva as u64),
+                        }
+                    }
+                }
+                LoadedModuleKind::Ne(ne) => {
+                    let ord = match lookup {
+                        ProcLookup::ByName(n) => {
+                            ne.find_export_ordinal(n).ok_or_else(|| LinkError::SymbolNotFound {
+                                module: mod_name.clone(),
+                                symbol: n.to_string(),
+                            })?
+                        }
+                        ProcLookup::ByOrdinal(o) => o,
+                    };
+                    let entry = ne.find_entry_by_ordinal(ord).ok_or_else(|| {
+                        LinkError::OrdinalNotFound {
+                            module: mod_name.clone(),
+                            ordinal: ord,
+                        }
+                    })?;
+                    let addr = handle
+                        .wrapping_add(((entry.segment as u64) << 16) | (entry.offset as u64));
+                    Step::Resolved {
+                        symbol: self.resolve_ordinal_to_name(handle, ord),
+                        ordinal: Some(ord),
+                        address: addr,
+                    }
+                }
+            }
+        };
+
+        match step {
+            Step::Resolved {
+                symbol,
+                ordinal,
+                address,
+            } => Ok(ResolvedExport {
+                final_module: mod_name,
+                final_symbol: symbol,
+                final_ordinal: ordinal,
+                address,
+                forwarder_chain: chain.clone(),
+            }),
+            Step::Forward(fwd) => {
+                chain.push(fwd.clone());
+                let (target_dll, target_sym) = fwd
+                    .rsplit_once('.')
+                    .ok_or_else(|| LinkError::InvalidForwarder(fwd.clone()))?;
+                let target_handle = self.ldr_load_dll_internal(target_dll, Some(&mod_name))?;
+                if let Some(ord_str) = target_sym.strip_prefix('#') {
+                    let ord: u16 = ord_str
+                        .parse()
+                        .map_err(|_| LinkError::InvalidForwarder(fwd.clone()))?;
+                    self.resolve_forwarder_chain_recursive(
+                        target_handle,
+                        ProcLookup::ByOrdinal(ord),
+                        visited,
+                        chain,
+                    )
+                } else {
+                    self.resolve_forwarder_chain_recursive(
+                        target_handle,
+                        ProcLookup::ByName(target_sym),
+                        visited,
+                        chain,
+                    )
+                }
+            }
+        }
+    }
+
+    /// Registers the standard `vibe-win` host DLLs with canonical Windows forwarded
+    /// exports and classic ordinal-to-name mappings.
+    pub fn register_default_vibe_win_dlls(&mut self) {
+        let ntdll_base = self.register_host_dll("ntdll.dll");
+        let kbase_base = self.register_host_dll("kernelbase.dll");
+        let _k32_base = self.register_host_dll("kernel32.dll");
+        let ucrt_base = self.register_host_dll("ucrtbase.dll");
+        let user32_base = self.register_host_dll("user32.dll");
+        let gdi32_base = self.register_host_dll("gdi32.dll");
+        let sechost_base = self.register_host_dll("sechost.dll");
+        let _advapi_base = self.register_host_dll("advapi32.dll");
+        let combase_base = self.register_host_dll("combase.dll");
+        let _ole32_base = self.register_host_dll("ole32.dll");
+        let oleaut_base = self.register_host_dll("oleaut32.dll");
+        let shcore_base = self.register_host_dll("shcore.dll");
+        let shell32_base = self.register_host_dll("shell32.dll");
+        let _shlwapi_base = self.register_host_dll("shlwapi.dll");
+        let ws2_base = self.register_host_dll("ws2_32.dll");
+        let rpc_base = self.register_host_dll("rpcrt4.dll");
+        let comctl_base = self.register_host_dll("comctl32.dll");
+        let comctl6_base = self.register_host_dll("comctl32_v6.dll");
+
+        // NTDLL canonical exports
+        let ntdll_exports: &[(&str, u16)] = &[
+            ("RtlAllocateHeap", 100),
+            ("RtlFreeHeap", 101),
+            ("RtlReAllocateHeap", 102),
+            ("RtlSizeHeap", 103),
+            ("RtlEnterCriticalSection", 110),
+            ("RtlLeaveCriticalSection", 111),
+            ("RtlTryEnterCriticalSection", 112),
+            ("RtlDeleteCriticalSection", 113),
+            ("RtlInitializeCriticalSection", 114),
+            ("RtlInitializeSListHead", 120),
+            ("RtlInterlockedFlushSList", 121),
+            ("RtlAcquireSRWLockExclusive", 122),
+            ("RtlReleaseSRWLockExclusive", 123),
+            ("RtlSleepConditionVariableSRW", 124),
+            ("RtlWakeAllConditionVariable", 125),
+            ("RtlCaptureContext", 130),
+            ("RtlUnwind", 131),
+            ("RtlUnwindEx", 132),
+            ("RtlLookupFunctionEntry", 133),
+            ("RtlAddVectoredExceptionHandler", 134),
+            ("RtlRemoveVectoredExceptionHandler", 135),
+            ("RtlDecodePointer", 140),
+            ("RtlEncodePointer", 141),
+            ("RtlSetLastError", 142),
+            ("RtlGetLastError", 143),
+            ("LdrLoadDll", 150),
+            ("LdrGetProcedureAddress", 151),
+            ("LdrUnloadDll", 152),
+            ("NtAllocateVirtualMemory", 160),
+            ("NtFreeVirtualMemory", 161),
+            ("NtClose", 162),
+        ];
+        for (i, &(name, ord)) in ntdll_exports.iter().enumerate() {
+            self.register_host_export(
+                "ntdll.dll",
+                name,
+                Some(ord),
+                ntdll_base + 0x1000 + (i as u64) * 0x10,
+            );
+        }
+
+        // KERNELBASE canonical exports
+        let kbase_exports: &[(&str, u16)] = &[
+            ("GetProcAddress", 10),
+            ("LoadLibraryA", 11),
+            ("LoadLibraryW", 12),
+            ("LoadLibraryExW", 13),
+            ("FreeLibrary", 14),
+            ("VirtualAlloc", 20),
+            ("VirtualFree", 21),
+            ("VirtualProtect", 22),
+            ("CreateFileW", 30),
+            ("ReadFile", 31),
+            ("WriteFile", 32),
+            ("CloseHandle", 33),
+            ("GetCurrentProcessId", 40),
+            ("GetCurrentThreadId", 41),
+            ("TlsAlloc", 50),
+            ("TlsGetValue", 51),
+            ("TlsSetValue", 52),
+            ("TlsFree", 53),
+            ("RegOpenKeyExW", 60),
+            ("RegQueryValueExW", 61),
+            ("RegCloseKey", 62),
+            ("ResolveDelayLoadedAPI", 70),
+        ];
+        for (i, &(name, ord)) in kbase_exports.iter().enumerate() {
+            self.register_host_export(
+                "kernelbase.dll",
+                name,
+                Some(ord),
+                kbase_base + 0x1000 + (i as u64) * 0x10,
+            );
+        }
+
+        // KERNEL32 forwarded exports -> NTDLL and KERNELBASE (matching Windows 10/11)
+        let k32_forwarders: &[(&str, u16, &str)] = &[
+            ("HeapAlloc", 100, "NTDLL.RtlAllocateHeap"),
+            ("HeapFree", 101, "NTDLL.RtlFreeHeap"),
+            ("HeapReAlloc", 102, "NTDLL.RtlReAllocateHeap"),
+            ("HeapSize", 103, "NTDLL.RtlSizeHeap"),
+            ("EnterCriticalSection", 110, "NTDLL.RtlEnterCriticalSection"),
+            ("LeaveCriticalSection", 111, "NTDLL.RtlLeaveCriticalSection"),
+            ("TryEnterCriticalSection", 112, "NTDLL.RtlTryEnterCriticalSection"),
+            ("DeleteCriticalSection", 113, "NTDLL.RtlDeleteCriticalSection"),
+            ("InitializeCriticalSection", 114, "NTDLL.RtlInitializeCriticalSection"),
+            ("InitializeSListHead", 120, "NTDLL.RtlInitializeSListHead"),
+            ("InterlockedFlushSList", 121, "NTDLL.RtlInterlockedFlushSList"),
+            ("AcquireSRWLockExclusive", 122, "NTDLL.RtlAcquireSRWLockExclusive"),
+            ("ReleaseSRWLockExclusive", 123, "NTDLL.RtlReleaseSRWLockExclusive"),
+            ("SleepConditionVariableSRW", 124, "NTDLL.RtlSleepConditionVariableSRW"),
+            ("WakeAllConditionVariable", 125, "NTDLL.RtlWakeAllConditionVariable"),
+            ("RtlCaptureContext", 130, "NTDLL.RtlCaptureContext"),
+            ("RtlUnwind", 131, "NTDLL.RtlUnwind"),
+            ("RtlUnwindEx", 132, "NTDLL.RtlUnwindEx"),
+            ("RtlLookupFunctionEntry", 133, "NTDLL.RtlLookupFunctionEntry"),
+            ("AddVectoredExceptionHandler", 134, "NTDLL.RtlAddVectoredExceptionHandler"),
+            ("RemoveVectoredExceptionHandler", 135, "NTDLL.RtlRemoveVectoredExceptionHandler"),
+            ("DecodePointer", 140, "NTDLL.RtlDecodePointer"),
+            ("EncodePointer", 141, "NTDLL.RtlEncodePointer"),
+            ("SetLastError", 142, "NTDLL.RtlSetLastError"),
+            ("GetLastError", 143, "NTDLL.RtlGetLastError"),
+            ("GetProcAddress", 200, "KERNELBASE.GetProcAddress"),
+            ("LoadLibraryA", 201, "KERNELBASE.LoadLibraryA"),
+            ("LoadLibraryW", 202, "KERNELBASE.LoadLibraryW"),
+            ("LoadLibraryExW", 203, "KERNELBASE.LoadLibraryExW"),
+            ("FreeLibrary", 204, "KERNELBASE.FreeLibrary"),
+            ("VirtualAlloc", 210, "KERNELBASE.VirtualAlloc"),
+            ("VirtualFree", 211, "KERNELBASE.VirtualFree"),
+            ("VirtualProtect", 212, "KERNELBASE.VirtualProtect"),
+            ("CreateFileW", 220, "KERNELBASE.CreateFileW"),
+            ("ReadFile", 221, "KERNELBASE.ReadFile"),
+            ("WriteFile", 222, "KERNELBASE.WriteFile"),
+            ("CloseHandle", 223, "KERNELBASE.CloseHandle"),
+            ("GetCurrentProcessId", 230, "KERNELBASE.GetCurrentProcessId"),
+            ("GetCurrentThreadId", 231, "KERNELBASE.GetCurrentThreadId"),
+            ("TlsAlloc", 240, "KERNELBASE.TlsAlloc"),
+            ("TlsGetValue", 241, "KERNELBASE.TlsGetValue"),
+            ("TlsSetValue", 242, "KERNELBASE.TlsSetValue"),
+            ("TlsFree", 243, "KERNELBASE.TlsFree"),
+        ];
+        for &(name, ord, target) in k32_forwarders {
+            self.register_host_forwarder("kernel32.dll", name, Some(ord), target);
+        }
+
+        // UCRTBASE exports
+        for (i, &name) in ["malloc", "free", "calloc", "realloc", "memcpy", "memmove", "strlen", "printf", "exit"]
+            .iter()
+            .enumerate()
+        {
+            self.register_host_export(
+                "ucrtbase.dll",
+                name,
+                Some((i + 1) as u16),
+                ucrt_base + 0x1000 + (i as u64) * 0x10,
+            );
+        }
+
+        // USER32 & GDI32 exports
+        for (i, &name) in ["CreateWindowExW", "DefWindowProcW", "DispatchMessageW", "GetMessageW", "MessageBoxW", "PostQuitMessage"]
+            .iter()
+            .enumerate()
+        {
+            self.register_host_export(
+                "user32.dll",
+                name,
+                Some((i + 1) as u16),
+                user32_base + 0x1000 + (i as u64) * 0x10,
+            );
+        }
+        for (i, &name) in ["CreateCompatibleDC", "CreateDIBSection", "BitBlt", "SelectObject", "DeleteObject"]
+            .iter()
+            .enumerate()
+        {
+            self.register_host_export(
+                "gdi32.dll",
+                name,
+                Some((i + 1) as u16),
+                gdi32_base + 0x1000 + (i as u64) * 0x10,
+            );
+        }
+
+        // SECHOST & ADVAPI32 forwarders
+        self.register_host_export("sechost.dll", "OpenSCManagerW", Some(1), sechost_base + 0x1000);
+        self.register_host_export("sechost.dll", "CloseServiceHandle", Some(2), sechost_base + 0x1010);
+        self.register_host_forwarder("advapi32.dll", "OpenSCManagerW", Some(10), "SECHOST.OpenSCManagerW");
+        self.register_host_forwarder("advapi32.dll", "CloseServiceHandle", Some(11), "SECHOST.CloseServiceHandle");
+        self.register_host_forwarder("advapi32.dll", "RegOpenKeyExW", Some(20), "KERNELBASE.RegOpenKeyExW");
+        self.register_host_forwarder("advapi32.dll", "RegQueryValueExW", Some(21), "KERNELBASE.RegQueryValueExW");
+        self.register_host_forwarder("advapi32.dll", "RegCloseKey", Some(22), "KERNELBASE.RegCloseKey");
+
+        // COMBASE & OLE32 forwarders
+        for (i, &name) in ["CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoTaskMemAlloc", "CoTaskMemFree"]
+            .iter()
+            .enumerate()
+        {
+            self.register_host_export(
+                "combase.dll",
+                name,
+                Some((i + 1) as u16),
+                combase_base + 0x1000 + (i as u64) * 0x10,
+            );
+            self.register_host_forwarder(
+                "ole32.dll",
+                name,
+                Some((i + 1) as u16),
+                &format!("COMBASE.{name}"),
+            );
+        }
+
+        // SHCORE, SHELL32, SHLWAPI forwarders
+        self.register_host_export("shcore.dll", "SetProcessDpiAwareness", Some(1), shcore_base + 0x1000);
+        self.register_host_export("shcore.dll", "SHCreateMemStream", Some(12), shcore_base + 0x1010);
+        self.register_host_forwarder("shlwapi.dll", "SHCreateMemStream", Some(12), "SHCORE.SHCreateMemStream");
+        self.register_host_export("shell32.dll", "ShellExecuteW", Some(1), shell32_base + 0x1000);
+        self.register_host_export("shell32.dll", "SHGetKnownFolderPath", Some(2), shell32_base + 0x1010);
+
+        // RPCRT4
+        self.register_host_export("rpcrt4.dll", "UuidCreate", Some(1), rpc_base + 0x1000);
+
+        // Classic Win32 ordinal exports: WS2_32.DLL (Winsock2 standard ordinals)
+        let ws2_ordinals: &[(&str, u16)] = &[
+            ("accept", 1),
+            ("bind", 2),
+            ("closesocket", 3),
+            ("connect", 4),
+            ("recv", 16),
+            ("send", 19),
+            ("socket", 23),
+            ("WSAStartup", 115),
+            ("WSACleanup", 116),
+        ];
+        for (i, &(name, ord)) in ws2_ordinals.iter().enumerate() {
+            self.register_host_export(
+                "ws2_32.dll",
+                name,
+                Some(ord),
+                ws2_base + 0x1000 + (i as u64) * 0x10,
+            );
+        }
+
+        // Classic Win32 ordinal exports: OLEAUT32.DLL
+        let oleaut_ordinals: &[(&str, u16)] = &[
+            ("SysAllocString", 2),
+            ("SysFreeString", 6),
+            ("VariantInit", 8),
+            ("VariantClear", 9),
+        ];
+        for (i, &(name, ord)) in oleaut_ordinals.iter().enumerate() {
+            self.register_host_export(
+                "oleaut32.dll",
+                name,
+                Some(ord),
+                oleaut_base + 0x1000 + (i as u64) * 0x10,
+            );
+        }
+
+        // Classic Win32 ordinal exports: COMCTL32.DLL (v5 & SxS v6)
+        self.register_host_export("comctl32.dll", "InitCommonControls", Some(17), comctl_base + 0x1000);
+        self.register_host_export("comctl32.dll", "InitCommonControlsEx", Some(18), comctl_base + 0x1010);
+        self.register_host_export("comctl32_v6.dll", "InitCommonControls", Some(17), comctl6_base + 0x1000);
+        self.register_host_export("comctl32_v6.dll", "InitCommonControlsEx", Some(18), comctl6_base + 0x1010);
+        self.register_host_export("comctl32_v6.dll", "TaskDialogIndirect", Some(345), comctl6_base + 0x1020);
     }
 }

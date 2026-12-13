@@ -13,6 +13,20 @@ use crate::nt::status::{
 pub const STATUS_POWER_STATE_INVALID: u32 = 0xC000_02D3;
 pub const STATUS_DEVICE_BUSY: u32 = 0x8000_0011;
 
+/// Execution state flags for `PoRegisterSystemState` / `PoSetSystemState`.
+pub const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+pub const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;
+pub const ES_USER_PRESENT: u32 = 0x0000_0004;
+pub const ES_AWAYMODE_REQUIRED: u32 = 0x0000_0040;
+pub const ES_CONTINUOUS: u32 = 0x8000_0000;
+
+/// Unified power state argument/return value for `PoSetPowerState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerStateType {
+	System(SystemPowerState),
+	Device(DevicePowerState),
+}
+
 // ======================================================================================
 // Power Manager (Po*)
 // ======================================================================================
@@ -88,6 +102,8 @@ pub struct PowerManager {
 	requests: BTreeMap<u64, PowerRequestObject>,
 	total_counts: [u32; 4],
 	next_request_id: u64,
+	system_state_regs: BTreeMap<u64, u32>,
+	next_state_reg_id: u64,
 	history: Vec<PowerTransitionEvent>,
 }
 
@@ -105,6 +121,8 @@ impl PowerManager {
 			requests: BTreeMap::new(),
 			total_counts: [0; 4],
 			next_request_id: 1,
+			system_state_regs: BTreeMap::new(),
+			next_state_reg_id: 1,
 			history: Vec::new(),
 		}
 	}
@@ -270,6 +288,101 @@ impl PowerManager {
 			action,
 			forced,
 		});
+		Ok(())
+	}
+
+	/// Unified NT `PoSetPowerState`: sets either system (`S0`-`S5`) or device (`D0`-`D3`)
+	/// power state and returns the previous state.
+	pub fn po_set_power_state(
+		&mut self,
+		device_name: Option<&str>,
+		state: PowerStateType,
+	) -> Result<PowerStateType, u32> {
+		match state {
+			PowerStateType::System(target) => {
+				let prev = self.system_state;
+				let action = match target {
+					SystemPowerState::S0 => PowerAction::None,
+					SystemPowerState::S1 | SystemPowerState::S2 | SystemPowerState::S3 => {
+						PowerAction::Sleep
+					}
+					SystemPowerState::S4 => PowerAction::Hibernate,
+					SystemPowerState::S5 => PowerAction::ShutdownOff,
+				};
+				self.po_set_system_power_state(target, action, false)?;
+				Ok(PowerStateType::System(prev))
+			}
+			PowerStateType::Device(target) => {
+				let name = device_name.ok_or(STATUS_INVALID_PARAMETER)?;
+				let prev = self
+					.device_power_state(name)
+					.ok_or(STATUS_NO_SUCH_DEVICE)?;
+				self.po_set_device_power_state(name, target)?;
+				Ok(PowerStateType::Device(prev))
+			}
+		}
+	}
+
+	fn apply_es_flags_delta(&mut self, flags: u32, delta: i32) {
+		let mut adjust = |req: PowerRequestType| {
+			let idx = req.index();
+			if delta > 0 {
+				self.total_counts[idx] = self.total_counts[idx].saturating_add(1);
+			} else {
+				self.total_counts[idx] = self.total_counts[idx].saturating_sub(1);
+			}
+		};
+		if (flags & ES_SYSTEM_REQUIRED) != 0 {
+			adjust(PowerRequestType::PowerRequestSystemRequired);
+		}
+		if (flags & ES_DISPLAY_REQUIRED) != 0 {
+			adjust(PowerRequestType::PowerRequestDisplayRequired);
+		}
+		if (flags & ES_AWAYMODE_REQUIRED) != 0 {
+			adjust(PowerRequestType::PowerRequestAwayModeRequired);
+		}
+	}
+
+	/// Registers or updates a kernel driver system-activity assertion (`PoRegisterSystemState`).
+	///
+	/// When `ES_CONTINUOUS` is set, the requested `ES_*` assertions persist (vetoing non-forced
+	/// idle sleep) until updated with a new mask or released via `po_unregister_system_state`.
+	pub fn po_register_system_state(
+		&mut self,
+		state_handle: Option<u64>,
+		flags: u32,
+	) -> Result<u64, u32> {
+		let continuous_mask = if (flags & ES_CONTINUOUS) != 0 {
+			flags & (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_AWAYMODE_REQUIRED)
+		} else {
+			0
+		};
+
+		if let Some(handle) = state_handle {
+			let old_mask = *self
+				.system_state_regs
+				.get(&handle)
+				.ok_or(STATUS_INVALID_HANDLE)?;
+			self.apply_es_flags_delta(old_mask, -1);
+			self.apply_es_flags_delta(continuous_mask, 1);
+			self.system_state_regs.insert(handle, continuous_mask);
+			Ok(handle)
+		} else {
+			let handle = self.next_state_reg_id;
+			self.next_state_reg_id += 1;
+			self.apply_es_flags_delta(continuous_mask, 1);
+			self.system_state_regs.insert(handle, continuous_mask);
+			Ok(handle)
+		}
+	}
+
+	/// Releases a handle created by `po_register_system_state` (`PoUnregisterSystemState`).
+	pub fn po_unregister_system_state(&mut self, state_handle: u64) -> Result<(), u32> {
+		let old_mask = self
+			.system_state_regs
+			.remove(&state_handle)
+			.ok_or(STATUS_INVALID_HANDLE)?;
+		self.apply_es_flags_delta(old_mask, -1);
 		Ok(())
 	}
 }
@@ -509,9 +622,15 @@ pub struct EtwTraceSession {
 	pub active: bool,
 }
 
+/// Opaque ETW provider registration handle returned by `EtwRegister`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EtwRegHandle(pub u64);
+
 pub struct EtwLogger {
 	sessions: BTreeMap<u64, EtwTraceSession>,
+	registrations: BTreeMap<u64, Guid>,
 	next_session_id: u64,
+	next_reg_handle: u64,
 	next_sequence: u64,
 }
 
@@ -525,9 +644,76 @@ impl EtwLogger {
 	pub fn new() -> Self {
 		Self {
 			sessions: BTreeMap::new(),
+			registrations: BTreeMap::new(),
 			next_session_id: 1,
+			next_reg_handle: 1,
 			next_sequence: 1,
 		}
+	}
+
+	/// Registers a kernel ETW event provider (`EtwRegister`) and returns its `EtwRegHandle`.
+	pub fn etw_register(&mut self, provider_id: Guid) -> Result<EtwRegHandle, u32> {
+		let handle = self.next_reg_handle;
+		self.next_reg_handle += 1;
+		self.registrations.insert(handle, provider_id);
+		Ok(EtwRegHandle(handle))
+	}
+
+	/// Unregisters a previously registered ETW provider (`EtwUnregister`).
+	pub fn etw_unregister(&mut self, reg_handle: EtwRegHandle) -> Result<(), u32> {
+		self.registrations
+			.remove(&reg_handle.0)
+			.ok_or(STATUS_INVALID_HANDLE)?;
+		Ok(())
+	}
+
+	/// Returns `true` if any active trace session currently enables the provider behind
+	/// `reg_handle` for `(level, keyword)` (`EtwProviderEnabled`).
+	pub fn etw_provider_enabled(&self, reg_handle: EtwRegHandle, level: u8, keyword: u64) -> bool {
+		let Some(&provider) = self.registrations.get(&reg_handle.0) else {
+			return false;
+		};
+		self.sessions.values().any(|s| {
+			s.active
+				&& s.providers
+					.get(&provider)
+					.is_some_and(|f| f.matches(level, keyword))
+		})
+	}
+
+	/// Emits an ETW event using a provider handle returned by `etw_register` (`EtwWrite`).
+	#[allow(clippy::too_many_arguments)]
+	pub fn etw_write_registered(
+		&mut self,
+		reg_handle: EtwRegHandle,
+		event_id: u16,
+		version: u8,
+		level: u8,
+		opcode: u8,
+		task: u16,
+		keyword: u64,
+		pid: u64,
+		tid: u64,
+		timestamp_100ns: u64,
+		payload: Vec<u8>,
+	) -> Result<usize, u32> {
+		let provider = *self
+			.registrations
+			.get(&reg_handle.0)
+			.ok_or(STATUS_INVALID_HANDLE)?;
+		Ok(self.etw_write(
+			provider,
+			event_id,
+			version,
+			level,
+			opcode,
+			task,
+			keyword,
+			pid,
+			tid,
+			timestamp_100ns,
+			payload,
+		))
 	}
 
 	/// Starts a new kernel ETW trace session with a bounded ring buffer (`StartTrace`).

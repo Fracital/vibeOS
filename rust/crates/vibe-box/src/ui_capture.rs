@@ -854,11 +854,9 @@ fn is_win10_or_11(edition: &str) -> bool {
 
 fn press_win_key(e: &mut dyn Engine) {
 	e.key(0xE0);
-	step_ms(e, 25);
-	e.key(0x5B); // Left Win make
+	e.key(0x5B); // Left Win make (back-to-back extended scancode)
 	step_ms(e, 90);
 	e.key(0xE0);
-	step_ms(e, 25);
 	e.key(0xDB); // Left Win break
 }
 
@@ -874,11 +872,9 @@ fn press_shift_f10(e: &mut dyn Engine) {
 
 fn press_apps_key(e: &mut dyn Engine) {
 	e.key(0xE0);
-	step_ms(e, 25);
-	e.key(0x5D); // Apps / Context Menu make
+	e.key(0x5D); // Apps / Context Menu make (back-to-back extended scancode)
 	step_ms(e, 80);
 	e.key(0xE0);
-	step_ms(e, 25);
 	e.key(0xDD); // Apps / Context Menu break
 }
 
@@ -890,6 +886,209 @@ fn press_ctrl_esc(e: &mut dyn Engine) {
 	e.key(0x81); // Esc break
 	step_ms(e, 40);
 	e.key(0x9D); // Left Ctrl break
+}
+
+fn press_alt_key(e: &mut dyn Engine, scancode: u8) {
+	e.key(0x38); // Left Alt make
+	step_ms(e, 50);
+	e.key(scancode);
+	step_ms(e, 70);
+	e.key(scancode | 0x80);
+	step_ms(e, 50);
+	e.key(0xB8); // Left Alt break
+}
+
+fn press_alt_f4(e: &mut dyn Engine) {
+	press_alt_key(e, 0x3E); // F4 make = 0x3E
+}
+
+fn type_text_paced(e: &mut dyn Engine, text: &str) {
+	for c in text.chars() {
+		let Some((sc, shift)) = crate::scancode(c) else { continue };
+		if shift {
+			e.key(0x2A);
+			step_ms(e, 20);
+		}
+		e.key(sc);
+		step_ms(e, 30);
+		e.key(sc | 0x80);
+		step_ms(e, 25);
+		if shift {
+			e.key(0xAA);
+			step_ms(e, 20);
+		}
+	}
+}
+
+/// Performs edition-specific pre-baseline warm-settle before capturing `desktop_idle`.
+///
+/// - On `tiny7`: dismisses the driver-install tray balloon (clicking its close `X` and
+///   waiting until the balloon disappears and the desktop stays stable for 1000 ms).
+/// - On `tiny81`: waits for any auto-opened startup `cmd.exe` window, closes it via
+///   `Alt+F4` (with titlebar close-button fallback), and waits for 1000 ms of stability.
+fn pre_baseline_warm_settle(
+	preset: &str,
+	e: &mut dyn Engine,
+	mouse_pos: &mut (i32, i32),
+	w: u32,
+	h: u32,
+	taskbar_rect: [u32; 4],
+	tray_rect: [u32; 4],
+) {
+	let park_x = (w as i32 - 1).max(0);
+	let park_y = 0i32;
+
+	if preset == "tiny7" {
+		let t0 = Instant::now();
+		let mut fb_init = Vec::new();
+		render_opaque(e, &mut fb_init);
+
+		// Click the driver-install tray balloon's close `X` (for 800x600: balloon at
+		// (398, 512, 316x48), close `X` near (695, 528)).
+		let bx = w.saturating_sub(105) as i32;
+		let by = h.saturating_sub(72) as i32;
+		move_mouse_smooth(e, mouse_pos, bx, by, 0);
+		e.mouse_abs(bx, by, 1);
+		step_ms(e, 80);
+		e.mouse_abs(bx, by, 0);
+		// Move cursor away immediately so hovering does not keep the tray balloon open.
+		move_mouse_smooth(e, mouse_pos, park_x, park_y, 0);
+
+		let mut fb_cur = Vec::new();
+		render_opaque(e, &mut fb_cur);
+		let mut last = fb_cur.clone();
+		let mut stable_ms = 0u64;
+		let mut balloon_gone = false;
+
+		while (t0.elapsed().as_millis() as u64) < 6500 {
+			step_ms(e, 350);
+			render_opaque(e, &mut fb_cur);
+			let frame_delta = diff_pixel_count_masked(&last, &fb_cur, w, h, tray_rect);
+			let diff_init = diff_pixel_count_masked(&fb_init, &fb_cur, w, h, tray_rect);
+			if diff_init >= 6_000 {
+				balloon_gone = true;
+			}
+			if frame_delta <= 128 {
+				stable_ms += 350;
+			} else {
+				stable_ms = 0;
+			}
+			let elapsed = t0.elapsed().as_millis() as u64;
+			if stable_ms >= 1000 && ((balloon_gone && elapsed >= 1500) || elapsed >= 4500) {
+				break;
+			}
+			last.clone_from(&fb_cur);
+		}
+		println!(
+			"[capture-ui] {preset}/warm-settle: {} ms (balloon_gone={balloon_gone})",
+			t0.elapsed().as_millis()
+		);
+	} else if preset == "tiny81" {
+		let t0 = Instant::now();
+		let mut fb_init = Vec::new();
+		render_opaque(e, &mut fb_init);
+		move_mouse_smooth(e, mouse_pos, park_x, park_y, 0);
+
+		let mut fb_cur = Vec::new();
+		render_opaque(e, &mut fb_cur);
+		let mut last = fb_cur.clone();
+		let mut stable_ms = 0u64;
+		let mut closed_popup = false;
+
+		while (t0.elapsed().as_millis() as u64) < 6000 {
+			step_ms(e, 350);
+			render_opaque(e, &mut fb_cur);
+			let diff_init = diff_pixel_count_masked(&fb_init, &fb_cur, w, h, taskbar_rect);
+			if diff_init >= 10_000 && !closed_popup {
+				// Auto-opened foreground window (e.g. startup cmd.exe) detected. On tiny81
+				// conhost.exe sits in "(Not Responding)" briefly after snapshot resume, so
+				// let it finish initializing while tapping Shift to keep the display awake,
+				// then close it cleanly via `exit\r` (and a single Alt+F4 fallback without
+				// any subsequent Enter so Shut Down Windows can never be confirmed).
+				let wait_cleared = |e: &mut dyn Engine, fb_cur: &mut Vec<u32>, max_ms: u64| -> bool {
+					let ct0 = Instant::now();
+					while (ct0.elapsed().as_millis() as u64) < max_ms {
+						step_ms(e, 350);
+						render_opaque(e, fb_cur);
+						if diff_pixel_count_masked(&fb_init, fb_cur, w, h, taskbar_rect) < 4_000 {
+							return true;
+						}
+					}
+					false
+				};
+
+				let mut cleared = false;
+				// Wait up to 10 s for conhost.exe to finish initializing, tapping Shift
+				// every 3.5 s to prevent the guest screen-blank timer from firing.
+				let init_t0 = Instant::now();
+				let mut last_shift = Instant::now();
+				while (init_t0.elapsed().as_millis() as u64) < 10_000 {
+					step_ms(e, 350);
+					render_opaque(e, &mut fb_cur);
+					if diff_pixel_count_masked(&fb_init, &fb_cur, w, h, taskbar_rect) < 4_000 {
+						cleared = true;
+						break;
+					}
+					if last_shift.elapsed().as_millis() >= 3500 {
+						e.key(0x2A);
+						step_ms(e, 40);
+						e.key(0xAA);
+						last_shift = Instant::now();
+					}
+				}
+
+				if !cleared {
+					type_text_paced(e, "exit\r");
+					cleared = wait_cleared(e, &mut fb_cur, 5000);
+				}
+				if !cleared {
+					press_alt_f4(e);
+					cleared = wait_cleared(e, &mut fb_cur, 4500);
+				}
+
+				move_mouse_smooth(e, mouse_pos, park_x, park_y, 0);
+				closed_popup = cleared;
+				stable_ms = 0;
+				render_opaque(e, &mut fb_cur);
+				last.clone_from(&fb_cur);
+				if closed_popup {
+					// Wait 1000 ms of frame stability after the popup disappears.
+					let st0 = Instant::now();
+					while (st0.elapsed().as_millis() as u64) < 2500 {
+						step_ms(e, 350);
+						render_opaque(e, &mut fb_cur);
+						if diff_pixel_count_masked(&last, &fb_cur, w, h, tray_rect) <= 128 {
+							stable_ms += 350;
+							if stable_ms >= 1000 {
+								break;
+							}
+						} else {
+							stable_ms = 0;
+						}
+						last.clone_from(&fb_cur);
+					}
+					break;
+				}
+				continue;
+			}
+
+			let frame_delta = diff_pixel_count_masked(&last, &fb_cur, w, h, tray_rect);
+			if frame_delta <= 128 {
+				stable_ms += 350;
+			} else {
+				stable_ms = 0;
+			}
+			let elapsed = t0.elapsed().as_millis() as u64;
+			if stable_ms >= 1000 && (closed_popup || elapsed >= 3500) {
+				break;
+			}
+			last.clone_from(&fb_cur);
+		}
+		println!(
+			"[capture-ui] {preset}/warm-settle: {} ms (closed_popup={closed_popup})",
+			t0.elapsed().as_millis()
+		);
+	}
 }
 
 fn diff_pixel_count_masked(base: &[u32], cur: &[u32], w: u32, h: u32, mask_rect: [u32; 4]) -> u32 {
@@ -998,13 +1197,14 @@ pub fn capture_preset(preset: &str, out_dir: &Path) -> Result<UiCaptureManifest,
 	}
 	let (taskbar_rect, start_btn_rect, tray_rect) = edition_shell_rects(preset, w, h);
 
-	// 1. Capture cursor-free `desktop_idle` baseline by taking two parked-cursor renders
+	// 1. Pre-baseline warm-settle (dismiss transient balloons / startup windows), then
+	//    capture cursor-free `desktop_idle` baseline by taking two parked-cursor renders
 	//    and patching the 32x32 top-right park corner from the first render.
-	press_escape(e.as_mut());
-	// Home pointer to top-left first so relative PS/2 guests synchronize with host coordinates.
 	let mut mouse_pos = (0i32, 0i32);
 	e.mouse_abs(0, 0, 0);
 	step_ms(e.as_mut(), 150);
+	pre_baseline_warm_settle(preset, e.as_mut(), &mut mouse_pos, w, h, taskbar_rect, tray_rect);
+	press_escape(e.as_mut());
 
 	let park_alt_x = (w as i32 - 1).max(0);
 	let park_alt_y = (h as i32 / 2).max(0);
@@ -1181,15 +1381,65 @@ pub fn capture_preset(preset: &str, out_dir: &Path) -> Result<UiCaptureManifest,
 		}
 		record_diff("start_open", start_btn_rect, [sx, sy], 1, start_min_ms as u32, true, &fb_cur)?;
 
-		// Dismiss Start Menu cleanly before context menu capture.
+		// Dismiss Start Menu / Start Screen cleanly and wait for settle back to `desktop_idle`
+		// before right-clicking for `desktop_context_menu`.
+		let center_x = (w / 2) as i32;
+		let center_y = (h / 2) as i32;
 		press_escape(e.as_mut());
 		step_ms(e.as_mut(), if is_win10_or_11(preset) { 900 } else { 400 });
+		render_opaque(e.as_mut(), &mut fb_cur);
+
+		// On Windows 8.1 / 10 / 11, if the Start Screen/Menu is still open after Escape,
+		// toggle Win key first so clicking the desktop does not launch a Start tile.
+		if is_win10_or_11(preset)
+			&& diff_pixel_count_masked(&fb_base, &fb_cur, w, h, tray_rect) >= 8_000
+		{
+			press_win_key(e.as_mut());
+			step_ms(e.as_mut(), 900);
+			render_opaque(e.as_mut(), &mut fb_cur);
+		}
+
+		// Click empty desktop spot (w/2, h/2) and wait until screen settles back to `desktop_idle`.
+		move_mouse_smooth(e.as_mut(), &mut mouse_pos, center_x, center_y, 0);
+		e.mouse_abs(center_x, center_y, 1);
+		step_ms(e.as_mut(), 80);
+		e.mouse_abs(center_x, center_y, 0);
+
+		let dismiss_t0 = Instant::now();
+		let mut stable_ms = 0u64;
+		render_opaque(e.as_mut(), &mut fb_cur);
+		let mut last_dismiss = fb_cur.clone();
+		let mut retried = false;
+		while (dismiss_t0.elapsed().as_millis() as u64) < 3500 {
+			step_ms(e.as_mut(), 300);
+			render_opaque(e.as_mut(), &mut fb_cur);
+			let diff_base = diff_pixel_count_masked(&fb_base, &fb_cur, w, h, tray_rect);
+			let frame_delta = diff_pixel_count_masked(&last_dismiss, &fb_cur, w, h, tray_rect);
+			if diff_base < 4_000 && frame_delta <= 128 {
+				stable_ms += 300;
+				if stable_ms >= 600 {
+					break;
+				}
+			} else {
+				stable_ms = 0;
+				if !retried && dismiss_t0.elapsed().as_millis() >= 1400 {
+					retried = true;
+					press_escape(e.as_mut());
+					e.mouse_abs(center_x, center_y, 1);
+					step_ms(e.as_mut(), 80);
+					e.mouse_abs(center_x, center_y, 0);
+				}
+			}
+			last_dismiss.clone_from(&fb_cur);
+		}
 	}
 
 	// 5. `desktop_context_menu`: left-click empty desktop to focus, then right-click
 	//    (with Shift+F10 and Apps-key fallbacks when right-click only moves the cursor).
 	let (ctx_min_ms, ctx_max_ms) = if is_win10_or_11(preset) {
 		(1200u64, 6000u64)
+	} else if is_modern_shell(preset) {
+		(1000u64, 4800u64)
 	} else {
 		(700u64, 2600u64)
 	};

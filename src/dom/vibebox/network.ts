@@ -1,32 +1,10 @@
-// vibeBox live L2 virtual LAN switch (in-window and cross-tab via BroadcastChannel) and v86 bus bridge.
-import type { VirtualNetwork, VmNetworkAdapter } from './model';
+// vibeBox live L2 virtual LAN switch (in-window and cross-tab via BroadcastChannel).
 
 export interface NetworkTelemetry {
 	txPackets: number;
 	rxPackets: number;
 	txBytes: number;
 	rxBytes: number;
-}
-
-export interface NetworkAttachCallbacks {
-	onActivity?: (dir: 'tx' | 'rx') => void;
-}
-
-export interface V86Bus {
-	send(name: string, data?: unknown): void;
-	register(name: string, fn: (data: unknown) => void, thisValue?: unknown): void;
-	unregister(name: string, fn: (data: unknown) => void): void;
-}
-
-export interface V86BusHost {
-	bus?: V86Bus;
-}
-
-export interface AttachedV86Network {
-	detach(): void;
-	setCableConnected(connected: boolean): void;
-	isCableConnected(): boolean;
-	getStats(): NetworkTelemetry;
 }
 
 interface SwitchPort {
@@ -300,112 +278,4 @@ export const virtualLanSwitch = new VirtualLanSwitch();
 
 export function connectedVmIds(networkName: string): string[] {
 	return virtualLanSwitch.connectedVmIds(networkName);
-}
-
-export function attachV86Network(
-	vmId: string,
-	vmInstance: V86BusHost,
-	adapter: VmNetworkAdapter,
-	networkDef: VirtualNetwork | undefined,
-	callbacks?: NetworkAttachCallbacks
-): AttachedV86Network {
-	const stats: NetworkTelemetry = {
-		txPackets: 0,
-		rxPackets: 0,
-		txBytes: 0,
-		rxBytes: 0,
-	};
-
-	const enabled = adapter.enabled && adapter.attachment !== 'none';
-	let cableConnected = enabled && adapter.cableConnected;
-	let detached = false;
-
-	const bus = vmInstance.bus;
-	const origSend = bus ? bus.send.bind(bus) : null;
-
-	const usesLanSwitch =
-		enabled && (adapter.attachment === 'wisp-nat-network' || adapter.attachment === 'internal');
-	const lanName = networkDef?.name || adapter.networkName || (adapter.attachment === 'internal' ? 'intnet' : 'WispNet');
-
-	let switchHandle: SwitchPortHandle | null = null;
-	if (usesLanSwitch && bus) {
-		switchHandle = virtualLanSwitch.attach(
-			lanName,
-			vmId,
-			(frame: Uint8Array) => {
-				if (detached || !cableConnected) return;
-				bus.send('net0-receive', frame);
-			},
-			cableConnected
-		);
-	}
-
-	let rxSeenViaBusSend = false;
-	const onEthReceiveEnd = (data: unknown): void => {
-		if (detached || !cableConnected) return;
-		if (rxSeenViaBusSend) {
-			rxSeenViaBusSend = false;
-			return;
-		}
-		const len = Array.isArray(data) && typeof data[0] === 'number' ? data[0] : 0;
-		if (len > 0) {
-			stats.rxPackets++;
-			stats.rxBytes += len;
-			callbacks?.onActivity?.('rx');
-		}
-	};
-
-	if (bus && origSend) {
-		bus.register('eth-receive-end', onEthReceiveEnd);
-		bus.send = (name: string, data?: unknown): void => {
-			if (name === 'net0-send') {
-				if (!cableConnected) return;
-				if (data instanceof Uint8Array) {
-					stats.txPackets++;
-					stats.txBytes += data.byteLength;
-					callbacks?.onActivity?.('tx');
-					if (switchHandle) switchHandle.send(data);
-				}
-				origSend(name, data);
-				return;
-			}
-			if (name === 'net0-receive') {
-				if (!cableConnected) return;
-				if (data instanceof Uint8Array) {
-					rxSeenViaBusSend = true;
-					stats.rxPackets++;
-					stats.rxBytes += data.byteLength;
-					callbacks?.onActivity?.('rx');
-				}
-				origSend(name, data);
-				return;
-			}
-			origSend(name, data);
-		};
-	}
-
-	return {
-		detach(): void {
-			if (detached) return;
-			detached = true;
-			if (switchHandle) {
-				switchHandle.detach();
-				switchHandle = null;
-			}
-			if (bus && origSend) {
-				bus.send = origSend;
-				bus.unregister('eth-receive-end', onEthReceiveEnd);
-			}
-		},
-		setCableConnected(connected: boolean): void {
-			cableConnected = enabled && connected;
-			if (switchHandle) switchHandle.setCableConnected(cableConnected);
-		},
-		isCableConnected(): boolean {
-			return cableConnected;
-		},
-		getStats(): NetworkTelemetry {
-			return { ...stats };
-		},
-	};
 }

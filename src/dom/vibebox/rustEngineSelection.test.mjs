@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.')) {
+			const parentDir = context.parentURL ? dirname(fileURLToPath(context.parentURL)) : process.cwd();
+			if (specifier.endsWith('.js')) {
+				const tsPath = resolve(parentDir, specifier.slice(0, -3) + '.ts');
+				if (existsSync(tsPath)) {
+					return next(specifier.slice(0, -3) + '.ts', context);
+				}
+			}
+			if (!/\.[a-z]+$/i.test(specifier)) {
+				const tsPath = resolve(parentDir, specifier + '.ts');
+				if (existsSync(tsPath)) {
+					return next(specifier + '.ts', context);
+				}
+				const indexTsPath = resolve(parentDir, specifier, 'index.ts');
+				if (existsSync(indexTsPath)) {
+					return next(specifier + '/index.ts', context);
+				}
+			}
+		}
+		return next(specifier, context);
+	},
+	load(url, context, next) {
+		if (url.split('?')[0].endsWith('.css')) {
+			return { format: 'module', shortCircuit: true, source: 'export default "";' };
+		}
+		return next(url, context);
+	},
+});
+
+if (typeof globalThis.location === 'undefined') {
+	globalThis.location = {
+		href: 'http://localhost:4321/',
+		origin: 'http://localhost:4321',
+		protocol: 'http:',
+		hostname: 'localhost',
+		port: '4321',
+		search: '',
+		pathname: '/',
+	};
+}
+if (typeof globalThis.window === 'undefined') {
+	globalThis.window = globalThis;
+}
+if (typeof globalThis.localStorage === 'undefined') {
+	const store = new Map();
+	globalThis.localStorage = {
+		getItem: (k) => (store.has(k) ? store.get(k) : null),
+		setItem: (k, v) => {
+			store.set(String(k), String(v));
+		},
+		removeItem: (k) => {
+			store.delete(k);
+		},
+		clear: () => {
+			store.clear();
+		},
+	};
+}
+
+const {
+	vibeBoxStore,
+	vibeDosEngineOf,
+	vibeDosDisplayEngineInfo,
+	VIBEDOS_ENGINE_BADGES,
+} = await import('./model.ts');
+const {
+	RUST_FALLBACK_PRESETS,
+	WASM32_MAX_GUEST_RAM_MB,
+	rustEngineFallbackReason,
+} = await import('./vibeRustEngine.ts');
+
+test('vibeDosEngineOf unconditionally selects Rust and store migration strips legacy ts overrides', () => {
+	assert.equal(vibeDosEngineOf({ vibeDosEngine: undefined }), 'rust');
+	assert.equal(vibeDosEngineOf({ vibeDosEngine: 'rust' }), 'rust');
+	assert.equal(vibeDosEngineOf({ vibeDosEngine: 'ts' }), 'rust');
+	assert.equal(VIBEDOS_ENGINE_BADGES.rust, 'RS');
+	assert.equal(VIBEDOS_ENGINE_BADGES.ts, 'RS');
+
+	const sample = vibeBoxStore.getVms().find((vm) => vm.presetKey === 'vibedos-winxp');
+	assert.ok(sample, 'expected vibedos-winxp preset');
+	const migratedCopy = { ...sample, id: 'test-ts-migrate-vm', vibeDosEngine: 'ts' };
+	vibeBoxStore.upsertVm(migratedCopy);
+	const saved = vibeBoxStore.getVm('test-ts-migrate-vm');
+	assert.ok(saved);
+	assert.equal(saved.vibeDosEngine, undefined);
+	assert.equal(vibeDosEngineOf(saved), 'rust');
+	vibeBoxStore.removeVm('test-ts-migrate-vm');
+});
+
+test('all supported Windows and DOS presets run 100% on Rust in browser wasm32', () => {
+	const mustRunOnRust = [
+		'vibedos-win101',
+		'vibedos-win203',
+		'vibedos-win30',
+		'vibedos-win31',
+		'vibedos-win95',
+		'vibedos-win98',
+		'vibedos-winme',
+		'vibedos-winnt31',
+		'vibedos-winnt35',
+		'vibedos-winnt4',
+		'vibedos-win2k',
+		'vibedos-win2k-smp',
+		'vibedos-winxp',
+		'vibedos-tiny7',
+		'vibedos-tiny10',
+		'vibedos-msdos',
+		'vibedos-msdos622',
+		'vibedos-freedos',
+		'vibedos-freegem',
+		'vibedos-drdos',
+	];
+
+	const vmsByPreset = new Map(vibeBoxStore.getVms().map((vm) => [vm.presetKey, vm]));
+	for (const key of mustRunOnRust) {
+		const vm = vmsByPreset.get(key);
+		assert.ok(vm, `missing preset ${key} in vibeBoxStore`);
+		assert.equal(
+			rustEngineFallbackReason(vm),
+			null,
+			`expected ${key} to select Rust engine, got fallback: ${rustEngineFallbackReason(vm)}`
+		);
+	}
+});
+
+test('wasm32 fallback is gated strictly on >2047 MB isize::MAX limits and bypassed on 64-bit vibeDOS Native', () => {
+	assert.equal(WASM32_MAX_GUEST_RAM_MB, 2047);
+	assert.deepEqual([...RUST_FALLBACK_PRESETS.keys()].sort(), ['vibedos-tiny11', 'vibedos-tiny81']);
+
+	const vmsByPreset = new Map(vibeBoxStore.getVms().map((vm) => [vm.presetKey, vm]));
+	for (const key of ['vibedos-tiny81', 'vibedos-tiny11']) {
+		const vm = vmsByPreset.get(key);
+		assert.ok(vm, `missing preset ${key}`);
+		const reason = rustEngineFallbackReason(vm);
+		assert.ok(reason && /2047|isize::MAX/i.test(reason), `expected wasm32 memory cap reason for ${key}, got ${reason}`);
+	}
+
+	const customBase = vmsByPreset.get('vibedos-winxp');
+	assert.ok(customBase);
+	const customAtCap = { ...customBase, id: 'custom-2047', presetKey: undefined, memoryMb: 2047 };
+	const customOverCap = { ...customBase, id: 'custom-2048', presetKey: undefined, memoryMb: 2048 };
+	assert.equal(rustEngineFallbackReason(customAtCap), null);
+	assert.match(rustEngineFallbackReason(customOverCap) ?? '', /2047|isize::MAX/i);
+
+	// Browser WASM reports RS badge/label.
+	assert.equal(vibeDosDisplayEngineInfo().badge, 'RS');
+	assert.equal(vibeDosDisplayEngineInfo().label, 'vibeDOS RS');
+
+	// On 64-bit vibeDOS Native, badge/label switches to Native and >2047 MB VMs run on Rust directly.
+	globalThis.__vibeNativeLaunchXfceApp = () => ({ ok: true });
+	try {
+		assert.equal(vibeDosDisplayEngineInfo().badge, 'Native');
+		assert.equal(vibeDosDisplayEngineInfo().label, 'vibeDOS Native');
+		assert.equal(rustEngineFallbackReason(vmsByPreset.get('vibedos-tiny81')), null);
+		assert.equal(rustEngineFallbackReason(vmsByPreset.get('vibedos-tiny11')), null);
+		assert.equal(rustEngineFallbackReason(customOverCap), null);
+	} finally {
+		delete globalThis.__vibeNativeLaunchXfceApp;
+	}
+});

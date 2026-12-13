@@ -103,6 +103,47 @@ pub struct LazyFlags {
 	pub aux: u64,
 }
 
+/// Inline software TLB for `MemoryModel::Callback`: direct-mapped 4 KiB page cache of plain RAM.
+pub const TLB_BITS: usize = 9;
+pub const TLB_SIZE: usize = 1 << TLB_BITS;
+pub const TLB_MASK: u64 = (TLB_SIZE - 1) as u64;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct TlbEntry {
+	/// Page-aligned guest linear address (`lin & !0xFFF`), or `u64::MAX` when empty.
+	/// Invariant: when valid, `(tag >> 12) & TLB_MASK == slot_index`.
+	pub tag: u64,
+	/// `host_page_ptr.wrapping_sub(tag)`: adding `lin` yields the direct host pointer.
+	pub addend: u64,
+}
+
+impl TlbEntry {
+	pub const EMPTY: TlbEntry = TlbEntry { tag: u64::MAX, addend: 0 };
+}
+
+pub static EMPTY_TLB: [TlbEntry; TLB_SIZE] = [TlbEntry::EMPTY; TLB_SIZE];
+
+/// Inline direct-mapped block dispatch cache for cross-page and indirect branches in machine mode.
+pub const JMP_CACHE_BITS: usize = 9;
+pub const JMP_CACHE_SIZE: usize = 1 << JMP_CACHE_BITS;
+pub const JMP_CACHE_MASK: u64 = (JMP_CACHE_SIZE - 1) as u64;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct JmpEntry {
+	pub rip: u64,
+	pub f: u64,
+	pub len: u64,
+	pub epoch: u64,
+}
+
+impl JmpEntry {
+	pub const EMPTY: JmpEntry = JmpEntry { rip: u64::MAX, f: 0, len: u64::MAX, epoch: 0 };
+}
+
+pub static EMPTY_JMP_CACHE: [JmpEntry; JMP_CACHE_SIZE] = [JmpEntry::EMPTY; JMP_CACHE_SIZE];
+
 /// Guest CPU state as compiled code sees it. Field offsets are part of the code the JIT
 /// emits, so the layout is fixed by `repr(C)`.
 #[repr(C)]
@@ -169,6 +210,13 @@ pub struct JitState {
 	pub ras_slot: [u64; 16],
 	pub ras_top: u32,
 	pub _pad_ras: u32,
+	/// Inline software TLB tables for `MemoryModel::Callback` (default to `EMPTY_TLB`).
+	pub tlb_r: *const TlbEntry,
+	pub tlb_w: *mut TlbEntry,
+	/// Direct-mapped block dispatch cache for machine mode (default to `EMPTY_JMP_CACHE`).
+	pub jmp_cache: *mut JmpEntry,
+	/// Active generation for `jmp_cache` (entries with `gen != jmp_gen` miss; 0 is always invalid).
+	pub jmp_gen: u64,
 }
 
 impl JitState {
@@ -214,6 +262,10 @@ impl JitState {
 			ras_slot: [0; 16],
 			ras_top: 0,
 			_pad_ras: 0,
+			tlb_r: EMPTY_TLB.as_ptr(),
+			tlb_w: EMPTY_TLB.as_ptr() as *mut TlbEntry,
+			jmp_cache: EMPTY_JMP_CACHE.as_ptr() as *mut JmpEntry,
+			jmp_gen: 1,
 		}
 	}
 
@@ -1100,9 +1152,80 @@ impl Slot {
 	}
 }
 
+#[cfg(unix)]
+unsafe extern "C" {
+	fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+}
+
+/// Bump-allocated RWX slab arena for compiled block machine code, avoiding per-block
+/// `mprotect` syscalls and Cranelift `JITModule` symbol-table overhead on install.
+struct CodeArena {
+	#[cfg(unix)]
+	slabs: Vec<memmap2::MmapMut>,
+	#[cfg(unix)]
+	pos: usize,
+	#[cfg(unix)]
+	disabled: bool,
+}
+
+impl CodeArena {
+	fn new() -> Self {
+		Self {
+			#[cfg(unix)]
+			slabs: Vec::new(),
+			#[cfg(unix)]
+			pos: 0,
+			#[cfg(unix)]
+			disabled: false,
+		}
+	}
+
+	fn clear(&mut self) {
+		#[cfg(unix)]
+		{
+			self.slabs.clear();
+			self.pos = 0;
+		}
+	}
+
+	#[cfg(unix)]
+	fn alloc(&mut self, len: usize, align: u64) -> Option<&mut [u8]> {
+		if self.disabled || len == 0 {
+			return None;
+		}
+		let align = (align as usize).max(16).next_power_of_two();
+		let aligned = (self.pos + align - 1) & !(align - 1);
+		if self.slabs.is_empty() || aligned.checked_add(len).is_none_or(|e| e > self.slabs.last().unwrap().len()) {
+			const SLAB_BYTES: usize = 4 * 1024 * 1024;
+			let slab_len = SLAB_BYTES.max((len + align + 0xFFF) & !0xFFF);
+			let Ok(mut m) = memmap2::MmapOptions::new().len(slab_len).map_anon() else {
+				self.disabled = true;
+				return None;
+			};
+			// PROT_READ (1) | PROT_WRITE (2) | PROT_EXEC (4)
+			if unsafe { mprotect(m.as_mut_ptr() as *mut c_void, m.len(), 7) } != 0 {
+				self.disabled = true;
+				return None;
+			}
+			self.slabs.push(m);
+			self.pos = 0;
+		}
+		let aligned = (self.pos + align - 1) & !(align - 1);
+		let slab = self.slabs.last_mut().unwrap();
+		self.pos = aligned + len;
+		Some(&mut slab[aligned..aligned + len])
+	}
+
+	#[cfg(not(unix))]
+	fn alloc(&mut self, _len: usize, _align: u64) -> Option<&mut [u8]> {
+		None
+	}
+}
+
 pub struct Jit {
 	isa: OwnedTargetIsa,
 	module: Option<JITModule>,
+	arena: CodeArena,
 	ctx: cranelift_codegen::Context,
 	fctx: FunctionBuilderContext,
 	opts: Options,
@@ -1124,6 +1247,8 @@ pub struct Jit {
 	/// generation their results must match
 	pool: Option<Pool>,
 	queued: FastSet<Key>,
+	/// number of jobs currently sent to the worker pool and not yet drained
+	in_flight: usize,
 	/// inner instruction addresses of queued blocks, and the inner addresses of each
 	interior: FastMap<Key, Key>,
 	inner_of: FastMap<Key, Vec<Key>>,
@@ -1131,6 +1256,8 @@ pub struct Jit {
 	/// bumped whenever what run() would do at some address can change (a block installed,
 	/// unsupported entries dropped, a flush), for callers that cache misses
 	generation: u64,
+	/// bumped only when previously-installed code is removed (flush or page_written)
+	inval_gen: u64,
 	aot: Option<std::sync::Arc<aot::Db>>,
 	aot_new: Vec<aot::Record>,
 	epoch: u64,
@@ -1151,6 +1278,7 @@ impl Jit {
 		let mut j = Jit {
 			isa,
 			module: None,
+			arena: CodeArena::new(),
 			ctx: cranelift_codegen::Context::new(),
 			fctx: FunctionBuilderContext::new(),
 			opts,
@@ -1166,10 +1294,12 @@ impl Jit {
 			cold: false,
 			pool: None,
 			queued: FastSet::default(),
+			in_flight: 0,
 			interior: FastMap::default(),
 			inner_of: FastMap::default(),
 			was_queued: false,
 			generation: 0,
+			inval_gen: 0,
 			aot: None,
 			aot_new: Vec::new(),
 			epoch: 0,
@@ -1202,6 +1332,8 @@ impl Jit {
 		self.inner_of.clear();
 		self.epoch += 1;
 		self.generation += 1;
+		self.inval_gen += 1;
+		self.arena.clear();
 		if let Some(m) = self.module.take() {
 			// no code from this module runs after this point: run() never holds a pointer
 			// across a flush
@@ -1258,7 +1390,7 @@ impl Jit {
 	fn block(&mut self, st: &JitState) -> Option<(BlockFn, u64)> {
 		self.cold = false;
 		self.was_queued = false;
-		if self.pool.is_some() {
+		if self.in_flight > 0 {
 			self.install_finished(st);
 		}
 		let key = Key::of(st);
@@ -1306,6 +1438,7 @@ impl Jit {
 			}
 			self.inner_of.insert(key, inner);
 			if pool.jobs.send(Job { key, epoch: self.epoch, plan, inp, page }).is_ok() {
+				self.in_flight += 1;
 				self.cold = true;
 				self.was_queued = true;
 			}
@@ -1319,39 +1452,48 @@ impl Jit {
 		self.stats.translate_ns += t.0;
 		self.stats.codegen_ns += t.1;
 		self.stats.compile_ns += t0.elapsed().as_nanos() as u64;
-		Some(self.install(key, &block, page, true))
+		Some(self.install(st, key, &block, page, true))
 	}
 
 	/// Maps a compiled block, enters it in the cache and links it. `fresh`: compiled in this
 	/// process (offered to the AOT cache).
-	fn install(&mut self, key: Key, block: &CompiledBlock, page: Option<PageInfo>, fresh: bool) -> (BlockFn, u64) {
+	fn install(&mut self, st: &JitState, key: Key, block: &CompiledBlock, page: Option<PageInfo>, fresh: bool) -> (BlockFn, u64) {
 		let t = std::time::Instant::now();
 		let slots: Vec<Box<Slot>> = block.slots.iter().map(|_| Box::new(Slot::new())).collect();
-		let mut code = block.code.clone();
-		for &(off, ns, idx) in &block.relocs {
-			let v: u64 = match (ns, idx) {
-				(compile::RELOC_SLOT, i) => &*slots[i as usize] as *const Slot as u64,
-				(compile::RELOC_HELPER, compile::HELPER_MATERIALIZE) => helper_materialize as *const () as u64,
-				(compile::RELOC_HELPER, compile::HELPER_DIV64) => helper_div64 as *const () as u64,
-				(compile::RELOC_HELPER, compile::HELPER_CRC32) => helper_crc32 as *const () as u64,
-				(compile::RELOC_HELPER, compile::HELPER_PDEP_PEXT) => helper_pdep_pext as *const () as u64,
-				(compile::RELOC_HELPER, compile::HELPER_COMI) => helper_comi as *const () as u64,
-				(compile::RELOC_HELPER, compile::HELPER_REP_STOS) => helper_rep_stos as *const () as u64,
-				(compile::RELOC_HELPER, compile::HELPER_REP_MOVS) => helper_rep_movs as *const () as u64,
-				(compile::RELOC_HELPER, compile::HELPER_REP_SCAS) => helper_rep_scas as *const () as u64,
-				(compile::RELOC_HELPER, compile::HELPER_REP_CMPS) => helper_rep_cmps as *const () as u64,
-				_ => panic!("vibe-jit: unknown relocation {ns}:{idx}"),
-			};
-			code[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());
-		}
-		let id = self.next_id;
-		self.next_id += 1;
-		let sig = self.tail_sig();
-		let module = self.module.as_mut().unwrap();
-		let fid = module.declare_function(&format!("b{id}"), Linkage::Local, &sig).unwrap();
-		module.define_function_bytes(fid, block.align, &code, &[]).unwrap();
-		module.finalize_definitions().unwrap();
-		let f = module.get_finalized_function(fid);
+		let patch_relocs = |buf: &mut [u8]| {
+			for &(off, ns, idx) in &block.relocs {
+				let v: u64 = match (ns, idx) {
+					(compile::RELOC_SLOT, i) => &*slots[i as usize] as *const Slot as u64,
+					(compile::RELOC_HELPER, compile::HELPER_MATERIALIZE) => helper_materialize as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_DIV64) => helper_div64 as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_CRC32) => helper_crc32 as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_PDEP_PEXT) => helper_pdep_pext as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_COMI) => helper_comi as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_REP_STOS) => helper_rep_stos as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_REP_MOVS) => helper_rep_movs as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_REP_SCAS) => helper_rep_scas as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_REP_CMPS) => helper_rep_cmps as *const () as u64,
+					_ => panic!("vibe-jit: unknown relocation {ns}:{idx}"),
+				};
+				buf[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());
+			}
+		};
+		let f: BlockFn = if let Some(dst) = self.arena.alloc(block.code.len(), block.align) {
+			dst.copy_from_slice(&block.code);
+			patch_relocs(dst);
+			dst.as_ptr()
+		} else {
+			let mut code = block.code.clone();
+			patch_relocs(&mut code);
+			let id = self.next_id;
+			self.next_id += 1;
+			let sig = self.tail_sig();
+			let module = self.module.as_mut().unwrap();
+			let fid = module.declare_function(&format!("b{id}"), Linkage::Local, &sig).unwrap();
+			module.define_function_bytes(fid, block.align, &code, &[]).unwrap();
+			module.finalize_definitions().unwrap();
+			module.get_finalized_function(fid)
+		};
 		self.stats.finalize_ns += t.elapsed().as_nanos() as u64;
 		let len = block.len;
 		self.generation += 1;
@@ -1362,8 +1504,18 @@ impl Jit {
 			if fresh && self.aot.is_some() {
 				self.aot_new.push(aot::Record::new(&key, p.off, p.code_len, &p.bytes, block));
 			}
+			let first_on_page = !self.by_page.contains_key(&p.page);
 			self.by_page.entry(p.page).or_default().push(PageBlock { key, off: p.off, code_len: p.code_len, bytes: p.bytes });
 			self.new_blocks.push((p.page, p.off, p.code_len));
+			if first_on_page && !st.tlb_w.is_null() && !std::ptr::eq(st.tlb_w, EMPTY_TLB.as_ptr()) {
+				// Prevent same-slice direct RAM writes from bypassing SMC detection on a newly watched page.
+				unsafe {
+					let tlb = std::slice::from_raw_parts_mut(st.tlb_w, TLB_SIZE);
+					for e in tlb {
+						e.tag = u64::MAX;
+					}
+				}
+			}
 		}
 		if let Some(list) = self.waiting.remove(&key) {
 			for s in list {
@@ -1396,6 +1548,7 @@ impl Jit {
 	fn install_finished(&mut self, st: &JitState) {
 		let Some(pool) = &self.pool else { return };
 		let done: Vec<Done> = pool.done.try_iter().collect();
+		self.in_flight = self.in_flight.saturating_sub(done.len());
 		for d in done {
 			if d.epoch != self.epoch {
 				continue;
@@ -1419,7 +1572,7 @@ impl Jit {
 			self.stats.codegen_ns += d.codegen_ns;
 			self.stats.translate_ns += d.translate_ns;
 			self.stats.compile_ns += d.codegen_ns + d.translate_ns;
-			self.install(d.key, &block, d.page, true);
+			self.install(st, d.key, &block, d.page, true);
 		}
 	}
 
@@ -1447,7 +1600,7 @@ impl Jit {
 		})?;
 		self.stats.aot_hits += 1;
 		let page = PageInfo { page: st.code_page, off: c.off, code_len: c.code_len, bytes: c.bytes.clone() };
-		Some(self.install(key, &c.block, Some(page), false))
+		Some(self.install(st, key, &c.block, Some(page), false))
 	}
 
 	/// Attaches an AOT cache (machine mode). Blocks compiled from now on are recorded for
@@ -1465,6 +1618,11 @@ impl Jit {
 	/// Changes whenever a miss at some address could turn into a hit (see `generation`).
 	pub fn generation(&self) -> u64 {
 		self.generation
+	}
+
+	/// Changes only when compiled code is removed (`flush` or `page_written`).
+	pub fn inval_generation(&self) -> u64 {
+		self.inval_gen
 	}
 
 	/// The last run() ended Cold or Unsupported for a reason that holds until
@@ -1502,6 +1660,7 @@ impl Jit {
 		}
 		self.unsupported.retain(|k| k.page != page);
 		self.generation += 1;
+		self.inval_gen += 1;
 		let list = self.by_page.remove(&page).unwrap();
 		let mut keep = Vec::new();
 		for b in list {
@@ -1541,6 +1700,9 @@ impl Jit {
 		st.ic_slot = 0;
 		st.ras_slot = [0; 16];
 		st.ras_top = 0;
+		let mut last_lin_page = u64::MAX;
+		let mut last_phys_page = 0u64;
+		let has_jmp_cache = !st.jmp_cache.is_null() && !std::ptr::eq(st.jmp_cache, EMPTY_JMP_CACHE.as_ptr());
 		loop {
 			if st.budget <= 0 {
 				st.ic_slot = 0;
@@ -1551,12 +1713,19 @@ impl Jit {
 				if st.mode != 64 {
 					lin &= 0xFFFF_FFFF;
 				}
-				let phys = unsafe { x(st.bus_ctx, lin) };
-				if phys == u64::MAX {
-					st.ic_slot = 0;
-					return Exit::Fault(14);
+				let lp = lin & !0xFFF;
+				if lp == last_lin_page {
+					st.code_page = last_phys_page;
+				} else {
+					let phys = unsafe { x(st.bus_ctx, lin) };
+					if phys == u64::MAX {
+						st.ic_slot = 0;
+						return Exit::Fault(14);
+					}
+					last_lin_page = lp;
+					last_phys_page = phys & !0xFFF;
+					st.code_page = last_phys_page;
 				}
-				st.code_page = phys & !0xFFF;
 			}
 			let Some((f, len)) = self.block(st) else {
 				st.ic_slot = 0;
@@ -1566,6 +1735,12 @@ impl Jit {
 			if len as i64 > st.budget {
 				st.ic_slot = 0;
 				return Exit::Budget;
+			}
+			if has_jmp_cache {
+				let idx = ((st.rip ^ (st.rip >> 9)) & JMP_CACHE_MASK) as usize;
+				unsafe {
+					*st.jmp_cache.add(idx) = JmpEntry { rip: st.rip, f: f as u64, len, epoch: st.jmp_gen };
+				}
 			}
 			if st.ic_slot != 0 {
 				let s = st.ic_slot as *const Slot;

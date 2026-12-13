@@ -445,3 +445,198 @@ fn bulk_rep_scas_and_cmps_exact_and_fault_precision() {
 	assert_eq!(st_bwd.gpr[1], 5);
 	assert_ne!(st_bwd.flags() & ZF, 0);
 }
+
+#[test]
+fn inline_software_tlb_fast_path_cross_page_and_faults() {
+	use vibe_jit::{TlbEntry, TLB_MASK, TLB_SIZE};
+
+	struct TlbCb {
+		mem: Vec<u8>,
+		valid_limit: u64,
+		tlb_r: Box<[TlbEntry; TLB_SIZE]>,
+		tlb_w: Box<[TlbEntry; TLB_SIZE]>,
+		reads: u64,
+		writes: u64,
+	}
+
+	unsafe extern "C" fn tlb_bus_read(ctx: *mut c_void, addr: u64, buf: *mut u8, len: u32) -> u32 {
+		let c = unsafe { &mut *(ctx as *mut TlbCb) };
+		c.reads += 1;
+		let end = addr.saturating_add(len as u64);
+		if end > c.valid_limit || end as usize > c.mem.len() {
+			return 1;
+		}
+		unsafe {
+			std::ptr::copy_nonoverlapping(c.mem.as_ptr().add(addr as usize), buf, len as usize);
+		}
+		let vpage = addr & !0xFFF;
+		if vpage + 0x1000 <= c.valid_limit {
+			let idx = ((vpage >> 12) & TLB_MASK) as usize;
+			let host_page = unsafe { c.mem.as_ptr().add(vpage as usize) as u64 };
+			c.tlb_r[idx] = TlbEntry { tag: vpage, addend: host_page.wrapping_sub(vpage) };
+		}
+		0
+	}
+
+	unsafe extern "C" fn tlb_bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len: u32) -> u32 {
+		let c = unsafe { &mut *(ctx as *mut TlbCb) };
+		c.writes += 1;
+		let end = addr.saturating_add(len as u64);
+		if end > c.valid_limit || end as usize > c.mem.len() {
+			return 1;
+		}
+		unsafe {
+			std::ptr::copy_nonoverlapping(buf, c.mem.as_mut_ptr().add(addr as usize), len as usize);
+		}
+		let vpage = addr & !0xFFF;
+		if vpage + 0x1000 <= c.valid_limit {
+			let idx = ((vpage >> 12) & TLB_MASK) as usize;
+			let host_page = unsafe { c.mem.as_mut_ptr().add(vpage as usize) as u64 };
+			c.tlb_w[idx] = TlbEntry { tag: vpage, addend: host_page.wrapping_sub(vpage) };
+		}
+		0
+	}
+
+	// Loop 200 times reading and writing 1, 2, 4, 8, and 16-byte values within page 0x2000,
+	// then do a cross-page 4-byte read/write at 0x2FFE and a cross-page 16-byte XMM read/write at 0x2FF8.
+	//   loop_hdr (0x1000):
+	//     mov eax, [rsi]          ; 8B 06        (4B read at 0x2000)
+	//     add eax, 1              ; 83 C0 01
+	//     mov [rsi], eax          ; 89 06        (4B write at 0x2000)
+	//     movdqu xmm0, [rsi+16]   ; F3 0F 6F 46 10 (16B read at 0x2010)
+	//     movdqu [rsi+32], xmm0   ; F3 0F 7F 46 20 (16B write at 0x2020)
+	//     dec ecx                 ; FF C9
+	//     jnz loop_hdr            ; 75 EF
+	//   after:
+	//     mov ebx, [rdi]          ; 8B 1F        (cross-page 4B read at 0x2FFE)
+	//     add ebx, 0x10           ; 83 C3 10
+	//     mov [rdi], ebx          ; 89 1F        (cross-page 4B write at 0x2FFE)
+	//     movdqu xmm1, [rdi-6]    ; F3 0F 6F 4F FA (cross-page 16B read at 0x2FF8)
+	//     movdqu [rdi-6], xmm1    ; F3 0F 7F 4F FA (cross-page 16B write at 0x2FF8)
+	//     ud2                     ; 0F 0B
+	let code: &[u8] = &[
+		0x8B, 0x06,
+		0x83, 0xC0, 0x01,
+		0x89, 0x06,
+		0xF3, 0x0F, 0x6F, 0x46, 0x10,
+		0xF3, 0x0F, 0x7F, 0x46, 0x20,
+		0xFF, 0xC9,
+		0x75, 0xEB,
+		0x8B, 0x1F,
+		0x83, 0xC3, 0x10,
+		0x89, 0x1F,
+		0xF3, 0x0F, 0x6F, 0x4F, 0xFA,
+		0xF3, 0x0F, 0x7F, 0x4F, 0xFA,
+		0x0F, 0x0B,
+	];
+	let mut mem = vec![0u8; 0x8000];
+	mem[0x1000..0x1000 + code.len()].copy_from_slice(code);
+	mem[0x2010..0x2020].copy_from_slice(&0x1122334455667788_99AABBCCDDEEFF00u128.to_le_bytes());
+	mem[0x2FFE..0x3002].copy_from_slice(&0x12345678u32.to_le_bytes());
+
+	let mut cb = Box::new(TlbCb {
+		mem,
+		valid_limit: 0x4000,
+		tlb_r: Box::new([TlbEntry::EMPTY; TLB_SIZE]),
+		tlb_w: Box::new([TlbEntry::EMPTY; TLB_SIZE]),
+		reads: 0,
+		writes: 0,
+	});
+	let mut st = JitState::new(64);
+	st.bus_ctx = &mut *cb as *mut TlbCb as *mut c_void;
+	st.bus_read = Some(tlb_bus_read);
+	st.bus_write = Some(tlb_bus_write);
+	st.tlb_r = cb.tlb_r.as_ptr();
+	st.tlb_w = cb.tlb_w.as_mut_ptr();
+	st.rip = 0x1000;
+	st.gpr[1] = 200; // RCX
+	st.gpr[6] = 0x2000; // RSI
+	st.gpr[7] = 0x2FFE; // RDI
+	st.budget = 100_000;
+
+	let mut jit = Jit::new(Options { memory: MemoryModel::Callback, ..Options::default() });
+	let exit = jit.run(&mut st);
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(u32::from_le_bytes(cb.mem[0x2000..0x2004].try_into().unwrap()), 200);
+	assert_eq!(&cb.mem[0x2020..0x2030], &cb.mem[0x2010..0x2020]);
+	assert_eq!(u32::from_le_bytes(cb.mem[0x2FFE..0x3002].try_into().unwrap()), 0x12345688);
+	// 200 loop iterations did 400 reads + 400 writes on page 0x2000, plus 2 cross-page reads + 2 cross-page writes.
+	// With the inline TLB, only the first read/write on page 0x2000 and the cross-page accesses hit callbacks!
+	// (Note: code fetch also uses bus_read in non-machine Callback mode.)
+	assert!(cb.writes <= 3, "expected <= 3 bus_write callbacks (1 fill + 2 cross-page), got {}", cb.writes);
+	assert!(cb.reads < 60, "expected inline TLB read hits, got {} bus_read callbacks", cb.reads);
+
+	// Now verify a page fault at unmapped 0x5000 stays precise even with TLB active:
+	st.rip = 0x1000;
+	st.gpr[1] = 1;
+	st.gpr[6] = 0x5000;
+	st.budget = 1000;
+	let exit_pf = jit.run(&mut st);
+	assert_eq!(exit_pf, Exit::Fault(14));
+	assert_eq!(st.rip, 0x1000);
+}
+
+#[test]
+fn machine_mode_jmp_cache_cross_page_and_generation_invalidation() {
+	use vibe_jit::{JmpEntry, JMP_CACHE_SIZE};
+
+	// Two-page loop in machine mode where page 0x1000 does an indirect CALL to page 0x2000,
+	// and page 0x2000 jumps back to page 0x1000 via indirect JMP (no RAS match), 150 iterations.
+	// Page 0x1000:
+	//   0x1000: jmp rbx           ; FF E3       (indirect jump to 0x2000)
+	//   0x1002: dec rcx           ; 48 FF C9
+	//   0x1005: jnz 0x1000        ; 75 F9
+	//   0x1007: ud2               ; 0F 0B
+	// Page 0x2000:
+	//   0x2000: add rax, 1        ; 48 83 C0 01
+	//   0x2004: jmp rdx           ; FF E2       (indirect jump back to 0x1002)
+	let mut mem = vec![0u8; 0x8000];
+	mem[0x1000..0x1009].copy_from_slice(&[0xFF, 0xE3, 0x48, 0xFF, 0xC9, 0x75, 0xF9, 0x0F, 0x0B]);
+	mem[0x2000..0x2006].copy_from_slice(&[0x48, 0x83, 0xC0, 0x01, 0xFF, 0xE2]);
+
+	let mut cb = Box::new(CbMem { mem, valid_limit: 0x8000, reads: 0, writes: 0 });
+	let mut jmp_cache = Box::new([JmpEntry::EMPTY; JMP_CACHE_SIZE]);
+	let mut st = JitState::new(64);
+	st.bus_ctx = &mut *cb as *mut CbMem as *mut c_void;
+	st.bus_read = Some(cb_read);
+	st.bus_write = Some(cb_write);
+	st.code_xlate = Some(cb_xlate);
+	st.phys_read = Some(cb_phys_read);
+	st.probe = Some(cb_probe);
+	st.jmp_cache = jmp_cache.as_mut_ptr();
+	st.jmp_gen = 1;
+	st.rip = 0x1000;
+	st.gpr[0] = 0; // RAX
+	st.gpr[1] = 150; // RCX
+	st.gpr[2] = 0x1002; // RDX
+	st.gpr[3] = 0x2000; // RBX
+	st.budget = 100_000;
+
+	let mut jit = Jit::new(Options {
+		memory: MemoryModel::Callback,
+		machine: true,
+		link: true,
+		loops: true,
+		..Options::default()
+	});
+	let exit = jit.run(&mut st);
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.gpr[0], 150);
+	assert_eq!(st.gpr[1], 0);
+	// Without jmp_cache, 150 iterations * 2 cross-page indirect jumps = 300+ dispatches!
+	// With jmp_cache, only the initial warm-up + ud2 should return to the dispatcher (< 10 dispatches).
+	assert!(jit.stats.dispatches < 10, "expected jmp_cache chaining (< 10 dispatches), got {}", jit.stats.dispatches);
+
+	// Bump jmp_gen and modify page 0x2000 to add 2 instead of 1, invalidate via page_written,
+	// and verify the stale jmp_cache entry is ignored and the new block runs!
+	cb.mem[0x2003] = 0x02;
+	let _ = jit.page_written(0x2000, &cb.mem[0x2000..0x3000]);
+	st.jmp_gen = 2;
+	st.rip = 0x1000;
+	st.gpr[0] = 0;
+	st.gpr[1] = 50;
+	st.budget = 100_000;
+	let exit2 = jit.run(&mut st);
+	assert_eq!(exit2, Exit::Fault(6));
+	assert_eq!(st.gpr[0], 100, "expected updated block (+2 * 50 = 100) after jmp_gen bump");
+}

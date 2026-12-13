@@ -23,6 +23,9 @@
 //!   vibe_spawn_worker, each of which instantiates the module on the same memory and calls
 //!   vibe_pool_worker(handle). See vibe_dev::pool for the stack and TLS setup.
 
+pub mod native_win;
+pub use native_win::*;
+
 use std::cell::RefCell;
 
 use vibe_dev::Machine;

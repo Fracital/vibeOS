@@ -41,6 +41,11 @@ pub const IMAGE_REL_BASED_DIR64: u8 = 10;
 
 pub const RT_MANIFEST: u32 = 24;
 
+pub const UNW_FLAG_NHANDLER: u8 = 0x0;
+pub const UNW_FLAG_EHANDLER: u8 = 0x1;
+pub const UNW_FLAG_UHANDLER: u8 = 0x2;
+pub const UNW_FLAG_CHAININFO: u8 = 0x4;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseError {
     TooShort { needed: usize, available: usize },
@@ -885,6 +890,48 @@ pub struct LoadConfigDirectory {
     pub guard_flags: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeFunction {
+    pub begin_address: u32,
+    pub end_address: u32,
+    pub unwind_info_address: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnwindCode {
+    pub code_offset: u8,
+    pub unwind_op: u8,
+    pub op_info: u8,
+    pub raw_word: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnwindInfo {
+    pub version: u8,
+    pub flags: u8,
+    pub size_of_prolog: u8,
+    pub count_of_codes: u8,
+    pub frame_register: u8,
+    pub frame_offset: u8,
+    pub unwind_codes: Vec<UnwindCode>,
+    pub exception_handler_rva: Option<u32>,
+    pub chained_function: Option<RuntimeFunction>,
+}
+
+impl UnwindInfo {
+    pub fn has_exception_handler(&self) -> bool {
+        (self.flags & UNW_FLAG_EHANDLER) != 0
+    }
+
+    pub fn has_termination_handler(&self) -> bool {
+        (self.flags & UNW_FLAG_UHANDLER) != 0
+    }
+
+    pub fn is_chained(&self) -> bool {
+        (self.flags & UNW_FLAG_CHAININFO) != 0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundForwarderRef {
     pub time_date_stamp: u32,
@@ -907,6 +954,7 @@ pub struct PeImage {
     pub exports: Option<ExportDirectory>,
     pub imports: Vec<ImportDescriptor>,
     pub delay_imports: Vec<DelayImportDescriptor>,
+    pub exception_table: Vec<RuntimeFunction>,
     pub relocations: Vec<RelocationBlock>,
     pub resources: Vec<ResourceEntry>,
     pub tls: Option<TlsDirectory>,
@@ -1035,6 +1083,7 @@ pub fn parse_pe_image(data: &[u8], dos: DosHeader) -> Result<PeImage, ParseError
         exports: None,
         imports: Vec::new(),
         delay_imports: Vec::new(),
+        exception_table: Vec::new(),
         relocations: Vec::new(),
         resources: Vec::new(),
         tls: None,
@@ -1048,6 +1097,10 @@ pub fn parse_pe_image(data: &[u8], dos: DosHeader) -> Result<PeImage, ParseError
     }
     if dirs[IMAGE_DIRECTORY_ENTRY_IMPORT].is_present() {
         image.imports = parse_imports(&image, data, dirs[IMAGE_DIRECTORY_ENTRY_IMPORT])?;
+    }
+    if dirs[IMAGE_DIRECTORY_ENTRY_EXCEPTION].is_present() {
+        image.exception_table =
+            parse_exception_directory(&image, data, dirs[IMAGE_DIRECTORY_ENTRY_EXCEPTION])?;
     }
     if dirs[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT].is_present() {
         image.delay_imports =
@@ -1338,6 +1391,128 @@ fn parse_imports(
     Ok(out)
 }
 
+fn parse_exception_directory(
+    pe: &PeImage,
+    data: &[u8],
+    dir: DataDirectory,
+) -> Result<Vec<RuntimeFunction>, ParseError> {
+    let base_off = pe
+        .rva_to_file_offset(dir.virtual_address)
+        .ok_or(ParseError::InvalidRva(dir.virtual_address))?;
+    let limit = base_off
+        .checked_add(dir.size as usize)
+        .ok_or(ParseError::Overflow("exception directory"))?
+        .min(data.len());
+    let mut entries = Vec::with_capacity((limit.saturating_sub(base_off)) / 12);
+    let mut cur = base_off;
+    while cur + 12 <= limit {
+        let begin_address = read_u32(data, cur)?;
+        let end_address = read_u32(data, cur + 4)?;
+        let unwind_info_address = read_u32(data, cur + 8)?;
+        cur += 12;
+        if begin_address == 0 && end_address == 0 && unwind_info_address == 0 {
+            break;
+        }
+        entries.push(RuntimeFunction {
+            begin_address,
+            end_address,
+            unwind_info_address,
+        });
+    }
+    entries.sort_by_key(|f| f.begin_address);
+    Ok(entries)
+}
+
+/// Parses an x64 `UNWIND_INFO` structure from a mapped image at `unwind_rva`.
+pub fn parse_unwind_info_from_mapped(
+    mapped: &MappedImage,
+    unwind_rva: u32,
+) -> Result<UnwindInfo, ParseError> {
+    // Bit 0 of unwind_info_address may be set when chained; mask it off.
+    let rva = (unwind_rva & !1) as usize;
+    parse_unwind_info_slice(&mapped.memory, rva)
+}
+
+/// Parses an x64 `UNWIND_INFO` structure from raw PE file bytes at `unwind_rva`.
+pub fn parse_unwind_info(
+    pe: &PeImage,
+    data: &[u8],
+    unwind_rva: u32,
+) -> Result<UnwindInfo, ParseError> {
+    let clean_rva = unwind_rva & !1;
+    let off = pe
+        .rva_to_file_offset(clean_rva)
+        .ok_or(ParseError::InvalidRva(clean_rva))?;
+    parse_unwind_info_slice(data, off)
+}
+
+fn parse_unwind_info_slice(data: &[u8], off: usize) -> Result<UnwindInfo, ParseError> {
+    let ver_flags = read_u8(data, off)?;
+    let version = ver_flags & 0x07;
+    let flags = (ver_flags >> 3) & 0x1F;
+    let size_of_prolog = read_u8(data, off + 1)?;
+    let count_of_codes = read_u8(data, off + 2)?;
+    let frame_reg_off = read_u8(data, off + 3)?;
+    let frame_register = frame_reg_off & 0x0F;
+    let frame_offset = (frame_reg_off >> 4) & 0x0F;
+
+    let mut unwind_codes = Vec::with_capacity(count_of_codes as usize);
+    let mut cur = off + 4;
+    for _ in 0..count_of_codes {
+        let code_offset = read_u8(data, cur)?;
+        let op_and_info = read_u8(data, cur + 1)?;
+        let raw_word = read_u16(data, cur)?;
+        unwind_codes.push(UnwindCode {
+            code_offset,
+            unwind_op: op_and_info & 0x0F,
+            op_info: (op_and_info >> 4) & 0x0F,
+            raw_word,
+        });
+        cur += 2;
+    }
+
+    // Per x64 unwind spec, UNWIND_CODE array is padded to an even number of slots (4-byte alignment).
+    if (count_of_codes & 1) != 0 {
+        cur += 2;
+    }
+
+    let mut exception_handler_rva = None;
+    let mut chained_function = None;
+
+    if (flags & UNW_FLAG_CHAININFO) != 0 {
+        if cur + 12 <= data.len() {
+            chained_function = Some(RuntimeFunction {
+                begin_address: read_u32(data, cur)?,
+                end_address: read_u32(data, cur + 4)?,
+                unwind_info_address: read_u32(data, cur + 8)?,
+            });
+        }
+    } else if (flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER)) != 0 && cur + 4 <= data.len() {
+        exception_handler_rva = Some(read_u32(data, cur)?);
+    }
+
+    Ok(UnwindInfo {
+        version,
+        flags,
+        size_of_prolog,
+        count_of_codes,
+        frame_register,
+        frame_offset,
+        unwind_codes,
+        exception_handler_rva,
+        chained_function,
+    })
+}
+
+fn delay_field_to_rva(pe: &PeImage, attributes: u32, raw: u32) -> u32 {
+    if raw == 0 || (attributes & 1) != 0 {
+        raw
+    } else {
+        // Legacy VC6 delay-load descriptors store VAs instead of RVAs when bit 0 is clear.
+        (raw as u64).saturating_sub(pe.optional.image_base) as u32
+    }
+}
+
 fn parse_delay_imports(
     pe: &PeImage,
     data: &[u8],
@@ -1350,18 +1525,25 @@ fn parse_delay_imports(
 
     while off + 32 <= data.len() {
         let attributes = read_u32(data, off)?;
-        let name_rva = read_u32(data, off + 4)?;
-        let module_handle_rva = read_u32(data, off + 8)?;
-        let iat_rva = read_u32(data, off + 12)?;
-        let int_rva = read_u32(data, off + 16)?;
-        let bound_iat_rva = read_u32(data, off + 20)?;
-        let unload_iat_rva = read_u32(data, off + 24)?;
+        let raw_name = read_u32(data, off + 4)?;
+        let raw_mod_handle = read_u32(data, off + 8)?;
+        let raw_iat = read_u32(data, off + 12)?;
+        let raw_int = read_u32(data, off + 16)?;
+        let raw_bound_iat = read_u32(data, off + 20)?;
+        let raw_unload_iat = read_u32(data, off + 24)?;
         let time_date_stamp = read_u32(data, off + 28)?;
         off += 32;
 
-        if name_rva == 0 && iat_rva == 0 && int_rva == 0 {
+        if raw_name == 0 && raw_iat == 0 && raw_int == 0 {
             break;
         }
+        let name_rva = delay_field_to_rva(pe, attributes, raw_name);
+        let module_handle_rva = delay_field_to_rva(pe, attributes, raw_mod_handle);
+        let iat_rva = delay_field_to_rva(pe, attributes, raw_iat);
+        let int_rva = delay_field_to_rva(pe, attributes, raw_int);
+        let bound_iat_rva = delay_field_to_rva(pe, attributes, raw_bound_iat);
+        let unload_iat_rva = delay_field_to_rva(pe, attributes, raw_unload_iat);
+
         let name_off = pe
             .rva_to_file_offset(name_rva)
             .ok_or(ParseError::InvalidRva(name_rva))?;

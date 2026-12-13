@@ -4,14 +4,20 @@
 
 #![forbid(unsafe_code)]
 
+pub mod apiset_schema_v6;
 pub mod apiset_sxs_linker;
 pub mod pe_ne_parser;
+pub mod tls_seh_runtime;
 
+pub use apiset_schema_v6::{
+    API_SET_SCHEMA_V6_HOST_EXCEPTIONS, API_SET_SCHEMA_V6_TABLE, API_SET_SCHEMA_VERSION,
+    schema_v6_host_exception, schema_v6_lookup, schema_v6_table,
+};
 pub use apiset_sxs_linker::{
-    ActCtxManager, ActivationContext, ApiSetResolver, AssemblyIdentity, DllMainEvent,
-    DllMainReason, DpiAwareness, ExecutionLevel, HostExport, HostModule, LinkError, LoadedModule,
-    LoadedModuleKind, MappedPeModule, NativeModuleLinker, ParsedManifest, ProcLookup, SupportedOs,
-    normalize_dll_name,
+    ActCtxManager, ActivationContext, ApiSetResolver, AssemblyIdentity, DelayLoadEvent,
+    DelayLoadNotify, DllMainEvent, DllMainReason, DpiAwareness, ExecutionLevel, HostExport,
+    HostModule, LinkError, LoadedModule, LoadedModuleKind, MappedPeModule, NativeModuleLinker,
+    ParsedManifest, ProcLookup, ResolvedExport, SupportedOs, normalize_dll_name,
 };
 pub use pe_ne_parser::{
     BoundForwarderRef, BoundImportDescriptor, CoffHeader, DOS_MAGIC, DataDirectory,
@@ -29,9 +35,20 @@ pub use pe_ne_parser::{
     ImportEntry, ImportLookup, LoadConfigDirectory, MappedImage, NE_MAGIC, NeEntryKind,
     NeEntryPoint, NeHeader, NeImage, NeNameEntry, NeResourceEntry, NeResourceType, NeSegment,
     OptionalHeader, PE_SIGNATURE, PE32_MAGIC, PE32PLUS_MAGIC, ParseError, PeFormat, PeImage,
-    RT_MANIFEST, RelocationBlock, RelocationEntry, ResourceEntry, ResourceId, SectionHeader,
-    TlsDirectory, apply_relocations, map_image, parse_dos_header, parse_executable,
-    parse_ne_image, parse_pe_image,
+    RT_MANIFEST, RelocationBlock, RelocationEntry, ResourceEntry, ResourceId, RuntimeFunction,
+    SectionHeader, TlsDirectory, UNW_FLAG_CHAININFO, UNW_FLAG_EHANDLER, UNW_FLAG_NHANDLER,
+    UNW_FLAG_UHANDLER, UnwindCode, UnwindInfo, apply_relocations, map_image, parse_dos_header,
+    parse_executable, parse_ne_image, parse_pe_image, parse_unwind_info,
+    parse_unwind_info_from_mapped,
+};
+pub use tls_seh_runtime::{
+    DynamicFunctionTable, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
+    EXCEPTION_EXECUTE_HANDLER, ExceptionContext, ExceptionDispatchResult, ExceptionDisposition,
+    ExceptionRecord, FunctionEntryLookup, STATUS_ACCESS_VIOLATION, STATUS_ARRAY_BOUNDS_EXCEEDED,
+    STATUS_BREAKPOINT, STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO,
+    STATUS_PRIVILEGED_INSTRUCTION, STATUS_SINGLE_STEP, STATUS_STACK_OVERFLOW, SehRuntime,
+    StaticTlsModule, TLS_MAX_SLOTS, TLS_MINIMUM_AVAILABLE, TLS_OUT_OF_INDEXES, TlsCallbackEvent,
+    TlsError, TlsRuntime, VectoredHandlerEntry, VehCallbackFn, binary_search_runtime_function,
 };
 
 #[cfg(test)]
@@ -842,5 +859,457 @@ mod tests {
             }
             _ => panic!("expected pure MZ"),
         }
+    }
+
+    #[test]
+    fn test_apiset_schema_v6_full_table_coverage() {
+        let resolver = ApiSetResolver::new();
+        assert_eq!(resolver.schema_version(), 6);
+        assert!(resolver.builtin_contract_count() >= 200);
+
+        let cases: &[(&str, &str)] = &[
+            ("api-ms-win-core-heap-l1-2-0.dll", "kernelbase.dll"),
+            ("api-ms-win-core-file-l2-1-0.dll", "kernelbase.dll"),
+            ("api-ms-win-core-synch-l1-2-1.dll", "kernelbase.dll"),
+            ("api-ms-win-core-apiquery-l1-1-0.dll", "ntdll.dll"),
+            ("api-ms-win-core-winsock-l1-1-0.dll", "ws2_32.dll"),
+            ("api-ms-win-core-versionansi-l1-1-0.dll", "version.dll"),
+            ("api-ms-win-crt-math-l1-1-0.dll", "ucrtbase.dll"),
+            ("api-ms-win-crt-filesystem-l1-1-0.dll", "ucrtbase.dll"),
+            ("api-ms-win-crt-multibyte-l1-1-0.dll", "ucrtbase.dll"),
+            ("api-ms-win-security-lsapolicy-l1-1-0.dll", "sechost.dll"),
+            ("api-ms-win-service-management-l1-1-0.dll", "sechost.dll"),
+            ("api-ms-win-shcore-stream-l1-1-0.dll", "shcore.dll"),
+            ("api-ms-win-shell-namespace-l1-1-0.dll", "shell32.dll"),
+            ("api-ms-win-ole32-ie-l1-1-0.dll", "ole32.dll"),
+            ("api-ms-win-rpc-ssl-l1-1-0.dll", "rpcrt4.dll"),
+            ("api-ms-win-networking-ws2-l1-1-0.dll", "ws2_32.dll"),
+            ("api-ms-win-networking-iphlpapi-l1-1-0.dll", "iphlpapi.dll"),
+            ("api-ms-win-mm-time-l1-1-0.dll", "winmm.dll"),
+            ("api-ms-win-power-base-l1-1-0.dll", "powrprof.dll"),
+            ("ext-ms-win-dwmapi-ext-l1-1-0.dll", "dwmapi.dll"),
+            ("ext-ms-win-uxtheme-themes-l1-1-0.dll", "uxtheme.dll"),
+            ("ext-ms-win-comctl32-commctrl-l1-1-0.dll", "comctl32.dll"),
+            ("ext-ms-win-oleaut32-oleaut-l1-1-0.dll", "oleaut32.dll"),
+            ("ext-ms-win-rpc-ssl-l1-1-0.dll", "rpcrt4.dll"),
+            ("ext-ms-win-ws2-ws2-l1-1-0.dll", "ws2_32.dll"),
+        ];
+        for &(contract, expected) in cases {
+            assert_eq!(
+                resolver.resolve(contract).as_deref(),
+                Some(expected),
+                "mismatch for {contract}"
+            );
+        }
+
+        // Built-in Schema v6 host exception check
+        assert_eq!(
+            resolver
+                .resolve_with_parent(
+                    "api-ms-win-core-kernel32-legacy-l1-1-0.dll",
+                    Some("kernelbase.dll")
+                )
+                .as_deref(),
+            Some("kernel32.dll")
+        );
+    }
+
+    #[test]
+    fn test_delay_load_helper2_and_unload() {
+        let mut img = SyntheticPe::new(true, 0x0000_0001_4000_0000, false);
+
+        // Delay import descriptor at RVA 0x2000 with unload_iat_rva
+        img.write_u32_rva(0x2000, 1); // attributes (RVA-based)
+        img.write_u32_rva(0x2004, 0x2100); // dll_name_rva
+        img.write_u32_rva(0x2008, 0x2060); // module_handle_rva
+        img.write_u32_rva(0x200C, 0x2080); // iat_rva
+        img.write_u32_rva(0x2010, 0x20A0); // int_rva
+        img.write_u32_rva(0x2018, 0x20C0); // unload_iat_rva
+
+        img.write_cstr_rva(0x2100, "ws2_32.dll");
+        // Two delay-imported entries: WSAStartup (#115) and socket (#23)
+        img.write_thunk(0x20A0, 0x8000_0000_0000_0073); // ordinal 115
+        img.write_thunk(0x20A8, 0x8000_0000_0000_0017); // ordinal 23
+        img.write_thunk(0x20B0, 0);
+
+        // Stub thunks stored in both IAT and Unload IAT
+        let stub0 = 0x0000_0001_4000_1010u64;
+        let stub1 = 0x0000_0001_4000_1020u64;
+        img.write_u64_rva(0x2080, stub0);
+        img.write_u64_rva(0x2088, stub1);
+        img.write_u64_rva(0x20C0, stub0);
+        img.write_u64_rva(0x20C8, stub1);
+
+        img.set_dir(IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT, 0x2000, 64);
+
+        let mut linker = NativeModuleLinker::with_vibe_win_defaults();
+        linker.register_image("netapp.exe", img.buf);
+        let h_app = linker.ldr_load_dll("netapp.exe").unwrap();
+
+        // Resolve first entry via __delayLoadHelper2
+        let addr0 = linker
+            .delay_load_helper2(h_app, 0x2080)
+            .expect("__delayLoadHelper2 entry 0");
+        let expected_wsa = linker
+            .ldr_get_procedure_address(
+                linker.get_module_by_name("ws2_32.dll").unwrap().handle,
+                ProcLookup::ByName("WSAStartup"),
+            )
+            .unwrap();
+        assert_eq!(addr0, expected_wsa);
+
+        // Second entry should reuse cached module handle (no second PreLoadLibrary)
+        let pre_load_before = linker
+            .delay_load_log()
+            .iter()
+            .filter(|e| e.notify == DelayLoadNotify::PreLoadLibrary)
+            .count();
+        assert_eq!(pre_load_before, 1);
+
+        let addr1 = linker
+            .delay_load_helper2(h_app, 0x2088)
+            .expect("__delayLoadHelper2 entry 1");
+        let expected_sock = linker
+            .ldr_get_procedure_address(
+                linker.get_module_by_name("ws2_32.dll").unwrap().handle,
+                ProcLookup::ByName("socket"),
+            )
+            .unwrap();
+        assert_eq!(addr1, expected_sock);
+
+        let pre_load_after = linker
+            .delay_load_log()
+            .iter()
+            .filter(|e| e.notify == DelayLoadNotify::PreLoadLibrary)
+            .count();
+        assert_eq!(pre_load_after, 1);
+
+        // Unload delay-loaded DLL via __FUnloadDelayLoadedDLL2 and verify IAT restored
+        let _ = linker
+            .unload_delay_loaded_dll(h_app, "ws2_32.dll")
+            .expect("unload delay dll");
+        let LoadedModuleKind::Pe(pe_mod) = &linker.get_module(h_app).unwrap().kind else {
+            panic!("expected Pe");
+        };
+        assert_eq!(pe_mod.mapped.read_u64_at_rva(0x2080).unwrap(), stub0);
+        assert_eq!(pe_mod.mapped.read_u64_at_rva(0x2088).unwrap(), stub1);
+        assert_eq!(pe_mod.mapped.read_u64_at_rva(0x2060).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_tls_dynamic_slots_static_template_and_callback_dispatch() {
+        // 1. Dynamic TLS slot allocation and per-thread isolation
+        let mut tls = TlsRuntime::new();
+        let idx0 = tls.tls_alloc();
+        let idx1 = tls.tls_alloc();
+        assert_eq!(idx0, 0);
+        assert_eq!(idx1, 1);
+
+        tls.attach_thread(2);
+        tls.tls_set_value(1, idx0, 0xAAAA_1111).unwrap();
+        tls.tls_set_value(2, idx0, 0xBBBB_2222).unwrap();
+        assert_eq!(tls.tls_get_value(1, idx0).unwrap(), 0xAAAA_1111);
+        assert_eq!(tls.tls_get_value(2, idx0).unwrap(), 0xBBBB_2222);
+        assert_eq!(tls.tls_get_value(2, idx1).unwrap(), 0);
+
+        assert!(tls.tls_free(idx0));
+        assert!(!tls.tls_free(idx0));
+        assert!(matches!(
+            tls.tls_get_value(1, idx0),
+            Err(TlsError::InvalidIndex(0))
+        ));
+        // Freed slot 0 is reused by next TlsAlloc
+        assert_eq!(tls.tls_alloc(), 0);
+
+        // 2. PE static TLS template + callbacks + DllMain ordering
+        let preferred = 0x0000_0001_4000_0000u64;
+        let mut img = SyntheticPe::new(true, preferred, true);
+
+        // Raw TLS template bytes at RVA 0x2100..0x2108 ("VIBETLS!") + 8 bytes zero-fill
+        img.write_bytes_rva(0x2100, b"VIBETLS!");
+        // TLS Directory at RVA 0x2000
+        img.write_u64_rva(0x2000, preferred + 0x2100); // start_address_of_raw_data
+        img.write_u64_rva(0x2008, preferred + 0x2108); // end_address_of_raw_data
+        img.write_u64_rva(0x2010, preferred + 0x2140); // address_of_index
+        img.write_u64_rva(0x2018, preferred + 0x2040); // address_of_callbacks
+        img.write_u32_rva(0x2020, 8); // size_of_zero_fill
+        // Two TLS callbacks at 0x2040
+        img.write_u64_rva(0x2040, preferred + 0x1050);
+        img.write_u64_rva(0x2048, preferred + 0x1090);
+        img.write_u64_rva(0x2050, 0);
+        img.set_dir(IMAGE_DIRECTORY_ENTRY_TLS, 0x2000, 40);
+
+        let mut linker = NativeModuleLinker::new();
+        linker.register_image("tlsmod.dll", img.buf);
+        let h = linker.ldr_load_dll("tlsmod.dll").expect("load tlsmod");
+
+        // Verify _tls_index was written into mapped image at 0x2140
+        let written_idx = match &linker.get_module(h).unwrap().kind {
+            LoadedModuleKind::Pe(p) => p.mapped.read_u32_at_rva(0x2140).unwrap(),
+            _ => unreachable!(),
+        };
+        assert_eq!(written_idx, 0);
+
+        // Verify primary thread static TLS block (8 template + 8 zero-fill = 16 bytes)
+        let block1 = linker.tls.get_static_tls_data(1, h).unwrap();
+        assert_eq!(block1.len(), 16);
+        assert_eq!(&block1[..8], b"VIBETLS!");
+        assert_eq!(&block1[8..], &[0u8; 8]);
+
+        // Verify ProcessAttach TLS callbacks ran
+        let attach_cbs: Vec<u64> = linker
+            .tls
+            .callback_log()
+            .iter()
+            .filter(|e| e.reason == DllMainReason::ProcessAttach)
+            .map(|e| e.callback_va)
+            .collect();
+        assert_eq!(attach_cbs, vec![h + 0x1050, h + 0x1090]);
+
+        // Attach & detach worker thread 42
+        linker.notify_thread_attach(42);
+        let block42 = linker.tls.get_static_tls_data(42, h).unwrap();
+        assert_eq!(&block42[..8], b"VIBETLS!");
+        linker.notify_thread_detach(42);
+        assert!(linker.tls.get_static_tls_data(42, h).is_none());
+
+        // Unload triggers DLL_PROCESS_DETACH TLS callbacks
+        assert!(linker.ldr_unload_dll(h).unwrap());
+        let reasons: Vec<DllMainReason> = linker
+            .tls
+            .callback_log()
+            .iter()
+            .map(|e| e.reason)
+            .collect();
+        assert_eq!(
+            reasons,
+            vec![
+                DllMainReason::ProcessAttach,
+                DllMainReason::ProcessAttach,
+                DllMainReason::ThreadAttach,
+                DllMainReason::ThreadAttach,
+                DllMainReason::ThreadDetach,
+                DllMainReason::ThreadDetach,
+                DllMainReason::ProcessDetach,
+                DllMainReason::ProcessDetach,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_seh_x64_exception_directory_rtl_lookup_and_veh_dispatch() {
+        let base = 0x0000_0001_4000_0000u64;
+        let mut img = SyntheticPe::new(true, base, false);
+
+        // Build 3 RUNTIME_FUNCTION entries in .rdata at RVA 0x2000 (36 bytes)
+        // Entry 0: [0x1000..0x1040) -> UNWIND_INFO at 0x2100 (no handler)
+        img.write_u32_rva(0x2000, 0x1000);
+        img.write_u32_rva(0x2004, 0x1040);
+        img.write_u32_rva(0x2008, 0x2100);
+        // Entry 1: [0x1040..0x10C0) -> UNWIND_INFO at 0x2120 (UNW_FLAG_EHANDLER -> handler at 0x1180)
+        img.write_u32_rva(0x200C, 0x1040);
+        img.write_u32_rva(0x2010, 0x10C0);
+        img.write_u32_rva(0x2014, 0x2120);
+        // Entry 2: [0x1100..0x1160) -> UNWIND_INFO at 0x2100
+        img.write_u32_rva(0x2018, 0x1100);
+        img.write_u32_rva(0x201C, 0x1160);
+        img.write_u32_rva(0x2020, 0x2100);
+        img.set_dir(IMAGE_DIRECTORY_ENTRY_EXCEPTION, 0x2000, 36);
+
+        // UNWIND_INFO at 0x2100: version=1, flags=0, prolog=4, codes=1
+        img.write_bytes_rva(0x2100, &[0x01, 0x04, 0x01, 0x00, 0x04, 0x22, 0x00, 0x00]);
+        // UNWIND_INFO at 0x2120: version=1, flags=UNW_FLAG_EHANDLER (1 << 3 = 0x08 -> 0x09),
+        // prolog=8, codes=2, frame_reg=5 (rbp), frame_off=0, 2 unwind codes (4 bytes), handler RVA=0x1180
+        img.write_bytes_rva(
+            0x2120,
+            &[0x09, 0x08, 0x02, 0x05, 0x04, 0x50, 0x08, 0x02],
+        );
+        img.write_u32_rva(0x2128, 0x1180);
+
+        let mut linker = NativeModuleLinker::new();
+        linker.register_image("seh64.exe", img.buf);
+        let h = linker.ldr_load_dll("seh64.exe").expect("load seh64");
+
+        // Binary search RtlLookupFunctionEntry inside entry 1
+        let found = linker
+            .rtl_lookup_function_entry(h + 0x1075)
+            .expect("should find RUNTIME_FUNCTION");
+        assert_eq!(found.image_base, h);
+        assert_eq!(found.runtime_function.begin_address, 0x1040);
+        assert_eq!(found.runtime_function.end_address, 0x10C0);
+        let ui = found.unwind_info.expect("unwind info parsed");
+        assert_eq!(ui.version, 1);
+        assert!(ui.has_exception_handler());
+        assert_eq!(ui.frame_register, 5);
+        assert_eq!(ui.unwind_codes.len(), 2);
+        assert_eq!(ui.exception_handler_rva, Some(0x1180));
+
+        // Gap between entry 1 and entry 2 returns None
+        assert!(linker.rtl_lookup_function_entry(h + 0x10D0).is_none());
+
+        // Dynamic function table (JIT code)
+        let jit_base = 0x0000_0200_0000_0000u64;
+        let tbl_id = linker.seh.rtl_add_function_table(
+            jit_base,
+            vec![RuntimeFunction {
+                begin_address: 0x0010,
+                end_address: 0x0090,
+                unwind_info_address: 0x0100,
+            }],
+        );
+        let jit_hit = linker.rtl_lookup_function_entry(jit_base + 0x0040).unwrap();
+        assert_eq!(jit_hit.image_base, jit_base);
+        assert!(linker.seh.rtl_delete_function_table(tbl_id));
+        assert!(linker.rtl_lookup_function_entry(jit_base + 0x0040).is_none());
+
+        // VEH dispatch: first handler returns ContinueSearch, second handles STATUS_ACCESS_VIOLATION
+        fn pass_through(_rec: &ExceptionRecord, _ctx: &mut ExceptionContext) -> ExceptionDisposition {
+            ExceptionDisposition::ContinueSearch
+        }
+        fn handle_av(rec: &ExceptionRecord, ctx: &mut ExceptionContext) -> ExceptionDisposition {
+            if rec.exception_code == STATUS_ACCESS_VIOLATION {
+                ctx.rip += 4;
+                ExceptionDisposition::ContinueExecution
+            } else {
+                ExceptionDisposition::ContinueSearch
+            }
+        }
+
+        let h_second = linker
+            .seh
+            .add_vectored_exception_handler_with_fn(false, 0x7777_0002, handle_av);
+        let h_first = linker
+            .seh
+            .add_vectored_exception_handler_with_fn(true, 0x7777_0001, pass_through);
+        let h_vch = linker
+            .seh
+            .add_vectored_continue_handler(true, 0x7777_0009, None);
+
+        assert_eq!(linker.seh.veh_handlers()[0].handle, h_first);
+        assert_eq!(linker.seh.veh_handlers()[1].handle, h_second);
+
+        let av_rec = ExceptionRecord::new(STATUS_ACCESS_VIOLATION, h + 0x1075);
+        let mut ctx = ExceptionContext {
+            rip: h + 0x1075,
+            ..ExceptionContext::default()
+        };
+        let res = linker.dispatch_exception(&av_rec, &mut ctx);
+        assert_eq!(
+            res,
+            ExceptionDispatchResult::HandledByVeh {
+                handle: h_second,
+                handler_va: 0x7777_0002,
+                vch_invoked: vec![h_vch],
+            }
+        );
+        assert_eq!(ctx.rip, h + 0x1079);
+
+        // Remove the AV handler -> exception falls through VEH to x64 .pdata frame handler!
+        assert!(linker.seh.remove_vectored_exception_handler(h_second));
+        let mut ctx2 = ExceptionContext {
+            rip: h + 0x1075,
+            ..ExceptionContext::default()
+        };
+        let res2 = linker.dispatch_exception(&av_rec, &mut ctx2);
+        match res2 {
+            ExceptionDispatchResult::FrameHandlerFound {
+                image_base,
+                handler_va,
+                ..
+            } => {
+                assert_eq!(image_base, h);
+                assert_eq!(handler_va, Some(h + 0x1180));
+            }
+            other => panic!("expected FrameHandlerFound, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_vibe_win_default_forwarders_and_ordinal_resolution() {
+        let mut linker = NativeModuleLinker::with_vibe_win_defaults();
+
+        let k32 = linker.ldr_load_dll("kernel32.dll").unwrap();
+        let ntdll = linker.ldr_load_dll("ntdll.dll").unwrap();
+        let ole32 = linker.ldr_load_dll("ole32.dll").unwrap();
+        let ws2 = linker.ldr_load_dll("ws2_32.dll").unwrap();
+        let comctl = linker.ldr_load_dll("comctl32.dll").unwrap();
+
+        // KERNEL32.HeapAlloc -> NTDLL.RtlAllocateHeap
+        let heap_alloc = linker
+            .resolve_forwarder_chain(k32, ProcLookup::ByName("HeapAlloc"))
+            .expect("HeapAlloc forwarder");
+        assert_eq!(heap_alloc.final_module, "ntdll.dll");
+        assert_eq!(heap_alloc.final_symbol.as_deref(), Some("RtlAllocateHeap"));
+        assert_eq!(heap_alloc.forwarder_chain, vec!["NTDLL.RtlAllocateHeap"]);
+        assert_eq!(
+            heap_alloc.address,
+            linker
+                .ldr_get_procedure_address(ntdll, ProcLookup::ByName("RtlAllocateHeap"))
+                .unwrap()
+        );
+
+        // KERNEL32.EnterCriticalSection -> NTDLL.RtlEnterCriticalSection
+        let enter_cs = linker
+            .resolve_forwarder_chain(k32, ProcLookup::ByName("EnterCriticalSection"))
+            .expect("EnterCriticalSection forwarder");
+        assert_eq!(enter_cs.final_module, "ntdll.dll");
+        assert_eq!(
+            enter_cs.final_symbol.as_deref(),
+            Some("RtlEnterCriticalSection")
+        );
+
+        // OLE32.CoInitializeEx -> COMBASE.CoInitializeEx
+        let co_init = linker
+            .resolve_forwarder_chain(ole32, ProcLookup::ByName("CoInitializeEx"))
+            .expect("CoInitializeEx forwarder");
+        assert_eq!(co_init.final_module, "combase.dll");
+        assert_eq!(co_init.final_symbol.as_deref(), Some("CoInitializeEx"));
+
+        // Ordinal-to-name and name-to-ordinal resolution on ws2_32 & comctl32
+        assert_eq!(
+            linker.resolve_ordinal_to_name(ws2, 115).as_deref(),
+            Some("WSAStartup")
+        );
+        assert_eq!(linker.resolve_name_to_ordinal(ws2, "socket"), Some(23));
+        assert_eq!(
+            linker.resolve_ordinal_to_name(comctl, 17).as_deref(),
+            Some("InitCommonControls")
+        );
+    }
+
+    #[test]
+    fn test_sxs_manifest_with_bom_and_xml_comments() {
+        let xml = "\u{FEFF}<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!-- Comment with <fakeTag> and > inside -->
+<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">
+  <assemblyIdentity name=\"Vibe.BomTest\" version=\"2.0.0.0\" processorArchitecture=\"amd64\"/>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\"/>
+    </dependentAssembly>
+  </dependency>
+  <trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level=\"highestAvailable\" uiAccess=\"true\"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">
+    <windowsSettings>
+      <dpiAware>true/pm</dpiAware>
+    </windowsSettings>
+  </application>
+</assembly>";
+        let parsed = ActCtxManager::parse_manifest_xml(xml);
+        assert_eq!(parsed.identity.unwrap().name, "Vibe.BomTest");
+        assert_eq!(parsed.execution_level, ExecutionLevel::HighestAvailable);
+        assert!(parsed.ui_access);
+        assert_eq!(parsed.dpi_awareness, DpiAwareness::PerMonitor);
+        assert_eq!(parsed.dependencies.len(), 1);
+        assert_eq!(
+            parsed.dependencies[0].name,
+            "Microsoft.Windows.Common-Controls"
+        );
     }
 }

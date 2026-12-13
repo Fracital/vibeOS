@@ -1,6 +1,6 @@
 // vibeBox Manager: 1:1 VirtualBox Manager built on vqt (QMainWindow, QToolBar, QSplitter, QStatusBar) with real VirtualBox icons.
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../types';
-import { VibeDosSession, fetchCachedSnapshotBytes, prefetchSnapshot } from './vibeDosBridge';
+import { fetchCachedSnapshotBytes, prefetchSnapshot } from './vibeDosBridge';
 import { VibeRustSession } from './vibeRustEngine';
 import { createPerfOverlay, type PerfOverlay } from './perfOverlay';
 import { listLiveWin32Processes } from '../win32ProcessRegistry';
@@ -43,14 +43,13 @@ import {
 import {
 	DEFAULT_WISP_RELAY,
 	STATIC_VIBEDOS_PREVIEWS,
-	VIBEDOS_ENGINE_BADGES,
-	VIBEDOS_ENGINE_LABELS,
 	VM_GROUPS,
 	defaultEnable3d,
 	defaultGraphicsController,
 	is3dCapableController,
+	isVibeNativeHost,
 	vibeBoxStore,
-	vibeDosEngineOf,
+	vibeDosDisplayEngineInfo,
 	type PortForwardRule,
 	type VirtualNetwork,
 	type VmConfig,
@@ -1972,11 +1971,11 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						const nameEl = document.createElement('div');
 						nameEl.className = 'vibebox-vm-name';
 						nameEl.textContent = cleanVmDisplayName(vm.name);
-						const engine = vibeDosEngineOf(vm);
+						const engineInfo = vibeDosDisplayEngineInfo();
 						const badge = document.createElement('span');
-						badge.className = `vibebox-engine-badge vibebox-engine-${engine}`;
-						badge.textContent = VIBEDOS_ENGINE_BADGES[engine];
-						badge.title = `Engine: ${VIBEDOS_ENGINE_LABELS[engine]}`;
+						badge.className = 'vibebox-engine-badge vibebox-engine-rust';
+						badge.textContent = engineInfo.badge;
+						badge.title = `Engine: ${engineInfo.label}`;
 						nameEl.append(' ', badge);
 
 						const stateEl = document.createElement('div');
@@ -2201,21 +2200,20 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					cdrom: 'Optical',
 					hda: 'Hard Disk',
 				};
-				const rustEngine = vibeDosEngineOf(vm) === 'rust';
+				const engineInfo = vibeDosDisplayEngineInfo();
+				const nativeHost = isVibeNativeHost();
 				const cpuCount = Math.max(1, vm.cpuCount ?? 2);
 				const coreWord = cpuCount === 1 ? 'core' : 'cores';
-				const engineLabel = rustEngine
-					? `${VIBEDOS_ENGINE_LABELS.rust} (${cpuCount} ${coreWord}, vibe-cpu WASM32${cpuCount > 1 ? ' SMP' : ''})`
-					: `${VIBEDOS_ENGINE_LABELS.ts} (${cpuCount} ${coreWord}, WASM32 Arena JIT + WebGPU)`;
+				const engineLabel = `${engineInfo.label} (${cpuCount} ${coreWord}, ${engineInfo.runtimeDesc}${cpuCount > 1 ? ' SMP' : ''})`;
 				leftCol.appendChild(
 					makeDetailsCard(vm, 'system', 'System', 'chipset_24px.png', 'system', [
-						['Engine:', VIBEDOS_ENGINE_LABELS[vibeDosEngineOf(vm)]],
+						['Engine:', engineInfo.label],
 						['Base Memory:', `${vm.memoryMb} MB`],
 						[
 							'Processors:',
-							rustEngine
-								? `${cpuCount} (${cpuCount > 1 ? 'Rust WASM SMP Workers' : 'Rust WASM Worker'})`
-								: `${cpuCount} (Multithreaded Web Workers)`,
+							nativeHost
+								? `${cpuCount} (${cpuCount > 1 ? 'Rust Native SMP Threads' : 'Rust Native Thread'})`
+								: `${cpuCount} (${cpuCount > 1 ? 'Rust WASM SMP Workers' : 'Rust WASM Worker'})`,
 						],
 						['Boot Order:', vm.bootOrder.map((b) => bootNames[b]).join(', ')],
 						['Acceleration:', `${engineLabel}${vm.acpi ? ', ACPI' : ''}${vm.fastBoot ? ', Fast Boot' : ''}`],
@@ -2610,29 +2608,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						const audioActive = vm.audioEnabled && !liveSession.isAudioMuted();
 						const stateText = s.paused ? 'Paused' : s.running ? 'Running' : 'Stopped';
 
-						if (liveSession instanceof VibeDosSession) {
-							const gpuInfo = liveSession.getGpuInfo();
-							return {
-								hostFps: gpuInfo?.uploadsPerSec ?? null,
-								guestFrames: liveSession.getGuestFrameCounter(),
-								instructions: liveSession.getInstructionCounter(),
-								net: liveSession.getNetCounters(),
-								vmName: cleanVmDisplayName(vm.name),
-								engineLabel: 'vibeDOS TS',
-								stateLabel: stateText,
-								paused: s.paused,
-								uptimeMs: s.uptimeMs,
-								guestRamMb: s.memoryMb,
-								vramMb: vm.vgaMemoryMb,
-								cpuCount: s.cpuCount ?? vm.cpuCount ?? 1,
-								gpuBackend: gpuInfo ? gpuInfo.backend.toUpperCase() : '2D Canvas',
-								diskReads: s.diskReads,
-								diskWrites: s.diskWrites,
-								audioActive,
-								resolution,
-								processes,
-							};
-						}
+						const engineInfo = vibeDosDisplayEngineInfo();
 						if (liveSession instanceof VibeRustSession && liveSession.getActiveEngine() === 'rust') {
 							const renderStats = liveSession.getRenderStats();
 							return {
@@ -2648,7 +2624,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 									relayLatencyMs: 0,
 								},
 								vmName: cleanVmDisplayName(vm.name),
-								engineLabel: 'vibeBox Rust',
+								engineLabel: engineInfo.label,
 								stateLabel: stateText,
 								paused: s.paused,
 								uptimeMs: s.uptimeMs,
@@ -2667,12 +2643,47 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								processes,
 							};
 						}
+						const legacyCap = liveSession as {
+							getGpuInfo?: () => { backend: string; uploadsPerSec?: number } | null;
+							getGuestFrameCounter?: () => number;
+							getNetCounters?: () => {
+								framesFromGuest: number;
+								framesToGuest: number;
+								bytesFromGuest: number;
+								bytesToGuest: number;
+								tcpActive: number;
+								relayLatencyMs: number;
+							} | null;
+						};
+						if (legacyCap.getGpuInfo && legacyCap.getGuestFrameCounter && legacyCap.getNetCounters) {
+							const gpuInfo = legacyCap.getGpuInfo();
+							return {
+								hostFps: gpuInfo?.uploadsPerSec ?? null,
+								guestFrames: legacyCap.getGuestFrameCounter(),
+								instructions: liveSession.getInstructionCounter?.() ?? 0,
+								net: legacyCap.getNetCounters(),
+								vmName: cleanVmDisplayName(vm.name),
+								engineLabel: 'vibeDOS (Legacy TS fallback)',
+								stateLabel: stateText,
+								paused: s.paused,
+								uptimeMs: s.uptimeMs,
+								guestRamMb: s.memoryMb,
+								vramMb: vm.vgaMemoryMb,
+								cpuCount: s.cpuCount ?? vm.cpuCount ?? 1,
+								gpuBackend: gpuInfo ? gpuInfo.backend.toUpperCase() : '2D Canvas',
+								diskReads: s.diskReads,
+								diskWrites: s.diskWrites,
+								audioActive,
+								resolution,
+								processes,
+							};
+						}
 						return {
 							hostFps: null,
 							guestFrames: 0,
 							instructions: liveSession.getInstructionCounter?.() ?? 0,
 							vmName: cleanVmDisplayName(vm.name),
-							engineLabel: 'vibeBox',
+							engineLabel: engineInfo.label,
 							stateLabel: stateText,
 							paused: s.paused,
 							uptimeMs: s.uptimeMs,
@@ -2689,9 +2700,9 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					{
 						vmName: cleanVmDisplayName(vm.name),
 						engineLabel:
-							session instanceof VibeRustSession && session.getActiveEngine() === 'rust'
-								? 'vibeBox Rust'
-								: 'vibeDOS TS',
+							session instanceof VibeRustSession && session.getActiveEngine() === 'ts'
+								? 'vibeDOS (Legacy TS fallback)'
+								: vibeDosDisplayEngineInfo().label,
 						embedded: true,
 						defaultExpanded: true,
 						defaultTab: 'graphs',

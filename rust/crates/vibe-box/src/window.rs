@@ -636,23 +636,42 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		let click = gtk::GestureClick::new();
 		click.set_button(0);
 		{
-			let (t, ms, tg, pic, hide_cur) = (tx.clone(), mouse_state.clone(), to_guest.clone(), picture.clone(), set_guest_cursor_hidden.clone());
+			let pressed_btn = std::rc::Rc::new(std::cell::Cell::new(0u32));
+			let (t, ms, tg, pic, hide_cur, pb) = (tx.clone(), mouse_state.clone(), to_guest.clone(), picture.clone(), set_guest_cursor_hidden.clone(), pressed_btn.clone());
 			click.connect_pressed(move |g, _, x, y| {
 				pic.grab_focus();
-				let bit = match g.current_button() { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
+				let raw = g.current_button();
+				let bit = match raw { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
+				if bit == 0 { return; }
+				pb.set(raw);
 				let (gx, gy, inside) = tg(x, y);
 				hide_cur(inside);
 				let mut m = ms.lock().unwrap();
 				*m = (gx, gy, m.2 | bit);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
 			});
-			let (t, ms, tg) = (tx.clone(), mouse_state.clone(), to_guest.clone());
+			let (t, ms, tg, pb) = (tx.clone(), mouse_state.clone(), to_guest.clone(), pressed_btn.clone());
 			click.connect_released(move |g, _, x, y| {
-				let bit = match g.current_button() { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
+				let raw = g.current_button();
+				let used = if raw != 0 { raw } else { pb.get() };
+				pb.set(0);
+				let bit = match used { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
+				if bit == 0 { return; }
 				let (gx, gy, _) = tg(x, y);
 				let mut m = ms.lock().unwrap();
 				*m = (gx, gy, m.2 & !bit);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
+			});
+			let (t, ms, pb) = (tx.clone(), mouse_state.clone(), pressed_btn.clone());
+			click.connect_cancel(move |_, _| {
+				let used = pb.replace(0);
+				let bit = match used { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
+				if bit == 0 { return; }
+				let mut m = ms.lock().unwrap();
+				if m.2 & bit != 0 {
+					*m = (m.0, m.1, m.2 & !bit);
+					let _ = t.send(Input::Mouse(m.0, m.1, m.2));
+				}
 			});
 		}
 		picture.add_controller(click);

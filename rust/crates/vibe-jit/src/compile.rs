@@ -3,7 +3,7 @@
 use std::mem::offset_of;
 
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, AbiParam, Function, InstBuilder, MemFlagsData, SigRef, Signature, Type, Value};
+use cranelift_codegen::ir::{types, AbiParam, BlockArg, Function, InstBuilder, MemFlagsData, SigRef, Signature, Type, Value};
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use iced_x86::{
@@ -14,7 +14,7 @@ use iced_x86::{
 use cranelift_codegen::ir::immediates::Imm64;
 use cranelift_codegen::ir::{ExternalName, GlobalValueData, UserExternalName};
 
-use crate::{lazy_op, JitState, MemoryModel, Options, Slot, ARITH, CF, CS, DF, FS, GS, OF, SS, ZF};
+use crate::{lazy_op, JitState, JmpEntry, MemoryModel, Options, Slot, ARITH, CF, CS, DF, FS, GS, JMP_CACHE_MASK, OF, SS, TLB_MASK, ZF};
 
 /// Relocation namespaces: an exit's link slot (index = exit number in the block), or a
 /// runtime helper (index = HELPER_*).
@@ -634,6 +634,14 @@ const fn off_xmm(i: usize) -> i32 {
 const OFF_RAS_RIP: i32 = offset_of!(JitState, ras_rip) as i32;
 const OFF_RAS_SLOT: i32 = offset_of!(JitState, ras_slot) as i32;
 const OFF_RAS_TOP: i32 = offset_of!(JitState, ras_top) as i32;
+const OFF_TLB_R: i32 = offset_of!(JitState, tlb_r) as i32;
+const OFF_TLB_W: i32 = offset_of!(JitState, tlb_w) as i32;
+const OFF_JMP_CACHE: i32 = offset_of!(JitState, jmp_cache) as i32;
+const OFF_JMP_GEN: i32 = offset_of!(JitState, jmp_gen) as i32;
+const OFF_JMP_RIP: i32 = offset_of!(JmpEntry, rip) as i32;
+const OFF_JMP_F: i32 = offset_of!(JmpEntry, f) as i32;
+const OFF_JMP_LEN: i32 = offset_of!(JmpEntry, len) as i32;
+const OFF_JMP_ENTRY_GEN: i32 = offset_of!(JmpEntry, epoch) as i32;
 
 fn mf() -> MemFlagsData {
 	MemFlagsData::trusted()
@@ -974,6 +982,7 @@ impl Tr<'_, '_> {
 			return;
 		}
 		let exit = self.b.create_block();
+		self.b.set_cold_block(exit);
 		self.b.ins().brif(ok, cont, &[], exit, &[]);
 		self.b.switch_to_block(exit);
 		let saved = self.flags;
@@ -991,19 +1000,57 @@ impl Tr<'_, '_> {
 		}
 	}
 
+	/// Probes the direct-mapped `jmp_cache` in machine mode for cross-page and indirect exits.
+	fn emit_jmp_cache_exit(&mut self, target: Value) {
+		let zero = self.b.ins().iconst(types::I32, 0);
+		let shifted = self.b.ins().ushr_imm_s(target, 9);
+		let h = self.b.ins().bxor(target, shifted);
+		let idx = self.b.ins().band_imm_s(h, JMP_CACHE_MASK as i64);
+		let off = self.b.ins().ishl_imm_s(idx, 5); // sizeof(JmpEntry) == 32
+		let base = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_JMP_CACHE);
+		let ent = self.b.ins().iadd(base, off);
+		let erip = self.b.ins().load(types::I64, mf(), ent, OFF_JMP_RIP);
+		let egen = self.b.ins().load(types::I64, mf(), ent, OFF_JMP_ENTRY_GEN);
+		let sgen = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_JMP_GEN);
+		let elen = self.b.ins().load(types::I64, mf(), ent, OFF_JMP_LEN);
+		let bv = self.b.use_var(self.budget);
+		let rip_ok = self.b.ins().icmp(IntCC::Equal, erip, target);
+		let gen_ok = self.b.ins().icmp(IntCC::Equal, egen, sgen);
+		let bud_ok = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, elen);
+		let go = self.b.ins().band(rip_ok, gen_ok);
+		let go = self.b.ins().band(go, bud_ok);
+		let chain = self.b.create_block();
+		let miss = self.b.create_block();
+		self.b.set_cold_block(miss);
+		self.b.ins().brif(go, chain, &[], miss, &[]);
+		self.b.switch_to_block(chain);
+		let ef = self.b.ins().load(types::I64, mf(), ent, OFF_JMP_F);
+		self.b.ins().return_call_indirect(self.tail_sig, ef, &[self.st]);
+		self.b.switch_to_block(miss);
+		self.b.ins().return_(&[zero]);
+	}
+
 	/// Ends the block with the guest at `target`; a static target is linked through a slot.
 	fn exit_to(&mut self, target: Value, static_target: Option<u64>) {
 		self.store_state(target);
 		let zero = self.b.ins().iconst(types::I32, 0);
+		if !self.opts.link {
+			self.b.ins().return_(&[zero]);
+			return;
+		}
 		let same_page = static_target.is_some_and(|t| self.lin_page(t) == self.lin_page(self.plan.start));
 		let linkable = match static_target {
 			// machine mode links only inside the page: its blocks all share one translation
 			Some(_) => !self.opts.machine || same_page,
-			// and has no inline cache, which would outlive a page table change
+			// and has no per-site inline cache, which would outlive a page table change
 			None => !self.opts.machine,
 		};
-		if !self.opts.link || !linkable {
-			self.b.ins().return_(&[zero]);
+		if !linkable {
+			if self.opts.machine {
+				self.emit_jmp_cache_exit(target);
+			} else {
+				self.b.ins().return_(&[zero]);
+			}
 			return;
 		}
 		let sa = self.sym(RELOC_SLOT, self.slots.len() as u32);
@@ -1122,7 +1169,7 @@ impl Tr<'_, '_> {
 
 		self.b.switch_to_block(ras_miss);
 		if self.opts.machine {
-			self.b.ins().return_(&[zero]);
+			self.emit_jmp_cache_exit(target);
 			return;
 		}
 		// Flat/non-machine fallback: inline cache on miss.
@@ -1159,7 +1206,9 @@ impl Tr<'_, '_> {
 			self.b.ins().brif(more, h, &[], out, &[]);
 			self.b.switch_to_block(out);
 			let s = self.c(self.plan.start);
-			self.exit_to(s, None);
+			self.store_state(s);
+			let zero = self.b.ins().iconst(types::I32, 0);
+			self.b.ins().return_(&[zero]);
 			return;
 		}
 		// the header expects the flags in the state's form: put a pending record in the
@@ -1185,7 +1234,9 @@ impl Tr<'_, '_> {
 		self.b.ins().brif(more, h, &[], out, &[]);
 		self.b.switch_to_block(out);
 		let s = self.c(self.plan.start);
-		self.exit_to(s, None);
+		self.store_state(s);
+		let zero = self.b.ins().iconst(types::I32, 0);
+		self.b.ins().return_(&[zero]);
 	}
 
 	/// Control transfer to a static target: loop, linked exit or fault.
@@ -1294,6 +1345,21 @@ impl Tr<'_, '_> {
 		self.b.ins().band_imm_s(a, 0xFFFF_FFFF)
 	}
 
+	/// Inline software TLB probe for `MemoryModel::Callback`: returns `(ent, hit)` where `hit`
+	/// is true iff the access stays within one 4 KiB page and matches the cached RAM page tag.
+	fn tlb_probe(&mut self, lin: Value, size: usize, tlb_off: i32) -> (Value, Value) {
+		let tlb = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, tlb_off);
+		let idx = self.b.ins().ushr_imm_s(lin, 12);
+		let idx = self.b.ins().band_imm_s(idx, TLB_MASK as i64);
+		let off = self.b.ins().ishl_imm_s(idx, 4); // sizeof(TlbEntry) == 16
+		let ent = self.b.ins().iadd(tlb, off);
+		let tag = self.b.ins().load(types::I64, mf(), ent, 0);
+		let end = if size <= 1 { lin } else { self.b.ins().iadd_imm_s(lin, (size - 1) as i64) };
+		let end_page = self.b.ins().band_imm_s(end, !0xFFFi64);
+		let hit = self.b.ins().icmp(IntCC::Equal, tag, end_page);
+		(ent, hit)
+	}
+
 	fn mem_read(&mut self, lin: Value, size: usize) -> Value {
 		let ty = int_ty(size);
 		match self.opts.memory {
@@ -1303,6 +1369,22 @@ impl Tr<'_, '_> {
 				if size == 8 { v } else { self.b.ins().uextend(types::I64, v) }
 			}
 			MemoryModel::Callback => {
+				let (ent, hit) = self.tlb_probe(lin, size, OFF_TLB_R);
+				let fast = self.b.create_block();
+				let slow = self.b.create_block();
+				let done = self.b.create_block();
+				self.b.set_cold_block(slow);
+				self.b.append_block_param(done, types::I64);
+				self.b.ins().brif(hit, fast, &[], slow, &[]);
+
+				self.b.switch_to_block(fast);
+				let addend = self.b.ins().load(types::I64, mf(), ent, 8);
+				let hp = self.b.ins().iadd(lin, addend);
+				let fv = self.b.ins().load(ty, MemFlagsData::new().with_notrap(), hp, 0);
+				let fv = if size == 8 { fv } else { self.b.ins().uextend(types::I64, fv) };
+				self.b.ins().jump(done, &[BlockArg::Value(fv)]);
+
+				self.b.switch_to_block(slow);
 				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_READ);
 				let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
 				let buf = self.b.ins().iadd_imm_s(self.st, OFF_SCRATCH as i64);
@@ -1311,8 +1393,12 @@ impl Tr<'_, '_> {
 				let r = self.b.inst_results(call)[0];
 				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
 				self.check(ok, PF_VEC);
-				let v = self.b.ins().load(ty, mf(), self.st, OFF_SCRATCH);
-				if size == 8 { v } else { self.b.ins().uextend(types::I64, v) }
+				let sv = self.b.ins().load(ty, mf(), self.st, OFF_SCRATCH);
+				let sv = if size == 8 { sv } else { self.b.ins().uextend(types::I64, sv) };
+				self.b.ins().jump(done, &[BlockArg::Value(sv)]);
+
+				self.b.switch_to_block(done);
+				self.b.block_params(done)[0]
 			}
 		}
 	}
@@ -1327,6 +1413,23 @@ impl Tr<'_, '_> {
 				(lo, hi)
 			}
 			MemoryModel::Callback => {
+				let (ent, hit) = self.tlb_probe(lin, 16, OFF_TLB_R);
+				let fast = self.b.create_block();
+				let slow = self.b.create_block();
+				let done = self.b.create_block();
+				self.b.set_cold_block(slow);
+				self.b.append_block_param(done, types::I64);
+				self.b.append_block_param(done, types::I64);
+				self.b.ins().brif(hit, fast, &[], slow, &[]);
+
+				self.b.switch_to_block(fast);
+				let addend = self.b.ins().load(types::I64, mf(), ent, 8);
+				let hp = self.b.ins().iadd(lin, addend);
+				let flo = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), hp, 0);
+				let fhi = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), hp, 8);
+				self.b.ins().jump(done, &[BlockArg::Value(flo), BlockArg::Value(fhi)]);
+
+				self.b.switch_to_block(slow);
 				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_READ);
 				let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
 				let buf = self.b.ins().iadd_imm_s(self.st, OFF_SCRATCH as i64);
@@ -1335,9 +1438,13 @@ impl Tr<'_, '_> {
 				let r = self.b.inst_results(call)[0];
 				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
 				self.check(ok, PF_VEC);
-				let lo = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH);
-				let hi = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH + 8);
-				(lo, hi)
+				let slo = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH);
+				let shi = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH + 8);
+				self.b.ins().jump(done, &[BlockArg::Value(slo), BlockArg::Value(shi)]);
+
+				self.b.switch_to_block(done);
+				let ps = self.b.block_params(done);
+				(ps[0], ps[1])
 			}
 		}
 	}
@@ -1355,6 +1462,23 @@ impl Tr<'_, '_> {
 				}
 			}
 			MemoryModel::Callback => {
+				let (ent, hit) = self.tlb_probe(lin, total, OFF_TLB_W);
+				let fast = self.b.create_block();
+				let slow = self.b.create_block();
+				let done = self.b.create_block();
+				self.b.set_cold_block(slow);
+				self.b.ins().brif(hit, fast, &[], slow, &[]);
+
+				self.b.switch_to_block(fast);
+				let addend = self.b.ins().load(types::I64, mf(), ent, 8);
+				let hp = self.b.ins().iadd(lin, addend);
+				for (k, v) in vals.iter().enumerate() {
+					let nv = if size == 8 { *v } else { self.b.ins().ireduce(ty, *v) };
+					self.b.ins().store(MemFlagsData::new().with_notrap(), nv, hp, (k * size) as i32);
+				}
+				self.b.ins().jump(done, &[]);
+
+				self.b.switch_to_block(slow);
 				for (k, v) in vals.iter().enumerate() {
 					let nv = if size == 8 { *v } else { self.b.ins().ireduce(ty, *v) };
 					self.b.ins().store(mf(), nv, self.st, OFF_SCRATCH + (k * size) as i32);
@@ -1367,6 +1491,9 @@ impl Tr<'_, '_> {
 				let r = self.b.inst_results(call)[0];
 				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
 				self.check(ok, PF_VEC);
+				self.b.ins().jump(done, &[]);
+
+				self.b.switch_to_block(done);
 			}
 		}
 	}
@@ -1380,6 +1507,20 @@ impl Tr<'_, '_> {
 				self.b.ins().store(MemFlagsData::new().with_notrap(), nv, p, 0);
 			}
 			MemoryModel::Callback => {
+				let (ent, hit) = self.tlb_probe(lin, size, OFF_TLB_W);
+				let fast = self.b.create_block();
+				let slow = self.b.create_block();
+				let done = self.b.create_block();
+				self.b.set_cold_block(slow);
+				self.b.ins().brif(hit, fast, &[], slow, &[]);
+
+				self.b.switch_to_block(fast);
+				let addend = self.b.ins().load(types::I64, mf(), ent, 8);
+				let hp = self.b.ins().iadd(lin, addend);
+				self.b.ins().store(MemFlagsData::new().with_notrap(), nv, hp, 0);
+				self.b.ins().jump(done, &[]);
+
+				self.b.switch_to_block(slow);
 				self.b.ins().store(mf(), v, self.st, OFF_SCRATCH);
 				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_WRITE);
 				let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
@@ -1389,6 +1530,9 @@ impl Tr<'_, '_> {
 				let r = self.b.inst_results(call)[0];
 				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
 				self.check(ok, PF_VEC);
+				self.b.ins().jump(done, &[]);
+
+				self.b.switch_to_block(done);
 			}
 		}
 	}

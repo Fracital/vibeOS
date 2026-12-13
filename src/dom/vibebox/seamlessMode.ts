@@ -9,7 +9,7 @@ import {
 	type FilterSeamlessGuestWindowsOptions,
 	type GuestWindowInfo,
 	type SeamlessWindowRect,
-} from '../../dos/guestWindowSync';
+} from './core/guestWindowSync';
 import {
 	classifyBootFrame,
 	hasBottomTaskbarUi,

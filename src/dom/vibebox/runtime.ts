@@ -20,6 +20,7 @@ import {
 import type { VmConfig, VmState } from './model';
 import { VibeDosSession } from './vibeDosBridge';
 import { VibeRustSession, rustEngineFallbackReason } from './vibeRustEngine';
+import { VibeNativeWinSession, isNativeWinPreset } from './vibeNativeWinSession';
 import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
 import { listLiveWin32Processes } from '../win32ProcessRegistry';
 import { activeVmSessions, type VmSession } from './session';
@@ -37,15 +38,51 @@ import {
 	type WindowsBootSplashController,
 } from './osBootSplash';
 
-// Settings > System > Engine picks the implementation per VM (Rust unless the VM says 'ts'); a
-// change applies at the next start. A VM the Rust engine cannot run yet (cold boot, boot menu, no
-// saved state, a preset in RUST_FALLBACK_PRESETS) gets the TS session here, so the boot splash and
-// GPU hooks below see a VibeDosSession; a Rust machine that fails to load hands over by itself.
-function createVmSession(vm: VmConfig, cold = false): VmSession {
-	if (vibeDosEngineOf(vm) !== 'rust') return new VibeDosSession(vm);
+type SwitchableNativeEngine = 'native' | 'rust' | 'ts';
+
+interface EngineSwitchableSession {
+	switchEngine(engine: SwitchableNativeEngine): void;
+	getActiveEngine(): SwitchableNativeEngine;
+}
+
+function asEngineSwitchable(s: VmSession): EngineSwitchableSession | null {
+	const candidate = s as Partial<EngineSwitchableSession>;
+	return typeof candidate.switchEngine === 'function' && typeof candidate.getActiveEngine === 'function'
+		? (candidate as EngineSwitchableSession)
+		: null;
+}
+
+function activeNativeEngineLabel(s: VmSession): string | null {
+	if (s instanceof VibeNativeWinSession) return 'vibeDOS Native (100% Rust)';
+	const eng = asEngineSwitchable(s)?.getActiveEngine();
+	if (eng === 'native') return 'vibeDOS Native (100% Rust)';
+	if (eng === 'rust') return 'vibeDOS RS';
+	if (eng === 'ts') return 'vibeDOS TS';
+	return null;
+}
+
+// Rust (vibeDOS RS) is unconditionally primary for all Rust-capable presets.
+// Selecting 'native' (or presetKey === 'vibedos-native') runs the 100% Rust zero-emulation
+// Windows desktop backed by vibe-win in both desktop vibebox and browser vibe-wasm.
+// Legacy VibeDosSession is only used when explicitly requested ('ts') or when a VM requires
+// cold boot / boot menu / partfile legacy disks that vibe-dev cannot resume yet.
+function createVmSession(
+	vm: VmConfig,
+	cold = false,
+	requestedEngine?: SwitchableNativeEngine
+): VmSession {
+	if (requestedEngine === 'native' || vm.presetKey === 'vibedos-native') {
+		return new VibeNativeWinSession(vm);
+	}
+	if (requestedEngine === 'rust') {
+		return new VibeRustSession(vm);
+	}
+	if (requestedEngine === 'ts') {
+		return new VibeDosSession(vm);
+	}
 	const reason = rustEngineFallbackReason(vm, { cold });
 	if (!reason) return new VibeRustSession(vm);
-	console.info(`vibeDOS RS: ${vm.name} (${vm.presetKey ?? vm.id}) runs on vibeDOS (TS): ${reason}`);
+	console.info(`vibeDOS RS: ${vm.name} (${vm.presetKey ?? vm.id}) cannot resume on vibe-core (${reason})`);
 	return new VibeDosSession(vm);
 }
 import {
@@ -344,10 +381,13 @@ export function launchVmRuntime(
 	if (!initialVm) return null;
 
 	let vm: VmConfig = initialVm;
+	let selectedEngineOverride: SwitchableNativeEngine | undefined =
+		vm.presetKey === 'vibedos-native' ? 'native' : undefined;
 	// a cold start or a suspended state to restore starts on the TS engine (vibe-dev cannot cold boot)
 	let session: VmSession = createVmSession(
 		vm,
-		Boolean(callbacks?.cold || callbacks?.restoreSnapshotBytes || (!callbacks?.cold && vibeBoxStore.getSuspendedState(vmId)))
+		Boolean(callbacks?.cold || callbacks?.restoreSnapshotBytes || (!callbacks?.cold && vibeBoxStore.getSuspendedState(vmId))),
+		selectedEngineOverride
 	);
 	let allowClose = false;
 	let requestCloseDialog: (() => void) | null = null;
@@ -1626,7 +1666,8 @@ export function launchVmRuntime(
 							net: session.getNetCounters(),
 							vmName: cleanVmDisplayName(vm.name),
 							engineLabel:
-								vibeDosEngineOf(vm) === 'rust' ? 'vibeDOS TS (RS fallback)' : 'vibeDOS TS',
+								activeNativeEngineLabel(session) ??
+								(vibeDosEngineOf(vm) === 'rust' ? 'vibeDOS TS (RS fallback)' : 'vibeDOS TS'),
 							stateLabel,
 							paused: stats.paused,
 							uptimeMs: stats.uptimeMs,
@@ -1641,7 +1682,36 @@ export function launchVmRuntime(
 							processes,
 						};
 					}
-					if (session instanceof VibeRustSession && session.getActiveEngine() === 'rust') {
+					if (session instanceof VibeNativeWinSession) {
+						return {
+							hostFps: 60,
+							guestFrames: session.getPaintedFrames(),
+							instructions: 0,
+							net: {
+								framesFromGuest: 0,
+								framesToGuest: 0,
+								bytesFromGuest: 0,
+								bytesToGuest: 0,
+								tcpActive: 0,
+								relayLatencyMs: 0,
+							},
+							vmName: cleanVmDisplayName(vm.name),
+							engineLabel: 'vibeDOS Native (100% Rust)',
+							stateLabel,
+							paused: stats.paused,
+							uptimeMs: stats.uptimeMs,
+							guestRamMb: stats.memoryMb,
+							vramMb: vm.vgaMemoryMb,
+							cpuCount: stats.cpuCount ?? vm.cpuCount ?? 1,
+							gpuBackend: 'vibe-win DWM',
+							diskReads: 0,
+							diskWrites: 0,
+							audioActive,
+							resolution,
+							processes,
+						};
+					}
+					if (session instanceof VibeRustSession && (session.getActiveEngine() === 'rust' || asEngineSwitchable(session)?.getActiveEngine() === 'native')) {
 						const renderStats = session.getRenderStats();
 						return {
 							hostFps: renderStats.hostFps,
@@ -1656,7 +1726,7 @@ export function launchVmRuntime(
 								relayLatencyMs: 0,
 							},
 							vmName: cleanVmDisplayName(vm.name),
-							engineLabel: 'vibeDOS RS',
+							engineLabel: activeNativeEngineLabel(session) ?? 'vibeDOS RS',
 							stateLabel,
 							paused: stats.paused,
 							uptimeMs: stats.uptimeMs,
@@ -1680,11 +1750,12 @@ export function launchVmRuntime(
 				{
 					vmName: cleanVmDisplayName(vm.name),
 					engineLabel:
-						session instanceof VibeRustSession && session.getActiveEngine() === 'rust'
+						activeNativeEngineLabel(session) ??
+						(session instanceof VibeRustSession && session.getActiveEngine() === 'rust'
 							? 'vibeDOS RS'
 							: vibeDosEngineOf(vm) === 'rust'
 								? 'vibeDOS TS (RS fallback)'
-								: 'vibeDOS TS',
+								: 'vibeDOS TS'),
 					onTogglePause: () => togglePause(),
 					onClose: () => {
 						setPerfOverlayEnabled(false);
@@ -1816,7 +1887,11 @@ export function launchVmRuntime(
 				const crt = getCrtDisplaySize(native.width, native.height);
 				const displayW = crt.width;
 				const displayH = crt.height;
-				const useCanvasDisplay = native.isGraphical || textScreen.hidden || session instanceof VibeRustSession;
+				const useCanvasDisplay =
+					native.isGraphical ||
+					textScreen.hidden ||
+					session instanceof VibeRustSession ||
+					session instanceof VibeNativeWinSession;
 				const overflowsViewport = vpW > 0 && vpH > 0 && (displayW > vpW || displayH > vpH);
 				let appliedCanvasScale = 1;
 
@@ -3920,59 +3995,115 @@ export function launchVmRuntime(
 				},
 				{
 					label: '_Machine',
-						rows: (): VBoxMenuRow[] => [
-							{
-								label: '_Settings...',
+						rows: (): VBoxMenuRow[] => {
+							const switchable = asEngineSwitchable(session);
+							const rows: VBoxMenuRow[] = [
+								{
+									label: '_Settings...',
+									icon: 'vm_settings_32px.png',
+									accel: 'Host+S',
+									sensitive: Boolean(callbacks?.openSettings),
+									activate: () => callbacks?.openSettings?.(vmId, undefined, windowHandle),
+								},
+								{
+									label: 'Take _Snapshot...',
+									icon: 'snapshot_take_32px.png',
+									accel: 'Host+T',
+									sensitive: Boolean(session.getInstance()),
+									activate: openTakeSnapshotDialog,
+								},
+								{
+									label: 'Session _Information...',
+									icon: 'machine_details_manager_16px.png',
+									accel: 'Host+N',
+									activate: openSessionInfoDialog,
+								},
+							];
+							rows.push({
+								label: '_Engine',
 								icon: 'vm_settings_32px.png',
-								accel: 'Host+S',
-								sensitive: Boolean(callbacks?.openSettings),
-								activate: () => callbacks?.openSettings?.(vmId, undefined, windowHandle),
-							},
-							{
-								label: 'Take _Snapshot...',
-								icon: 'snapshot_take_32px.png',
-								accel: 'Host+T',
-								sensitive: Boolean(session.getInstance()),
-								activate: openTakeSnapshotDialog,
-							},
-							{
-								label: 'Session _Information...',
-								icon: 'machine_details_manager_16px.png',
-								accel: 'Host+N',
-								activate: openSessionInfoDialog,
-							},
-							'separator',
-							{
-								label: '_Pause',
-								icon: 'vm_pause_16px.png',
-								accel: 'Host+P',
-								kind: 'check',
-								checked: session.isPaused(),
-								sensitive: Boolean(session.getInstance()),
-								activate: togglePause,
-							},
-							{
-								label: '_Reset',
-								icon: 'vm_reset_16px.png',
-								accel: 'Host+R',
-								sensitive: Boolean(session.getInstance()),
-								activate: openResetConfirmDialog,
-							},
-							{
-								label: '_ACPI Shutdown',
-								icon: 'vm_poweroff_16px.png',
-								accel: 'Host+H',
-								sensitive: Boolean(session.getInstance()),
-								activate: () => triggerAcpiShutdown(false),
-							},
-							'separator',
-							{
-								label: '_Close...',
-								icon: 'vm_poweroff_16px.png',
-								accel: 'Host+Q',
-								activate: openCloseVmDialog,
-							},
-						],
+								submenu: (): VBoxMenuRow[] => {
+									const activeEngine: SwitchableNativeEngine =
+										switchable?.getActiveEngine() ??
+										(session instanceof VibeNativeWinSession
+											? 'native'
+											: session instanceof VibeRustSession
+												? 'rust'
+												: 'ts');
+									const selectEngine = (nextEngine: SwitchableNativeEngine): void => {
+										if (switchable) {
+											switchable.switchEngine(nextEngine);
+											return;
+										}
+										if (activeEngine === nextEngine) return;
+										selectedEngineOverride = nextEngine;
+										showStatus(
+											nextEngine === 'native'
+												? 'Switching to vibeDOS Native (100% Rust)...'
+												: nextEngine === 'rust'
+													? 'Switching to vibeDOS RS (Rust x86)...'
+													: 'Switching to vibeDOS Legacy (TypeScript)...'
+										);
+										void restartWithCurrentConfig(false);
+									};
+									return [
+										{
+											label: 'vibeDOS Native (100% Rust, 0% MS EXE)',
+											kind: 'radio',
+											checked: activeEngine === 'native',
+											sensitive: Boolean(switchable) || isNativeWinPreset(vm),
+											activate: () => selectEngine('native'),
+										},
+										{
+											label: 'vibeDOS RS (Rust x86)',
+											kind: 'radio',
+											checked: activeEngine === 'rust',
+											activate: () => selectEngine('rust'),
+										},
+										{
+											label: 'vibeDOS Legacy (TypeScript)',
+											kind: 'radio',
+											checked: activeEngine === 'ts',
+											activate: () => selectEngine('ts'),
+										},
+									];
+								},
+							});
+							rows.push(
+								'separator',
+								{
+									label: '_Pause',
+									icon: 'vm_pause_16px.png',
+									accel: 'Host+P',
+									kind: 'check',
+									checked: session.isPaused(),
+									sensitive: Boolean(session.getInstance()),
+									activate: togglePause,
+								},
+								{
+									label: '_Reset',
+									icon: 'vm_reset_16px.png',
+									accel: 'Host+R',
+									sensitive: Boolean(session.getInstance()),
+									activate: openResetConfirmDialog,
+								},
+								{
+									label: '_ACPI Shutdown',
+									icon: 'vm_poweroff_16px.png',
+									accel: 'Host+H',
+									sensitive: Boolean(session.getInstance()),
+									activate: () => triggerAcpiShutdown(false),
+								},
+								'separator',
+								{
+									label: '_Close...',
+									icon: 'vm_poweroff_16px.png',
+									accel: 'Host+Q',
+									activate: openCloseVmDialog,
+								}
+							);
+							return rows;
+						},
 					},
 					{
 						label: '_View',
@@ -5072,7 +5203,7 @@ export function launchVmRuntime(
 				unsubSessionGpu = null;
 				await prev.destroy();
 				if (closed) return;
-				session = createVmSession(vm, cold || Boolean(pendingRestoreBytes));
+				session = createVmSession(vm, cold || Boolean(pendingRestoreBytes), selectedEngineOverride);
 				runtimeWindows.set(vmId, {
 					vmId,
 					win: windowHandle,

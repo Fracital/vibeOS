@@ -2650,6 +2650,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "vibe-dev",
+ "vibe-win",
 ]
 
 [[package]]

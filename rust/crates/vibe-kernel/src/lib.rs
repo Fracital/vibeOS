@@ -8,4 +8,10 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod alpc;
+pub mod cc;
+pub mod cm_hive;
+pub mod fsrtl;
 pub mod nt;
+pub mod po_etw;
+pub mod se;
