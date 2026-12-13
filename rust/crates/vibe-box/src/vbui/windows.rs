@@ -69,9 +69,10 @@ pub fn event(ev: AppEvent) {
 		AppEvent::ViewClose { id } => close_view(&id),
 		AppEvent::Frame { view } => present(&view),
 		AppEvent::Cursor(name) => {
+			let css = normalize_host_cursor(&name);
 			with_ui(|ui| {
 				for v in ui.views.values() {
-					v.picture.set_cursor_from_name(Some(&name));
+					v.picture.set_cursor_from_name(Some(css));
 				}
 			});
 		}
@@ -198,18 +199,61 @@ fn mods(state: gdk::ModifierType) -> Mods {
 	native_window::mods_of(state)
 }
 
+/// Normalizes a CSS cursor name for GTK4: maps "auto" and "none" to "default" so the crisp 0ms
+/// host GTK4 cursor is never hidden while the VM engine suppresses guest-drawn cursors.
+fn normalize_host_cursor(name: &str) -> &str {
+	match name.trim() {
+		"" | "auto" | "none" => "default",
+		other => other,
+	}
+}
+
+/// Maps Picture widget coordinates `(wx, wy)` onto page CSS coordinates `(px, py)` for a view
+/// filling `pic_w x pic_h` with logical page rect `(view_x, view_y, view_w, view_h)`, clamping
+/// cleanly at the edges so out-of-bounds motion never snaps or wraps.
+pub(crate) fn map_picture_to_page(
+	wx: f64,
+	wy: f64,
+	pic_w: f64,
+	pic_h: f64,
+	view_x: f64,
+	view_y: f64,
+	view_w: f64,
+	view_h: f64,
+) -> (f32, f32) {
+	let vw = view_w.max(1.0);
+	let vh = view_h.max(1.0);
+	let max_x = (vw - 1.0).max(0.0);
+	let max_y = (vh - 1.0).max(0.0);
+	let lx = if pic_w > 0.0 { (wx * vw / pic_w).clamp(0.0, max_x) } else { wx.clamp(0.0, max_x) };
+	let ly = if pic_h > 0.0 { (wy * vh / pic_h).clamp(0.0, max_y) } else { wy.clamp(0.0, max_y) };
+	((view_x + lx) as f32, (view_y + ly) as f32)
+}
+
 /// Pointer, wheel and press bookkeeping for a view's picture; positions go out in page CSS px.
 fn wire_input(id: &str, picture: &gtk::Picture, app: &AppHandle) {
-	let origin = {
-		let id = id.to_string();
-		move || with_ui(|ui| ui.views.get(&id).map(|v| (v.x as f64, v.y as f64))).flatten().unwrap_or((0.0, 0.0))
+	let to_page = {
+		let (id, pic) = (id.to_string(), picture.clone());
+		move |x: f64, y: f64| -> (f32, f32) {
+			let (vx, vy, vw, vh) = with_ui(|ui| {
+				ui.views.get(&id).map(|v| (v.x as f64, v.y as f64, v.w as f64, v.h as f64))
+			})
+			.flatten()
+			.unwrap_or((0.0, 0.0, pic.width().max(1) as f64, pic.height().max(1) as f64));
+			map_picture_to_page(x, y, pic.width() as f64, pic.height() as f64, vx, vy, vw, vh)
+		}
 	};
 	let motion = gtk::EventControllerMotion::new();
 	{
-		let (a, o) = (app.clone(), origin.clone());
+		let (a, tp) = (app.clone(), to_page.clone());
+		motion.connect_enter(move |_, x, y| {
+			let (px, py) = tp(x, y);
+			a.send(Input::MouseMove { x: px, y: py });
+		});
+		let (a, tp) = (app.clone(), to_page.clone());
 		motion.connect_motion(move |_, x, y| {
-			let (ox, oy) = o();
-			a.send(Input::MouseMove { x: (ox + x) as f32, y: (oy + y) as f32 });
+			let (px, py) = tp(x, y);
+			a.send(Input::MouseMove { x: px, y: py });
 		});
 		let a = app.clone();
 		motion.connect_leave(move |_| a.send(Input::MouseLeave));
@@ -220,7 +264,7 @@ fn wire_input(id: &str, picture: &gtk::Picture, app: &AppHandle) {
 	click.set_button(0);
 	{
 		let pressed_btn = std::rc::Rc::new(std::cell::Cell::new(0u32));
-		let (a, o, id, pb) = (app.clone(), origin.clone(), id.to_string(), pressed_btn.clone());
+		let (a, tp, id, pb) = (app.clone(), to_page.clone(), id.to_string(), pressed_btn.clone());
 		click.connect_pressed(move |g, _, x, y| {
 			let button = g.current_button();
 			let Some(glfw_btn) = dom_button(button) else { return };
@@ -233,20 +277,20 @@ fn wire_input(id: &str, picture: &gtk::Picture, app: &AppHandle) {
 					}
 				});
 			}
-			let (ox, oy) = o();
+			let (px, py) = tp(x, y);
 			let m = mods(g.current_event_state());
-			a.send(Input::MouseMove { x: (ox + x) as f32, y: (oy + y) as f32 });
+			a.send(Input::MouseMove { x: px, y: py });
 			a.send(Input::MouseButton { button: glfw_btn, down: true, mods: m });
 		});
-		let (a, o, pb) = (app.clone(), origin.clone(), pressed_btn.clone());
+		let (a, tp, pb) = (app.clone(), to_page.clone(), pressed_btn.clone());
 		click.connect_released(move |g, _, x, y| {
 			let raw = g.current_button();
 			let btn = if raw != 0 { raw } else { pb.get() };
 			pb.set(0);
 			let Some(glfw_btn) = dom_button(btn) else { return };
-			let (ox, oy) = o();
+			let (px, py) = tp(x, y);
 			let m = mods(g.current_event_state());
-			a.send(Input::MouseMove { x: (ox + x) as f32, y: (oy + y) as f32 });
+			a.send(Input::MouseMove { x: px, y: py });
 			a.send(Input::MouseButton { button: glfw_btn, down: false, mods: m });
 		});
 		let (a, pb) = (app.clone(), pressed_btn.clone());
@@ -511,4 +555,29 @@ fn present(id: &str) {
 		v.frame_seq = f.seq;
 		v.picture.set_paintable(Some(&native_window::texture(&f)));
 	});
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn normalize_host_cursor_never_hides_pointer() {
+		assert_eq!(normalize_host_cursor("none"), "default");
+		assert_eq!(normalize_host_cursor("auto"), "default");
+		assert_eq!(normalize_host_cursor(""), "default");
+		assert_eq!(normalize_host_cursor("text"), "text");
+		assert_eq!(normalize_host_cursor("nwse-resize"), "nwse-resize");
+	}
+
+	#[test]
+	fn map_picture_to_page_scales_and_clamps_cleanly() {
+		// 1:1 match
+		assert_eq!(map_picture_to_page(120.0, 80.0, 800.0, 600.0, 10.0, 20.0, 800.0, 600.0), (130.0, 100.0));
+		// Scaled 2x picture to logical view
+		assert_eq!(map_picture_to_page(800.0, 600.0, 1600.0, 1200.0, 50.0, 40.0, 800.0, 600.0), (450.0, 340.0));
+		// Out-of-bounds clamping on all edges
+		assert_eq!(map_picture_to_page(-15.0, -5.0, 800.0, 600.0, 10.0, 20.0, 800.0, 600.0), (10.0, 20.0));
+		assert_eq!(map_picture_to_page(900.0, 700.0, 800.0, 600.0, 10.0, 20.0, 800.0, 600.0), (809.0, 619.0));
+	}
 }

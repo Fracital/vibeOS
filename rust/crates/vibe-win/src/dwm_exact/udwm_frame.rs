@@ -260,8 +260,12 @@ impl FrameMetrics {
                 }
             }
             DwmStyle::Classic => {
-                let border = if maximized { 0 } else { 3 };
-                let titlebar_h = 20i32;
+                // Exact Win95/98/ME/NT4/2000 metrics verified from NT5.1 caption.c:
+                // SM_CXSIZEFRAME = 4px (2px EDGE_RAISED + 2px COLOR_ACTIVEBORDER),
+                // SM_CYCAPTION = 19px (18px caption bar + 1px gap),
+                // 16x14 DrawFrameControl buttons with 2px gap before Close and 0px between Min/Max.
+                let border = if maximized { 0 } else { 4 };
+                let titlebar_h = 19i32;
                 let btn_w = 16i32;
                 let btn_h = 14i32;
                 let btn_y = bounds.y + border + 2;
@@ -297,6 +301,81 @@ impl FrameMetrics {
             }
         }
     }
+
+    /// Exact 16x16 titlebar icon rectangle for the given [`DwmStyle`].
+    pub const fn icon_rect(style: DwmStyle, bounds: Rect, maximized: bool) -> Rect {
+        match style {
+            DwmStyle::Classic => {
+                let border = if maximized { 0 } else { 4 };
+                Rect::new(bounds.x + border + 2, bounds.y + border + 1, 16, 16)
+            }
+            DwmStyle::AeroGlass7 => {
+                let border = if maximized { 0 } else { 8 };
+                let cap_h = if maximized { 22 } else { 29 };
+                Rect::new(bounds.x + border + 2, bounds.y + (cap_h - 16) / 2, 16, 16)
+            }
+            DwmStyle::Acrylic10 | DwmStyle::Mica11 => Rect::new(bounds.x + 8, bounds.y + 8, 16, 16),
+        }
+    }
+}
+
+/// Exact Windows 3.1 window frame geometry (`border = 3px`, `caption_h = 18px`,
+/// `18x18` system menu box + `18x18` minimize and maximize buttons).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Win31FrameMetrics {
+    pub border: i32,
+    pub caption_height: i32,
+    pub sysmenu_btn: Rect,
+    pub min_btn: Rect,
+    pub max_btn: Rect,
+    pub caption_rect: Rect,
+    pub client_rect: Rect,
+}
+
+impl Win31FrameMetrics {
+    pub const fn compute(bounds: Rect, maximized: bool) -> Self {
+        let border = if maximized { 0 } else { 3 };
+        let caption_height = 18;
+        let inner_x = bounds.x + border;
+        let inner_y = bounds.y + border;
+        let inner_r = bounds.x + bounds.w - border;
+        let sysmenu_btn = Rect::new(inner_x, inner_y, 18, 18);
+        let max_btn = Rect::new(inner_r - 18, inner_y, 18, 18);
+        let min_btn = Rect::new(inner_r - 36, inner_y, 18, 18);
+        let caption_rect = Rect::new(
+            inner_x + 18,
+            inner_y,
+            if bounds.w - border * 2 - 54 > 0 {
+                bounds.w - border * 2 - 54
+            } else {
+                0
+            },
+            caption_height,
+        );
+        let client_rect = Rect::new(
+            inner_x,
+            inner_y + caption_height + 1,
+            if bounds.w - border * 2 > 0 {
+                bounds.w - border * 2
+            } else {
+                0
+            },
+            if bounds.h - border * 2 - caption_height - 1 > 0 {
+                bounds.h - border * 2 - caption_height - 1
+            } else {
+                0
+            },
+        );
+        Self {
+            border,
+            caption_height,
+            sysmenu_btn,
+            min_btn,
+            max_btn,
+            caption_rect,
+            client_rect,
+        }
+    }
 }
 
 /// Signed distance to a rounded rectangle with independent top and bottom corner radii.
@@ -328,7 +407,172 @@ fn sdf_ring_coverage(sdf: f32, inset_px: f32) -> f32 {
     (outer - inner).clamp(0.0, 1.0)
 }
 
-/// Draw crisp 1px glyph strokes clipped to `clip`.
+/// Pixel-exact 9x9 Marlett bitmap glyphs for Classic Win95/98/ME/NT4/2000
+/// `DrawFrameControl` caption buttons (never thin hand-drawn lines).
+const MARLETT_MIN_9X9: [u16; 9] = [
+    0b0_0000_0000,
+    0b0_0000_0000,
+    0b0_0000_0000,
+    0b0_0000_0000,
+    0b0_0000_0000,
+    0b0_0000_0000,
+    0b0_0000_0000,
+    0b0_1111_1100,
+    0b0_1111_1100,
+];
+
+const MARLETT_MAX_9X9: [u16; 9] = [
+    0b1_1111_1111,
+    0b1_1111_1111,
+    0b1_0000_0001,
+    0b1_0000_0001,
+    0b1_0000_0001,
+    0b1_0000_0001,
+    0b1_0000_0001,
+    0b1_0000_0001,
+    0b1_1111_1111,
+];
+
+const MARLETT_RESTORE_9X9: [u16; 9] = [
+    0b0_0111_1110,
+    0b0_0111_1110,
+    0b0_0100_0010,
+    0b1_1111_1010,
+    0b1_1111_1010,
+    0b1_0000_1110,
+    0b1_0000_1000,
+    0b1_0000_1000,
+    0b1_1111_1000,
+];
+
+const MARLETT_CLOSE_9X9: [u16; 9] = [
+    0b0_0000_0000,
+    0b1_1000_0011,
+    0b0_1100_0110,
+    0b0_0110_1100,
+    0b0_0011_1000,
+    0b0_0110_1100,
+    0b0_1100_0110,
+    0b1_1000_0011,
+    0b0_0000_0000,
+];
+
+/// Draw a pixel-exact 9x9 Marlett glyph centered inside `btn` (with optional pressed offset).
+fn draw_marlett_glyph(
+    out: &mut Surface,
+    btn: Rect,
+    clip: Rect,
+    kind: u8,
+    maximized: bool,
+    pressed: bool,
+    fg: Rgba8,
+) {
+    let rows = match kind {
+        0 => &MARLETT_MIN_9X9,
+        1 if maximized => &MARLETT_RESTORE_9X9,
+        1 => &MARLETT_MAX_9X9,
+        _ => &MARLETT_CLOSE_9X9,
+    };
+    let ox = btn.x + (btn.w - 9) / 2 + if pressed { 1 } else { 0 };
+    let oy = btn.y + (btn.h - 9) / 2 + if pressed { 1 } else { 0 };
+    for (ry, &bits) in rows.iter().enumerate() {
+        let py = oy + ry as i32;
+        for rx in 0..9i32 {
+            if (bits & (1u16 << (8 - rx))) != 0 {
+                let px = ox + rx;
+                if clip.contains(px, py) {
+                    out.blend_pixel(px, py, fg);
+                }
+            }
+        }
+    }
+}
+
+/// Draw crisp 10x10 1px anti-aliased Segoe MDL2 / Fluent caption glyphs centered in `btn`
+/// (Windows 10 / 11 46x32 buttons).
+fn draw_modern_mdl2_glyph(
+    out: &mut Surface,
+    btn: Rect,
+    clip: Rect,
+    kind: u8,
+    maximized: bool,
+    fg: Rgba8,
+) {
+    let x0 = btn.x + (btn.w - 10) / 2;
+    let y0 = btn.y + (btn.h - 10) / 2;
+
+    let mut put_a = |x: i32, y: i32, alpha_scale: f32| {
+        if !clip.contains(x, y) {
+            return;
+        }
+        let a = ((fg.a as f32) * alpha_scale + 0.5) as u8;
+        if a > 0 {
+            out.blend_pixel(x, y, Rgba8::new(fg.r, fg.g, fg.b, a));
+        }
+    };
+
+    match kind {
+        // Minimize: crisp 10x1 horizontal line centered vertically
+        0 => {
+            for dx in 0..10 {
+                put_a(x0 + dx, y0 + 5, 1.0);
+            }
+        }
+        // Restore: overlapping 8x8 1px squares inside 10x10
+        1 if maximized => {
+            // Back square (top-right): (x0+2..=x0+9, y0..=y0+7)
+            for dx in 2..=9 {
+                put_a(x0 + dx, y0, 1.0);
+            }
+            for dy in 1..=7 {
+                put_a(x0 + 9, y0 + dy, 1.0);
+            }
+            put_a(x0 + 2, y0 + 1, 1.0);
+            put_a(x0 + 8, y0 + 7, 1.0);
+            // Front square (bottom-left): (x0..=x0+7, y0+2..=y0+9)
+            for dx in 0..=7 {
+                put_a(x0 + dx, y0 + 2, 1.0);
+                put_a(x0 + dx, y0 + 9, 1.0);
+            }
+            for dy in 3..=8 {
+                put_a(x0, y0 + dy, 1.0);
+                put_a(x0 + 7, y0 + dy, 1.0);
+            }
+        }
+        // Maximize: crisp 10x10 1px hollow square
+        1 => {
+            for dx in 0..10 {
+                put_a(x0 + dx, y0, 1.0);
+                put_a(x0 + dx, y0 + 9, 1.0);
+            }
+            for dy in 1..9 {
+                put_a(x0, y0 + dy, 1.0);
+                put_a(x0 + 9, y0 + dy, 1.0);
+            }
+        }
+        // Close: crisp 10x10 1px anti-aliased diagonal X
+        _ => {
+            for d in 0..10 {
+                let x1 = x0 + d;
+                let x2 = x0 + 9 - d;
+                let y = y0 + d;
+                put_a(x1, y, 1.0);
+                put_a(x2, y, 1.0);
+                // Subtle diagonal anti-aliasing fringes matching ClearType / DirectWrite MDL2.
+                if d + 1 < 10 {
+                    put_a(x1 + 1, y, 0.24);
+                    put_a(x2 - 1, y, 0.24);
+                }
+                if d > 0 {
+                    put_a(x1 - 1, y, 0.24);
+                    put_a(x2 + 1, y, 0.24);
+                }
+            }
+        }
+    }
+}
+
+/// Draw crisp 2px beveled white + 1px dark outline Aero caption glyphs clipped to `clip`.
 fn draw_caption_glyph(
     out: &mut Surface,
     btn: Rect,
@@ -342,10 +586,12 @@ fn draw_caption_glyph(
 
     let mut put = |x: i32, y: i32| {
         if let Some(sh) = shadow {
-            let sx = x;
-            let sy = y + 1;
-            if clip.contains(sx, sy) {
-                out.blend_pixel(sx, sy, sh);
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let sx = x + dx;
+                let sy = y + dy;
+                if clip.contains(sx, sy) {
+                    out.blend_pixel(sx, sy, sh);
+                }
             }
         }
         if clip.contains(x, y) {
@@ -361,7 +607,7 @@ fn draw_caption_glyph(
                 put(cx + dx, cy + 3);
             }
         }
-        // Maximize square: 9x8 with 2px top bar
+        // Maximize square: 9x8 with 2px top bar and 2px side walls
         1 => {
             for dx in -4..=4 {
                 put(cx + dx, cy - 4);
@@ -370,14 +616,18 @@ fn draw_caption_glyph(
             }
             for dy in -3..=3 {
                 put(cx - 4, cy + dy);
+                put(cx - 3, cy + dy);
+                put(cx + 3, cy + dy);
                 put(cx + 4, cy + dy);
             }
         }
-        // Close X: crisp 9x9 diagonal cross
+        // Close X: crisp 9x9 diagonal cross with 2px strokes
         _ => {
             for d in -4..=4 {
                 put(cx + d, cy + d);
+                put(cx + d + 1, cy + d);
                 put(cx + d, cy - d);
+                put(cx + d + 1, cy - d);
             }
         }
     }
@@ -733,7 +983,7 @@ fn draw_modern_caption_buttons(
             Rgba8::new(138, 138, 138, 220)
         };
 
-        draw_caption_glyph(out, rect, draw_r, kind, glyph_fg, None);
+        draw_modern_mdl2_glyph(out, rect, draw_r, kind, spec.maximized, glyph_fg);
     }
 }
 
@@ -772,7 +1022,8 @@ pub fn render_mica_frame(
     let outer_border = if spec.dark_mode {
         Rgba8::new(117, 117, 117, 102)
     } else {
-        Rgba8::new(0, 0, 0, 38)
+        // Exact Windows 11 1px outer border: #000000 at 18% opacity (0.18 * 255 = 46).
+        Rgba8::new(0, 0, 0, 46)
     };
     let top_rim = if spec.dark_mode {
         Rgba8::new(255, 255, 255, 42)
@@ -843,11 +1094,13 @@ pub fn render_acrylic_frame(
     box_blur_3pass_dirty(desktop_bg, &mut blurred, region, 8.0, scratch);
 
     let border_col = if spec.active {
-        Rgba8::new(0x00, 0x78, 0xd7, 255)
+        // Exact Windows 10 1px active accent border #1883D7.
+        Rgba8::new(0x18, 0x83, 0xd7, 255)
     } else if spec.dark_mode {
         Rgba8::new(0x4a, 0x4a, 0x4a, 255)
     } else {
-        Rgba8::new(0xb8, 0xb8, 0xb8, 255)
+        // Exact Windows 10 1px inactive border #AAAAAA.
+        Rgba8::new(0xaa, 0xaa, 0xaa, 255)
     };
 
     for y in region.y..region.bottom() {
@@ -871,7 +1124,65 @@ pub fn render_acrylic_frame(
     metrics
 }
 
-/// Render a Classic Win32 3D beveled frame into `out`.
+/// Draw a Classic Win32 3D beveled button (`EDGE_RAISED` / `EDGE_SUNKEN`).
+fn draw_classic_bevel_button(
+    out: &mut Surface,
+    rect: Rect,
+    clip: Rect,
+    pressed: bool,
+) {
+    let draw_r = rect.intersect(clip);
+    if draw_r.is_empty() {
+        return;
+    }
+    let face = Rgba8::new(0xc0, 0xc0, 0xc0, 255);
+    let hi_outer = if pressed {
+        Rgba8::new(0x00, 0x00, 0x00, 255)
+    } else {
+        Rgba8::new(0xff, 0xff, 0xff, 255)
+    };
+    let hi_inner = if pressed {
+        Rgba8::new(0x80, 0x80, 0x80, 255)
+    } else {
+        Rgba8::new(0xdf, 0xdf, 0xdf, 255)
+    };
+    let sh_inner = if pressed {
+        Rgba8::new(0xdf, 0xdf, 0xdf, 255)
+    } else {
+        Rgba8::new(0x80, 0x80, 0x80, 255)
+    };
+    let sh_outer = if pressed {
+        Rgba8::new(0xff, 0xff, 0xff, 255)
+    } else {
+        Rgba8::new(0x00, 0x00, 0x00, 255)
+    };
+
+    for y in draw_r.y..draw_r.bottom() {
+        let ly = y - rect.y;
+        let by = rect.bottom() - 1 - y;
+        for x in draw_r.x..draw_r.right() {
+            let lx = x - rect.x;
+            let rx = rect.right() - 1 - x;
+            let px = if lx == 0 || ly == 0 {
+                if rx == 0 || by == 0 { sh_outer } else { hi_outer }
+            } else if rx == 0 || by == 0 {
+                sh_outer
+            } else if lx == 1 || ly == 1 {
+                if rx == 1 || by == 1 { sh_inner } else { hi_inner }
+            } else if rx == 1 || by == 1 {
+                sh_inner
+            } else {
+                face
+            };
+            out.set_pixel(x, y, px);
+        }
+    }
+}
+
+/// Render a Classic Win32 3D beveled frame (Win 95 / 98 / ME / NT 4 / 2000) into `out`:
+/// exact 4px `SM_CXSIZEFRAME` (2px `EDGE_RAISED` outer bevel + 2px `COLOR_ACTIVEBORDER`),
+/// `SM_CYCAPTION = 19px` (18px caption bar + 1px gap), and 16x14 `DrawFrameControl`
+/// beveled buttons with pixel-exact 9x9 Marlett bitmap glyphs.
 pub fn render_classic_frame(
     out: &mut Surface,
     spec: &WindowFrameSpec,
@@ -890,6 +1201,10 @@ pub fn render_classic_frame(
     }
 
     let face = Rgba8::new(0xc0, 0xc0, 0xc0, 255);
+    let bevel_tl_outer = Rgba8::new(0xdf, 0xdf, 0xdf, 255);
+    let bevel_tl_inner = Rgba8::new(0xff, 0xff, 0xff, 255);
+    let bevel_br_inner = Rgba8::new(0x80, 0x80, 0x80, 255);
+    let bevel_br_outer = Rgba8::new(0x00, 0x00, 0x00, 255);
     let title_a = if spec.active {
         Rgba8::new(0x00, 0x00, 0x80, 255)
     } else {
@@ -901,25 +1216,168 @@ pub fn render_classic_frame(
         Rgba8::new(0xb5, 0xb5, 0xb5, 255)
     };
 
+    let b = metrics.border_left as i32;
+    let cap_bar_h = 18i32;
+
     for y in region.y..region.bottom() {
+        let ly = y - win.y;
+        let by = win.bottom() - 1 - y;
         for x in region.x..region.right() {
             if metrics.client_rect.contains(x, y) {
                 continue;
             }
-            if y >= win.y + metrics.border_left as i32
-                && y < win.y + metrics.border_left as i32 + metrics.titlebar_height as i32
-                && x >= win.x + metrics.border_left as i32
-                && x < win.right() - metrics.border_right as i32
+            let lx = x - win.x;
+            let rx = win.right() - 1 - x;
+
+            // Exact 2px EDGE_RAISED outer bevel (when not maximized).
+            if !spec.maximized && (lx < 2 || ly < 2 || rx < 2 || by < 2) {
+                let col = if rx == 0 || by == 0 {
+                    bevel_br_outer
+                } else if lx == 0 || ly == 0 {
+                    bevel_tl_outer
+                } else if rx == 1 || by == 1 {
+                    bevel_br_inner
+                } else {
+                    bevel_tl_inner
+                };
+                out.set_pixel(x, y, col);
+            } else if y >= win.y + b
+                && y < win.y + b + cap_bar_h
+                && x >= win.x + b
+                && x < win.right() - b
             {
                 let t = ((x - win.x) as f32 / win.w.max(1) as f32).clamp(0.0, 1.0);
                 out.set_pixel(x, y, title_a.lerp(title_b, t));
             } else {
+                // 2px COLOR_ACTIVEBORDER + 1px gap below the 18px caption bar.
                 out.set_pixel(x, y, face);
             }
         }
     }
 
+    // 16x14 DrawFrameControl beveled buttons with pixel-exact 9x9 Marlett bitmap glyphs.
+    let glyph_fg = Rgba8::new(0x00, 0x00, 0x00, 255);
+    let buttons = [
+        (0u8, metrics.min_btn, spec.buttons.minimize, spec.has_minimize),
+        (1u8, metrics.max_btn, spec.buttons.maximize, spec.has_maximize),
+        (2u8, metrics.close_btn, spec.buttons.close, true),
+    ];
+    for (kind, rect, state, enabled) in buttons {
+        if !enabled {
+            continue;
+        }
+        let pressed = state == ButtonState::Pressed;
+        draw_classic_bevel_button(out, rect, region, pressed);
+        draw_marlett_glyph(out, rect, region, kind, spec.maximized, pressed, glyph_fg);
+    }
+
     metrics
+}
+
+/// Render a Windows 3.1 window frame (`border = 3px`, `caption_h = 18px`,
+/// `18x18` system menu box + `18x18` minimize/maximize buttons with crisp centered triangles).
+pub fn render_win31_frame(
+    out: &mut Surface,
+    spec: &WindowFrameSpec,
+    dirty: Option<Rect>,
+) -> Win31FrameMetrics {
+    let m = Win31FrameMetrics::compute(spec.bounds, spec.maximized);
+    let win = spec.bounds;
+    let region = match dirty {
+        Some(d) => win.intersect(d),
+        None => win,
+    }
+    .clamp_to_bounds(out.width, out.height);
+
+    if region.is_empty() {
+        return m;
+    }
+
+    let black = Rgba8::new(0x00, 0x00, 0x00, 255);
+    let gray = Rgba8::new(0xc0, 0xc0, 0xc0, 255);
+    let white = Rgba8::new(0xff, 0xff, 0xff, 255);
+    let dark = Rgba8::new(0x80, 0x80, 0x80, 255);
+    let cap_bg = if spec.active {
+        Rgba8::new(0x00, 0x00, 0x80, 255)
+    } else {
+        white
+    };
+
+    for y in region.y..region.bottom() {
+        for x in region.x..region.right() {
+            if m.client_rect.contains(x, y) {
+                continue;
+            }
+            let on_outer = !spec.maximized
+                && (x == win.x || x == win.right() - 1 || y == win.y || y == win.bottom() - 1);
+            let on_sep = y == win.y + m.border + m.caption_height;
+            if on_outer || on_sep {
+                out.set_pixel(x, y, black);
+            } else if m.caption_rect.contains(x, y) {
+                out.set_pixel(x, y, cap_bg);
+            } else {
+                out.set_pixel(x, y, gray);
+            }
+        }
+    }
+
+    // 18x18 system menu box (centered horizontal bar).
+    let sm = m.sysmenu_btn;
+    let sm_draw = sm.intersect(region);
+    for y in sm_draw.y..sm_draw.bottom() {
+        for x in sm_draw.x..sm_draw.right() {
+            let on_right = x == sm.right() - 1;
+            out.set_pixel(x, y, if on_right { black } else { gray });
+        }
+    }
+    let bar = Rect::new(sm.x + 3, sm.y + 8, 11, 3).intersect(region);
+    for y in bar.y..bar.bottom() {
+        for x in bar.x..bar.right() {
+            let edge = x == sm.x + 3 || x == sm.x + 13 || y == sm.y + 8 || y == sm.y + 10;
+            out.set_pixel(x, y, if edge { black } else { white });
+        }
+    }
+
+    // 18x18 Minimize (down triangle) and Maximize (up triangle) buttons.
+    let draw_tri_btn = |out: &mut Surface, btn: Rect, up: bool, pressed: bool| {
+        let dr = btn.intersect(region);
+        for y in dr.y..dr.bottom() {
+            for x in dr.x..dr.right() {
+                let col = if x == btn.x {
+                    black
+                } else if x == btn.x + 1 || y == btn.y {
+                    if pressed { dark } else { white }
+                } else if x == btn.right() - 1 || y == btn.bottom() - 1 {
+                    if pressed { white } else { dark }
+                } else {
+                    gray
+                };
+                out.set_pixel(x, y, col);
+            }
+        }
+        // Crisp 7x4 centered triangle.
+        let cx = btn.x + btn.w / 2 + if pressed { 1 } else { 0 };
+        let cy = btn.y + btn.h / 2 + if pressed { 1 } else { 0 };
+        for row in 0..4i32 {
+            let half = if up { row } else { 3 - row };
+            let py = cy - 2 + row;
+            for dx in -half..=half {
+                let px = cx + dx;
+                if region.contains(px, py) {
+                    out.set_pixel(px, py, black);
+                }
+            }
+        }
+    };
+
+    if spec.has_minimize {
+        draw_tri_btn(out, m.min_btn, false, spec.buttons.minimize == ButtonState::Pressed);
+    }
+    if spec.has_maximize {
+        draw_tri_btn(out, m.max_btn, true, spec.buttons.maximize == ButtonState::Pressed);
+    }
+
+    m
 }
 
 /// Dispatch frame rendering by [`DwmStyle`].

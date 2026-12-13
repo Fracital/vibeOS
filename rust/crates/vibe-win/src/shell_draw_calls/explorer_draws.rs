@@ -665,11 +665,16 @@ fn emit_xp_luna_explorer(state: &ExplorerWindowState, out: &mut ShellDrawStream)
         );
     }
 
-    // Window icon + UxTheme caption text
-    let icon_rect = Rect::from_xywh(cap_rect.left + 6, cap_rect.top + 7, 16, 16);
+    // Window icon at (border + 4, (caption_h - 16) / 2) + UxTheme caption text at icon_x + 20
+    let icon_rect = Rect::from_xywh(
+        cap_rect.left + frame + 4,
+        cap_rect.top + (cap_h - 16) / 2,
+        16,
+        16,
+    );
     out.draw_icon_ex(&state.icon_id, icon_rect, 16);
     let title_rect = Rect::new(
-        icon_rect.right + 5,
+        icon_rect.left + 20,
         cap_rect.top + 5,
         cap_rect.right - 80,
         cap_rect.bottom - 4,
@@ -683,10 +688,10 @@ fn emit_xp_luna_explorer(state: &ExplorerWindowState, out: &mut ShellDrawStream)
         text_flags::DT_LEFT | text_flags::DT_VCENTER | text_flags::DT_SINGLELINE | text_flags::DT_END_ELLIPSIS,
     );
 
-    // XP Luna 21x21 caption buttons
+    // XP Luna 21x21 caption buttons with exact 2px spacing
     let btn_sz = 21;
     let btn_y = cap_rect.top + 5;
-    let close_rect = Rect::from_xywh(cap_rect.right - btn_sz - 6, btn_y, btn_sz, btn_sz);
+    let close_rect = Rect::from_xywh(cap_rect.right - frame - 2 - btn_sz, btn_y, btn_sz, btn_sz);
     let max_rect = Rect::from_xywh(close_rect.left - btn_sz - 2, btn_y, btn_sz, btn_sz);
     let min_rect = Rect::from_xywh(max_rect.left - btn_sz - 2, btn_y, btn_sz, btn_sz);
     out.draw_theme_background(
@@ -1095,14 +1100,14 @@ fn emit_aero_explorer(
 ) {
     let b = state.bounds;
     let frame = if state.maximized { 0 } else { 8 };
-    let cap_h = 30;
+    let cap_h = if state.maximized { 22 } else { 29 };
     let win_state = if state.active {
         ThemeState::Active
     } else {
         ThemeState::Inactive
     };
 
-    // 1. Vista/7 Aero Glass Window Frame + Caption
+    // 1. Vista/7 Aero Glass Window Frame + Caption (SM_CXSIZEFRAME=4 + SM_CXPADDEDBORDER=4 = 8px)
     let glass_top_h = cap_h + 36;
     let glass_rect = Rect::new(b.left, b.top, b.right, b.top + glass_top_h);
     out.draw_theme_background(
@@ -1141,11 +1146,35 @@ fn emit_aero_explorer(
         );
     }
 
-    // Aero caption buttons (Close is wider: 45px, Min/Max 28px)
+    // Exact 16x16 Aero titlebar icon at (border + 2, (cap_h - 16) / 2) = (10, 6) restored
+    let icon_rect = Rect::from_xywh(
+        b.left + frame + 2,
+        b.top + (cap_h - 16) / 2,
+        16,
+        16,
+    );
+    out.draw_icon_ex(&state.icon_id, icon_rect, 16);
+    let title_rect = Rect::new(
+        icon_rect.left + 20,
+        b.top + 4,
+        b.right - frame - 100,
+        b.top + cap_h - 2,
+    );
+    out.draw_theme_text(
+        ThemeClass::Window,
+        ThemePart::Caption,
+        win_state,
+        &state.title,
+        title_rect,
+        text_flags::DT_LEFT | text_flags::DT_VCENTER | text_flags::DT_SINGLELINE | text_flags::DT_END_ELLIPSIS,
+    );
+
+    // Exact Aero Glass joined caption button capsule (26 + 26 + 44 x 18 normal / 20 maximized)
     let btn_y = b.top + 1;
-    let close_rect = Rect::from_xywh(b.right - frame - 45, btn_y, 45, 20);
-    let max_rect = Rect::from_xywh(close_rect.left - 28, btn_y, 28, 20);
-    let min_rect = Rect::from_xywh(max_rect.left - 28, btn_y, 28, 20);
+    let btn_h = if state.maximized { 20 } else { 18 };
+    let close_rect = Rect::from_xywh(b.right - frame - 44, btn_y, 44, btn_h);
+    let max_rect = Rect::from_xywh(close_rect.left - 26, btn_y, 26, btn_h);
+    let min_rect = Rect::from_xywh(max_rect.left - 26, btn_y, 26, btn_h);
     out.draw_theme_background(
         ThemeClass::Window,
         ThemePart::MinButton,
@@ -1388,8 +1417,10 @@ fn emit_modern_explorer(
     let is_win11 = matches!(edition, WindowsEdition::Win11);
     let border_color = if is_win11 {
         palette::WIN11_BORDER
-    } else {
+    } else if state.active {
         palette::WIN10_BORDER
+    } else {
+        palette::WIN10_BORDER_INACTIVE
     };
     let title_bg = if is_win11 {
         palette::WIN11_MICA_BG
@@ -1399,7 +1430,7 @@ fn emit_modern_explorer(
         palette::WIN10_TITLEBAR_INACTIVE
     };
 
-    // 1. Flat / Mica outer frame + 1px border
+    // 1. Flat / Mica outer frame + exact 1px border
     out.fill_rect(b, title_bg);
     if !state.maximized {
         out.line(b.left, b.top, b.right, b.top, border_color, 1);
@@ -1408,17 +1439,19 @@ fn emit_modern_explorer(
         out.line(b.right, b.top, b.right, b.bottom, border_color, 1);
     }
 
-    let cap_h = if is_win11 { 36 } else { 32 };
-    let cap_rect = Rect::new(b.left + 1, b.top + 1, b.right - 1, b.top + cap_h);
+    let cap_h = 32;
+    let border = if state.maximized { 0 } else { 1 };
+    let cap_rect = Rect::new(b.left + border, b.top + border, b.right - border, b.top + cap_h);
     out.fill_rect(cap_rect, title_bg);
+    // Exact 16x16 icon at (8, 8) vertically centered in the 32px caption
     out.draw_icon_ex(
         &state.icon_id,
-        Rect::from_xywh(cap_rect.left + 10, cap_rect.top + 8, 16, 16),
+        Rect::from_xywh(b.left + 8, b.top + 8, 16, 16),
         16,
     );
     out.ext_text_out(
-        cap_rect.left + 34,
-        cap_rect.top + 9,
+        b.left + 28,
+        b.top + 9,
         &state.title,
         palette::COLOR_WINDOWTEXT,
         None,
@@ -1426,11 +1459,11 @@ fn emit_modern_explorer(
         Some(cap_rect),
     );
 
-    // Modern 46px-wide caption buttons
+    // Exact 46x32 modern flat caption buttons
     let bw = 46;
-    let close_rect = Rect::from_xywh(cap_rect.right - bw, cap_rect.top, bw, cap_h - 1);
-    let max_rect = Rect::from_xywh(close_rect.left - bw, cap_rect.top, bw, cap_h - 1);
-    let min_rect = Rect::from_xywh(max_rect.left - bw, cap_rect.top, bw, cap_h - 1);
+    let close_rect = Rect::from_xywh(cap_rect.right - bw, b.top + border, bw, cap_h);
+    let max_rect = Rect::from_xywh(close_rect.left - bw, b.top + border, bw, cap_h);
+    let min_rect = Rect::from_xywh(max_rect.left - bw, b.top + border, bw, cap_h);
     out.draw_theme_background(
         ThemeClass::Window,
         ThemePart::MinButton,

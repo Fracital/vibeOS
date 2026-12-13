@@ -3,10 +3,16 @@
 
 pub mod bios;
 pub mod cpu;
+pub mod direct;
 pub mod disasm;
 pub mod dos;
 pub mod vfs;
 pub mod xms_ems;
+
+pub use crate::direct::{
+    active_vram_slice, run_inline_direct, Direct16BitConfig, Direct16BitHost, Direct16BitResult,
+    DirectVideoCallback, DirectVideoFrame,
+};
 
 use crate::bios::{Bios, BufferConsole, Console};
 use crate::cpu::{Cpu, HostHandler, TrapKind};
@@ -103,6 +109,50 @@ impl<V: Vfs, C: Console> Machine<V, C> {
             // Fire INT 1Ch user timer tick if the app hooked it
             if self.cpu.if_ && self.cpu.is_interrupt_hooked(0x1C) && !self.dos.exited && !self.cpu.halted {
                 self.cpu.external_interrupt(0x1C);
+            }
+        }
+        self.console.flush();
+        self.dos.exit_code
+    }
+
+    /// Runs directly inline with direct VRAM output and an optional flat video memory callback,
+    /// bypassing any separate NTVDM console layer.
+    pub fn run_inline_direct(
+        &mut self,
+        max_cycles: u64,
+        mut on_video: Option<&mut dyn FnMut(DirectVideoFrame<'_>)>,
+    ) -> u8 {
+        const SLICE: u64 = 262_144;
+        self.bios.use_direct_vram_console = true;
+        let mut executed = 0u64;
+        while executed < max_cycles && !self.dos.exited && !self.cpu.halted {
+            let chunk = (max_cycles - executed).min(SLICE);
+            let ran = self.run_slice(chunk);
+            executed = executed.saturating_add(ran.max(1));
+            self.bios.update_timer_ticks(&mut self.cpu);
+            if self.cpu.if_
+                && self.cpu.is_interrupt_hooked(0x1C)
+                && !self.dos.exited
+                && !self.cpu.halted
+            {
+                self.cpu.external_interrupt(0x1C);
+            }
+            if let Some(cb) = on_video.as_deref_mut() {
+                let (vram, is_graphics) = active_vram_slice(
+                    self.cpu.ram.as_slice(),
+                    self.bios.video_mode,
+                    self.bios.cols,
+                    self.bios.rows,
+                );
+                cb(DirectVideoFrame {
+                    mode: self.bios.video_mode,
+                    cols: self.bios.cols,
+                    rows: self.bios.rows,
+                    cursor_col: self.bios.cursor_col,
+                    cursor_row: self.bios.cursor_row,
+                    is_graphics,
+                    vram,
+                });
             }
         }
         self.console.flush();

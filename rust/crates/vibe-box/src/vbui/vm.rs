@@ -70,7 +70,7 @@ impl Machines {
 			}
 			"vm.mouse" => {
 				let n = |k: &str| a.get(k).and_then(Json::as_f64).unwrap_or(0.0);
-				ok(self.send(&id, Cmd::Mouse(n("x") as i32, n("y") as i32, n("buttons") as u8)))
+				ok(self.send(&id, Cmd::Mouse(n("x").round() as i32, n("y").round() as i32, (n("buttons") as u8) & 7)))
 			}
 			"vm.wheel" => {
 				let n = |k: &str| a.get(k).and_then(Json::as_f64).unwrap_or(0.0);
@@ -315,110 +315,146 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 	let (mut insns, mut frames, mut total_insns, mut total_frames, mut render_ms, mut run_ms) = (0u64, 0u64, 0u64, 0u64, 0.0f64, 0.0f64);
 	loop {
 		let start = Instant::now();
+		let mut pending_mouse: Option<(i32, i32, u8)> = None;
+		let flush_mouse = |e: &mut dyn Engine, pending: &mut Option<(i32, i32, u8)>, lw: u32, lh: u32| {
+			if let Some((x, y, b)) = pending.take() {
+				let cx = if lw > 0 { x.clamp(0, lw as i32 - 1) } else { x.max(0) };
+				let cy = if lh > 0 { y.clamp(0, lh as i32 - 1) } else { y.max(0) };
+				e.mouse_abs(cx, cy, b & 7);
+			}
+		};
 		for c in rx.try_iter() {
 			match c {
-				Cmd::Keys(k) => k.into_iter().for_each(|b| e.key(b)),
-				Cmd::Mouse(x, y, b) => e.mouse_abs(x, y, b),
-				Cmd::Wheel(delta) => e.mouse_wheel(delta),
-				Cmd::Type(t) => crate::type_text(e.as_mut(), &t),
-				Cmd::Pause(p) => paused = p,
-				Cmd::Reset => {
-					if o.engine == EngineKind::Native {
-						match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
-							Ok(next) => e = next,
-							Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
+				Cmd::Mouse(x, y, b) => {
+					let b = b & 7;
+					match pending_mouse {
+						Some((_, _, pb)) if pb == b => {
+							// Coalesce consecutive pure-motion updates with identical buttons.
+							pending_mouse = Some((x, y, b));
 						}
-					} else {
-						match &vds {
-							Some(bytes) => match e.load(bytes) {
-								Ok(()) => {}
-								Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
-							},
-							None => match crate::open_cold_engine(&o) {
-								Ok(next) => e = next,
-								Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
-							},
-						}
-					}
-				}
-				// the ACPI power button is not wired in vibe-dev; Ctrl+Alt+Del is the closest a
-				// guest gets to a shutdown request through the keyboard
-				Cmd::Acpi => [0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D].into_iter().for_each(|b| e.key(b)),
-				Cmd::SwitchEngine(kind) if kind != o.engine => {
-					let t = Instant::now();
-					let from = e.name();
-					if kind == EngineKind::Native {
-						match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
-							Ok(next) => {
-								e = next;
-								o.engine = kind;
-								println!(
-									"[vibebox] {vm}: {from} -> {} in {:.0} ms (100% Rust native boot)",
-									e.name(),
-									t.elapsed().as_secs_f64() * 1e3
-								);
-								post(&app, &vm, "engine", &format!("\"engine\":\"{}\"", engine_tag(kind)));
+						Some((px, py, _)) => {
+							if px != x || py != y {
+								flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
+							} else {
+								pending_mouse = None;
 							}
-							Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("switching engines: {err}")))),
+							let cx = if last_w > 0 { x.clamp(0, last_w as i32 - 1) } else { x.max(0) };
+							let cy = if last_h > 0 { y.clamp(0, last_h as i32 - 1) } else { y.max(0) };
+							e.mouse_abs(cx, cy, b);
 						}
-						continue;
-					}
-					if vds.is_none() && !o.snapshot.is_empty() {
-						if let Ok((b, _, loaded_ram)) = crate::snapcache::load_with_ram(&o.snapshot) {
-							vds = Some(b);
-							ram = loaded_ram;
+						None => {
+							pending_mouse = Some((x, y, b));
 						}
 					}
-					let (state, resumed) = match e.save() {
-						Some(b) => (Some(b), true),
-						None => (vds.as_ref().map(|b| b.to_vec()), false),
-					};
-					let Some(state) = state else {
-						post(&app, &vm, "error", "\"message\":\"cannot switch engines without a snapshot\"");
-						continue;
-					};
-					let ram_for = if resumed { None } else { ram.clone() };
-					match crate::open_engine_with_ram(kind, &o, &state, ram_for) {
-						Ok(next) => {
-							e = next;
-							o.engine = kind;
-							println!(
-								"[vibebox] {vm}: {from} -> {} in {:.0} ms ({})",
-								e.name(),
-								t.elapsed().as_secs_f64() * 1e3,
-								if resumed { "live state handed over" } else { "restarted from the saved state" }
-							);
-							post(&app, &vm, "engine", &format!("\"engine\":\"{}\"", engine_tag(kind)));
+				}
+				other => {
+					flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
+					match other {
+						Cmd::Keys(k) => k.into_iter().for_each(|b| e.key(b)),
+						Cmd::Mouse(..) => unreachable!(),
+						Cmd::Wheel(delta) => e.mouse_wheel(delta),
+						Cmd::Type(t) => crate::type_text(e.as_mut(), &t),
+						Cmd::Pause(p) => paused = p,
+						Cmd::Reset => {
+							if o.engine == EngineKind::Native {
+								match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
+									Ok(next) => e = next,
+									Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
+								}
+							} else {
+								match &vds {
+									Some(bytes) => match e.load(bytes) {
+										Ok(()) => {}
+										Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
+									},
+									None => match crate::open_cold_engine(&o) {
+										Ok(next) => e = next,
+										Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
+									},
+								}
+							}
 						}
-						Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("switching engines: {err}")))),
+						// the ACPI power button is not wired in vibe-dev; Ctrl+Alt+Del is the closest a
+						// guest gets to a shutdown request through the keyboard
+						Cmd::Acpi => [0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D].into_iter().for_each(|b| e.key(b)),
+						Cmd::SwitchEngine(kind) if kind != o.engine => {
+							let t = Instant::now();
+							let from = e.name();
+							if kind == EngineKind::Native {
+								match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
+									Ok(next) => {
+										e = next;
+										o.engine = kind;
+										println!(
+											"[vibebox] {vm}: {from} -> {} in {:.0} ms (100% Rust native boot)",
+											e.name(),
+											t.elapsed().as_secs_f64() * 1e3
+										);
+										post(&app, &vm, "engine", &format!("\"engine\":\"{}\"", engine_tag(kind)));
+									}
+									Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("switching engines: {err}")))),
+								}
+								continue;
+							}
+							if vds.is_none() && !o.snapshot.is_empty() {
+								if let Ok((b, _, loaded_ram)) = crate::snapcache::load_with_ram(&o.snapshot) {
+									vds = Some(b);
+									ram = loaded_ram;
+								}
+							}
+							let (state, resumed) = match e.save() {
+								Some(b) => (Some(b), true),
+								None => (vds.as_ref().map(|b| b.to_vec()), false),
+							};
+							let Some(state) = state else {
+								post(&app, &vm, "error", "\"message\":\"cannot switch engines without a snapshot\"");
+								continue;
+							};
+							let ram_for = if resumed { None } else { ram.clone() };
+							match crate::open_engine_with_ram(kind, &o, &state, ram_for) {
+								Ok(next) => {
+									e = next;
+									o.engine = kind;
+									println!(
+										"[vibebox] {vm}: {from} -> {} in {:.0} ms ({})",
+										e.name(),
+										t.elapsed().as_secs_f64() * 1e3,
+										if resumed { "live state handed over" } else { "restarted from the saved state" }
+									);
+									post(&app, &vm, "engine", &format!("\"engine\":\"{}\"", engine_tag(kind)));
+								}
+								Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("switching engines: {err}")))),
+							}
+						}
+						Cmd::SwitchEngine(_) => {}
+						Cmd::Save(reply) => {
+							let r = match e.save() {
+								Some(b) => {
+									let dir = super::data_dir().join("saves");
+									let path = dir.join(format!("{}.vds", vm.replace(['/', '\\'], "_")));
+									std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, &b)).map(|_| path).map_err(|err| err.to_string())
+								}
+								None => Err(format!("the {} engine cannot save a running machine yet", e.name())),
+							};
+							let _ = reply.send(r);
+						}
+						Cmd::Screenshot(reply) => {
+							let mut shot = Vec::new();
+							let (w, h) = e.render(&mut shot);
+							let _ = reply.send((w > 0).then_some((w, h, shot)));
+						}
+						Cmd::Restore(bytes, reply) => {
+							let _ = reply.send(e.load(&bytes));
+						}
+						Cmd::Resize(w, h) => {
+							e.request_display_resize(w, h);
+						}
+						Cmd::Stop => return,
 					}
 				}
-				Cmd::SwitchEngine(_) => {}
-				Cmd::Save(reply) => {
-					let r = match e.save() {
-						Some(b) => {
-							let dir = super::data_dir().join("saves");
-							let path = dir.join(format!("{}.vds", vm.replace(['/', '\\'], "_")));
-							std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, &b)).map(|_| path).map_err(|err| err.to_string())
-						}
-						None => Err(format!("the {} engine cannot save a running machine yet", e.name())),
-					};
-					let _ = reply.send(r);
-				}
-				Cmd::Screenshot(reply) => {
-					let mut shot = Vec::new();
-					let (w, h) = e.render(&mut shot);
-					let _ = reply.send((w > 0).then_some((w, h, shot)));
-				}
-				Cmd::Restore(bytes, reply) => {
-					let _ = reply.send(e.load(&bytes));
-				}
-				Cmd::Resize(w, h) => {
-					e.request_display_resize(w, h);
-				}
-				Cmd::Stop => return,
 			}
 		}
+		flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
 		if !paused {
 			match tools.run_until(e.as_mut(), start + frame - Duration::from_millis(2)) {
 				Ok(st) => {

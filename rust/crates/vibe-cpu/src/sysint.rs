@@ -21,7 +21,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		}
 	}
 
-	pub(super) fn far_jmp_call(&mut self, call: bool) -> Result<(), Fault> {
+	#[cold]
+	#[inline(never)]
+	pub(in crate::exec) fn far_jmp_call(&mut self, call: bool) -> Result<(), Fault> {
 		let osz = self.operand_bytes_far();
 		let (sel, off) = match self.ins.op_kind(0) {
 			OpKind::FarBranch16 => (self.ins.far_branch_selector(), self.ins.far_branch16() as u64),

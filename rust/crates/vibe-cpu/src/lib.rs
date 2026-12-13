@@ -133,6 +133,149 @@ impl Fault {
 	}
 }
 
+pub(crate) const ICACHE_SIZE: usize = 512;
+
+/// Pre-decoded micro-op for the hottest x86 instructions, avoiding iced-x86 metadata
+/// lookups and register-save rollback overhead on the fast path.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum FastOp {
+	#[default]
+	Generic,
+	/// op: 0=Add, 1=Sub, 2=Cmp, 3=And, 4=Or, 5=Xor, 6=Test
+	AluRR { op: u8, dst: u8, src: u8, bits: u8 },
+	AluRI { op: u8, dst: u8, bits: u8, imm: u64 },
+	AluRM { op: u8, dst: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
+	AluMR { op: u8, src: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
+	IncDecR { inc: bool, dst: u8, bits: u8 },
+	MovRR { dst: u8, src: u8, bits: u8 },
+	MovRI { dst: u8, bits: u8, imm: u64 },
+	MovRM { dst: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
+	MovMR { src: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
+	Lea { dst: u8, bits: u8, base: u8, idx: u8, scale: u8, disp: i32 },
+	Jcc { cc: u8, target: u64 },
+	JmpRel { target: u64 },
+	CallRel { size: u8, target: u64 },
+	RetNear { size: u8, imm16: u16 },
+	PushR { src: u8, size: u8 },
+	PopR { dst: u8, size: u8 },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DecodedEntry {
+	pub(crate) ip: u64,
+	pub(crate) raw_lo: u64,
+	pub(crate) raw_hi: u64,
+	pub(crate) fast: FastOp,
+	pub(crate) asz: u8,
+	pub(crate) mode_amd: u8,
+	pub(crate) len: u8,
+	pub(crate) ins: iced_x86::Instruction,
+}
+
+impl Default for DecodedEntry {
+	fn default() -> Self {
+		DecodedEntry {
+			ip: 0,
+			raw_lo: 0,
+			raw_hi: 0,
+			fast: FastOp::Generic,
+			asz: 0,
+			mode_amd: 0,
+			len: 0,
+			ins: iced_x86::Instruction::default(),
+		}
+	}
+}
+
+fn alloc_icache() -> Box<[DecodedEntry; ICACHE_SIZE]> {
+	vec![DecodedEntry::default(); ICACHE_SIZE]
+		.into_boxed_slice()
+		.try_into()
+		.unwrap_or_else(|_| unreachable!())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CodePageCache {
+	/// Cached virtual page number (lin >> 12), or u64::MAX when invalid.
+	pub(crate) vpn: u64,
+	/// Cached 4 KiB-aligned physical page base.
+	pub(crate) phys: u64,
+	/// Matches `System::tlb_flush_seq` while valid.
+	pub(crate) flush_seq: u32,
+	/// Packed `(cpl & 3) | ((cr4_smep as u8) << 2)`.
+	pub(crate) cpl_smep: u8,
+}
+
+impl Default for CodePageCache {
+	fn default() -> Self {
+		CodePageCache { vpn: u64::MAX, phys: 0, flush_seq: 0, cpl_smep: 0 }
+	}
+}
+
+#[derive(Clone, Copy, Default)]
+struct JournalChunk {
+	addr: u64,
+	data: [u8; 16],
+	len: u8,
+}
+
+#[derive(Clone)]
+pub(crate) struct Journal {
+	inline: [JournalChunk; 4],
+	inline_len: u8,
+	overflow: Vec<(u64, u8)>,
+}
+
+impl Default for Journal {
+	fn default() -> Self {
+		Journal { inline: [JournalChunk::default(); 4], inline_len: 0, overflow: Vec::new() }
+	}
+}
+
+impl Journal {
+	#[inline(always)]
+	pub(crate) fn clear(&mut self) {
+		self.inline_len = 0;
+		if !self.overflow.is_empty() {
+			self.overflow.clear();
+		}
+	}
+
+	#[inline(always)]
+	pub(crate) fn record(&mut self, addr: u64, old: &[u8]) {
+		let idx = self.inline_len as usize;
+		if idx < 4 && old.len() <= 16 {
+			let mut data = [0u8; 16];
+			data[..old.len()].copy_from_slice(old);
+			self.inline[idx] = JournalChunk { addr, data, len: old.len() as u8 };
+			self.inline_len = (idx + 1) as u8;
+		} else {
+			self.record_overflow(addr, old);
+		}
+	}
+
+	#[cold]
+	#[inline(never)]
+	fn record_overflow(&mut self, addr: u64, old: &[u8]) {
+		for (i, &b) in old.iter().enumerate() {
+			self.overflow.push((addr.wrapping_add(i as u64), b));
+		}
+	}
+
+	#[cold]
+	#[inline(never)]
+	fn undo<B: Bus>(&mut self, bus: &mut B) {
+		while let Some((a, b)) = self.overflow.pop() {
+			bus.write(a, &[b]);
+		}
+		while self.inline_len > 0 {
+			self.inline_len -= 1;
+			let c = self.inline[self.inline_len as usize];
+			bus.write(c.addr, &c.data[..c.len as usize]);
+		}
+	}
+}
+
 #[derive(Clone)]
 pub struct Cpu {
 	/// RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8..R15.
@@ -149,9 +292,16 @@ pub struct Cpu {
 	pub sys: system::System,
 	/// x87, MMX and SSE registers.
 	pub fpu: fpu::Fpu,
-	journal: Vec<(u64, u8)>,
+	pub(crate) journal: Journal,
 	/// State after the last completed iteration of a REP string instruction.
 	checkpoint: Option<([u64; 16], u64, u64)>,
+	/// Page-pinned instruction fetch micro-TLB.
+	pub(crate) code_cache: CodePageCache,
+	/// Direct-mapped verified decoded-instruction cache.
+	pub(crate) icache: Box<[DecodedEntry; ICACHE_SIZE]>,
+	/// Cached bitmask of segments (bits 0..6 for ES..GS) known to be flat 32-bit
+	/// (base == 0, limit == 0xFFFF_FFFF, present, not expand-down), updated on segment loads.
+	pub(crate) flat_segs_mask: u8,
 }
 
 impl Cpu {
@@ -177,7 +327,7 @@ impl Cpu {
 			}
 			Mode::Bits16 => {}
 		}
-		Cpu {
+		let mut cpu = Cpu {
 			gpr: [0; 16],
 			rip: 0,
 			rflags: 0x202,
@@ -186,72 +336,113 @@ impl Cpu {
 			amd: false,
 			sys,
 			fpu: fpu::Fpu::default(),
-			journal: Vec::new(),
+			journal: Journal::default(),
 			checkpoint: None,
+			code_cache: CodePageCache::default(),
+			icache: alloc_icache(),
+			flat_segs_mask: 0,
+		};
+		cpu.refresh_flat_segs();
+		cpu
+	}
+
+	/// Recomputes the cached flat-segment mask from the current segment descriptors and mode.
+	#[inline]
+	pub fn refresh_flat_segs(&mut self) {
+		let mut m = 0u8;
+		if self.mode == Mode::Bits32 && self.rflags & system::FLAG_VM == 0 {
+			for s in 0..6 {
+				let seg = &self.seg[s];
+				let attr = self.sys.seg_attr[s];
+				if seg.base == 0
+					&& seg.limit == 0xFFFF_FFFF
+					&& (attr & system::ATTR_P != 0)
+					&& (attr & 0x1C != 0x14)
+				{
+					m |= 1u8 << s;
+				}
+			}
 		}
+		self.flat_segs_mask = m;
+	}
+
+	/// True when CS, DS, ES and SS are all flat 32-bit segments (base 0, limit 4 GiB, present).
+	#[inline(always)]
+	pub fn is_flat32(&self) -> bool {
+		const CORE_SEGS: u8 = (1 << ES) | (1 << CS) | (1 << SS) | (1 << DS);
+		(self.flat_segs_mask & CORE_SEGS) == CORE_SEGS
 	}
 
 	/// Executes one instruction (a whole REP string instruction counts as one).
+	#[inline]
 	pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<(), Fault> {
-		let saved = (self.gpr, self.rip, self.rflags);
-		let saved_seg = (self.seg, self.sys.seg_attr, self.mode, self.sys.cpl);
-		self.journal.clear();
-		self.checkpoint = None;
 		self.sys.error = None;
-		let r = exec::step(self, bus);
-		if r.is_err() {
-			self.undo(bus);
-			// a REP string instruction keeps its finished iterations: exec commits each one by
-			// clearing the journal and recording a checkpoint
-			let c = self.checkpoint.take().unwrap_or(saved);
-			self.gpr = c.0;
-			self.rip = c.1;
-			self.rflags = c.2;
-			(self.seg, self.sys.seg_attr, self.mode, self.sys.cpl) = saved_seg;
-		}
-		self.journal.clear();
-		r
+		exec::step(self, bus)
+	}
+
+	#[cold]
+	#[inline(never)]
+	pub(crate) fn rollback_step<B: Bus>(
+		&mut self,
+		bus: &mut B,
+		saved: ([u64; 16], u64, u64),
+		saved_seg: ([Segment; 6], [u16; 6], Mode, u8),
+	) {
+		self.undo(bus);
+		// a REP string instruction keeps its finished iterations: exec commits each one by
+		// clearing the journal and recording a checkpoint
+		let c = self.checkpoint.take().unwrap_or(saved);
+		self.gpr = c.0;
+		self.rip = c.1;
+		self.rflags = c.2;
+		(self.seg, self.sys.seg_attr, self.mode, self.sys.cpl) = saved_seg;
+		self.refresh_flat_segs();
 	}
 
 	/// Executes one instruction with machine semantics: a fault is delivered through the
 	/// IVT or IDT instead of being returned, and the interrupt shadow of STI and MOV SS lasts
 	/// exactly one instruction. Returns false if the instruction was not implemented.
+	#[inline]
 	pub fn run_step<B: Bus>(&mut self, bus: &mut B) -> bool {
 		self.sys.inhibit = false;
 		self.sys.icount += 1;
 		match self.step(bus) {
 			Ok(()) => true,
-			Err(f) => {
-				let ok = !f.unimplemented;
-				if f.vector == vector::UD {
-					#[cfg(not(target_arch = "wasm32"))]
-					{
-						static LOG_UD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-						if *LOG_UD.get_or_init(|| std::env::var_os("VIBE_LOG_UD").is_some()) {
-							let desc = exec::describe(self, bus);
-							eprintln!(
-								"[UD] unimpl={} cpl={} mode={:?} cr0={:#x} cr4={:#x} xcr0={:#x} mxcsr={:#x} {}",
-								f.unimplemented,
-								self.sys.cpl,
-								self.mode,
-								self.sys.cr0,
-								self.sys.cr4,
-								self.sys.xcr0,
-								self.fpu.mxcsr,
-								desc
-							);
-						}
-					}
+			Err(f) => self.handle_step_fault(bus, f),
+		}
+	}
+
+	#[cold]
+	#[inline(never)]
+	fn handle_step_fault<B: Bus>(&mut self, bus: &mut B, f: Fault) -> bool {
+		let ok = !f.unimplemented;
+		if f.vector == vector::UD {
+			#[cfg(not(target_arch = "wasm32"))]
+			{
+				static LOG_UD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+				if *LOG_UD.get_or_init(|| std::env::var_os("VIBE_LOG_UD").is_some()) {
+					let desc = exec::describe(self, bus);
+					eprintln!(
+						"[UD] unimpl={} cpl={} mode={:?} cr0={:#x} cr4={:#x} xcr0={:#x} mxcsr={:#x} {}",
+						f.unimplemented,
+						self.sys.cpl,
+						self.mode,
+						self.sys.cr0,
+						self.sys.cr4,
+						self.sys.xcr0,
+						self.fpu.mxcsr,
+						desc
+					);
 				}
-				if f.unimplemented {
-					self.sys.exit = Some(system::Exit::Unimplemented);
-					self.sys.unimplemented = Some(exec::describe(self, bus));
-				}
-				let err = self.sys.error.take();
-				exec::deliver(self, bus, f.vector, exec::Event::Exception(err));
-				ok
 			}
 		}
+		if f.unimplemented {
+			self.sys.exit = Some(system::Exit::Unimplemented);
+			self.sys.unimplemented = Some(exec::describe(self, bus));
+		}
+		let err = self.sys.error.take();
+		exec::deliver(self, bus, f.vector, exec::Event::Exception(err));
+		ok
 	}
 
 	/// The instruction at CS:RIP as `CS:IP code [bytes]`, for traces and logs.
@@ -341,11 +532,10 @@ impl Cpu {
 		} else if self.rflags & system::FLAG_VM != 0 {
 			self.sys.cpl = 3;
 		}
+		self.refresh_flat_segs();
 	}
 
 	fn undo<B: Bus>(&mut self, bus: &mut B) {
-		while let Some((a, b)) = self.journal.pop() {
-			bus.write(a, &[b]);
-		}
+		self.journal.undo(bus);
 	}
 }

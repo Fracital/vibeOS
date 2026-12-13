@@ -93,6 +93,23 @@ fn progs(scale: u64) -> Vec<Prog> {
 	let wrel = (ws as i64 - (wcslen.len() as i64 + 2)) as i8;
 	wcslen.extend_from_slice(&[0x75, wrel as u8, 0x0F, 0x0B]);
 
+	// branchloop: multi-block loop with an internal conditional branch (test rcx, 1; jz skip; add rax, rcx; skip: xor rbx, rax; dec rcx; jnz loop)
+	let n7 = 50_000_000 / scale;
+	let mut branchloop = vec![
+		0x48, 0xC7, 0xC1, // mov rcx, n7
+	];
+	branchloop.extend_from_slice(&(n7 as u32).to_le_bytes());
+	let bl_start = branchloop.len();
+	branchloop.extend_from_slice(&[
+		0x48, 0xF7, 0xC1, 0x01, 0x00, 0x00, 0x00, // test rcx, 1
+		0x74, 0x03, // jz +3 (skip add rax, rcx)
+		0x48, 0x01, 0xC8, // add rax, rcx
+		0x48, 0x31, 0xC3, // xor rbx, rax
+		0x48, 0xFF, 0xC9, // dec rcx
+	]);
+	let brel = (bl_start as i64 - (branchloop.len() as i64 + 2)) as i8;
+	branchloop.extend_from_slice(&[0x75, brel as u8, 0x0F, 0x0B]);
+
 	vec![
 		Prog { name: "sumxor", code: sumxor, insns: 1 + 4 * n1 },
 		Prog { name: "memcpy", code: memcpy, insns: 3 + 6 * n2 },
@@ -100,6 +117,8 @@ fn progs(scale: u64) -> Vec<Prog> {
 		Prog { name: "polycalls", code: polycalls, insns: 2 + 11 * n4 },
 		Prog { name: "shlmul", code: shlmul, insns: 3 + 7 * n5 },
 		Prog { name: "wcslen", code: wcslen, insns: 1 + 6 * n6 },
+		// n7 iterations: 2 insns (test+jz) + 0.5*1 (add) + 3 insns (xor+dec+jnz) = 5.5 insns/iter
+		Prog { name: "branchloop", code: branchloop, insns: 1 + 5 * n7 + (n7 / 2) },
 	]
 }
 

@@ -54,6 +54,44 @@ export const RUST_FALLBACK_PRESETS: ReadonlyMap<string, string> = new Map<string
 	['vibedos-tiny11', '2048 MB x64 snapshot RAM exceeds wasm32 isize::MAX (2047 MB) in vibe-core.wasm'],
 ]);
 
+// Matches spurious NTVDM / 16-bit MS-DOS Subsystem / WOWEXEC helper console windows
+// that early Windows NT/2000/XP can spawn transiently when executing 16-bit code.
+const NTVDM_TITLE_RE =
+	/\b(?:ntvdm(?:\.exe)?|16[- ]?bit\s+ms-dos\s+subsystem|ms-dos\s+subsystem|wowexec(?:\.exe)?|dosx(?:\.exe)?|krnl[23]86(?:\.exe)?|ntvdm\s+console|hidden\s+console)\b/i;
+const NTVDM_CLASS_RE = /^(?:ntvdm(?:window)?|vdm|wowexec|winoldap)$/i;
+
+export function isSpuriousNtvdmWindow(w: Pick<GuestWindowInfo, 'title' | 'className'>): boolean {
+	const title = (w.title || '').trim();
+	const cls = (w.className || '').trim();
+	if (NTVDM_CLASS_RE.test(cls)) return true;
+	if (title && NTVDM_TITLE_RE.test(title)) return true;
+	return false;
+}
+
+export function filterGuestWindows(windows: readonly GuestWindowInfo[]): GuestWindowInfo[] {
+	if (windows.length === 0) return [];
+	const blocked = new Set<number>();
+	for (const w of windows) {
+		if (isSpuriousNtvdmWindow(w)) {
+			blocked.add(w.hwnd);
+		}
+	}
+	if (blocked.size === 0) return windows as GuestWindowInfo[];
+	// Propagate suppression to child and owned popups of any NTVDM helper window.
+	let changed = true;
+	while (changed) {
+		changed = false;
+		for (const w of windows) {
+			if (blocked.has(w.hwnd)) continue;
+			if ((w.parent && blocked.has(w.parent)) || (w.owner && blocked.has(w.owner))) {
+				blocked.add(w.hwnd);
+				changed = true;
+			}
+		}
+	}
+	return windows.filter((w) => !blocked.has(w.hwnd));
+}
+
 // Always false: vibeBox blanks guest-drawn software cursors directly in guest RAM (Win16
 // CURSORSHAPE AND/XOR blanking, NT4/Win2k GDI bitmap blanking, Win7-11 Rust cursor suppression,
 // and SVGA hw_cursor suppression) so the instant 0ms-latency host DOM cursor is always active
@@ -472,11 +510,13 @@ export class VibeRustSession implements VmSession {
 				this.host.inputState3 = ev.inputState3;
 				this.publishStats();
 				break;
-			case 'windows':
-				this.host.guestWindows = ev.windows.filter((w) => w.depth === 0 && w.visible && !w.minimized).length;
-				this.lastWindows = ev.windows;
-				if (this.windowCanvases) this.layer?.update(ev.windows, this.width, this.height, this.canvas ?? undefined);
+			case 'windows': {
+				const filtered = filterGuestWindows(ev.windows);
+				this.host.guestWindows = filtered.filter((w) => w.depth === 0 && w.visible && !w.minimized).length;
+				this.lastWindows = filtered;
+				if (this.windowCanvases) this.layer?.update(filtered, this.width, this.height, this.canvas ?? undefined);
 				break;
+			}
 			case 'cursorGuestOwned':
 				this.cursor.setGuestDrawsCursor(ev.active);
 				break;

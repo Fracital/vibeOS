@@ -131,6 +131,65 @@ fn push_nonzero_pages(out: &mut Vec<u8>, buf: &[u8]) {
 	}
 }
 
+fn push_nonzero_ram_pages(out: &mut Vec<u8>, ram: &crate::ram::Ram) {
+	let flat: &[u8] = ram;
+	let n_flat_pages = flat.len() / PAGE;
+	let mut flat_non_zero = Vec::new();
+	for idx in 0..n_flat_pages {
+		let page = &flat[idx * PAGE..(idx + 1) * PAGE];
+		if !is_zero_page(page) {
+			flat_non_zero.push(idx as u32);
+		}
+	}
+	let mut chunk_non_zero: Vec<(u32, &[u8])> = Vec::new();
+	ram.for_each_nonzero_chunk_page(PAGE, |idx, page| {
+		chunk_non_zero.push((idx, page));
+	});
+	let total = flat_non_zero.len() + chunk_non_zero.len();
+	out.reserve(4 + total * (4 + PAGE));
+	out.extend_from_slice(&(total as u32).to_le_bytes());
+	for idx in flat_non_zero {
+		out.extend_from_slice(&idx.to_le_bytes());
+		let off = idx as usize * PAGE;
+		out.extend_from_slice(&flat[off..off + PAGE]);
+	}
+	for (idx, page) in chunk_non_zero {
+		out.extend_from_slice(&idx.to_le_bytes());
+		out.extend_from_slice(page);
+	}
+}
+
+/// Serializes metadata JSON, guest `Ram` (including both flat and `ChunkedRam` non-zero pages),
+/// SVGA VRAM, and the 4 VGA planes into VDS1 format.
+pub fn serialize_ram(meta: &Value, ram: &crate::ram::Ram, vram: &[u8], vga_planes: &[Vec<u8>; 4]) -> Result<Vec<u8>, String> {
+	let meta_bytes = serde_json::to_vec(meta).map_err(|e| format!("serialize metadata JSON: {}", e))?;
+	let mut out = Vec::with_capacity(12 + meta_bytes.len() + 12);
+	out.extend_from_slice(b"VDS1");
+	out.extend_from_slice(&1u32.to_le_bytes());
+	out.extend_from_slice(&(meta_bytes.len() as u32).to_le_bytes());
+	out.extend_from_slice(&meta_bytes);
+	push_nonzero_ram_pages(&mut out, ram);
+	push_nonzero_pages(&mut out, vram);
+
+	let mut vga_pages = Vec::new();
+	for (plane, buf) in vga_planes.iter().enumerate() {
+		let subs = buf.len() / PAGE;
+		for sub in 0..subs {
+			let page = &buf[sub * PAGE..(sub + 1) * PAGE];
+			if !is_zero_page(page) {
+				vga_pages.push(((plane as u32) << 4 | sub as u32, page));
+			}
+		}
+	}
+	out.reserve(4 + vga_pages.len() * (4 + PAGE));
+	out.extend_from_slice(&(vga_pages.len() as u32).to_le_bytes());
+	for (idx, page) in vga_pages {
+		out.extend_from_slice(&idx.to_le_bytes());
+		out.extend_from_slice(page);
+	}
+	Ok(out)
+}
+
 /// Serializes metadata JSON, guest RAM, SVGA VRAM, and the 4 VGA planes into VDS1 format,
 /// skipping all-zero 4 KiB pages (matching src/dos/snapshot.ts).
 pub fn serialize(meta: &Value, ram: &[u8], vram: &[u8], vga_planes: &[Vec<u8>; 4]) -> Result<Vec<u8>, String> {

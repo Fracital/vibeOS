@@ -89,12 +89,86 @@ function sanitizeErrorDetail(raw: string): string {
 	return cleaned.length > 220 ? `${cleaned.slice(0, 217)}...` : cleaned;
 }
 
-function hashToHex32(input: string, seed: number): string {
+const VGA_FONT_STACK =
+	'"Perfect DOS VGA 437", "Px437 IBM VGA8", "IBM Plex Mono", "Liberation Mono", "DejaVu Sans Mono", "Lucida Console", "Consolas", "Courier New", monospace';
+const LUCIDA_FONT_STACK =
+	'"Lucida Console", "Perfect DOS VGA 437", "Px437 IBM VGA8", "Liberation Mono", "DejaVu Sans Mono", "Consolas", "Courier New", monospace';
+const MODERN_FONT_STACK =
+	'"Segoe UI Light", "Segoe UI Variable Display Light", "Segoe UI", "Helvetica Neue", "Liberation Sans", "Noto Sans", sans-serif';
+
+const MODULE_BASES: Readonly<Record<string, number>> = {
+	'ntoskrnl.exe': 0x80400000,
+	'hal.dll': 0x80062000,
+	'atapi.sys': 0xf7410000,
+	'ntfs.sys': 0xf7200000,
+	'fastfat.sys': 0xf7320000,
+	'win32k.sys': 0xbf800000,
+	'pci.sys': 0xf7430000,
+	'disk.sys': 0xf7450000,
+};
+
+function hashU32(input: string, seed: number): number {
 	let h = seed >>> 0;
 	for (let i = 0; i < input.length; i++) {
 		h = Math.imul(h ^ input.charCodeAt(i), 0x01000193) >>> 0;
 	}
-	return `0x${h.toString(16).toUpperCase().padStart(8, '0')}`;
+	return h >>> 0;
+}
+
+function fmtHex32(val: number): string {
+	return `0x${(val >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+}
+
+function moduleFaultInfo(
+	moduleName: string,
+	detail: string,
+	nt4Layout = false
+): { faultAddr: string; baseAddr: string } {
+	const key = moduleName.toLowerCase();
+	let base = MODULE_BASES[key] ?? 0x80400000;
+	if (nt4Layout && key === 'ntoskrnl.exe') {
+		base = 0x80100000;
+	}
+	const offset = 0x00010000 + (hashU32(detail, 0x2b4f8) & 0x0005ffff);
+	const fault = (base + offset) >>> 0;
+	return {
+		faultAddr: fault.toString(16).toUpperCase().padStart(8, '0'),
+		baseAddr: base.toString(16).toUpperCase().padStart(8, '0'),
+	};
+}
+
+function realisticBugcheckParams(
+	stopCodeName: string,
+	detail: string,
+	failedModule: string
+): readonly [string, string, string, string] {
+	const h = hashU32(detail, 0x811c9dc5);
+	const fault = parseInt(moduleFaultInfo(failedModule, detail).faultAddr, 16) >>> 0;
+	switch (stopCodeName) {
+		case 'MEMORY_MANAGEMENT':
+			return [
+				'0x00041284',
+				'0xC0000034',
+				'0x00000000',
+				fmtHex32((0xc0500000 | (h & 0x0000f000)) >>> 0),
+			];
+		case 'KMODE_EXCEPTION_NOT_HANDLED':
+		case 'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED':
+			return ['0xC0000005', fmtHex32(fault), '0x00000000', '0x00000000'];
+		case 'IRQL_NOT_LESS_OR_EQUAL':
+		case 'DRIVER_IRQL_NOT_LESS_OR_EQUAL':
+			return [fmtHex32(0x00000010 | (h & 0x00000ff0)), '0x00000002', '0x00000000', fmtHex32(fault)];
+		case 'PAGE_FAULT_IN_NONPAGED_AREA':
+			return [fmtHex32((0xe1000000 | (h & 0x00ffffff)) >>> 0), '0x00000000', fmtHex32(fault), '0x00000000'];
+		case 'CRITICAL_PROCESS_DIED':
+			return [fmtHex32((0x85000000 | (h & 0x00fffff0)) >>> 0), '0x00000000', '0x00000000', '0x00000000'];
+		case 'KERNEL_DATA_INPAGE_ERROR':
+			return [fmtHex32((0xc03e0000 | (h & 0x0000ffff)) >>> 0), '0xC000000E', fmtHex32(fault), '0x00000000'];
+		case 'CLOCK_WATCHDOG_TIMEOUT':
+			return ['0x00000018', '0x00000000', fmtHex32((0x807c0000 | (h & 0x0000fff0)) >>> 0), '0x00000000'];
+		default:
+			return [fmtHex32((0xf78d0000 | (h & 0x0000ffff)) >>> 0), '0xC0000034', '0x00000000', '0x00000000'];
+	}
 }
 
 export function mapBootErrorToBugcheck(errorText: string): WindowsBugcheckInfo {
@@ -134,10 +208,20 @@ export function mapBootErrorToBugcheck(errorText: string): WindowsBugcheckInfo {
 		failedModule = 'ntoskrnl.exe';
 		exceptionCode = '0E';
 	} else if (
-		/\b(memory|oom|out\s+of\s+memory|alloc|sharedarraybuffer|rangeerror)\b/.test(lower)
+		/\b(memory|oom|out\s+of\s+memory|alloc|sharedarraybuffer|rangeerror|memory\s+access\s+out\s+of\s+bounds)\b/.test(lower)
 	) {
 		stopCodeName = 'MEMORY_MANAGEMENT';
 		stopCodeHex = '0x0000001A';
+		failedModule = 'ntoskrnl.exe';
+		exceptionCode = '0E';
+	} else if (/\b(page\s*fault|segfault|null\s*pointer|nonpaged)\b/.test(lower)) {
+		stopCodeName = 'PAGE_FAULT_IN_NONPAGED_AREA';
+		stopCodeHex = '0x00000050';
+		failedModule = 'ntoskrnl.exe';
+		exceptionCode = '0E';
+	} else if (/\b(irql|spinlock|deadlock)\b/.test(lower)) {
+		stopCodeName = 'IRQL_NOT_LESS_OR_EQUAL';
+		stopCodeHex = '0x0000000A';
 		failedModule = 'ntoskrnl.exe';
 		exceptionCode = '0E';
 	} else if (/\b(timeout|timed\s+out|watchdog|unresponsive)\b/.test(lower)) {
@@ -146,11 +230,13 @@ export function mapBootErrorToBugcheck(errorText: string): WindowsBugcheckInfo {
 		failedModule = 'hal.dll';
 		exceptionCode = '0D';
 	} else if (
-		/\b(worker|wasm|unreachable|panic|abort|trap|exception|crash|terminated)\b/.test(lower)
+		/\b(worker|wasm|unreachable|panic|abort|trap|exception|runtimeerror|typeerror|referenceerror|crash|terminated)\b/.test(lower)
 	) {
 		stopCodeName = 'KMODE_EXCEPTION_NOT_HANDLED';
 		stopCodeHex = '0x0000001E';
-		failedModule = 'ntoskrnl.exe';
+		failedModule = /\b(win32k|gdi|display|gpu|canvas|webgl)\b/.test(lower)
+			? 'win32k.sys'
+			: 'ntoskrnl.exe';
 		exceptionCode = '0D';
 	} else if (
 		/\b(disk|vpack|image|sector|volume|storage|boot|iso|cdrom|floppy|fetch|network|http|404|502|503|failed\s+to\s+load)\b/.test(
@@ -163,20 +249,17 @@ export function mapBootErrorToBugcheck(errorText: string): WindowsBugcheckInfo {
 		exceptionCode = '0E';
 	}
 
-	const p1 = hashToHex32(detail, 0xf78d2524);
-	const p2 = '0xC0000034';
-	const p3 = '0x00000000';
-	const p4 = '0x00000000';
-	const addrOffset = hashToHex32(detail, 0xc0011e36).slice(2);
+	const params = realisticBugcheckParams(stopCodeName, detail, failedModule);
+	const vmmAddr = (0xc0010000 | (hashU32(detail, 0xc0011e36) & 0x0000ffff)) >>> 0;
 
 	return {
 		stopCodeHex,
 		stopCodeName,
-		params: [p1, p2, p3, p4],
+		params,
 		detail,
 		failedModule,
 		exceptionCode,
-		exceptionAddr: `0028:${addrOffset}`,
+		exceptionAddr: `0028:${vmmAddr.toString(16).toUpperCase().padStart(8, '0')}`,
 	};
 }
 
@@ -684,31 +767,52 @@ function startProgressTicker(
 	window.setTimeout(tick, steps[0][1]);
 }
 
-function moduleBaseAddress(addrHex: string): string {
-	const raw = addrHex.replace(/^0x/i, '').toUpperCase().padStart(8, '0');
-	return `${raw.slice(0, 4)}0000`;
+// Hidden diagnostic node keeps host failure metadata inspectable in DevTools/tests
+// without ever leaking raw JS/WASM/Rust strings onto the visible Windows BSOD screen.
+function makeHiddenDiag(text: string): HTMLDivElement {
+	const el = makeDiv('vb-bsod-detail vb-bsod-diag', text);
+	el.hidden = true;
+	el.style.display = 'none';
+	el.setAttribute('aria-hidden', 'true');
+	return el;
+}
+
+function applyVgaTextStyle(root: HTMLDivElement, bg: string, fontStack: string): void {
+	root.style.background = bg;
+	root.style.color = '#FFFFFF';
+	root.style.fontFamily = fontStack;
+	root.style.fontWeight = '400';
+	root.style.fontVariantLigatures = 'none';
+	root.style.letterSpacing = '0';
+	root.style.textRendering = 'optimizeSpeed';
 }
 
 function buildWin9xBugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): void {
+	applyVgaTextStyle(root, '#0000AA', VGA_FONT_STACK);
 	const inner = makeDiv('vb-bsod-win9x-inner');
+	inner.style.maxWidth = '72ch';
 
 	const header = makeDiv('vb-bsod-win9x-header');
-	header.appendChild(makeSpan('vb-bsod-win9x-badge', ' Windows '));
+	const badge = makeSpan('vb-bsod-win9x-badge', ' Windows ');
+	badge.style.background = '#AAAAAA';
+	badge.style.color = '#0000AA';
+	header.appendChild(badge);
+
+	const vxdOffset = (0x00010000 + (hashU32(info.detail, 0x0e36) & 0x0000ffff))
+		.toString(16)
+		.toUpperCase()
+		.padStart(8, '0');
 
 	const body = makeDiv('vb-bsod-win9x-body');
 	body.append(
 		makeDiv(
 			'vb-bsod-line',
-			`A fatal exception ${info.exceptionCode} has occurred at ${info.exceptionAddr} in VXD VMM(01) + 00010E36. The current application will be terminated.`
+			`A fatal exception ${info.exceptionCode} has occurred at ${info.exceptionAddr} in VXD VMM(01) + ${vxdOffset}. The current application will be terminated.`
 		),
 		makeDiv('vb-bsod-line vb-bsod-gap', '*  Press any key to terminate the current application.'),
 		makeDiv(
 			'vb-bsod-line',
 			'*  Press CTRL+ALT+DEL again to restart your computer. You will lose any unsaved information in all applications.'
-		),
-		makeDiv(
-			'vb-bsod-line vb-bsod-gap vb-bsod-detail',
-			`STOP: ${info.stopCodeHex} ${info.stopCodeName} - ${info.detail}`
 		)
 	);
 
@@ -718,7 +822,12 @@ function buildWin9xBugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): vo
 		makeSpan('vb-bsod-cursor', '_')
 	);
 
-	inner.append(header, body, footer);
+	inner.append(
+		header,
+		body,
+		footer,
+		makeHiddenDiag(`STOP: ${info.stopCodeHex} ${info.stopCodeName} - ${info.detail}`)
+	);
 	root.appendChild(inner);
 }
 
@@ -753,22 +862,25 @@ function buildWinNtBugcheck(
 	kind: WindowsBootSplashKind,
 	info: WindowsBugcheckInfo
 ): void {
+	applyVgaTextStyle(root, '#0000AA', VGA_FONT_STACK);
 	const meta = ntVersionMeta(kind);
 	const inner = makeDiv('vb-bsod-nt-inner');
-	const faultAddr = info.params[0].slice(2);
-	const faultBase = moduleBaseAddress(info.params[0]);
+	const { faultAddr, baseAddr } = moduleFaultInfo(info.failedModule, info.detail, true);
 
 	const driverTable = [
 		'Dll Base DateStmp - Name               Dll Base DateStmp - Name',
-		'80100000 384d9b17 - ntoskrnl.exe       80001000 37d8c520 - hal.dll',
-		'80010000 37b1a402 - atapi.sys          80018000 37b1a418 - pci.sys',
-		'80024000 37b1a440 - disk.sys           8002c000 37b1a464 - ntfs.sys',
-		'80038000 37b1a488 - scsiport.sys       80044000 37b1a4ac - class2.sys',
+		'80100000 384d9b17 - ntoskrnl.exe       80062000 37ec9114 - hal.dll',
+		'f7410000 37ec9120 - atapi.sys          f7430000 37ec9128 - pci.sys',
+		'f7450000 37ec9134 - disk.sys           f7200000 384d9b1c - ntfs.sys',
+		'f7470000 37ec9148 - scsiport.sys       f7484000 37ec9150 - class2.sys',
+		'a0000000 384d9b22 - win32k.sys         f74a0000 37ec9162 - vga.sys',
+		'f74c0000 37ec9174 - ndis.sys           f74e8000 37ec9188 - tcpip.sys',
 		'',
 		`Address  dword dump   Build [${meta.build}]                             - Name`,
-		`8013c6b8 8014981c ${faultAddr} 00000000 80100000 00000000 - ntoskrnl.exe`,
-		`8013c6dc 80004b20 ${faultBase} c0000034 80010000 00000000 - ${info.failedModule}`,
-		'8013c700 801412a4 80001000 0000001f 00000000 00000000 - hal.dll',
+		`8013c6b8 8014981c ${faultAddr.toLowerCase()} 00000000 80100000 00000000 - ntoskrnl.exe`,
+		`8013c6dc 80064b20 ${baseAddr.toLowerCase()} c0000034 f7410000 00000000 - ${info.failedModule}`,
+		'8013c700 801412a4 80062000 0000001f 00000000 00000000 - hal.dll',
+		'8013c724 80115f08 a0004120 00000000 80100000 00000000 - win32k.sys',
 	].join('\n');
 
 	const pre = document.createElement('pre');
@@ -777,39 +889,43 @@ function buildWinNtBugcheck(
 
 	inner.append(
 		makeDiv('vb-bsod-line', `*** STOP: ${info.stopCodeHex} (${info.params.join(',')})`),
-		makeDiv('vb-bsod-line', info.stopCodeName),
 		makeDiv(
 			'vb-bsod-line',
-			`*** Address ${faultAddr} has base at ${faultBase} - ${info.failedModule}`
+			`${info.stopCodeName}*** Address ${faultAddr} has base at ${baseAddr} - ${info.failedModule}`
 		),
-		makeDiv('vb-bsod-line vb-bsod-detail', `*** ${info.failedModule} - ${info.detail}`),
 		makeDiv(
 			'vb-bsod-line vb-bsod-gap',
-			`CPUID:GenuineIntel 6.8.3 irql:1f  SYSVER ${meta.sysver}  (${meta.header})`
+			`CPUID:GenuineIntel 6.8.3 irql:1f  SYSVER ${meta.sysver}`
 		),
 		pre,
 		makeDiv(
 			'vb-bsod-line vb-bsod-gap',
 			'Restart and set the recovery options in the system control panel or the /CRASHDEBUG system start option. If this message reappears, contact your system administrator or technical support group.'
-		)
+		),
+		makeHiddenDiag(`${info.failedModule} - ${info.detail}`)
 	);
 
 	root.appendChild(inner);
 }
 
 function buildWin2kBugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): void {
+	applyVgaTextStyle(root, '#000080', VGA_FONT_STACK);
 	const inner = makeDiv('vb-bsod-win2k-inner');
-	const faultAddr = info.params[0].slice(2);
-	const faultBase = moduleBaseAddress(info.params[0]);
+	const { faultAddr, baseAddr } = moduleFaultInfo(info.failedModule, info.detail);
+	const dumpStatus = makeDiv('vb-bsod-line', 'Physical memory dump complete. Contact your system administrator or technical support group.');
+	startProgressTicker(root, dumpStatus, (pct) =>
+		pct < 100
+			? `Dumping physical memory to disk: ${pct}`
+			: 'Physical memory dump complete. Contact your system administrator or technical support group.'
+	);
 
 	inner.append(
 		makeDiv('vb-bsod-line', `*** STOP: ${info.stopCodeHex} (${info.params.join(',')})`),
 		makeDiv('vb-bsod-line', info.stopCodeName),
 		makeDiv(
 			'vb-bsod-line vb-bsod-gap',
-			`*** Address ${faultAddr} base at ${faultBase}, DateStamp 384d9b17 - ${info.failedModule}`
+			`*** Address ${faultAddr} base at ${baseAddr}, DateStamp 384d9b17 - ${info.failedModule}`
 		),
-		makeDiv('vb-bsod-line vb-bsod-detail', `*** ${info.failedModule} - ${info.detail}`),
 		makeDiv(
 			'vb-bsod-line vb-bsod-gap',
 			"If this is the first time you've seen this Stop error screen, restart your computer. If this screen appears again, follow these steps:"
@@ -823,18 +939,27 @@ function buildWin2kBugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): vo
 			'Refer to your Getting Started manual for more information on troubleshooting Stop errors.'
 		),
 		makeDiv('vb-bsod-line vb-bsod-gap', 'Beginning dump of physical memory'),
-		makeDiv(
-			'vb-bsod-line',
-			'Physical memory dump complete. Contact your system administrator or technical support group.'
-		)
+		dumpStatus,
+		makeHiddenDiag(`${info.failedModule} - ${info.detail}`)
 	);
 	root.appendChild(inner);
 }
 
-function buildWinXpBugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): void {
+function buildWinXpBugcheck(
+	root: HTMLDivElement,
+	kind: WindowsBootSplashKind,
+	info: WindowsBugcheckInfo
+): void {
+	const bg = kind === 'win7' ? '#0000AA' : '#000082';
+	applyVgaTextStyle(root, bg, LUCIDA_FONT_STACK);
 	const inner = makeDiv('vb-bsod-winxp-inner');
-	const faultAddr = info.params[0].slice(2);
-	const faultBase = moduleBaseAddress(info.params[0]);
+	const { faultAddr, baseAddr } = moduleFaultInfo(info.failedModule, info.detail);
+	const dumpProgress = makeDiv('vb-bsod-line', 'Dumping physical memory to disk: 0');
+	startProgressTicker(root, dumpProgress, (pct) =>
+		pct < 100
+			? `Dumping physical memory to disk: ${pct}`
+			: 'Physical memory dump complete.'
+	);
 
 	inner.append(
 		makeDiv(
@@ -858,17 +983,21 @@ function buildWinXpBugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): vo
 		makeDiv('vb-bsod-line', `*** STOP: ${info.stopCodeHex} (${info.params.join(', ')})`),
 		makeDiv(
 			'vb-bsod-line vb-bsod-gap',
-			`***  ${info.failedModule} - Address ${faultAddr} base at ${faultBase}, DateStamp 4802539d`
+			`***  ${info.failedModule} - Address ${faultAddr} base at ${baseAddr}, DateStamp 4802539d`
 		),
-		makeDiv('vb-bsod-line vb-bsod-detail', `***  ${info.detail}`),
 		makeDiv('vb-bsod-line vb-bsod-gap', 'Collecting data for crash dump ...'),
 		makeDiv('vb-bsod-line', 'Initializing disk for crash dump ...'),
-		makeDiv('vb-bsod-line', 'Beginning dump of physical memory.')
+		makeDiv('vb-bsod-line', 'Beginning dump of physical memory.'),
+		dumpProgress,
+		makeHiddenDiag(info.detail)
 	);
 	root.appendChild(inner);
 }
 
 function buildWin81Bugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): void {
+	root.style.background = '#1171B8';
+	root.style.color = '#FFFFFF';
+	root.style.fontFamily = MODERN_FONT_STACK;
 	const inner = makeDiv('vb-bsod-modern-inner vb-bsod-win81-inner');
 	const lead = makeDiv('vb-bsod-modern-lead');
 	const leadPrefix =
@@ -884,7 +1013,7 @@ function buildWin81Bugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): vo
 			'vb-bsod-win81-stop',
 			`If you'd like to know more, you can search online later for this error: ${info.stopCodeName}`
 		),
-		makeDiv('vb-bsod-modern-detail vb-bsod-detail', info.detail)
+		makeHiddenDiag(info.detail)
 	);
 	root.appendChild(inner);
 }
@@ -894,6 +1023,9 @@ function buildWin10Or11Bugcheck(
 	era: 'win10' | 'win11',
 	info: WindowsBugcheckInfo
 ): void {
+	root.style.background = '#0078D7';
+	root.style.color = '#FFFFFF';
+	root.style.fontFamily = MODERN_FONT_STACK;
 	const inner = makeDiv(`vb-bsod-modern-inner vb-bsod-${era}-inner`);
 	const subject = era === 'win11' ? 'Your device' : 'Your PC';
 	const progressEl = makeDiv('vb-bsod-modern-progress', '0% complete');
@@ -912,7 +1044,8 @@ function buildWin10Or11Bugcheck(
 	qrSupportBlock.append(
 		makeDiv('vb-bsod-qr-support', 'If you call a support person, give them this info:'),
 		makeDiv('vb-bsod-qr-stop', `Stop code: ${info.stopCodeName}`),
-		makeDiv('vb-bsod-qr-failed vb-bsod-detail', `What failed: ${info.detail}`)
+		makeDiv('vb-bsod-qr-failed', `What failed: ${info.failedModule}`),
+		makeHiddenDiag(`What failed: ${info.detail}`)
 	);
 	qrText.append(qrLink, qrSupportBlock);
 
@@ -943,6 +1076,8 @@ export function renderWindowsBugcheck(
 	root.setAttribute('data-kind', kind);
 	root.setAttribute('data-stop-code', info.stopCodeName);
 	root.setAttribute('data-stop-hex', info.stopCodeHex);
+	root.setAttribute('data-failed-module', info.failedModule);
+	root.setAttribute('data-host-detail', info.detail);
 	root.style.pointerEvents = 'none';
 	root.style.cursor = 'inherit';
 
@@ -957,7 +1092,7 @@ export function renderWindowsBugcheck(
 			buildWin2kBugcheck(root, info);
 			break;
 		case 'winxp':
-			buildWinXpBugcheck(root, info);
+			buildWinXpBugcheck(root, kind, info);
 			break;
 		case 'win81':
 			buildWin81Bugcheck(root, info);

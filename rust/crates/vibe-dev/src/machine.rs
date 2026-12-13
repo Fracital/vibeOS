@@ -30,7 +30,7 @@ use crate::apic::{
 };
 use crate::audio::AudioHardware;
 use crate::bios::Bios;
-use crate::device::{DevCtx, Device, IrqEvent, IrqSink, PhysMem};
+use crate::device::{DevCtx, Device, HighRamGuard, IrqEvent, IrqSink, PhysMem};
 use crate::disk::Disk;
 use crate::dma::DualDma;
 use crate::guest_windows::Root;
@@ -369,9 +369,11 @@ impl Hw {
 		self.unknown_ports.insert(port);
 	}
 
-	fn ctx(&mut self) -> (DevCtx<'_>, &mut IdeController, &mut AcpiPm) {
-		let ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
-		(ctx, &mut self.ide, &mut self.acpi_pm)
+	fn ctx(&mut self) -> (DevCtx<'_>, HighRamGuard, &mut IdeController, &mut AcpiPm) {
+		let (flat, high) = self.ram.split_flat_and_high_mut();
+		let guard = HighRamGuard::enter(high);
+		let ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+		(ctx, guard, &mut self.ide, &mut self.acpi_pm)
 	}
 
 	fn ide_port(&self, port: u16) -> bool {
@@ -416,28 +418,40 @@ impl Hw {
 	/// port at this width (the caller splits it, as memory.ts in16/in32 do).
 	fn dev_in(&mut self, port: u16, size: u8) -> Option<u32> {
 		let v = if self.ide_port(port) {
-			let (mut ctx, ide_dev, _) = self.ctx();
+			let (mut ctx, _guard, ide_dev, _) = self.ctx();
 			ide_dev.port_in(&mut ctx, port, size)
 		} else if Self::acpi_port(port) {
-			let (mut ctx, _, pm) = self.ctx();
+			let (mut ctx, _guard, _, pm) = self.ctx();
 			pm.port_in(&mut ctx, port, size)
 		} else if self.serial_mouse_port(port) {
-			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.serial_mouse.port_in(&mut ctx, port, size)
 		} else if self.inport_mouse_port(port) {
-			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.inport_mouse.port_in(&mut ctx, port, size)
 		} else if self.usb_tablet_port(port) {
-			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.usb_tablet.port_in(&mut ctx, port, size)
 		} else if self.vmm_dev_port(port) {
-			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.vmm_dev.port_in(&mut ctx, port, size)
 		} else if DualDma::owns_port(port) {
-			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.dma.port_in(&mut ctx, port, size)
 		} else if self.audio_port(port) {
-			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
 			self.audio.port_in(&mut ctx, port, size)
 		} else {
 			return None;
@@ -448,28 +462,40 @@ impl Hw {
 
 	fn dev_out(&mut self, port: u16, size: u8, v: u32) -> bool {
 		let taken = if self.ide_port(port) {
-			let (mut ctx, ide_dev, _) = self.ctx();
+			let (mut ctx, _guard, ide_dev, _) = self.ctx();
 			ide_dev.port_out(&mut ctx, port, size, v)
 		} else if Self::acpi_port(port) {
-			let (mut ctx, _, pm) = self.ctx();
+			let (mut ctx, _guard, _, pm) = self.ctx();
 			pm.port_out(&mut ctx, port, size, v)
 		} else if self.serial_mouse_port(port) {
-			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.serial_mouse.port_out(&mut ctx, port, size, v)
 		} else if self.inport_mouse_port(port) {
-			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.inport_mouse.port_out(&mut ctx, port, size, v)
 		} else if self.usb_tablet_port(port) {
-			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.usb_tablet.port_out(&mut ctx, port, size, v)
 		} else if self.vmm_dev_port(port) {
-			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.vmm_dev.port_out(&mut ctx, port, size, v)
 		} else if DualDma::owns_port(port) {
-			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.dma.port_out(&mut ctx, port, size, v)
 		} else if self.audio_port(port) {
-			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
 			self.audio.port_out(&mut ctx, port, size, v)
 		} else {
 			return false;
@@ -803,12 +829,16 @@ impl Hw {
 			self.usb_frame_ns = self.usb_frame_ns.saturating_add(ns);
 			if self.usb_frame_ns >= 1_000_000 {
 				self.usb_frame_ns %= 1_000_000;
-				let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+				let (flat, high) = self.ram.split_flat_and_high_mut();
+				let _guard = HighRamGuard::enter(high);
+				let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 				self.usb_tablet.process_frame(&mut ctx);
 			}
 		}
 		if self.audio.is_recording() && ns > 0 {
-			let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
 			self.audio.step_recording(&mut ctx, ns as f64 / 1e9);
 		}
 		self.service();
@@ -839,7 +869,9 @@ impl Hw {
 			1 => self.ioapic.read_sized(off, size),
 			2 => self.hpet.read_sized(&mut self.irq, off, size),
 			_ => {
-				let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+				let (flat, high) = self.ram.split_flat_and_high_mut();
+				let _guard = HighRamGuard::enter(high);
+				let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 				self.vmm_dev.read(&mut ctx, 0, off as u64, size).unwrap_or(0)
 			}
 		};
@@ -853,7 +885,9 @@ impl Hw {
 			1 => self.ioapic.write_sized(off, size, v),
 			2 => self.hpet.write_sized(&mut self.irq, off, size, v),
 			_ => {
-				let mut ctx = DevCtx { mem: PhysMem { ram: &mut self.ram }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+				let (flat, high) = self.ram.split_flat_and_high_mut();
+				let _guard = HighRamGuard::enter(high);
+				let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 				self.vmm_dev.write(&mut ctx, 0, off as u64, size, v);
 			}
 		}
@@ -903,6 +937,7 @@ impl Hw {
 
 	fn after_device_write(&mut self) {
 		if let Some(m) = self.svga.take_legacy_mode() {
+			self.svga.clear_mode_switch_hold();
 			self.vga.set_mode(&mut self.ram, m);
 		}
 		for (slot, func, off, base) in std::mem::take(&mut self.pci.relocated) {
@@ -1014,7 +1049,7 @@ impl Bus for Hw {
 			buf.copy_from_slice(&self.ram[a as usize..end as usize]);
 			return true;
 		}
-		if self.ram.is_chunked_range(a, buf.len()) {
+		if !(a < 0xC0000 && end > 0xA0000) && self.ram.contains_range(a, buf.len()) {
 			return self.ram.read_phys(a, buf);
 		}
 		if let Some(rom) = self.bios_rom.as_ref() {
@@ -2133,7 +2168,7 @@ impl Machine {
 			},
 			"cpu": export_cpu(&self.cpu),
 			"apCpus": self.ap_cpus.iter().map(export_cpu).collect::<Vec<_>>(),
-			"memory": hw.chip.export(hw.ram.len()),
+			"memory": hw.chip.export_u64(hw.ram.total_size()),
 			"vga": hw.vga.export_state(),
 			"svga": hw.svga.export_state(),
 			"pci": hw.pci.export_state(),
@@ -2151,7 +2186,7 @@ impl Machine {
 			"dma": hw.dma.export(),
 			"audio": hw.audio.export(),
 		});
-		let mut vds = snapshot::serialize(&meta, &hw.ram, &hw.svga.vram, &hw.vga.planes)?;
+		let mut vds = snapshot::serialize_ram(&meta, &hw.ram, &hw.svga.vram, &hw.vga.planes)?;
 		self.board.rust_replace.scrub_vds1_snapshot(&mut vds);
 		Ok(vds)
 	}
@@ -2166,11 +2201,11 @@ impl Machine {
 	fn restore_inner(vds: &[u8], backing: Option<RamBacking>, cfg: MachineConfig) -> Result<Machine, String> {
 		let snap = snapshot::parse(vds)?;
 		let meta = &snap.meta;
-		let ram_size = (num(&meta["memory"], "ramSize") as usize).max(0x11_0000);
+		let ram_size_u64 = num(&meta["memory"], "ramSize").max(crate::ram::MIN_RAM_SIZE);
 		let ram = match backing {
-			Some(b) => Ram::open(b, ram_size)?,
+			Some(b) => Ram::open(b, ram_size_u64 as usize)?,
 			None => {
-				let mut ram = Ram::zeroed(ram_size);
+				let mut ram = Ram::try_zeroed(ram_size_u64)?;
 				// page copies run on rayon's pool: each 4 KiB page of guest RAM has at most one
 				// source page, so the chunks are disjoint
 				let flat_pages = ram.len() / snapshot::PAGE;
@@ -2182,7 +2217,7 @@ impl Machine {
 						src[page_idx] = Some(*data);
 					} else {
 						let pa = (*idx as u64) * (snapshot::PAGE as u64);
-						if pa + (data.len() as u64) > ram.total_size() {
+						if !ram.contains_range(pa, data.len()) {
 							return Err(format!("RAM page {} out of bounds", idx));
 						}
 						spill.push((pa, *data));
@@ -2232,7 +2267,7 @@ impl Machine {
 		svga.dirty = true;
 		svga.dirty_y0 = 0;
 		svga.dirty_y1 = svga.yres;
-		let mut chip = Chipset::new(ram_size);
+		let mut chip = Chipset::new_u64(ram.total_size());
 		chip.import(&meta["memory"]);
 		let mut pci = PciBus::new();
 		pci.import_state(&meta["pci"], vram_size as u32);
@@ -3208,8 +3243,9 @@ impl Machine {
 	/// as R, G, B, A bytes per pixel; returns (width, height).
 	pub fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
 		let hw = &mut self.board.hw;
-		if hw.svga.is_enabled() {
-			if hw.vga.dac_dirty && hw.svga.bpp == 8 {
+		if hw.svga.is_active_for_render() {
+			hw.svga.tick_mode_switch_hold();
+			if hw.vga.dac_dirty && hw.svga.active_bpp() == 8 {
 				hw.svga.load_vga_dac(&hw.vga.dac);
 				hw.vga.dac_dirty = false;
 			}

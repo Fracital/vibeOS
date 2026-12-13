@@ -456,16 +456,17 @@ fn gen_wp_frame_side(m: &LunaThemeMetrics, part: LunaPart, state: LunaPartState)
         m.window.active_border_inner
     };
 
+    let mid_hi = mid.lerp(inner, 112);
     let cols = if part == LunaPart::WpFrameLeft {
-        [outer, mid, inner]
+        [outer, mid, mid_hi, inner]
     } else {
-        [inner, mid, outer]
+        [inner, mid_hi, mid, outer]
     };
 
     let mut c = Canvas::new(w, h);
     for y in 0..h {
         for x in 0..w {
-            c.set_rgb(x, y, cols[(x as usize).min(2)]);
+            c.set_rgb(x, y, cols[(x as usize).min(3)]);
         }
     }
 
@@ -497,7 +498,8 @@ fn gen_wp_frame_bottom(m: &LunaThemeMetrics, state: LunaPartState) -> LunaSprite
     } else {
         m.window.active_border_inner
     };
-    let rows = [inner, mid, outer];
+    let mid_hi = mid.lerp(inner, 112);
+    let rows = [inner, mid_hi, mid, outer];
 
     let mut c = Canvas::new(w, h);
     for y in 0..h {
@@ -505,7 +507,7 @@ fn gen_wp_frame_bottom(m: &LunaThemeMetrics, state: LunaPartState) -> LunaSprite
             let color = if x == 0 || x == w - 1 {
                 outer
             } else {
-                rows[(y as usize).min(2)]
+                rows[(y as usize).min(3)]
             };
             c.set_rgb(x, y, color);
         }
@@ -577,48 +579,97 @@ fn gen_caption_button(m: &LunaThemeMetrics, part: LunaPart, state: LunaPartState
         }
     }
 
-    // Crisp white glyph centered in the 21x21 button
+    // Crisp 2px-thick white glyphs with 1px #0A1883 (scheme text_shadow) drop shadow
+    // centered in the 21x21 glossy rounded-square button.
     let glyph_color = white.to_rgba(rim_alpha);
+    let shadow_color = m.window.text_shadow.color.to_rgba(rim_alpha);
+    let mut mask = [[false; 21]; 21];
+
     match part {
         LunaPart::WpCloseButton => {
-            // 9x9 thick X centered at (10, 10)
-            for i in 0..9u32 {
-                let x1 = 6 + i;
+            // 9x9 crisp 2px-thick X centered at (10, 10)
+            for i in 0..9usize {
                 let y1 = 6 + i;
+                let x1 = 6 + i;
                 let x2 = 14 - i;
-                c.set(x1, y1, glyph_color);
+                mask[y1][x1] = true;
                 if x1 + 1 <= 15 {
-                    c.set(x1 + 1, y1, glyph_color);
+                    mask[y1][x1 + 1] = true;
                 }
-                c.set(x2, y1, glyph_color);
+                mask[y1][x2] = true;
                 if x2 > 5 {
-                    c.set(x2 - 1, y1, glyph_color);
+                    mask[y1][x2 - 1] = true;
                 }
             }
         }
         LunaPart::WpMinButton => {
-            // Bottom-left bar (8x3)
-            c.fill_rect(6, 13, 8, 3, glyph_color);
+            // Crisp 8x3 minimize bar near bottom-left of center
+            for y in 13..16 {
+                for x in 6..14 {
+                    mask[y][x] = true;
+                }
+            }
         }
         LunaPart::WpMaxButton => {
-            // 10x9 window box with 2px titlebar
-            c.fill_rect(5, 6, 11, 2, glyph_color);
-            c.fill_rect(5, 14, 11, 1, glyph_color);
-            c.fill_rect(5, 6, 1, 9, glyph_color);
-            c.fill_rect(15, 6, 1, 9, glyph_color);
+            // Crisp 11x9 window box with 3px top bar and 2px walls
+            for x in 5..16 {
+                mask[5][x] = true;
+                mask[6][x] = true;
+                mask[7][x] = true;
+                mask[13][x] = true;
+                mask[14][x] = true;
+            }
+            for y in 5..15 {
+                mask[y][5] = true;
+                mask[y][6] = true;
+                mask[y][14] = true;
+                mask[y][15] = true;
+            }
         }
         LunaPart::WpRestoreButton => {
-            // Back box (top-right)
-            c.fill_rect(8, 5, 8, 2, glyph_color);
-            c.fill_rect(15, 5, 1, 7, glyph_color);
-            c.fill_rect(13, 11, 3, 1, glyph_color);
-            // Front box (bottom-left)
-            c.fill_rect(5, 8, 8, 2, glyph_color);
-            c.fill_rect(5, 14, 8, 1, glyph_color);
-            c.fill_rect(5, 8, 1, 7, glyph_color);
-            c.fill_rect(12, 8, 1, 7, glyph_color);
+            // Back box (top-right): x in 8..=15, y in 4..=10 (2px top & right walls)
+            for x in 8..=15 {
+                mask[4][x] = true;
+                mask[5][x] = true;
+            }
+            for y in 4..=10 {
+                mask[y][14] = true;
+                mask[y][15] = true;
+            }
+            mask[9][13] = true;
+            mask[10][13] = true;
+            // Front box (bottom-left): x in 5..=12, y in 8..=15 (2px top/bottom/side walls)
+            for x in 5..=12 {
+                mask[8][x] = true;
+                mask[9][x] = true;
+                mask[14][x] = true;
+                mask[15][x] = true;
+            }
+            for y in 8..=15 {
+                mask[y][5] = true;
+                mask[y][6] = true;
+                mask[y][11] = true;
+                mask[y][12] = true;
+            }
         }
         _ => {}
+    }
+
+    // Pass 1: 1px drop shadow at (+1, +1)
+    for y in 0..20usize {
+        for x in 0..20usize {
+            if mask[y][x] && !mask[y + 1][x + 1] {
+                c.set((x + 1) as u32, (y + 1) as u32, shadow_color);
+            }
+        }
+    }
+    // Pass 2: crisp 2px-thick white glyph
+    for y in 0..21usize {
+        for x in 0..21usize {
+            if mask[y][x] {
+                c.set(x as u32, y as u32, glyph_color);
+            }
+        }
     }
 
     c.into_sprite(

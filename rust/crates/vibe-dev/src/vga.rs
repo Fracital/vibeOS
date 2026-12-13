@@ -24,6 +24,10 @@ const BDA_VIDEO_CHAR_HEIGHT: usize = 0x0485;
 
 const OPAQUE_BLACK: u32 = 0xFF00_0000;
 const CURSOR_BLINK_HALF_PERIOD_MS: f64 = 533.0;
+/// Number of consecutive frames to hold the last valid frame during brief VGA blanking
+/// (SR01 bit 5 screen-off, DAC mask == 0, or ATC PAS == 0 palette reprogramming) so
+/// Windows 2000/9x palette updates and mode transitions do not flash black or garbled colors.
+const MAX_BLANK_HOLD_FRAMES: u8 = 4;
 
 /// Standard 16-color EGA/VGA text palette, 8 bits per channel.
 const EGA_PALETTE_16: [[u8; 3]; 16] = [
@@ -643,6 +647,9 @@ pub struct Vga {
 	/// 8 bpp DISPI mode is up and clears this flag (vibeDos.ts renderFrame does the same).
 	pub dac_dirty: bool,
 	pub dirty: bool,
+	/// Set when a register, scroll, pan, palette or mode change invalidates the whole frame
+	/// without writing to VRAM; consumed by Display::present() to force full dirty-tile repaint.
+	pub full_dirty: bool,
 	pub seq_regs: [u8; 8],
 	pub gc_regs: [u8; 16],
 	pub crtc_regs: [u8; 32],
@@ -654,6 +661,9 @@ pub struct Vga {
 	latch: [u8; 4],
 	dac_write_index: u8,
 	dac_write_comp: u8,
+	/// Staged (R, G) bytes for the in-progress 0x3C9 triplet; committed atomically to `dac`
+	/// only when the 3rd byte (B) is written so mid-triplet renders never tear colors.
+	dac_pending: [u8; 2],
 	dac_read_index: u8,
 	dac_read_comp: u8,
 	dac_state: u8,
@@ -664,6 +674,12 @@ pub struct Vga {
 	crtc_index: u8,
 	attr_index: u8,
 	attr_flip_flop: bool,
+	/// Last atomically committed 16-entry Attribute Controller palette (committed when PAS bit 5
+	/// returns to 1 on port 0x3C0, or after MAX_BLANK_HOLD_FRAMES if a guest leaves PAS == 0).
+	committed_attr_palette: [u8; 16],
+	attr_palette_updating: bool,
+	attr_hold_frames: u8,
+	blank_hold_frames: u8,
 	cga_palette: u8,
 	cga_intensity: u8,
 	cga_background: u8,
@@ -707,6 +723,7 @@ impl Vga {
 			dac: vec![0; 768],
 			dac_dirty: true,
 			dirty: true,
+			full_dirty: true,
 			seq_regs: [0; 8],
 			gc_regs: [0; 16],
 			crtc_regs: [0; 32],
@@ -716,6 +733,7 @@ impl Vga {
 			latch: [0; 4],
 			dac_write_index: 0,
 			dac_write_comp: 0,
+			dac_pending: [0; 2],
 			dac_read_index: 0,
 			dac_read_comp: 0,
 			dac_state: 0,
@@ -726,6 +744,10 @@ impl Vga {
 			crtc_index: 0,
 			attr_index: 0,
 			attr_flip_flop: false,
+			committed_attr_palette: DEFAULT_EGA_ATTR_PALETTE,
+			attr_palette_updating: false,
+			attr_hold_frames: 0,
+			blank_hold_frames: 0,
 			cga_palette: 1,
 			cga_intensity: 1,
 			cga_background: 0,
@@ -756,6 +778,11 @@ impl Vga {
 		self.attr_regs[0x12] = 0x0F;
 		self.attr_flip_flop = false;
 		self.attr_palette = DEFAULT_EGA_ATTR_PALETTE;
+		self.committed_attr_palette = DEFAULT_EGA_ATTR_PALETTE;
+		self.attr_palette_updating = false;
+		self.attr_hold_frames = 0;
+		self.blank_hold_frames = 0;
+		self.dac_pending = [0; 2];
 	}
 
 	fn apply_preset(&mut self, p: &ModePreset) {
@@ -809,8 +836,12 @@ impl Vga {
 	}
 
 	pub fn set_attr_palette(&mut self, i: u8, v: u8) {
-		self.attr_palette[(i & 0x0F) as usize] = v & 0x3F;
+		let idx = (i & 0x0F) as usize;
+		let val = v & 0x3F;
+		self.attr_palette[idx] = val;
+		self.committed_attr_palette[idx] = val;
 		self.dirty = true;
+		self.full_dirty = true;
 	}
 
 	pub fn get_attr_palette(&self, i: u8) -> u8 {
@@ -820,6 +851,13 @@ impl Vga {
 	pub fn set_overscan(&mut self, v: u8) {
 		self.attr_regs[0x11] = v;
 		self.dirty = true;
+		self.full_dirty = true;
+	}
+
+	/// Returns true and clears the flag when a register, scroll, palette or mode change
+	/// invalidated the entire visible frame.
+	pub fn take_full_dirty(&mut self) -> bool {
+		std::mem::take(&mut self.full_dirty)
 	}
 
 	pub fn get_overscan(&self) -> u8 {
@@ -949,8 +987,14 @@ impl Vga {
 			load_ega_dac(&mut self.dac);
 			self.attr_palette = DEFAULT_EGA_ATTR_PALETTE;
 		}
+		self.committed_attr_palette = self.attr_palette;
+		self.attr_palette_updating = false;
+		self.attr_hold_frames = 0;
+		self.blank_hold_frames = 0;
+		self.dac_pending = [0; 2];
 		self.dac_dirty = true;
 		self.dirty = true;
+		self.full_dirty = true;
 
 		// CGA color select defaults: bright white foreground in 06h, palette 1 bright in 04h/05h
 		self.cga_background = if self.mode == 0x06 { 15 } else { 0 };
@@ -1235,12 +1279,35 @@ impl Vga {
 			0x3C0 => {
 				if !self.attr_flip_flop {
 					self.attr_index = v & 0x3F;
+					if v & 0x20 != 0 {
+						// PAS bit 5 == 1: display regains palette access, commit any staged entries
+						if self.attr_palette_updating {
+							self.committed_attr_palette = self.attr_palette;
+							self.attr_palette_updating = false;
+							self.attr_hold_frames = 0;
+							self.dirty = true;
+							self.full_dirty = true;
+						}
+					} else if (v & 0x1F) < 16 {
+						// PAS bit 5 == 0 targeting a palette register: hold committed palette
+						// until the guest finishes updating all entries and sets PAS == 1.
+						self.attr_palette_updating = true;
+						self.attr_hold_frames = 0;
+					}
 				} else {
 					let idx = (self.attr_index & 0x1F) as usize;
 					if idx < 16 {
-						self.attr_palette[idx] = v & 0x3F;
+						let val = v & 0x3F;
+						self.attr_palette[idx] = val;
+						if !self.attr_palette_updating {
+							self.committed_attr_palette[idx] = val;
+							self.full_dirty = true;
+						}
 					} else {
 						self.attr_regs[idx] = v;
+						if matches!(idx, 0x10 | 0x12 | 0x13 | 0x14) {
+							self.full_dirty = true;
+						}
 					}
 					self.dirty = true;
 				}
@@ -1257,9 +1324,15 @@ impl Vga {
 				if idx == 1 && self.is_text_mode() {
 					self.sync_text_dimensions();
 				}
+				if matches!(idx, 1 | 3 | 4) {
+					self.full_dirty = true;
+				}
 				self.dirty = true;
 			}
 			0x3C6 => {
+				if self.dac_mask != v {
+					self.full_dirty = true;
+				}
 				self.dac_mask = v;
 				self.dirty = true;
 			}
@@ -1271,16 +1344,33 @@ impl Vga {
 			0x3C8 => {
 				self.dac_write_index = v;
 				self.dac_write_comp = 0;
+				self.dac_pending = [0; 2];
 				self.dac_state = 0x00;
 			}
 			0x3C9 => {
-				self.dac[self.dac_write_index as usize * 3 + self.dac_write_comp as usize] = v & 0x3F;
-				self.dac_dirty = true;
-				self.dirty = true;
-				self.dac_write_comp += 1;
-				if self.dac_write_comp == 3 {
-					self.dac_write_comp = 0;
-					self.dac_write_index = self.dac_write_index.wrapping_add(1);
+				// Stage R and G until the 3rd byte (B) arrives, then commit the full RGB triplet
+				// atomically so frames rendered mid-triplet never flash partial colors.
+				let c = v & 0x3F;
+				match self.dac_write_comp {
+					0 => {
+						self.dac_pending[0] = c;
+						self.dac_write_comp = 1;
+					}
+					1 => {
+						self.dac_pending[1] = c;
+						self.dac_write_comp = 2;
+					}
+					_ => {
+						let base = self.dac_write_index as usize * 3;
+						self.dac[base] = self.dac_pending[0];
+						self.dac[base + 1] = self.dac_pending[1];
+						self.dac[base + 2] = c;
+						self.dac_write_comp = 0;
+						self.dac_write_index = self.dac_write_index.wrapping_add(1);
+						self.dac_dirty = true;
+						self.dirty = true;
+						self.full_dirty = true;
+					}
 				}
 			}
 			0x3CE => self.gc_index = v & 15,
@@ -1289,6 +1379,7 @@ impl Vga {
 				self.gc_regs[idx] = v;
 				if idx == 6 {
 					self.dirty = true;
+					self.full_dirty = true;
 				}
 			}
 			0x3B4 | 0x3D4 => self.crtc_index = v & 31,
@@ -1302,6 +1393,9 @@ impl Vga {
 				} else if idx == 0x0E || idx == 0x0F {
 					self.bda_pos_pending = true;
 				}
+				if matches!(idx, 0x07 | 0x08 | 0x09 | 0x0C | 0x0D | 0x12 | 0x13 | 0x18) {
+					self.full_dirty = true;
+				}
 				self.dirty = true;
 			}
 			0x3D9 => {
@@ -1309,6 +1403,7 @@ impl Vga {
 				self.cga_intensity = (v >> 4) & 1;
 				self.cga_palette = (v >> 5) & 1;
 				self.dirty = true;
+				self.full_dirty = true;
 			}
 			_ => {}
 		}
@@ -1329,6 +1424,7 @@ impl Vga {
 			self.cga_palette = bl & 1;
 		}
 		self.dirty = true;
+		self.full_dirty = true;
 	}
 
 	/// INT 10h AH=0Ch. Bit 7 of the color XORs the pixel.
@@ -1440,7 +1536,7 @@ impl Vga {
 		let select_full = (self.attr_regs[0x14] & 0x0F) << 4;
 		let mut out = [0u32; 16];
 		for (c, o) in out.iter_mut().enumerate() {
-			let raw = self.attr_palette[c & plane_enable as usize] & 0x3F;
+			let raw = self.committed_attr_palette[c & plane_enable as usize] & 0x3F;
 			let idx = ((if p54s { (raw & 0x0F) | select_full } else { raw | select_hi }) & self.dac_mask) as usize;
 			*o = rgba(dac6_to_8(self.dac[idx * 3]), dac6_to_8(self.dac[idx * 3 + 1]), dac6_to_8(self.dac[idx * 3 + 2]));
 		}
@@ -1492,14 +1588,42 @@ impl Vga {
 		self.blink_tick += 1;
 		self.dirty = false;
 
-		// sequencer clocking mode bit 5 (screen off) blanks the output
-		if self.seq_regs[1] & 0x20 != 0 {
+		if self.attr_palette_updating {
+			if self.attr_hold_frames < MAX_BLANK_HOLD_FRAMES {
+				self.attr_hold_frames += 1;
+			} else {
+				// Guest left PAS == 0 across several frames; commit so palette updates are not lost.
+				self.committed_attr_palette = self.attr_palette;
+				self.attr_palette_updating = false;
+				self.attr_hold_frames = 0;
+				self.full_dirty = true;
+			}
+		}
+
+		// Sequencer clocking mode bit 5 (screen off) or DAC mask == 0 in graphics modes blanks
+		// output. Hold the last valid committed frame briefly so 1-frame blanking during Windows
+		// 2000/9x palette reprogramming or mode transitions does not flash black.
+		let screen_off = self.seq_regs[1] & 0x20 != 0;
+		let dac_blanked = self.dac_mask == 0 && !self.is_text_mode();
+		if screen_off || dac_blanked {
+			if !matches!(self.frame, FrameKind::Black) && self.blank_hold_frames < MAX_BLANK_HOLD_FRAMES {
+				self.blank_hold_frames += 1;
+				return (self.width, self.height);
+			}
+			self.blank_hold_frames = MAX_BLANK_HOLD_FRAMES;
 			if self.is_text_mode() {
 				self.sync_text_dimensions();
+			}
+			if !matches!(self.frame, FrameKind::Black) {
+				self.full_dirty = true;
 			}
 			self.frame = FrameKind::Black;
 			return (self.width, self.height);
 		}
+		if matches!(self.frame, FrameKind::Black) {
+			self.full_dirty = true;
+		}
+		self.blank_hold_frames = 0;
 		if self.mode == 0x13 {
 			return self.prepare_mode13();
 		}
@@ -1810,6 +1934,12 @@ impl Vga {
 		self.attr_index = num(v, "attrIndex") as u8;
 		self.attr_flip_flop = flag(v, "attrFlipFlop");
 		copy_regs(&mut self.attr_palette, &bytes(v, "attrPalette"));
+		self.committed_attr_palette = self.attr_palette;
+		self.attr_palette_updating = false;
+		self.attr_hold_frames = 0;
+		self.blank_hold_frames = 0;
+		let wi = self.dac_write_index as usize * 3;
+		self.dac_pending = [self.dac[wi], self.dac[wi + 1]];
 		copy_regs(&mut self.attr_regs, &bytes(v, "attrRegs"));
 		self.cga_palette = num(v, "cgaPalette") as u8;
 		self.cga_intensity = num(v, "cgaIntensity") as u8;
@@ -1818,6 +1948,7 @@ impl Vga {
 		self.blink_tick = num(v, "blinkTick");
 		self.dac_dirty = true;
 		self.dirty = true;
+		self.full_dirty = true;
 		// vga.ts reads the BDA cursor baseline from the restored RAM here
 		self.bda_pos_pending = true;
 		self.bda_shape_pending = true;
@@ -1899,5 +2030,189 @@ mod tests {
 		if !cfg!(debug_assertions) {
 			assert!(per_frame < 1.0, "text frame took {:.3} ms", per_frame);
 		}
+	}
+
+	#[test]
+	fn dac_mid_triplet_write_does_not_mutate_live_palette_until_blue_byte() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		vga.set_mode(&mut ram, 0x13);
+		// Set pixel (0, 0) to palette index 5
+		ram[0xA0000] = 5;
+		// Seed index 5 with pure blue (0, 0, 63)
+		vga.out8(0x3C8, 5);
+		vga.out8(0x3C9, 0);
+		vga.out8(0x3C9, 0);
+		vga.out8(0x3C9, 63);
+		vga.dac_dirty = false;
+		let mut out = Vec::new();
+		vga.render(&ram, 0.0, &mut out);
+		assert_eq!(out[0], rgba(0x00, 0x00, 0xFF));
+
+		// Start writing pure red (63, 0, 0) to index 5: write R and G only (mid-triplet)
+		vga.out8(0x3C8, 5);
+		vga.out8(0x3C9, 63);
+		assert!(!vga.dac_dirty, "R write alone must not mark DAC dirty");
+		assert_eq!(&vga.dac[15..18], &[0, 0, 63], "R write alone must not mutate live DAC");
+		vga.render(&ram, 16.0, &mut out);
+		assert_eq!(out[0], rgba(0x00, 0x00, 0xFF), "mid-triplet render must keep previous committed color");
+
+		vga.out8(0x3C9, 32);
+		assert!(!vga.dac_dirty, "R+G writes without B must not mark DAC dirty");
+		assert_eq!(&vga.dac[15..18], &[0, 0, 63], "R+G writes must not mutate live DAC");
+		vga.render(&ram, 32.0, &mut out);
+		assert_eq!(out[0], rgba(0x00, 0x00, 0xFF), "mid-triplet render after G must keep previous committed color");
+
+		// 3rd byte (B) commits the entire triplet atomically
+		vga.out8(0x3C9, 0);
+		assert!(vga.dac_dirty, "3rd byte (B) must mark DAC dirty");
+		assert_eq!(&vga.dac[15..18], &[63, 32, 0]);
+		vga.render(&ram, 48.0, &mut out);
+		assert_eq!(out[0], rgba(dac6_to_8(63), dac6_to_8(32), 0x00));
+	}
+
+	#[test]
+	fn atc_pas_zero_holds_committed_palette_until_re_enabled() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		vga.set_mode(&mut ram, 0x12);
+		// Plot color 1 at (0, 0)
+		vga.plot_pixel(&mut ram, 0, 0, 1);
+		let mut out = Vec::new();
+		vga.render(&ram, 0.0, &mut out);
+		let initial = out[0];
+
+		// Reset flip-flop, write index 1 with PAS == 0, change entry 1 to 0x3F (white)
+		let _ = vga.in8(0x3DA);
+		vga.out8(0x3C0, 0x01);
+		vga.out8(0x3C0, 0x3F);
+		// Mid-update render (before PAS == 1) must keep the previously committed palette
+		vga.render(&ram, 16.0, &mut out);
+		assert_eq!(out[0], initial, "ATC palette must not tear while PAS == 0");
+
+		// Re-enable display palette access (PAS == 1)
+		let _ = vga.in8(0x3DA);
+		vga.out8(0x3C0, 0x20);
+		vga.render(&ram, 32.0, &mut out);
+		assert_eq!(out[0], rgba(0xFF, 0xFF, 0xFF), "ATC palette must commit atomically when PAS returns to 1");
+	}
+
+	#[test]
+	fn sr01_screen_off_holds_last_frame_briefly_then_blanks() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		vga.set_mode(&mut ram, 0x13);
+		ram[0xA0000] = 15; // white
+		let mut out = Vec::new();
+		vga.render(&ram, 0.0, &mut out);
+		assert_eq!(out[0], rgba(0xFF, 0xFF, 0xFF));
+
+		// Set SR01 bit 5 (screen off)
+		vga.out8(0x3C4, 0x01);
+		vga.out8(0x3C5, 0x21);
+		// Brief blanking holds the last valid frame instead of flashing black
+		vga.render(&ram, 16.0, &mut out);
+		assert_eq!(out[0], rgba(0xFF, 0xFF, 0xFF));
+		// Sustained blanking transitions cleanly to black
+		for i in 0..MAX_BLANK_HOLD_FRAMES {
+			vga.render(&ram, (i as f64 + 2.0) * 16.0, &mut out);
+		}
+		assert_eq!(out[0], OPAQUE_BLACK);
+	}
+
+	#[test]
+	fn write_mode1_latch_to_latch_bitblt_preserves_all_planes_and_marks_dirty() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		vga.set_mode(&mut ram, 0x12);
+
+		// Seed four distinct bit patterns across planes 0..3 at offset 0x0010.
+		let src_addr = 0xA0010u32;
+		let dst_addr = 0xA0020u32;
+		let patterns = [0xAAu8, 0x55u8, 0xF0u8, 0x0Fu8];
+		for (p, &pat) in patterns.iter().enumerate() {
+			vga.out8(0x3C4, 0x02);
+			vga.out8(0x3C5, 1 << p);
+			vga.write_mem(&mut ram, src_addr, pat);
+		}
+
+		// Configure Write Mode 1 with an arbitrary bit mask, ALU and set/reset; Mode 1 must ignore them.
+		vga.out8(0x3CE, 0x00);
+		vga.out8(0x3CF, 0x0F);
+		vga.out8(0x3CE, 0x01);
+		vga.out8(0x3CF, 0x0F);
+		vga.out8(0x3CE, 0x03);
+		vga.out8(0x3CF, 0x1B);
+		vga.out8(0x3CE, 0x08);
+		vga.out8(0x3CF, 0x00);
+		vga.out8(0x3CE, 0x05);
+		vga.out8(0x3CF, 0x01);
+		vga.out8(0x3C4, 0x02);
+		vga.out8(0x3C5, 0x0F);
+
+		// Read source to load all 4 plane latches, then clear dirty and write destination.
+		let _ = vga.read_mem(&ram, src_addr);
+		vga.dirty = false;
+		vga.write_mem(&mut ram, dst_addr, 0x00);
+
+		assert!(vga.dirty, "Write Mode 1 latch copy must mark VGA dirty");
+		for (p, &pat) in patterns.iter().enumerate() {
+			assert_eq!(vga.planes[p][0x0020], pat, "plane {p} mismatch after Mode 1 latch copy");
+		}
+
+		// Selective Map Mask (planes 0 and 2 only) leaves planes 1 and 3 untouched at dst2.
+		let dst2_addr = 0xA0030u32;
+		for p in 0..4 {
+			vga.planes[p][0x0030] = 0x33;
+		}
+		vga.out8(0x3C4, 0x02);
+		vga.out8(0x3C5, 0x05);
+		vga.dirty = false;
+		vga.write_mem(&mut ram, dst2_addr, 0xFF);
+		assert!(vga.dirty);
+		assert_eq!(vga.planes[0][0x0030], patterns[0]);
+		assert_eq!(vga.planes[1][0x0030], 0x33);
+		assert_eq!(vga.planes[2][0x0030], patterns[2]);
+		assert_eq!(vga.planes[3][0x0030], 0x33);
+	}
+
+	#[test]
+	fn crtc_start_address_and_scroll_regs_invalidate_display_dirty_state() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		vga.set_mode(&mut ram, 0x12);
+		let mut out = Vec::new();
+		vga.render(&ram, 0.0, &mut out);
+		let _ = vga.take_full_dirty();
+		assert!(!vga.dirty);
+		assert!(!vga.full_dirty);
+
+		// CRTC Start Address Low (CR0D) scroll by one row (80 bytes in 640x480 planar)
+		vga.out8(0x3D4, 0x0D);
+		vga.out8(0x3D5, 80);
+		assert!(vga.dirty, "CR0D write must mark VGA dirty");
+		assert!(vga.take_full_dirty(), "CR0D write must mark full_dirty");
+
+		// CRTC Start Address High (CR0C)
+		vga.dirty = false;
+		vga.out8(0x3D4, 0x0C);
+		vga.out8(0x3D5, 0x01);
+		assert!(vga.dirty, "CR0C write must mark VGA dirty");
+		assert!(vga.take_full_dirty(), "CR0C write must mark full_dirty");
+
+		// Preset Row Scan (CR08), Offset/Stride (CR13), Line Compare (CR18), Pel Panning (AR13)
+		for (reg, val) in [(0x08u8, 0x02u8), (0x13, 0x28), (0x18, 0x80)] {
+			vga.dirty = false;
+			vga.out8(0x3D4, reg);
+			vga.out8(0x3D5, val);
+			assert!(vga.dirty, "CR{reg:02X} write must mark VGA dirty");
+			assert!(vga.take_full_dirty(), "CR{reg:02X} write must mark full_dirty");
+		}
+		vga.dirty = false;
+		let _ = vga.in8(0x3DA);
+		vga.out8(0x3C0, 0x33); // AR13 with PAS=1
+		vga.out8(0x3C0, 0x03);
+		assert!(vga.dirty, "AR13 write must mark VGA dirty");
+		assert!(vga.take_full_dirty(), "AR13 write must mark full_dirty");
 	}
 }

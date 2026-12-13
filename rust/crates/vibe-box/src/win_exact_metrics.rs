@@ -1298,6 +1298,7 @@ pub struct ExplorerClientLayout {
 
 /// Specification for a single Win7 Aero or Win11 Fluent Command Bar item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub struct CommandBarButtonSpec<'a> {
     pub label: &'a str,
     pub has_icon: bool,
@@ -1307,6 +1308,7 @@ pub struct CommandBarButtonSpec<'a> {
 
 /// Measured, non-truncating layout placement for a Command Bar item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub struct CommandBarButtonLayout {
     pub index: usize,
     pub rect: Rect,
@@ -1317,6 +1319,7 @@ pub struct CommandBarButtonLayout {
 
 /// Result of laying out Command Bar buttons against actual measured label widths.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub struct CommandBarLayoutResult {
     pub placed: Vec<CommandBarButtonLayout>,
     /// Index of the first item that did not fit and was moved to the `>>` overflow chevron.
@@ -1330,6 +1333,7 @@ pub struct CommandBarLayoutResult {
 /// Any item whose full width (`pad_x + icon + text + chevron + pad_x`) would exceed the
 /// remaining bar width (reserving `overflow_btn_w` for `>>`) cleanly overflows into the
 /// overflow chevron instead of clipping mid-word.
+#[allow(dead_code)]
 pub fn layout_command_bar_buttons<F>(
     bar: Rect,
     items: &[CommandBarButtonSpec<'_>],

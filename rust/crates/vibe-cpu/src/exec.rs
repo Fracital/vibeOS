@@ -8,8 +8,8 @@
 use iced_x86::{Code, ConditionCode, Decoder, DecoderError, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
 use crate::flags::*;
-use crate::system::{Access, CR0_PG};
-use crate::{vector, Bus, Cpu, Fault, Mode, CS, DS, ES, FS, GS, SS};
+use crate::system::{Access, ATTR_P, CR0_PG, CR4_SMAP, CR4_SMEP, FLAG_AC};
+use crate::{vector, Bus, CodePageCache, Cpu, DecodedEntry, FastOp, Fault, Mode, CS, DS, ES, FS, GS, ICACHE_SIZE, SS};
 
 #[path = "sysexec.rs"]
 mod sysexec;
@@ -24,18 +24,39 @@ const RBP: usize = 5;
 const RSI: usize = 6;
 const RDI: usize = 7;
 
-/// EFLAGS bits POPF may change at CPL 3 with IOPL 0 (IF and IOPL are silently kept).
-const POPF_MASK16: u64 = CF | PF | AF | ZF | SF | TF | DF | OF | 0x4000;
-const POPF_MASK32: u64 = POPF_MASK16 | 0x4_0000 | 0x20_0000;
+/// Bitmasks for verifying `len` (0..=15) instruction bytes packed into `(lo: u64, hi: u64)`.
+const LEN_MASK: [(u64, u64); 16] = [
+	(0, 0),
+	(0x0000_0000_0000_00FF, 0),
+	(0x0000_0000_0000_FFFF, 0),
+	(0x0000_0000_00FF_FFFF, 0),
+	(0x0000_0000_FFFF_FFFF, 0),
+	(0x0000_00FF_FFFF_FFFF, 0),
+	(0x0000_FFFF_FFFF_FFFF, 0),
+	(0x00FF_FFFF_FFFF_FFFF, 0),
+	(0xFFFF_FFFF_FFFF_FFFF, 0),
+	(0xFFFF_FFFF_FFFF_FFFF, 0x0000_0000_0000_00FF),
+	(0xFFFF_FFFF_FFFF_FFFF, 0x0000_0000_0000_FFFF),
+	(0xFFFF_FFFF_FFFF_FFFF, 0x0000_0000_00FF_FFFF),
+	(0xFFFF_FFFF_FFFF_FFFF, 0x0000_0000_FFFF_FFFF),
+	(0xFFFF_FFFF_FFFF_FFFF, 0x0000_00FF_FFFF_FFFF),
+	(0xFFFF_FFFF_FFFF_FFFF, 0x0000_FFFF_FFFF_FFFF),
+	(0xFFFF_FFFF_FFFF_FFFF, 0x00FF_FFFF_FFFF_FFFF),
+];
 
+#[cold]
+#[inline(never)]
 fn fault(v: u8) -> Fault {
 	Fault::new(v)
 }
 
+#[cold]
+#[inline(never)]
 fn unimplemented() -> Fault {
 	Fault { vector: vector::UD, unimplemented: true }
 }
 
+#[inline(always)]
 fn ip_mask(mode: Mode) -> u64 {
 	match mode {
 		Mode::Bits16 => 0xFFFF,
@@ -44,11 +65,12 @@ fn ip_mask(mode: Mode) -> u64 {
 	}
 }
 
+#[inline(always)]
 fn canonical(a: u64) -> bool {
-	let top = (a as i64) >> 47;
-	top == 0 || top == -1
+	(a.wrapping_add(1u64 << 47) >> 48) == 0
 }
 
+#[inline(always)]
 fn seg_index(r: Register) -> usize {
 	match r {
 		Register::ES => ES,
@@ -60,6 +82,7 @@ fn seg_index(r: Register) -> usize {
 	}
 }
 
+#[inline(always)]
 fn is_imm(k: OpKind) -> bool {
 	matches!(
 		k,
@@ -76,6 +99,7 @@ fn is_imm(k: OpKind) -> bool {
 }
 
 /// Address size of the instruction: the mode's default, toggled by a 0x67 prefix.
+#[inline]
 fn address_size(bytes: &[u8], mode: Mode) -> u32 {
 	let mut toggled = false;
 	for &b in bytes {
@@ -93,16 +117,10 @@ fn address_size(bytes: &[u8], mode: Mode) -> u32 {
 	}
 }
 
-pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
-	let ip = cpu.rip & ip_mask(cpu.mode);
-	let mut lin = cpu.seg[CS].base.wrapping_add(ip);
-	if cpu.mode != Mode::Bits64 {
-		lin &= 0xFFFF_FFFF;
-	}
-	let mut buf = [0u8; 15];
+#[cold]
+#[inline(never)]
+fn fetch_slow<B: Bus>(cpu: &mut Cpu, bus: &mut B, lin: u64, buf: &mut [u8; 15]) -> Result<(usize, Option<u64>), Fault> {
 	let mut n = 0usize;
-	// with paging on, the first untranslatable page of the fetch window (raised only if the
-	// instruction actually extends into it)
 	let mut fetch_fault: Option<u64> = None;
 	while n < 15 {
 		let a = lin.wrapping_add(n as u64);
@@ -124,21 +142,29 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 		};
 		if !bus.read(pa, &mut buf[n..n + chunk]) {
 			// the tail may sit on an unmapped page; fetch byte by byte up to it
-			while n < 15 && bus.read(pa.wrapping_add(n as u64), &mut buf[n..n + 1]) {
+			let mut k = 0usize;
+			while n < 15 && bus.read(pa.wrapping_add(k as u64), &mut buf[n..n + 1]) {
 				n += 1;
+				k += 1;
 			}
 			break;
 		}
 		n += chunk;
 	}
-	// the HLE callback trap FE 38 id (FE /7 is otherwise undefined)
-	if n >= 3 && buf[0] == 0xFE && buf[1] == 0x38 {
-		cpu.rip = ip.wrapping_add(3) & ip_mask(cpu.mode);
-		return if bus.callback(cpu, buf[2]) { Ok(()) } else { Err(fault(vector::UD)) };
-	}
-	// AMD decodes 0x66-prefixed near branches in 64-bit mode with a 16-bit operand size
+	Ok((n, fetch_fault))
+}
+
+#[cold]
+#[inline(never)]
+fn decode_slow<B: Bus>(
+	cpu: &mut Cpu,
+	bus: &mut B,
+	buf: &[u8],
+	ip: u64,
+	fetch_fault: Option<u64>,
+) -> Result<(Instruction, u32), Fault> {
 	let opts = if cpu.amd { DecoderOptions::AMD } else { DecoderOptions::NONE };
-	let mut dec = Decoder::with_ip(cpu.mode.bitness(), &buf[..n], ip, opts);
+	let mut dec = Decoder::with_ip(cpu.mode.bitness(), buf, ip, opts);
 	let ins = dec.decode();
 	if ins.is_invalid() {
 		if dec.last_error() == DecoderError::NoMoreBytes {
@@ -153,11 +179,722 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 		return Err(fault(vector::UD));
 	}
 	let asz = address_size(&buf[..ins.len()], cpu.mode);
-	let next = ip.wrapping_add(ins.len() as u64) & ip_mask(cpu.mode);
-	let mut x = Ctx { cpu, bus, ins, asz, next, ip, ea: std::cell::Cell::new(None), raw: buf };
-	x.exec()?;
-	x.cpu.rip = x.next;
+	Ok((ins, asz))
+}
+
+const NO_REG: u8 = 0xFF;
+
+#[inline]
+fn gpr_fast(r: Register) -> Option<(u8, u8)> {
+	if !r.is_gpr() || matches!(r, Register::AH | Register::CH | Register::DH | Register::BH) {
+		return None;
+	}
+	Some((r.full_register().number() as u8, (r.size() as u8) * 8))
+}
+
+#[inline]
+fn mem_fast(ins: &Instruction) -> Option<(u8, u8, u8, u8, i32)> {
+	let base_r = ins.memory_base();
+	let (base, idx, scale, disp64) = if base_r == Register::RIP || base_r == Register::EIP {
+		(NO_REG, NO_REG, 1u8, ins.memory_displacement64())
+	} else {
+		let base = if base_r == Register::None {
+			NO_REG
+		} else {
+			gpr_fast(base_r)?.0
+		};
+		let idx_r = ins.memory_index();
+		let idx = if idx_r == Register::None {
+			NO_REG
+		} else {
+			gpr_fast(idx_r)?.0
+		};
+		(base, idx, ins.memory_index_scale() as u8, ins.memory_displacement64())
+	};
+	let disp = disp64 as i32;
+	if (disp as i64 as u64) != disp64 {
+		return None;
+	}
+	Some((seg_index(ins.memory_segment()) as u8, base, idx, scale, disp))
+}
+
+fn classify_fast_op(ins: &Instruction) -> FastOp {
+	use Mnemonic::*;
+	let m = ins.mnemonic();
+	match m {
+		Add | Sub | Cmp | And | Or | Xor | Test => {
+			let op = match m {
+				Add => 0,
+				Sub => 1,
+				Cmp => 2,
+				And => 3,
+				Or => 4,
+				Xor => 5,
+				_ => 6,
+			};
+			let k0 = ins.op_kind(0);
+			let k1 = ins.op_kind(1);
+			match (k0, k1) {
+				(OpKind::Register, OpKind::Register) => {
+					if let (Some((dst, bits)), Some((src, sb))) = (gpr_fast(ins.op_register(0)), gpr_fast(ins.op_register(1))) {
+						if bits == sb {
+							return FastOp::AluRR { op, dst, src, bits };
+						}
+					}
+				}
+				(OpKind::Register, k) if is_imm(k) => {
+					if let Some((dst, bits)) = gpr_fast(ins.op_register(0)) {
+						let imm = ins.immediate(1) & mask(bits as u32);
+						return FastOp::AluRI { op, dst, bits, imm };
+					}
+				}
+				(OpKind::Register, OpKind::Memory) => {
+					if let (Some((dst, bits)), Some((seg, base, idx, scale, disp))) = (gpr_fast(ins.op_register(0)), mem_fast(ins)) {
+						if ins.memory_size().size() as u8 * 8 == bits {
+							return FastOp::AluRM { op, dst, bits, seg, base, idx, scale, disp };
+						}
+					}
+				}
+				(OpKind::Memory, OpKind::Register) => {
+					if let (Some((src, bits)), Some((seg, base, idx, scale, disp))) = (gpr_fast(ins.op_register(1)), mem_fast(ins)) {
+						// CS: writes in non-64-bit protected mode must raise #GP via Generic.
+						if (seg as usize != CS || op == 2 || op == 6) && ins.memory_size().size() as u8 * 8 == bits {
+							return FastOp::AluMR { op, src, bits, seg, base, idx, scale, disp };
+						}
+					}
+				}
+				_ => {}
+			}
+			FastOp::Generic
+		}
+		Inc | Dec => {
+			if ins.op_kind(0) == OpKind::Register {
+				if let Some((dst, bits)) = gpr_fast(ins.op_register(0)) {
+					return FastOp::IncDecR { inc: m == Inc, dst, bits };
+				}
+			}
+			FastOp::Generic
+		}
+		Mov => {
+			let k0 = ins.op_kind(0);
+			let k1 = ins.op_kind(1);
+			match (k0, k1) {
+				(OpKind::Register, OpKind::Register) => {
+					if let (Some((dst, bits)), Some((src, sb))) = (gpr_fast(ins.op_register(0)), gpr_fast(ins.op_register(1))) {
+						if bits == sb {
+							return FastOp::MovRR { dst, src, bits };
+						}
+					}
+				}
+				(OpKind::Register, k) if is_imm(k) => {
+					if let Some((dst, bits)) = gpr_fast(ins.op_register(0)) {
+						let imm = ins.immediate(1) & mask(bits as u32);
+						return FastOp::MovRI { dst, bits, imm };
+					}
+				}
+				(OpKind::Register, OpKind::Memory) => {
+					if let (Some((dst, bits)), Some((seg, base, idx, scale, disp))) = (gpr_fast(ins.op_register(0)), mem_fast(ins)) {
+						if ins.memory_size().size() as u8 * 8 == bits {
+							return FastOp::MovRM { dst, bits, seg, base, idx, scale, disp };
+						}
+					}
+				}
+				(OpKind::Memory, OpKind::Register) => {
+					if let (Some((src, bits)), Some((seg, base, idx, scale, disp))) = (gpr_fast(ins.op_register(1)), mem_fast(ins)) {
+						if seg as usize != CS && ins.memory_size().size() as u8 * 8 == bits {
+							return FastOp::MovMR { src, bits, seg, base, idx, scale, disp };
+						}
+					}
+				}
+				_ => {}
+			}
+			FastOp::Generic
+		}
+		Lea => {
+			if ins.op_kind(0) == OpKind::Register {
+				if let (Some((dst, bits)), Some((_, base, idx, scale, disp))) = (gpr_fast(ins.op_register(0)), mem_fast(ins)) {
+					return FastOp::Lea { dst, bits, base, idx, scale, disp };
+				}
+			}
+			FastOp::Generic
+		}
+		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg => {
+			let cc = ins.condition_code();
+			if cc != ConditionCode::None {
+				return FastOp::Jcc { cc: cc as u8, target: ins.near_branch_target() };
+			}
+			FastOp::Generic
+		}
+		Jmp => {
+			if matches!(ins.op_kind(0), OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64) {
+				return FastOp::JmpRel { target: ins.near_branch_target() };
+			}
+			FastOp::Generic
+		}
+		Call => {
+			if matches!(ins.op_kind(0), OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64) {
+				let size = (-ins.stack_pointer_increment()) as u8;
+				if matches!(size, 2 | 4 | 8) {
+					return FastOp::CallRel { size, target: ins.near_branch_target() };
+				}
+			}
+			FastOp::Generic
+		}
+		Ret => {
+			let (size, imm16) = match ins.code() {
+				Code::Retnw => (2u8, 0u16),
+				Code::Retnd => (4u8, 0u16),
+				Code::Retnq => (8u8, 0u16),
+				Code::Retnw_imm16 => (2u8, ins.immediate16()),
+				Code::Retnd_imm16 => (4u8, ins.immediate16()),
+				Code::Retnq_imm16 => (8u8, ins.immediate16()),
+				_ => return FastOp::Generic,
+			};
+			FastOp::RetNear { size, imm16 }
+		}
+		Push => {
+			if ins.op_kind(0) == OpKind::Register {
+				if let Some((src, _)) = gpr_fast(ins.op_register(0)) {
+					let size = (-ins.stack_pointer_increment()) as u8;
+					if matches!(size, 2 | 4 | 8) {
+						return FastOp::PushR { src, size };
+					}
+				}
+			}
+			FastOp::Generic
+		}
+		Pop => {
+			if ins.op_kind(0) == OpKind::Register {
+				if let Some((dst, _)) = gpr_fast(ins.op_register(0)) {
+					let size = ins.stack_pointer_increment() as u8;
+					if matches!(size, 2 | 4 | 8) {
+						return FastOp::PopR { dst, size };
+					}
+				}
+			}
+			FastOp::Generic
+		}
+		_ => FastOp::Generic,
+	}
+}
+
+#[inline(always)]
+fn gget_cpu(cpu: &Cpu, idx: usize, bits: u32) -> u64 {
+	cpu.gpr[idx] & mask(bits)
+}
+
+#[inline(always)]
+fn gset_cpu(cpu: &mut Cpu, idx: usize, bits: u32, v: u64) {
+	let r = &mut cpu.gpr[idx];
+	*r = match bits {
+		8 => (*r & !0xFF) | (v & 0xFF),
+		16 => (*r & !0xFFFF) | (v & 0xFFFF),
+		32 => v & 0xFFFF_FFFF,
+		_ => v,
+	};
+}
+
+#[inline(always)]
+fn ea_fast(cpu: &Cpu, base: u8, idx: u8, scale: u8, disp: i32, asz: u32) -> u64 {
+	let mut a = disp as i64 as u64;
+	if base != NO_REG {
+		a = a.wrapping_add(cpu.gpr[base as usize]);
+	}
+	if idx != NO_REG {
+		a = a.wrapping_add(cpu.gpr[idx as usize].wrapping_mul(scale as u64));
+	}
+	a & mask(asz)
+}
+
+#[inline(always)]
+fn linear_fast(cpu: &Cpu, seg: usize, off: u64, size: u64) -> Result<u64, Fault> {
+	if cpu.mode == Mode::Bits64 {
+		let base = if seg >= FS { cpu.seg[seg].base } else { 0 };
+		let a = base.wrapping_add(off);
+		let end = a.wrapping_add(size.saturating_sub(1));
+		if ((a.wrapping_add(1u64 << 47)) | (end.wrapping_add(1u64 << 47))) >> 48 == 0 {
+			return Ok(a);
+		}
+		return Err(fault(if seg == SS { vector::SS } else { vector::GP }));
+	}
+	let s = &cpu.seg[seg];
+	let attr = cpu.sys.seg_attr[seg];
+	if s.base == 0 && s.limit == 0xFFFF_FFFF && (attr & ATTR_P != 0) && (attr & 0x1C != 0x14) {
+		let end = off.wrapping_add(size.saturating_sub(1));
+		if end <= 0xFFFF_FFFF && end >= off {
+			return Ok(off);
+		}
+		return Err(fault(if seg == SS { vector::SS } else { vector::GP }));
+	}
+	linear_slow_cpu(cpu, seg, off, size)
+}
+
+#[cold]
+#[inline(never)]
+fn linear_slow_cpu(cpu: &Cpu, seg: usize, off: u64, size: u64) -> Result<u64, Fault> {
+	let sf = if seg == SS { vector::SS } else { vector::GP };
+	let s = &cpu.seg[seg];
+	let attr = cpu.sys.seg_attr[seg];
+	if cpu.sys.protected() && cpu.rflags & crate::system::FLAG_VM == 0 && attr & ATTR_P == 0 {
+		return Err(fault(sf));
+	}
+	let end = off.checked_add(size.max(1) - 1).ok_or_else(|| fault(sf))?;
+	if attr & 0x1C == 0x14 {
+		let upper = if s.big { 0xFFFF_FFFFu64 } else { 0xFFFFu64 };
+		if off <= s.limit as u64 || end > upper {
+			return Err(fault(sf));
+		}
+	} else if end > s.limit as u64 {
+		return Err(fault(sf));
+	}
+	Ok(s.base.wrapping_add(off) & 0xFFFF_FFFF)
+}
+
+#[inline(always)]
+fn xlate_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, lin: u64, acc: Access) -> Result<u64, Fault> {
+	let cpl = cpu.sys.cpl;
+	if cpu.sys.cr4 & CR4_SMAP == 0 {
+		return cpu.sys.translate(bus, lin, acc, cpl);
+	}
+	xlate_smap_cpu(cpu, bus, lin, acc, cpl)
+}
+
+#[cold]
+#[inline(never)]
+fn xlate_smap_cpu<B: Bus>(cpu: &mut Cpu, bus: &mut B, lin: u64, acc: Access, cpl: u8) -> Result<u64, Fault> {
+	cpu.sys.smap_ok = cpu.rflags & FLAG_AC != 0 && !(cpu.sys.supervisor && cpl == 3);
+	let r = cpu.sys.translate(bus, lin, acc, cpl);
+	cpu.sys.smap_ok = true;
+	r
+}
+
+#[inline(always)]
+fn read_mem_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, lin: u64, size: usize) -> Result<u64, Fault> {
+	let mut b = [0u8; 8];
+	if cpu.sys.cr0 & CR0_PG != 0 {
+		if (lin & 0xFFF) + size as u64 <= 0x1000 {
+			let pa = xlate_fast(cpu, bus, lin, Access::Read)?;
+			bus.read(pa, &mut b[..size]);
+		} else {
+			read_mem_cross(cpu, bus, lin, &mut b[..size])?;
+		}
+	} else if !bus.read(lin, &mut b[..size]) {
+		return Err(fault(vector::PF));
+	}
+	Ok(u64::from_le_bytes(b))
+}
+
+#[cold]
+#[inline(never)]
+fn read_mem_cross<B: Bus>(cpu: &mut Cpu, bus: &mut B, lin: u64, out: &mut [u8]) -> Result<(), Fault> {
+	let first = 0x1000 - (lin & 0xFFF) as usize;
+	let p0 = xlate_fast(cpu, bus, lin, Access::Read)?;
+	let p1 = xlate_fast(cpu, bus, lin.wrapping_add(first as u64), Access::Read)?;
+	bus.read(p0, &mut out[..first]);
+	bus.read(p1, &mut out[first..]);
 	Ok(())
+}
+
+#[inline(always)]
+fn write_mem_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, lin: u64, size: usize, v: u64) -> Result<(), Fault> {
+	let bytes = v.to_le_bytes();
+	let data = &bytes[..size];
+	if cpu.sys.cr0 & CR0_PG != 0 {
+		if (lin & 0xFFF) + size as u64 <= 0x1000 {
+			let pa = xlate_fast(cpu, bus, lin, Access::Write)?;
+			bus.write(pa, data);
+			return Ok(());
+		}
+		return write_mem_cross(cpu, bus, lin, data);
+	}
+	if bus.write(lin, data) { Ok(()) } else { Err(fault(vector::PF)) }
+}
+
+#[cold]
+#[inline(never)]
+fn write_mem_cross<B: Bus>(cpu: &mut Cpu, bus: &mut B, lin: u64, data: &[u8]) -> Result<(), Fault> {
+	let first = 0x1000 - (lin & 0xFFF) as usize;
+	let p0 = xlate_fast(cpu, bus, lin, Access::Write)?;
+	let p1 = xlate_fast(cpu, bus, lin.wrapping_add(first as u64), Access::Write)?;
+	bus.write(p0, &data[..first]);
+	bus.write(p1, &data[first..]);
+	Ok(())
+}
+
+#[inline(always)]
+fn branch_ok(cpu: &Cpu, target: u64) -> Result<(), Fault> {
+	if cpu.mode == Mode::Bits64 {
+		if !canonical(target) {
+			return Err(fault(vector::GP));
+		}
+	} else if target > cpu.seg[CS].limit as u64 {
+		return Err(fault(vector::GP));
+	}
+	Ok(())
+}
+
+#[inline(always)]
+fn alu_compute(op: u8, a: u64, b: u64, bits: u32) -> (u64, u64) {
+	match op {
+		0 => add(a, b, 0, bits),
+		1 | 2 => sub(a, b, 0, bits),
+		3 | 6 => {
+			let r = a & b;
+			(r, logic(r, bits))
+		}
+		4 => {
+			let r = a | b;
+			(r, logic(r, bits))
+		}
+		_ => {
+			let r = a ^ b;
+			(r, logic(r, bits))
+		}
+	}
+}
+
+#[inline(always)]
+fn cond_fast(rflags: u64, cc: u8) -> bool {
+	let cf = rflags & CF != 0;
+	let zf = rflags & ZF != 0;
+	let sf = rflags & SF != 0;
+	let of = rflags & OF != 0;
+	let pf = rflags & PF != 0;
+	// ConditionCode discriminants in iced-x86: None=0, o=1..g=16
+	match cc {
+		1 => of,
+		2 => !of,
+		3 => cf,
+		4 => !cf,
+		5 => zf,
+		6 => !zf,
+		7 => cf || zf,
+		8 => !cf && !zf,
+		9 => sf,
+		10 => !sf,
+		11 => pf,
+		12 => !pf,
+		13 => sf != of,
+		14 => sf == of,
+		15 => zf || sf != of,
+		16 => !zf && sf == of,
+		_ => true,
+	}
+}
+
+#[inline(always)]
+fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u64) -> Result<(), Fault> {
+	match fast {
+		FastOp::AluRR { op, dst, src, bits } => {
+			let bits = bits as u32;
+			let a = gget_cpu(cpu, dst as usize, bits);
+			let b = gget_cpu(cpu, src as usize, bits);
+			let (r, f) = alu_compute(op, a, b, bits);
+			if op != 2 && op != 6 {
+				gset_cpu(cpu, dst as usize, bits, r);
+			}
+			cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::AluRI { op, dst, bits, imm } => {
+			let bits = bits as u32;
+			let a = gget_cpu(cpu, dst as usize, bits);
+			let (r, f) = alu_compute(op, a, imm, bits);
+			if op != 2 && op != 6 {
+				gset_cpu(cpu, dst as usize, bits, r);
+			}
+			cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::AluRM { op, dst, bits, seg, base, idx, scale, disp } => {
+			let bits = bits as u32;
+			let size = (bits >> 3) as usize;
+			let off = ea_fast(cpu, base, idx, scale, disp, asz);
+			let lin = linear_fast(cpu, seg as usize, off, size as u64)?;
+			let b = read_mem_fast(cpu, bus, lin, size)?;
+			let a = gget_cpu(cpu, dst as usize, bits);
+			let (r, f) = alu_compute(op, a, b, bits);
+			if op != 2 && op != 6 {
+				gset_cpu(cpu, dst as usize, bits, r);
+			}
+			cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::AluMR { op, src, bits, seg, base, idx, scale, disp } => {
+			let bits = bits as u32;
+			let size = (bits >> 3) as usize;
+			let off = ea_fast(cpu, base, idx, scale, disp, asz);
+			let lin = linear_fast(cpu, seg as usize, off, size as u64)?;
+			let a = read_mem_fast(cpu, bus, lin, size)?;
+			let b = gget_cpu(cpu, src as usize, bits);
+			let (r, f) = alu_compute(op, a, b, bits);
+			if op != 2 && op != 6 {
+				write_mem_fast(cpu, bus, lin, size, r)?;
+			}
+			cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::IncDecR { inc, dst, bits } => {
+			let bits = bits as u32;
+			let a = gget_cpu(cpu, dst as usize, bits);
+			let (r, f) = if inc { add(a, 1, 0, bits) } else { sub(a, 1, 0, bits) };
+			gset_cpu(cpu, dst as usize, bits, r);
+			let m = ARITH & !CF;
+			cpu.rflags = (cpu.rflags & !m) | (f & m);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::MovRR { dst, src, bits } => {
+			let bits = bits as u32;
+			let v = gget_cpu(cpu, src as usize, bits);
+			gset_cpu(cpu, dst as usize, bits, v);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::MovRI { dst, bits, imm } => {
+			gset_cpu(cpu, dst as usize, bits as u32, imm);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::MovRM { dst, bits, seg, base, idx, scale, disp } => {
+			let bits = bits as u32;
+			let size = (bits >> 3) as usize;
+			let off = ea_fast(cpu, base, idx, scale, disp, asz);
+			let lin = linear_fast(cpu, seg as usize, off, size as u64)?;
+			let v = read_mem_fast(cpu, bus, lin, size)?;
+			gset_cpu(cpu, dst as usize, bits, v);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::MovMR { src, bits, seg, base, idx, scale, disp } => {
+			let bits = bits as u32;
+			let size = (bits >> 3) as usize;
+			let off = ea_fast(cpu, base, idx, scale, disp, asz);
+			let lin = linear_fast(cpu, seg as usize, off, size as u64)?;
+			let v = gget_cpu(cpu, src as usize, bits);
+			write_mem_fast(cpu, bus, lin, size, v)?;
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::Lea { dst, bits, base, idx, scale, disp } => {
+			let off = ea_fast(cpu, base, idx, scale, disp, asz);
+			gset_cpu(cpu, dst as usize, bits as u32, off);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::Jcc { cc, target } => {
+			if cond_fast(cpu.rflags, cc) {
+				branch_ok(cpu, target)?;
+				cpu.rip = target;
+			} else {
+				cpu.rip = next;
+			}
+			Ok(())
+		}
+		FastOp::JmpRel { target } => {
+			branch_ok(cpu, target)?;
+			cpu.rip = target;
+			Ok(())
+		}
+		FastOp::CallRel { size, target } => {
+			branch_ok(cpu, target)?;
+			let sb = if cpu.mode == Mode::Bits64 { 64 } else if cpu.seg[SS].big { 32 } else { 16 };
+			let sp = gget_cpu(cpu, RSP, sb).wrapping_sub(size as u64) & mask(sb);
+			let lin = linear_fast(cpu, SS, sp, size as u64)?;
+			write_mem_fast(cpu, bus, lin, size as usize, next)?;
+			gset_cpu(cpu, RSP, sb, sp);
+			cpu.rip = target;
+			Ok(())
+		}
+		FastOp::RetNear { size, imm16 } => {
+			let sb = if cpu.mode == Mode::Bits64 { 64 } else if cpu.seg[SS].big { 32 } else { 16 };
+			let sp = gget_cpu(cpu, RSP, sb);
+			let lin = linear_fast(cpu, SS, sp, size as u64)?;
+			let target = read_mem_fast(cpu, bus, lin, size as usize)?;
+			branch_ok(cpu, target)?;
+			let new_sp = sp.wrapping_add(size as u64).wrapping_add(imm16 as u64) & mask(sb);
+			gset_cpu(cpu, RSP, sb, new_sp);
+			cpu.rip = target;
+			Ok(())
+		}
+		FastOp::PushR { src, size } => {
+			let sb = if cpu.mode == Mode::Bits64 { 64 } else if cpu.seg[SS].big { 32 } else { 16 };
+			let v = gget_cpu(cpu, src as usize, size as u32 * 8);
+			let sp = gget_cpu(cpu, RSP, sb).wrapping_sub(size as u64) & mask(sb);
+			let lin = linear_fast(cpu, SS, sp, size as u64)?;
+			write_mem_fast(cpu, bus, lin, size as usize, v)?;
+			gset_cpu(cpu, RSP, sb, sp);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::PopR { dst, size } => {
+			let sb = if cpu.mode == Mode::Bits64 { 64 } else if cpu.seg[SS].big { 32 } else { 16 };
+			let sp = gget_cpu(cpu, RSP, sb);
+			let lin = linear_fast(cpu, SS, sp, size as u64)?;
+			let v = read_mem_fast(cpu, bus, lin, size as usize)?;
+			gset_cpu(cpu, RSP, sb, sp.wrapping_add(size as u64) & mask(sb));
+			gset_cpu(cpu, dst as usize, size as u32 * 8, v);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::Generic => unreachable!(),
+	}
+}
+
+#[cold]
+#[inline(never)]
+fn step_hle<B: Bus>(cpu: &mut Cpu, bus: &mut B, ip: u64, mask_ip: u64, id: u8) -> Result<(), Fault> {
+	let saved = (cpu.gpr, cpu.rip, cpu.rflags);
+	let saved_seg = (cpu.seg, cpu.sys.seg_attr, cpu.mode, cpu.sys.cpl);
+	cpu.journal.clear();
+	cpu.checkpoint = None;
+	cpu.rip = ip.wrapping_add(3) & mask_ip;
+	if bus.callback(cpu, id) {
+		cpu.journal.clear();
+		Ok(())
+	} else {
+		cpu.rollback_step(bus, saved, saved_seg);
+		cpu.journal.clear();
+		Err(fault(vector::UD))
+	}
+}
+
+#[inline(never)]
+fn step_generic<B: Bus>(
+	cpu: &mut Cpu,
+	bus: &mut B,
+	ins: Instruction,
+	asz: u32,
+	ip: u64,
+	next: u64,
+	buf: [u8; 15],
+) -> Result<(), Fault> {
+	let saved = (cpu.gpr, cpu.rip, cpu.rflags);
+	let saved_seg = (cpu.seg, cpu.sys.seg_attr, cpu.mode, cpu.sys.cpl);
+	cpu.journal.clear();
+	cpu.checkpoint = None;
+	let r = {
+		let mut x = Ctx { cpu, bus, ins, asz, next, ip, ea: std::cell::Cell::new(None), raw: buf };
+		let r = x.exec();
+		if r.is_ok() {
+			x.cpu.rip = x.next;
+		}
+		r
+	};
+	if r.is_err() {
+		cpu.rollback_step(bus, saved, saved_seg);
+	}
+	cpu.journal.clear();
+	r
+}
+
+#[inline(never)]
+fn decode_and_cache(
+	cpu: &mut Cpu,
+	slot: usize,
+	ip: u64,
+	mode_amd: u8,
+	buf: &[u8; 15],
+	lo: u64,
+	hi: u64,
+) -> Result<(FastOp, Instruction, u32, u8), Fault> {
+	let opts = if cpu.amd { DecoderOptions::AMD } else { DecoderOptions::NONE };
+	let mut dec = Decoder::with_ip(cpu.mode.bitness(), buf, ip, opts);
+	let ins = dec.decode();
+	if ins.is_invalid() {
+		return Err(fault(if dec.last_error() == DecoderError::NoMoreBytes { vector::PF } else { vector::UD }));
+	}
+	let len = ins.len() as u8;
+	let asz = address_size(&buf[..len as usize], cpu.mode);
+	let fast = classify_fast_op(&ins);
+	cpu.icache[slot] = DecodedEntry {
+		ip,
+		raw_lo: lo,
+		raw_hi: hi,
+		fast,
+		asz: asz as u8,
+		mode_amd,
+		len,
+		ins,
+	};
+	Ok((fast, ins, asz, len))
+}
+
+#[inline]
+pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
+	let mask_ip = ip_mask(cpu.mode);
+	let ip = cpu.rip & mask_ip;
+	let mut lin = cpu.seg[CS].base.wrapping_add(ip);
+	if cpu.mode != Mode::Bits64 {
+		lin &= 0xFFFF_FFFF;
+	}
+	let mut buf = [0u8; 15];
+	if (lin & 0xFFF) <= 0xFF1 {
+		// Fast path: all 15 bytes live inside one 4 KiB page.
+		let pa = if cpu.sys.cr0 & CR0_PG != 0 {
+			let vpn = lin >> 12;
+			let cpl = cpu.sys.cpl;
+			let cpl_smep = cpl | (((cpu.sys.cr4 & CR4_SMEP != 0) as u8) << 2);
+			let cc = cpu.code_cache;
+			if cc.vpn == vpn && cc.flush_seq == cpu.sys.tlb_flush_seq && cc.cpl_smep == cpl_smep {
+				cc.phys | (lin & 0xFFF)
+			} else {
+				let p = cpu.sys.translate(bus, lin, Access::Fetch, cpl)?;
+				cpu.code_cache = CodePageCache {
+					vpn,
+					phys: p & !0xFFF,
+					flush_seq: cpu.sys.tlb_flush_seq,
+					cpl_smep,
+				};
+				p
+			}
+		} else {
+			lin
+		};
+		if bus.read(pa, &mut buf) {
+			// the HLE callback trap FE 38 id (FE /7 is otherwise undefined)
+			if buf[0] == 0xFE && buf[1] == 0x38 {
+				return step_hle(cpu, bus, ip, mask_ip, buf[2]);
+			}
+			let lo = u64::from_le_bytes([buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]]);
+			let hi = u64::from_le_bytes([buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], 0]);
+			let mode_amd = (cpu.mode as u8) | ((cpu.amd as u8) << 2) | 0x80;
+			let slot = ((ip as usize) ^ ((ip as usize) >> 9)) & (ICACHE_SIZE - 1);
+			let e = &cpu.icache[slot];
+			let (mlo, mhi) = LEN_MASK[(e.len as usize) & 15];
+			if e.mode_amd == mode_amd
+				&& e.ip == ip
+				&& ((lo ^ e.raw_lo) & mlo) == 0
+				&& ((hi ^ e.raw_hi) & mhi) == 0
+			{
+				let fast = e.fast;
+				let asz = e.asz as u32;
+				let next = ip.wrapping_add(e.len as u64) & mask_ip;
+				if !matches!(fast, FastOp::Generic) {
+					return exec_fast(cpu, bus, fast, asz, next);
+				}
+				let ins = e.ins;
+				return step_generic(cpu, bus, ins, asz, ip, next, buf);
+			}
+			let (fast, ins, asz, len) = decode_and_cache(cpu, slot, ip, mode_amd, &buf, lo, hi)?;
+			let next = ip.wrapping_add(len as u64) & mask_ip;
+			if !matches!(fast, FastOp::Generic) {
+				return exec_fast(cpu, bus, fast, asz, next);
+			}
+			return step_generic(cpu, bus, ins, asz, ip, next, buf);
+		}
+	}
+	let (n, fetch_fault) = fetch_slow(cpu, bus, lin, &mut buf)?;
+	if n >= 3 && buf[0] == 0xFE && buf[1] == 0x38 {
+		return step_hle(cpu, bus, ip, mask_ip, buf[2]);
+	}
+	let (ins, asz) = decode_slow(cpu, bus, &buf[..n], ip, fetch_fault)?;
+	let next = ip.wrapping_add(ins.len() as u64) & mask_ip;
+	step_generic(cpu, bus, ins, asz, ip, next, buf)
 }
 
 struct Ctx<'a, B: Bus> {
@@ -198,10 +935,12 @@ impl<'a, B: Bus> Ctx<'a, B> {
 
 	// ---- registers ----
 
+	#[inline(always)]
 	fn gget(&self, idx: usize, bits: u32) -> u64 {
 		self.cpu.gpr[idx] & mask(bits)
 	}
 
+	#[inline(always)]
 	fn gset(&mut self, idx: usize, bits: u32, v: u64) {
 		let r = &mut self.cpu.gpr[idx];
 		*r = match bits {
@@ -212,6 +951,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		};
 	}
 
+	#[inline(always)]
 	fn reg_loc(r: Register) -> (usize, bool) {
 		match r {
 			Register::AH | Register::CH | Register::DH | Register::BH => (r as usize - Register::AH as usize, true),
@@ -219,6 +959,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		}
 	}
 
+	#[inline(always)]
 	fn reg_get(&self, r: Register) -> u64 {
 		let (i, hi) = Self::reg_loc(r);
 		if hi {
@@ -227,6 +968,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		self.gget(i, r.size() as u32 * 8)
 	}
 
+	#[inline(always)]
 	fn reg_set(&mut self, r: Register, v: u64) {
 		let (i, hi) = Self::reg_loc(r);
 		if hi {
@@ -238,14 +980,17 @@ impl<'a, B: Bus> Ctx<'a, B> {
 
 	// ---- flags ----
 
+	#[inline(always)]
 	fn set_flags(&mut self, m: u64, v: u64) {
 		self.cpu.rflags = (self.cpu.rflags & !m) | (v & m);
 	}
 
+	#[inline(always)]
 	fn flag(&self, f: u64) -> bool {
 		self.cpu.rflags & f != 0
 	}
 
+	#[inline(always)]
 	fn cond(&self, cc: ConditionCode) -> bool {
 		let (cf, zf, sf, of, pf) = (self.flag(CF), self.flag(ZF), self.flag(SF), self.flag(OF), self.flag(PF));
 		match cc {
@@ -271,34 +1016,58 @@ impl<'a, B: Bus> Ctx<'a, B> {
 
 	// ---- memory ----
 
+	#[cold]
+	#[inline(never)]
+	fn seg_fault(seg: usize) -> Fault {
+		fault(if seg == SS { vector::SS } else { vector::GP })
+	}
+
 	/// Linear address of `size` bytes at `off` in segment `seg`, with limit and canonical checks.
+	#[inline(always)]
 	fn linear(&self, seg: usize, off: u64, size: u64) -> Result<u64, Fault> {
-		let stack_fault = if seg == SS { vector::SS } else { vector::GP };
 		if self.is64() {
-			let base = if seg == FS || seg == GS { self.cpu.seg[seg].base } else { 0 };
+			let base = if seg >= FS { self.cpu.seg[seg].base } else { 0 };
 			let a = base.wrapping_add(off);
-			if !canonical(a) || !canonical(a.wrapping_add(size.max(1) - 1)) {
-				return Err(fault(stack_fault));
+			let end = a.wrapping_add(size.saturating_sub(1));
+			if ((a.wrapping_add(1u64 << 47)) | (end.wrapping_add(1u64 << 47))) >> 48 == 0 {
+				return Ok(a);
 			}
-			return Ok(a);
+			return Err(Self::seg_fault(seg));
 		}
+		// Flat 32-bit zero-base 4 GiB segment fast path: skips CR0/VM/expand-down/base-add.
 		let s = &self.cpu.seg[seg];
 		let attr = self.cpu.sys.seg_attr[seg];
-		if self.cpu.sys.protected() && self.cpu.rflags & crate::system::FLAG_VM == 0 && attr & crate::system::ATTR_P == 0 {
-			return Err(fault(stack_fault));
+		if s.base == 0 && s.limit == 0xFFFF_FFFF && (attr & ATTR_P != 0) && (attr & 0x1C != 0x14) {
+			let end = off.wrapping_add(size.saturating_sub(1));
+			if end <= 0xFFFF_FFFF && end >= off {
+				return Ok(off);
+			}
+			return Err(Self::seg_fault(seg));
 		}
-		let end = off.checked_add(size.max(1) - 1).ok_or_else(|| fault(stack_fault))?;
+		self.linear_slow(seg, off, size)
+	}
+
+	#[cold]
+	#[inline(never)]
+	fn linear_slow(&self, seg: usize, off: u64, size: u64) -> Result<u64, Fault> {
+		let s = &self.cpu.seg[seg];
+		let attr = self.cpu.sys.seg_attr[seg];
+		if self.cpu.sys.protected() && self.cpu.rflags & crate::system::FLAG_VM == 0 && attr & ATTR_P == 0 {
+			return Err(Self::seg_fault(seg));
+		}
+		let end = off.checked_add(size.max(1) - 1).ok_or_else(|| Self::seg_fault(seg))?;
 		if attr & 0x1C == 0x14 {
 			let upper = if s.big { 0xFFFF_FFFFu64 } else { 0xFFFFu64 };
 			if off <= s.limit as u64 || end > upper {
-				return Err(fault(stack_fault));
+				return Err(Self::seg_fault(seg));
 			}
 		} else if end > s.limit as u64 {
-			return Err(fault(stack_fault));
+			return Err(Self::seg_fault(seg));
 		}
 		Ok(s.base.wrapping_add(off) & 0xFFFF_FFFF)
 	}
 
+	#[inline(always)]
 	fn read_bytes(&mut self, lin: u64, out: &mut [u8]) -> Result<(), Fault> {
 		if self.cpu.sys.cr0 & CR0_PG != 0 {
 			return self.read_paged(lin, out);
@@ -306,6 +1075,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		if self.bus.read(lin, out) { Ok(()) } else { Err(fault(vector::PF)) }
 	}
 
+	#[inline(always)]
 	fn write_bytes(&mut self, lin: u64, data: &[u8]) -> Result<(), Fault> {
 		if self.cpu.sys.cr0 & CR0_PG != 0 {
 			return self.write_paged(lin, data);
@@ -317,24 +1087,25 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			return Err(fault(vector::PF));
 		}
 		if journaled {
-			for (i, b) in old.iter().enumerate() {
-				self.cpu.journal.push((lin.wrapping_add(i as u64), *b));
-			}
+			self.cpu.journal.record(lin, old);
 		}
 		Ok(())
 	}
 
+	#[inline(always)]
 	fn read_mem(&mut self, lin: u64, size: usize) -> Result<u64, Fault> {
 		let mut b = [0u8; 8];
 		self.read_bytes(lin, &mut b[..size])?;
 		Ok(u64::from_le_bytes(b))
 	}
 
+	#[inline(always)]
 	fn write_mem(&mut self, lin: u64, size: usize, v: u64) -> Result<(), Fault> {
 		self.write_bytes(lin, &v.to_le_bytes()[..size])
 	}
 
 	/// Effective address (segment offset) of the memory operand, wrapped to the address size.
+	#[inline(always)]
 	fn ea(&self) -> u64 {
 		if let Some(a) = self.ea.get() {
 			return a;
@@ -344,6 +1115,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		a
 	}
 
+	#[inline(always)]
 	fn ea_now(&self) -> u64 {
 		let ins = &self.ins;
 		let base = ins.memory_base();
@@ -363,12 +1135,14 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		a & mask(self.asz)
 	}
 
+	#[inline(always)]
 	fn mem_lin(&self, size: u64) -> Result<u64, Fault> {
 		self.linear(seg_index(self.ins.memory_segment()), self.ea(), size)
 	}
 
 	// ---- operands ----
 
+	#[inline(always)]
 	fn op_bits(&self, i: u32) -> u32 {
 		match self.ins.op_kind(i) {
 			OpKind::Register => self.ins.op_register(i).size() as u32 * 8,
@@ -380,6 +1154,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		}
 	}
 
+	#[inline(always)]
 	fn read_op(&mut self, i: u32) -> Result<u64, Fault> {
 		match self.ins.op_kind(i) {
 			OpKind::Register => Ok(self.reg_get(self.ins.op_register(i))),
@@ -393,6 +1168,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		}
 	}
 
+	#[inline(always)]
 	fn write_op(&mut self, i: u32, v: u64) -> Result<(), Fault> {
 		match self.ins.op_kind(i) {
 			OpKind::Register => {
@@ -410,6 +1186,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 
 	// ---- stack ----
 
+	#[inline(always)]
 	fn stack_bits(&self) -> u32 {
 		if self.is64() {
 			64
@@ -420,6 +1197,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		}
 	}
 
+	#[inline(always)]
 	fn push(&mut self, v: u64, size: usize) -> Result<(), Fault> {
 		let sb = self.stack_bits();
 		let sp = self.gget(RSP, sb).wrapping_sub(size as u64) & mask(sb);
@@ -429,6 +1207,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		Ok(())
 	}
 
+	#[inline(always)]
 	fn pop(&mut self, size: usize) -> Result<u64, Fault> {
 		let sb = self.stack_bits();
 		let sp = self.gget(RSP, sb);
@@ -440,6 +1219,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 
 	// ---- control transfer ----
 
+	#[inline(always)]
 	fn branch(&mut self, target: u64) -> Result<(), Fault> {
 		match self.cpu.mode {
 			Mode::Bits64 => {
@@ -459,28 +1239,49 @@ impl<'a, B: Bus> Ctx<'a, B> {
 
 	// ---- dispatch ----
 
+	#[cold]
+	#[inline(never)]
+	fn check_cs_write(&self) -> Result<(), Fault> {
+		let info = InstructionInfoFactory::new().info(&self.ins).used_memory().to_vec();
+		if info.iter().any(|m| {
+			m.segment() == Register::CS
+				&& matches!(m.access(), OpAccess::Write | OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite)
+		}) {
+			return Err(fault(vector::GP));
+		}
+		Ok(())
+	}
+
+	#[inline]
 	fn exec(&mut self) -> Result<(), Fault> {
-		let code = self.ins.code();
 		// code segments are never writable: a CS override on a stored operand is #GP, raised
 		// before any memory access (and so before a page fault); real and V86 mode segments
 		// have no type, so DOS code storing through CS: works there
-		if !self.is64() && self.ins.segment_prefix() == Register::CS && self.cpu.sys.protected() && self.cpu.rflags & crate::system::FLAG_VM == 0 {
-			let info = InstructionInfoFactory::new().info(&self.ins).used_memory().to_vec();
-			if info.iter().any(|m| m.segment() == Register::CS && matches!(m.access(), OpAccess::Write | OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite)) {
-				return Err(fault(vector::GP));
-			}
+		if self.ins.segment_prefix() == Register::CS && !self.is64() && self.cpu.sys.protected() && self.cpu.rflags & crate::system::FLAG_VM == 0 {
+			self.check_cs_write()?;
 		}
-		if let Some(r) = self.sys_exec() {
-			return r;
-		}
-		if code.is_string_instruction() {
-			return self.string();
-		}
+		let code = self.ins.code();
 		use Mnemonic::*;
 		match self.ins.mnemonic() {
 			Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test => self.alu2(),
 			Inc | Dec | Neg | Not => self.alu1(),
 			Mov => {
+				let k0 = self.ins.op_kind(0);
+				let k1 = self.ins.op_kind(1);
+				if k0 == OpKind::Register {
+					let r0 = self.ins.op_register(0);
+					if !r0.is_gpr() {
+						let r1 = if k1 == OpKind::Register { self.ins.op_register(1) } else { Register::None };
+						return self.mov_sys(r0, r1);
+					}
+				}
+				if k1 == OpKind::Register {
+					let r1 = self.ins.op_register(1);
+					if !r1.is_gpr() {
+						let r0 = if k0 == OpKind::Register { self.ins.op_register(0) } else { Register::None };
+						return self.mov_sys(r0, r1);
+					}
+				}
 				let v = self.read_op(1)?;
 				self.write_op(0, v)
 			}
@@ -693,6 +1494,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				Ok(())
 			}
 			Jmp => {
+				if self.is_far() {
+					return self.far_jmp_call(false);
+				}
 				let t = if self.ins.op_kind(0) == OpKind::Register || self.ins.op_kind(0) == OpKind::Memory {
 					self.read_op(0)?
 				} else {
@@ -701,6 +1505,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				self.branch(t)
 			}
 			Call => {
+				if self.is_far() {
+					return self.far_jmp_call(true);
+				}
 				let size = (-self.ins.stack_pointer_increment()) as usize;
 				let t = if self.ins.op_kind(0) == OpKind::Register || self.ins.op_kind(0) == OpKind::Memory {
 					self.read_op(0)?
@@ -758,11 +1565,23 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				Ok(())
 			}
 			Push => {
+				if self.ins.op_kind(0) == OpKind::Register {
+					let r = self.ins.op_register(0);
+					if r.is_segment_register() {
+						return self.push_sreg(r);
+					}
+				}
 				let size = (-self.ins.stack_pointer_increment()) as usize;
 				let v = self.read_op(0)?;
 				self.push(v, size)
 			}
 			Pop => {
+				if self.ins.op_kind(0) == OpKind::Register {
+					let r = self.ins.op_register(0);
+					if r.is_segment_register() {
+						return self.pop_sreg(r);
+					}
+				}
 				let size = self.ins.stack_pointer_increment() as usize;
 				let v = self.pop(size)?;
 				self.write_op(0, v)
@@ -786,17 +1605,6 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				}
 				Ok(())
 			}
-			Pushf | Pushfd | Pushfq => {
-				let size = (-self.ins.stack_pointer_increment()) as usize;
-				let v = self.cpu.rflags & 0x00FC_FFFF;
-				self.push(v, size)
-			}
-			Popf | Popfd | Popfq => {
-				let size = self.ins.stack_pointer_increment() as usize;
-				let v = self.pop(size)?;
-				self.set_flags(if size == 2 { POPF_MASK16 } else { POPF_MASK32 }, v);
-				Ok(())
-			}
 			Leave => {
 				let size = match code {
 					Code::Leavew => 2,
@@ -810,10 +1618,14 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				self.gset(RBP, size as u32 * 8, v);
 				Ok(())
 			}
-			_ => self.fp_or_unimplemented(),
+			Movsb | Movsw | Movsq | Stosb | Stosw | Stosd | Stosq | Lodsb | Lodsw | Lodsd | Lodsq | Cmpsb | Cmpsw | Cmpsq
+			| Scasb | Scasw | Scasd | Scasq => self.string(),
+			Movsd | Cmpsd if code.is_string_instruction() => self.string(),
+			_ => self.sys_or_fp_cold(),
 		}
 	}
 
+	#[inline(always)]
 	fn alu2(&mut self) -> Result<(), Fault> {
 		use Mnemonic::*;
 		let m = self.ins.mnemonic();
@@ -837,6 +1649,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		Ok(())
 	}
 
+	#[inline(always)]
 	fn alu1(&mut self) -> Result<(), Fault> {
 		use Mnemonic::*;
 		let bits = self.op_bits(0);
@@ -890,6 +1703,8 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		Ok(())
 	}
 
+	#[cold]
+	#[inline(never)]
 	fn cmpxchg_wide(&mut self, wide: bool) -> Result<(), Fault> {
 		let (bits, n) = if wide { (64u32, 16usize) } else { (32, 8) };
 		let off = self.ea();
@@ -925,6 +1740,8 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		Ok(())
 	}
 
+	#[cold]
+	#[inline(never)]
 	fn bcd(&mut self) -> Result<(), Fault> {
 		use Mnemonic::*;
 		let al = self.gget(RAX, 8);
@@ -1243,6 +2060,8 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		Ok(())
 	}
 
+	#[cold]
+	#[inline(never)]
 	fn bmi(&mut self) -> Result<(), Fault> {
 		use Mnemonic::*;
 		let m = self.ins.mnemonic();
@@ -1363,6 +2182,303 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		max_page.min(max_seg)
 	}
 
+	#[inline(always)]
+	fn load_le_elem(slice: &[u8], idx: usize, size: usize) -> u64 {
+		let off = idx * size;
+		match size {
+			1 => slice[off] as u64,
+			2 => u16::from_le_bytes([slice[off], slice[off + 1]]) as u64,
+			4 => u32::from_le_bytes([slice[off], slice[off + 1], slice[off + 2], slice[off + 3]]) as u64,
+			_ => u64::from_le_bytes([
+				slice[off], slice[off + 1], slice[off + 2], slice[off + 3],
+				slice[off + 4], slice[off + 5], slice[off + 6], slice[off + 7],
+			]),
+		}
+	}
+
+	/// Bulk page-slice executor for forward REP STOS / MOVS / SCAS / CMPS.
+	/// Kept out-of-line so single-element string instructions do not allocate a 4 KiB buffer.
+	/// Returns `Ok(true)` when the entire REP instruction is finished, or `Ok(false)` to
+	/// continue with the single-element loop (e.g. MMIO, overlap, or 1-element page tail).
+	#[inline(never)]
+	fn string_rep_bulk(
+		&mut self,
+		m: Mnemonic,
+		size: u64,
+		bits: u32,
+		a: u32,
+		f2: bool,
+		src_seg: usize,
+		paging: bool,
+	) -> Result<bool, Fault> {
+		use Mnemonic::*;
+		let wbits = a;
+		let mut bulk_buf = [0u8; 4096];
+		let mut stos_filled = if matches!(m, Stosb | Stosw | Stosd | Stosq) && self.gget(RAX, bits) == 0 {
+			4096
+		} else {
+			0
+		};
+		loop {
+			let count = self.gget(RCX, a);
+			if count == 0 {
+				return Ok(true);
+			}
+			if count < 2 {
+				return Ok(false);
+			}
+			let si = self.gget(RSI, a);
+			let di = self.gget(RDI, a);
+			match m {
+				Stosb | Stosw | Stosd | Stosq => {
+					let d_lin = self.linear(ES, di, size)?;
+					let d_phys = if paging { self.xlate(d_lin, Access::Write)? } else { d_lin };
+					let chunk_elems = count.min(self.max_chunk_elems(ES, di, d_lin, size, a));
+					if chunk_elems < 2 {
+						return Ok(false);
+					}
+					let chunk_bytes = (chunk_elems * size) as usize;
+					let mut probe = [0u8; 1];
+					if !self.bus.peek(d_phys, &mut probe) {
+						return Ok(false);
+					}
+					if chunk_bytes > stos_filled {
+						let v = self.gget(RAX, bits);
+						match size {
+							1 => bulk_buf[stos_filled..chunk_bytes].fill(v as u8),
+							2 => {
+								let pat = (v as u16).to_le_bytes();
+								for c in bulk_buf[stos_filled..chunk_bytes].chunks_exact_mut(2) {
+									c.copy_from_slice(&pat);
+								}
+							}
+							4 => {
+								let pat = (v as u32).to_le_bytes();
+								for c in bulk_buf[stos_filled..chunk_bytes].chunks_exact_mut(4) {
+									c.copy_from_slice(&pat);
+								}
+							}
+							_ => {
+								let pat = v.to_le_bytes();
+								for c in bulk_buf[stos_filled..chunk_bytes].chunks_exact_mut(8) {
+									c.copy_from_slice(&pat);
+								}
+							}
+						}
+						stos_filled = chunk_bytes;
+					}
+					if !self.bus.write(d_phys, &bulk_buf[..chunk_bytes]) {
+						return Ok(false);
+					}
+					self.gset(RDI, wbits, di.wrapping_add(chunk_bytes as u64) & mask(a));
+					let c = count - chunk_elems;
+					self.gset(RCX, wbits, c);
+					self.cpu.journal.clear();
+					self.cpu.checkpoint = Some((self.cpu.gpr, self.ip, self.cpu.rflags));
+					if c == 0 {
+						return Ok(true);
+					}
+				}
+				Movsb | Movsw | Movsd | Movsq => {
+					let s_lin = self.linear(src_seg, si, size)?;
+					let s_phys = if paging { self.xlate(s_lin, Access::Read)? } else { s_lin };
+					let d_lin = self.linear(ES, di, size)?;
+					let d_phys = if paging { self.xlate(d_lin, Access::Write)? } else { d_lin };
+					let chunk_elems = count
+						.min(self.max_chunk_elems(src_seg, si, s_lin, size, a))
+						.min(self.max_chunk_elems(ES, di, d_lin, size, a));
+					if chunk_elems < 2 {
+						return Ok(false);
+					}
+					let chunk_bytes = (chunk_elems * size) as usize;
+					// Forward overlap (s_phys < d_phys < s_phys + chunk_bytes) repeats
+					// earlier elements in element-by-element order; keep slow path there.
+					let no_hazard = d_phys <= s_phys || d_phys >= s_phys.wrapping_add(chunk_bytes as u64);
+					let mut probe = [0u8; 1];
+					if !no_hazard || !self.bus.peek(s_phys, &mut probe) || !self.bus.peek(d_phys, &mut probe) {
+						return Ok(false);
+					}
+					let slice = &mut bulk_buf[..chunk_bytes];
+					if !self.bus.read(s_phys, slice) || !self.bus.write(d_phys, slice) {
+						return Ok(false);
+					}
+					self.gset(RSI, wbits, si.wrapping_add(chunk_bytes as u64) & mask(a));
+					self.gset(RDI, wbits, di.wrapping_add(chunk_bytes as u64) & mask(a));
+					let c = count - chunk_elems;
+					self.gset(RCX, wbits, c);
+					self.cpu.journal.clear();
+					self.cpu.checkpoint = Some((self.cpu.gpr, self.ip, self.cpu.rflags));
+					if c == 0 {
+						return Ok(true);
+					}
+				}
+				Scasb | Scasw | Scasd | Scasq => {
+					let d_lin = self.linear(ES, di, size)?;
+					let d_phys = if paging { self.xlate(d_lin, Access::Read)? } else { d_lin };
+					let chunk_elems = count.min(self.max_chunk_elems(ES, di, d_lin, size, a));
+					if chunk_elems < 2 {
+						return Ok(false);
+					}
+					let chunk_bytes = (chunk_elems * size) as usize;
+					let mut probe = [0u8; 1];
+					if !self.bus.peek(d_phys, &mut probe) {
+						return Ok(false);
+					}
+					let slice = &mut bulk_buf[..chunk_bytes];
+					if !self.bus.read(d_phys, slice) {
+						return Ok(false);
+					}
+					let target = self.gget(RAX, bits);
+					let stop_idx = match size {
+						1 => {
+							let t = target as u8;
+							if f2 {
+								slice.iter().position(|&b| b == t)
+							} else {
+								slice.iter().position(|&b| b != t)
+							}
+						}
+						2 => {
+							let pat = (target as u16).to_le_bytes();
+							if f2 {
+								slice.chunks_exact(2).position(|c| c == pat)
+							} else {
+								slice.chunks_exact(2).position(|c| c != pat)
+							}
+						}
+						4 => {
+							let pat = (target as u32).to_le_bytes();
+							if f2 {
+								slice.chunks_exact(4).position(|c| c == pat)
+							} else {
+								slice.chunks_exact(4).position(|c| c != pat)
+							}
+						}
+						_ => {
+							let pat = target.to_le_bytes();
+							if f2 {
+								slice.chunks_exact(8).position(|c| c == pat)
+							} else {
+								slice.chunks_exact(8).position(|c| c != pat)
+							}
+						}
+					};
+					let (done_elems, stopped) = match stop_idx {
+						Some(idx) => ((idx + 1) as u64, true),
+						None => (chunk_elems, false),
+					};
+					let last_val = Self::load_le_elem(slice, (done_elems - 1) as usize, size as usize);
+					let (_, f) = sub(target, last_val, 0, bits);
+					self.set_flags(ARITH, f);
+					self.gset(RDI, wbits, di.wrapping_add(done_elems * size) & mask(a));
+					let c = count - done_elems;
+					self.gset(RCX, wbits, c);
+					self.cpu.journal.clear();
+					self.cpu.checkpoint = Some((self.cpu.gpr, self.ip, self.cpu.rflags));
+					if stopped || c == 0 {
+						return Ok(true);
+					}
+				}
+				Cmpsb | Cmpsw | Cmpsd | Cmpsq => {
+					let s_lin = self.linear(src_seg, si, size)?;
+					let s_phys = if paging { self.xlate(s_lin, Access::Read)? } else { s_lin };
+					let d_lin = self.linear(ES, di, size)?;
+					let d_phys = if paging { self.xlate(d_lin, Access::Read)? } else { d_lin };
+					let max_half = 2048 / size;
+					let chunk_elems = count
+						.min(max_half)
+						.min(self.max_chunk_elems(src_seg, si, s_lin, size, a))
+						.min(self.max_chunk_elems(ES, di, d_lin, size, a));
+					if chunk_elems < 2 {
+						return Ok(false);
+					}
+					let chunk_bytes = (chunk_elems * size) as usize;
+					let mut probe = [0u8; 1];
+					if !self.bus.peek(s_phys, &mut probe) || !self.bus.peek(d_phys, &mut probe) {
+						return Ok(false);
+					}
+					let (src_half, dst_half) = bulk_buf.split_at_mut(2048);
+					let src_slice = &mut src_half[..chunk_bytes];
+					let dst_slice = &mut dst_half[..chunk_bytes];
+					if !self.bus.read(s_phys, src_slice) || !self.bus.read(d_phys, dst_slice) {
+						return Ok(false);
+					}
+					let stop_idx = match size {
+						1 => {
+							if !f2 {
+								// REPE CMPSB: stop at first mismatch using 8-byte word compares.
+								let mut found = None;
+								let mut i = 0usize;
+								while i + 8 <= chunk_bytes {
+									let x = u64::from_le_bytes(src_slice[i..i + 8].try_into().unwrap());
+									let y = u64::from_le_bytes(dst_slice[i..i + 8].try_into().unwrap());
+									let diff = x ^ y;
+									if diff != 0 {
+										found = Some(i + ((diff.trailing_zeros() as usize) >> 3));
+										break;
+									}
+									i += 8;
+								}
+								if found.is_none() {
+									while i < chunk_bytes {
+										if src_slice[i] != dst_slice[i] {
+											found = Some(i);
+											break;
+										}
+										i += 1;
+									}
+								}
+								found
+							} else {
+								src_slice.iter().zip(dst_slice.iter()).position(|(&x, &y)| x == y)
+							}
+						}
+						2 => {
+							if !f2 {
+								src_slice.chunks_exact(2).zip(dst_slice.chunks_exact(2)).position(|(x, y)| x != y)
+							} else {
+								src_slice.chunks_exact(2).zip(dst_slice.chunks_exact(2)).position(|(x, y)| x == y)
+							}
+						}
+						4 => {
+							if !f2 {
+								src_slice.chunks_exact(4).zip(dst_slice.chunks_exact(4)).position(|(x, y)| x != y)
+							} else {
+								src_slice.chunks_exact(4).zip(dst_slice.chunks_exact(4)).position(|(x, y)| x == y)
+							}
+						}
+						_ => {
+							if !f2 {
+								src_slice.chunks_exact(8).zip(dst_slice.chunks_exact(8)).position(|(x, y)| x != y)
+							} else {
+								src_slice.chunks_exact(8).zip(dst_slice.chunks_exact(8)).position(|(x, y)| x == y)
+							}
+						}
+					};
+					let (done_elems, stopped) = match stop_idx {
+						Some(idx) => ((idx + 1) as u64, true),
+						None => (chunk_elems, false),
+					};
+					let last_idx = (done_elems - 1) as usize;
+					let x_last = Self::load_le_elem(src_slice, last_idx, size as usize);
+					let y_last = Self::load_le_elem(dst_slice, last_idx, size as usize);
+					let (_, f) = sub(x_last, y_last, 0, bits);
+					self.set_flags(ARITH, f);
+					self.gset(RSI, wbits, si.wrapping_add(done_elems * size) & mask(a));
+					self.gset(RDI, wbits, di.wrapping_add(done_elems * size) & mask(a));
+					let c = count - done_elems;
+					self.gset(RCX, wbits, c);
+					self.cpu.journal.clear();
+					self.cpu.checkpoint = Some((self.cpu.gpr, self.ip, self.cpu.rflags));
+					if stopped || c == 0 {
+						return Ok(true);
+					}
+				}
+				_ => return Ok(false),
+			}
+		}
+	}
+
 	fn string(&mut self) -> Result<(), Fault> {
 		use Mnemonic::*;
 		let m = self.ins.mnemonic();
@@ -1379,111 +2495,28 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		// a 32-bit address size in 64-bit mode writes the index registers zero-extended
 		let wbits = a;
 		let paging = self.cpu.sys.cr0 & CR0_PG != 0;
-		let mut bulk_buf = [0u8; 4096];
-		let mut stos_filled = 0usize;
+		let can_bulk = rep
+			&& !df
+			&& matches!(
+				m,
+				Stosb | Stosw | Stosd | Stosq | Movsb | Movsw | Movsd | Movsq | Scasb | Scasw | Scasd | Scasq | Cmpsb | Cmpsw | Cmpsd | Cmpsq
+			);
 		loop {
+			let count = if rep { self.gget(RCX, a) } else { 1 };
+			if rep && count == 0 {
+				break;
+			}
+			if can_bulk && count >= 2 {
+				if self.string_rep_bulk(m, size, bits, a, f2, src_seg, paging)? {
+					break;
+				}
+			}
 			let count = if rep { self.gget(RCX, a) } else { 1 };
 			if rep && count == 0 {
 				break;
 			}
 			let si = self.gget(RSI, a);
 			let di = self.gget(RDI, a);
-			// Bulk page-chunk fast path for forward REP MOVS / REP STOS on RAM pages.
-			if rep && !df && count >= 2 {
-				match m {
-					Stosb | Stosw | Stosd | Stosq => {
-						let d_lin = self.linear(ES, di, size)?;
-						let d_phys = if paging { self.xlate(d_lin, Access::Write)? } else { d_lin };
-						let chunk_elems = count.min(self.max_chunk_elems(ES, di, d_lin, size, a));
-						if chunk_elems >= 2 {
-							let chunk_bytes = (chunk_elems * size) as usize;
-							let mut probe = [0u8; 1];
-							if self.bus.peek(d_phys, &mut probe) {
-								if chunk_bytes > stos_filled {
-									let v = self.gget(RAX, bits);
-									match size {
-										1 => bulk_buf[stos_filled..chunk_bytes].fill(v as u8),
-										2 => {
-											let pat = (v as u16).to_le_bytes();
-											if pat == [0, 0] {
-												bulk_buf[stos_filled..chunk_bytes].fill(0);
-											} else {
-												for c in bulk_buf[stos_filled..chunk_bytes].chunks_exact_mut(2) {
-													c.copy_from_slice(&pat);
-												}
-											}
-										}
-										4 => {
-											let pat = (v as u32).to_le_bytes();
-											if pat == [0; 4] {
-												bulk_buf[stos_filled..chunk_bytes].fill(0);
-											} else {
-												for c in bulk_buf[stos_filled..chunk_bytes].chunks_exact_mut(4) {
-													c.copy_from_slice(&pat);
-												}
-											}
-										}
-										_ => {
-											let pat = v.to_le_bytes();
-											if pat == [0; 8] {
-												bulk_buf[stos_filled..chunk_bytes].fill(0);
-											} else {
-												for c in bulk_buf[stos_filled..chunk_bytes].chunks_exact_mut(8) {
-													c.copy_from_slice(&pat);
-												}
-											}
-										}
-									}
-									stos_filled = chunk_bytes;
-								}
-								if self.bus.write(d_phys, &bulk_buf[..chunk_bytes]) {
-									self.gset(RDI, wbits, di.wrapping_add(chunk_bytes as u64) & mask(a));
-									let c = count - chunk_elems;
-									self.gset(RCX, wbits, c);
-									self.cpu.journal.clear();
-									self.cpu.checkpoint = Some((self.cpu.gpr, self.ip, self.cpu.rflags));
-									if c == 0 {
-										break;
-									}
-									continue;
-								}
-							}
-						}
-					}
-					Movsb | Movsw | Movsd | Movsq => {
-						let s_lin = self.linear(src_seg, si, size)?;
-						let s_phys = if paging { self.xlate(s_lin, Access::Read)? } else { s_lin };
-						let d_lin = self.linear(ES, di, size)?;
-						let d_phys = if paging { self.xlate(d_lin, Access::Write)? } else { d_lin };
-						let chunk_elems = count
-							.min(self.max_chunk_elems(src_seg, si, s_lin, size, a))
-							.min(self.max_chunk_elems(ES, di, d_lin, size, a));
-						if chunk_elems >= 2 {
-							let chunk_bytes = (chunk_elems * size) as usize;
-							// Forward overlap (s_phys < d_phys < s_phys + chunk_bytes) repeats
-							// earlier elements in element-by-element order; keep slow path there.
-							let no_hazard = d_phys <= s_phys || d_phys >= s_phys.wrapping_add(chunk_bytes as u64);
-							let mut probe = [0u8; 1];
-							if no_hazard && self.bus.peek(s_phys, &mut probe) && self.bus.peek(d_phys, &mut probe) {
-								let slice = &mut bulk_buf[..chunk_bytes];
-								if self.bus.read(s_phys, slice) && self.bus.write(d_phys, slice) {
-									self.gset(RSI, wbits, si.wrapping_add(chunk_bytes as u64) & mask(a));
-									self.gset(RDI, wbits, di.wrapping_add(chunk_bytes as u64) & mask(a));
-									let c = count - chunk_elems;
-									self.gset(RCX, wbits, c);
-									self.cpu.journal.clear();
-									self.cpu.checkpoint = Some((self.cpu.gpr, self.ip, self.cpu.rflags));
-									if c == 0 {
-										break;
-									}
-									continue;
-								}
-							}
-						}
-					}
-					_ => {}
-				}
-			}
 			let mut uses_si = false;
 			let mut uses_di = false;
 			match m {

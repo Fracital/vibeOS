@@ -196,8 +196,70 @@ impl RgbaSprite {
         ]
     }
 
+    /// Crops a sub-rectangle `(x, y, w, h)` from this sprite.
+    #[allow(dead_code)]
+    pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Option<Self> {
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let x2 = x.checked_add(w)?;
+        let y2 = y.checked_add(h)?;
+        if x2 > self.width || y2 > self.height {
+            return None;
+        }
+        let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+        let row_bytes = (w as usize) * 4;
+        for row in 0..h {
+            let src_off = (((y + row) * self.width + x) as usize) * 4;
+            let dst_off = (row as usize) * row_bytes;
+            out[dst_off..dst_off + row_bytes]
+                .copy_from_slice(&self.pixels[src_off..src_off + row_bytes]);
+        }
+        Some(Self { width: w, height: h, pixels: out })
+    }
+
+    /// Splits a vertically stacked multi-state sprite sheet into `count` equal-height frames.
+    #[allow(dead_code)]
+    pub fn split_vertical(&self, count: u32) -> Vec<Self> {
+        if count == 0 || self.height < count {
+            return Vec::new();
+        }
+        let frame_h = self.height / count;
+        if frame_h == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            if let Some(frame) = self.crop(0, i * frame_h, self.width, frame_h) {
+                out.push(frame);
+            }
+        }
+        out
+    }
+
+    /// Converts premultiplied-alpha RGBA8 pixels to straight-alpha RGBA8 in place.
+    ///
+    /// Windows 7 `explorer.exe` Start Orb DIBs (`BITMAP 6801`) and `aero.msstyles` `IMAGE` PNGs
+    /// are stored premultiplied for GDI `AlphaBlend` / `UpdateLayeredWindowIndirect`.
+    #[allow(dead_code)]
+    pub fn unpremultiply_alpha(&mut self) {
+        for px in self.pixels.chunks_exact_mut(4) {
+            let a = px[3] as u32;
+            if a == 0 {
+                px[0] = 0;
+                px[1] = 0;
+                px[2] = 0;
+            } else if a < 255 {
+                px[0] = (((px[0] as u32) * 255 + (a / 2)) / a).min(255) as u8;
+                px[1] = (((px[1] as u32) * 255 + (a / 2)) / a).min(255) as u8;
+                px[2] = (((px[2] as u32) * 255 + (a / 2)) / a).min(255) as u8;
+            }
+        }
+    }
+
     /// Returns the tight bounding box `(min_x, min_y, width, height)` of visible pixels
     /// (`alpha >= 16`), or `None` if fully transparent.
+    #[allow(dead_code)]
     pub fn opaque_bounds(&self) -> Option<(u32, u32, u32, u32)> {
         let mut min_x = self.width;
         let mut min_y = self.height;
@@ -476,11 +538,16 @@ impl<'a> PeResourceTable<'a> {
     }
 
     #[allow(dead_code)]
-    pub fn extract_image_resource(&self, type_name: &str, name: &ResourceKey) -> Option<RgbaSprite> {
+    pub fn extract_raw_by_type_name(&self, type_name: &str, name: &ResourceKey) -> Option<&'a [u8]> {
         let entry = self.entries.iter().find(|e| {
             e.rtype.matches_name(type_name) && keys_eq(&e.name, name)
         })?;
-        let raw = self.bytes.get(entry.data_offset..entry.data_offset + entry.data_size)?;
+        self.bytes.get(entry.data_offset..entry.data_offset + entry.data_size)
+    }
+
+    #[allow(dead_code)]
+    pub fn extract_image_resource(&self, type_name: &str, name: &ResourceKey) -> Option<RgbaSprite> {
+        let raw = self.extract_raw_by_type_name(type_name, name)?;
         RgbaSprite::decode_image_bytes(raw).or_else(|| decode_dib_bitmap(raw, false))
     }
 
@@ -1066,21 +1133,56 @@ impl WindowsAssetPack {
         pack.icon_search = load_common("search.png");
         pack.icon_task_view = load_common("task-view.png");
 
-        // Windows 7 Aero Glass real sprites
+        // Windows 7 Aero Glass real sprites: prefer direct PE/msstyles extraction from
+        // `~/.cache/vibebox/rsrc/win7/`, falling back to pre-extracted `public/icons/windows-real/win7-aero/`.
         if matches!(edition, WindowsEdition::WinVista | WindowsEdition::Win7) {
-            pack.win7_nav_strip = load_from_any(&["explorer-nav-strip.png"]);
+            let aero_real = load_win7_aero_sprites();
+            pack.aero_start_orb_normal = aero_real.start_orb[0].clone();
+            pack.aero_start_orb_hover = aero_real.start_orb[1].clone();
+            pack.aero_start_orb_pressed = aero_real.start_orb[2].clone();
+            pack.aero_cap_min = aero_real.cap_btn_left_active[0].clone();
+            pack.aero_cap_min_hover = aero_real.cap_btn_left_active[1].clone();
+            pack.aero_cap_max = aero_real.cap_btn_active[0].clone();
+            pack.aero_cap_max_hover = aero_real.cap_btn_active[1].clone();
+            pack.aero_cap_close = aero_real.cap_close_active[0].clone();
+            pack.aero_cap_close_hover = aero_real.cap_close_active[1].clone();
+            pack.aero_reflection = aero_real.glass_reflection.clone();
+            pack.win7_nav_strip = aero_real
+                .explorer_nav_strip
+                .clone()
+                .or_else(|| load_from_any(&["explorer-nav-strip.png"]));
             if let Some(ref r) = real_root {
                 let aero = r.join("win7-aero");
-                pack.aero_start_orb_normal = RgbaSprite::load_file(&aero.join("start-orb-normal.png"));
-                pack.aero_start_orb_hover = RgbaSprite::load_file(&aero.join("start-orb-hover.png"));
-                pack.aero_start_orb_pressed = RgbaSprite::load_file(&aero.join("start-orb-pressed.png"));
-                pack.aero_cap_min = RgbaSprite::load_file(&aero.join("caption-min-normal.png"));
-                pack.aero_cap_min_hover = RgbaSprite::load_file(&aero.join("caption-min-hover.png"));
-                pack.aero_cap_max = RgbaSprite::load_file(&aero.join("caption-max-normal.png"));
-                pack.aero_cap_max_hover = RgbaSprite::load_file(&aero.join("caption-max-hover.png"));
-                pack.aero_cap_close = RgbaSprite::load_file(&aero.join("caption-close-normal.png"));
-                pack.aero_cap_close_hover = RgbaSprite::load_file(&aero.join("caption-close-hover.png"));
-                pack.aero_reflection = RgbaSprite::load_file(&aero.join("aero-reflection.png"));
+                if pack.aero_start_orb_normal.is_none() {
+                    pack.aero_start_orb_normal = RgbaSprite::load_file(&aero.join("start-orb-normal.png"));
+                }
+                if pack.aero_start_orb_hover.is_none() {
+                    pack.aero_start_orb_hover = RgbaSprite::load_file(&aero.join("start-orb-hover.png"));
+                }
+                if pack.aero_start_orb_pressed.is_none() {
+                    pack.aero_start_orb_pressed = RgbaSprite::load_file(&aero.join("start-orb-pressed.png"));
+                }
+                if pack.aero_cap_min.is_none() {
+                    pack.aero_cap_min = RgbaSprite::load_file(&aero.join("caption-min-normal.png"));
+                }
+                if pack.aero_cap_min_hover.is_none() {
+                    pack.aero_cap_min_hover = RgbaSprite::load_file(&aero.join("caption-min-hover.png"));
+                }
+                if pack.aero_cap_max.is_none() {
+                    pack.aero_cap_max = RgbaSprite::load_file(&aero.join("caption-max-normal.png"));
+                }
+                if pack.aero_cap_max_hover.is_none() {
+                    pack.aero_cap_max_hover = RgbaSprite::load_file(&aero.join("caption-max-hover.png"));
+                }
+                if pack.aero_cap_close.is_none() {
+                    pack.aero_cap_close = RgbaSprite::load_file(&aero.join("caption-close-normal.png"));
+                }
+                if pack.aero_cap_close_hover.is_none() {
+                    pack.aero_cap_close_hover = RgbaSprite::load_file(&aero.join("caption-close-hover.png"));
+                }
+                if pack.aero_reflection.is_none() {
+                    pack.aero_reflection = RgbaSprite::load_file(&aero.join("aero-reflection.png"));
+                }
             }
         }
 
@@ -1099,6 +1201,277 @@ impl WindowsAssetPack {
 
         pack
     }
+}
+
+/// Verified Windows 7 Explorer and DWM resource IDs and layout metrics (96 DPI).
+///
+/// Verified via IDA Pro decompilation of `explorer.exe` (`CStartButton::GetSizeAndFont`,
+/// `CStartButton::_GetCurrentThemeName`, `CStartButton::_CalcStartButtonPos`,
+/// `CStartButton::_DrawButtonBackground`) and binary inspection of `aero.msstyles`.
+#[allow(dead_code)]
+pub mod win7_metrics {
+    /// Bottom taskbar (< 54px tall, `L"StartBottom"`) Start Orb bitmap in `explorer.exe` (54x162 32bpp premul BGRA).
+    pub const START_ORB_BOTTOM_96DPI: u32 = 6801;
+    /// Vertical / tall taskbar (`L"StartMiddle"`) Start Orb bitmap in `explorer.exe` (54x162 32bpp premul BGRA).
+    pub const START_ORB_MIDDLE_96DPI: u32 = 6805;
+    /// Top taskbar (< 54px tall, `L"StartTop"`) Start Orb bitmap in `explorer.exe` (54x162 32bpp premul BGRA).
+    pub const START_ORB_TOP_96DPI: u32 = 6809;
+    /// Single Start Orb frame width and height at 96 DPI (3 states stacked vertically in 54x162).
+    pub const START_ORB_SIZE: u32 = 54;
+    /// Top and bottom transparent padding around the 40px taskbar button (`54 - 7 - 7 = 40`).
+    pub const START_ORB_PAD_Y: u32 = 7;
+    /// Y offset relative to `taskbar.top` for `StartBottom` at 96 DPI (`y = taskbar.top - 14`).
+    pub const START_ORB_BOTTOM_Y_OFFSET: i32 = -14;
+    /// `DWMWindow` PNG texture atlas (`STREAM` resource ID 971, 1357x780 straight-alpha RGBA).
+    pub const AERO_DWM_ATLAS_STREAM: u32 = 971;
+    /// `TaskBar2Composited::TaskBar` bottom glaze (`IMAGE` resource ID 845, 1x3 premul PNG).
+    pub const AERO_TASKBAR_BOTTOM_IMG: u32 = 845;
+    /// `TaskBand2` TaskItemButton 10-state strip (`IMAGE` resource ID 1014, 60x400 premul PNG).
+    pub const AERO_TASKBAND_ITEM_IMG: u32 = 1014;
+    /// `TaskBand2` grouped button 7-state strip (`IMAGE` resource ID 1015, 60x280 premul PNG).
+    pub const AERO_TASKBAND_GROUP_IMG: u32 = 1015;
+    /// `ShowDesktop::Button` 3-state strip (`IMAGE` resource ID 1107, 17x120 premul PNG).
+    pub const AERO_SHOW_DESKTOP_IMG: u32 = 1107;
+    /// `ExplorerFrame.dll` Back/Forward navigation strip (`BITMAP` 280, 280x29 straight BGRA).
+    pub const EXPLORER_NAV_STRIP_BMP: u32 = 280;
+    /// `ExplorerFrame.dll` Back/Forward pill states (`BITMAP` 577, 578, 579, 581, 54x27 straight BGRA).
+    pub const EXPLORER_NAV_PILL_BMPS: [u32; 4] = [577, 578, 579, 581];
+    /// Windows 11 `aero.msstyles` primary `DWMWindow` atlas (`STREAM` resource ID 1342, 601x800 PNG).
+    pub const WIN11_DWM_ATLAS_STREAM: u32 = 1342;
+}
+
+/// Real Windows 7 Aero Glass sprites extracted directly from `explorer.exe`, `aero.msstyles`,
+/// and `ExplorerFrame.dll` under `~/.cache/vibebox/rsrc/win7/`.
+///
+/// All sprites are normalized to straight-alpha RGBA8.
+#[derive(Default, Clone, Debug)]
+#[allow(dead_code)]
+pub struct Win7AeroSprites {
+    /// Start Orb for standard 40px bottom taskbar (`explorer.exe` `BITMAP 6801`, 54x54 each):
+    /// `[0]` Normal, `[1]` Hot, `[2]` Pressed.
+    pub start_orb: [Option<RgbaSprite>; 3],
+    /// Full circular Start Orb (`explorer.exe` `BITMAP 6805`, 54x54 each): `[0]` Normal, `[1]` Hot, `[2]` Pressed.
+    pub start_orb_middle: [Option<RgbaSprite>; 3],
+
+    /// `DWMWindow` Part 3 (31x22): Active standard caption button (Min/Max/Restore) `[Normal, Hot, Pressed, Disabled]`.
+    pub cap_btn_active: [Option<RgbaSprite>; 4],
+    /// `DWMWindow` Part 4 (31x22): Inactive standard caption button `[Normal, Hot, Pressed, Disabled]`.
+    pub cap_btn_inactive: [Option<RgbaSprite>; 4],
+    /// `DWMWindow` Part 5 (31x22): Active left-edge caption button (rounded bottom-left) `[Normal, Hot, Pressed, Disabled]`.
+    pub cap_btn_left_active: [Option<RgbaSprite>; 4],
+    /// `DWMWindow` Part 6 (31x22): Inactive left-edge caption button `[Normal, Hot, Pressed, Disabled]`.
+    pub cap_btn_left_inactive: [Option<RgbaSprite>; 4],
+    /// `DWMWindow` Part 7 (51x22): Active red Close button `[Normal, Hot, Pressed, Disabled]`.
+    pub cap_close_active: [Option<RgbaSprite>; 4],
+    /// `DWMWindow` Part 8 (51x22): Inactive Close button `[Normal, Hot, Pressed, Disabled]`.
+    pub cap_close_inactive: [Option<RgbaSprite>; 4],
+    /// `DWMWindow` Part 9 (51x22): Active lone Close button (dialog) `[Normal, Hot, Pressed, Disabled]`.
+    pub cap_lone_close_active: [Option<RgbaSprite>; 4],
+    /// `DWMWindow` Part 10 (50x22): Inactive lone Close button `[Normal, Hot, Pressed, Disabled]`.
+    pub cap_lone_close_inactive: [Option<RgbaSprite>; 4],
+    /// `DWMWindow` Part 11 (66x40): Close button red hover glow halo.
+    pub cap_close_glow: Option<RgbaSprite>,
+    /// `DWMWindow` Part 16 (49x40): Min/Max button cyan hover glow halo.
+    pub cap_btn_glow: Option<RgbaSprite>,
+
+    /// `DWMWindow` Part 12 (13x14): Close `X` glyph `[Active, Hot, Pressed, Inactive]`.
+    pub glyph_close: [Option<RgbaSprite>; 4],
+    /// `DWMWindow` Part 17 (10x14): Help `?` glyph `[Active, Hot, Pressed, Inactive]`.
+    pub glyph_help: [Option<RgbaSprite>; 4],
+    /// `DWMWindow` Part 21 (16x14): Maximize box glyph `[Active, Hot, Pressed, Inactive]`.
+    pub glyph_max: [Option<RgbaSprite>; 4],
+    /// `DWMWindow` Part 25 (14x14): Minimize `_` glyph `[Active, Hot, Pressed, Inactive]`.
+    pub glyph_min: [Option<RgbaSprite>; 4],
+    /// `DWMWindow` Part 29 (14x14): Restore double-box glyph `[Active, Hot, Pressed, Inactive]`.
+    pub glyph_restore: [Option<RgbaSprite>; 4],
+
+    /// `DWMWindow` Part 58 (21x27): Crisp rounded top glass frame `[Active, Inactive]`.
+    pub frame_top: [Option<RgbaSprite>; 2],
+    /// `DWMWindow` Part 59 (21x11): Crisp rounded bottom glass frame `[Active, Inactive]`.
+    pub frame_bottom: [Option<RgbaSprite>; 2],
+    /// `DWMWindow` Part 60 (11x3): Crisp left glass frame `[Active, Inactive]`.
+    pub frame_left: [Option<RgbaSprite>; 2],
+    /// `DWMWindow` Part 61 (11x3): Crisp right glass frame `[Active, Inactive]`.
+    pub frame_right: [Option<RgbaSprite>; 2],
+    /// `DWMWindow` Part 39 (21x27): Outer shadow + top glass frame `[Active, Inactive]`.
+    pub frame_shadow_top: [Option<RgbaSprite>; 2],
+    /// `DWMWindow` Part 36 (21x11): Outer shadow + bottom glass frame `[Active, Inactive]`.
+    pub frame_shadow_bottom: [Option<RgbaSprite>; 2],
+    /// `DWMWindow` Part 37 (11x3): Outer shadow + left glass frame `[Active, Inactive]`.
+    pub frame_shadow_left: [Option<RgbaSprite>; 2],
+    /// `DWMWindow` Part 38 (11x3): Outer shadow + right glass frame `[Active, Inactive]`.
+    pub frame_shadow_right: [Option<RgbaSprite>; 2],
+    /// `DWMWindow` Part 40 (802x604): Subtle Aero Glass diagonal reflection bitmap.
+    pub glass_reflection: Option<RgbaSprite>,
+    /// `DWMWindow` Part 34 (228x175): Aero Glass window specular sheen `[Active, Inactive]`.
+    pub glass_sheen: [Option<RgbaSprite>; 2],
+    /// `DWMWindow` Part 55 (52x40): White glow halo behind caption text.
+    pub title_text_glow: Option<RgbaSprite>,
+
+    /// `TaskBar2Composited::TaskBar` (`IMAGE 845`, 1x3): Bottom taskbar glass glaze.
+    pub taskbar_bg_bottom: Option<RgbaSprite>,
+    /// `TaskBand2` (`IMAGE 1014`, 10x 60x40): Taskbar item button states (Normal, Hover, Pressed, Active, etc.).
+    pub taskbar_item: Vec<RgbaSprite>,
+    /// `TaskBand2` (`IMAGE 1015`, 7x 60x40): Taskbar grouped item button states.
+    pub taskbar_group: Vec<RgbaSprite>,
+    /// `ShowDesktop::Button` (`IMAGE 1107`, 3x 17x40): `[Normal, Hot, Pressed]`.
+    pub show_desktop: [Option<RgbaSprite>; 3],
+
+    /// `ExplorerFrame.dll` (`BITMAP 280`, 280x29): Aero Back/Forward navigation strip.
+    pub explorer_nav_strip: Option<RgbaSprite>,
+    /// `ExplorerFrame.dll` (`BITMAP 577, 578, 579, 581`, 54x27): Back/Forward pill states.
+    pub explorer_nav_pills: [Option<RgbaSprite>; 4],
+}
+
+fn crop_states<const N: usize>(atlas: &RgbaSprite, l: u32, t: u32, r: u32, b: u32) -> [Option<RgbaSprite>; N] {
+    let mut out: [Option<RgbaSprite>; N] = std::array::from_fn(|_| None);
+    let Some(w) = r.checked_sub(l) else { return out; };
+    let Some(h) = b.checked_sub(t) else { return out; };
+    let Some(strip) = atlas.crop(l, t, w, h) else { return out; };
+    let frames = strip.split_vertical(N as u32);
+    for (slot, frame) in out.iter_mut().zip(frames.into_iter()) {
+        *slot = Some(frame);
+    }
+    out
+}
+
+fn extract_premul_orb_states(table: &PeResourceTable<'_>, res_id: u32) -> [Option<RgbaSprite>; 3] {
+    let mut out: [Option<RgbaSprite>; 3] = [None, None, None];
+    let Some(mut full) = table.extract_bitmap(&ResourceKey::Id(res_id)) else {
+        return out;
+    };
+    full.unpremultiply_alpha();
+    let frames = full.split_vertical(3);
+    for (slot, frame) in out.iter_mut().zip(frames.into_iter()) {
+        *slot = Some(frame);
+    }
+    out
+}
+
+fn extract_premul_image(table: &PeResourceTable<'_>, img_id: u32) -> Option<RgbaSprite> {
+    let mut sp = table.extract_image_resource("IMAGE", &ResourceKey::Id(img_id))?;
+    sp.unpremultiply_alpha();
+    Some(sp)
+}
+
+/// Extracts `Win7AeroSprites` directly from `rsrc_win7_dir` (normally `~/.cache/vibebox/rsrc/win7/`).
+pub fn load_win7_aero_sprites_from_dir(rsrc_win7_dir: &Path) -> Win7AeroSprites {
+    let mut s = Win7AeroSprites::default();
+
+    // 1. Start Orb from explorer.exe (BITMAP 6801 for 40px bottom taskbar, BITMAP 6805 for middle/side)
+    let explorer_path = rsrc_win7_dir.join("pe").join("explorer.exe");
+    if let Ok(bytes) = fs::read(&explorer_path) {
+        if let Ok(table) = PeResourceTable::parse(&bytes) {
+            s.start_orb = extract_premul_orb_states(&table, win7_metrics::START_ORB_BOTTOM_96DPI);
+            s.start_orb_middle = extract_premul_orb_states(&table, win7_metrics::START_ORB_MIDDLE_96DPI);
+        }
+    }
+
+    // 2. DWMWindow atlas (STREAM 971) and taskbar/ShowDesktop PNGs (IMAGE) from aero.msstyles
+    let msstyles_path = rsrc_win7_dir.join("msstyles").join("aero.msstyles");
+    if let Ok(bytes) = fs::read(&msstyles_path) {
+        if let Ok(table) = PeResourceTable::parse(&bytes) {
+            if let Some(atlas) = table.extract_image_resource(
+                "STREAM",
+                &ResourceKey::Id(win7_metrics::AERO_DWM_ATLAS_STREAM),
+            ) {
+                // Caption button frames (4 states stacked vertically: Normal, Hot, Pressed, Disabled)
+                s.cap_btn_active = crop_states(&atlas, 83, 352, 114, 440);
+                s.cap_btn_inactive = crop_states(&atlas, 83, 176, 114, 264);
+                s.cap_btn_left_active = crop_states(&atlas, 83, 88, 114, 176);
+                s.cap_btn_left_inactive = crop_states(&atlas, 83, 264, 114, 352);
+                s.cap_close_active = crop_states(&atlas, 83, 568, 134, 656);
+                s.cap_close_inactive = crop_states(&atlas, 134, 0, 185, 88);
+                s.cap_lone_close_active = crop_states(&atlas, 83, 656, 134, 744);
+                s.cap_lone_close_inactive = crop_states(&atlas, 83, 480, 133, 568);
+                s.cap_close_glow = atlas.crop(261, 0, 327 - 261, 40);
+                s.cap_btn_glow = atlas.crop(83, 440, 132 - 83, 480 - 440);
+
+                // Caption button glyphs at 96 DPI (4 states: Active, Hot, Pressed, Inactive)
+                s.glyph_close = crop_states(&atlas, 0, 484, 13, 540);
+                s.glyph_help = crop_states(&atlas, 0, 296, 10, 352);
+                s.glyph_max = crop_states(&atlas, 15, 60, 31, 116);
+                s.glyph_min = crop_states(&atlas, 0, 596, 14, 652);
+                s.glyph_restore = crop_states(&atlas, 0, 540, 14, 596);
+
+                // Window frames (2 states: Active, Inactive)
+                s.frame_top = crop_states(&atlas, 36, 162, 57, 216);
+                s.frame_bottom = crop_states(&atlas, 15, 654, 36, 676);
+                s.frame_left = crop_states(&atlas, 0, 358, 11, 364);
+                s.frame_right = crop_states(&atlas, 0, 352, 11, 358);
+                s.frame_shadow_top = crop_states(&atlas, 36, 54, 57, 108);
+                s.frame_shadow_bottom = crop_states(&atlas, 15, 698, 36, 720);
+                s.frame_shadow_left = crop_states(&atlas, 0, 364, 11, 370);
+                s.frame_shadow_right = crop_states(&atlas, 0, 370, 11, 376);
+
+                // Aero Glass reflection, specular sheen, and title text glow
+                s.glass_reflection = atlas.crop(555, 0, 1357 - 555, 604);
+                s.glass_sheen = crop_states(&atlas, 327, 0, 555, 350);
+                s.title_text_glow = atlas.crop(134, 88, 186 - 134, 128 - 88);
+            }
+
+            // Taskbar and Show Desktop sprites from aero.msstyles IMAGE PNGs
+            s.taskbar_bg_bottom = extract_premul_image(&table, win7_metrics::AERO_TASKBAR_BOTTOM_IMG);
+            if let Some(strip) = extract_premul_image(&table, win7_metrics::AERO_TASKBAND_ITEM_IMG) {
+                s.taskbar_item = strip.split_vertical(10);
+            }
+            if let Some(strip) = extract_premul_image(&table, win7_metrics::AERO_TASKBAND_GROUP_IMG) {
+                s.taskbar_group = strip.split_vertical(7);
+            }
+            if let Some(strip) = extract_premul_image(&table, win7_metrics::AERO_SHOW_DESKTOP_IMG) {
+                let frames = strip.split_vertical(3);
+                for (slot, frame) in s.show_desktop.iter_mut().zip(frames.into_iter()) {
+                    *slot = Some(frame);
+                }
+            }
+        }
+    }
+
+    // 3. Explorer navigation pills from ExplorerFrame.dll (straight-alpha 32bpp DIBs)
+    let ef_path = rsrc_win7_dir.join("pe").join("ExplorerFrame.dll");
+    if let Ok(bytes) = fs::read(&ef_path) {
+        if let Ok(table) = PeResourceTable::parse(&bytes) {
+            s.explorer_nav_strip = table.extract_bitmap(&ResourceKey::Id(win7_metrics::EXPLORER_NAV_STRIP_BMP));
+            for (idx, &bmp_id) in win7_metrics::EXPLORER_NAV_PILL_BMPS.iter().enumerate() {
+                s.explorer_nav_pills[idx] = table.extract_bitmap(&ResourceKey::Id(bmp_id));
+            }
+        }
+    }
+
+    s
+}
+
+static WIN7_AERO_CACHE: OnceLock<Arc<Win7AeroSprites>> = OnceLock::new();
+
+/// Loads and caches `Win7AeroSprites` from `~/.cache/vibebox/rsrc/win7/`.
+pub fn load_win7_aero_sprites() -> Arc<Win7AeroSprites> {
+    Arc::clone(WIN7_AERO_CACHE.get_or_init(|| {
+        let dir = rsrc_cache_dir(WindowsEdition::Win7);
+        Arc::new(load_win7_aero_sprites_from_dir(&dir))
+    }))
+}
+
+static WIN11_DWM_ATLAS_CACHE: OnceLock<Option<Arc<RgbaSprite>>> = OnceLock::new();
+
+/// Loads and caches the Windows 11 `aero.msstyles` primary `DWMWindow` PNG atlas (`STREAM 1342`, 601x800)
+/// when `~/.cache/vibebox/rsrc/win11/msstyles/aero.msstyles` is present.
+#[allow(dead_code)]
+pub fn load_win11_dwm_atlas() -> Option<Arc<RgbaSprite>> {
+    WIN11_DWM_ATLAS_CACHE
+        .get_or_init(|| {
+            let path = rsrc_cache_dir(WindowsEdition::Win11)
+                .join("msstyles")
+                .join("aero.msstyles");
+            let bytes = fs::read(&path).ok()?;
+            let table = PeResourceTable::parse(&bytes).ok()?;
+            let atlas = table.extract_image_resource(
+                "STREAM",
+                &ResourceKey::Id(win7_metrics::WIN11_DWM_ATLAS_STREAM),
+            )?;
+            Some(Arc::new(atlas))
+        })
+        .as_ref()
+        .map(Arc::clone)
 }
 
 #[cfg(test)]
@@ -1320,5 +1693,97 @@ mod tests {
         let win7 = WindowsAssetPack::load(WindowsEdition::Win7);
         assert!(win7.aero_start_orb_normal.is_some(), "Win7 should load real Aero Start orb");
         assert!(win7.aero_cap_close.is_some(), "Win7 should load real Aero close button");
+    }
+
+    #[test]
+    fn loads_win7_aero_sprites_from_pe_and_msstyles() {
+        let dir = rsrc_cache_dir(WindowsEdition::Win7);
+        assert!(
+            dir.join("pe").join("explorer.exe").is_file(),
+            "expected cached win7 explorer.exe at {}",
+            dir.display()
+        );
+        assert!(
+            dir.join("msstyles").join("aero.msstyles").is_file(),
+            "expected cached win7 aero.msstyles at {}",
+            dir.display()
+        );
+
+        let aero = load_win7_aero_sprites();
+
+        // Start Orb: 3 states of 54x54 from explorer.exe BITMAP 6801 with real non-zero alpha
+        for (i, state_opt) in aero.start_orb.iter().enumerate() {
+            let orb = state_opt
+                .as_ref()
+                .unwrap_or_else(|| panic!("start_orb[{i}] should be decoded from BITMAP 6801"));
+            assert_eq!((orb.width, orb.height), (54, 54));
+            let nonzero_alpha = orb.pixels.chunks_exact(4).filter(|p| p[3] > 0).count();
+            assert!(nonzero_alpha > 1000, "start_orb[{i}] should have rich non-zero alpha, got {nonzero_alpha}");
+            // Verify unpremultiplied straight alpha produces crisp bright pixels (not dark premultiplied fringe)
+            let bright = orb.pixels.chunks_exact(4).filter(|p| p[3] > 200 && (p[0] > 180 || p[1] > 180 || p[2] > 180)).count();
+            assert!(bright > 100, "start_orb[{i}] should have bright glass highlights");
+        }
+        assert!(aero.start_orb_middle[0].is_some(), "start_orb_middle[0] should decode from BITMAP 6805");
+
+        // Caption button frames from aero.msstyles STREAM 971
+        for i in 0..4 {
+            let cb = aero.cap_btn_active[i].as_ref().expect("cap_btn_active");
+            assert_eq!((cb.width, cb.height), (31, 22));
+            let cl = aero.cap_close_active[i].as_ref().expect("cap_close_active");
+            assert_eq!((cl.width, cl.height), (51, 22));
+            assert!(aero.cap_btn_inactive[i].is_some());
+            assert!(aero.cap_btn_left_active[i].is_some());
+            assert!(aero.cap_close_inactive[i].is_some());
+            assert!(aero.cap_lone_close_active[i].is_some());
+        }
+        assert_eq!(
+            aero.cap_close_glow.as_ref().map(|s| (s.width, s.height)),
+            Some((66, 40))
+        );
+        assert_eq!(
+            aero.cap_btn_glow.as_ref().map(|s| (s.width, s.height)),
+            Some((49, 40))
+        );
+
+        // Caption glyphs at 96 DPI
+        assert_eq!(aero.glyph_close[0].as_ref().map(|s| (s.width, s.height)), Some((13, 14)));
+        assert_eq!(aero.glyph_min[0].as_ref().map(|s| (s.width, s.height)), Some((14, 14)));
+        assert_eq!(aero.glyph_max[0].as_ref().map(|s| (s.width, s.height)), Some((16, 14)));
+        assert_eq!(aero.glyph_restore[0].as_ref().map(|s| (s.width, s.height)), Some((14, 14)));
+        assert_eq!(aero.glyph_help[0].as_ref().map(|s| (s.width, s.height)), Some((10, 14)));
+
+        // Window glass frames & reflection
+        assert_eq!(aero.frame_top[0].as_ref().map(|s| (s.width, s.height)), Some((21, 27)));
+        assert_eq!(aero.frame_bottom[0].as_ref().map(|s| (s.width, s.height)), Some((21, 11)));
+        assert_eq!(aero.frame_left[0].as_ref().map(|s| (s.width, s.height)), Some((11, 3)));
+        assert_eq!(aero.frame_right[0].as_ref().map(|s| (s.width, s.height)), Some((11, 3)));
+        let refl = aero.glass_reflection.as_ref().expect("glass_reflection");
+        assert_eq!((refl.width, refl.height), (802, 604));
+        assert!(refl.pixels.chunks_exact(4).any(|p| p[3] > 0));
+        assert_eq!(aero.glass_sheen[0].as_ref().map(|s| (s.width, s.height)), Some((228, 175)));
+        assert_eq!(aero.title_text_glow.as_ref().map(|s| (s.width, s.height)), Some((52, 40)));
+
+        // Taskbar & Show Desktop PNGs
+        assert_eq!(aero.taskbar_bg_bottom.as_ref().map(|s| (s.width, s.height)), Some((1, 3)));
+        assert_eq!(aero.taskbar_item.len(), 10);
+        assert_eq!((aero.taskbar_item[0].width, aero.taskbar_item[0].height), (60, 40));
+        assert_eq!(aero.taskbar_group.len(), 7);
+        for i in 0..3 {
+            let sd = aero.show_desktop[i].as_ref().expect("show_desktop state");
+            assert_eq!((sd.width, sd.height), (17, 40));
+        }
+
+        // ExplorerFrame.dll navigation pills
+        assert_eq!(aero.explorer_nav_strip.as_ref().map(|s| (s.width, s.height)), Some((280, 29)));
+        for i in 0..4 {
+            let pill = aero.explorer_nav_pills[i].as_ref().expect("explorer_nav_pills");
+            assert_eq!((pill.width, pill.height), (54, 27));
+        }
+
+        // Win11 aero.msstyles atlas if cached
+        if rsrc_cache_dir(WindowsEdition::Win11).join("msstyles").join("aero.msstyles").is_file() {
+            let w11 = load_win11_dwm_atlas().expect("win11 DWM atlas");
+            assert_eq!((w11.width, w11.height), (601, 800));
+        }
     }
 }

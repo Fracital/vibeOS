@@ -125,6 +125,11 @@ import {
 	type NtMsiPackageSource,
 	type NtUtilityContext,
 } from './ntUtilityHost';
+import {
+	createWin32CatalogThumbNode,
+	createWin32LivePreview,
+	type LiveWin32PreviewController,
+} from './win32LivePreview';
 
 export interface BundledWin32AppExtraFile {
 	url: string;
@@ -167,6 +172,7 @@ function resolveWin32IconEra(profile?: Win32CompatProfile): WindowsIconEra {
 
 const MAX_VM_PE_ICON_CACHE = 512;
 const vmPeIconCache = new Map<string, string | null>();
+const extractedAppPeIconCache = new Map<string, string>();
 
 function vmPeIconCacheKey(vmId: string, relPath: string): string {
 	return `${vmId.trim().toLowerCase()}:${normalizeVmRelPath(relPath).toLowerCase()}`;
@@ -1118,6 +1124,86 @@ const WIN32_COMMAND_ALIASES: Readonly<Record<string, string>> = {
 	minecraft: 'game-minecraft-1122',
 };
 
+interface PortableDirectLaunchSpec {
+	appId: string;
+	osId: string;
+	versionId?: string;
+	title: string;
+}
+
+const PORTABLE_DIRECT_LAUNCH_MAP: Readonly<Record<string, PortableDirectLaunchSpec>> = {
+	bowep: { appId: 'bowep', osId: 'win30', versionId: 'win30', title: 'Best of Windows Entertainment Pack' },
+	'microsoft-games': { appId: 'microsoft-games', osId: 'win95', versionId: 'win95', title: 'Microsoft Games' },
+	'msn-gaming-zone': { appId: 'msn-gaming-zone', osId: 'winme', versionId: 'winme', title: 'MSN Gaming Zone' },
+	'dos-games': { appId: 'dos-games', osId: 'msdos', versionId: 'msdos', title: 'DOS Games & Demos' },
+	skifree: { appId: 'skifree', osId: 'win31', versionId: 'win32-freeware', title: 'SkiFree' },
+	hover: { appId: 'hover', osId: 'win95', versionId: 'win95', title: 'Hover!' },
+	cavestory: { appId: 'cavestory', osId: 'win2k', versionId: 'win2k', title: 'Cave Story' },
+	freeciv: { appId: 'freeciv', osId: 'win2k', versionId: 'win2k-2.1.11', title: 'Freeciv' },
+	nethack: { appId: 'nethack', osId: 'win2k', versionId: 'win2k', title: 'NetHack' },
+	'dev-cpp': { appId: 'dev-cpp', osId: 'win2k', versionId: 'win2k', title: 'Dev-C++' },
+	devcpp: { appId: 'dev-cpp', osId: 'win2k', versionId: 'win2k', title: 'Dev-C++' },
+	fasm: { appId: 'fasm', osId: 'win95', versionId: 'win95-17332', title: 'flat assembler (FASM)' },
+	hypertrm: { appId: 'hypertrm', osId: 'win2k', versionId: 'win2k', title: 'HyperTerminal' },
+	'internet-explorer': { appId: 'internet-explorer', osId: 'win2k', versionId: 'win2k', title: 'Internet Explorer' },
+	kmforwin2k: { appId: 'kmforwin2k', osId: 'win2k', versionId: 'win2k', title: 'K-Meleon' },
+	kmeleon: { appId: 'kmforwin2k', osId: 'win2k', versionId: 'win2k', title: 'K-Meleon' },
+	lynx: { appId: 'lynx', osId: 'win2k', versionId: 'win2k', title: 'Lynx Browser' },
+	'outlook-express': { appId: 'outlook-express', osId: 'win2k', versionId: 'win2k', title: 'Outlook Express' },
+	sndrec32: { appId: 'sndrec32', osId: 'win2k', versionId: 'win2k', title: 'Sound Recorder' },
+	'windows-media-player': { appId: 'windows-media-player', osId: 'winxp', versionId: 'winxp', title: 'Windows Media Player' },
+	'movie-maker': { appId: 'movie-maker', osId: 'winxp', versionId: 'winxp', title: 'Windows Movie Maker' },
+	winzip: { appId: 'winzip', osId: 'win2k', versionId: 'win2k', title: 'WinZip' },
+	python: { appId: 'python', osId: 'win2k', versionId: 'win2k', title: 'Python 2.0' },
+	borland: { appId: 'borland', osId: 'win2k', versionId: 'win2k', title: 'Borland Development Suite' },
+	jasspa: { appId: 'jasspa', osId: 'win2k', versionId: 'win2k', title: 'JASSPA MicroEmacs' },
+	'microsoft-office': { appId: 'microsoft-office', osId: 'winme', versionId: 'winme', title: 'Microsoft Office' },
+	cinebench: { appId: 'cinebench', osId: 'win2k', versionId: 'win2k-2000', title: 'Cinebench 2000' },
+	madonion: { appId: 'madonion', osId: 'win2k', versionId: 'win2k', title: 'MadOnion 3DMark' },
+	superpi: { appId: 'superpi', osId: 'win95', versionId: 'win95', title: 'Super PI' },
+	inferno: { appId: 'inferno', osId: 'win2k', versionId: 'win2k', title: 'Inferno OS' },
+	pce: { appId: 'pce', osId: 'win2k', versionId: 'win2k', title: 'PCE Emulator' },
+	picoxt: { appId: 'picoxt', osId: 'win2k', versionId: 'win2k', title: 'PicoXT' },
+	atomicftp: { appId: 'atomicftp', osId: 'win2k', versionId: 'win2k', title: 'AtomicFTP' },
+	atomicweb: { appId: 'atomicweb', osId: 'win2k', versionId: 'win2k', title: 'AtomicWeb' },
+	actor: { appId: 'actor', osId: 'win30', versionId: 'win30', title: 'Actor for Windows' },
+	devstudio: { appId: 'devstudio', osId: 'winme', versionId: 'winme', title: 'Microsoft DevStudio' },
+	vbados: { appId: 'vbados', osId: 'win95', versionId: 'win95', title: 'VBA DOS' },
+	vfp: { appId: 'vfp', osId: 'winnt351', versionId: 'winnt351', title: 'Visual FoxPro' },
+	'frontpage-express': { appId: 'frontpage-express', osId: 'win95', versionId: 'win95', title: 'Microsoft FrontPage Express' },
+	messenger: { appId: 'messenger', osId: 'winme', versionId: 'winme', title: 'MSN Messenger' },
+	'microsoft-chat': { appId: 'microsoft-chat', osId: 'win98', versionId: 'win98', title: 'Microsoft Chat' },
+	netmeeting: { appId: 'netmeeting', osId: 'win2k', versionId: 'win2k', title: 'Microsoft NetMeeting' },
+	'online-services': { appId: 'online-services', osId: 'win98', versionId: 'win98', title: 'Online Services' },
+	websvr: { appId: 'websvr', osId: 'winme', versionId: 'winme', title: 'Personal Web Server' },
+	'windows-mail': { appId: 'windows-mail', osId: 'win7', versionId: 'win7', title: 'Windows Mail' },
+	'windows-messaging': { appId: 'windows-messaging', osId: 'win95', versionId: 'win95', title: 'Windows Messaging' },
+	netshow: { appId: 'netshow', osId: 'win95', versionId: 'win95', title: 'Microsoft NetShow' },
+	real: { appId: 'real', osId: 'win95', versionId: 'win95', title: 'RealPlayer' },
+	'windows-photo-viewer': { appId: 'windows-photo-viewer', osId: 'win7', versionId: 'win7', title: 'Windows Photo Viewer' },
+	hashtab: { appId: 'hashtab', osId: 'win7', versionId: 'win7', title: 'HashTab Shell Extension' },
+	hpsw: { appId: 'hpsw', osId: 'win2k', versionId: 'win2k', title: 'HP Software' },
+	'windows-sidebar': { appId: 'windows-sidebar', osId: 'win7', versionId: 'win7', title: 'Windows Sidebar' },
+	plus: { appId: 'plus', osId: 'win98', versionId: 'win98', title: 'Microsoft Plus!' },
+	'dos-shell': { appId: 'dos-shell', osId: 'msdos', versionId: 'msdos', title: 'COMMAND.COM (DOS Shell)' },
+	blender: { appId: 'blender', osId: 'win2k', versionId: 'win2k-2.04', title: 'Blender 2.04' },
+	blender160: { appId: 'blender', osId: 'win2k', versionId: 'win2k-1.60', title: 'Blender 1.60' },
+	gimp: { appId: 'gimp', osId: 'win2k', versionId: 'win2k-2.0', title: 'GIMP 2.0' },
+	audacity: { appId: 'audacity', osId: 'win2k', versionId: 'win2k', title: 'Audacity' },
+	vlc: { appId: 'vlc', osId: 'win2k', versionId: 'win2k', title: 'VLC Media Player' },
+	winamp: { appId: 'winamp', osId: 'win2k', versionId: 'win2k', title: 'Winamp' },
+	notepadpp: { appId: 'notepadpp', osId: 'win2k', versionId: 'win2k', title: 'Notepad++' },
+	inkscape: { appId: 'inkscape', osId: 'win2k', versionId: 'win2k', title: 'Inkscape' },
+	povray: { appId: 'povray', osId: 'win95', versionId: 'win95-3.5', title: 'POV-Ray 3.5' },
+	winrar: { appId: 'winrar', osId: 'win7', versionId: 'win7', title: 'WinRAR' },
+	everything: { appId: 'everything', osId: 'win7', versionId: 'win7', title: 'Everything Search' },
+	foxit: { appId: 'foxit', osId: 'win7', versionId: 'win7', title: 'Foxit Reader' },
+	idafree: { appId: 'idafree', osId: 'win2k', versionId: 'win2k', title: 'IDA Free' },
+	milkytracker: { appId: 'milkytracker', osId: 'win2k', versionId: 'win2k', title: 'MilkyTracker' },
+	xaos: { appId: 'xaos', osId: 'win2k', versionId: 'win2k-3.1', title: 'XaoS' },
+	retrozilla: { appId: 'retrozilla', osId: 'win2k', versionId: 'win2k', title: 'RetroZilla' },
+};
+
 const RUN_DIALOG_SUGGESTIONS: readonly string[] = [
 	'notepad',
 	'calc',
@@ -1269,9 +1355,11 @@ export function launchWin32Command(
 	const base = rawBase.replace(/\.exe$/i, '');
 
 	if (base === 'catalog') {
+		const initialFolder = args.join(' ').trim() || undefined;
 		openPortableAppCatalog(api, {
 			compatProfile: effectiveProfile,
 			preferredOsId: effectiveProfile,
+			initialFolder,
 		});
 		return true;
 	}
@@ -1288,6 +1376,14 @@ export function launchWin32Command(
 		// a folder request opens that folder of the profile's prefix
 		const profile = effectiveProfile ?? 'winxp';
 		const folder = explorerFolderArgument(joinedArgs);
+		if (folder && /(?:^|[\\/])(?:microsoft games|games)[\\/]*$/i.test(folder.trim())) {
+			openPortableAppCatalog(api, {
+				compatProfile: profile,
+				preferredOsId: profile,
+				initialFolder: 'Games',
+			});
+			return true;
+		}
 		if (folder === null && activeWin32SessionDesktopApi === undefined) {
 			openRealExplorerDesktop(api, profile, getWindowsEraIcon(resolveWin32IconEra(profile), 'computer'));
 			return true;
@@ -1337,6 +1433,17 @@ export function launchWin32Command(
 	}
 
 	if (openVibeosApp(base, args)) {
+		return true;
+	}
+	const portableSpec = PORTABLE_DIRECT_LAUNCH_MAP[base] ?? PORTABLE_DIRECT_LAUNCH_MAP[rawBase];
+	if (portableSpec) {
+		openPortableVapp(api, portableSpec.appId, {
+			osId: portableSpec.osId,
+			versionId: portableSpec.versionId,
+			compatProfile: effectiveProfile,
+			title: portableSpec.title,
+			args,
+		});
 		return true;
 	}
 	return false;
@@ -3373,11 +3480,6 @@ export function prefetchAppRuntimeBundle(
 				if (snapUrl) {
 					subTasks.push(fetchWarmAppSnapshotCached(entry.appId, snapUrl));
 				}
-				if (entry.previewUrl && typeof Image !== 'undefined') {
-					const img = new Image();
-					img.decoding = 'async';
-					img.src = entry.previewUrl;
-				}
 				return Promise.allSettled(subTasks);
 			}),
 		];
@@ -3480,29 +3582,6 @@ const APP_PREVIEW_ID_ALIASES: Readonly<Record<string, string>> = {
 	fileman: 'winfile',
 };
 
-interface AppPreviewDomControl {
-	cls: string;
-	text: string;
-	x: number;
-	y: number;
-	w: number;
-	h: number;
-}
-
-interface AppPreviewDomSnapshot {
-	menuItems?: string[];
-	statusText?: string;
-	consoleLines?: string[];
-	clientW?: number;
-	clientH?: number;
-	hasPaintedSurface?: boolean;
-	controls?: AppPreviewDomControl[];
-}
-
-type AppPreviewCatalogEntryWithDom = AppPreviewCatalogEntry & {
-	domPreview?: AppPreviewDomSnapshot;
-};
-
 function normalizePreviewLookupKeys(raw: string): string[] {
 	const clean = raw.trim().toLowerCase();
 	if (!clean) return [];
@@ -3594,215 +3673,7 @@ function resolvePreviewWindowMeta(
 	};
 }
 
-interface Win32LaunchPreviewLayer {
-	element: HTMLDivElement;
-	dismiss: () => void;
-	isDismissed: () => boolean;
-}
-
-function getWin32PreviewDpr(): number {
-	if (typeof window === 'undefined' || !Number.isFinite(window.devicePixelRatio)) {
-		return 1;
-	}
-	return Math.min(Math.max(window.devicePixelRatio, 1), 3);
-}
-
-// Iterative 2x mip downscaling prevents single-pass aliasing from dropping thin 1px
-// strokes of 8pt/9pt Win32 UI fonts inside scaled preview windows and catalog cards.
-function drawWin32PreviewMipDownscaled(
-	targetCtx: CanvasRenderingContext2D,
-	source: CanvasImageSource,
-	sx: number,
-	sy: number,
-	sw: number,
-	sh: number,
-	destW: number,
-	destH: number,
-): void {
-	targetCtx.imageSmoothingEnabled = true;
-	targetCtx.imageSmoothingQuality = 'high';
-
-	if (sw <= destW * 2 && sh <= destH * 2) {
-		targetCtx.drawImage(source, sx, sy, sw, sh, 0, 0, destW, destH);
-		return;
-	}
-
-	let curSrc: CanvasImageSource = source;
-	let curSx = sx;
-	let curSy = sy;
-	let curW = sw;
-	let curH = sh;
-
-	while (curW > destW * 2 || curH > destH * 2) {
-		const nextW = curW > destW * 2 ? Math.max(destW, Math.ceil(curW / 2)) : curW;
-		const nextH = curH > destH * 2 ? Math.max(destH, Math.ceil(curH / 2)) : curH;
-		const stepCanvas = document.createElement('canvas');
-		stepCanvas.width = nextW;
-		stepCanvas.height = nextH;
-		const stepCtx = stepCanvas.getContext('2d');
-		if (!stepCtx) break;
-		stepCtx.imageSmoothingEnabled = true;
-		stepCtx.imageSmoothingQuality = 'high';
-		stepCtx.drawImage(curSrc, curSx, curSy, curW, curH, 0, 0, nextW, nextH);
-		curSrc = stepCanvas;
-		curSx = 0;
-		curSy = 0;
-		curW = nextW;
-		curH = nextH;
-	}
-
-	targetCtx.drawImage(curSrc, curSx, curSy, curW, curH, 0, 0, destW, destH);
-}
-
-function buildStaticDomPreviewNode(
-	domPreview: AppPreviewDomSnapshot,
-	profile?: Win32CompatProfile,
-): HTMLDivElement | null {
-	const hasConsole = Array.isArray(domPreview.consoleLines) && domPreview.consoleLines.length > 0;
-	const hasMenu = Array.isArray(domPreview.menuItems) && domPreview.menuItems.length > 0;
-	const hasControls = Array.isArray(domPreview.controls) && domPreview.controls.length > 0;
-	if (!hasConsole && !hasMenu && !hasControls) return null;
-
-	const wrap = document.createElement('div');
-	wrap.className = 'vo-win32-dom-preview';
-	wrap.style.position = 'absolute';
-	wrap.style.inset = '0';
-	wrap.style.display = 'flex';
-	wrap.style.flexDirection = 'column';
-	wrap.style.overflow = 'hidden';
-	wrap.style.pointerEvents = 'none';
-	wrap.style.userSelect = 'none';
-	wrap.style.fontFamily = isModernWin32CompatProfile(profile)
-		? '"Segoe UI", "Tahoma", "Open Sans", sans-serif'
-		: '"Tahoma", "Open Sans", "MS Sans Serif", sans-serif';
-	wrap.style.fontSize = '11px';
-	wrap.style.textRendering = 'optimizeLegibility';
-
-	if (hasConsole) {
-		wrap.style.background = '#000000';
-		wrap.style.color = '#c0c0c0';
-		wrap.style.fontFamily = '"Lucida Console", "Consolas", monospace';
-		wrap.style.fontSize = '12px';
-		wrap.style.lineHeight = '1.35';
-		wrap.style.padding = '6px 8px';
-		const pre = document.createElement('pre');
-		pre.style.margin = '0';
-		pre.style.whiteSpace = 'pre-wrap';
-		pre.style.fontFamily = 'inherit';
-		pre.textContent = domPreview.consoleLines!.slice(0, 30).join('\n');
-		wrap.appendChild(pre);
-		return wrap;
-	}
-
-	const surfaceBg = win32SurfaceBgForProfile(profile);
-	// For GDI-painted apps, only overlay a crisp menu bar if present so the PNG bitmap shows through.
-	if (domPreview.hasPaintedSurface) {
-		if (!hasMenu) return null;
-		wrap.style.background = 'transparent';
-	} else {
-		wrap.style.background = surfaceBg;
-	}
-
-	if (hasMenu) {
-		const menubar = document.createElement('div');
-		menubar.style.display = 'flex';
-		menubar.style.alignItems = 'center';
-		menubar.style.gap = '2px';
-		menubar.style.height = '20px';
-		menubar.style.padding = '0 4px';
-		menubar.style.background = surfaceBg;
-		menubar.style.borderBottom = '1px solid #aca899';
-		menubar.style.flexShrink = '0';
-		menubar.style.color = '#000000';
-		for (const label of domPreview.menuItems!.slice(0, 12)) {
-			const item = document.createElement('span');
-			item.style.padding = '1px 6px';
-			item.style.whiteSpace = 'nowrap';
-			item.textContent = label;
-			menubar.appendChild(item);
-		}
-		wrap.appendChild(menubar);
-	}
-
-	if (!domPreview.hasPaintedSurface) {
-		const client = document.createElement('div');
-		client.style.position = 'relative';
-		client.style.flex = '1';
-		client.style.overflow = 'hidden';
-		const refW = Math.max(1, domPreview.clientW ?? 0);
-		const refH = Math.max(1, domPreview.clientH ?? 0);
-		const controls = domPreview.controls ?? [];
-		if (controls.length === 1 && /edit|richedit/i.test(controls[0].cls)) {
-			client.style.background = '#ffffff';
-			client.style.borderTop = '1px solid #808080';
-			client.style.borderLeft = '1px solid #808080';
-		} else if (controls.length > 0 && refW > 32 && refH > 32) {
-			for (const ctrl of controls.slice(0, 64)) {
-				const el = document.createElement('div');
-				el.style.position = 'absolute';
-				el.style.left = `${(ctrl.x / refW) * 100}%`;
-				el.style.top = `${(ctrl.y / refH) * 100}%`;
-				el.style.width = `${(ctrl.w / refW) * 100}%`;
-				el.style.height = `${(ctrl.h / refH) * 100}%`;
-				el.style.boxSizing = 'border-box';
-				el.style.overflow = 'hidden';
-				el.style.whiteSpace = 'nowrap';
-				el.style.textOverflow = 'ellipsis';
-				el.style.color = '#000000';
-
-				const cls = ctrl.cls.toLowerCase();
-				if (cls === 'button') {
-					el.style.background = surfaceBg;
-					el.style.borderTop = '1px solid #ffffff';
-					el.style.borderLeft = '1px solid #ffffff';
-					el.style.borderRight = '1px solid #404040';
-					el.style.borderBottom = '1px solid #404040';
-					el.style.display = 'flex';
-					el.style.alignItems = 'center';
-					el.style.justifyContent = 'center';
-					el.style.padding = '0 2px';
-					el.textContent = ctrl.text;
-				} else if (cls.includes('edit') || cls.includes('listview') || cls.includes('treeview') || cls.includes('listbox') || cls.includes('combobox')) {
-					el.style.background = '#ffffff';
-					el.style.borderTop = '1px solid #808080';
-					el.style.borderLeft = '1px solid #808080';
-					el.style.borderRight = '1px solid #ffffff';
-					el.style.borderBottom = '1px solid #ffffff';
-					el.style.padding = '1px 3px';
-					el.textContent = ctrl.text;
-				} else if (cls === 'static') {
-					el.style.padding = '1px 2px';
-					el.textContent = ctrl.text;
-				} else if (cls.includes('tabcontrol')) {
-					el.style.background = surfaceBg;
-					el.style.border = '1px solid #808080';
-				} else {
-					el.style.border = '1px solid rgba(128,128,128,0.35)';
-					el.textContent = ctrl.text;
-				}
-				client.appendChild(el);
-			}
-		} else {
-			client.style.background = '#ffffff';
-		}
-		wrap.appendChild(client);
-
-		if (domPreview.statusText) {
-			const statusBar = document.createElement('div');
-			statusBar.style.height = '18px';
-			statusBar.style.lineHeight = '18px';
-			statusBar.style.padding = '0 6px';
-			statusBar.style.background = surfaceBg;
-			statusBar.style.borderTop = '1px solid #808080';
-			statusBar.style.color = '#000000';
-			statusBar.style.flexShrink = '0';
-			statusBar.textContent = domPreview.statusText;
-			wrap.appendChild(statusBar);
-		}
-	}
-
-	return wrap;
-}
+type Win32LaunchPreviewLayer = LiveWin32PreviewController;
 
 function createWin32LaunchPreviewLayer(options: {
 	win: DesktopWindow;
@@ -3812,131 +3683,26 @@ function createWin32LaunchPreviewLayer(options: {
 	fallbackTitle: string;
 	onLateTitle?: (title: string) => void;
 }): Win32LaunchPreviewLayer {
-	const { win, profile, lookupCandidates, fallbackTitle, onLateTitle } = options;
-	const layer = document.createElement('div');
-	layer.className = 'vo-win32-launch-preview';
-	layer.style.position = 'absolute';
-	layer.style.inset = '0';
-	layer.style.overflow = 'hidden';
-	layer.style.background = win32SurfaceBgForProfile(profile);
-	layer.style.zIndex = '20';
-	layer.style.pointerEvents = 'none';
-	layer.style.userSelect = 'none';
+	const live = createWin32LivePreview({
+		win: options.win,
+		profile: options.profile,
+		preview: options.preview,
+		lookupCandidates: options.lookupCandidates,
+		fallbackTitle: options.fallbackTitle,
+		onLateTitle: options.onLateTitle,
+	});
 
-	let dismissed = false;
-	let appliedPreviewUrl = '';
-	let resizeObserver: ResizeObserver | null = null;
-
-	const mountPreviewEntry = (entry: AppPreviewCatalogEntry, isLate: boolean): void => {
-		if (dismissed || !entry.previewUrl || appliedPreviewUrl === entry.previewUrl) return;
-		appliedPreviewUrl = entry.previewUrl;
-
-		if (isLate) {
-			const nextTitle = pickPreviewTitle(entry, fallbackTitle);
-			if (nextTitle) {
-				win.setTitle(nextTitle);
-				onLateTitle?.(nextTitle);
-			}
-			if (typeof entry.width === 'number' && entry.width >= 64 && typeof entry.height === 'number' && entry.height >= 48) {
-				win.setSize(Math.round(entry.width), Math.round(entry.height));
-			}
-		}
-
-		const canvas = document.createElement('canvas');
-		canvas.style.position = 'absolute';
-		canvas.style.inset = '0';
-		canvas.style.width = '100%';
-		canvas.style.height = '100%';
-		canvas.style.display = 'none';
-		canvas.style.imageRendering = 'auto';
-		canvas.style.pointerEvents = 'none';
-		canvas.style.userSelect = 'none';
-		canvas.setAttribute('aria-hidden', 'true');
-
-		const img = new Image();
-		img.decoding = 'sync';
-
-		const drawLaunchPreview = (): void => {
-			if (dismissed || !canvas.isConnected || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
-			const nw = img.naturalWidth;
-			const nh = img.naturalHeight;
-			// Captured PNGs include a 3px bevel border on each side and a 21px classic
-			// titlebar (24px top total). Crop them out so the real menu bar and GDI
-			// client area fill the host window 1:1 with no double titlebar.
-			const sx = nw > 12 && nh > 32 ? 3 : 0;
-			const sy = nw > 12 && nh > 32 ? 24 : 0;
-			const sw = nw > 12 && nh > 32 ? nw - 6 : nw;
-			const sh = nw > 12 && nh > 32 ? nh - 27 : nh;
-
-			const rect = layer.getBoundingClientRect();
-			const cssW = rect.width > 1 ? rect.width : sw;
-			const cssH = rect.height > 1 ? rect.height : sh;
-			const dpr = getWin32PreviewDpr();
-			const backingW = Math.max(1, Math.round(cssW * dpr));
-			const backingH = Math.max(1, Math.round(cssH * dpr));
-			if (canvas.width !== backingW) canvas.width = backingW;
-			if (canvas.height !== backingH) canvas.height = backingH;
-			const ctx = canvas.getContext('2d');
-			if (!ctx) return;
-			ctx.clearRect(0, 0, backingW, backingH);
-			drawWin32PreviewMipDownscaled(ctx, img, sx, sy, sw, sh, backingW, backingH);
-			canvas.style.display = 'block';
-		};
-
-		img.onload = () => {
-			if (dismissed) return;
-			drawLaunchPreview();
-			if (typeof ResizeObserver !== 'undefined') {
-				resizeObserver?.disconnect();
-				resizeObserver = new ResizeObserver(() => {
-					drawLaunchPreview();
-				});
-				resizeObserver.observe(layer);
-			}
-		};
-		img.onerror = () => {
-			canvas.style.display = 'none';
-		};
-		img.src = entry.previewUrl;
-
-		const domPreview = (entry as AppPreviewCatalogEntryWithDom).domPreview;
-		const domNode = domPreview ? buildStaticDomPreviewNode(domPreview, profile) : null;
-		if (domNode) {
-			layer.replaceChildren(canvas, domNode);
-		} else {
-			layer.replaceChildren(canvas);
-		}
-	};
-
-	if (options.preview) {
-		mountPreviewEntry(options.preview, false);
-	} else if (!cachedAppPreviewCatalog && lookupCandidates.length > 0) {
+	if (!options.preview && !cachedAppPreviewCatalog && options.lookupCandidates.length > 0) {
 		void ensureAppPreviewCatalogWarmed().then((cat) => {
-			if (dismissed || !cat) return;
-			const lateEntry = lookupAppPreviewEntryFromCatalog(cat, lookupCandidates);
+			if (live.isDismissed() || !cat) return;
+			const lateEntry = lookupAppPreviewEntryFromCatalog(cat, options.lookupCandidates);
 			if (lateEntry) {
-				mountPreviewEntry(lateEntry, true);
+				live.hydrateFromCatalogEntry(lateEntry, true);
 			}
 		});
 	}
 
-	const dismiss = (): void => {
-		if (dismissed) return;
-		dismissed = true;
-		if (resizeObserver) {
-			resizeObserver.disconnect();
-			resizeObserver = null;
-		}
-		if (layer.parentNode) {
-			layer.remove();
-		}
-	};
-
-	return {
-		element: layer,
-		dismiss,
-		isDismissed: () => dismissed,
-	};
+	return live;
 }
 
 interface Win32WorkerSessionContext {
@@ -3966,6 +3732,7 @@ interface Win32WorkerSessionContext {
 	isDisposed(): boolean;
 	pushTree(tree: Win32WindowTreeSnapshot): void;
 	dismissPreview(): void;
+	previewLayer?: LiveWin32PreviewController;
 	closeImmediately(): void;
 	showError(heading: string, err: unknown): void;
 }
@@ -4048,7 +3815,9 @@ function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => 
 					return;
 				case 'framebuffer':
 					renderer.updateFramebuffer(msg.hwnd, msg.width, msg.height, msg.rgba);
-					ctx.dismissPreview();
+					if (!ctx.previewLayer || ctx.previewLayer.shouldDismissOnFramebuffer(msg.hwnd, msg.width, msg.height, msg.rgba)) {
+						ctx.dismissPreview();
+					}
 					return;
 				case 'audio':
 					renderer.playAudioPcm(msg.sampleRate, msg.channels, msg.format, msg.pcm);
@@ -4078,7 +3847,9 @@ function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => 
 					handleExit(msg.result.exitCode, msg.result.stderr, msg.result.stdout, msg.result.instructions);
 					return;
 				case 'loaded':
-					if (msg.restoredFromSnapshot) ctx.dismissPreview();
+					if (msg.restoredFromSnapshot && (!ctx.previewLayer || ctx.previewLayer.archetype !== 'notepadpp')) {
+						ctx.dismissPreview();
+					}
 					return;
 				case 'error':
 					ctx.showError(
@@ -4452,7 +4223,7 @@ export function openEmulatedWin2kApp(
 							`Binary "${exeBasename}" was not found in the ${targetProfile} or fallback (${fallbackProfiles.join(', ')}) Brotli software catalog.`,
 						);
 					}
-					if (!spec.icon && !disposed) {
+					if (!disposed) {
 						const extractedIcon = extractPePrimaryIconDataUrl(resolvedExeBytes, { size: 32 });
 						if (extractedIcon) {
 							currentIcon = extractedIcon;
@@ -4535,6 +4306,7 @@ export function openEmulatedWin2kApp(
 							isDisposed: () => disposed,
 							pushTree: (tree) => treeSink.push(tree),
 							dismissPreview: () => previewLayer.dismiss(),
+							previewLayer,
 							closeImmediately,
 							showError,
 						});
@@ -4566,7 +4338,9 @@ export function openEmulatedWin2kApp(
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
-								previewLayer.dismiss();
+								if (previewLayer.shouldDismissOnFramebuffer(hwnd, width, height, rgba)) {
+									previewLayer.dismiss();
+								}
 							},
 							onMessageBox: (event) => {
 								if (!disposed) {
@@ -5027,12 +4801,10 @@ export function openBundledWin32App(
 					if (disposed || !renderer) return;
 					const exeBytes = catalogExeBytes ?? (await fetchStaticAsset(spec.exeUrl));
 					if (disposed || !renderer) return;
-					if (!spec.icon) {
-						const extractedIcon = extractPePrimaryIconDataUrl(exeBytes, { size: 32 });
-						if (extractedIcon) {
-							currentIcon = extractedIcon;
-							win.setIcon(extractedIcon);
-						}
+					const extractedIcon = extractPePrimaryIconDataUrl(exeBytes, { size: 32 });
+					if (extractedIcon) {
+						currentIcon = extractedIcon;
+						win.setIcon(extractedIcon);
 					}
 
 					const files: Record<string, Uint8Array> = { [exeBasename]: exeBytes };
@@ -5094,7 +4866,9 @@ export function openBundledWin32App(
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
-								previewLayer.dismiss();
+								if (previewLayer.shouldDismissOnFramebuffer(hwnd, width, height, rgba)) {
+									previewLayer.dismiss();
+								}
 							},
 							onMessageBox: (event) => {
 								if (!disposed) {
@@ -5501,7 +5275,9 @@ export function openSupermiumWin32App(
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
-								previewLayer.dismiss();
+								if (previewLayer.shouldDismissOnFramebuffer(hwnd, width, height, rgba)) {
+									previewLayer.dismiss();
+								}
 							},
 							onMessageBox: (event) => {
 								if (!disposed) {
@@ -6214,7 +5990,9 @@ export function openWin32ExeFromVmDisk(
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
-								previewLayer.dismiss();
+								if (previewLayer.shouldDismissOnFramebuffer(hwnd, width, height, rgba)) {
+									previewLayer.dismiss();
+								}
 							},
 							onMessageBox: (event) => {
 								if (!disposed) {
@@ -7321,18 +7099,116 @@ interface RealProgmanDesktopConfig {
 	groups: readonly ProgmanGroupDef[];
 }
 
+interface UnifiedMasterShortcutSpec {
+	label: string;
+	command: string;
+	iconRole: WindowsEraIconRole;
+	portableAppId?: string;
+	portableOsId?: string;
+	portableVersionId?: string;
+}
+
+const UNIFIED_MASTER_GAMES: readonly UnifiedMasterShortcutSpec[] = [
+	{ label: 'Solitaire', command: 'sol.exe', iconRole: 'solitaire' },
+	{ label: 'Minesweeper', command: 'winmine.exe', iconRole: 'minesweeper' },
+	{ label: 'FreeCell', command: 'freecell.exe', iconRole: 'solitaire' },
+	{ label: 'Hearts', command: 'mshearts.exe', iconRole: 'hearts' },
+	{ label: 'Spider Solitaire', command: 'spider.exe', iconRole: 'solitaire' },
+	{ label: '3D Pinball Space Cadet', command: 'pinball.exe', iconRole: 'games' },
+	{ label: 'SkiFree', command: 'skifree', iconRole: 'skifree', portableAppId: 'skifree', portableOsId: 'win31', portableVersionId: 'win32-freeware' },
+	{ label: 'Hover!', command: 'hover', iconRole: 'games', portableAppId: 'hover', portableOsId: 'win95', portableVersionId: 'win95' },
+	{ label: 'Doom', command: 'doom.exe', iconRole: 'games' },
+	{ label: 'Cave Story', command: 'cavestory', iconRole: 'games', portableAppId: 'cavestory', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Freeciv', command: 'freeciv', iconRole: 'games', portableAppId: 'freeciv', portableOsId: 'win2k', portableVersionId: 'win2k-2.1.11' },
+	{ label: 'NetHack', command: 'nethack', iconRole: 'games', portableAppId: 'nethack', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Entertainment Pack', command: 'bowep', iconRole: 'games', portableAppId: 'bowep', portableOsId: 'win30', portableVersionId: 'win30' },
+	{ label: 'Microsoft Games', command: 'microsoft-games', iconRole: 'games', portableAppId: 'microsoft-games', portableOsId: 'win95', portableVersionId: 'win95' },
+	{ label: 'MSN Gaming Zone', command: 'msn-gaming-zone', iconRole: 'games', portableAppId: 'msn-gaming-zone', portableOsId: 'winme', portableVersionId: 'winme' },
+	{ label: 'DOS Games & Demos', command: 'dos-games', iconRole: 'games', portableAppId: 'dos-games', portableOsId: 'msdos', portableVersionId: 'msdos' },
+	{ label: 'Minecraft 1.12.2', command: 'minecraft', iconRole: 'games' },
+];
+
+const UNIFIED_MASTER_ACCESSORIES: readonly UnifiedMasterShortcutSpec[] = [
+	{ label: 'Notepad', command: 'notepad.exe', iconRole: 'notepad' },
+	{ label: 'Notepad++', command: 'notepadpp', iconRole: 'notepad', portableAppId: 'notepadpp', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'WordPad', command: 'wordpad.exe', iconRole: 'write' },
+	{ label: 'Paint', command: 'mspaint.exe', iconRole: 'paint' },
+	{ label: 'Calculator', command: 'calc.exe', iconRole: 'calc' },
+	{ label: 'Character Map', command: 'charmap.exe', iconRole: 'charmap' },
+	{ label: 'Media Player', command: 'mplay32.exe', iconRole: 'media' },
+	{ label: 'Windows Media Player', command: 'windows-media-player', iconRole: 'media', portableAppId: 'windows-media-player', portableOsId: 'winxp', portableVersionId: 'winxp' },
+	{ label: 'Windows Movie Maker', command: 'movie-maker', iconRole: 'media', portableAppId: 'movie-maker', portableOsId: 'winxp', portableVersionId: 'winxp' },
+	{ label: 'Sound Recorder', command: 'sndrec32', iconRole: 'volume', portableAppId: 'sndrec32', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Volume Control', command: 'sndvol32.exe', iconRole: 'volume' },
+	{ label: 'Snipping Tool', command: 'snippingtool.exe', iconRole: 'paint' },
+	{ label: 'On-Screen Keyboard', command: 'osk.exe', iconRole: 'accessories' },
+	{ label: 'HyperTerminal', command: 'hypertrm', iconRole: 'terminal', portableAppId: 'hypertrm', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Command Prompt', command: 'cmd.exe', iconRole: 'terminal' },
+];
+
+const UNIFIED_MASTER_APPS: readonly UnifiedMasterShortcutSpec[] = [
+	{ label: 'Internet Explorer', command: 'internet-explorer', iconRole: 'browser', portableAppId: 'internet-explorer', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'RetroZilla', command: 'retrozilla', iconRole: 'browser', portableAppId: 'retrozilla', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'K-Meleon', command: 'kmforwin2k', iconRole: 'browser', portableAppId: 'kmforwin2k', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Lynx Browser', command: 'lynx', iconRole: 'browser', portableAppId: 'lynx', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Outlook Express', command: 'outlook-express', iconRole: 'browser', portableAppId: 'outlook-express', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Notepad++', command: 'notepadpp', iconRole: 'notepad', portableAppId: 'notepadpp', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'GIMP 2.0', command: 'gimp', iconRole: 'paint', portableAppId: 'gimp', portableOsId: 'win2k', portableVersionId: 'win2k-2.0' },
+	{ label: 'Inkscape', command: 'inkscape', iconRole: 'paint', portableAppId: 'inkscape', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'XaoS', command: 'xaos', iconRole: 'paint', portableAppId: 'xaos', portableOsId: 'win2k', portableVersionId: 'win2k-3.1' },
+	{ label: 'Blender 2.04', command: 'blender', iconRole: 'paint', portableAppId: 'blender', portableOsId: 'win2k', portableVersionId: 'win2k-2.04' },
+	{ label: 'Blender 1.60', command: 'blender160', iconRole: 'paint', portableAppId: 'blender', portableOsId: 'win2k', portableVersionId: 'win2k-1.60' },
+	{ label: 'POV-Ray 3.5', command: 'povray', iconRole: 'paint', portableAppId: 'povray', portableOsId: 'win95', portableVersionId: 'win95-3.5' },
+	{ label: 'Audacity', command: 'audacity', iconRole: 'media', portableAppId: 'audacity', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'VLC Media Player', command: 'vlc', iconRole: 'media', portableAppId: 'vlc', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Winamp', command: 'winamp', iconRole: 'media', portableAppId: 'winamp', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'MilkyTracker', command: 'milkytracker', iconRole: 'media', portableAppId: 'milkytracker', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Windows Movie Maker', command: 'movie-maker', iconRole: 'media', portableAppId: 'movie-maker', portableOsId: 'winxp', portableVersionId: 'winxp' },
+	{ label: 'Windows Media Player', command: 'windows-media-player', iconRole: 'media', portableAppId: 'windows-media-player', portableOsId: 'winxp', portableVersionId: 'winxp' },
+	{ label: 'Dev-C++', command: 'dev-cpp', iconRole: 'executable', portableAppId: 'dev-cpp', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'FASM', command: 'fasm', iconRole: 'executable', portableAppId: 'fasm', portableOsId: 'win95', portableVersionId: 'win95-17332' },
+	{ label: 'IDA Free', command: 'idafree', iconRole: 'executable', portableAppId: 'idafree', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Python 2.0', command: 'python', iconRole: 'executable', portableAppId: 'python', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Borland Dev Suite', command: 'borland', iconRole: 'executable', portableAppId: 'borland', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'JASSPA MicroEmacs', command: 'jasspa', iconRole: 'notepad', portableAppId: 'jasspa', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Foxit Reader', command: 'foxit', iconRole: 'write', portableAppId: 'foxit', portableOsId: 'win7', portableVersionId: 'win7' },
+	{ label: 'Microsoft Office', command: 'microsoft-office', iconRole: 'write', portableAppId: 'microsoft-office', portableOsId: 'winme', portableVersionId: 'winme' },
+	{ label: 'WinRAR', command: 'winrar', iconRole: 'file-manager', portableAppId: 'winrar', portableOsId: 'win7', portableVersionId: 'win7' },
+	{ label: 'WinZip', command: 'winzip', iconRole: 'file-manager', portableAppId: 'winzip', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Everything Search', command: 'everything', iconRole: 'file-manager', portableAppId: 'everything', portableOsId: 'win7', portableVersionId: 'win7' },
+	{ label: 'HyperTerminal', command: 'hypertrm', iconRole: 'terminal', portableAppId: 'hypertrm', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Cinebench 2000', command: 'cinebench', iconRole: 'system-tools', portableAppId: 'cinebench', portableOsId: 'win2k', portableVersionId: 'win2k-2000' },
+	{ label: 'MadOnion 3DMark', command: 'madonion', iconRole: 'system-tools', portableAppId: 'madonion', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Super PI', command: 'superpi', iconRole: 'system-tools', portableAppId: 'superpi', portableOsId: 'win95', portableVersionId: 'win95' },
+	{ label: 'PCE Emulator', command: 'pce', iconRole: 'computer', portableAppId: 'pce', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'PicoXT', command: 'picoxt', iconRole: 'computer', portableAppId: 'picoxt', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'Inferno OS', command: 'inferno', iconRole: 'computer', portableAppId: 'inferno', portableOsId: 'win2k', portableVersionId: 'win2k' },
+	{ label: 'COMMAND.COM', command: 'dos-shell', iconRole: 'terminal', portableAppId: 'dos-shell', portableOsId: 'msdos', portableVersionId: 'msdos' },
+];
+
 function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): readonly ProgmanGroupDef[] {
 	const isNt = edition === 'winnt31' || edition === 'winnt351';
 	const w31 = (role: WindowsEraIconRole): string => getWindowsEraIcon('win31', role);
+	const normalizeCmdKey = (item: ProgmanAppItem): string =>
+		`${item.command.trim().toLowerCase().replace(/\.exe$/i, '')}::${item.portableVersionId ?? ''}`;
 	const appendUnique = (target: ProgmanAppItem[], items: readonly ProgmanAppItem[]): void => {
-		const seen = new Set(target.map((it) => it.command.toLowerCase()));
+		const seen = new Set(target.map(normalizeCmdKey));
 		for (const item of items) {
-			const key = item.command.toLowerCase();
+			const key = normalizeCmdKey(item);
 			if (seen.has(key)) continue;
 			seen.add(key);
 			target.push(item);
 		}
 	};
+	const toProgmanItems = (specs: readonly UnifiedMasterShortcutSpec[]): ProgmanAppItem[] =>
+		specs.map((s) => ({
+			label: edition === 'win101' || edition === 'win20' ? `${s.command.toUpperCase()} (${s.label})` : s.label,
+			command: s.command,
+			icon: w31(s.iconRole),
+			portableAppId: s.portableAppId,
+			portableOsId: s.portableOsId,
+			portableVersionId: s.portableVersionId,
+		}));
 	const universalByCategory = (cat: 'accessories' | 'games' | 'system' | 'applications'): ProgmanAppItem[] =>
 		UNIVERSAL_WINDOWS_PROGRAMS.filter((p) => p.category === cat).map((p) => ({
 			label: edition === 'win101' || edition === 'win20' ? `${p.exeName} (${p.label})` : p.label,
@@ -7353,6 +7229,7 @@ function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): reado
 			command: 'cmd.exe',
 			icon: w31('terminal'),
 		},
+		{ label: 'PowerShell', command: 'powershell.exe', icon: w31('terminal') },
 		{ label: 'Windows Setup', command: 'winver.exe', icon: w31('setup') },
 		{ label: 'Read Me', command: 'notepad.exe C:\\WINDOWS\\README.WRI', icon: w31('notepad') },
 	];
@@ -7368,29 +7245,20 @@ function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): reado
 		{ label: 'Clock', command: 'clock.exe', win31Applet: 'clock', icon: w31('clock') },
 		{ label: 'Character Map', command: 'charmap.exe', icon: w31('charmap') },
 	];
+	appendUnique(accessoriesItems, toProgmanItems(UNIFIED_MASTER_ACCESSORIES));
 	appendUnique(accessoriesItems, universalByCategory('accessories'));
 
-	const gamesItems: ProgmanAppItem[] = [
-		{ label: 'Solitaire', command: 'sol.exe', icon: w31('solitaire') },
-		{ label: 'Minesweeper', command: 'winmine.exe', icon: w31('minesweeper') },
-		{ label: 'Hearts', command: 'mshearts.exe', icon: w31('hearts') },
-		{ label: 'FreeCell', command: 'freecell.exe', icon: w31('solitaire') },
-		{
-			label: 'SkiFree',
-			command: 'skifree',
-			portableAppId: 'skifree',
-			icon: w31('skifree'),
-		},
-	];
+	const gamesItems: ProgmanAppItem[] = [];
+	appendUnique(gamesItems, toProgmanItems(UNIFIED_MASTER_GAMES));
 	appendUnique(gamesItems, universalByCategory('games'));
 
 	const applicationsItems: ProgmanAppItem[] = [
 		{ label: 'Supermium', command: 'supermium.exe', win31Applet: 'supermium', icon: w31('browser') },
 		{ label: 'App Catalog', command: 'catalog.exe', win31Applet: 'catalog', icon: w31('progman-group') },
 	];
+	appendUnique(applicationsItems, toProgmanItems(UNIFIED_MASTER_APPS));
 	appendUnique(applicationsItems, universalByCategory('applications'));
 	appendUnique(applicationsItems, universalByCategory('accessories'));
-	appendUnique(applicationsItems, universalByCategory('games'));
 	appendUnique(applicationsItems, universalByCategory('system'));
 
 	const startupItems: ProgmanAppItem[] = [
@@ -7401,6 +7269,7 @@ function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): reado
 			icon: w31('terminal'),
 		},
 		{ label: 'Task Manager', command: 'taskmgr.exe', icon: w31('taskmgr') },
+		{ label: 'App Catalog', command: 'catalog.exe', win31Applet: 'catalog', icon: w31('progman-group') },
 	];
 
 	return [
@@ -8603,9 +8472,23 @@ export function openRealProgmanDesktop(
 					seen = new Set<string>();
 					groupItemKeys.set(groupId, seen);
 				}
-				const dedupeKey = `${item.portableAppId ?? item.command.toLowerCase()}::${item.portableVersionId ?? ''}`;
-				if (seen.has(dedupeKey)) return;
-				seen.add(dedupeKey);
+				const normBaseCmd = item.command.trim().toLowerCase().replace(/\.exe$/i, '');
+				const normLabel = item.label.trim().toLowerCase();
+				const dedupeKeys = [
+					`cmd:${normBaseCmd}::${item.portableVersionId ?? ''}`,
+					`lbl:${normLabel}`,
+				];
+				if (item.portableAppId) {
+					dedupeKeys.push(`app:${item.portableAppId.toLowerCase()}::${item.portableVersionId ?? ''}`);
+					// Prevent generic single-version portable entries from duplicating static exe shortcuts (e.g. sol.exe vs sol)
+					if (!item.portableVersionId || item.portableAppId.toLowerCase() !== 'blender') {
+						dedupeKeys.push(`appbase:${item.portableAppId.toLowerCase()}`);
+					}
+				} else {
+					dedupeKeys.push(`appbase:${normBaseCmd}`);
+				}
+				if (dedupeKeys.some((k) => seen!.has(k))) return;
+				for (const k of dedupeKeys) seen.add(k);
 
 				const tile = document.createElement('button');
 				tile.type = 'button';
@@ -8897,63 +8780,45 @@ export function openRealProgmanDesktop(
 			cfg.groups.forEach((group, groupIdx) => mountProgramGroup(group, groupIdx));
 			mdiClient.append(groupStrip);
 
-			// Populate Program Manager groups with the full live Portable App Catalog across all categories.
+			// Populate Program Manager groups with the full live Portable App Catalog across unified categories.
 			void getPortableStartMenuTree()
 				.then((tree) => {
 					if (disposed) return;
-					const iconForCategory = (cat: string): string => {
-						const c = cat.toLowerCase();
+					const iconForItem = (it: PortableStartMenuItem): string => {
+						const role = inferWindowsEraIconRoleForExe(it.entrypoint || it.appId);
+						if (role !== 'executable') return w31(role);
+						const c = (it.category || '').toLowerCase();
 						if (c.includes('game')) return w31('games');
 						if (c.includes('internet') || c.includes('web') || c.includes('browser')) return w31('browser');
 						if (c.includes('media') || c.includes('audio') || c.includes('video')) return w31('media');
-						if (c.includes('graphic') || c.includes('paint')) return w31('paint');
-						if (c.includes('system') || c.includes('util')) return w31('system-tools');
-						if (c.includes('office') || c.includes('doc')) return w31('write');
+						if (c.includes('graphic') || c.includes('paint') || c.includes('3d')) return w31('paint');
+						if (c.includes('system') || c.includes('util') || c.includes('benchmark')) return w31('system-tools');
+						if (c.includes('office') || c.includes('doc') || c.includes('editor')) return w31('write');
 						return w31('executable');
-					};
-					const collectFolderItems = (node: PortableStartMenuFolder, out: PortableStartMenuItem[]): void => {
-						for (const it of node.items) out.push(it);
-						for (const child of node.folders) collectFolderItems(child, out);
 					};
 					const toProgmanItem = (it: PortableStartMenuItem): ProgmanAppItem => ({
 						label: it.displayName,
-						command: it.entrypoint || it.appId,
-						icon: iconForCategory(it.category || it.startMenuPath[0] || ''),
-						portableAppId: it.appId,
-						portableOsId: it.osId,
-						portableVersionId: it.versionId,
+						command: it.launchCommand ?? (it.entrypoint || it.appId),
+						icon: iconForItem(it),
+						portableAppId: it.launchCommand ? undefined : it.appId,
+						portableOsId: it.launchCommand ? undefined : it.osId,
+						portableVersionId: it.launchCommand ? undefined : it.versionId,
 					});
 
+					const folderToGroupId: Readonly<Record<string, string>> = {
+						games: 'games',
+						accessories: 'accessories',
+						applications: 'applications',
+						'system tools': 'main',
+					};
+
 					for (const folder of tree.folders) {
-						const folderItems: PortableStartMenuItem[] = [];
-						collectFolderItems(folder, folderItems);
-						if (folderItems.length === 0) continue;
-						const seenApps = new Set<string>();
-						const mapped: ProgmanAppItem[] = [];
-						for (const it of folderItems) {
-							if (seenApps.has(it.appId)) continue;
-							seenApps.add(it.appId);
-							mapped.push(toProgmanItem(it));
-						}
-						const normName = folder.name.trim().toLowerCase();
-						const existing = activeGroups.find((g) => g.title.toLowerCase() === normName);
-						if (existing) {
-							const grid = groupGrids.get(existing.id);
-							if (grid) {
-								for (const pmItem of mapped) {
-									appendTileToGroup(existing.id, grid, pmItem);
-								}
-							}
-						} else {
-							const slug = normName.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'catalog';
-							const newGroup: ProgmanGroupDef = {
-								id: `cat-${slug}`,
-								title: folder.name,
-								grpFile: `${slug.slice(0, 8).toUpperCase()}.GRP`,
-								items: mapped,
-							};
-							activeGroups.push(newGroup);
-							mountProgramGroup(newGroup, activeGroups.length - 1);
+						const targetGroupId = folderToGroupId[folder.name.trim().toLowerCase()];
+						if (!targetGroupId) continue;
+						const grid = groupGrids.get(targetGroupId);
+						if (!grid) continue;
+						for (const it of folder.items) {
+							appendTileToGroup(targetGroupId, grid, toProgmanItem(it));
 						}
 					}
 				})
@@ -9664,6 +9529,10 @@ export function openRealExplorerDesktop(
 
 					resetExplorerDllState();
 
+					// Seed unified Games, Accessories, and Applications shortcuts into the prefix VFS
+					// so browsing C:\Program Files\Microsoft Games or Start Menu\Programs shows every shipped title.
+					void seedUnifiedExplorerShortcuts(ntKernel).catch(() => {});
+
 					const initialWidth = Math.max(320, Math.round(stage.clientWidth || 1080));
 					const initialHeight = Math.max(240, Math.round(stage.clientHeight || 670));
 					const exeFullPath = `${cfg.windowsDir}\\explorer.exe`;
@@ -9853,6 +9722,31 @@ export function openRealExplorerDesktop(
 // and Portable Windows Catalog browser (103 apps / 439 OS versions).
 // ---------------------------------------------------------------------------
 
+function seedUnifiedExplorerShortcuts(ntKernel: NtKernel): Promise<void> {
+	const cRoot = ntKernel.objectManager.windowsToPosix('C:\\').replace(/\/+$/, '');
+	const sanitizeName = (label: string): string =>
+		label.replace(/[\\/:*?"<>|]+/g, '').trim() || 'App';
+	const writeGroup = async (dirPosix: string, items: readonly UnifiedMasterShortcutSpec[]): Promise<void> => {
+		await ntKernel.fs.mkdir(dirPosix, { recursive: true }).catch(() => {});
+		await Promise.all(
+			items.map((item) => {
+				const fileName = `${sanitizeName(item.label)}.bat`;
+				const body = `@echo off\r\nstart "" ${item.command}\r\n`;
+				return ntKernel.fs.writeFile(`${dirPosix}/${fileName}`, body).catch(() => {});
+			}),
+		);
+	};
+	return Promise.all([
+		writeGroup(`${cRoot}/Program Files/Microsoft Games`, UNIFIED_MASTER_GAMES),
+		writeGroup(`${cRoot}/Documents and Settings/All Users/Start Menu/Programs/Games`, UNIFIED_MASTER_GAMES),
+		writeGroup(`${cRoot}/Documents and Settings/All Users/Start Menu/Programs/Accessories`, UNIFIED_MASTER_ACCESSORIES),
+		writeGroup(`${cRoot}/Documents and Settings/All Users/Start Menu/Programs/Applications`, UNIFIED_MASTER_APPS),
+		writeGroup(`${cRoot}/ProgramData/Microsoft/Windows/Start Menu/Programs/Games`, UNIFIED_MASTER_GAMES),
+		writeGroup(`${cRoot}/ProgramData/Microsoft/Windows/Start Menu/Programs/Accessories`, UNIFIED_MASTER_ACCESSORIES),
+		writeGroup(`${cRoot}/ProgramData/Microsoft/Windows/Start Menu/Programs/Applications`, UNIFIED_MASTER_APPS),
+	]).then(() => {});
+}
+
 export interface PortableStartMenuItem {
 	appId: string;
 	displayName: string;
@@ -9869,6 +9763,7 @@ export interface PortableStartMenuItem {
 	rawBytes: number;
 	registryKeyCount: number;
 	startMenuPath: string[];
+	launchCommand?: string;
 }
 
 export interface PortableStartMenuFolder {
@@ -9890,25 +9785,240 @@ export interface OpenPortableVappOptions {
 	height?: number;
 }
 
-const PORTABLE_START_MENU_ROOT_ORDER: readonly string[] = [
-	'MS-DOS',
-	'DR-DOS 9',
-	'Windows 2.0 Apps',
-	'Windows 3.0 Apps',
-	'Windows 3.1 Apps',
-	'Windows NT 3.1 Apps',
-	'Windows NT 3.51 Apps',
-	'Windows 95 Apps',
-	'Windows 98 Apps',
-	'Windows ME Apps',
-	'Windows NT 4.0 Apps',
-	'Windows 2000 Apps',
-	'Windows XP Apps',
-	'Windows 7 Apps',
-	'Windows 8.1 Apps',
-	'Windows 10 Apps',
-	'Windows 11 Apps',
+const PORTABLE_START_MENU_UNIFIED_ROOTS: readonly string[] = [
+	'Games',
+	'Applications',
+	'Accessories',
+	'System Tools',
 ];
+
+const PORTABLE_START_MENU_EDITIONS: ReadonlyArray<{ osId: string; folderName: string }> = [
+	{ osId: 'msdos', folderName: 'MS-DOS' },
+	{ osId: 'drdos9', folderName: 'DR-DOS 9' },
+	{ osId: 'win2', folderName: 'Windows 2.0 Apps' },
+	{ osId: 'win30', folderName: 'Windows 3.0 Apps' },
+	{ osId: 'win31', folderName: 'Windows 3.1 Apps' },
+	{ osId: 'winnt31', folderName: 'Windows NT 3.1 Apps' },
+	{ osId: 'winnt351', folderName: 'Windows NT 3.51 Apps' },
+	{ osId: 'win95', folderName: 'Windows 95 Apps' },
+	{ osId: 'win98', folderName: 'Windows 98 Apps' },
+	{ osId: 'winme', folderName: 'Windows ME Apps' },
+	{ osId: 'winnt4', folderName: 'Windows NT 4.0 Apps' },
+	{ osId: 'win2k', folderName: 'Windows 2000 Apps' },
+	{ osId: 'winxp', folderName: 'Windows XP Apps' },
+	{ osId: 'win7', folderName: 'Windows 7 Apps' },
+	{ osId: 'win81', folderName: 'Windows 8.1 Apps' },
+	{ osId: 'win10', folderName: 'Windows 10 Apps' },
+	{ osId: 'win11', folderName: 'Windows 11 Apps' },
+];
+
+const PORTABLE_START_MENU_ROOT_ORDER: readonly string[] = [
+	...PORTABLE_START_MENU_UNIFIED_ROOTS,
+	...PORTABLE_START_MENU_EDITIONS.map((e) => e.folderName),
+];
+
+type UnifiedCatalogBucket = 'Games' | 'Accessories' | 'Applications' | 'System Tools';
+
+const BUILTIN_CATALOG_ENTRIES: ReadonlyArray<{
+	bucket: UnifiedCatalogBucket;
+	item: Omit<PortableStartMenuItem, 'startMenuPath'>;
+}> = [
+	{
+		bucket: 'Games',
+		item: {
+			appId: 'game-doom-win32',
+			displayName: 'Doom',
+			category: 'games',
+			kind: 'builtin',
+			versionId: 'win32',
+			osId: 'win95',
+			osName: 'Windows 95 / Win32',
+			versionLabel: 'Win32',
+			arch: 'x86',
+			entrypoint: 'doom.exe',
+			installDir: 'C:\\Program Files\\Doom',
+			fileCount: 2,
+			rawBytes: 4 * 1024 * 1024,
+			registryKeyCount: 0,
+			launchCommand: 'doom.exe',
+		},
+	},
+	{
+		bucket: 'Games',
+		item: {
+			appId: 'game-minecraft-1122',
+			displayName: 'Minecraft 1.12.2',
+			category: 'games',
+			kind: 'builtin',
+			versionId: '1.12.2',
+			osId: 'win7',
+			osName: 'Windows / Java',
+			versionLabel: '1.12.2',
+			arch: 'x86',
+			entrypoint: 'minecraft.exe',
+			installDir: 'C:\\Program Files\\Minecraft',
+			fileCount: 1,
+			rawBytes: 10 * 1024 * 1024,
+			registryKeyCount: 0,
+			launchCommand: 'minecraft',
+		},
+	},
+	{
+		bucket: 'Applications',
+		item: {
+			appId: 'winxp-supermium',
+			displayName: 'Supermium',
+			category: 'internet',
+			kind: 'builtin',
+			versionId: 'win32',
+			osId: 'winxp',
+			osName: 'Windows XP+',
+			versionLabel: 'Chromium',
+			arch: 'x86',
+			entrypoint: 'supermium.exe',
+			installDir: 'C:\\Program Files\\Supermium',
+			fileCount: 1,
+			rawBytes: 2 * 1024 * 1024,
+			registryKeyCount: 0,
+			launchCommand: 'supermium.exe',
+		},
+	},
+	{
+		bucket: 'Accessories',
+		item: {
+			appId: 'winxp-clipbrd',
+			displayName: 'Clipboard Viewer',
+			category: 'accessories',
+			kind: 'builtin',
+			versionId: 'winxp',
+			osId: 'winxp',
+			osName: 'Windows Inbox',
+			versionLabel: 'Inbox',
+			arch: 'x86',
+			entrypoint: 'clipbrd.exe',
+			installDir: 'C:\\Windows\\System32',
+			fileCount: 1,
+			rawBytes: 120 * 1024,
+			registryKeyCount: 0,
+			launchCommand: 'clipbrd.exe',
+		},
+	},
+	{
+		bucket: 'Accessories',
+		item: {
+			appId: 'winxp-osk',
+			displayName: 'On-Screen Keyboard',
+			category: 'accessories',
+			kind: 'builtin',
+			versionId: 'winxp',
+			osId: 'winxp',
+			osName: 'Windows Inbox',
+			versionLabel: 'Inbox',
+			arch: 'x86',
+			entrypoint: 'osk.exe',
+			installDir: 'C:\\Windows\\System32',
+			fileCount: 1,
+			rawBytes: 215 * 1024,
+			registryKeyCount: 0,
+			launchCommand: 'osk.exe',
+		},
+	},
+	{
+		bucket: 'Accessories',
+		item: {
+			appId: 'win7-snippingtool',
+			displayName: 'Snipping Tool',
+			category: 'accessories',
+			kind: 'builtin',
+			versionId: 'win7',
+			osId: 'win7',
+			osName: 'Windows Inbox',
+			versionLabel: 'Inbox',
+			arch: 'x86',
+			entrypoint: 'SnippingTool.exe',
+			installDir: 'C:\\Windows\\System32',
+			fileCount: 1,
+			rawBytes: 380 * 1024,
+			registryKeyCount: 0,
+			launchCommand: 'snippingtool.exe',
+		},
+	},
+	{
+		bucket: 'System Tools',
+		item: {
+			appId: 'win-control-panel',
+			displayName: 'Control Panel',
+			category: 'system-tools',
+			kind: 'builtin',
+			versionId: 'inbox',
+			osId: 'win7',
+			osName: 'Windows Inbox',
+			versionLabel: 'Inbox',
+			arch: 'x86',
+			entrypoint: 'control.exe',
+			installDir: 'C:\\Windows\\System32',
+			fileCount: 1,
+			rawBytes: 160 * 1024,
+			registryKeyCount: 0,
+			launchCommand: 'control.exe',
+		},
+	},
+];
+
+function classifyPortableAppBucket(app: PortableAppIndex['apps'][string]): UnifiedCatalogBucket {
+	const cat = (app.category || '').trim().toLowerCase();
+	if (cat === 'games') return 'Games';
+	if (cat === 'accessories') return 'Accessories';
+	if (
+		cat === 'system-tools' ||
+		cat === 'shell' ||
+		cat === 'subsystem' ||
+		cat === 'runtime' ||
+		cat === 'themes' ||
+		cat === 'benchmark' ||
+		cat === 'emulators'
+	) {
+		return 'System Tools';
+	}
+	return 'Applications';
+}
+
+const DEFAULT_VERSION_OS_PRIORITY: readonly string[] = [
+	'win2k',
+	'winxp',
+	'win95',
+	'win98',
+	'win7',
+	'win31',
+	'winme',
+	'winnt4',
+	'win30',
+	'win10',
+	'win11',
+	'msdos',
+];
+
+function selectBestPortableVersionForOs(
+	app: PortableAppIndex['apps'][string],
+	targetOsId?: string,
+): PortableAppIndex['apps'][string]['versions'][number] | null {
+	if (!app.versions || app.versions.length === 0) return null;
+	if (targetOsId) {
+		const normTarget = targetOsId.trim().toLowerCase();
+		const exact = app.versions.find((v) => v.osId.toLowerCase() === normTarget);
+		if (exact) return exact;
+		const chain = getOsFallbackChain(normTarget);
+		for (const fbOs of chain) {
+			const hit = app.versions.find((v) => v.osId.toLowerCase() === fbOs.toLowerCase());
+			if (hit) return hit;
+		}
+	}
+	for (const prefOs of DEFAULT_VERSION_OS_PRIORITY) {
+		const hit = app.versions.find((v) => v.osId.toLowerCase() === prefOs);
+		if (hit) return hit;
+	}
+	return app.versions[0] ?? null;
+}
 
 function buildPortableStartMenuTreeFromIndex(index: PortableAppIndex): PortableStartMenuFolder {
 	const root: PortableStartMenuFolder = {
@@ -9946,38 +10056,69 @@ function buildPortableStartMenuTreeFromIndex(index: PortableAppIndex): PortableS
 		return parent;
 	};
 
-	for (const app of Object.values(index.apps)) {
-		for (const ver of app.versions) {
-			const rawPath =
-				ver.startMenuPath && ver.startMenuPath.length > 0
-					? ver.startMenuPath
-					: app.startMenuPath && app.startMenuPath.length > 0
-						? app.startMenuPath
-						: [ver.osName || ver.osId || 'Windows Apps', app.category || 'Apps'];
-			const folder = getOrCreateFolder(rawPath);
-			folder.items.push({
-				appId: app.appId,
-				displayName: app.displayName,
-				category: app.category,
-				kind: app.kind,
-				versionId: ver.versionId,
-				osId: ver.osId,
-				osName: ver.osName,
-				versionLabel: ver.versionLabel,
-				arch: ver.arch,
-				entrypoint: ver.entrypoint,
-				installDir: ver.installDir,
-				fileCount: ver.fileCount,
-				rawBytes: ver.rawBytes,
-				registryKeyCount: ver.registryKeyCount,
-				startMenuPath: [...rawPath],
-			});
+	const toMenuItem = (
+		app: PortableAppIndex['apps'][string],
+		ver: PortableAppIndex['apps'][string]['versions'][number],
+		path: readonly string[],
+	): PortableStartMenuItem => ({
+		appId: app.appId,
+		displayName: app.displayName,
+		category: app.category,
+		kind: app.kind,
+		versionId: ver.versionId,
+		osId: ver.osId,
+		osName: ver.osName,
+		versionLabel: ver.versionLabel,
+		arch: ver.arch,
+		entrypoint: ver.entrypoint,
+		installDir: ver.installDir,
+		fileCount: ver.fileCount,
+		rawBytes: ver.rawBytes,
+		registryKeyCount: ver.registryKeyCount,
+		startMenuPath: [...path],
+	});
+
+	const allApps = Object.values(index.apps);
+
+	// 1. Unified top-level libraries (Games, Applications, Accessories, System Tools) with every shipped app.
+	for (const app of allApps) {
+		const bucket = classifyPortableAppBucket(app);
+		const bestVer = selectBestPortableVersionForOs(app);
+		if (!bestVer) continue;
+		const folder = getOrCreateFolder([bucket]);
+		folder.items.push(toMenuItem(app, bestVer, [bucket]));
+	}
+	for (const builtin of BUILTIN_CATALOG_ENTRIES) {
+		const folder = getOrCreateFolder([builtin.bucket]);
+		folder.items.push({ ...builtin.item, startMenuPath: [builtin.bucket] });
+	}
+
+	// 2. Complete per-edition folders so every Windows edition (Win 2.0, 3.0, 3.1, NT 3.1, 3.51,
+	// 95, 98, ME, NT 4.0, 2000, XP, 7, 8.1, 10, 11, MS-DOS, DR-DOS) has the full unified Games,
+	// Accessories, Applications, and System Tools libraries with zero edition-scattered gaps.
+	for (const edition of PORTABLE_START_MENU_EDITIONS) {
+		for (const app of allApps) {
+			const bucket = classifyPortableAppBucket(app);
+			const ver = selectBestPortableVersionForOs(app, edition.osId);
+			if (!ver) continue;
+			const path = [edition.folderName, bucket];
+			const folder = getOrCreateFolder(path);
+			folder.items.push(toMenuItem(app, ver, path));
+		}
+		for (const builtin of BUILTIN_CATALOG_ENTRIES) {
+			const path = [edition.folderName, builtin.bucket];
+			const folder = getOrCreateFolder(path);
+			folder.items.push({ ...builtin.item, startMenuPath: path });
 		}
 	}
 
 	const rootOrderIndex = (name: string): number => {
 		const idx = PORTABLE_START_MENU_ROOT_ORDER.indexOf(name);
 		return idx >= 0 ? idx : PORTABLE_START_MENU_ROOT_ORDER.length;
+	};
+	const bucketOrderIndex = (name: string): number => {
+		const idx = PORTABLE_START_MENU_UNIFIED_ROOTS.indexOf(name);
+		return idx >= 0 ? idx : PORTABLE_START_MENU_UNIFIED_ROOTS.length;
 	};
 
 	const sortAndCount = (node: PortableStartMenuFolder, depth: number): number => {
@@ -9986,6 +10127,10 @@ function buildPortableStartMenuTreeFromIndex(index: PortableAppIndex): PortableS
 				const ra = rootOrderIndex(a.name);
 				const rb = rootOrderIndex(b.name);
 				if (ra !== rb) return ra - rb;
+			} else if (depth === 1) {
+				const ba = bucketOrderIndex(a.name);
+				const bb = bucketOrderIndex(b.name);
+				if (ba !== bb) return ba - bb;
 			}
 			return a.name.localeCompare(b.name);
 		});
@@ -10173,9 +10318,10 @@ export function openPortableVapp(
 	});
 
 	const iconEra = resolveWin32IconEra(resolvedCompatProfile);
-	let currentIcon = iconUrl(
-		options?.icon ?? getWindowsEraIcon(iconEra, inferWindowsEraIconRoleForExe(appId)),
-	);
+	const cachedAppIcon = extractedAppPeIconCache.get(normalizedAppId);
+	let currentIcon =
+		cachedAppIcon ??
+		iconUrl(options?.icon ?? getWindowsEraIcon(iconEra, inferWindowsEraIconRoleForExe(appId)));
 
 	return resolveWin32HostApi(api).openWindow({
 		title: windowMeta.title,
@@ -10221,8 +10367,8 @@ export function openPortableVapp(
 			root.append(stage, previewLayer.element);
 			win.content.replaceChildren(root);
 
-			const hideOverlay = (): void => {
-				previewLayer.dismiss();
+			const hideOverlay = (force = false): void => {
+				previewLayer.dismiss(force);
 			};
 
 			const abortController = new AbortController();
@@ -10283,7 +10429,7 @@ export function openPortableVapp(
 
 			const showError = (heading: string, err: unknown): void => {
 				if (disposed) return;
-				hideOverlay();
+				hideOverlay(true);
 				stopRuntime();
 				const { summary, detail } = formatError(err);
 
@@ -10351,8 +10497,8 @@ export function openPortableVapp(
 					});
 					const warmSnapshotPromise =
 						launchArgs.length === 0
-							? previewCatalogPromise
-									.then(async (cat) => {
+							? Promise.all([previewCatalogPromise, bundleOpen.catch(() => false)])
+									.then(async ([cat]) => {
 										const previewEntry = lookupAppPreviewEntryFromCatalog(cat, [appId]);
 										const snapshotUrl = previewEntry?.vsnapUrl ?? previewEntry?.snapshotUrl;
 										if (!snapshotUrl) return null;
@@ -10407,12 +10553,11 @@ export function openPortableVapp(
 
 					const exeBytes = await ntKernel.fs.readFileBytes(installResult.entrypointVfsPath);
 					if (disposed) return;
-					if (!options?.icon) {
-						const extractedIcon = extractPePrimaryIconDataUrl(exeBytes, { size: 32 });
-						if (extractedIcon) {
-							currentIcon = extractedIcon;
-							win.setIcon(extractedIcon);
-						}
+					const extractedIcon = extractPePrimaryIconDataUrl(exeBytes, { size: 32 });
+					if (extractedIcon) {
+						extractedAppPeIconCache.set(normalizedAppId, extractedIcon);
+						currentIcon = extractedIcon;
+						win.setIcon(extractedIcon);
 					}
 
 					const exeBasename = basenameOf(installResult.entrypointWinPath) || `${appId}.exe`;
@@ -10751,7 +10896,8 @@ export function openPortableVapp(
 							if (disposed || !renderer) return;
 							renderer.renderWindowTree(tree);
 							hostSync.onWindowTree(tree);
-							if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+							const adopted = previewLayer.adoptWindowTree(tree);
+							if (adopted.shouldDismiss) {
 								hideOverlay();
 							}
 						},
@@ -10821,6 +10967,7 @@ export function openPortableVapp(
 							isDisposed: () => disposed,
 							pushTree: (tree) => treeSink.push(tree),
 							dismissPreview: hideOverlay,
+							previewLayer,
 							closeImmediately,
 							showError,
 						});
@@ -10871,7 +11018,9 @@ export function openPortableVapp(
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
-								hideOverlay();
+								if (previewLayer.shouldDismissOnFramebuffer(hwnd, width, height, rgba)) {
+									hideOverlay();
+								}
 							},
 							onMessageBox: (event) => {
 								if (!disposed) {
@@ -10957,7 +11106,9 @@ export function openPortableVapp(
 							) {
 								restoreAppSnapshot(hleKernel, warmSnap);
 								restoredFromSnapshot = true;
-								hideOverlay();
+								if (previewLayer.archetype !== 'notepadpp') {
+									hideOverlay();
+								}
 							}
 						} catch {
 							// Graceful fallback to cold boot if snapshot is missing or incompatible.
@@ -11068,21 +11219,30 @@ const CATALOG_QUICK_LAUNCH: ReadonlyArray<{
 	appId: string;
 	osId: string;
 	versionId?: string;
+	launchCommand?: string;
 }> = [
-	{ label: 'Blender 1.60', appId: 'blender', osId: 'win2k', versionId: 'win2k-1.60' },
-	{ label: 'Blender 2.04', appId: 'blender', osId: 'win2k', versionId: 'win2k-2.04' },
+	{ label: 'Solitaire', appId: 'sol', osId: 'winxp', versionId: 'winxp', launchCommand: 'sol.exe' },
+	{ label: 'Minesweeper', appId: 'winmine', osId: 'winxp', versionId: 'winxp', launchCommand: 'winmine.exe' },
+	{ label: '3D Pinball', appId: 'pinball', osId: 'winxp', versionId: 'winxp', launchCommand: 'pinball.exe' },
 	{ label: 'SkiFree', appId: 'skifree', osId: 'win31', versionId: 'win32-freeware' },
-	{ label: 'COMMAND.COM', appId: 'dos-shell', osId: 'msdos', versionId: 'msdos' },
+	{ label: 'Hover!', appId: 'hover', osId: 'win95', versionId: 'win95' },
+	{ label: 'Doom', appId: 'game-doom-win32', osId: 'win95', launchCommand: 'doom.exe' },
+	{ label: 'Cave Story', appId: 'cavestory', osId: 'win2k', versionId: 'win2k' },
+	{ label: 'Freeciv', appId: 'freeciv', osId: 'win2k', versionId: 'win2k-2.1.11' },
+	{ label: 'NetHack', appId: 'nethack', osId: 'win2k', versionId: 'win2k' },
+	{ label: 'Notepad++', appId: 'notepadpp', osId: 'win2k', versionId: 'win2k' },
 	{ label: 'GIMP 2.0', appId: 'gimp', osId: 'win2k', versionId: 'win2k-2.0' },
+	{ label: 'Blender 2.04', appId: 'blender', osId: 'win2k', versionId: 'win2k-2.04' },
+	{ label: 'Audacity', appId: 'audacity', osId: 'win2k', versionId: 'win2k' },
+	{ label: 'VLC', appId: 'vlc', osId: 'win2k', versionId: 'win2k' },
+	{ label: 'Winamp', appId: 'winamp', osId: 'win2k', versionId: 'win2k' },
 	{ label: 'WinRAR', appId: 'winrar', osId: 'win7', versionId: 'win7' },
 	{ label: 'Everything', appId: 'everything', osId: 'win7', versionId: 'win7' },
 	{ label: 'Foxit Reader', appId: 'foxit', osId: 'win7', versionId: 'win7' },
-	{ label: 'Notepad++', appId: 'notepadpp', osId: 'win2k', versionId: 'win2k' },
-	{ label: 'Cave Story', appId: 'cavestory', osId: 'win2k', versionId: 'win2k' },
-	{ label: 'VLC', appId: 'vlc', osId: 'win2k', versionId: 'win2k' },
-	{ label: 'Winamp', appId: 'winamp', osId: 'win2k', versionId: 'win2k' },
-	{ label: 'POV-Ray 3.5', appId: 'povray', osId: 'win95', versionId: 'win95-3.5' },
-	{ label: 'Hover!', appId: 'hover', osId: 'win95', versionId: 'win95' },
+	{ label: 'Dev-C++', appId: 'dev-cpp', osId: 'win2k', versionId: 'win2k' },
+	{ label: 'RetroZilla', appId: 'retrozilla', osId: 'win2k', versionId: 'win2k' },
+	{ label: 'Supermium', appId: 'winxp-supermium', osId: 'winxp', launchCommand: 'supermium.exe' },
+	{ label: 'COMMAND.COM', appId: 'dos-shell', osId: 'msdos', versionId: 'msdos' },
 ];
 
 function formatBytesShort(bytes: number): string {
@@ -11118,7 +11278,7 @@ export function openPortableAppCatalog(
 		return osRankMap.get(item.osId.toLowerCase()) ?? osRankMap.size + 1;
 	};
 	return api.openWindow({
-		title: 'Portable Windows Catalog (103 Apps)',
+		title: 'Windows App & Games Catalog',
 		appId: 'portable-windows-catalog',
 		icon: iconUrl('categories/24/applications-system.png'),
 		width: 960,
@@ -11156,7 +11316,7 @@ export function openPortableAppCatalog(
 			const heading = document.createElement('div');
 			heading.style.fontWeight = '700';
 			heading.style.fontSize = '13px';
-			heading.textContent = 'Portable Windows Catalog (103 Apps / 439 OS Versions)';
+			heading.textContent = 'Windows App & Games Catalog';
 
 			const searchInput = document.createElement('input');
 			searchInput.type = 'search';
@@ -11187,6 +11347,7 @@ export function openPortableAppCatalog(
 				btn.style.cursor = 'pointer';
 				btn.style.fontSize = '11px';
 				const warmQuickEntry = (): void => {
+					if (entry.launchCommand) return;
 					void prefetchAppRuntimeBundle(entry.appId, {
 						osId: entry.osId,
 						versionId: entry.versionId,
@@ -11196,6 +11357,10 @@ export function openPortableAppCatalog(
 				btn.addEventListener('pointerenter', warmQuickEntry, { passive: true });
 				btn.addEventListener('focus', warmQuickEntry, { passive: true });
 				btn.addEventListener('click', () => {
+					if (entry.launchCommand) {
+						launchWin32Command(api, entry.launchCommand, '', options?.compatProfile);
+						return;
+					}
 					openPortableVapp(api, entry.appId, {
 						osId: entry.osId,
 						versionId: entry.versionId,
@@ -11255,11 +11420,25 @@ export function openPortableAppCatalog(
 				}
 			};
 
+			const collectUniqueItems = (node: PortableStartMenuFolder): PortableStartMenuItem[] => {
+				const raw: PortableStartMenuItem[] = [];
+				collectItems(node, raw);
+				const byAppId = new Map<string, PortableStartMenuItem>();
+				for (const it of raw) {
+					const key = it.appId.toLowerCase();
+					const prev = byAppId.get(key);
+					if (!prev || rankForItem(it) < rankForItem(prev)) {
+						byAppId.set(key, it);
+					}
+				}
+				return [...byAppId.values()];
+			};
+
 			const findFolderByKey = (
 				node: PortableStartMenuFolder,
 				key: string,
 			): PortableStartMenuFolder | null => {
-				if (node.path.join(' / ') === key) return node;
+				if (node.path.join(' / ').toLowerCase() === key.toLowerCase()) return node;
 				for (const child of node.folders) {
 					const found = findFolderByKey(child, key);
 					if (found) return found;
@@ -11271,7 +11450,7 @@ export function openPortableAppCatalog(
 				if (!treeRoot) return;
 				const q = searchInput.value.trim().toLowerCase();
 				let items: PortableStartMenuItem[];
-				let breadcrumb = 'All Portable Apps';
+				let breadcrumb = 'All Apps & Games';
 				if (q) {
 					items = allItems.filter(
 						(item) =>
@@ -11285,12 +11464,14 @@ export function openPortableAppCatalog(
 					breadcrumb = `Search results for "${searchInput.value.trim()}" (${items.length})`;
 				} else {
 					const activeFolder = findFolderByKey(treeRoot, selectedPathKey) ?? treeRoot;
-					items = [];
-					collectItems(activeFolder, items);
+					items =
+						activeFolder.path.length === 0
+							? allItems
+							: collectUniqueItems(activeFolder);
 					breadcrumb =
 						activeFolder.path.length > 0
 							? `${activeFolder.path.join(' > ')} (${items.length})`
-							: `All Portable Apps (${items.length})`;
+							: `All Apps & Games (${items.length})`;
 				}
 				if (osRankMap.size > 0) {
 					items = [...items].sort((a, b) => {
@@ -11364,74 +11545,13 @@ export function openPortableAppCatalog(
 					badge.textContent = item.arch.toUpperCase();
 
 					const preview = previewCatalog?.entries?.[item.appId.toLowerCase()];
-					if (preview?.previewUrl) {
-						const thumb = document.createElement('canvas');
-						thumb.setAttribute('role', 'img');
-						thumb.setAttribute('aria-label', `${item.displayName} preview`);
-						thumb.style.width = '100%';
-						thumb.style.height = '112px';
-						thumb.style.display = 'block';
-						thumb.style.imageRendering = 'auto';
-						thumb.style.borderRadius = '3px';
-						thumb.style.border = '1px solid #e5e7eb';
-						thumb.style.background = '#d4d0c8';
-
-						const thumbImg = new Image();
-						thumbImg.decoding = 'async';
-						let thumbObserver: ResizeObserver | null = null;
-
-						const drawCatalogThumb = (): void => {
-							if (!thumb.isConnected) {
-								thumbObserver?.disconnect();
-								thumbObserver = null;
-								return;
-							}
-							const nw = thumbImg.naturalWidth;
-							const nh = thumbImg.naturalHeight;
-							if (nw <= 0 || nh <= 0) return;
-							const rect = thumb.getBoundingClientRect();
-							const cssW = rect.width > 1 ? rect.width : 220;
-							const cssH = rect.height > 1 ? rect.height : 112;
-							const dpr = getWin32PreviewDpr();
-							const backingW = Math.max(1, Math.round(cssW * dpr));
-							const backingH = Math.max(1, Math.round(cssH * dpr));
-							if (thumb.width !== backingW) thumb.width = backingW;
-							if (thumb.height !== backingH) thumb.height = backingH;
-							const ctx = thumb.getContext('2d');
-							if (!ctx) return;
-
-							// Match object-fit: cover + object-position: top left
-							const targetAspect = backingW / backingH;
-							const srcAspect = nw / nh;
-							let sw = nw;
-							let sh = nh;
-							if (srcAspect > targetAspect) {
-								sw = Math.max(1, Math.round(nh * targetAspect));
-							} else {
-								sh = Math.max(1, Math.round(nw / targetAspect));
-							}
-							ctx.clearRect(0, 0, backingW, backingH);
-							drawWin32PreviewMipDownscaled(ctx, thumbImg, 0, 0, sw, sh, backingW, backingH);
-						};
-
-						thumbImg.onload = () => {
-							if (!thumb.isConnected) return;
-							drawCatalogThumb();
-							if (typeof ResizeObserver !== 'undefined') {
-								thumbObserver = new ResizeObserver(() => {
-									drawCatalogThumb();
-								});
-								thumbObserver.observe(thumb);
-							}
-						};
-						thumbImg.onerror = () => {
-							thumbObserver?.disconnect();
-							thumbObserver = null;
-							thumb.remove();
-						};
-						thumbImg.src = preview.previewUrl;
-						card.append(thumb);
-					}
+					card.append(
+						createWin32CatalogThumbNode({
+							appId: item.appId,
+							displayName: item.displayName,
+							preview,
+						}),
+					);
 
 					const badgeWrap = document.createElement('div');
 					badgeWrap.style.display = 'flex';
@@ -11476,6 +11596,7 @@ export function openPortableAppCatalog(
 					launchBtn.style.cursor = 'pointer';
 					launchBtn.style.fontSize = '11px';
 					const warmCardItem = (): void => {
+						if (item.launchCommand) return;
 						void prefetchAppRuntimeBundle(item.appId, {
 							osId: item.osId,
 							versionId: item.versionId,
@@ -11485,6 +11606,10 @@ export function openPortableAppCatalog(
 					card.addEventListener('pointerenter', warmCardItem, { passive: true });
 					launchBtn.addEventListener('focus', warmCardItem, { passive: true });
 					launchBtn.addEventListener('click', () => {
+						if (item.launchCommand) {
+							launchWin32Command(api, item.launchCommand, '', options?.compatProfile);
+							return;
+						}
 						openPortableVapp(api, item.appId, {
 							osId: item.osId,
 							versionId: item.versionId,
@@ -11573,8 +11698,18 @@ export function openPortableAppCatalog(
 					const tree = await getPortableStartMenuTree();
 					if (disposed) return;
 					treeRoot = tree;
-					allItems = [];
-					collectItems(tree, allItems);
+					allItems = collectUniqueItems(tree);
+					heading.textContent = `Windows App & Games Catalog (${allItems.length} Apps & Games)`;
+					win.setTitle(`Windows App & Games Catalog (${allItems.length})`);
+					if (selectedPathKey) {
+						const matched = findFolderByKey(tree, selectedPathKey);
+						if (matched) {
+							selectedPathKey = matched.path.join(' / ');
+							for (let i = 1; i < matched.path.length; i++) {
+								expandedFolders.add(matched.path.slice(0, i).join(' / '));
+							}
+						}
+					}
 					renderTree();
 					renderItems();
 					// Seed the full index into rootfs in the background for offline / CLI inspection.

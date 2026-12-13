@@ -23,21 +23,23 @@ pub use aero_blur::{
     box_blur_3pass_dirty, box_radii_for_sigma, win7_glass_reflection_streak,
 };
 pub use udwm_frame::{
-    ButtonState, CaptionButtonStates, DwmStyle, FrameMetrics, WindowFrameSpec,
+    ButtonState, CaptionButtonStates, DwmStyle, FrameMetrics, Win31FrameMetrics, WindowFrameSpec,
     render_acrylic_frame, render_aero_frame, render_classic_frame, render_mica_frame,
-    render_window_frame,
+    render_win31_frame, render_window_frame,
 };
 pub use win7_udwm_exact::{
     CGlassColorizationParameters, EffectiveGlassBalances, GaussianBlurScratch,
     WIN7_BTN_CLOSE_W, WIN7_BTN_H_MAXIMIZED, WIN7_BTN_H_NORMAL, WIN7_BTN_MAX_W, WIN7_BTN_MIN_W,
     WIN7_CAPTION_INNER_H, WIN7_CAPTION_TOTAL_H, WIN7_DTT_GLOWSIZE, WIN7_GAUSSIAN_RADIUS,
     WIN7_GAUSSIAN_SIGMA, WIN7_OUTER_FRAME_PX, WIN7_SHADOW_RADIUS_ACTIVE,
-    WIN7_SHADOW_RADIUS_INACTIVE, WIN7_SHOW_DESKTOP_W, WIN7_START_ORB_H, WIN7_START_ORB_W,
-    WIN7_TASKBAR_BTN_H, WIN7_TASKBAR_BTN_W, WIN7_TASKBAR_HEIGHT, WIN7_TOP_CORNER_RADIUS,
-    Win7FrameMetrics, Win7HitTest, Win7TaskbarButton, Win7TaskbarMetrics, Win7TaskbarSpec,
-    Win7WindowSpec, compute_win7_taskbar_metrics, gaussian_blur_2pass_dirty,
-    render_win7_drop_shadow, render_win7_taskbar, render_win7_udwm_window,
-    shade_win7_glass_pixel, win7_gaussian_kernel_f32, win7_screen_space_reflection_streak,
+    WIN7_SHADOW_RADIUS_INACTIVE, WIN7_SHOW_DESKTOP_W, WIN7_START_ORB_H, WIN7_START_ORB_SPRITE_H,
+    WIN7_START_ORB_W, WIN7_TASKBAR_BTN_H, WIN7_TASKBAR_BTN_W, WIN7_TASKBAR_HEIGHT,
+    WIN7_TOP_CORNER_RADIUS, Win7AeroSpriteAtlas, Win7FrameMetrics, Win7HitTest, Win7TaskbarButton,
+    Win7TaskbarMetrics, Win7TaskbarSpec, Win7WindowSpec, compute_win7_taskbar_metrics,
+    gaussian_blur_2pass_dirty, render_win7_drop_shadow, render_win7_taskbar,
+    render_win7_taskbar_with_sprites, render_win7_udwm_window,
+    render_win7_udwm_window_with_sprites, shade_win7_glass_pixel, win7_gaussian_kernel_f32,
+    win7_screen_space_reflection_streak,
 };
 
 #[cfg(test)]
@@ -303,5 +305,67 @@ mod tests {
             elapsed_ms < 25.0,
             "dirty-rect 3-pass blur took {elapsed_ms:.3} ms per frame"
         );
+    }
+
+    #[test]
+    fn classic_win31_and_modern_exact_borders_icons_and_buttons() {
+        let bounds = Rect::new(20, 20, 300, 180);
+
+        // Win 3.1: 3px border, 18px caption, 18x18 system menu & min/max triangle buttons.
+        let mut out31 = Surface::new(360, 240, Rgba8::new(0, 128, 128, 255));
+        let spec31 = WindowFrameSpec::win7_default(bounds, true);
+        let m31 = render_win31_frame(&mut out31, &spec31, None);
+        assert_eq!(m31.border, 3);
+        assert_eq!(m31.caption_height, 18);
+        assert_eq!(m31.sysmenu_btn.w, 18);
+        assert_eq!(m31.sysmenu_btn.h, 18);
+        assert_eq!(m31.min_btn.w, 18);
+        assert_eq!(m31.max_btn.w, 18);
+
+        // Win 95/98/ME/NT4/2000 Classic: SM_CXSIZEFRAME=4, SM_CYCAPTION=19, 16x14 buttons,
+        // 2px gap before Close, 0px between Min and Max, icon at (border+2, border+1).
+        let mut out_cls = Surface::new(360, 240, Rgba8::new(0, 128, 128, 255));
+        let m_cls = render_classic_frame(&mut out_cls, &spec31, None);
+        assert_eq!(m_cls.border_left, 4);
+        assert_eq!(m_cls.titlebar_height, 19);
+        assert_eq!(m_cls.min_btn.w, 16);
+        assert_eq!(m_cls.min_btn.h, 14);
+        assert_eq!(m_cls.max_btn.w, 16);
+        assert_eq!(m_cls.close_btn.w, 16);
+        assert_eq!(m_cls.min_btn.right(), m_cls.max_btn.x);
+        assert_eq!(m_cls.close_btn.x - m_cls.max_btn.right(), 2);
+        assert_eq!(
+            FrameMetrics::icon_rect(DwmStyle::Classic, bounds, false),
+            Rect::new(bounds.x + 6, bounds.y + 5, 16, 16)
+        );
+        // Outer bottom-right bevel pixel is black (#000000); Close button has black Marlett glyph.
+        assert_eq!(
+            out_cls.get_pixel(bounds.right() - 1, bounds.bottom() - 1),
+            Rgba8::new(0, 0, 0, 255)
+        );
+        let close_cx = m_cls.close_btn.x + m_cls.close_btn.w / 2;
+        let close_cy = m_cls.close_btn.y + m_cls.close_btn.h / 2;
+        assert_eq!(out_cls.get_pixel(close_cx, close_cy), Rgba8::new(0, 0, 0, 255));
+
+        // Win 10 active border #1883D7, inactive #AAAAAA, 16x16 icon at (8, 8), 46x32 buttons.
+        let bg = Surface::new(360, 240, Rgba8::new(40, 80, 120, 255));
+        let mut out10 = bg.clone();
+        let mut scratch = BlurScratch::new();
+        let spec10_act = WindowFrameSpec::win10_acrylic(bounds, true, false);
+        let m10 = render_acrylic_frame(&bg, &mut out10, &spec10_act, None, &mut scratch);
+        assert_eq!(m10.border_left, 1);
+        assert_eq!(m10.titlebar_height, 32);
+        assert_eq!(m10.close_btn.w, 46);
+        assert_eq!(m10.close_btn.h, 32);
+        assert_eq!(
+            FrameMetrics::icon_rect(DwmStyle::Acrylic10, bounds, false),
+            Rect::new(bounds.x + 8, bounds.y + 8, 16, 16)
+        );
+        assert_eq!(out10.get_pixel(bounds.x, bounds.y), Rgba8::new(0x18, 0x83, 0xd7, 255));
+
+        let mut out10_in = bg.clone();
+        let spec10_in = WindowFrameSpec::win10_acrylic(bounds, false, false);
+        render_acrylic_frame(&bg, &mut out10_in, &spec10_in, None, &mut scratch);
+        assert_eq!(out10_in.get_pixel(bounds.x, bounds.y), Rgba8::new(0xaa, 0xaa, 0xaa, 255));
     }
 }

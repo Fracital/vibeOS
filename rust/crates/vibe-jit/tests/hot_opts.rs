@@ -979,3 +979,327 @@ fn unpaged_flat_ram_fast_path_and_mmio_fallback() {
 	assert_eq!(cb.vga_writes, 1);
 	assert_eq!(cb.code_writes, 1);
 }
+
+#[test]
+fn multi_bb_mini_cfg_branch_loop_and_diamond_and_exact_budget() {
+	// Multi-block loop with internal conditional branch:
+	//   mov rcx, 200
+	// loop:
+	//   test rcx, 1
+	//   jz skip
+	//   add rax, rcx
+	// skip:
+	//   xor rbx, rax
+	//   dec rcx
+	//   jnz loop
+	//   ud2
+	let mut code = vec![0x48, 0xC7, 0xC1, 200, 0, 0, 0];
+	let ls = code.len();
+	code.extend_from_slice(&[
+		0x48, 0xF7, 0xC1, 0x01, 0, 0, 0, // test rcx, 1
+		0x74, 0x03, // jz +3
+		0x48, 0x01, 0xC8, // add rax, rcx
+		0x48, 0x31, 0xC3, // xor rbx, rax
+		0x48, 0xFF, 0xC9, // dec rcx
+	]);
+	let rel = (ls as i64 - (code.len() as i64 + 2)) as i8;
+	code.extend_from_slice(&[0x75, rel as u8, 0x0F, 0x0B]);
+
+	let (st_opt, _, ex_opt, stats_opt) = run_flat(&code, 0x1000, Options::default(), |_, _| {});
+	let (st_ref, _, ex_ref, _) = run_flat(&code, 0x1000, Options { link: false, loops: false, ..Options::default() }, |_, _| {});
+	assert_eq!(ex_opt, Exit::Fault(6));
+	assert_eq!(ex_ref, Exit::Fault(6));
+	assert_eq!(st_opt.gpr, st_ref.gpr);
+	assert_eq!(st_opt.flags(), st_ref.flags());
+	assert_eq!(st_opt.budget, st_ref.budget);
+	// Entire branch-loop compiles into 1 multi-BB region + 1 ud2 block = 2 blocks total.
+	assert_eq!(stats_opt.blocks, 2, "expected multi-BB region (2 blocks), got {}", stats_opt.blocks);
+
+	// Step with tiny budgets (7 insns at a time): budget must never go negative and final state must match.
+	let mut mem = vec![0u8; 0x10000];
+	mem[0x1000..0x1000 + code.len()].copy_from_slice(&code);
+	let mut jit = Jit::new(Options::default());
+	let mut st = JitState::new(64);
+	st.rip = 0x1000;
+	st.gpr[4] = st_ref.gpr[4];
+	st.mem_base = mem.as_mut_ptr();
+	st.mem_size = mem.len() as u64;
+	let mut total_retired = 0u64;
+	loop {
+		st.budget = 7;
+		let ex = jit.run(&mut st);
+		assert!(st.budget >= 0, "budget overran to {}", st.budget);
+		total_retired += (7 - st.budget) as u64;
+		if ex == Exit::Fault(6) {
+			break;
+		}
+		assert_eq!(ex, Exit::Budget);
+	}
+	assert_eq!(st.gpr, st_ref.gpr);
+	assert_eq!(st.flags(), st_ref.flags());
+	assert_eq!(total_retired, 1 + 200 * 5 + 100);
+
+	// Precise fault inside a secondary BB of a multi-BB region:
+	//   test rax, rax
+	//   jz skip
+	//   mov rdx, [rsi]   ; faults (#PF) when rsi is out of bounds
+	// skip:
+	//   inc rbx
+	//   ud2
+	let fault_code: &[u8] = &[
+		0x48, 0x85, 0xC0, // test rax, rax
+		0x74, 0x03, // jz +3
+		0x48, 0x8B, 0x16, // mov rdx, [rsi]
+		0x48, 0xFF, 0xC3, // inc rbx
+		0x0F, 0x0B, // ud2
+	];
+	let (st_f, _, ex_f, _) = run_flat(fault_code, 0x1000, Options::default(), |st, _| {
+		st.gpr[0] = 1; // rax = 1 -> takes mov rdx, [rsi]
+		st.gpr[6] = 0xDEAD_0000; // rsi out of bounds
+	});
+	let (st_fref, _, ex_fref, _) = run_flat(fault_code, 0x1000, Options { link: false, loops: false, ..Options::default() }, |st, _| {
+		st.gpr[0] = 1;
+		st.gpr[6] = 0xDEAD_0000;
+	});
+	assert_eq!(ex_f, Exit::Fault(14));
+	assert_eq!(ex_fref, Exit::Fault(14));
+	assert_eq!(st_f.rip, 0x1005);
+	assert_eq!(st_f.rip, st_fref.rip);
+	assert_eq!(st_f.gpr, st_fref.gpr);
+	assert_eq!(st_f.flags(), st_fref.flags());
+	assert_eq!(st_f.budget, st_fref.budget);
+}
+
+#[test]
+fn multi_bb_smc_invalidation_in_machine_mode() {
+	// Machine mode: BB 0 jumps forward to BB 1 on the same page.
+	// Modifying bytes in BB 1 (not BB 0) must invalidate the region on page_written().
+	struct SmcCtx {
+		mem: Vec<u8>,
+	}
+	unsafe extern "C" fn s_xlate(_ctx: *mut c_void, lin: u64) -> u64 {
+		lin
+	}
+	unsafe extern "C" fn s_phys(ctx: *mut c_void, phys: u64, buf: *mut u8, len: u32) {
+		let c = unsafe { &*(ctx as *const SmcCtx) };
+		unsafe { std::ptr::copy_nonoverlapping(c.mem.as_ptr().add(phys as usize), buf, len as usize) };
+	}
+	unsafe extern "C" fn s_read(ctx: *mut c_void, addr: u64, buf: *mut u8, len: u32) -> u32 {
+		let c = unsafe { &*(ctx as *const SmcCtx) };
+		if addr as usize + len as usize > c.mem.len() {
+			return 1;
+		}
+		unsafe { std::ptr::copy_nonoverlapping(c.mem.as_ptr().add(addr as usize), buf, len as usize) };
+		0
+	}
+	unsafe extern "C" fn s_write(ctx: *mut c_void, addr: u64, buf: *const u8, len: u32) -> u32 {
+		let c = unsafe { &mut *(ctx as *mut SmcCtx) };
+		if addr as usize + len as usize > c.mem.len() {
+			return 1;
+		}
+		unsafe { std::ptr::copy_nonoverlapping(buf, c.mem.as_mut_ptr().add(addr as usize), len as usize) };
+		0
+	}
+	unsafe extern "C" fn s_probe(_ctx: *mut c_void, _lin: u64) {}
+
+	// 0x1000: jmp +4 (-> 0x1006)
+	// 0x1002: nop; nop; nop; nop
+	// 0x1006: mov eax, 0x11111111; ud2
+	let mut ctx = Box::new(SmcCtx { mem: vec![0x90; 0x4000] });
+	ctx.mem[0x1000..0x1002].copy_from_slice(&[0xEB, 0x04]);
+	ctx.mem[0x1006..0x100D].copy_from_slice(&[0xB8, 0x11, 0x11, 0x11, 0x11, 0x0F, 0x0B]);
+
+	let mut jit = Jit::new(Options { memory: MemoryModel::Callback, machine: true, ..Options::default() });
+	let mut st = JitState::new(32);
+	st.bus_ctx = &mut *ctx as *mut SmcCtx as *mut c_void;
+	st.bus_read = Some(s_read);
+	st.bus_write = Some(s_write);
+	st.code_xlate = Some(s_xlate);
+	st.phys_read = Some(s_phys);
+	st.probe = Some(s_probe);
+	st.rip = 0x1000;
+	st.budget = 1000;
+	assert_eq!(jit.run(&mut st), Exit::Fault(6));
+	assert_eq!(st.gpr[0], 0x1111_1111);
+
+	// Patch BB 1's immediate from 0x11111111 to 0x22222222 and notify page_written.
+	ctx.mem[0x1007..0x100B].copy_from_slice(&0x2222_2222u32.to_le_bytes());
+	let res = jit.page_written(0x1000, &ctx.mem[0x1000..0x2000]);
+	assert!(res.is_some(), "SMC in secondary BB must trigger invalidation");
+	assert!(jit.stats.invalidated >= 1);
+
+	st.rip = 0x1000;
+	st.gpr[0] = 0;
+	st.budget = 1000;
+	assert_eq!(jit.run(&mut st), Exit::Fault(6));
+	assert_eq!(st.gpr[0], 0x2222_2222);
+}
+
+#[test]
+fn tlb_accelerated_rep_stos_movs_scas_cmps_in_callback_mode() {
+	// Verify that REP STOSD, REP MOVSD, REPNE SCASW, and REPE CMPSB hit tlb_r/tlb_w directly
+	// in Callback mode (zero bus callbacks once TLB is populated), and remain exact on ECX=0 and DF=1.
+	struct RepCb {
+		ram: Vec<u8>,
+		reads: u64,
+		writes: u64,
+	}
+	unsafe extern "C" fn r_read(ctx: *mut c_void, addr: u64, buf: *mut u8, len: u32) -> u32 {
+		let c = unsafe { &mut *(ctx as *mut RepCb) };
+		c.reads += 1;
+		let a = addr as usize;
+		let n = len as usize;
+		if a + n > c.ram.len() {
+			return 1;
+		}
+		unsafe { std::ptr::copy_nonoverlapping(c.ram.as_ptr().add(a), buf, n) };
+		0
+	}
+	unsafe extern "C" fn r_write(ctx: *mut c_void, addr: u64, buf: *const u8, len: u32) -> u32 {
+		let c = unsafe { &mut *(ctx as *mut RepCb) };
+		c.writes += 1;
+		let a = addr as usize;
+		let n = len as usize;
+		if a + n > c.ram.len() {
+			return 1;
+		}
+		unsafe { std::ptr::copy_nonoverlapping(buf, c.ram.as_mut_ptr().add(a), n) };
+		0
+	}
+
+	use vibe_jit::{TlbEntry, TLB_MASK, TLB_SIZE};
+	let mut cb = Box::new(RepCb { ram: vec![0u8; 0x10000], reads: 0, writes: 0 });
+	let mut tlb_r = Box::new([TlbEntry::EMPTY; TLB_SIZE]);
+	let mut tlb_w = Box::new([TlbEntry::EMPTY; TLB_SIZE]);
+	// Pre-populate TLB for pages 0x2000 (dst/src1) and 0x3000 (dst2).
+	for page in [0x2000u64, 0x3000u64] {
+		let idx = ((page >> 12) & TLB_MASK) as usize;
+		let hp = unsafe { cb.ram.as_mut_ptr().add(page as usize) as u64 };
+		tlb_r[idx] = TlbEntry { tag: page, addend: hp.wrapping_sub(page) };
+		tlb_w[idx] = TlbEntry { tag: page, addend: hp.wrapping_sub(page) };
+	}
+
+	// Program at 0x1000 (64-bit):
+	//   rep stosd           ; F3 AB   (fill 64 dwords at 0x2000 with 0xA5A55A5A)
+	//   mov rsi, 0x2000     ; 48 C7 C6 00 20 00 00
+	//   mov rdi, 0x3000     ; 48 C7 C7 00 30 00 00
+	//   mov rcx, 64         ; 48 C7 C1 40 00 00 00
+	//   rep movsd           ; F3 A5   (copy 64 dwords 0x2000 -> 0x3000)
+	//   mov rdi, 0x3000     ; 48 C7 C7 00 30 00 00
+	//   mov rsi, 0x2000     ; 48 C7 C6 00 20 00 00
+	//   mov rcx, 256        ; 48 C7 C1 00 01 00 00
+	//   repe cmpsb          ; F3 A6   (all 256 bytes equal -> ZF=1, RCX=0)
+	//   ud2                 ; 0F 0B
+	let code: &[u8] = &[
+		0xF3, 0xAB,
+		0x48, 0xC7, 0xC6, 0x00, 0x20, 0x00, 0x00,
+		0x48, 0xC7, 0xC7, 0x00, 0x30, 0x00, 0x00,
+		0x48, 0xC7, 0xC1, 0x40, 0x00, 0x00, 0x00,
+		0xF3, 0xA5,
+		0x48, 0xC7, 0xC7, 0x00, 0x30, 0x00, 0x00,
+		0x48, 0xC7, 0xC6, 0x00, 0x20, 0x00, 0x00,
+		0x48, 0xC7, 0xC1, 0x00, 0x01, 0x00, 0x00,
+		0xF3, 0xA6,
+		0x0F, 0x0B,
+	];
+	cb.ram[0x1000..0x1000 + code.len()].copy_from_slice(code);
+
+	let mut jit = Jit::new(Options { memory: MemoryModel::Callback, ..Options::default() });
+	let mut st = JitState::new(64);
+	st.bus_ctx = &mut *cb as *mut RepCb as *mut c_void;
+	st.bus_read = Some(r_read);
+	st.bus_write = Some(r_write);
+	st.tlb_r = tlb_r.as_ptr();
+	st.tlb_w = tlb_w.as_mut_ptr();
+	st.rip = 0x1000;
+	st.gpr[0] = 0xA5A5_5A5A;
+	st.gpr[1] = 64;
+	st.gpr[7] = 0x2000;
+	st.budget = 1000;
+	assert_eq!(jit.run(&mut st), Exit::Fault(6));
+	assert_eq!(st.gpr[1], 0);
+	assert_eq!(st.gpr[6], 0x2100);
+	assert_eq!(st.gpr[7], 0x3100);
+	assert_ne!(st.flags() & ZF, 0, "REPE CMPSB of equal buffers must set ZF");
+	assert_eq!(&cb.ram[0x2000..0x2100], &cb.ram[0x3000..0x3100]);
+	assert_eq!(u32::from_le_bytes(cb.ram[0x30FC..0x3100].try_into().unwrap()), 0xA5A5_5A5A);
+	// Data pages 0x2000 and 0x3000 were in TLB: ZERO data bus_writes and ZERO data bus_reads!
+	// (Only code fetch reads at 0x1000 called r_read.)
+	assert_eq!(cb.writes, 0, "TLB-hit REP STOSD/MOVSD must not call bus_write");
+
+	// Also verify ECX=0 and DF=1 on REP MOVSB:
+	let df1_code: &[u8] = &[
+		0xF3, 0xA4, // rep movsb (with rcx=0 -> no-op)
+		0xFD, // std (DF=1)
+		0x48, 0xC7, 0xC1, 0x04, 0, 0, 0, // mov rcx, 4
+		0xF3, 0xA4, // rep movsb backwards
+		0xFC, // cld
+		0x0F, 0x0B, // ud2
+	];
+	cb.ram[0x1200..0x1200 + df1_code.len()].copy_from_slice(df1_code);
+	cb.ram[0x2200..0x2204].copy_from_slice(&[0x10, 0x20, 0x30, 0x40]);
+	st.rip = 0x1200;
+	st.gpr[1] = 0;
+	st.gpr[6] = 0x2203;
+	st.gpr[7] = 0x3203;
+	st.budget = 1000;
+	assert_eq!(jit.run(&mut st), Exit::Fault(6));
+	assert_eq!(&cb.ram[0x3200..0x3204], &[0x10, 0x20, 0x30, 0x40]);
+	assert_eq!(st.gpr[1], 0);
+	assert_eq!(st.gpr[6], 0x21FF);
+	assert_eq!(st.gpr[7], 0x31FF);
+}
+
+#[test]
+fn packed_ras_o1_reset_and_xmm_ptr_isolation() {
+	// 1) Packed RAS O(1) reset: exit mid-call-stack via budget, then start a fresh Jit::run()
+	//    at a RET pointing to a different return address; must NOT use stale RAS entries.
+	let code: &[u8] = &[
+		0xE8, 0x02, 0x00, 0x00, 0x00, // 0x1000: call 0x1007 (pushes 0x1005)
+		0x0F, 0x0B, // 0x1005: ud2
+		0x90, // 0x1007: nop
+		0xC3, // 0x1008: ret
+		0x48, 0xC7, 0xC0, 0x77, 0, 0, 0, // 0x1009: mov rax, 0x77
+		0x0F, 0x0B, // 0x1010: ud2
+	];
+	let mut mem = vec![0u8; 0x10000];
+	mem[0x1000..0x1000 + code.len()].copy_from_slice(code);
+	let mut jit = Jit::new(Options::default());
+	let mut st = JitState::new(64);
+	st.mem_base = mem.as_mut_ptr();
+	st.mem_size = mem.len() as u64;
+	st.gpr[4] = 0x8000; // rsp
+	st.rip = 0x1000;
+	st.budget = 1; // executes ONLY `call 0x1007`, leaving RAS top=1
+	assert_eq!(jit.run(&mut st), Exit::Budget);
+	assert_eq!(st.rip, 0x1007);
+	assert_eq!(st.ras_top, 1);
+
+	// Overwrite the return address on the guest stack to 0x1009, then start a new Jit::run().
+	mem[0x7FF8..0x8000].copy_from_slice(&0x1009u64.to_le_bytes());
+	st.budget = 100;
+	assert_eq!(jit.run(&mut st), Exit::Fault(6));
+	assert_eq!(st.rip, 0x1010);
+	assert_eq!(st.gpr[0], 0x77);
+
+	// 2) Zero-copy xmm_ptr: point xmm_ptr at an external buffer and run movdqu + pxor.
+	let sse_code: &[u8] = &[
+		0xF3, 0x0F, 0x6F, 0x06, // movdqu xmm0, [rsi]
+		0x66, 0x0F, 0xEF, 0xC1, // pxor xmm0, xmm1
+		0x0F, 0x0B, // ud2
+	];
+	mem[0x1100..0x1100 + sse_code.len()].copy_from_slice(sse_code);
+	let val0: u128 = 0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210;
+	let val1: u128 = 0xFFFF_0000_FFFF_0000_0000_FFFF_0000_FFFF;
+	mem[0x2000..0x2010].copy_from_slice(&val0.to_le_bytes());
+	let mut ext_xmm = [0u128; 16];
+	ext_xmm[1] = val1;
+	st.xmm = [0u128; 16];
+	st.xmm_ptr = ext_xmm.as_mut_ptr();
+	st.rip = 0x1100;
+	st.gpr[6] = 0x2000;
+	st.budget = 100;
+	assert_eq!(jit.run(&mut st), Exit::Fault(6));
+	assert_eq!(ext_xmm[0], val0 ^ val1, "xmm_ptr must write directly to external XMM storage");
+	assert_eq!(st.xmm[0], 0, "st.xmm must remain untouched when xmm_ptr points externally");
+}

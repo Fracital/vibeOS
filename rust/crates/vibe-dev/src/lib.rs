@@ -29,6 +29,7 @@ pub mod mouse;
 pub mod ne2000;
 pub mod pci;
 pub mod pool;
+pub mod pv_hypervisor;
 pub mod ram;
 pub mod raster;
 pub mod serial_mouse;
@@ -38,6 +39,7 @@ pub mod ud_intercept;
 pub mod usb_tablet;
 pub mod vbox_vmmdev;
 pub mod vga;
+pub mod virtio_balloon;
 pub mod win32k_hle;
 pub mod wisp_net;
 

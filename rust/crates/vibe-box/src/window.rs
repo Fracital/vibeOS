@@ -39,6 +39,7 @@ struct Shared {
 	w: u32,
 	h: u32,
 	serial: u64,
+	cursor_name: Option<&'static str>,
 	status: String,
 	profile: ProfileState,
 	profile_serial: u64,
@@ -232,66 +233,104 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 	let mut last_status = Instant::now();
 	let mut tracker = ProfileTracker::new();
 	let (mut insns, mut frames, mut render_ms, mut run_ms, mut total_insns) = (0u64, 0u64, 0.0f64, 0.0f64, 0u64);
+	let (mut last_w, mut last_h) = (0u32, 0u32);
 	loop {
 		let start = Instant::now();
+		let mut pending_mouse: Option<(i32, i32, u8)> = None;
+		let flush_mouse = |e: &mut dyn Engine, pending: &mut Option<(i32, i32, u8)>, lw: u32, lh: u32| {
+			if let Some((x, y, b)) = pending.take() {
+				let cx = if lw > 0 { x.clamp(0, lw as i32 - 1) } else { x.max(0) };
+				let cy = if lh > 0 { y.clamp(0, lh as i32 - 1) } else { y.max(0) };
+				e.mouse_abs(cx, cy, b & 7);
+			}
+		};
 		for msg in rx.try_iter() {
 			match msg {
-				Input::Key(k) => e.key(k),
-				Input::Mouse(x, y, b) => e.mouse_abs(x, y, b),
-				Input::Wheel(notches) => e.mouse_wheel(notches),
-				Input::Pause(p) => paused = p,
-				Input::Screenshot(path) => {
-					let (w, h) = e.render(&mut px);
-					match crate::write_png(&path, w, h, &px) {
-						Ok(()) => println!("[window] wrote {path}"),
-						Err(err) => println!("[window] {err}"),
-					}
-				}
-				Input::SaveState(path) => match e.save() {
-					Some(b) => match std::fs::write(&path, &b) {
-						Ok(()) => println!("[window] saved {path} ({:.1} MB)", b.len() as f64 / 1e6),
-						Err(err) => println!("[window] {path}: {err}"),
-					},
-					None => println!("[window] the {} engine cannot save snapshots yet", e.name()),
-				},
-				Input::CtrlAltDel => {
-					for k in [0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D] {
-						e.key(k);
-					}
-				}
-				Input::SwitchEngine(kind) if kind != o.engine => {
-					let from = e.name();
-					let t = Instant::now();
-					// a saved state carries the guest across; an engine that cannot save hands
-					// over the snapshot the window started from instead, and says so
-					let (state, resumed) = match e.save() {
-						Some(b) => (Some(b), true),
-						None => (vds.as_ref().map(|b| b.to_vec()), false),
-					};
-					let Some(state) = state else {
-						shared.lock().unwrap().error = Some("cannot switch engines without a snapshot".into());
-						continue;
-					};
-					match crate::open_engine(kind, &o, &state) {
-						Ok(next) => {
-							e = next;
-							o.engine = kind;
-							hot = (o.hot && o.engine == EngineKind::Legacy).then(HotWatch::new);
-							rust_hot = (o.hot && o.engine == EngineKind::Rust).then(|| crate::hot_rust::RustHotWatch::new(&crate::repo_root()));
-							println!(
-								"[window] switched {from} -> {} in {:.0} ms ({})",
-								e.name(),
-								t.elapsed().as_secs_f64() * 1e3,
-								if resumed { "live state handed over" } else { "restarted from the start snapshot" }
-							);
+				Input::Mouse(x, y, b) => {
+					let b = b & 7;
+					match pending_mouse {
+						Some((_, _, pb)) if pb == b => {
+							// Coalesce consecutive pure-motion updates with identical buttons.
+							pending_mouse = Some((x, y, b));
 						}
-						Err(err) => shared.lock().unwrap().error = Some(format!("switching to {kind:?}: {err}")),
+						Some((px, py, pb)) => {
+							if px != x || py != y {
+								flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
+							} else {
+								pending_mouse = None;
+							}
+							let cx = if last_w > 0 { x.clamp(0, last_w as i32 - 1) } else { x.max(0) };
+							let cy = if last_h > 0 { y.clamp(0, last_h as i32 - 1) } else { y.max(0) };
+							let _ = pb;
+							e.mouse_abs(cx, cy, b);
+						}
+						None => {
+							pending_mouse = Some((x, y, b));
+						}
 					}
 				}
-				Input::SwitchEngine(_) => {}
-				Input::Quit => return,
+				other => {
+					flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
+					match other {
+						Input::Key(k) => e.key(k),
+						Input::Mouse(..) => unreachable!(),
+						Input::Wheel(notches) => e.mouse_wheel(notches),
+						Input::Pause(p) => paused = p,
+						Input::Screenshot(path) => {
+							let (w, h) = e.render(&mut px);
+							match crate::write_png(&path, w, h, &px) {
+								Ok(()) => println!("[window] wrote {path}"),
+								Err(err) => println!("[window] {err}"),
+							}
+						}
+						Input::SaveState(path) => match e.save() {
+							Some(b) => match std::fs::write(&path, &b) {
+								Ok(()) => println!("[window] saved {path} ({:.1} MB)", b.len() as f64 / 1e6),
+								Err(err) => println!("[window] {path}: {err}"),
+							},
+							None => println!("[window] the {} engine cannot save snapshots yet", e.name()),
+						},
+						Input::CtrlAltDel => {
+							for k in [0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D] {
+								e.key(k);
+							}
+						}
+						Input::SwitchEngine(kind) if kind != o.engine => {
+							let from = e.name();
+							let t = Instant::now();
+							// a saved state carries the guest across; an engine that cannot save hands
+							// over the snapshot the window started from instead, and says so
+							let (state, resumed) = match e.save() {
+								Some(b) => (Some(b), true),
+								None => (vds.as_ref().map(|b| b.to_vec()), false),
+							};
+							let Some(state) = state else {
+								shared.lock().unwrap().error = Some("cannot switch engines without a snapshot".into());
+								continue;
+							};
+							match crate::open_engine(kind, &o, &state) {
+								Ok(next) => {
+									e = next;
+									o.engine = kind;
+									hot = (o.hot && o.engine == EngineKind::Legacy).then(HotWatch::new);
+									rust_hot = (o.hot && o.engine == EngineKind::Rust).then(|| crate::hot_rust::RustHotWatch::new(&crate::repo_root()));
+									println!(
+										"[window] switched {from} -> {} in {:.0} ms ({})",
+										e.name(),
+										t.elapsed().as_secs_f64() * 1e3,
+										if resumed { "live state handed over" } else { "restarted from the start snapshot" }
+									);
+								}
+								Err(err) => shared.lock().unwrap().error = Some(format!("switching to {kind:?}: {err}")),
+							}
+						}
+						Input::SwitchEngine(_) => {}
+						Input::Quit => return,
+					}
+				}
 			}
 		}
+		flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
 		if !paused {
 			// leave about 2 ms of the frame for the render and the copy
 			match tools.run_until(e.as_mut(), start + frame - Duration::from_millis(2)) {
@@ -308,13 +347,18 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 		let r = Instant::now();
 		let (w, h) = e.render(&mut px);
 		let rms = r.elapsed().as_secs_f64() * 1e3;
+		let cur_name = e.cursor_name();
 		render_ms += rms;
 		frames += 1;
+		if w > 0 && h > 0 {
+			(last_w, last_h) = (w, h);
+		}
 		{
 			let mut s = shared.lock().unwrap();
 			std::mem::swap(&mut s.frame, &mut px);
 			s.w = w;
 			s.h = h;
+			s.cursor_name = cur_name;
 			s.serial += 1;
 			if s.first_frame_ms.is_none() && w > 0 {
 				let ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -565,71 +609,63 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		}
 		win.add_controller(keys);
 
-		// mouse: widget coordinates mapped through the Contain fit to guest pixels
+		// mouse: widget coordinates mapped through exact ContentFit::Contain letterboxing to guest pixels
 		let mouse_state = Arc::new(Mutex::new((0i32, 0i32, 0u8)));
 		// with --html-ui the picture shows the whole vibe-html page: (page w, page h, canvas box)
 		let page_geom: Arc<Mutex<Option<(f64, f64, f64, f64, f64, f64)>>> = Arc::new(Mutex::new(None));
 		let to_guest = {
 			let (pic, sh, pg) = (picture.clone(), shared.clone(), page_geom.clone());
 			move |x: f64, y: f64| -> (i32, i32, bool) {
-				let (fw, fh) = {
+				let (gw, gh) = {
 					let s = sh.lock().unwrap();
-					(s.w.max(1) as f64, s.h.max(1) as f64)
+					(s.w, s.h)
 				};
-				let (ww, wh) = (pic.width() as f64, pic.height() as f64);
-				if ww <= 0.0 || wh <= 0.0 {
-					return (0, 0, false);
-				}
-				let (mut x, mut y, mut bw, mut bh) = (x, y, ww, wh);
-				if let Some((pw, ph, cx, cy, cw, ch)) = *pg.lock().unwrap() {
-					// widget -> page (Contain fit), then page -> canvas box
-					let s = (ww / pw).min(wh / ph).max(1e-6);
-					x = (x - (ww - pw * s) / 2.0) / s - cx;
-					y = (y - (wh - ph * s) / 2.0) / s - cy;
-					(bw, bh) = (cw, ch);
-				}
-				let scale = (bw / fw).min(bh / fh).max(1e-6);
-				let (ox, oy) = ((bw - fw * scale) / 2.0, (bh - fh * scale) / 2.0);
-				let gx_f = (x - ox) / scale;
-				let gy_f = (y - oy) / scale;
-				let inside = gx_f >= 0.0 && gx_f < fw && gy_f >= 0.0 && gy_f < fh;
-				((gx_f.clamp(0.0, fw - 1.0)) as i32, (gy_f.clamp(0.0, fh - 1.0)) as i32, inside)
+				let geom = *pg.lock().unwrap();
+				map_widget_to_guest(x, y, pic.width() as f64, pic.height() as f64, gw, gh, geom)
 			}
 		};
-		let cursor_hidden = Arc::new(std::sync::atomic::AtomicBool::new(false));
-		let set_guest_cursor_hidden = {
-			let (pic, ch) = (picture.clone(), cursor_hidden.clone());
-			move |hide: bool| {
-				if ch.swap(hide, Ordering::Relaxed) != hide {
-					if hide {
-						pic.set_cursor_from_name(Some("none"));
-					} else {
-						pic.set_cursor(None);
+		// Always keep the crisp 0ms host GTK4 cursor visible (never "none") while the engine
+		// suppresses guest-drawn cursors, optionally mirroring the guest cursor shape (I-beam, resize, etc.).
+		let last_host_cursor: Arc<Mutex<Option<&'static str>>> = Arc::new(Mutex::new(None));
+		let sync_host_cursor = {
+			let (pic, sh, lhc) = (picture.clone(), shared.clone(), last_host_cursor.clone());
+			move |inside: bool| {
+				let desired = if inside {
+					sh.lock().unwrap().cursor_name.filter(|&c| !c.is_empty() && c != "none" && c != "auto")
+				} else {
+					None
+				};
+				let mut cur = lhc.lock().unwrap();
+				if *cur != desired {
+					*cur = desired;
+					match desired {
+						Some(name) => pic.set_cursor_from_name(Some(name)),
+						None => pic.set_cursor(None),
 					}
 				}
 			}
 		};
 		let motion = gtk::EventControllerMotion::new();
 		{
-			let (t, ms, tg, hide_cur) = (tx.clone(), mouse_state.clone(), to_guest.clone(), set_guest_cursor_hidden.clone());
+			let (t, ms, tg, sync_cur) = (tx.clone(), mouse_state.clone(), to_guest.clone(), sync_host_cursor.clone());
 			motion.connect_enter(move |_, x, y| {
 				let (gx, gy, inside) = tg(x, y);
-				hide_cur(inside);
+				sync_cur(inside);
 				let mut m = ms.lock().unwrap();
 				*m = (gx, gy, m.2);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
 			});
-			let (t, ms, tg, hide_cur) = (tx.clone(), mouse_state.clone(), to_guest.clone(), set_guest_cursor_hidden.clone());
+			let (t, ms, tg, sync_cur) = (tx.clone(), mouse_state.clone(), to_guest.clone(), sync_host_cursor.clone());
 			motion.connect_motion(move |_, x, y| {
 				let (gx, gy, inside) = tg(x, y);
-				hide_cur(inside);
+				sync_cur(inside);
 				let mut m = ms.lock().unwrap();
 				*m = (gx, gy, m.2);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
 			});
-			let hide_cur = set_guest_cursor_hidden.clone();
+			let sync_cur = sync_host_cursor.clone();
 			motion.connect_leave(move |_| {
-				hide_cur(false);
+				sync_cur(false);
 			});
 		}
 		picture.add_controller(motion);
@@ -637,7 +673,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		click.set_button(0);
 		{
 			let pressed_btn = std::rc::Rc::new(std::cell::Cell::new(0u32));
-			let (t, ms, tg, pic, hide_cur, pb) = (tx.clone(), mouse_state.clone(), to_guest.clone(), picture.clone(), set_guest_cursor_hidden.clone(), pressed_btn.clone());
+			let (t, ms, tg, pic, sync_cur, pb) = (tx.clone(), mouse_state.clone(), to_guest.clone(), picture.clone(), sync_host_cursor.clone(), pressed_btn.clone());
 			click.connect_pressed(move |g, _, x, y| {
 				pic.grab_focus();
 				let raw = g.current_button();
@@ -645,19 +681,20 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				if bit == 0 { return; }
 				pb.set(raw);
 				let (gx, gy, inside) = tg(x, y);
-				hide_cur(inside);
+				sync_cur(inside);
 				let mut m = ms.lock().unwrap();
 				*m = (gx, gy, m.2 | bit);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
 			});
-			let (t, ms, tg, pb) = (tx.clone(), mouse_state.clone(), to_guest.clone(), pressed_btn.clone());
+			let (t, ms, tg, sync_cur, pb) = (tx.clone(), mouse_state.clone(), to_guest.clone(), sync_host_cursor.clone(), pressed_btn.clone());
 			click.connect_released(move |g, _, x, y| {
 				let raw = g.current_button();
 				let used = if raw != 0 { raw } else { pb.get() };
 				pb.set(0);
 				let bit = match used { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
 				if bit == 0 { return; }
-				let (gx, gy, _) = tg(x, y);
+				let (gx, gy, inside) = tg(x, y);
+				sync_cur(inside);
 				let mut m = ms.lock().unwrap();
 				*m = (gx, gy, m.2 & !bit);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
@@ -677,11 +714,13 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		picture.add_controller(click);
 		let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
 		{
-			let t = tx.clone();
+			let (t, ms) = (tx.clone(), mouse_state.clone());
 			scroll.connect_scroll(move |c, _dx, dy| {
 				let raw = if c.unit() == gdk::ScrollUnit::Wheel { -dy } else { -dy / 40.0 };
 				let notches = if raw > 0.0 { raw.round().max(1.0) as i32 } else if raw < 0.0 { raw.round().min(-1.0) as i32 } else { 0 };
 				if notches != 0 {
+					let m = *ms.lock().unwrap();
+					let _ = t.send(Input::Mouse(m.0, m.1, m.2));
 					let _ = t.send(Input::Wheel(notches));
 				}
 				glib::Propagation::Stop
@@ -691,7 +730,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		// Release held keys, modifiers, and mouse buttons when the window loses focus (e.g. Alt+Tab)
 		// so nothing stays stuck in the guest.
 		{
-			let (t, ks, ms, hide_cur) = (tx.clone(), key_state.clone(), mouse_state.clone(), set_guest_cursor_hidden.clone());
+			let (t, ks, ms, sync_cur) = (tx.clone(), key_state.clone(), mouse_state.clone(), sync_host_cursor.clone());
 			win.connect_is_active_notify(move |w| {
 				if !w.is_active() {
 					let bytes = ks.lock().unwrap().release_all();
@@ -701,7 +740,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 						m.2 = 0;
 						let _ = t.send(Input::Mouse(m.0, m.1, 0));
 					}
-					hide_cur(false);
+					sync_cur(false);
 				}
 			});
 		}
@@ -924,6 +963,55 @@ pub fn launcher() -> Result<(), String> {
 	Ok(())
 }
 
+/// Maps GTK4 Picture widget coordinates `(wx, wy)` through exact `ContentFit::Contain`
+/// letterboxing into guest framebuffer pixel coordinates `(gx, gy)` and reports whether
+/// `(wx, wy)` lies inside the rendered guest image rect.
+pub(crate) fn map_widget_to_guest(
+	wx: f64,
+	wy: f64,
+	widget_w: f64,
+	widget_h: f64,
+	guest_w: u32,
+	guest_h: u32,
+	page_geom: Option<(f64, f64, f64, f64, f64, f64)>,
+) -> (i32, i32, bool) {
+	if widget_w <= 0.0 || widget_h <= 0.0 || guest_w == 0 || guest_h == 0 {
+		return (0, 0, false);
+	}
+	let (mut lx, mut ly, mut bw, mut bh) = (wx, wy, widget_w, widget_h);
+	if let Some((pw, ph, cx, cy, cw, ch)) = page_geom {
+		if pw <= 0.0 || ph <= 0.0 || cw <= 0.0 || ch <= 0.0 {
+			return (0, 0, false);
+		}
+		let page_scale = (widget_w / pw).min(widget_h / ph);
+		if page_scale <= 0.0 {
+			return (0, 0, false);
+		}
+		let page_img_x = (widget_w - pw * page_scale) * 0.5;
+		let page_img_y = (widget_h - ph * page_scale) * 0.5;
+		lx = (wx - page_img_x) / page_scale - cx;
+		ly = (wy - page_img_y) / page_scale - cy;
+		bw = cw;
+		bh = ch;
+	}
+	let fw = guest_w as f64;
+	let fh = guest_h as f64;
+	let scale = (bw / fw).min(bh / fh);
+	if scale <= 0.0 {
+		return (0, 0, false);
+	}
+	let img_w = fw * scale;
+	let img_h = fh * scale;
+	let img_x = (bw - img_w) * 0.5;
+	let img_y = (bh - img_h) * 0.5;
+	let gx_f = (lx - img_x) * fw / img_w;
+	let gy_f = (ly - img_y) * fh / img_h;
+	let inside = lx >= img_x && lx < img_x + img_w && ly >= img_y && ly < img_y + img_h;
+	let gx = (gx_f.floor() as i32).clamp(0, guest_w as i32 - 1);
+	let gy = (gy_f.floor() as i32).clamp(0, guest_h as i32 - 1);
+	(gx, gy, inside)
+}
+
 /// Computes a window size `(outer_w, outer_h)` that fits `guest_w x guest_h` plus window chrome
 /// strictly inside the monitor workarea `(mon_w, mon_h)` while preserving exact aspect ratio.
 pub(crate) fn compute_clamped_window_size(
@@ -1094,5 +1182,56 @@ mod tests {
 		// Focus loss releases still-held LShift cleanly
 		assert_eq!(ks.release_all(), vec![0xAA]);
 		assert!(ks.release_all().is_empty());
+	}
+
+	#[test]
+	fn map_widget_to_guest_exact_match() {
+		assert_eq!(map_widget_to_guest(0.0, 0.0, 800.0, 600.0, 800, 600, None), (0, 0, true));
+		assert_eq!(map_widget_to_guest(400.0, 300.0, 800.0, 600.0, 800, 600, None), (400, 300, true));
+		assert_eq!(map_widget_to_guest(799.5, 599.5, 800.0, 600.0, 800, 600, None), (799, 599, true));
+	}
+
+	#[test]
+	fn map_widget_to_guest_wide_letterbox() {
+		// 800x600 guest inside 1600x600 widget: rendered image rect is x=[400..1200), y=[0..600)
+		assert_eq!(map_widget_to_guest(400.0, 0.0, 1600.0, 600.0, 800, 600, None), (0, 0, true));
+		assert_eq!(map_widget_to_guest(800.0, 300.0, 1600.0, 600.0, 800, 600, None), (400, 300, true));
+		assert_eq!(map_widget_to_guest(1199.0, 599.0, 1600.0, 600.0, 800, 600, None), (799, 599, true));
+		// Left and right pillarbox bars clamp cleanly to edges with inside=false
+		assert_eq!(map_widget_to_guest(100.0, 250.0, 1600.0, 600.0, 800, 600, None), (0, 250, false));
+		assert_eq!(map_widget_to_guest(1500.0, 250.0, 1600.0, 600.0, 800, 600, None), (799, 250, false));
+	}
+
+	#[test]
+	fn map_widget_to_guest_tall_letterbox() {
+		// 800x600 guest inside 800x1000 widget: rendered image rect is x=[0..800), y=[200..800)
+		assert_eq!(map_widget_to_guest(0.0, 200.0, 800.0, 1000.0, 800, 600, None), (0, 0, true));
+		assert_eq!(map_widget_to_guest(400.0, 500.0, 800.0, 1000.0, 800, 600, None), (400, 300, true));
+		assert_eq!(map_widget_to_guest(799.0, 799.0, 800.0, 1000.0, 800, 600, None), (799, 599, true));
+		// Top and bottom letterbox bars clamp cleanly to edges with inside=false
+		assert_eq!(map_widget_to_guest(300.0, 50.0, 800.0, 1000.0, 800, 600, None), (300, 0, false));
+		assert_eq!(map_widget_to_guest(300.0, 950.0, 800.0, 1000.0, 800, 600, None), (300, 599, false));
+	}
+
+	#[test]
+	fn map_widget_to_guest_scaled_and_clamped_out_of_bounds() {
+		// 640x480 guest inside 1920x1080 widget: scale = 2.25, img = 1440x1080 at x=[240..1680)
+		assert_eq!(map_widget_to_guest(240.0, 0.0, 1920.0, 1080.0, 640, 480, None), (0, 0, true));
+		assert_eq!(map_widget_to_guest(960.0, 540.0, 1920.0, 1080.0, 640, 480, None), (320, 240, true));
+		assert_eq!(map_widget_to_guest(-50.0, -20.0, 1920.0, 1080.0, 640, 480, None), (0, 0, false));
+		assert_eq!(map_widget_to_guest(2500.0, 1500.0, 1920.0, 1080.0, 640, 480, None), (639, 479, false));
+		// Zero-sized widget or guest returns (0, 0, false) safely
+		assert_eq!(map_widget_to_guest(10.0, 10.0, 0.0, 600.0, 800, 600, None), (0, 0, false));
+		assert_eq!(map_widget_to_guest(10.0, 10.0, 800.0, 600.0, 0, 600, None), (0, 0, false));
+	}
+
+	#[test]
+	fn map_widget_to_guest_with_html_ui_page_geom() {
+		// Page 1000x800 with canvas at (100, 100, 800, 600) shown inside 2000x800 widget
+		let geom = Some((1000.0, 800.0, 100.0, 100.0, 800.0, 600.0));
+		// Page image is at x=[500..1500), canvas is at x=[600..1400), y=[100..700)
+		assert_eq!(map_widget_to_guest(600.0, 100.0, 2000.0, 800.0, 800, 600, geom), (0, 0, true));
+		assert_eq!(map_widget_to_guest(1000.0, 400.0, 2000.0, 800.0, 800, 600, geom), (400, 300, true));
+		assert_eq!(map_widget_to_guest(550.0, 400.0, 2000.0, 800.0, 800, 600, geom), (0, 300, false));
 	}
 }

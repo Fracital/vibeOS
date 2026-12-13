@@ -144,6 +144,13 @@ impl JmpEntry {
 
 pub static EMPTY_JMP_CACHE: [JmpEntry; JMP_CACHE_SIZE] = [JmpEntry::EMPTY; JMP_CACHE_SIZE];
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RasEntry {
+	pub rip: u64,
+	pub slot: u64,
+}
+
 /// Guest CPU state as compiled code sees it. Field offsets are part of the code the JIT
 /// emits, so the layout is fixed by `repr(C)`.
 #[repr(C)]
@@ -204,10 +211,11 @@ pub struct JitState {
 	pub mxcsr: u32,
 	pub mxcsr_mask: u32,
 	pub xmm: [u128; 16],
+	/// Pointer to active 16-entry XMM storage (null defaults to `&mut self.xmm` during `Jit::run`).
+	pub xmm_ptr: *mut u128,
 	/// Return address stack (RAS) for CALL/RET direct chaining across call sites and pages.
-	/// Cleared at every Jit::run entry so entries never outlive a page-table or SMC change.
-	pub ras_rip: [u64; 16],
-	pub ras_slot: [u64; 16],
+	/// Reset at every Jit::run entry so entries never outlive a page-table or SMC change.
+	pub ras: [RasEntry; 16],
 	pub ras_top: u32,
 	pub _pad_ras: u32,
 	/// Inline software TLB tables for `MemoryModel::Callback` (default to `EMPTY_TLB`).
@@ -262,8 +270,8 @@ impl JitState {
 			mxcsr: 0x1F80,
 			mxcsr_mask: 0xFFFF,
 			xmm: [0; 16],
-			ras_rip: [0; 16],
-			ras_slot: [0; 16],
+			xmm_ptr: std::ptr::null_mut(),
+			ras: [RasEntry { rip: 0, slot: 0 }; 16],
 			ras_top: 0,
 			_pad_ras: 0,
 			tlb_r: EMPTY_TLB.as_ptr(),
@@ -345,6 +353,270 @@ pub fn lazy_arith(l: &LazyFlags) -> u64 {
 	f | cf * CF | of * OF | af * AF
 }
 
+#[inline(always)]
+unsafe fn tlb_lookup_r(st: &JitState, lin: u64) -> Option<*const u8> {
+	if !st.tlb_r.is_null() {
+		let vpage = lin & !0xFFF;
+		let idx = ((vpage >> 12) & TLB_MASK) as usize;
+		let ent = unsafe { *st.tlb_r.add(idx) };
+		if ent.tag == vpage {
+			return Some(lin.wrapping_add(ent.addend) as *const u8);
+		}
+	}
+	None
+}
+
+#[inline(always)]
+unsafe fn tlb_lookup_w(st: &JitState, lin: u64) -> Option<*mut u8> {
+	if !st.tlb_w.is_null() {
+		let vpage = lin & !0xFFF;
+		let idx = ((vpage >> 12) & TLB_MASK) as usize;
+		let ent = unsafe { *st.tlb_w.add(idx) };
+		if ent.tag == vpage {
+			return Some(lin.wrapping_add(ent.addend) as *mut u8);
+		}
+	}
+	None
+}
+
+#[inline(always)]
+fn unpaged_plain_ram(st: &JitState, lin: u64, len: usize) -> bool {
+	if st.mem_base.is_null() || (st.cr0 & (1 << 31)) != 0 {
+		return false;
+	}
+	let Some(end) = lin.checked_add(len as u64) else { return false };
+	end <= 0xA0000 || (lin >= 0x10_0000 && end <= st.mem_size)
+}
+
+#[inline(always)]
+unsafe fn unpaged_write_ok(st: &JitState, lin: u64, len: usize) -> bool {
+	if !unpaged_plain_ram(st, lin, len) {
+		return false;
+	}
+	if !st.code_watch.is_null() {
+		let pg = lin >> 12;
+		if pg >= st.code_watch_pages {
+			return false;
+		}
+		let byte = unsafe { *st.code_watch.add((pg >> 3) as usize) };
+		if (byte >> (pg & 7)) & 1 != 0 {
+			return false;
+		}
+	}
+	true
+}
+
+#[inline(always)]
+unsafe fn fill_pattern_ptr(ptr: *mut u8, chunk_bytes: usize, size: u64, val: u64) {
+	if size == 1 {
+		unsafe { std::ptr::write_bytes(ptr, val as u8, chunk_bytes) };
+		return;
+	}
+	if val == 0 {
+		unsafe { std::ptr::write_bytes(ptr, 0, chunk_bytes) };
+		return;
+	}
+	let splat: u64 = match size {
+		2 => (val as u16 as u64).wrapping_mul(0x0001_0001_0001_0001),
+		4 => (val as u32 as u64) | ((val as u32 as u64) << 32),
+		_ => val,
+	};
+	let mut off = 0usize;
+	while off + 8 <= chunk_bytes {
+		unsafe { std::ptr::write_unaligned(ptr.add(off) as *mut u64, splat) };
+		off += 8;
+	}
+	match size {
+		2 => {
+			let v16 = val as u16;
+			while off + 2 <= chunk_bytes {
+				unsafe { std::ptr::write_unaligned(ptr.add(off) as *mut u16, v16) };
+				off += 2;
+			}
+		}
+		4 => {
+			if off + 4 <= chunk_bytes {
+				unsafe { std::ptr::write_unaligned(ptr.add(off) as *mut u32, val as u32) };
+			}
+		}
+		_ => {}
+	}
+}
+
+#[inline(always)]
+fn scan_slice(slice: &[u8], size: u64, val: u64, is_repe: bool) -> Option<usize> {
+	let len = slice.len();
+	let ptr = slice.as_ptr();
+	match size {
+		1 => {
+			let needle = val as u8;
+			let bcast = (needle as u64).wrapping_mul(0x0101_0101_0101_0101);
+			let mut i = 0usize;
+			while i + 8 <= len {
+				let w = unsafe { std::ptr::read_unaligned(ptr.add(i) as *const u64) };
+				let x = w ^ bcast;
+				if is_repe {
+					if x != 0 {
+						return Some(i + (x.trailing_zeros() as usize >> 3));
+					}
+				} else {
+					let m = x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080;
+					if m != 0 {
+						return Some(i + (m.trailing_zeros() as usize >> 3));
+					}
+				}
+				i += 8;
+			}
+			while i < len {
+				let b = slice[i];
+				if (b != needle) == is_repe {
+					return Some(i);
+				}
+				i += 1;
+			}
+			None
+		}
+		2 => {
+			let needle = val as u16;
+			let bcast = (needle as u64).wrapping_mul(0x0001_0001_0001_0001);
+			let mut i = 0usize;
+			while i + 8 <= len {
+				let w = unsafe { std::ptr::read_unaligned(ptr.add(i) as *const u64) };
+				let x = w ^ bcast;
+				if is_repe {
+					if x != 0 {
+						return Some((i >> 1) + (x.trailing_zeros() as usize >> 4));
+					}
+				} else {
+					let m = x.wrapping_sub(0x0001_0001_0001_0001) & !x & 0x8000_8000_8000_8000;
+					if m != 0 {
+						return Some((i >> 1) + (m.trailing_zeros() as usize >> 4));
+					}
+				}
+				i += 8;
+			}
+			while i + 2 <= len {
+				let v = unsafe { std::ptr::read_unaligned(ptr.add(i) as *const u16) };
+				if (v != needle) == is_repe {
+					return Some(i >> 1);
+				}
+				i += 2;
+			}
+			None
+		}
+		4 => {
+			let needle = val as u32;
+			let bcast = (needle as u64) | ((needle as u64) << 32);
+			let mut i = 0usize;
+			while i + 8 <= len {
+				let w = unsafe { std::ptr::read_unaligned(ptr.add(i) as *const u64) };
+				if is_repe {
+					if w != bcast {
+						return Some((i >> 2) + usize::from((w as u32) == needle));
+					}
+				} else {
+					if (w as u32) == needle {
+						return Some(i >> 2);
+					}
+					if ((w >> 32) as u32) == needle {
+						return Some((i >> 2) + 1);
+					}
+				}
+				i += 8;
+			}
+			if i + 4 <= len {
+				let v = unsafe { std::ptr::read_unaligned(ptr.add(i) as *const u32) };
+				if (v != needle) == is_repe {
+					return Some(i >> 2);
+				}
+			}
+			None
+		}
+		_ => {
+			let mut i = 0usize;
+			while i + 8 <= len {
+				let v = unsafe { std::ptr::read_unaligned(ptr.add(i) as *const u64) };
+				if (v != val) == is_repe {
+					return Some(i >> 3);
+				}
+				i += 8;
+			}
+			None
+		}
+	}
+}
+
+#[inline(always)]
+fn cmp_slices(s_slice: &[u8], d_slice: &[u8], size: u64, is_repe: bool) -> Option<usize> {
+	let len = s_slice.len();
+	let sp = s_slice.as_ptr();
+	let dp = d_slice.as_ptr();
+	let sz = size as usize;
+	let shift = sz.trailing_zeros() as usize;
+	if is_repe {
+		let mut i = 0usize;
+		while i + 8 <= len {
+			let a = unsafe { std::ptr::read_unaligned(sp.add(i) as *const u64) };
+			let b = unsafe { std::ptr::read_unaligned(dp.add(i) as *const u64) };
+			let diff = a ^ b;
+			if diff != 0 {
+				return Some((i + (diff.trailing_zeros() as usize >> 3)) >> shift);
+			}
+			i += 8;
+		}
+		while i + sz <= len {
+			if s_slice[i..i + sz] != d_slice[i..i + sz] {
+				return Some(i >> shift);
+			}
+			i += sz;
+		}
+		return None;
+	}
+	match size {
+		1 => {
+			let mut i = 0usize;
+			while i + 8 <= len {
+				let a = unsafe { std::ptr::read_unaligned(sp.add(i) as *const u64) };
+				let b = unsafe { std::ptr::read_unaligned(dp.add(i) as *const u64) };
+				let x = a ^ b;
+				let m = x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080;
+				if m != 0 {
+					return Some(i + (m.trailing_zeros() as usize >> 3));
+				}
+				i += 8;
+			}
+			while i < len {
+				if s_slice[i] == d_slice[i] {
+					return Some(i);
+				}
+				i += 1;
+			}
+			None
+		}
+		2 => {
+			let mut i = 0usize;
+			while i + 8 <= len {
+				let a = unsafe { std::ptr::read_unaligned(sp.add(i) as *const u64) };
+				let b = unsafe { std::ptr::read_unaligned(dp.add(i) as *const u64) };
+				let x = a ^ b;
+				let m = x.wrapping_sub(0x0001_0001_0001_0001) & !x & 0x8000_8000_8000_8000;
+				if m != 0 {
+					return Some((i >> 1) + (m.trailing_zeros() as usize >> 4));
+				}
+				i += 8;
+			}
+			while i + 2 <= len {
+				if s_slice[i..i + 2] == d_slice[i..i + 2] {
+					return Some(i >> 1);
+				}
+				i += 2;
+			}
+			None
+		}
+		_ => s_slice.chunks_exact(sz).zip(d_slice.chunks_exact(sz)).position(|(a, b)| a == b),
+	}
+}
+
 unsafe extern "C" fn helper_rep_stos(st: *mut JitState, di: u64, count: u64, val: u64, cfg: u32) -> u64 {
 	let st = unsafe { &*st };
 	let size = (cfg & 0xFF) as u64;
@@ -354,7 +626,7 @@ unsafe extern "C" fn helper_rep_stos(st: *mut JitState, di: u64, count: u64, val
 	let es_base = if is64 { 0 } else { st.seg_base[ES] };
 	let min_off = if is64 { 0 } else { st.seg_min[ES] };
 	let max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
-	let mut buf = [0u8; 4096];
+	let mut buf = std::mem::MaybeUninit::<[u8; 4096]>::uninit();
 	let mut filled = 0usize;
 	let mut done = 0u64;
 	while done < count {
@@ -380,76 +652,32 @@ unsafe extern "C" fn helper_rep_stos(st: *mut JitState, di: u64, count: u64, val
 		}
 		let chunk_bytes = (chunk_elems * size) as usize;
 		if let Some(bw) = st.bus_write {
-			if chunk_bytes > filled {
-				match size {
-					1 => buf[filled..chunk_bytes].fill(val as u8),
-					2 => {
-						let pat = (val as u16).to_le_bytes();
-						if pat == [0, 0] {
-							buf[filled..chunk_bytes].fill(0);
-						} else {
-							for c in buf[filled..chunk_bytes].chunks_exact_mut(2) {
-								c.copy_from_slice(&pat);
-							}
-						}
-					}
-					4 => {
-						let pat = (val as u32).to_le_bytes();
-						if pat == [0; 4] {
-							buf[filled..chunk_bytes].fill(0);
-						} else {
-							for c in buf[filled..chunk_bytes].chunks_exact_mut(4) {
-								c.copy_from_slice(&pat);
-							}
-						}
-					}
-					_ => {
-						let pat = val.to_le_bytes();
-						if pat == [0; 8] {
-							buf[filled..chunk_bytes].fill(0);
-						} else {
-							for c in buf[filled..chunk_bytes].chunks_exact_mut(8) {
-								c.copy_from_slice(&pat);
-							}
-						}
-					}
+			let direct = unsafe {
+				if let Some(p) = tlb_lookup_w(st, d_lin) {
+					Some(p)
+				} else if unpaged_write_ok(st, d_lin, chunk_bytes) {
+					Some(st.mem_base.add(d_lin as usize))
+				} else {
+					None
 				}
-				filled = chunk_bytes;
-			}
-			if unsafe { bw(st.bus_ctx, d_lin, buf.as_ptr(), chunk_bytes as u32) } != 0 {
-				break;
+			};
+			if let Some(dst_ptr) = direct {
+				unsafe { fill_pattern_ptr(dst_ptr, chunk_bytes, size, val) };
+			} else {
+				let buf_ptr = buf.as_mut_ptr() as *mut u8;
+				if chunk_bytes > filled {
+					unsafe { fill_pattern_ptr(buf_ptr.add(filled), chunk_bytes - filled, size, val) };
+					filled = chunk_bytes;
+				}
+				if unsafe { bw(st.bus_ctx, d_lin, buf_ptr, chunk_bytes as u32) } != 0 {
+					break;
+				}
 			}
 		} else {
 			if st.mem_base.is_null() || d_lin.checked_add(chunk_bytes as u64).is_none_or(|e| e > st.mem_size) {
 				break;
 			}
-			let dst = unsafe { std::slice::from_raw_parts_mut(st.mem_base.add(d_lin as usize), chunk_bytes) };
-			if size == 1 {
-				dst.fill(val as u8);
-			} else if val == 0 {
-				dst.fill(0);
-			} else {
-				match size {
-					2 => {
-						let pat = (val as u16).to_le_bytes();
-						for c in dst.chunks_exact_mut(2) {
-							c.copy_from_slice(&pat);
-						}
-					}
-					4 => {
-						let pat = (val as u32).to_le_bytes();
-						for c in dst.chunks_exact_mut(4) {
-							c.copy_from_slice(&pat);
-						}
-					}
-					_ => {
-						let pat = val.to_le_bytes();
-						for c in dst.chunks_exact_mut(8) {
-							c.copy_from_slice(&pat);
-						}
-					}
-				}
-			}
+			unsafe { fill_pattern_ptr(st.mem_base.add(d_lin as usize), chunk_bytes, size, val) };
 		}
 		done += chunk_elems;
 	}
@@ -473,7 +701,7 @@ unsafe extern "C" fn helper_rep_movs(st: *mut JitState, si: u64, di: u64, count:
 	let d_min_off = if is64 { 0 } else { st.seg_min[ES] };
 	let s_max_off = if is64 { amask } else { (st.seg_limit[src_seg] as u64).min(amask) };
 	let d_max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
-	let mut buf = [0u8; 4096];
+	let mut buf = std::mem::MaybeUninit::<[u8; 4096]>::uninit();
 	let mut done = 0u64;
 	while done < count {
 		let cur_si = si.wrapping_add(done.wrapping_mul(size)) & amask;
@@ -516,11 +744,47 @@ unsafe extern "C" fn helper_rep_movs(st: *mut JitState, si: u64, di: u64, count:
 			break;
 		}
 		if let (Some(br), Some(bw)) = (st.bus_read, st.bus_write) {
-			if unsafe { br(st.bus_ctx, s_lin, buf.as_mut_ptr(), chunk_bytes as u32) } != 0 {
-				break;
-			}
-			if unsafe { bw(st.bus_ctx, d_lin, buf.as_ptr(), chunk_bytes as u32) } != 0 {
-				break;
+			let s_direct = unsafe {
+				if let Some(p) = tlb_lookup_r(st, s_lin) {
+					Some(p)
+				} else if unpaged_plain_ram(st, s_lin, chunk_bytes) {
+					Some(st.mem_base.add(s_lin as usize) as *const u8)
+				} else {
+					None
+				}
+			};
+			let d_direct = unsafe {
+				if let Some(p) = tlb_lookup_w(st, d_lin) {
+					Some(p)
+				} else if unpaged_write_ok(st, d_lin, chunk_bytes) {
+					Some(st.mem_base.add(d_lin as usize))
+				} else {
+					None
+				}
+			};
+			match (s_direct, d_direct) {
+				(Some(sp), Some(dp)) => {
+					unsafe { std::ptr::copy(sp, dp, chunk_bytes) };
+				}
+				(Some(sp), None) => {
+					if unsafe { bw(st.bus_ctx, d_lin, sp, chunk_bytes as u32) } != 0 {
+						break;
+					}
+				}
+				(None, Some(dp)) => {
+					if unsafe { br(st.bus_ctx, s_lin, dp, chunk_bytes as u32) } != 0 {
+						break;
+					}
+				}
+				(None, None) => {
+					let buf_ptr = buf.as_mut_ptr() as *mut u8;
+					if unsafe { br(st.bus_ctx, s_lin, buf_ptr, chunk_bytes as u32) } != 0 {
+						break;
+					}
+					if unsafe { bw(st.bus_ctx, d_lin, buf_ptr, chunk_bytes as u32) } != 0 {
+						break;
+					}
+				}
 			}
 		} else {
 			if st.mem_base.is_null()
@@ -549,7 +813,7 @@ unsafe extern "C" fn helper_rep_scas(st: *mut JitState, di: u64, count: u64, val
 	let es_base = if is64 { 0 } else { st.seg_base[ES] };
 	let min_off = if is64 { 0 } else { st.seg_min[ES] };
 	let max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
-	let mut buf = [0u8; 4096];
+	let mut buf = std::mem::MaybeUninit::<[u8; 4096]>::uninit();
 	let mut done = 0u64;
 	while done < count {
 		let cur_di = di.wrapping_add(done.wrapping_mul(size)) & amask;
@@ -574,51 +838,31 @@ unsafe extern "C" fn helper_rep_scas(st: *mut JitState, di: u64, count: u64, val
 		}
 		let chunk_bytes = (chunk_elems * size) as usize;
 		let slice: &[u8] = if let Some(br) = st.bus_read {
-			if unsafe { br(st.bus_ctx, d_lin, buf.as_mut_ptr(), chunk_bytes as u32) } != 0 {
-				return done.saturating_sub(1);
+			let direct = unsafe {
+				if let Some(p) = tlb_lookup_r(st, d_lin) {
+					Some(p)
+				} else if unpaged_plain_ram(st, d_lin, chunk_bytes) {
+					Some(st.mem_base.add(d_lin as usize) as *const u8)
+				} else {
+					None
+				}
+			};
+			if let Some(p) = direct {
+				unsafe { std::slice::from_raw_parts(p, chunk_bytes) }
+			} else {
+				let buf_ptr = buf.as_mut_ptr() as *mut u8;
+				if unsafe { br(st.bus_ctx, d_lin, buf_ptr, chunk_bytes as u32) } != 0 {
+					return done.saturating_sub(1);
+				}
+				unsafe { std::slice::from_raw_parts(buf_ptr, chunk_bytes) }
 			}
-			&buf[..chunk_bytes]
 		} else {
 			if st.mem_base.is_null() || d_lin.checked_add(chunk_bytes as u64).is_none_or(|e| e > st.mem_size) {
 				return done.saturating_sub(1);
 			}
 			unsafe { std::slice::from_raw_parts(st.mem_base.add(d_lin as usize), chunk_bytes) }
 		};
-		let stop_at = match size {
-			1 => {
-				let needle = val as u8;
-				if is_repe {
-					slice.iter().position(|&b| b != needle)
-				} else {
-					slice.iter().position(|&b| b == needle)
-				}
-			}
-			2 => {
-				let needle = (val as u16).to_le_bytes();
-				if is_repe {
-					slice.chunks_exact(2).position(|c| c != needle)
-				} else {
-					slice.chunks_exact(2).position(|c| c == needle)
-				}
-			}
-			4 => {
-				let needle = (val as u32).to_le_bytes();
-				if is_repe {
-					slice.chunks_exact(4).position(|c| c != needle)
-				} else {
-					slice.chunks_exact(4).position(|c| c == needle)
-				}
-			}
-			_ => {
-				let needle = val.to_le_bytes();
-				if is_repe {
-					slice.chunks_exact(8).position(|c| c != needle)
-				} else {
-					slice.chunks_exact(8).position(|c| c == needle)
-				}
-			}
-		};
-		if let Some(k) = stop_at {
+		if let Some(k) = scan_slice(slice, size, val, is_repe) {
 			return done + k as u64;
 		}
 		done += chunk_elems;
@@ -648,8 +892,8 @@ unsafe extern "C" fn helper_rep_cmps(st: *mut JitState, si: u64, di: u64, count:
 	let d_min_off = if is64 { 0 } else { st.seg_min[ES] };
 	let s_max_off = if is64 { amask } else { (st.seg_limit[src_seg] as u64).min(amask) };
 	let d_max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
-	let mut sbuf = [0u8; 4096];
-	let mut dbuf = [0u8; 4096];
+	let mut sbuf = std::mem::MaybeUninit::<[u8; 4096]>::uninit();
+	let mut dbuf = std::mem::MaybeUninit::<[u8; 4096]>::uninit();
 	let mut done = 0u64;
 	while done < count {
 		let cur_si = si.wrapping_add(done.wrapping_mul(size)) & amask;
@@ -689,13 +933,33 @@ unsafe extern "C" fn helper_rep_cmps(st: *mut JitState, si: u64, di: u64, count:
 		}
 		let chunk_bytes = (chunk_elems * size) as usize;
 		let (s_slice, d_slice): (&[u8], &[u8]) = if let Some(br) = st.bus_read {
-			if unsafe { br(st.bus_ctx, s_lin, sbuf.as_mut_ptr(), chunk_bytes as u32) } != 0 {
-				return done.saturating_sub(1);
-			}
-			if unsafe { br(st.bus_ctx, d_lin, dbuf.as_mut_ptr(), chunk_bytes as u32) } != 0 {
-				return done.saturating_sub(1);
-			}
-			(&sbuf[..chunk_bytes], &dbuf[..chunk_bytes])
+			let s_ptr = unsafe {
+				if let Some(p) = tlb_lookup_r(st, s_lin) {
+					p
+				} else if unpaged_plain_ram(st, s_lin, chunk_bytes) {
+					st.mem_base.add(s_lin as usize) as *const u8
+				} else {
+					let bp = sbuf.as_mut_ptr() as *mut u8;
+					if br(st.bus_ctx, s_lin, bp, chunk_bytes as u32) != 0 {
+						return done.saturating_sub(1);
+					}
+					bp as *const u8
+				}
+			};
+			let d_ptr = unsafe {
+				if let Some(p) = tlb_lookup_r(st, d_lin) {
+					p
+				} else if unpaged_plain_ram(st, d_lin, chunk_bytes) {
+					st.mem_base.add(d_lin as usize) as *const u8
+				} else {
+					let bp = dbuf.as_mut_ptr() as *mut u8;
+					if br(st.bus_ctx, d_lin, bp, chunk_bytes as u32) != 0 {
+						return done.saturating_sub(1);
+					}
+					bp as *const u8
+				}
+			};
+			unsafe { (std::slice::from_raw_parts(s_ptr, chunk_bytes), std::slice::from_raw_parts(d_ptr, chunk_bytes)) }
 		} else {
 			if st.mem_base.is_null()
 				|| s_lin.checked_add(chunk_bytes as u64).is_none_or(|e| e > st.mem_size)
@@ -710,17 +974,7 @@ unsafe extern "C" fn helper_rep_cmps(st: *mut JitState, si: u64, di: u64, count:
 				)
 			}
 		};
-		if is_repe && s_slice == d_slice {
-			done += chunk_elems;
-			continue;
-		}
-		let sz = size as usize;
-		let stop_at = if is_repe {
-			s_slice.chunks_exact(sz).zip(d_slice.chunks_exact(sz)).position(|(a, b)| a != b)
-		} else {
-			s_slice.chunks_exact(sz).zip(d_slice.chunks_exact(sz)).position(|(a, b)| a == b)
-		};
-		if let Some(k) = stop_at {
+		if let Some(k) = cmp_slices(s_slice, d_slice, size, is_repe) {
 			return done + k as u64;
 		}
 		done += chunk_elems;
@@ -1020,21 +1274,29 @@ pub(crate) struct PageInfo {
 }
 
 fn page_info(st: &JitState, plan: &compile::Plan) -> PageInfo {
-	let mut lin = st.seg_base[CS].wrapping_add(plan.start);
-	if st.mode != 64 {
-		lin &= 0xFFFF_FFFF;
+	let lmask = if st.mode == 64 { u64::MAX } else { 0xFFFF_FFFF };
+	let mut min_off = usize::MAX;
+	let mut max_code_end = 0usize;
+	let mut max_bytes_end = 0usize;
+	for bb in &plan.blocks {
+		let lin = st.seg_base[CS].wrapping_add(bb.start) & lmask;
+		let off = (lin & 0xFFF) as usize;
+		let last = bb.insns.last().unwrap();
+		let clen = ((last.ip.wrapping_sub(bb.start) + last.ins.len() as u64) as usize).min(0x1000 - off);
+		// a fault block (invalid opcode, fetch fault) compares a whole decode window, so it also
+		// goes when the bytes after it change
+		let n = if last.fault.is_some() { clen.max(15).min(0x1000 - off) } else { clen };
+		min_off = min_off.min(off);
+		max_code_end = max_code_end.max(off + clen);
+		max_bytes_end = max_bytes_end.max(off + n);
 	}
-	let off = (lin & 0xFFF) as u16;
-	let last = plan.insns.last().unwrap();
-	let code_len = ((last.ip + last.ins.len() as u64 - plan.start) as usize).min(0x1000 - off as usize);
-	// a fault block (invalid opcode, fetch fault) compares a whole decode window, so it also
-	// goes when the bytes after it change
-	let n = if last.fault.is_some() { code_len.max(15).min(0x1000 - off as usize) } else { code_len };
+	let code_len = (max_code_end - min_off) as u16;
+	let n = max_bytes_end - min_off;
 	let mut bytes = vec![0u8; n];
 	if let Some(r) = st.phys_read {
-		unsafe { r(st.bus_ctx, st.code_page + off as u64, bytes.as_mut_ptr(), n as u32) };
+		unsafe { r(st.bus_ctx, st.code_page + min_off as u64, bytes.as_mut_ptr(), n as u32) };
 	}
-	PageInfo { page: st.code_page, off, code_len: code_len as u16, bytes }
+	PageInfo { page: st.code_page, off: min_off as u16, code_len, bytes }
 }
 
 /// A block for a compile worker.
@@ -1095,7 +1357,7 @@ fn codegen(
 				relocs.push((r.offset, ns, idx));
 			}
 			let align = (c.buffer.min_alignment as u64).max(isa.function_alignment().minimum as u64).max(isa.symbol_alignment());
-			Ok(CompiledBlock { code: c.code_buffer().to_vec(), align, relocs, slots, len: plan.insns.len() as u64 })
+			Ok(CompiledBlock { code: c.code_buffer().to_vec(), align, relocs, slots, len: plan.blocks[0].insns.len() as u64 })
 		}
 		Err(e) => Err(format!("{:?}\n{}", e.inner, ctx.func.display())),
 	};
@@ -1164,9 +1426,48 @@ impl Slot {
 	}
 
 	fn fill(&self, f: BlockFn, len: u64) {
-		self.f.store(0, Ordering::Release);
-		self.len.store(len, Ordering::Release);
+		self.len.store(u64::MAX, Ordering::Release);
 		self.f.store(f as usize, Ordering::Release);
+		self.len.store(len, Ordering::Release);
+	}
+}
+
+/// Chunked arena for `Slot` allocations so pointers stay stable until `clear()` and slots
+/// of a block sit contiguously in L1 cache without per-slot heap allocations.
+struct SlotArena {
+	chunks: Vec<Box<[Slot]>>,
+	pos: usize,
+}
+
+impl SlotArena {
+	const CHUNK_SLOTS: usize = 1024;
+
+	fn new() -> Self {
+		Self { chunks: Vec::new(), pos: 0 }
+	}
+
+	fn clear(&mut self) {
+		self.chunks.clear();
+		self.pos = 0;
+	}
+
+	fn alloc_n(&mut self, n: usize) -> *const Slot {
+		if n == 0 {
+			return std::ptr::null();
+		}
+		if self.chunks.is_empty() || self.pos + n > self.chunks.last().unwrap().len() {
+			let cap = Self::CHUNK_SLOTS.max(n);
+			let mut v = Vec::with_capacity(cap);
+			for _ in 0..cap {
+				v.push(Slot::new());
+			}
+			self.chunks.push(v.into_boxed_slice());
+			self.pos = 0;
+		}
+		let base = self.chunks.last().unwrap().as_ptr();
+		let p = unsafe { base.add(self.pos) };
+		self.pos += n;
+		p
 	}
 }
 
@@ -1250,7 +1551,7 @@ pub struct Jit {
 	trampoline: Option<Trampoline>,
 	cache: FastMap<Key, (BlockFn, u64)>,
 	unsupported: FastSet<Key>,
-	slots: Vec<Box<Slot>>,
+	slots: SlotArena,
 	waiting: FastMap<Key, Vec<*const Slot>>,
 	/// machine mode: the blocks compiled from each physical page, with the code bytes they
 	/// were compiled from, so a write to the page drops only blocks whose bytes changed
@@ -1303,7 +1604,7 @@ impl Jit {
 			trampoline: None,
 			cache: FastMap::default(),
 			unsupported: FastSet::default(),
-			slots: Vec::new(),
+			slots: SlotArena::new(),
 			waiting: FastMap::default(),
 			by_page: FastMap::default(),
 			incoming: FastMap::default(),
@@ -1450,7 +1751,13 @@ impl Jit {
 			self.queued.insert(key);
 			// the interpreter steps through the block while it compiles: its inner addresses
 			// must not heat up into separate blocks of their own meanwhile
-			let inner: Vec<Key> = plan.insns.iter().skip(1).map(|i| Key { rip: i.ip, ..key }).collect();
+			let inner: Vec<Key> = plan
+				.blocks
+				.iter()
+				.flat_map(|bb| bb.insns.iter())
+				.filter(|i| i.ip != key.rip)
+				.map(|i| Key { rip: i.ip, ..key })
+				.collect();
 			for k in &inner {
 				self.interior.insert(*k, key);
 			}
@@ -1477,11 +1784,11 @@ impl Jit {
 	/// process (offered to the AOT cache).
 	fn install(&mut self, st: &JitState, key: Key, block: &CompiledBlock, page: Option<PageInfo>, fresh: bool) -> (BlockFn, u64) {
 		let t = std::time::Instant::now();
-		let slots: Vec<Box<Slot>> = block.slots.iter().map(|_| Box::new(Slot::new())).collect();
+		let slot_base = self.slots.alloc_n(block.slots.len());
 		let patch_relocs = |buf: &mut [u8]| {
 			for &(off, ns, idx) in &block.relocs {
 				let v: u64 = match (ns, idx) {
-					(compile::RELOC_SLOT, i) => &*slots[i as usize] as *const Slot as u64,
+					(compile::RELOC_SLOT, i) => unsafe { slot_base.add(i as usize) as u64 },
 					(compile::RELOC_HELPER, compile::HELPER_MATERIALIZE) => helper_materialize as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_DIV64) => helper_div64 as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_CRC32) => helper_crc32 as *const () as u64,
@@ -1551,21 +1858,19 @@ impl Jit {
 				self.stats.linked_slots += 1;
 			}
 		}
-		for (target, slot) in block.slots.iter().zip(slots) {
+		for (i, target) in block.slots.iter().enumerate() {
 			let Some(target) = *target else {
-				self.slots.push(slot);
 				continue;
 			};
 			let tkey = Key { rip: target, ..key };
-			let p: *const Slot = &*slot;
+			let p: *const Slot = unsafe { slot_base.add(i) };
 			if let Some(&(tf, tl)) = self.cache.get(&tkey) {
-				slot.fill(tf, tl);
+				unsafe { (*p).fill(tf, tl) };
 				self.incoming.entry(tkey).or_default().push(p);
 				self.stats.linked_slots += 1;
 			} else {
 				self.waiting.entry(tkey).or_default().push(p);
 			}
-			self.slots.push(slot);
 		}
 		(f, len)
 	}
@@ -1699,8 +2004,8 @@ impl Jit {
 			self.stats.invalidated += 1;
 			for s in self.incoming.remove(&b.key).unwrap_or_default() {
 				unsafe {
-					(*s).f.store(0, Ordering::Release);
 					(*s).len.store(u64::MAX, Ordering::Release);
+					(*s).f.store(0, Ordering::Release);
 				}
 				self.waiting.entry(b.key).or_default().push(s);
 			}
@@ -1725,15 +2030,19 @@ impl Jit {
 		let tramp = self.trampoline.unwrap();
 		// a slot left from before a flush may be gone
 		st.ic_slot = 0;
-		st.ras_slot = [0; 16];
+		st.ras[0].slot = 0;
 		st.ras_top = 0;
+		let reset_xmm_ptr = st.xmm_ptr.is_null();
+		if reset_xmm_ptr {
+			st.xmm_ptr = st.xmm.as_mut_ptr();
+		}
 		let mut last_lin_page = u64::MAX;
 		let mut last_phys_page = 0u64;
 		let has_jmp_cache = !st.jmp_cache.is_null() && !std::ptr::eq(st.jmp_cache, EMPTY_JMP_CACHE.as_ptr());
-		loop {
+		let exit = loop {
 			if st.budget <= 0 {
 				st.ic_slot = 0;
-				return Exit::Budget;
+				break Exit::Budget;
 			}
 			if let Some(x) = st.code_xlate {
 				let mut lin = st.seg_base[CS].wrapping_add(st.rip);
@@ -1747,7 +2056,7 @@ impl Jit {
 					let phys = unsafe { x(st.bus_ctx, lin) };
 					if phys == u64::MAX {
 						st.ic_slot = 0;
-						return Exit::Fault(14);
+						break Exit::Fault(14);
 					}
 					last_lin_page = lp;
 					last_phys_page = phys & !0xFFF;
@@ -1756,12 +2065,12 @@ impl Jit {
 			}
 			let Some((f, len)) = self.block(st) else {
 				st.ic_slot = 0;
-				return if self.cold { Exit::Cold } else { Exit::Unsupported };
+				break if self.cold { Exit::Cold } else { Exit::Unsupported };
 			};
 			// a block runs whole or not at all, so it must fit in what is left of the budget
 			if len as i64 > st.budget {
 				st.ic_slot = 0;
-				return Exit::Budget;
+				break Exit::Budget;
 			}
 			if has_jmp_cache {
 				let idx = ((st.rip ^ (st.rip >> JMP_CACHE_BITS)) & JMP_CACHE_MASK) as usize;
@@ -1772,7 +2081,7 @@ impl Jit {
 			if st.ic_slot != 0 {
 				let s = st.ic_slot as *const Slot;
 				unsafe {
-					(*s).f.store(0, Ordering::Release);
+					(*s).len.store(u64::MAX, Ordering::Release);
 					(*s).rip.store(st.rip, Ordering::Release);
 					(*s).fill(f, len);
 				}
@@ -1782,9 +2091,13 @@ impl Jit {
 			let code = unsafe { tramp(st, f) };
 			if code == 1 {
 				st.ic_slot = 0;
-				return Exit::Fault(st.fault as u8);
+				break Exit::Fault(st.fault as u8);
 			}
+		};
+		if reset_xmm_ptr {
+			st.xmm_ptr = std::ptr::null_mut();
 		}
+		exit
 	}
 }
 

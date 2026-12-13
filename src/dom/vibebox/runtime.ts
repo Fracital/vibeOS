@@ -1296,6 +1296,7 @@ export function launchVmRuntime(
 			const startBiosSplash = (): void => {
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
 				if (guestResizeHintTimer) window.clearTimeout(guestResizeHintTimer);
+				clearPendingGuestResize();
 				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);
 				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
 				stopSplashAnim();
@@ -1779,6 +1780,22 @@ export function launchVmRuntime(
 			let lastGuestResizeW = 0;
 			let lastGuestResizeH = 0;
 			let lastAdjustClamped = false;
+			let pendingGuestResize: {
+				targetW: number;
+				targetH: number;
+				prevW: number;
+				prevH: number;
+				explicit: boolean;
+			} | null = null;
+			let pendingGuestResizeTimer = 0;
+
+			const clearPendingGuestResize = (): void => {
+				pendingGuestResize = null;
+				if (pendingGuestResizeTimer) {
+					window.clearTimeout(pendingGuestResizeTimer);
+					pendingGuestResizeTimer = 0;
+				}
+			};
 
 			let lastGuestResizeAt = 0;
 			const scheduleGuestResizeHint = (vpW: number, vpH: number, immediate = false): void => {
@@ -1792,13 +1809,29 @@ export function launchVmRuntime(
 				if (!aligned) return;
 				const targetW = aligned.width;
 				const targetH = aligned.height;
-				if (targetW === lastGuestResizeW && targetH === lastGuestResizeH) return;
+				const native = session.getNativeDisplaySize();
+				if (native.width === targetW && native.height === targetH) {
+					lastGuestResizeW = targetW;
+					lastGuestResizeH = targetH;
+					return;
+				}
+				const sinceLast = performance.now() - lastGuestResizeAt;
+				// Allow retrying the same target after 3s if the guest did not actually reach it.
+				if (targetW === lastGuestResizeW && targetH === lastGuestResizeH && sinceLast < 3000) return;
 				const flush = (): void => {
 					guestResizeHintTimer = 0;
 					if (closed) return;
+					const cur = session.getNativeDisplaySize();
 					lastGuestResizeW = targetW;
 					lastGuestResizeH = targetH;
 					lastGuestResizeAt = performance.now();
+					pendingGuestResize = {
+						targetW,
+						targetH,
+						prevW: cur.width,
+						prevH: cur.height,
+						explicit: false,
+					};
 					session.requestGuestResize?.(targetW, targetH);
 				};
 				if (guestResizeHintTimer) {
@@ -1807,7 +1840,6 @@ export function launchVmRuntime(
 				}
 				// the first size of a drag goes out at once; while the drag continues the guest
 				// gets at most one mode change per 100 ms and always the final size
-				const sinceLast = performance.now() - lastGuestResizeAt;
 				if (immediate || sinceLast >= 100) {
 					flush();
 				} else {
@@ -1835,27 +1867,57 @@ export function launchVmRuntime(
 					window.clearTimeout(guestResizeHintTimer);
 					guestResizeHintTimer = 0;
 				}
+				clearPendingGuestResize();
+				const native = session.getNativeDisplaySize();
+				// Always send a fresh resize request even if lastGuestResizeW/H matched a previous attempt.
 				lastGuestResizeW = aligned.width;
 				lastGuestResizeH = aligned.height;
 				lastGuestResizeAt = performance.now();
 				session.requestGuestResize?.(aligned.width, aligned.height);
 				applyDisplayScale(true);
-				const native = session.getNativeDisplaySize();
-				const fit = computeGuestCanvasFit(vpW, vpH, native.width, native.height, 'fit');
-				showStatus(`Fit guest display to ${fit.cssWidth}x${fit.cssHeight} (target ${aligned.width}x${aligned.height})`);
+				if (native.width === aligned.width && native.height === aligned.height) {
+					showStatus(`Guest display is already ${native.width}x${native.height}`);
+					return;
+				}
+				pendingGuestResize = {
+					targetW: aligned.width,
+					targetH: aligned.height,
+					prevW: native.width,
+					prevH: native.height,
+					explicit: true,
+				};
+				pendingGuestResizeTimer = window.setTimeout(() => {
+					pendingGuestResizeTimer = 0;
+					if (closed || !pendingGuestResize) return;
+					const cur = session.getNativeDisplaySize();
+					const req = pendingGuestResize;
+					pendingGuestResize = null;
+					if (cur.width !== req.prevW || cur.height !== req.prevH) {
+						showStatus(`Guest display resized to ${cur.width}x${cur.height}`);
+					} else {
+						showStatus(`Guest display stayed at ${cur.width}x${cur.height} (target ${req.targetW}x${req.targetH})`);
+					}
+				}, 6000);
+				showStatus(`Requesting guest display resize to ${aligned.width}x${aligned.height}...`);
 			};
 
 			const applyDisplayScale = (skipGuestResizeHint = false): void => {
 				// Only stretch to fill when Scaled Mode (Host+C) is explicitly toggled on.
-				// In all other modes (including maximized, fullscreen, or user-resized windows),
-				// preserve the exact guest aspect ratio so fixed-resolution guests never stretch.
+				// When Auto-resize Guest Display is enabled and Scaled Mode is off, render at 1:1
+				// native guest pixels (downscaling only if the guest overflows the viewport) instead
+				// of CSS-upscaling blurry pixels while waiting for the guest OS to switch modes.
 				const fillWindow = scaledMode && !seamlessMode;
-				const fitToWindow = seamlessMode || fillWindow || autoResizeGuest;
-				viewport.classList.toggle('vibebox-scaled', fitToWindow);
-				viewport.classList.toggle('vibebox-stretch', fillWindow);
+				const fitToWindow = seamlessMode || fillWindow;
+				const native = session.getNativeDisplaySize();
+				const crt = getCrtDisplaySize(native.width, native.height);
+				const displayW = crt.width;
+				const displayH = crt.height;
 
 				const vpW = viewport.clientWidth;
 				const vpH = viewport.clientHeight;
+				const overflowsViewport = vpW > 0 && vpH > 0 && (displayW > vpW || displayH > vpH);
+				viewport.classList.toggle('vibebox-scaled', fitToWindow || overflowsViewport);
+				viewport.classList.toggle('vibebox-stretch', fillWindow);
 				// Send dynamic guest mode-set hints when the user resized/maximized the window,
 				// entered fullscreen, or the guest was clamped to fit inside the screen.
 				if (
@@ -1876,23 +1938,18 @@ export function launchVmRuntime(
 					screenEl.style.height = '100%';
 					screenEl.style.transform = '';
 					session.setScale(
-						fillWindow ? 'fill' : fitToWindow ? 'fit' : 'fixed',
-						Math.max(0.5, scalePercent / 100)
+						fillWindow ? 'fill' : fitToWindow || overflowsViewport ? 'fit' : 'fixed',
+						autoResizeGuest && !scaledMode ? 1 : Math.max(0.5, scalePercent / 100)
 					);
 					if (seamlessMode) syncSeamlessCanvasRect();
 					return;
 				}
 
-				const native = session.getNativeDisplaySize();
-				const crt = getCrtDisplaySize(native.width, native.height);
-				const displayW = crt.width;
-				const displayH = crt.height;
 				const useCanvasDisplay =
 					native.isGraphical ||
 					textScreen.hidden ||
 					session instanceof VibeRustSession ||
 					session instanceof VibeNativeWinSession;
-				const overflowsViewport = vpW > 0 && vpH > 0 && (displayW > vpW || displayH > vpH);
 				let appliedCanvasScale = 1;
 
 				if (seamlessMode) {
@@ -1951,9 +2008,9 @@ export function launchVmRuntime(
 						screenEl.style.transform = `scale(${factor.toFixed(4)})`;
 					}
 				} else {
-					const factor = Math.max(0.5, scalePercent / 100);
+					const factor = autoResizeGuest ? 1 : Math.max(0.5, scalePercent / 100);
 					const fit = computeGuestCanvasFit(vpW, vpH, native.width, native.height, 'fixed', factor);
-					viewport.style.overflow = fit.allowScroll ? 'auto' : 'hidden';
+					viewport.style.overflow = !autoResizeGuest && fit.allowScroll ? 'auto' : 'hidden';
 					if (useCanvasDisplay) {
 						appliedCanvasScale = fit.scale;
 						screenEl.style.width = `${fit.cssWidth}px`;
@@ -1982,7 +2039,7 @@ export function launchVmRuntime(
 					const isExactIntegerScale = physScale >= 0.99 && Math.abs(physScale - Math.round(physScale)) <= 0.01;
 					canvasScreen.style.imageRendering = isExactIntegerScale ? 'pixelated' : 'auto';
 					session.setScale(
-						fillWindow ? 'fill' : fitToWindow ? 'fit' : 'fixed',
+						fillWindow ? 'fill' : fitToWindow || overflowsViewport ? 'fit' : 'fixed',
 						Math.max(0.25, appliedCanvasScale)
 					);
 				}
@@ -2120,7 +2177,7 @@ export function launchVmRuntime(
 				if (!isAuto) showStatus(`Adjusted window to ${native.width}x${native.height}`);
 			};
 
-			const syncWindowToGuest = (isAuto = true): void => {
+			const syncWindowToGuest = (isAuto = true, skipGuestResizeHint = false): void => {
 				if (closed) return;
 				if (
 					!fullscreenMode &&
@@ -2129,7 +2186,7 @@ export function launchVmRuntime(
 				) {
 					adjustWindowSize(isAuto);
 				} else {
-					applyDisplayScale();
+					applyDisplayScale(skipGuestResizeHint);
 				}
 			};
 
@@ -5137,7 +5194,15 @@ export function launchVmRuntime(
 							checkPreBootCoverReveal();
 							// Wait until splash/pre-boot cover is dismissed before updating display scale.
 							if (osBootSplash?.isVisible() || preBootCoverActive || splashPhase !== 'hidden') return;
-							syncWindowToGuest(true);
+							const native = session.getNativeDisplaySize();
+							if (
+								pendingGuestResize &&
+								(native.width !== pendingGuestResize.prevW || native.height !== pendingGuestResize.prevH)
+							) {
+								clearPendingGuestResize();
+								showStatus(`Guest display resized to ${native.width}x${native.height}`);
+							}
+							syncWindowToGuest(true, true);
 						},
 						onStopped: () => {
 							if (closed) return;
@@ -5259,6 +5324,7 @@ export function launchVmRuntime(
 				window.clearInterval(previewInterval);
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
 				if (guestResizeHintTimer) window.clearTimeout(guestResizeHintTimer);
+				clearPendingGuestResize();
 				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);
 				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
 				stopSplashAnim();

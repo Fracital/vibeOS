@@ -27,10 +27,10 @@ pub const RAM_CHUNK_SIZE: usize = 4 * 1024 * 1024;
 /// Maximum contiguous flat RAM allocation on 64-bit native hosts (2 GiB).
 pub const MAX_FLAT_RAM_NATIVE: usize = 0x8000_0000;
 
-/// Maximum contiguous flat RAM allocation on wasm32 targets (1.5 GiB) so 512 MiB - 1024 MiB
-/// Windows 7/10 snapshots stay flat and fast without truncating pages above 256 MiB, while
-/// >1.5 GiB guests spill cleanly into ChunkedRam without hitting 32-bit isize::MAX overflow.
-pub const MAX_FLAT_RAM_WASM: usize = 1536 * 1024 * 1024;
+/// Maximum contiguous flat RAM allocation on wasm32 targets (128 MiB). Guests with >128 MiB
+/// RAM (such as 1024 MiB Windows 2000/XP/7/10) back pages above 128 MiB lazily via 4 MiB
+/// `ChunkedRam` blocks so 32-bit WebAssembly.Memory never OOMs on eager 1+ GiB allocations.
+pub const MAX_FLAT_RAM_WASM: usize = 128 * 1024 * 1024;
 
 /// Minimum guest RAM size (1 MiB + 64 KiB HMA).
 pub const MIN_RAM_SIZE: u64 = 0x11_0000;
@@ -93,6 +93,81 @@ impl ChunkedRam {
 
 	fn allocated_chunks(&self) -> usize {
 		self.chunks.len()
+	}
+
+	fn for_each_nonzero_page<'a, F: FnMut(u32, &'a [u8])>(&'a self, page_size: usize, mut f: F) {
+		if self.chunks.is_empty() {
+			return;
+		}
+		let mut keys: Vec<u64> = self.chunks.keys().copied().collect();
+		keys.sort_unstable();
+		let pages_per_chunk = RAM_CHUNK_SIZE / page_size;
+		for chunk_idx in keys {
+			let chunk = &self.chunks[&chunk_idx];
+			let base_page = chunk_idx * pages_per_chunk as u64;
+			for p in 0..pages_per_chunk {
+				let off = p * page_size;
+				let page = &chunk[off..off + page_size];
+				if !is_zero_slice(page) {
+					if let Ok(idx) = u32::try_from(base_page + p as u64) {
+						f(idx, page);
+					}
+				}
+			}
+		}
+	}
+}
+
+#[inline]
+fn is_zero_slice(slice: &[u8]) -> bool {
+	let chunks = slice.chunks_exact(8);
+	let rem = chunks.remainder();
+	for c in chunks {
+		if u64::from_ne_bytes(c.try_into().unwrap()) != 0 {
+			return false;
+		}
+	}
+	rem.iter().all(|&b| b == 0)
+}
+
+/// Borrow-split handle to `Ram::high` (`ChunkedRam`) used by `device::PhysMem` during DMA
+/// accesses above the flat RAM slice without aliasing `Ram::flat`.
+#[derive(Clone, Copy)]
+pub(crate) struct HighRamView {
+	high: *mut ChunkedRam,
+	flat_end: u64,
+	low_ram_end: u64,
+	high_ram_end: u64,
+}
+
+impl HighRamView {
+	#[inline]
+	fn contains(&self, pa: u64, len: usize) -> bool {
+		let Some(end) = pa.checked_add(len as u64) else {
+			return false;
+		};
+		(pa >= self.flat_end && end <= self.low_ram_end) || (pa >= HIGH_RAM_BASE && end <= self.high_ram_end)
+	}
+
+	#[inline]
+	pub(crate) unsafe fn read(&self, pa: u64, out: &mut [u8]) -> bool {
+		if !self.contains(pa, out.len()) {
+			return false;
+		}
+		// SAFETY: caller holds an active scoped guard created from `&mut Ram` while `flat`
+		// and `high` are disjoint fields.
+		unsafe { (*self.high).read(pa, out) };
+		true
+	}
+
+	#[inline]
+	pub(crate) unsafe fn write(&self, pa: u64, data: &[u8]) -> bool {
+		if !self.contains(pa, data.len()) {
+			return false;
+		}
+		// SAFETY: caller holds an active scoped guard created from `&mut Ram` while `flat`
+		// and `high` are disjoint fields.
+		unsafe { (*self.high).write(pa, data) }
 	}
 }
 
@@ -305,6 +380,39 @@ impl Ram {
 	pub fn allocated_chunk_count(&self) -> usize {
 		self.high.allocated_chunks()
 	}
+
+	/// True when guest RAM extends beyond the contiguous flat slice into `ChunkedRam`.
+	#[inline]
+	pub fn has_chunked(&self) -> bool {
+		self.total_bytes > self.len() as u64
+	}
+
+	/// Visits every non-zero `page_size`-byte page stored in `ChunkedRam` in ascending page order.
+	pub fn for_each_nonzero_chunk_page<'a, F: FnMut(u32, &'a [u8])>(&'a self, page_size: usize, f: F) {
+		self.high.for_each_nonzero_page(page_size, f);
+	}
+
+	/// Splits `&mut Ram` into its disjoint flat slice and optional `HighRamView` for `ChunkedRam`.
+	#[inline]
+	pub(crate) fn split_flat_and_high_mut(&mut self) -> (&mut [u8], Option<HighRamView>) {
+		let total_bytes = self.total_bytes;
+		let flat: &mut [u8] = match &mut self.flat {
+			FlatRam::Owned(v) => v.as_mut_slice(),
+			#[cfg(not(target_arch = "wasm32"))]
+			FlatRam::Mapped(m) => m.as_mut(),
+		};
+		let flat_end = flat.len() as u64;
+		if total_bytes <= flat_end {
+			return (flat, None);
+		}
+		let view = HighRamView {
+			high: &mut self.high as *mut ChunkedRam,
+			flat_end,
+			low_ram_end: total_bytes.min(PCI_HOLE_START),
+			high_ram_end: HIGH_RAM_BASE + total_bytes.saturating_sub(PCI_HOLE_START),
+		};
+		(flat, Some(view))
+	}
 }
 
 impl Deref for Ram {
@@ -385,5 +493,67 @@ mod tests {
 		// Out-of-bounds past 6 GiB fails cleanly.
 		assert!(!ram.read_phys(ram.high_ram_end(), &mut out));
 		assert!(!ram.write_phys(ram.high_ram_end(), &pat));
+	}
+
+	#[test]
+	fn wasm_flat_cap_keeps_large_guests_sparse_and_roundtrips_1024m_and_2048m() {
+		assert_eq!(MAX_FLAT_RAM_WASM, 128 * 1024 * 1024);
+
+		for &ram_mib in &[1024u64, 2048u64] {
+			let total = ram_mib << 20;
+			// Simulate wasm32 flat cap (128 MiB) or smaller (4 MiB) for fast sparse testing
+			let flat_cap = 4 << 20;
+			let mut ram = Ram::try_zeroed_with_flat_cap(total, flat_cap).expect("alloc sparse RAM");
+			assert_eq!(ram.total_size(), total);
+			assert_eq!(ram.len(), flat_cap);
+			assert!(ram.has_chunked());
+			assert_eq!(ram.allocated_chunk_count(), 0);
+
+			// Write a pattern in flat RAM and another near the top of 1024M / 2048M chunked RAM
+			let low_pa = 0x20_0000u64;
+			let high_pa = total - 0x2000;
+			assert!(ram.write_phys(low_pa, b"LOW_FLAT"));
+			assert!(ram.write_phys(high_pa, b"HIGH_SPARSE"));
+			assert_eq!(ram.allocated_chunk_count(), 1, "only the single touched 4 MiB chunk should allocate");
+
+			// Verify PhysMem DMA access above the flat cap works transparently via HighRamGuard
+			{
+				let (flat, high) = ram.split_flat_and_high_mut();
+				let _guard = crate::device::HighRamGuard::enter(high);
+				let mut mem = crate::device::PhysMem { ram: flat };
+				let mut dma_buf = [0u8; 11];
+				mem.read(high_pa as u32, &mut dma_buf);
+				assert_eq!(&dma_buf, b"HIGH_SPARSE");
+				mem.write((high_pa + 16) as u32, b"DMA_OK");
+				let mut check = [0u8; 6];
+				mem.read((high_pa + 16) as u32, &mut check);
+				assert_eq!(&check, b"DMA_OK");
+			}
+
+			// Verify snapshot::serialize_ram preserves BOTH flat and chunked pages
+			let meta = serde_json::json!({ "version": 1, "memory": { "ramSize": total } });
+			let planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+			let vds = crate::snapshot::serialize_ram(&meta, &ram, &[], &planes).expect("serialize_ram");
+			let snap = crate::snapshot::parse(&vds).expect("parse");
+			assert_eq!(snap.ram.len(), 2, "expected 1 flat page + 1 chunked page");
+
+			// Restore into a fresh sparse Ram and verify bytes match with zero OOM/OOB
+			let mut restored = Ram::try_zeroed_with_flat_cap(total, flat_cap).expect("alloc restored");
+			for (idx, data) in &snap.ram {
+				let pa = (*idx as u64) * (crate::snapshot::PAGE as u64);
+				assert!(restored.contains_range(pa, data.len()), "page {} must be in range", idx);
+				assert!(restored.write_phys(pa, data));
+			}
+			let mut r_low = [0u8; 8];
+			let mut r_high = [0u8; 11];
+			let mut r_dma = [0u8; 6];
+			assert!(restored.read_phys(low_pa, &mut r_low));
+			assert!(restored.read_phys(high_pa, &mut r_high));
+			assert!(restored.read_phys(high_pa + 16, &mut r_dma));
+			assert_eq!(&r_low, b"LOW_FLAT");
+			assert_eq!(&r_high, b"HIGH_SPARSE");
+			assert_eq!(&r_dma, b"DMA_OK");
+			assert_eq!(restored.allocated_chunk_count(), 1);
+		}
 	}
 }

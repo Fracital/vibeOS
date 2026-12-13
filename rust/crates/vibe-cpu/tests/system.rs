@@ -890,3 +890,362 @@ fn protected_mode_null_segment_faults_at_offset_zero() {
 	let err = cpu.step(&mut bus).unwrap_err();
 	assert_eq!(err.vector, vector::GP, "null DS access at offset 0 must raise #GP(0)");
 }
+
+#[test]
+fn fast_tlb_page_interior_and_page_crossing_reads_and_writes() {
+	let (mut cpu, mut bus) = machine();
+	// Map virtual page 0x20000 -> physical 0x50000 (writable),
+	// virtual page 0x21000 -> physical 0x70000 (writable, non-contiguous!).
+	bus.put64(PT + 0x20 * 8, 0x50000 | 3);
+	bus.put64(PT + 0x21 * 8, 0x70000 | 3);
+	cpu.sys.flush_tlb();
+
+	// 8-byte write inside page 0x20000: MOV [RBX], RAX (48 89 03)
+	cpu.rip = CODE;
+	cpu.gpr[RBX] = 0x20008;
+	cpu.gpr[RAX] = 0x1122_3344_5566_7788;
+	run(&mut cpu, &mut bus, &[0x48, 0x89, 0x03]).unwrap();
+	assert_eq!(bus.get64(0x50008), 0x1122_3344_5566_7788);
+
+	// 8-byte read back via FastOp MovRM: MOV RDX, [RBX] (48 8B 13)
+	cpu.rip = CODE;
+	run(&mut cpu, &mut bus, &[0x48, 0x8B, 0x13]).unwrap();
+	assert_eq!(cpu.gpr[RDX], 0x1122_3344_5566_7788);
+
+	// 8-byte write crossing 0x20FFC..0x21004 (4 bytes in phys 0x50FFC, 4 bytes in phys 0x70000)
+	cpu.rip = CODE;
+	cpu.gpr[RBX] = 0x20FFC;
+	cpu.gpr[RAX] = 0xAABB_CCDD_EEFF_0011;
+	run(&mut cpu, &mut bus, &[0x48, 0x89, 0x03]).unwrap();
+	let mut lo4 = [0u8; 4];
+	let mut hi4 = [0u8; 4];
+	bus.read(0x50FFC, &mut lo4);
+	bus.read(0x70000, &mut hi4);
+	assert_eq!(u32::from_le_bytes(lo4), 0xEEFF_0011);
+	assert_eq!(u32::from_le_bytes(hi4), 0xAABB_CCDD);
+
+	// 8-byte crossing read back
+	cpu.rip = CODE;
+	cpu.gpr[RDX] = 0;
+	run(&mut cpu, &mut bus, &[0x48, 0x8B, 0x13]).unwrap();
+	assert_eq!(cpu.gpr[RDX], 0xAABB_CCDD_EEFF_0011);
+
+	// Make second page read-only (CR0.WP=1): crossing write must #PF WITHOUT modifying first page!
+	bus.put64(PT + 0x21 * 8, 0x70000 | 1);
+	cpu.sys.flush_tlb();
+	cpu.rip = CODE;
+	cpu.gpr[RBX] = 0x20FFC;
+	cpu.gpr[RAX] = 0xDEAD_BEEF_CAFE_BABE;
+	assert_eq!(run(&mut cpu, &mut bus, &[0x48, 0x89, 0x03]), Err(vector::PF));
+	assert_eq!(cpu.sys.cr2, 0x21000);
+	bus.read(0x50FFC, &mut lo4);
+	assert_eq!(u32::from_le_bytes(lo4), 0xEEFF_0011, "first page must remain untouched on crossing #PF");
+}
+
+#[test]
+fn bulk_rep_scas_and_cmps_are_bit_exact() {
+	let (mut cpu, mut bus) = machine();
+	// Map two non-contiguous physical pages at 0x30000 (phys 0x60000) and 0x31000 (phys 0x90000)
+	// and two more at 0x40000 (phys 0xA0000) and 0x41000 (phys 0xB0000).
+	bus.put64(PT + 0x30 * 8, 0x60000 | 3);
+	bus.put64(PT + 0x31 * 8, 0x90000 | 3);
+	bus.put64(PT + 0x40 * 8, 0xA0000 | 3);
+	bus.put64(PT + 0x41 * 8, 0xB0000 | 3);
+	cpu.sys.flush_tlb();
+
+	// 1. REPNE SCASB across page boundary: 0x30000..0x31500 filled with 'X', 0x00 at offset 0x1234
+	bus.0[0x60000..0x61000].fill(b'X');
+	bus.0[0x90000..0x91000].fill(b'X');
+	bus.0[0x90234] = 0x00;
+	cpu.rip = CODE;
+	cpu.gpr[RAX] = 0x00;
+	cpu.gpr[7] = 0x30000; // RDI
+	cpu.gpr[RCX] = 0x2000;
+	cpu.rflags &= !flags::DF;
+	run(&mut cpu, &mut bus, &[0xF2, 0xAE]).unwrap();
+	assert_eq!(cpu.gpr[7], 0x31235);
+	assert_eq!(cpu.gpr[RCX], 0x2000 - 0x1235);
+	let (_, exp_f) = flags::sub(0, 0, 0, 8);
+	assert_eq!(cpu.rflags & flags::ARITH, exp_f);
+
+	// 2. REPE SCASD stops at first element != 0x11223344 across page boundary
+	for i in 0..1024usize {
+		bus.put32(0x60000 + (i * 4) as u64, 0x1122_3344);
+		bus.put32(0x90000 + (i * 4) as u64, 0x1122_3344);
+	}
+	bus.put32(0x90040, 0x1122_3399);
+	cpu.rip = CODE;
+	cpu.gpr[RAX] = 0x1122_3344;
+	cpu.gpr[7] = 0x30000;
+	cpu.gpr[RCX] = 1500;
+	run(&mut cpu, &mut bus, &[0xF3, 0xAF]).unwrap();
+	assert_eq!(cpu.gpr[7], 0x31044);
+	assert_eq!(cpu.gpr[RCX], 1500 - 1041);
+	let (_, exp_f) = flags::sub(0x1122_3344, 0x1122_3399, 0, 32);
+	assert_eq!(cpu.rflags & flags::ARITH, exp_f);
+
+	// 3. REPE CMPSB across page boundary: identical until offset 0x1337
+	bus.0[0x60000..0x61000].fill(0x5A);
+	bus.0[0x90000..0x91000].fill(0x5A);
+	bus.0[0xA0000..0xA1000].fill(0x5A);
+	bus.0[0xB0000..0xB1000].fill(0x5A);
+	bus.0[0x90337] = 0x70;
+	bus.0[0xB0337] = 0x20;
+	cpu.rip = CODE;
+	cpu.gpr[6] = 0x30000; // RSI
+	cpu.gpr[7] = 0x40000; // RDI
+	cpu.gpr[RCX] = 0x2000;
+	run(&mut cpu, &mut bus, &[0xF3, 0xA6]).unwrap();
+	assert_eq!(cpu.gpr[6], 0x31338);
+	assert_eq!(cpu.gpr[7], 0x41338);
+	assert_eq!(cpu.gpr[RCX], 0x2000 - 0x1338);
+	let (_, exp_f) = flags::sub(0x70, 0x20, 0, 8);
+	assert_eq!(cpu.rflags & flags::ARITH, exp_f);
+
+	// 4. REPNE CMPSW stops at first equal 16-bit word
+	for i in 0..2048usize {
+		bus.0[0x60000 + i * 2..0x60000 + i * 2 + 2].copy_from_slice(&(i as u16).to_le_bytes());
+		bus.0[0xA0000 + i * 2..0xA0000 + i * 2 + 2].copy_from_slice(&((i as u16) ^ 0xFFFF).to_le_bytes());
+	}
+	bus.0[0x60000 + 200..0x60000 + 202].copy_from_slice(&0x4242u16.to_le_bytes());
+	bus.0[0xA0000 + 200..0xA0000 + 202].copy_from_slice(&0x4242u16.to_le_bytes());
+	cpu.rip = CODE;
+	cpu.gpr[6] = 0x30000;
+	cpu.gpr[7] = 0x40000;
+	cpu.gpr[RCX] = 500;
+	run(&mut cpu, &mut bus, &[0xF2, 0x66, 0xA7]).unwrap();
+	assert_eq!(cpu.gpr[6], 0x30000 + 202);
+	assert_eq!(cpu.gpr[7], 0x40000 + 202);
+	assert_eq!(cpu.gpr[RCX], 500 - 101);
+	let (_, exp_f) = flags::sub(0x4242, 0x4242, 0, 16);
+	assert_eq!(cpu.rflags & flags::ARITH, exp_f);
+}
+
+#[test]
+fn flat_segment_cache_invalidation_and_bounds() {
+	let mut bus = Flat(vec![0; 0x40000]);
+	let mut cpu = Cpu::new(Mode::Bits32);
+	for s in [ES, CS, SS, DS, FS, GS] {
+		cpu.seg[s] = Segment { selector: 0x10, base: 0, limit: 0xFFFF_FFFF, big: true };
+		cpu.sys.seg_attr[s] = if s == CS { 0xC9B } else { 0xC93 };
+	}
+	cpu.sys.cpl = 0;
+	cpu.update_mode();
+	assert!(cpu.is_flat32(), "all core segments are flat 32-bit");
+
+	// Set up GDT at 0x1000 with:
+	// 0x08: flat 32-bit data (base=0, limit=0xFFFFF*4K)
+	// 0x10: non-zero base 32-bit data (base=0x20000, limit=0x0FFF)
+	cpu.sys.gdtr = SysSeg { selector: 0, base: 0x1000, limit: 0x20, attr: 0 };
+	bus.put64(0x1008, 0x00CF_9300_0000_FFFF);
+	bus.put64(0x1010, 0x0040_9302_0000_0FFF);
+
+	// Load DS = 0x10 (base 0x20000, limit 0x0FFF) via MOV DS, AX (8E D8)
+	cpu.rip = 0x2000;
+	cpu.gpr[RAX] = 0x10;
+	run(&mut cpu, &mut bus, &[0x8E, 0xD8]).unwrap();
+	assert!(!cpu.is_flat32(), "non-zero base DS must invalidate flat32 cache");
+	assert_eq!(cpu.seg[DS].base, 0x20000);
+	assert_eq!(cpu.seg[DS].limit, 0x0FFF);
+
+	// Read DS:[0x10] -> must read physical 0x20010
+	bus.put32(0x20010, 0x1357_2468);
+	cpu.rip = 0x2000;
+	cpu.gpr[RBX] = 0x10;
+	run(&mut cpu, &mut bus, &[0x8B, 0x03]).unwrap(); // MOV EAX, [EBX]
+	assert_eq!(cpu.gpr[RAX] as u32, 0x1357_2468);
+
+	// Read DS:[0x1000] -> exceeds limit 0x0FFF -> must #GP
+	cpu.rip = 0x2000;
+	cpu.gpr[RBX] = 0x1000;
+	assert_eq!(run(&mut cpu, &mut bus, &[0x8B, 0x03]), Err(vector::GP));
+
+	// Reload flat DS = 0x08 -> flat32 restored
+	cpu.rip = 0x2000;
+	cpu.gpr[RAX] = 0x08;
+	run(&mut cpu, &mut bus, &[0x8E, 0xD8]).unwrap();
+	assert!(cpu.is_flat32(), "reloading flat DS must restore flat32 cache");
+
+	// Direct external mutation of cpu.seg[DS] without refresh_flat_segs() must STILL be sound!
+	cpu.seg[DS].limit = 0x00FF;
+	cpu.rip = 0x2000;
+	cpu.gpr[RBX] = 0x0200;
+	assert_eq!(run(&mut cpu, &mut bus, &[0x8B, 0x03]), Err(vector::GP));
+}
+
+#[test]
+fn code_page_and_decode_cache_invalidation_on_jmp_cr3_invlpg_and_smc() {
+	let (mut cpu, mut bus) = machine();
+
+	// 1. Self-modifying code (SMC) at the exact same IP:
+	// First run ADD EAX, 1 (83 C0 01) twice to warm decode cache, then overwrite with ADD EAX, 10 (83 C0 0A).
+	bus.write(CODE, &[0x83, 0xC0, 0x01]);
+	cpu.gpr[RAX] = 0;
+	cpu.rip = CODE;
+	cpu.step(&mut bus).unwrap();
+	cpu.rip = CODE;
+	cpu.step(&mut bus).unwrap();
+	assert_eq!(cpu.gpr[RAX], 2);
+
+	// Guest itself overwrites CODE byte 2 from 0x01 -> 0x0A via MOV BYTE PTR [RBX], 0x0A
+	bus.write(CODE + 0x10, &[0xC6, 0x03, 0x0A]);
+	cpu.gpr[RBX] = CODE + 2;
+	cpu.rip = CODE + 0x10;
+	cpu.step(&mut bus).unwrap();
+
+	// Re-execute CODE: decode cache must see modified byte and add 10!
+	cpu.rip = CODE;
+	cpu.step(&mut bus).unwrap();
+	assert_eq!(cpu.gpr[RAX], 12);
+
+	// 2. Instruction straddling a 4 KiB page boundary (0x10FFE..0x11001): ADD EAX, 5 (83 C0 05)
+	bus.write(0x10FFE, &[0x83, 0xC0, 0x05]);
+	cpu.rip = 0x10FFE;
+	cpu.step(&mut bus).unwrap();
+	assert_eq!(cpu.gpr[RAX], 17);
+	assert_eq!(cpu.rip, 0x11001);
+
+	// 3. CR3 switch remapping CODE (0x10000) to a different physical page (0x50000)
+	let pml4_b = 0x80000u64;
+	let pdpt_b = 0x81000u64;
+	let pd_b = 0x82000u64;
+	let pt_b = 0x83000u64;
+	bus.put64(pml4_b, pdpt_b | 7);
+	bus.put64(pdpt_b, pd_b | 7);
+	bus.put64(pd_b, pt_b | 7);
+	for i in 0..512u64 {
+		bus.put64(pt_b + i * 8, (i << 12) | 3);
+	}
+	bus.put64(pt_b + (CODE >> 12) * 8, 0x50000 | 3);
+	// Place ADD EAX, 42 (83 C0 2A) at phys 0x50000
+	bus.write(0x50000, &[0x83, 0xC0, 0x2A]);
+	// Warm code_cache on old CR3
+	cpu.rip = CODE;
+	cpu.step(&mut bus).unwrap();
+	assert_eq!(cpu.gpr[RAX], 27);
+	// Switch CR3 -> code_cache must invalidate and execute phys 0x50000 (+42)
+	mov_cr3_rax(&mut cpu, &mut bus, pml4_b);
+	cpu.gpr[RAX] = 100;
+	cpu.rip = CODE;
+	cpu.step(&mut bus).unwrap();
+	assert_eq!(cpu.gpr[RAX], 142);
+
+	// 4. INVLPG after remapping PT_B[CODE] -> phys 0x51000 (ADD EAX, 7)
+	bus.write(0x51000, &[0x83, 0xC0, 0x07]);
+	bus.put64(pt_b + (CODE >> 12) * 8, 0x51000 | 3);
+	cpu.gpr[RBX] = CODE;
+	bus.write(0x50020, &[0x0F, 0x01, 0x3B]); // INVLPG [RBX]
+	cpu.rip = CODE + 0x20;
+	cpu.step(&mut bus).unwrap();
+	cpu.rip = CODE;
+	cpu.step(&mut bus).unwrap();
+	assert_eq!(cpu.gpr[RAX], 149);
+}
+
+#[test]
+#[ignore]
+fn bench_hot_paths() {
+	use std::time::Instant;
+
+	// 1. 32-bit flat protected mode with 2-level paging: tight ALU + memory + branch loop
+	let mut bus = Flat(vec![0; 16 << 20]);
+	// 32-bit identity page directory at 0x2000, page table at 0x3000 (covers 0..4 MiB)
+	bus.put32(0x2000, 0x3000 | 7);
+	for i in 0..1024u32 {
+		bus.put32(0x3000 + (i as u64) * 4, (i << 12) | 7);
+	}
+	let mut cpu = Cpu::new(Mode::Bits32);
+	for s in [ES, CS, SS, DS, FS, GS] {
+		cpu.seg[s] = Segment { selector: 0x23, base: 0, limit: 0xFFFF_FFFF, big: true };
+		cpu.sys.seg_attr[s] = if s == CS { 0xCFB } else { 0xCF3 };
+	}
+	cpu.sys.cr0 = CR0_PE | CR0_ET | CR0_WP | CR0_PG;
+	cpu.sys.cr3 = 0x2000;
+	cpu.sys.cr4 = 0;
+	cpu.sys.cpl = 3;
+	cpu.update_mode();
+
+	// Loop at 0x10000:
+	//   add eax, [ebx]       ; 03 03
+	//   add [ebx], eax       ; 01 03
+	//   xor eax, ecx         ; 31 C8
+	//   dec ecx              ; 49
+	//   jnz -8               ; 75 F8
+	let loop_code: &[u8] = &[0x03, 0x03, 0x01, 0x03, 0x31, 0xC8, 0x49, 0x75, 0xF7];
+	bus.write(0x10000, loop_code);
+	cpu.rip = 0x10000;
+	cpu.gpr[RAX] = 1;
+	cpu.gpr[RBX] = 0x20000;
+	cpu.gpr[RCX] = 200_000; // 200k * 5 = 1,000,000 instructions
+	let t0 = Instant::now();
+	let mut steps = 0u64;
+	while cpu.rip < 0x10000 + loop_code.len() as u64 {
+		cpu.step(&mut bus).unwrap();
+		steps += 1;
+	}
+	let dt_alu_mem = t0.elapsed();
+	let mips_alu_mem = (steps as f64) / dt_alu_mem.as_secs_f64() / 1e6;
+
+	// 2. 64-bit long mode with 4-level paging: tight ALU + branch loop
+	let (mut cpu64, mut bus64) = machine();
+	// Loop at CODE:
+	//   add rax, rdx         ; 48 01 D0
+	//   xor rax, rcx         ; 48 31 C8
+	//   dec rcx              ; 48 FF C9
+	//   jnz -11              ; 75 F5
+	let loop64: &[u8] = &[0x48, 0x01, 0xD0, 0x48, 0x31, 0xC8, 0x48, 0xFF, 0xC9, 0x75, 0xF5];
+	bus64.write(CODE, loop64);
+	cpu64.rip = CODE;
+	cpu64.gpr[RAX] = 0x1234;
+	cpu64.gpr[RDX] = 0x5678;
+	cpu64.gpr[RCX] = 250_000; // 1,000,000 instructions
+	let t1 = Instant::now();
+	let mut steps64 = 0u64;
+	while cpu64.rip < CODE + loop64.len() as u64 {
+		cpu64.step(&mut bus64).unwrap();
+		steps64 += 1;
+	}
+	let dt_alu64 = t1.elapsed();
+	let mips_alu64 = (steps64 as f64) / dt_alu64.as_secs_f64() / 1e6;
+
+	// 3. REPNE SCASB (strlen over 256 KiB, 100 times = 25.6 MiB scanned)
+	bus64.0[0x80000..0xC0000].fill(b'A');
+	bus64.0[0xBFFFF] = 0;
+	// F2 AE = REPNE SCASB
+	bus64.write(CODE, &[0xF2, 0xAE]);
+	let t2 = Instant::now();
+	for _ in 0..100 {
+		cpu64.rip = CODE;
+		cpu64.gpr[RAX] = 0;
+		cpu64.gpr[7] = 0x80000; // RDI
+		cpu64.gpr[RCX] = 0x40000;
+		cpu64.rflags &= !flags::DF;
+		cpu64.step(&mut bus64).unwrap();
+		assert_eq!(cpu64.gpr[RCX], 0);
+	}
+	let dt_scasb = t2.elapsed();
+	let gbs_scasb = (100.0 * 262144.0) / dt_scasb.as_secs_f64() / 1e9;
+
+	// 4. REPE CMPSB (memcmp over 256 KiB, 100 times = 25.6 MiB compared)
+	bus64.0[0x100000..0x140000].fill(b'A');
+	bus64.0[0x13FFFF] = b'B';
+	// F3 A6 = REPE CMPSB
+	bus64.write(CODE, &[0xF3, 0xA6]);
+	let t3 = Instant::now();
+	for _ in 0..100 {
+		cpu64.rip = CODE;
+		cpu64.gpr[6] = 0x80000; // RSI
+		cpu64.gpr[7] = 0x100000; // RDI
+		cpu64.gpr[RCX] = 0x40000;
+		cpu64.rflags &= !flags::DF;
+		cpu64.step(&mut bus64).unwrap();
+		assert_eq!(cpu64.gpr[RCX], 0);
+	}
+	let dt_cmpsb = t3.elapsed();
+	let gbs_cmpsb = (100.0 * 262144.0) / dt_cmpsb.as_secs_f64() / 1e9;
+
+	eprintln!(
+		"BENCH: 32bit_paged_alu_mem={:.2} MIPS ({:?}), 64bit_paged_alu={:.2} MIPS ({:?}), repne_scasb={:.2} GB/s ({:?}), repe_cmpsb={:.2} GB/s ({:?})",
+		mips_alu_mem, dt_alu_mem, mips_alu64, dt_alu64, gbs_scasb, dt_scasb, gbs_cmpsb, dt_cmpsb
+	);
+}

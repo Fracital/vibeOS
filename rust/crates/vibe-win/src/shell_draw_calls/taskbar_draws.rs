@@ -471,18 +471,19 @@ fn emit_aero_taskbar(state: &TaskbarState, out: &mut ShellDrawStream) {
         GradientDir::Vertical,
     );
 
-    // 2. Circular Windows 7 / Vista Start Orb
-    let orb_rect = Rect::from_xywh(b.left + 4, b.top - 2, 40, 40);
+    // 2. Circular Windows 7 / Vista 54x54 BITMAP 6801 Start Orb centered at x = 2
+    //    (overflows 7px above the 40px taskbar and clips cleanly at bottom)
+    let orb_rect = Rect::from_xywh(b.left + 2, b.top + (b.height() - 54) / 2, 54, 54);
     out.draw_theme_background(
         ThemeClass::Start,
         ThemePart::StartOrb,
         state.start_button_state.to_theme_state(),
         orb_rect,
     );
-    out.draw_icon_ex("aero_start_orb", orb_rect.inset(4, 4), 32);
+    out.draw_icon_ex("aero_start_orb", orb_rect.inset(7, 7), 40);
 
     // 3. Superbar / TaskBand icon buttons
-    let mut x = orb_rect.right + 10;
+    let mut x = orb_rect.right + 4;
     for btn in &state.task_buttons {
         let br = Rect::from_xywh(x, b.top + 1, 60, b.height() - 2);
         out.draw_theme_background(

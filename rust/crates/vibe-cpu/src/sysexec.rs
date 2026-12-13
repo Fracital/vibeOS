@@ -47,6 +47,8 @@ fn bare<'a, B: Bus>(cpu: &'a mut Cpu, bus: &'a mut B) -> Ctx<'a, B> {
 /// Delivers an exception or external interrupt between instructions. A fault while
 /// delivering a contributory exception or page fault becomes #DF; a fault while delivering
 /// #DF resets the machine.
+#[cold]
+#[inline(never)]
 pub(crate) fn deliver<B: Bus>(cpu: &mut Cpu, bus: &mut B, vector: u8, ev: Event) {
 	let mut v = vector;
 	let mut ev = ev;
@@ -92,6 +94,8 @@ pub(crate) fn deliver<B: Bus>(cpu: &mut Cpu, bus: &mut B, vector: u8, ev: Event)
 }
 
 /// The instruction at CS:RIP, for logging an unimplemented one.
+#[cold]
+#[inline(never)]
 pub(crate) fn describe<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> String {
 	let ip = cpu.rip & ip_mask(cpu.mode);
 	let lin = cpu.seg[CS].base.wrapping_add(ip);
@@ -223,17 +227,31 @@ fn not_advertised(ins: &Instruction) -> bool {
 impl<'a, B: Bus> Ctx<'a, B> {
 	// ---- faults and implicit accesses ----
 
+	#[cold]
+	#[inline(never)]
 	pub(super) fn fault_code(&mut self, v: u8, code: u32) -> Fault {
 		self.cpu.sys.error = Some(code);
 		fault(v)
 	}
 
+	#[cold]
+	#[inline(never)]
 	pub(super) fn gp(&mut self, code: u32) -> Fault {
 		self.fault_code(vector::GP, code)
 	}
 
+	#[inline(always)]
 	pub(super) fn xlate(&mut self, lin: u64, acc: Access) -> Result<u64, Fault> {
 		let cpl = self.cpu.sys.cpl;
+		if self.cpu.sys.cr4 & CR4_SMAP == 0 {
+			return self.cpu.sys.translate(self.bus, lin, acc, cpl);
+		}
+		self.xlate_smap(lin, acc, cpl)
+	}
+
+	#[cold]
+	#[inline(never)]
+	fn xlate_smap(&mut self, lin: u64, acc: Access, cpl: u8) -> Result<u64, Fault> {
 		// SMAP lets EFLAGS.AC open user pages to explicit supervisor accesses, and to implicit
 		// ones (descriptor tables, TSS) below CPL 3 only
 		self.cpu.sys.smap_ok = self.cpu.rflags & FLAG_AC != 0 && !(self.cpu.sys.supervisor && cpl == 3);
@@ -242,36 +260,56 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		r
 	}
 
+	#[inline(always)]
 	pub(super) fn read_paged(&mut self, lin: u64, out: &mut [u8]) -> Result<(), Fault> {
-		let first = (0x1000 - (lin & 0xFFF) as usize).min(out.len());
-		let p0 = self.xlate(lin, Access::Read)?;
-		if first < out.len() {
-			let p1 = self.xlate(lin.wrapping_add(first as u64), Access::Read)?;
-			self.bus.read(p0, &mut out[..first]);
-			self.bus.read(p1, &mut out[first..]);
-		} else {
+		if (lin & 0xFFF) + out.len() as u64 <= 0x1000 {
+			let p0 = self.xlate(lin, Access::Read)?;
 			self.bus.read(p0, out);
+			return Ok(());
 		}
+		self.read_paged_cross(lin, out)
+	}
+
+	#[cold]
+	#[inline(never)]
+	fn read_paged_cross(&mut self, lin: u64, out: &mut [u8]) -> Result<(), Fault> {
+		let first = 0x1000 - (lin & 0xFFF) as usize;
+		let p0 = self.xlate(lin, Access::Read)?;
+		let p1 = self.xlate(lin.wrapping_add(first as u64), Access::Read)?;
+		self.bus.read(p0, &mut out[..first]);
+		self.bus.read(p1, &mut out[first..]);
 		Ok(())
 	}
 
+	#[inline(always)]
 	pub(super) fn write_paged(&mut self, lin: u64, data: &[u8]) -> Result<(), Fault> {
-		let first = (0x1000 - (lin & 0xFFF) as usize).min(data.len());
-		let p0 = self.xlate(lin, Access::Write)?;
-		let p1 = if first < data.len() { Some(self.xlate(lin.wrapping_add(first as u64), Access::Write)?) } else { None };
-		let parts: [(u64, &[u8]); 2] = [(p0, &data[..first]), (p1.unwrap_or(0), &data[first..])];
-		for (p, d) in parts {
-			if d.is_empty() {
-				continue;
+		if (lin & 0xFFF) + data.len() as u64 <= 0x1000 {
+			let p0 = self.xlate(lin, Access::Write)?;
+			let mut old = [0u8; 16];
+			let old = &mut old[..data.len()];
+			let journaled = self.bus.peek(p0, old);
+			self.bus.write(p0, data);
+			if journaled {
+				self.cpu.journal.record(p0, old);
 			}
+			return Ok(());
+		}
+		self.write_paged_cross(lin, data)
+	}
+
+	#[cold]
+	#[inline(never)]
+	fn write_paged_cross(&mut self, lin: u64, data: &[u8]) -> Result<(), Fault> {
+		let first = 0x1000 - (lin & 0xFFF) as usize;
+		let p0 = self.xlate(lin, Access::Write)?;
+		let p1 = self.xlate(lin.wrapping_add(first as u64), Access::Write)?;
+		for (p, d) in [(p0, &data[..first]), (p1, &data[first..])] {
 			let mut old = [0u8; 16];
 			let old = &mut old[..d.len()];
 			let journaled = self.bus.peek(p, old);
 			self.bus.write(p, d);
 			if journaled {
-				for (i, b) in old.iter().enumerate() {
-					self.cpu.journal.push((p.wrapping_add(i as u64), *b));
-				}
+				self.cpu.journal.record(p, old);
 			}
 		}
 		Ok(())
@@ -311,6 +349,14 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		self.cpu.sys.seg_attr[s] = attr;
 		if s == CS {
 			self.cpu.update_mode();
+		} else if self.cpu.mode == Mode::Bits32 && self.cpu.rflags & FLAG_VM == 0 {
+			let is_flat = base == 0 && limit == 0xFFFF_FFFF && (attr & ATTR_P != 0) && (attr & 0x1C != 0x14);
+			let bit = 1u8 << s;
+			if is_flat {
+				self.cpu.flat_segs_mask |= bit;
+			} else {
+				self.cpu.flat_segs_mask &= !bit;
+			}
 		}
 	}
 
@@ -409,56 +455,62 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		seg_index(r)
 	}
 
-	// ---- dispatch ----
+	// ---- cold system / FP dispatch ----
 
-	pub(super) fn sys_exec(&mut self) -> Option<Result<(), Fault>> {
+	#[cold]
+	#[inline(never)]
+	pub(super) fn mov_sys(&mut self, r0: Register, r1: Register) -> Result<(), Fault> {
+		if r0.is_segment_register() {
+			self.mov_to_sreg(r0)
+		} else if r1.is_segment_register() {
+			let v = self.cpu.seg[Self::sreg_of(r1)].selector as u64;
+			self.write_op(0, v)
+		} else if r0.is_cr() || r1.is_cr() || r0.is_dr() || r1.is_dr() || r0.is_tr() || r1.is_tr() {
+			self.mov_control(r0, r1)
+		} else {
+			let v = self.read_op(1)?;
+			self.write_op(0, v)
+		}
+	}
+
+	#[cold]
+	#[inline(never)]
+	pub(super) fn push_sreg(&mut self, r: Register) -> Result<(), Fault> {
+		let size = (-self.ins.stack_pointer_increment()) as usize;
+		let v = self.cpu.seg[Self::sreg_of(r)].selector as u64;
+		self.push(v, size)
+	}
+
+	#[cold]
+	#[inline(never)]
+	pub(super) fn pop_sreg(&mut self, r: Register) -> Result<(), Fault> {
+		let size = self.ins.stack_pointer_increment() as usize;
+		let sb = self.stack_bits();
+		let sp = self.gget(RSP, sb);
+		let v = self.pop(size)?;
+		let s = Self::sreg_of(r);
+		match self.load_sreg(s, v as u16) {
+			Ok(()) => {
+				if s == SS {
+					self.cpu.sys.inhibit = true;
+				}
+				Ok(())
+			}
+			Err(e) => {
+				self.gset(RSP, sb, sp);
+				Err(e)
+			}
+		}
+	}
+
+	/// Cold fallback for system instructions, FPU/MMX/SSE/AVX, and unimplemented opcodes.
+	#[cold]
+	#[inline(never)]
+	pub(super) fn sys_or_fp_cold(&mut self) -> Result<(), Fault> {
 		use Mnemonic::*;
 		let m = self.ins.mnemonic();
-		let r = match m {
-			Mov => {
-				let (k0, k1) = (self.ins.op_kind(0), self.ins.op_kind(1));
-				let r0 = if k0 == OpKind::Register { self.ins.op_register(0) } else { Register::None };
-				let r1 = if k1 == OpKind::Register { self.ins.op_register(1) } else { Register::None };
-				if r0.is_segment_register() {
-					self.mov_to_sreg(r0)
-				} else if r1.is_segment_register() {
-					let v = self.cpu.seg[Self::sreg_of(r1)].selector as u64;
-					self.write_op(0, v)
-				} else if r0.is_cr() || r1.is_cr() || r0.is_dr() || r1.is_dr() || r0.is_tr() || r1.is_tr() {
-					self.mov_control(r0, r1)
-				} else {
-					return None;
-				}
-			}
-			Push if self.ins.op_kind(0) == OpKind::Register && self.ins.op_register(0).is_segment_register() => {
-				let size = (-self.ins.stack_pointer_increment()) as usize;
-				let v = self.cpu.seg[Self::sreg_of(self.ins.op_register(0))].selector as u64;
-				self.push(v, size)
-			}
-			Pop if self.ins.op_kind(0) == OpKind::Register && self.ins.op_register(0).is_segment_register() => {
-				let size = self.ins.stack_pointer_increment() as usize;
-				let sb = self.stack_bits();
-				let sp = self.gget(RSP, sb);
-				let v = match self.pop(size) {
-					Ok(v) => v,
-					Err(e) => return Some(Err(e)),
-				};
-				let s = Self::sreg_of(self.ins.op_register(0));
-				match self.load_sreg(s, v as u16) {
-					Ok(()) => {
-						if s == SS {
-							self.cpu.sys.inhibit = true;
-						}
-						Ok(())
-					}
-					Err(e) => {
-						self.gset(RSP, sb, sp);
-						Err(e)
-					}
-				}
-			}
+		match m {
 			Lds | Les | Lss | Lfs | Lgs => self.load_far_pointer(m),
-			Jmp | Call if self.is_far() => self.far_jmp_call(m == Call),
 			Retf => self.retf(),
 			Int => {
 				let v = self.ins.immediate8();
@@ -481,13 +533,14 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			Cpuid | Rdtsc | Rdtscp | Rdmsr | Wrmsr | Rdpmc | Sysenter | Sysexit | Sysexitq | Syscall | Sysret | Sysretq | Swapgs | Xgetbv | Xsetbv
 			| Bound | Enter | Ud0 | Ud1 | Ud2 | Rdrand | Rdseed | Rdpid | Monitor | Mwait | Stac | Clac | Invpcid | Rdfsbase | Rdgsbase
 			| Wrfsbase | Wrgsbase => self.misc_ops(m),
-			_ => return None,
-		};
-		Some(r)
+			_ => self.fp_or_unimplemented(),
+		}
 	}
 
 	/// The last arm of exec's dispatch: FPU, MMX and SSE instructions go to the FPU module,
 	/// anything else is unimplemented.
+	#[cold]
+	#[inline(never)]
 	pub(super) fn fp_or_unimplemented(&mut self) -> Result<(), Fault> {
 		if not_advertised(&self.ins) {
 			Err(fault(vector::UD))
@@ -498,7 +551,8 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		}
 	}
 
-	fn is_far(&self) -> bool {
+	#[inline(always)]
+	pub(super) fn is_far(&self) -> bool {
 		match self.ins.op_kind(0) {
 			OpKind::FarBranch16 | OpKind::FarBranch32 => true,
 			OpKind::Memory => matches!(self.ins.memory_size(), MemorySize::SegPtr16 | MemorySize::SegPtr32 | MemorySize::SegPtr64),

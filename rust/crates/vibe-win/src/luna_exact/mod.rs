@@ -148,19 +148,33 @@ mod tests {
         assert_eq!(blue.sys_metrics.caption_font.size_pt, 10);
         assert!(blue.sys_metrics.caption_font.bold);
 
-        // Window metrics
+        // Window metrics (SM_CXSIZEFRAME = 4px, caption_h = 30px, 6px rounded corners, 21x21 buttons)
         assert_eq!(blue.window.caption_height, 30);
         assert_eq!(blue.window.top_corner_radius, 6);
-        assert_eq!(blue.window.border_left, 3);
-        assert_eq!(blue.window.border_right, 3);
-        assert_eq!(blue.window.border_bottom, 3);
+        assert_eq!(blue.window.border_left, 4);
+        assert_eq!(blue.window.border_right, 4);
+        assert_eq!(blue.window.border_bottom, 4);
+        assert_eq!(blue.window.icon_pos(), (8, 7));
+        assert_eq!(blue.window.title_x(), 28);
         assert_eq!(blue.window.button_width, 21);
         assert_eq!(blue.window.button_height, 21);
+        assert_eq!(blue.window.button_gap, 2);
+        assert_eq!(blue.window.max_right_offset - blue.window.close_right_offset, 23);
+        assert_eq!(blue.window.min_right_offset - blue.window.max_right_offset, 23);
         assert_eq!(blue.window.text_shadow.offset_x, 1);
         assert_eq!(blue.window.text_shadow.offset_y, 1);
         assert_eq!(blue.window.text_shadow.color.to_hex(), 0x0A1883);
         assert_eq!(blue.window.caption_sizing_margins, Margins::new(28, 35, 9, 17));
         assert_eq!(blue.window.active_border_mid.to_hex(), 0x0054E3);
+
+        // Verify 21x21 Luna Blue WpMinButton carries crisp white glyph + #0A1883 1px drop shadow.
+        let min_sp = generate_sprite(LunaColorScheme::Blue, LunaPart::WpMinButton, LunaPartState::Normal);
+        assert_eq!(min_sp.width, 21);
+        assert_eq!(min_sp.height, 21);
+        let glyph_off = ((14 * 21 + 10) * 4) as usize;
+        assert_eq!(&min_sp.pixels[glyph_off..glyph_off + 4], &[255, 255, 255, 255]);
+        let shadow_off = ((16 * 21 + 10) * 4) as usize;
+        assert_eq!(&min_sp.pixels[shadow_off..shadow_off + 4], &[0x0A, 0x18, 0x83, 255]);
 
         // Taskbar metrics
         assert_eq!(blue.taskbar.height, 30);

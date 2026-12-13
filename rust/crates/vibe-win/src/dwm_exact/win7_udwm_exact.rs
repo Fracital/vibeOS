@@ -517,6 +517,191 @@ pub const WIN7_DTT_GLOWSIZE: i32 = 12;
 pub const WIN7_SHADOW_RADIUS_ACTIVE: i32 = 18;
 pub const WIN7_SHADOW_RADIUS_INACTIVE: i32 = 10;
 
+/// Optional real `aero.msstyles` / `explorer.exe` RGBA32 sprite atlas for Windows 7
+/// caption buttons and the 54x54 `BITMAP 6801` Start Orb.
+///
+/// Each entry is `(rgba_bytes, width, height)` in straight RGBA8 format. When a slot is
+/// `None`, the renderer falls back to the procedural Windows 7 Aero glass shader.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Win7AeroSpriteAtlas<'a> {
+    pub min_normal: Option<(&'a [u8], u32, u32)>,
+    pub min_hover: Option<(&'a [u8], u32, u32)>,
+    pub min_pressed: Option<(&'a [u8], u32, u32)>,
+    pub min_inactive: Option<(&'a [u8], u32, u32)>,
+    pub max_normal: Option<(&'a [u8], u32, u32)>,
+    pub max_hover: Option<(&'a [u8], u32, u32)>,
+    pub max_pressed: Option<(&'a [u8], u32, u32)>,
+    pub max_inactive: Option<(&'a [u8], u32, u32)>,
+    pub restore_normal: Option<(&'a [u8], u32, u32)>,
+    pub restore_hover: Option<(&'a [u8], u32, u32)>,
+    pub restore_pressed: Option<(&'a [u8], u32, u32)>,
+    pub restore_inactive: Option<(&'a [u8], u32, u32)>,
+    pub close_normal: Option<(&'a [u8], u32, u32)>,
+    pub close_hover: Option<(&'a [u8], u32, u32)>,
+    pub close_pressed: Option<(&'a [u8], u32, u32)>,
+    pub close_inactive: Option<(&'a [u8], u32, u32)>,
+    pub start_orb_normal: Option<(&'a [u8], u32, u32)>,
+    pub start_orb_hover: Option<(&'a [u8], u32, u32)>,
+    pub start_orb_pressed: Option<(&'a [u8], u32, u32)>,
+}
+
+impl<'a> Win7AeroSpriteAtlas<'a> {
+    pub const fn empty() -> Self {
+        Self {
+            min_normal: None,
+            min_hover: None,
+            min_pressed: None,
+            min_inactive: None,
+            max_normal: None,
+            max_hover: None,
+            max_pressed: None,
+            max_inactive: None,
+            restore_normal: None,
+            restore_hover: None,
+            restore_pressed: None,
+            restore_inactive: None,
+            close_normal: None,
+            close_hover: None,
+            close_pressed: None,
+            close_inactive: None,
+            start_orb_normal: None,
+            start_orb_hover: None,
+            start_orb_pressed: None,
+        }
+    }
+
+    /// Look up the best-matching sprite for a caption button (`0=min, 1=max/restore, 2=close`).
+    pub const fn button_sprite(
+        &self,
+        kind: u8,
+        state: ButtonState,
+        active: bool,
+        maximized: bool,
+    ) -> Option<(&'a [u8], u32, u32)> {
+        match (kind, maximized, active, state) {
+            (0, _, _, ButtonState::Pressed) => match self.min_pressed {
+                Some(s) => Some(s),
+                None => self.min_normal,
+            },
+            (0, _, _, ButtonState::Hover) => match self.min_hover {
+                Some(s) => Some(s),
+                None => self.min_normal,
+            },
+            (0, _, false, _) => match self.min_inactive {
+                Some(s) => Some(s),
+                None => self.min_normal,
+            },
+            (0, _, true, _) => self.min_normal,
+
+            (1, true, _, ButtonState::Pressed) => match self.restore_pressed {
+                Some(s) => Some(s),
+                None => self.restore_normal,
+            },
+            (1, true, _, ButtonState::Hover) => match self.restore_hover {
+                Some(s) => Some(s),
+                None => self.restore_normal,
+            },
+            (1, true, false, _) => match self.restore_inactive {
+                Some(s) => Some(s),
+                None => self.restore_normal,
+            },
+            (1, true, true, _) => self.restore_normal,
+
+            (1, false, _, ButtonState::Pressed) => match self.max_pressed {
+                Some(s) => Some(s),
+                None => self.max_normal,
+            },
+            (1, false, _, ButtonState::Hover) => match self.max_hover {
+                Some(s) => Some(s),
+                None => self.max_normal,
+            },
+            (1, false, false, _) => match self.max_inactive {
+                Some(s) => Some(s),
+                None => self.max_normal,
+            },
+            (1, false, true, _) => self.max_normal,
+
+            (_, _, _, ButtonState::Pressed) => match self.close_pressed {
+                Some(s) => Some(s),
+                None => self.close_normal,
+            },
+            (_, _, _, ButtonState::Hover) => match self.close_hover {
+                Some(s) => Some(s),
+                None => self.close_normal,
+            },
+            (_, _, false, _) => match self.close_inactive {
+                Some(s) => Some(s),
+                None => self.close_normal,
+            },
+            (_, _, true, _) => self.close_normal,
+        }
+    }
+
+    /// Look up the Start Orb sprite for the given interactive state.
+    pub const fn start_orb_sprite(&self, state: ButtonState) -> Option<(&'a [u8], u32, u32)> {
+        match state {
+            ButtonState::Pressed => match self.start_orb_pressed {
+                Some(s) => Some(s),
+                None => self.start_orb_normal,
+            },
+            ButtonState::Hover => match self.start_orb_hover {
+                Some(s) => Some(s),
+                None => self.start_orb_normal,
+            },
+            _ => self.start_orb_normal,
+        }
+    }
+}
+
+/// Alpha-blend an RGBA32 sprite onto `out` at `dst`, clipped to `clip`.
+/// Uses 1:1 exact sampling when dimensions match and nearest-center sampling when scaled.
+fn blit_rgba32_sprite(
+    out: &mut Surface,
+    rgba: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst: Rect,
+    clip: Rect,
+) {
+    if src_w == 0 || src_h == 0 || dst.is_empty() {
+        return;
+    }
+    let expected = (src_w as usize)
+        .saturating_mul(src_h as usize)
+        .saturating_mul(4);
+    if rgba.len() < expected {
+        return;
+    }
+    let draw = dst.intersect(clip).clamp_to_bounds(out.width, out.height);
+    if draw.is_empty() {
+        return;
+    }
+    let exact_1to1 = src_w as i32 == dst.w && src_h as i32 == dst.h;
+    for y in draw.y..draw.bottom() {
+        let sy = if exact_1to1 {
+            (y - dst.y) as u32
+        } else {
+            (((y - dst.y) as u64 * src_h as u64) / (dst.h.max(1) as u64)).min(src_h as u64 - 1)
+                as u32
+        };
+        let row_off = (sy as usize) * (src_w as usize) * 4;
+        for x in draw.x..draw.right() {
+            let sx = if exact_1to1 {
+                (x - dst.x) as u32
+            } else {
+                (((x - dst.x) as u64 * src_w as u64) / (dst.w.max(1) as u64))
+                    .min(src_w as u64 - 1) as u32
+            };
+            let idx = row_off + (sx as usize) * 4;
+            let a = rgba[idx + 3];
+            if a == 0 {
+                continue;
+            }
+            out.blend_pixel(x, y, Rgba8::new(rgba[idx], rgba[idx + 1], rgba[idx + 2], a));
+        }
+    }
+}
+
 /// Non-client hit-test result matching Win32 `WM_NCHITTEST` codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Win7HitTest {
@@ -603,6 +788,20 @@ impl Win7FrameMetrics {
             close_btn,
             caption_capsule,
         }
+    }
+
+    /// Exact 16x16 titlebar icon rectangle: `icon_x = bounds.x + frame_border + 2`
+    /// (`10px` from outer left edge when restored), `icon_y = bounds.y + 6`
+    /// (vertically centered in the 29px caption band; `bounds.y + 3` when maximized).
+    pub const fn icon_rect(&self) -> Rect {
+        let icon_x = self.bounds.x + self.frame_border + 2;
+        let icon_y = self.bounds.y + (self.caption_height - 16) / 2;
+        Rect::new(icon_x, icon_y, 16, 16)
+    }
+
+    /// Exact titlebar caption text X origin aligned 4px to the right of the 16x16 icon.
+    pub const fn title_x(&self) -> i32 {
+        self.bounds.x + self.frame_border + 22
     }
 
     /// Perform exact `uDWM!CTopLevelWindow` non-client hit-testing at desktop pixel `(px, py)`.
@@ -858,7 +1057,7 @@ fn draw_win7_caption_title_with_glow(
     if title.is_empty() {
         return;
     }
-    let text_x0 = metrics.bounds.x + metrics.frame_border + 20;
+    let text_x0 = metrics.title_x();
     let max_x = metrics.caption_capsule.x - 10;
     if text_x0 >= max_x {
         return;
@@ -953,53 +1152,139 @@ fn draw_win7_caption_title_with_glow(
     }
 }
 
-/// Draw crisp white Win7 caption button glyphs with 1px dark drop shadow.
-fn draw_win7_button_glyph(out: &mut Surface, btn: Rect, clip: Rect, kind: u8, active: bool) {
-    let cx = btn.x + btn.w / 2;
-    let cy = btn.y + btn.h / 2;
-    let fg = if active {
-        Rgba8::new(255, 255, 255, 248)
-    } else {
-        Rgba8::new(245, 248, 252, 210)
-    };
-    let sh = Rgba8::new(0, 0, 0, if active { 155 } else { 110 });
-
-    let mut put = |x: i32, y: i32| {
-        if clip.contains(x, y + 1) {
-            out.blend_pixel(x, y + 1, sh);
-        }
-        if clip.contains(x, y) {
-            out.blend_pixel(x, y, fg);
-        }
-    };
+/// Draw crisp 2px beveled white-with-dark-1px-outline Windows 7 `aero.msstyles`
+/// caption button glyphs (Minimize, Maximize, Restore, Close).
+fn draw_win7_button_glyph(
+    out: &mut Surface,
+    btn: Rect,
+    clip: Rect,
+    kind: u8,
+    active: bool,
+    maximized: bool,
+) {
+    // 13x11 local mask centered inside `btn`.
+    const GW: usize = 13;
+    const GH: usize = 11;
+    let mut mask = [[false; GW]; GH];
 
     match kind {
-        // Minimize: 9x2 bar near lower half of button
+        // Minimize: 9x2 crisp bar near lower-middle of capsule
         0 => {
-            for dx in -4..=4 {
-                put(cx + dx, cy + 2);
-                put(cx + dx, cy + 3);
+            for x in 2..=10 {
+                mask[6][x] = true;
+                mask[7][x] = true;
             }
         }
-        // Maximize: 9x8 window box with 2px top bar
+        // Restore (when maximized): 10x9 overlapping double 2px-top boxes
+        1 if maximized => {
+            // Back box (top-right): x in 4..=11, y in 1..=6
+            for x in 4..=11 {
+                mask[1][x] = true;
+                mask[2][x] = true;
+            }
+            for y in 1..=6 {
+                mask[y][10] = true;
+                mask[y][11] = true;
+            }
+            mask[6][9] = true;
+            // Front box (bottom-left): x in 1..=8, y in 3..=9
+            for x in 1..=8 {
+                mask[3][x] = true;
+                mask[4][x] = true;
+                mask[9][x] = true;
+            }
+            for y in 3..=9 {
+                mask[y][1] = true;
+                mask[y][2] = true;
+                mask[y][7] = true;
+                mask[y][8] = true;
+            }
+        }
+        // Maximize: 10x8 crisp beveled hollow window box with 2px top bar and 2px walls
         1 => {
-            for dx in -4..=4 {
-                put(cx + dx, cy - 4);
-                put(cx + dx, cy - 3);
-                put(cx + dx, cy + 3);
+            for x in 1..=10 {
+                mask[1][x] = true;
+                mask[2][x] = true;
+                mask[8][x] = true;
             }
-            for dy in -3..=3 {
-                put(cx - 4, cy + dy);
-                put(cx + 4, cy + dy);
+            for y in 1..=8 {
+                mask[y][1] = true;
+                mask[y][2] = true;
+                mask[y][9] = true;
+                mask[y][10] = true;
             }
         }
-        // Close: crisp 9x9 X with 2px-thick strokes
+        // Close: crisp 10x8 Aero X with 2px-wide diagonal strokes
         _ => {
-            for d in -4..=4 {
-                put(cx + d, cy + d);
-                put(cx + d + 1, cy + d);
-                put(cx + d, cy - d);
-                put(cx + d + 1, cy - d);
+            for d in 0..8usize {
+                let y = 1 + d;
+                let x1 = 2 + d;
+                let x2 = 9 - d;
+                mask[y][x1] = true;
+                mask[y][x1 + 1] = true;
+                mask[y][x2] = true;
+                mask[y][x2 + 1] = true;
+            }
+        }
+    }
+
+    let ox = btn.x + (btn.w - GW as i32) / 2;
+    let oy = btn.y + (btn.h - GH as i32) / 2;
+    let outline = Rgba8::new(0, 0, 0, if active { 142 } else { 96 });
+    let fg_top = if active {
+        Rgba8::new(255, 255, 255, 252)
+    } else {
+        Rgba8::new(246, 250, 255, 214)
+    };
+    let fg_bot = if active {
+        Rgba8::new(226, 236, 246, 248)
+    } else {
+        Rgba8::new(220, 228, 238, 200)
+    };
+
+    // Pass 1: 1px dark outline around the entire glyph silhouette.
+    for y in 0..GH {
+        for x in 0..GW {
+            if mask[y][x] {
+                continue;
+            }
+            let mut touches = false;
+            let y0 = y.saturating_sub(1);
+            let y1 = (y + 1).min(GH - 1);
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(GW - 1);
+            for ny in y0..=y1 {
+                for nx in x0..=x1 {
+                    if mask[ny][nx] {
+                        touches = true;
+                        break;
+                    }
+                }
+                if touches {
+                    break;
+                }
+            }
+            if touches {
+                let px = ox + x as i32;
+                let py = oy + y as i32;
+                if clip.contains(px, py) {
+                    out.blend_pixel(px, py, outline);
+                }
+            }
+        }
+    }
+
+    // Pass 2: 2px beveled white foreground.
+    for y in 0..GH {
+        let fg = if y < GH / 2 { fg_top } else { fg_bot };
+        for x in 0..GW {
+            if !mask[y][x] {
+                continue;
+            }
+            let px = ox + x as i32;
+            let py = oy + y as i32;
+            if clip.contains(px, py) {
+                out.blend_pixel(px, py, fg);
             }
         }
     }
@@ -1007,20 +1292,18 @@ fn draw_win7_button_glyph(out: &mut Surface, btn: Rect, clip: Rect, kind: u8, ac
 
 /// Render `uDWM!CTopLevelWindow::UpdateButtonVisuals`:
 /// Joined `26 + 26 + 44` (`18px` normal / `20px` maximized) glass caption capsule
-/// tucked flush to the top border (`y = bounds.y + 1`), with:
-/// - Glossy top half + darker bottom half
-/// - Blue-cyan radial hover glow (`#38B0F8`) on Min/Max
-/// - Iconic wide red glass Close pill: `#C75050` rest -> `#E84C3D` with radiant
-///   red outer halo on hover -> `#A3281E` on press.
+/// tucked flush to the top border (`y = bounds.y + 1`), with optional `aero.msstyles`
+/// RGBA32 sprite overrides and upgraded concave-sheen procedural Aero Glass fallback.
 fn draw_win7_caption_capsule(
     out: &mut Surface,
     metrics: &Win7FrameMetrics,
     spec: &Win7WindowSpec<'_>,
     clip: Rect,
+    sprites: Option<&Win7AeroSpriteAtlas<'_>>,
 ) {
     let cap = metrics.caption_capsule;
 
-    // 1. Radiant outer halo when Close or Min/Max is hovered (bleeds 5px outside capsule).
+    // 1. Radiant outer halo when Close is hovered (bleeds 5px outside capsule).
     if spec.buttons.close == ButtonState::Hover {
         let halo_box = metrics
             .close_btn
@@ -1053,13 +1336,18 @@ fn draw_win7_caption_capsule(
         return;
     }
 
+    // Check per-button sprite overrides from `aero.msstyles`.
+    let min_sprite = sprites.and_then(|s| s.button_sprite(0, spec.buttons.minimize, spec.active, spec.maximized));
+    let max_sprite = sprites.and_then(|s| s.button_sprite(1, spec.buttons.maximize, spec.active, spec.maximized));
+    let close_sprite = sprites.and_then(|s| s.button_sprite(2, spec.buttons.close, spec.active, spec.maximized));
+
     let pw = cap.w as f32;
     let ph = cap.h as f32;
 
     for y in draw_rect.y..draw_rect.bottom() {
         let ly = (y - cap.y) as f32 + 0.5;
         let ny = ly / ph;
-        let upper = ny < 0.5;
+        let upper = ny < 0.48;
         for x in draw_rect.x..draw_rect.right() {
             let lx = (x - cap.x) as f32 + 0.5;
             // Square top corners (flush with top border), 3px rounded bottom corners.
@@ -1071,6 +1359,13 @@ fn draw_win7_caption_capsule(
 
             let in_close = x >= metrics.close_btn.x;
             let in_max = !in_close && x >= metrics.max_btn.x;
+            if (in_close && close_sprite.is_some())
+                || (in_max && max_sprite.is_some())
+                || (!in_close && !in_max && min_sprite.is_some())
+            {
+                continue;
+            }
+
             let btn_rect = if in_close {
                 metrics.close_btn
             } else if in_max {
@@ -1086,61 +1381,67 @@ fn draw_win7_caption_capsule(
                 spec.buttons.minimize
             };
 
+            // Concave glass sheen: top half fades from crisp white gloss into mid-tone,
+            // bottom half steps darker at the horizon and lifts subtly toward the bottom bevel.
+            let top_t = (ny / 0.48).clamp(0.0, 1.0);
+            let bot_t = ((ny - 0.48) / 0.52).clamp(0.0, 1.0);
+            let bottom_lift = bot_t * bot_t;
+
             let base = if in_close {
                 match btn_state {
                     ButtonState::Hover => {
-                        // Bright glowing #E84C3D with glossy top half.
                         if upper {
-                            Rgba8::new(0xF6, 0x86, 0x76, 238)
+                            Rgba8::new(0xFC, 0xA8, 0x9C, 240).lerp(Rgba8::new(0xF0, 0x6E, 0x5E, 238), top_t)
                         } else {
-                            Rgba8::new(0xE8, 0x4C, 0x3D, 246)
+                            Rgba8::new(0xD8, 0x36, 0x26, 248).lerp(Rgba8::new(0xF0, 0x5A, 0x48, 246), bottom_lift)
                         }
                     }
                     ButtonState::Pressed => {
-                        // Deep #A3281E on press.
                         if upper {
-                            Rgba8::new(0xBA, 0x44, 0x38, 242)
+                            Rgba8::new(0xB8, 0x48, 0x3C, 244).lerp(Rgba8::new(0x9E, 0x2A, 0x20, 246), top_t)
                         } else {
-                            Rgba8::new(0xA3, 0x28, 0x1E, 248)
+                            Rgba8::new(0x88, 0x1E, 0x16, 248).lerp(Rgba8::new(0xA3, 0x28, 0x1E, 248), bottom_lift)
                         }
                     }
                     _ => {
                         if spec.active {
-                            // Muted crimson #C75050 at rest.
                             if upper {
-                                Rgba8::new(0xDC, 0x78, 0x76, 206)
+                                Rgba8::new(0xE8, 0x94, 0x90, 212).lerp(Rgba8::new(0xD4, 0x66, 0x64, 210), top_t)
                             } else {
-                                Rgba8::new(0xC7, 0x50, 0x50, 222)
+                                Rgba8::new(0xB8, 0x42, 0x40, 224).lerp(Rgba8::new(0xC7, 0x50, 0x50, 224), bottom_lift)
                             }
                         } else if upper {
-                            Rgba8::new(255, 255, 255, 84)
+                            Rgba8::new(255, 255, 255, 92).lerp(Rgba8::new(235, 240, 246, 72), top_t)
                         } else {
-                            Rgba8::new(172, 168, 178, 76)
+                            Rgba8::new(152, 162, 174, 72).lerp(Rgba8::new(178, 186, 196, 82), bottom_lift)
                         }
                     }
                 }
             } else {
                 match btn_state {
                     ButtonState::Hover => {
-                        // Blue-cyan glass (#38B0F8).
                         if upper {
-                            Rgba8::new(0x9A, 0xDE, 0xFF, 218)
+                            Rgba8::new(0xC6, 0xEE, 0xFF, 224).lerp(Rgba8::new(0x76, 0xCE, 0xFA, 216), top_t)
                         } else {
-                            Rgba8::new(0x38, 0xB0, 0xF8, 228)
+                            Rgba8::new(0x22, 0x96, 0xE6, 230).lerp(Rgba8::new(0x4E, 0xC4, 0xFF, 232), bottom_lift)
                         }
                     }
                     ButtonState::Pressed => {
                         if upper {
-                            Rgba8::new(0x64, 0xAC, 0xDC, 226)
+                            Rgba8::new(0x78, 0xBC, 0xE6, 228).lerp(Rgba8::new(0x4C, 0x94, 0xC8, 232), top_t)
                         } else {
-                            Rgba8::new(0x1E, 0x74, 0xB4, 236)
+                            Rgba8::new(0x18, 0x62, 0xA0, 238).lerp(Rgba8::new(0x28, 0x84, 0xC4, 236), bottom_lift)
                         }
                     }
                     _ => {
                         if upper {
-                            Rgba8::new(255, 255, 255, if spec.active { 112 } else { 80 })
+                            let a_top = if spec.active { 128 } else { 88 };
+                            let a_mid = if spec.active { 76 } else { 52 };
+                            Rgba8::new(255, 255, 255, a_top).lerp(Rgba8::new(220, 234, 248, a_mid), top_t)
                         } else {
-                            Rgba8::new(118, 152, 188, if spec.active { 92 } else { 64 })
+                            let a_dark = if spec.active { 98 } else { 66 };
+                            let a_lift = if spec.active { 80 } else { 54 };
+                            Rgba8::new(82, 114, 150, a_dark).lerp(Rgba8::new(136, 172, 208, a_lift), bottom_lift)
                         }
                     }
                 }
@@ -1167,38 +1468,67 @@ fn draw_win7_caption_capsule(
                 }
             }
 
-            // Outer 1px capsule hairline + inner 1px specular & inter-button dividers.
-            let ring = sdf_ring_coverage(sdf, 0.0);
-            if ring > 0.0 {
-                out.blend_pixel(x, y, Rgba8::new(0, 0, 0, (ring * 138.0) as u8));
+            // Subtle 1px outer capsule hairline (rgba(0,0,0,0.42)) + inner glass specular
+            // rim + crisp 1px inter-button dividers.
+            let ring0 = sdf_ring_coverage(sdf, 0.0);
+            let ring1 = sdf_ring_coverage(sdf, 1.0);
+            if ring0 > 0.0 {
+                out.blend_pixel(x, y, Rgba8::new(0, 0, 0, (ring0 * 107.0) as u8));
             } else if x == metrics.max_btn.x || x == metrics.close_btn.x {
-                out.blend_pixel(x, y, Rgba8::new(0, 0, 0, (108.0 * cov) as u8));
+                out.blend_pixel(x, y, Rgba8::new(0, 0, 0, (92.0 * cov) as u8));
             } else if x == metrics.max_btn.x + 1 || x == metrics.close_btn.x + 1 {
-                out.blend_pixel(x, y, Rgba8::new(255, 255, 255, (118.0 * cov) as u8));
+                out.blend_pixel(x, y, Rgba8::new(255, 255, 255, (110.0 * cov) as u8));
+            } else if ring1 > 0.0 {
+                out.blend_pixel(x, y, Rgba8::new(255, 255, 255, (ring1 * 115.0) as u8));
             }
         }
     }
 
     if spec.has_minimize {
-        draw_win7_button_glyph(out, metrics.min_btn, draw_rect, 0, spec.active);
+        if let Some((rgba, sw, sh)) = min_sprite {
+            blit_rgba32_sprite(out, rgba, sw, sh, metrics.min_btn, draw_rect);
+        } else {
+            draw_win7_button_glyph(out, metrics.min_btn, draw_rect, 0, spec.active, spec.maximized);
+        }
     }
     if spec.has_maximize {
-        draw_win7_button_glyph(out, metrics.max_btn, draw_rect, 1, spec.active);
+        if let Some((rgba, sw, sh)) = max_sprite {
+            blit_rgba32_sprite(out, rgba, sw, sh, metrics.max_btn, draw_rect);
+        } else {
+            draw_win7_button_glyph(out, metrics.max_btn, draw_rect, 1, spec.active, spec.maximized);
+        }
     }
-    draw_win7_button_glyph(out, metrics.close_btn, draw_rect, 2, spec.active);
+    if let Some((rgba, sw, sh)) = close_sprite {
+        blit_rgba32_sprite(out, rgba, sw, sh, metrics.close_btn, draw_rect);
+    } else {
+        draw_win7_button_glyph(out, metrics.close_btn, draw_rect, 2, spec.active, spec.maximized);
+    }
 }
 
 /// Render a full line-by-line Windows 7 `uDWM!CTopLevelWindow` Aero Glass frame
 /// (drop shadow, 2-pass Gaussian `sigma = 4.0` blur, `dwmcore!CGlassShader` colorization
-/// + afterglow + screen-space reflection streak, 2px double-bevel outer border,
-/// 2px client-well double border, `DTT_GLOWSIZE = 12` caption title halo, and
-/// joined `26 + 26 + 44` glass caption capsule).
+/// + afterglow + screen-space reflection streak, subtle 1px outer dark edge + 1px inner
+/// glass specular highlight, client-well border, `DTT_GLOWSIZE = 12` caption title halo,
+/// and joined `26 + 26 + 44` glass caption capsule).
 pub fn render_win7_udwm_window(
     desktop_bg: &Surface,
     out: &mut Surface,
     spec: &Win7WindowSpec<'_>,
     dirty: Option<Rect>,
     scratch: &mut GaussianBlurScratch,
+) -> Win7FrameMetrics {
+    render_win7_udwm_window_with_sprites(desktop_bg, out, spec, dirty, scratch, None)
+}
+
+/// Render a Windows 7 `uDWM!CTopLevelWindow` Aero Glass frame with optional real
+/// `aero.msstyles` RGBA32 caption button sprites.
+pub fn render_win7_udwm_window_with_sprites(
+    desktop_bg: &Surface,
+    out: &mut Surface,
+    spec: &Win7WindowSpec<'_>,
+    dirty: Option<Rect>,
+    scratch: &mut GaussianBlurScratch,
+    sprites: Option<&Win7AeroSpriteAtlas<'_>>,
 ) -> Win7FrameMetrics {
     let metrics = Win7FrameMetrics::compute(spec.bounds, spec.maximized);
     let clip = match dirty {
@@ -1226,17 +1556,17 @@ pub fn render_win7_udwm_window(
     let r_top = metrics.corner_radius_top as f32;
     let r_bot = metrics.corner_radius_bottom as f32;
 
-    // Exact double-bevel frame edge alphas:
-    // outer 1px dark hairline: 0.58 active (148) / 0.34 inactive (87)
-    // inner 1px white specular: 0.65 active (166) / 0.40 inactive (102)
-    let outer_dark_a = if spec.active { 148.0f32 } else { 87.0f32 };
-    let inner_spec_a = if spec.active { 166.0f32 } else { 102.0f32 };
-    let client_dark_a = if spec.active { 112u8 } else { 70u8 };
-    let client_light_a = if spec.active { 132u8 } else { 84u8 };
+    // Subtle real uDWM Aero frame edges (no chunky double-black border):
+    // outer 1px dark edge: rgba(0, 0, 0, 0.42) active (107) / 0.27 inactive (68)
+    // inner 1px glass specular highlight: rgba(255, 255, 255, 0.55) active (140) / 0.36 inactive (92)
+    let outer_dark_a = if spec.active { 107.0f32 } else { 68.0f32 };
+    let inner_spec_a = if spec.active { 140.0f32 } else { 92.0f32 };
+    let client_dark_a = if spec.active { 76u8 } else { 48u8 };
+    let client_light_a = if spec.active { 110u8 } else { 72u8 };
 
     let cr = metrics.client_rect;
 
-    // 3. Shade non-client Aero Glass pixels + double-bevel borders.
+    // 3. Shade non-client Aero Glass pixels + subtle 1px outer + 1px inner specular border.
     for y in region.y..region.bottom() {
         let ly = (y - win.y) as f32 + 0.5;
         for x in region.x..region.right() {
@@ -1251,17 +1581,17 @@ pub fn render_win7_udwm_window(
             }
 
             let bg_px = blurred.get_pixel(x, y);
-            // Screen-space (x, y) keeps reflection streaks fixed on the desktop!
+            // Screen-space (x, y) keeps reflection streaks fixed on the desktop.
             let glass = shade_win7_glass_pixel(bg_px, &spec.colorization, spec.active, x, y);
             let glass_a = (cov * 255.0 + 0.5) as u8;
             out.blend_pixel(x, y, Rgba8::new(glass.r, glass.g, glass.b, glass_a));
 
-            // Outer 1px dark hairline.
+            // Outer 1px dark edge rgba(0, 0, 0, 0.42).
             let ring0 = sdf_ring_coverage(sdf, 0.0);
             if ring0 > 0.0 {
                 out.blend_pixel(x, y, Rgba8::new(0, 0, 0, (ring0 * outer_dark_a + 0.5) as u8));
             }
-            // Inner 1px crisp white specular highlight.
+            // Inner 1px glass specular highlight rgba(255, 255, 255, 0.55).
             let ring1 = sdf_ring_coverage(sdf, 1.0);
             if ring1 > 0.0 {
                 out.blend_pixel(
@@ -1271,8 +1601,7 @@ pub fn render_win7_udwm_window(
                 );
             }
 
-            // Inner client-well double border: 1px dark directly around client_rect,
-            // plus 1px light specular edge immediately outside that dark border.
+            // Subtle inner client-well hairline: 1px soft dark edge + 1px glass specular rim.
             if !cr.is_empty() {
                 let on_client_dark = ((x >= cr.x - 1 && x <= cr.right())
                     && (y == cr.y - 1 || y == cr.bottom()))
@@ -1296,8 +1625,8 @@ pub fn render_win7_udwm_window(
     // 4. Caption title with DTT_GLOWSIZE = 12 radial white halo.
     draw_win7_caption_title_with_glow(out, &metrics, spec.title, spec.active, region);
 
-    // 5. Joined 26 + 26 + 44 glass caption button capsule.
-    draw_win7_caption_capsule(out, &metrics, spec, region);
+    // 5. Joined 26 + 26 + 44 glass caption button capsule (sprite or procedural).
+    draw_win7_caption_capsule(out, &metrics, spec, region, sprites);
 
     metrics
 }
@@ -1309,6 +1638,8 @@ pub fn render_win7_udwm_window(
 pub const WIN7_TASKBAR_HEIGHT: i32 = 40;
 pub const WIN7_START_ORB_W: i32 = 54;
 pub const WIN7_START_ORB_H: i32 = 40;
+/// Full `explorer.exe` `BITMAP 6801` Start Orb sprite height (54x54 centered on the 40px taskbar).
+pub const WIN7_START_ORB_SPRITE_H: i32 = 54;
 pub const WIN7_TASKBAR_BTN_W: i32 = 60;
 pub const WIN7_TASKBAR_BTN_H: i32 = 38;
 pub const WIN7_SHOW_DESKTOP_W: i32 = 15;
@@ -1355,6 +1686,8 @@ pub struct Win7TaskbarSpec<'a> {
     pub start_orb_state: ButtonState,
     pub buttons: &'a [Win7TaskbarButton],
     pub show_desktop_state: ButtonState,
+    /// Optional real 54x54 `explorer.exe` `BITMAP 6801` RGBA32 Start Orb sprite.
+    pub start_orb_rgba: Option<(&'a [u8], u32, u32)>,
 }
 
 impl<'a> Win7TaskbarSpec<'a> {
@@ -1365,6 +1698,7 @@ impl<'a> Win7TaskbarSpec<'a> {
             start_orb_state: ButtonState::Normal,
             buttons,
             show_desktop_state: ButtonState::Normal,
+            start_orb_rgba: None,
         }
     }
 }
@@ -1399,23 +1733,42 @@ pub fn compute_win7_taskbar_metrics(bounds: Rect, button_count: usize) -> Win7Ta
     }
 }
 
-/// Render the Windows 7 `54x40` circular glossy Start Orb (`CStartOrb`) with
-/// radial blue-teal glass dome, top specular arc, bottom cyan hover glow, and
-/// 4-quadrant waving Windows flag.
-fn draw_win7_start_orb(out: &mut Surface, orb_rect: Rect, state: ButtonState, clip: Rect) {
-    let cx = orb_rect.x as f32 + orb_rect.w as f32 * 0.5;
-    let cy = orb_rect.y as f32 + orb_rect.h as f32 * 0.5;
-    let radius = 18.5f32;
+/// Render the Windows 7 Start Orb (`CStartOrb` / `BITMAP 6801`):
+/// When `orb_sprite` is provided, blits the 54x54 RGBA32 sprite centered at `x = orb_rect.x + 2`
+/// (overflowing 7px above the 40px taskbar and clipped cleanly at the bottom edge).
+/// Otherwise renders a high-fidelity 3D teal-blue glass sphere with curved upper specular
+/// crescent, bottom aqua caustic glow, and 3D waving 4-pane Windows 7 flag.
+fn draw_win7_start_orb(
+    out: &mut Surface,
+    orb_rect: Rect,
+    state: ButtonState,
+    clip: Rect,
+    orb_sprite: Option<(&[u8], u32, u32)>,
+) {
+    let sprite_dst = Rect::new(
+        orb_rect.x + 2,
+        orb_rect.y + (orb_rect.h - WIN7_START_ORB_SPRITE_H) / 2,
+        WIN7_START_ORB_W,
+        WIN7_START_ORB_SPRITE_H,
+    );
+    if let Some((rgba, sw, sh)) = orb_sprite {
+        blit_rgba32_sprite(out, rgba, sw, sh, sprite_dst, clip);
+        return;
+    }
 
-    let draw_rect = orb_rect.expand(3).intersect(clip).clamp_to_bounds(out.width, out.height);
+    let cx = sprite_dst.x as f32 + sprite_dst.w as f32 * 0.5;
+    let cy = orb_rect.y as f32 + orb_rect.h as f32 * 0.5;
+    let radius = 19.5f32;
+
+    let draw_rect = sprite_dst.expand(2).intersect(clip).clamp_to_bounds(out.width, out.height);
     if draw_rect.is_empty() {
         return;
     }
 
-    let hover_boost = match state {
-        ButtonState::Hover => 1.0f32,
-        ButtonState::Pressed => 0.55f32,
-        _ => 0.0f32,
+    let (hover_boost, pressed_dim) = match state {
+        ButtonState::Hover => (1.0f32, 1.0f32),
+        ButtonState::Pressed => (0.65f32, 0.84f32),
+        _ => (0.0f32, 1.0f32),
     };
 
     for y in draw_rect.y..draw_rect.bottom() {
@@ -1424,12 +1777,12 @@ fn draw_win7_start_orb(out: &mut Surface, orb_rect: Rect, state: ButtonState, cl
             let dx = (x as f32 + 0.5) - cx;
             let dist = hypot_f32(dx, dy);
 
-            // Outer cyan halo on hover/press.
-            if dist >= radius && dist < radius + 3.5 && hover_boost > 0.0 {
-                let t = 1.0 - (dist - radius) / 3.5;
-                let a = (t * t * 145.0 * hover_boost) as u8;
+            // Soft outer aqua halo on hover/press.
+            if dist >= radius && dist < radius + 4.0 && hover_boost > 0.0 {
+                let t = 1.0 - (dist - radius) / 4.0;
+                let a = (t * t * 160.0 * hover_boost) as u8;
                 if a > 0 {
-                    out.blend_pixel(x, y, Rgba8::new(0x48, 0xD8, 0xFF, a));
+                    out.blend_pixel(x, y, Rgba8::new(0x52, 0xE2, 0xFF, a));
                 }
                 continue;
             }
@@ -1442,41 +1795,54 @@ fn draw_win7_start_orb(out: &mut Surface, orb_rect: Rect, state: ButtonState, cl
             let nx = dx / radius;
             let ny = dy / radius;
             let nr = (dist / radius).clamp(0.0, 1.0);
+            let nz = sqrt_f32((1.0 - nr * nr).max(0.0));
 
-            // Radial blue-teal glass dome base.
-            let center_light = (1.0 - nr * nr).clamp(0.0, 1.0);
-            let mut r = 10.0 + 18.0 * center_light;
-            let mut g = 52.0 + 78.0 * center_light;
-            let mut b = 82.0 + 105.0 * center_light;
+            // 1. Deep 3D teal-blue glass sphere shading (Lambertian + Fresnel rim).
+            let dome = (0.35 + 0.65 * nz).clamp(0.0, 1.0);
+            let mut r = (6.0 + 18.0 * dome) * pressed_dim;
+            let mut g = (38.0 + 76.0 * dome) * pressed_dim;
+            let mut b = (66.0 + 108.0 * dome) * pressed_dim;
 
-            // Bottom cyan-aqua inner glow (stronger on Hover).
-            let bottom_glow = ((ny - 0.15) / 0.85).clamp(0.0, 1.0) * (1.0 - abs_f32(nx) * 0.65).clamp(0.0, 1.0);
-            let glow_strength = 0.45 + 0.55 * hover_boost;
-            r += bottom_glow * 48.0 * glow_strength;
-            g += bottom_glow * 148.0 * glow_strength;
-            b += bottom_glow * 165.0 * glow_strength;
+            // 2. Signature Windows 7 bottom-center turquoise/aqua caustic internal refraction.
+            let caustic_d = hypot_f32(nx * 0.85, (ny - 0.58) * 1.15);
+            if caustic_d < 0.95 {
+                let c = 1.0 - caustic_d / 0.95;
+                let c2 = c * c;
+                let strength = 0.58 + 0.52 * hover_boost;
+                r += c2 * 56.0 * strength;
+                g += c2 * 176.0 * strength;
+                b += c2 * 195.0 * strength;
+            }
 
-            // Top glossy specular crescent arc.
-            if ny < 0.05 {
-                let spec_d = hypot_f32(nx * 0.9, (ny + 0.55) * 1.45);
-                if spec_d < 0.85 {
-                    let s = 1.0 - spec_d / 0.85;
-                    let gloss = s * s * 0.82;
-                    r = r * (1.0 - gloss) + 255.0 * gloss;
-                    g = g * (1.0 - gloss) + 255.0 * gloss;
-                    b = b * (1.0 - gloss) + 255.0 * gloss;
+            // 3. Curved upper-half glossy glass specular crescent.
+            if ny < 0.12 {
+                // Upper dome ellipse capped along a curved horizon line.
+                let horizon = -0.02 + 0.16 * nx * nx;
+                if ny < horizon {
+                    let cap_d = hypot_f32(nx * 0.92, (ny + 0.42) * 1.18);
+                    if cap_d < 0.88 {
+                        let s = (1.0 - cap_d / 0.88).clamp(0.0, 1.0);
+                        let edge_fade = ((horizon - ny) / 0.14).clamp(0.0, 1.0);
+                        let gloss = (0.28 + 0.56 * s * s) * edge_fade;
+                        r = r * (1.0 - gloss) + 245.0 * gloss;
+                        g = g * (1.0 - gloss) + 252.0 * gloss;
+                        b = b * (1.0 - gloss) + 255.0 * gloss;
+                    }
                 }
             }
 
-            // Crisp dark rim + inner white glass ring.
-            if dist > radius - 1.2 {
-                r *= 0.35;
-                g *= 0.35;
-                b *= 0.35;
-            } else if dist > radius - 2.3 {
-                r = (r + 95.0).min(255.0);
-                g = (g + 125.0).min(255.0);
-                b = (b + 145.0).min(255.0);
+            // 4. Subtle metallic outer edge + crisp inner glass Fresnel ring (not a flat dark ring).
+            if dist > radius - 1.1 {
+                let rim_t = ((dist - (radius - 1.1)) / 1.1).clamp(0.0, 1.0);
+                r *= 1.0 - 0.58 * rim_t;
+                g *= 1.0 - 0.54 * rim_t;
+                b *= 1.0 - 0.48 * rim_t;
+            } else if dist > radius - 2.4 {
+                let inner_t = 1.0 - abs_f32(dist - (radius - 1.75)) / 0.65;
+                let sheen = inner_t.clamp(0.0, 1.0) * (0.45 + 0.35 * (1.0 - ny).clamp(0.0, 1.0));
+                r = r * (1.0 - sheen) + 210.0 * sheen;
+                g = g * (1.0 - sheen) + 242.0 * sheen;
+                b = b * (1.0 - sheen) + 255.0 * sheen;
             }
 
             let orb_px = Rgba8::new(
@@ -1487,25 +1853,33 @@ fn draw_win7_start_orb(out: &mut Surface, orb_rect: Rect, state: ButtonState, cl
             );
             out.blend_pixel(x, y, orb_px);
 
-            // 4-quadrant waving Windows flag in the center of the orb.
-            let fx = dx / 9.2;
-            let fy = dy / 8.2;
-            if abs_f32(fx) <= 1.0 && abs_f32(fy) <= 1.0 {
-                // Gentle sinusoidal flag wave along horizontal axis.
-                let wave = sin_approx_f32(fx * 2.1) * 0.14;
+            // 5. Curved 4-pane waving Windows 7 flag with subtle perspective tilt, shadow, and gloss.
+            let fx = (dx - dy * 0.08) / 9.8;
+            let fy = dy / 8.8;
+            if abs_f32(fx) <= 1.08 && abs_f32(fy) <= 1.08 {
+                let wave = sin_approx_f32(fx * 2.25) * 0.16;
                 let wy = fy - wave;
-                if abs_f32(wy) <= 0.88 {
-                    let gap_x = abs_f32(fx) < 0.09;
-                    let gap_y = abs_f32(wy) < 0.10;
-                    if !gap_x && !gap_y {
-                        let quad_color = match (fx < 0.0, wy < 0.0) {
-                            (true, true) => Rgba8::new(0xF2, 0x50, 0x22, 235),   // Top-left Red
-                            (false, true) => Rgba8::new(0x7F, 0xBA, 0x00, 235),  // Top-right Green
-                            (true, false) => Rgba8::new(0x00, 0xA4, 0xEF, 235),  // Bottom-left Blue
-                            (false, false) => Rgba8::new(0xFF, 0xB9, 0x00, 235), // Bottom-right Yellow
-                        };
-                        out.blend_pixel(x, y, quad_color);
-                    }
+                let in_flag = abs_f32(fx) <= 0.96 && abs_f32(wy) <= 0.86;
+                let gap_x = abs_f32(fx) < 0.085;
+                let gap_y = abs_f32(wy) < 0.095;
+                if in_flag && !gap_x && !gap_y {
+                    // Subtle 3D shading across the waving cloth.
+                    let shade = (0.86 + 0.22 * (1.0 - fx * 0.35) * (1.0 - wy * 0.25)).clamp(0.75, 1.15);
+                    let (qr, qg, qb) = match (fx < 0.0, wy < 0.0) {
+                        (true, true) => (246.0, 82.0, 34.0),   // Top-left Red-Orange
+                        (false, true) => (126.0, 192.0, 20.0), // Top-right Green
+                        (true, false) => (18.0, 168.0, 244.0), // Bottom-left Blue
+                        (false, false) => (255.0, 192.0, 18.0), // Bottom-right Yellow
+                    };
+                    // Upper glass highlight sweeps over the top two panes.
+                    let flag_gloss = if ny < -0.02 { 0.22 } else { 0.0 };
+                    let fr = (qr * shade * (1.0 - flag_gloss) + 255.0 * flag_gloss).clamp(0.0, 255.0) as u8;
+                    let fg = (qg * shade * (1.0 - flag_gloss) + 255.0 * flag_gloss).clamp(0.0, 255.0) as u8;
+                    let fb = (qb * shade * (1.0 - flag_gloss) + 255.0 * flag_gloss).clamp(0.0, 255.0) as u8;
+                    out.blend_pixel(x, y, Rgba8::new(fr, fg, fb, 244));
+                } else if in_flag {
+                    // Subtle shadow in the cross gap between the 4 flag panes.
+                    out.blend_pixel(x, y, Rgba8::new(0, 18, 36, 72));
                 }
             }
         }
@@ -1611,14 +1985,28 @@ fn draw_win7_show_desktop_sliver(out: &mut Surface, rect: Rect, state: ButtonSta
 
 /// Render the full Windows 7 `CTaskbar` + `CStartOrb` (`40px` height) with
 /// 2-pass Gaussian blur, `CGlassColorizationParameters` shading, screen-space
-/// reflection streak, `1px` dark + `1px` white top specular bevel, `54x40` Start Orb,
-/// `60x38` Color Hot-Track taskbar tiles, and `15px` Show Desktop sliver.
+/// reflection streak, `1px` dark + `1px` white top specular bevel, `54x54` Start Orb
+/// (or `spec.start_orb_rgba` `BITMAP 6801` sprite), `60x38` Color Hot-Track taskbar
+/// tiles, and `15px` Show Desktop sliver.
 pub fn render_win7_taskbar(
     desktop_bg: &Surface,
     out: &mut Surface,
     spec: &Win7TaskbarSpec<'_>,
     dirty: Option<Rect>,
     scratch: &mut GaussianBlurScratch,
+) -> Win7TaskbarMetrics {
+    render_win7_taskbar_with_sprites(desktop_bg, out, spec, dirty, scratch, None)
+}
+
+/// Render the Windows 7 `CTaskbar` + `CStartOrb` with an optional [`Win7AeroSpriteAtlas`]
+/// providing real `explorer.exe` `BITMAP 6801` Start Orb RGBA32 sprites.
+pub fn render_win7_taskbar_with_sprites(
+    desktop_bg: &Surface,
+    out: &mut Surface,
+    spec: &Win7TaskbarSpec<'_>,
+    dirty: Option<Rect>,
+    scratch: &mut GaussianBlurScratch,
+    sprites: Option<&Win7AeroSpriteAtlas<'_>>,
 ) -> Win7TaskbarMetrics {
     let metrics = compute_win7_taskbar_metrics(spec.bounds, spec.buttons.len());
     let clip = match dirty {
@@ -1649,8 +2037,11 @@ pub fn render_win7_taskbar(
         }
     }
 
-    // 3. 54x40 circular glossy Start Orb.
-    draw_win7_start_orb(out, metrics.start_orb, spec.start_orb_state, clip);
+    // 3. 54x54 Start Orb (`spec.start_orb_rgba` -> `sprites` -> procedural fallback).
+    let orb_sprite = spec
+        .start_orb_rgba
+        .or_else(|| sprites.and_then(|s| s.start_orb_sprite(spec.start_orb_state)));
+    draw_win7_start_orb(out, metrics.start_orb, spec.start_orb_state, clip, orb_sprite);
 
     // 4. 60x38 Color Hot-Track taskbar buttons.
     for (rect, btn) in metrics.button_rects.iter().zip(spec.buttons.iter()) {
@@ -1926,6 +2317,67 @@ mod tests {
         assert!(
             sd_h.r > sd_n.r,
             "hovered Show Desktop sliver ({sd_h:?}) must brighten over rest ({sd_n:?})"
+        );
+    }
+
+    #[test]
+    fn win7_icon_alignment_rounded_corners_and_sprite_override_blitting() {
+        let bounds = Rect::new(40, 30, 300, 180);
+        let m = Win7FrameMetrics::compute(bounds, false);
+        assert_eq!(m.frame_border, 8);
+        assert_eq!(m.caption_height, 29);
+        assert_eq!(m.icon_rect(), Rect::new(bounds.x + 10, bounds.y + 6, 16, 16));
+        assert_eq!(m.title_x(), bounds.x + 30);
+
+        let m_max = Win7FrameMetrics::compute(bounds, true);
+        assert_eq!(m_max.caption_height, 22);
+        assert_eq!(m_max.icon_rect(), Rect::new(bounds.x + 2, bounds.y + 3, 16, 16));
+
+        // Verify 6px rounded top-left corner leaves (bounds.x, bounds.y) untouched when shadow is off.
+        let bg = Surface::new(400, 260, Rgba8::new(30, 60, 110, 255));
+        let mut out = bg.clone();
+        let mut scratch = GaussianBlurScratch::new();
+        let mut spec = Win7WindowSpec::new(bounds, true, "Explorer");
+        spec.draw_shadow = false;
+
+        // Custom 44x18 green-tinted Close sprite override to prove sprite blitting path works.
+        let mut close_rgba = alloc::vec![0u8; (44 * 18 * 4) as usize];
+        for px in close_rgba.chunks_exact_mut(4) {
+            px[0] = 0x12;
+            px[1] = 0xD4;
+            px[2] = 0x34;
+            px[3] = 0xFF;
+        }
+        let mut atlas = Win7AeroSpriteAtlas::empty();
+        atlas.close_normal = Some((&close_rgba, 44, 18));
+
+        render_win7_udwm_window_with_sprites(&bg, &mut out, &spec, None, &mut scratch, Some(&atlas));
+
+        // Top-left corner pixel outside 6px arc must remain exact desktop background.
+        assert_eq!(out.get_pixel(bounds.x, bounds.y), bg.get_pixel(bounds.x, bounds.y));
+        // Close button interior must carry the blitted sprite pixel exactly.
+        assert_eq!(
+            out.get_pixel(m.close_btn.x + 10, m.close_btn.y + 8),
+            Rgba8::new(0x12, 0xD4, 0x34, 0xFF)
+        );
+
+        // 54x54 BITMAP 6801 Start Orb sprite blitting (centered at x=2, overflows 7px above taskbar).
+        let mut orb_rgba = alloc::vec![0u8; (54 * 54 * 4) as usize];
+        for px in orb_rgba.chunks_exact_mut(4) {
+            px[0] = 0x20;
+            px[1] = 0xB8;
+            px[2] = 0xE8;
+            px[3] = 0xFF;
+        }
+        let mut tb_out = bg.clone();
+        let mut tb_spec = Win7TaskbarSpec::bottom_bar(400, 260, &[]);
+        tb_spec.start_orb_rgba = Some((&orb_rgba, 54, 54));
+        render_win7_taskbar(&bg, &mut tb_out, &tb_spec, None, &mut scratch);
+
+        // Overflow pixel 4px above the 40px taskbar top (y = 220 - 4 = 216) receives the orb sprite.
+        assert_eq!(
+            tb_out.get_pixel(2 + 27, 260 - WIN7_TASKBAR_HEIGHT - 4),
+            Rgba8::new(0x20, 0xB8, 0xE8, 0xFF)
         );
     }
 }

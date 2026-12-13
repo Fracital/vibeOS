@@ -4,7 +4,11 @@
 
 use std::time::{Duration, Instant};
 
+use vibe_dev::guest_mouse_sync::{GuestKernelMouseSync, SyncAction};
+use vibe_dev::guest_windows;
 use vibe_dev::machine::Machine;
+use vibe_dev::modern_mouse_sync::{ModernMouseSync, ModernSyncAction};
+use vibe_dev::mouse::{ModernCursorShape, MouseTransport};
 
 pub use crate::native_win_engine::NativeWinEngine;
 
@@ -92,16 +96,87 @@ pub trait Engine {
 	fn profile_probe(&mut self) -> EngineProfileProbe {
 		EngineProfileProbe::default()
 	}
+	/// Optional host CSS/GTK4 cursor name reflecting the current guest cursor shape.
+	/// Never returns "none" while the host cursor owns the display.
+	fn cursor_name(&self) -> Option<&'static str> {
+		None
+	}
 }
 
 pub struct RustEngine {
 	pub m: Machine,
 	last_mouse: Option<(i32, i32)>,
+	last_buttons: u8,
+	guest_mouse_sync: GuestKernelMouseSync,
+	modern_mouse_sync: ModernMouseSync,
+	windows_root: Option<guest_windows::Root>,
+	last_root_scan: Option<Instant>,
+	last_cursor_poll: Option<Instant>,
+	last_cursor_shape: Option<ModernCursorShape>,
 }
 
 impl RustEngine {
-	pub fn new(m: Machine) -> RustEngine {
-		RustEngine { m, last_mouse: None }
+	pub fn new(mut m: Machine) -> RustEngine {
+		// Suppress guest-drawn SVGA/modern/legacy cursors so only the 0ms host cursor renders.
+		m.set_host_dom_cursor_active(true, None);
+		RustEngine {
+			m,
+			last_mouse: None,
+			last_buttons: 0,
+			guest_mouse_sync: GuestKernelMouseSync::default(),
+			modern_mouse_sync: ModernMouseSync::new(),
+			windows_root: None,
+			last_root_scan: None,
+			last_cursor_poll: None,
+			last_cursor_shape: None,
+		}
+	}
+
+	fn screen_dimensions(&self) -> (u32, u32) {
+		let hw = &self.m.board.hw;
+		if hw.svga.is_enabled() {
+			(hw.svga.xres.max(1), hw.svga.yres.max(1))
+		} else {
+			let w = (hw.vga.text_cols as u32 * 8).max(640);
+			let h = (hw.vga.text_rows as u32 * 16).max(400);
+			(w, h)
+		}
+	}
+
+	/// Polls guest cursor suppression (modern CURSOR+ACON blanking and legacy NT queue hiding)
+	/// so no second lagging guest cursor appears inside the VM framebuffer.
+	fn poll_guest_cursor_suppression(&mut self) {
+		if !self.m.host_dom_cursor_active() {
+			self.m.set_host_dom_cursor_active(true, self.windows_root.as_ref());
+		}
+		if !self.m.cpu.sys.protected() || !self.m.cpu.sys.paging() || !self.m.board.hw.svga.is_enabled() {
+			return;
+		}
+		let now = Instant::now();
+		if self.last_cursor_poll.is_some_and(|t| now.duration_since(t) < Duration::from_millis(100)) {
+			return;
+		}
+		self.last_cursor_poll = Some(now);
+
+		let (sw, sh) = self.screen_dimensions();
+		let (w_i32, h_i32) = (sw as i32, sh as i32);
+		if let Some(root) = self.windows_root {
+			if root.width != w_i32 || root.height != h_i32 || !guest_windows::validate(&self.m.board.hw.ram, &root) {
+				self.windows_root = None;
+			}
+		}
+		if self.windows_root.is_none()
+			&& self.last_root_scan.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(2))
+		{
+			self.last_root_scan = Some(now);
+			if let Some(root) = guest_windows::detect(&self.m.board.hw.ram, w_i32, h_i32, false) {
+				self.windows_root = Some(root);
+				self.m.set_host_dom_cursor_active(true, self.windows_root.as_ref());
+			}
+		}
+		if let Some(shape) = self.m.poll_cursor_suppression(self.windows_root.as_ref()) {
+			self.last_cursor_shape = Some(shape);
+		}
 	}
 }
 
@@ -128,10 +203,89 @@ impl Engine for RustEngine {
 		self.m.mouse(dx, dy, buttons);
 	}
 
-	// Unified absolute mouse path (VBoxVmmDev > UsbTablet > Win32kHle > PS/2/Serial/InPort).
+	// True absolute mouse path:
+	// 1. Hardware/HLE absolute transports (Win32kHle, VBoxVmmDev, UsbTablet)
+	// 2. Modern Windows direct gptCursorAsync RAM sync (+ rate-limited USB tablet reconnect)
+	// 3. Win16/Win9x/NT/Win2k/WinXP direct ptCursor/gptCursorAsync RAM sync (+ XP ballistics linearization)
+	// 4. Unified fallback router (PS/2 unaccelerated / Serial / InPort / INT 33h)
 	fn mouse_abs(&mut self, x: i32, y: i32, buttons: u8) {
-		self.last_mouse = Some((x, y));
-		self.m.mouse_move_abs(x as f64, y as f64, buttons);
+		if !self.m.host_dom_cursor_active() {
+			self.m.set_host_dom_cursor_active(true, self.windows_root.as_ref());
+		}
+		let (sw, sh) = self.screen_dimensions();
+		let cx = x.clamp(0, (sw - 1) as i32);
+		let cy = y.clamp(0, (sh - 1) as i32);
+		let btn = buttons & 7;
+		let btn_changed = btn != self.last_buttons;
+		self.last_mouse = Some((cx, cy));
+		self.last_buttons = btn;
+
+		let transport = self.m.mouse_transport();
+		if matches!(transport, MouseTransport::Win32kHle | MouseTransport::VBoxVmmDev | MouseTransport::UsbTablet) {
+			self.m.mouse_move_abs(cx as f64, cy as f64, btn);
+			return;
+		}
+
+		if self.m.board.hw.svga.is_enabled() {
+			let pair_hint = self.m.mouse_engine.modern_cursor.pair_pa().map(|pa| {
+				(pa, self.m.mouse_engine.modern_cursor.ptr_bytes())
+			});
+			let modern_action = {
+				let hw = &mut self.m.board.hw;
+				self.modern_mouse_sync.sync_move(
+					&mut hw.ram,
+					&mut hw.irq,
+					hw.now_ns,
+					&mut hw.usb_tablet,
+					&mut hw.vmm_dev,
+					cx as f64,
+					cy as f64,
+					sw,
+					sh,
+					btn,
+					0.0,
+					pair_hint,
+				)
+			};
+			match modern_action {
+				ModernSyncAction::VmmDevAbsolute { .. } => {
+					if btn_changed && self.m.board.hw.chip.aux_reporting() {
+						self.m.board.hw.chip.push_mouse(0, 0, btn);
+					}
+					self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+					self.m.board.hw.service();
+					self.m.cpu.sys.halted = false;
+					return;
+				}
+				ModernSyncAction::UsbTabletAbsolute { .. } => {
+					self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+					self.m.board.hw.service();
+					self.m.cpu.sys.halted = false;
+					return;
+				}
+				ModernSyncAction::DirectRamWithNudge { dx, dy } => {
+					if dx != 0 || dy != 0 || btn_changed {
+						self.m.mouse_move_rel(dx as f64, dy as f64, btn);
+					}
+					self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+					return;
+				}
+				ModernSyncAction::Fallback => {}
+			}
+
+			match self.guest_mouse_sync.apply(&mut self.m.board.hw.ram, cx, cy, sw, sh) {
+				SyncAction::SyncedWithNudge { dx, dy } => {
+					if dx != 0 || dy != 0 || btn_changed {
+						self.m.mouse_move_rel(dx as f64, dy as f64, btn);
+					}
+					self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+					return;
+				}
+				SyncAction::Fallback => {}
+			}
+		}
+
+		self.m.mouse_move_abs(cx as f64, cy as f64, btn);
 	}
 
 	fn mouse_wheel(&mut self, notches: i32) {
@@ -139,7 +293,28 @@ impl Engine for RustEngine {
 	}
 
 	fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
+		self.poll_guest_cursor_suppression();
 		self.m.render(out)
+	}
+
+	fn cursor_name(&self) -> Option<&'static str> {
+		let shape = self.last_cursor_shape.as_ref()?;
+		match shape.name? {
+			"arrow" => Some("default"),
+			"ibeam" | "text" => Some("text"),
+			"wait" => Some("wait"),
+			"appstarting" | "progress" => Some("progress"),
+			"cross" | "crosshair" => Some("crosshair"),
+			"hand" | "pointer" => Some("pointer"),
+			"no" | "not-allowed" => Some("not-allowed"),
+			"sizeall" | "move" => Some("move"),
+			"sizenwse" | "nwse-resize" => Some("nwse-resize"),
+			"sizenesw" | "nesw-resize" => Some("nesw-resize"),
+			"sizewe" | "ew-resize" => Some("ew-resize"),
+			"sizens" | "ns-resize" => Some("ns-resize"),
+			"help" => Some("help"),
+			_ => Some("default"),
+		}
 	}
 
 	fn request_display_resize(&mut self, width: u32, height: u32) -> (u32, u32) {

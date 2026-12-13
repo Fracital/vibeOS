@@ -127,6 +127,7 @@ pub mod palette {
     pub const WIN10_TITLEBAR_ACTIVE: Color = Color::rgb(255, 255, 255);
     pub const WIN10_TITLEBAR_INACTIVE: Color = Color::rgb(243, 243, 243);
     pub const WIN10_BORDER: Color = Color::rgb(24, 131, 215);
+    pub const WIN10_BORDER_INACTIVE: Color = Color::rgb(170, 170, 170);
     pub const WIN10_RIBBON_BG: Color = Color::rgb(245, 246, 247);
     pub const WIN10_TASKBAR_BG: Color = Color::rgba(16, 16, 16, 235);
     pub const WIN10_START_BG: Color = Color::rgba(31, 31, 31, 242);
@@ -134,7 +135,7 @@ pub mod palette {
     pub const WIN10_ACCENT: Color = Color::rgb(0, 120, 215);
 
     pub const WIN11_MICA_BG: Color = Color::rgb(243, 243, 243);
-    pub const WIN11_BORDER: Color = Color::rgb(204, 204, 204);
+    pub const WIN11_BORDER: Color = Color::rgba(0, 0, 0, 46);
     pub const WIN11_SURFACE: Color = Color::rgb(249, 249, 249);
     pub const WIN11_TASKBAR_BG: Color = Color::rgba(238, 244, 249, 235);
     pub const WIN11_START_BG: Color = Color::rgba(242, 245, 249, 245);

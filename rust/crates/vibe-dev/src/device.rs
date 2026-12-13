@@ -8,7 +8,36 @@
 //! 16-bit ones. MMIO splits the same way into bytes. A device signals "no handler at this
 //! width" by returning None (reads) or false (writes).
 
+use std::cell::Cell;
+
 use serde_json::Value;
+
+use crate::ram::HighRamView;
+
+thread_local! {
+	static ACTIVE_HIGH_RAM: Cell<Option<HighRamView>> = const { Cell::new(None) };
+}
+
+/// Scoped RAII guard that binds `Ram::high` (`ChunkedRam`) to `PhysMem` for the duration of a
+/// bus-mastering device call without changing `PhysMem`'s public struct layout.
+pub(crate) struct HighRamGuard {
+	prev: Option<HighRamView>,
+}
+
+impl HighRamGuard {
+	#[inline]
+	pub(crate) fn enter(view: Option<HighRamView>) -> HighRamGuard {
+		let prev = ACTIVE_HIGH_RAM.with(|cell| cell.replace(view));
+		HighRamGuard { prev }
+	}
+}
+
+impl Drop for HighRamGuard {
+	#[inline]
+	fn drop(&mut self) {
+		ACTIVE_HIGH_RAM.with(|cell| cell.set(self.prev));
+	}
+}
 
 /// One interrupt request line event, in the order the device produced it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,13 +77,32 @@ pub struct PhysMem<'a> {
 impl PhysMem<'_> {
 	#[inline]
 	pub fn r8(&self, a: u32) -> u8 {
-		*self.ram.get(a as usize).unwrap_or(&0xFF)
+		if let Some(&b) = self.ram.get(a as usize) {
+			return b;
+		}
+		ACTIVE_HIGH_RAM.with(|cell| {
+			if let Some(view) = cell.get() {
+				let mut b = [0u8; 1];
+				// SAFETY: `HighRamGuard` outlives this call and `view` is disjoint from `self.ram`.
+				if unsafe { view.read(a as u64, &mut b) } {
+					return b[0];
+				}
+			}
+			0xFF
+		})
 	}
 	#[inline]
 	pub fn w8(&mut self, a: u32, v: u8) {
 		if let Some(b) = self.ram.get_mut(a as usize) {
 			*b = v;
+			return;
 		}
+		ACTIVE_HIGH_RAM.with(|cell| {
+			if let Some(view) = cell.get() {
+				// SAFETY: `HighRamGuard` outlives this call and `view` is disjoint from `self.ram`.
+				let _ = unsafe { view.write(a as u64, &[v]) };
+			}
+		});
 	}
 	pub fn r16(&self, a: u32) -> u16 {
 		self.r8(a) as u16 | (self.r8(a.wrapping_add(1)) as u16) << 8
@@ -72,8 +120,20 @@ impl PhysMem<'_> {
 	}
 	pub fn read(&self, a: u32, buf: &mut [u8]) {
 		let s = a as usize;
-		if s + buf.len() <= self.ram.len() {
-			buf.copy_from_slice(&self.ram[s..s + buf.len()]);
+		if let Some(end) = s.checked_add(buf.len()) {
+			if end <= self.ram.len() {
+				buf.copy_from_slice(&self.ram[s..end]);
+				return;
+			}
+		}
+		let ok = ACTIVE_HIGH_RAM.with(|cell| {
+			if let Some(view) = cell.get() {
+				// SAFETY: `HighRamGuard` outlives this call and `view` is disjoint from `self.ram`.
+				return unsafe { view.read(a as u64, buf) };
+			}
+			false
+		});
+		if ok {
 			return;
 		}
 		for (i, b) in buf.iter_mut().enumerate() {
@@ -82,8 +142,20 @@ impl PhysMem<'_> {
 	}
 	pub fn write(&mut self, a: u32, data: &[u8]) {
 		let s = a as usize;
-		if s + data.len() <= self.ram.len() {
-			self.ram[s..s + data.len()].copy_from_slice(data);
+		if let Some(end) = s.checked_add(data.len()) {
+			if end <= self.ram.len() {
+				self.ram[s..end].copy_from_slice(data);
+				return;
+			}
+		}
+		let ok = ACTIVE_HIGH_RAM.with(|cell| {
+			if let Some(view) = cell.get() {
+				// SAFETY: `HighRamGuard` outlives this call and `view` is disjoint from `self.ram`.
+				return unsafe { view.write(a as u64, data) };
+			}
+			false
+		});
+		if ok {
 			return;
 		}
 		for (i, b) in data.iter().enumerate() {

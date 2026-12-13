@@ -362,4 +362,97 @@ mod tests {
             .find_theme_bg_index(ThemeClass::SearchBox, ThemePart::SearchEdit)
             .is_some());
     }
+
+    #[test]
+    fn all_editions_chrome_borders_icon_alignment_and_caption_buttons() {
+        let bounds = Rect::from_xywh(40, 30, 640, 480);
+        let state = ExplorerWindowState::default_xp_my_computer(bounds);
+
+        // 1. Classic (Win95/98/2000): border=4, icon at (border+2, border+1), 16x14 buttons, 2px gap before Close
+        let mut classic = ShellDrawStream::new();
+        emit_explorer_window_draws(&state, WindowsEdition::Win98, &mut classic);
+        let classic_icon = classic.ops().iter().find_map(|op| match op {
+            ShellDrawOp::DrawIconEx { icon_id, rect, .. } if icon_id == &state.icon_id => Some(*rect),
+            _ => None,
+        }).expect("missing classic titlebar icon");
+        assert_eq!(classic_icon, Rect::from_xywh(bounds.left + 6, bounds.top + 5, 16, 16));
+        let classic_btns: alloc::vec::Vec<Rect> = classic.ops().iter().filter_map(|op| match op {
+            ShellDrawOp::DrawFrameControl { rect, kind: FrameControlType::Caption, .. } => Some(*rect),
+            _ => None,
+        }).collect();
+        assert_eq!(classic_btns.len(), 3);
+        assert_eq!((classic_btns[0].width(), classic_btns[0].height()), (16, 14));
+        assert_eq!((classic_btns[1].width(), classic_btns[1].height()), (16, 14));
+        assert_eq!((classic_btns[2].width(), classic_btns[2].height()), (16, 14));
+        assert_eq!(classic_btns[1].left - classic_btns[0].right, 0);
+        assert_eq!(classic_btns[2].left - classic_btns[1].right, 2);
+
+        // 2. XP Luna: border=4, caption_h=30, icon at (border+4, 7), 21x21 buttons with 2px spacing
+        let mut xp = ShellDrawStream::new();
+        emit_explorer_window_draws(&state, WindowsEdition::WinXpLuna, &mut xp);
+        let xp_icon = xp.ops().iter().find_map(|op| match op {
+            ShellDrawOp::DrawIconEx { icon_id, rect, .. } if icon_id == &state.icon_id => Some(*rect),
+            _ => None,
+        }).expect("missing XP titlebar icon");
+        assert_eq!(xp_icon, Rect::from_xywh(bounds.left + 8, bounds.top + 7, 16, 16));
+        let xp_min = xp.ops().iter().find_map(|op| match op {
+            ShellDrawOp::DrawThemeBackground { class: ThemeClass::Window, part: ThemePart::MinButton, rect, .. } => Some(*rect),
+            _ => None,
+        }).unwrap();
+        let xp_max = xp.ops().iter().find_map(|op| match op {
+            ShellDrawOp::DrawThemeBackground { class: ThemeClass::Window, part: ThemePart::MaxButton, rect, .. } => Some(*rect),
+            _ => None,
+        }).unwrap();
+        let xp_close = xp.ops().iter().find_map(|op| match op {
+            ShellDrawOp::DrawThemeBackground { class: ThemeClass::Window, part: ThemePart::CloseButton, rect, .. } => Some(*rect),
+            _ => None,
+        }).unwrap();
+        assert_eq!((xp_min.width(), xp_min.height()), (21, 21));
+        assert_eq!((xp_max.width(), xp_max.height()), (21, 21));
+        assert_eq!((xp_close.width(), xp_close.height()), (21, 21));
+        assert_eq!(xp_max.left - xp_min.right, 2);
+        assert_eq!(xp_close.left - xp_max.right, 2);
+
+        // 3. Win 7 Aero: border=8, caption_h=29, icon at (10, 6), 26+26+44 x 18 joined capsule
+        let mut aero = ShellDrawStream::new();
+        emit_explorer_window_draws(&state, WindowsEdition::Win7Aero, &mut aero);
+        let aero_icon = aero.ops().iter().find_map(|op| match op {
+            ShellDrawOp::DrawIconEx { icon_id, rect, .. } if icon_id == &state.icon_id => Some(*rect),
+            _ => None,
+        }).expect("missing Aero titlebar icon");
+        assert_eq!(aero_icon, Rect::from_xywh(bounds.left + 10, bounds.top + 6, 16, 16));
+        let aero_min = aero.ops().iter().find_map(|op| match op {
+            ShellDrawOp::DrawThemeBackground { class: ThemeClass::Window, part: ThemePart::MinButton, rect, .. } => Some(*rect),
+            _ => None,
+        }).unwrap();
+        let aero_max = aero.ops().iter().find_map(|op| match op {
+            ShellDrawOp::DrawThemeBackground { class: ThemeClass::Window, part: ThemePart::MaxButton, rect, .. } => Some(*rect),
+            _ => None,
+        }).unwrap();
+        let aero_close = aero.ops().iter().find_map(|op| match op {
+            ShellDrawOp::DrawThemeBackground { class: ThemeClass::Window, part: ThemePart::CloseButton, rect, .. } => Some(*rect),
+            _ => None,
+        }).unwrap();
+        assert_eq!((aero_min.width(), aero_min.height()), (26, 18));
+        assert_eq!((aero_max.width(), aero_max.height()), (26, 18));
+        assert_eq!((aero_close.width(), aero_close.height()), (44, 18));
+        assert_eq!(aero_min.right, aero_max.left);
+        assert_eq!(aero_max.right, aero_close.left);
+
+        // 4. Win 10 & Win 11: 1px border, caption_h=32, icon at (8, 8), 46x32 buttons
+        for ed in [WindowsEdition::Win10, WindowsEdition::Win11] {
+            let mut modern = ShellDrawStream::new();
+            emit_explorer_window_draws(&state, ed, &mut modern);
+            let m_icon = modern.ops().iter().find_map(|op| match op {
+                ShellDrawOp::DrawIconEx { icon_id, rect, .. } if icon_id == &state.icon_id => Some(*rect),
+                _ => None,
+            }).expect("missing modern titlebar icon");
+            assert_eq!(m_icon, Rect::from_xywh(bounds.left + 8, bounds.top + 8, 16, 16));
+            let m_close = modern.ops().iter().find_map(|op| match op {
+                ShellDrawOp::DrawThemeBackground { class: ThemeClass::Window, part: ThemePart::CloseButton, rect, .. } => Some(*rect),
+                _ => None,
+            }).unwrap();
+            assert_eq!((m_close.width(), m_close.height()), (46, 32));
+        }
+    }
 }

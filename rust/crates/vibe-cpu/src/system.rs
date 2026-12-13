@@ -75,35 +75,44 @@ pub enum Exit {
 }
 
 #[derive(Clone, Copy, Default)]
+#[repr(C, align(16))]
 struct TlbEntry {
-	/// virtual page number + 1, 0 when empty
-	tag: u64,
-	phys: u64,
-	/// generation counter matching System::tlb_gen[tlb_bucket(flags)]
-	epoch: u32,
-	/// TLB_* bits
-	flags: u8,
+	/// Bits 52..64: generation (1..=4095, 0 = empty). Bits 0..52: virtual page number (lin >> 12).
+	tag_epoch: u64,
+	/// Bits 12..64: 4 KiB-aligned physical page base.
+	/// Bits 0..6: fast-path permission bitmask (PERM_*).
+	/// Bits 6..8: generation bucket (0..=3).
+	/// Bits 8..12: raw page flags (RAW_*) for slow-path supervisor-on-user hits.
+	phys_meta: u64,
 }
 
-const TLB_USER: u8 = 1;
-/// write allowed at any CPL and the dirty bit already set
-const TLB_WRITE: u8 = 2;
-const TLB_NX: u8 = 4;
-/// global page (CR4.PGE and the G bit): kept across CR3 loads
-const TLB_GLOBAL: u8 = 8;
-/// part of a 2 MiB, 4 MiB or 1 GiB page, cached per 4 KiB slot
-const TLB_LARGE: u8 = 16;
+const TLB_VPN_MASK: u64 = (1u64 << 52) - 1;
+const TLB_EPOCH_STEP: u64 = 1u64 << 52;
+
+const PERM_USER_R: u64 = 1 << 0;
+const PERM_USER_W: u64 = 1 << 1;
+const PERM_USER_X: u64 = 1 << 2;
+/// Supervisor fast-path bits are set only for supervisor pages (!U/S), so SMEP/SMAP checks
+/// are never needed on the fast path; supervisor hits on user pages go through translate_slow.
+const PERM_SUP_R: u64 = 1 << 3;
+const PERM_SUP_W: u64 = 1 << 4;
+const PERM_SUP_X: u64 = 1 << 5;
+
+const TLB_BUCKET_SHIFT: u32 = 6;
+const RAW_USER: u64 = 1 << 8;
+const RAW_WRITE: u64 = 1 << 9;
+const RAW_NX: u64 = 1 << 10;
 
 const TLB_SIZE: usize = 2048;
 /// Distinct large-page virtual ranges tracked so INVLPG on a 4 KiB page does not evict
 /// unrelated 2 MiB / 4 MiB / 1 GiB kernel mappings.
 const TLB_LARGE_TRACK: usize = 16;
 
-#[inline]
-fn tlb_bucket(flags: u8) -> usize {
-	// bit 3 = TLB_GLOBAL, bit 4 = TLB_LARGE -> 4 buckets:
-	// 0: non-global 4 KiB, 1: global 4 KiB, 2: non-global large, 3: global large
-	((flags >> 3) & 3) as usize
+fn alloc_tlb() -> Box<[TlbEntry; TLB_SIZE]> {
+	vec![TlbEntry::default(); TLB_SIZE]
+		.into_boxed_slice()
+		.try_into()
+		.unwrap_or_else(|_| unreachable!())
 }
 
 #[derive(Clone)]
@@ -155,9 +164,11 @@ pub struct System {
 	/// Local APIC id and the number of CPUs in the package, for CPUID.
 	pub apic_id: u32,
 	pub cpu_count: u32,
-	tlb: Vec<TlbEntry>,
-	/// Generation counters per (TLB_GLOBAL, TLB_LARGE) bucket; flushes increment in O(1).
-	tlb_gen: [u32; 4],
+	tlb: Box<[TlbEntry; TLB_SIZE]>,
+	/// Pre-shifted generation counters (epoch << 52) per (global, large) bucket; flushes increment in O(1).
+	tlb_gen: [u64; 4],
+	/// Monotonic sequence incremented on every TLB/page flush, used to validate Cpu's code-page cache.
+	pub(crate) tlb_flush_seq: u32,
 	/// Active large-page virtual ranges (base_lin, mask) cached in the TLB.
 	tlb_large_ranges: [(u64, u64); TLB_LARGE_TRACK],
 	/// Number of valid entries in `tlb_large_ranges`, or > TLB_LARGE_TRACK on overflow.
@@ -203,8 +214,9 @@ impl Default for System {
 			icount: 0,
 			apic_id: 0,
 			cpu_count: 1,
-			tlb: vec![TlbEntry::default(); TLB_SIZE],
-			tlb_gen: [1; 4],
+			tlb: alloc_tlb(),
+			tlb_gen: [TLB_EPOCH_STEP; 4],
+			tlb_flush_seq: 1,
 			tlb_large_ranges: [(0, 0); TLB_LARGE_TRACK],
 			tlb_large_count: 0,
 		}
@@ -220,28 +232,38 @@ pub enum Access {
 }
 
 impl System {
+	#[inline(always)]
 	pub fn protected(&self) -> bool {
 		self.cr0 & CR0_PE != 0
 	}
 
+	#[inline(always)]
 	pub fn paging(&self) -> bool {
 		self.cr0 & CR0_PG != 0
 	}
 
+	#[inline(always)]
 	pub fn long_mode(&self) -> bool {
 		self.efer & EFER_LMA != 0
 	}
 
-	/// Hard-clears the TLB backing array on generation wraparound (once per 2^32 flushes).
+	/// Hard-clears the TLB backing array on generation wraparound (once per 4095 flushes).
+	#[cold]
+	#[inline(never)]
 	fn reset_tlb(&mut self) {
 		for e in self.tlb.iter_mut() {
-			e.tag = 0;
-			e.epoch = 0;
+			e.tag_epoch = 0;
 		}
-		self.tlb_gen = [1; 4];
+		self.tlb_gen = [TLB_EPOCH_STEP; 4];
+		self.tlb_flush_seq = self.tlb_flush_seq.wrapping_add(1);
+		if self.tlb_flush_seq == 0 {
+			self.tlb_flush_seq = 1;
+		}
 		self.tlb_large_count = 0;
 	}
 
+	#[cold]
+	#[inline(never)]
 	fn record_large_page(&mut self, base: u64, mask: u64) {
 		let lc = self.tlb_large_count as usize;
 		if lc > TLB_LARGE_TRACK {
@@ -258,11 +280,18 @@ impl System {
 		}
 	}
 
+	#[inline(always)]
+	fn bump_flush_seq(&mut self) {
+		let next = self.tlb_flush_seq.wrapping_add(1);
+		self.tlb_flush_seq = if next == 0 { 1 } else { next };
+	}
+
 	/// Drops every TLB entry, global pages included (CR0 and CR4 paging-mode changes,
 	/// INVPCID type 2, snapshot restore) in O(1).
 	pub fn flush_tlb(&mut self) {
+		self.bump_flush_seq();
 		for i in 0..4 {
-			let next = self.tlb_gen[i].wrapping_add(1);
+			let next = self.tlb_gen[i].wrapping_add(TLB_EPOCH_STEP);
 			if next == 0 {
 				self.reset_tlb();
 				return;
@@ -278,8 +307,9 @@ impl System {
 		if self.cr4 & CR4_PGE == 0 {
 			return self.flush_tlb();
 		}
+		self.bump_flush_seq();
 		for i in [0, 2] {
-			let next = self.tlb_gen[i].wrapping_add(1);
+			let next = self.tlb_gen[i].wrapping_add(TLB_EPOCH_STEP);
 			if next == 0 {
 				self.reset_tlb();
 				return;
@@ -293,10 +323,11 @@ impl System {
 	/// page invalidates the large-page buckets in O(1); INVLPG of an unrelated 4 KiB page
 	/// leaves cached large pages intact.
 	pub fn flush_page(&mut self, lin: u64) {
+		self.bump_flush_seq();
 		let vpn = lin >> 12;
 		let e = &mut self.tlb[(vpn as usize) & (TLB_SIZE - 1)];
-		if e.tag == vpn + 1 {
-			e.tag = 0;
+		if (e.tag_epoch & TLB_VPN_MASK) == vpn {
+			e.tag_epoch = 0;
 		}
 		let lc = self.tlb_large_count as usize;
 		if lc > 0 {
@@ -304,7 +335,7 @@ impl System {
 				|| self.tlb_large_ranges[..lc].iter().any(|&(base, mask)| (lin & mask) == base);
 			if hit {
 				for i in [2, 3] {
-					let next = self.tlb_gen[i].wrapping_add(1);
+					let next = self.tlb_gen[i].wrapping_add(TLB_EPOCH_STEP);
 					if next == 0 {
 						self.reset_tlb();
 						return;
@@ -317,6 +348,7 @@ impl System {
 	}
 
 	/// A supervisor access to a user page that SMEP (fetch) or SMAP (data) refuses.
+	#[inline]
 	fn smep_smap(&self, acc: Access) -> bool {
 		if acc == Access::Fetch {
 			self.cr4 & CR4_SMEP != 0
@@ -327,26 +359,56 @@ impl System {
 
 	/// Translates a linear address to a physical one, walking the page tables on a TLB miss
 	/// and setting accessed and dirty bits. On a fault CR2 and the error code are set.
+	#[inline(always)]
 	pub fn translate<B: Bus>(&mut self, bus: &mut B, lin: u64, acc: Access, cpl: u8) -> Result<u64, Fault> {
-		if !self.paging() {
+		if self.cr0 & CR0_PG == 0 {
 			return Ok(lin);
 		}
 		let user = cpl == 3 && !self.supervisor;
+		let req_perm = match (user, acc) {
+			(true, Access::Read) => PERM_USER_R,
+			(true, Access::Write) => PERM_USER_W,
+			(true, Access::Fetch) => PERM_USER_X,
+			(false, Access::Read) => PERM_SUP_R,
+			(false, Access::Write) => PERM_SUP_W,
+			(false, Access::Fetch) => PERM_SUP_X,
+		};
 		let vpn = lin >> 12;
 		let slot = (vpn as usize) & (TLB_SIZE - 1);
 		let e = self.tlb[slot];
-		if e.tag == vpn + 1 && e.epoch == self.tlb_gen[tlb_bucket(e.flags)] {
-			let ok = (!user || e.flags & TLB_USER != 0)
-				&& (acc != Access::Write || e.flags & TLB_WRITE != 0)
-				&& (acc != Access::Fetch || e.flags & TLB_NX == 0)
-				&& (user || e.flags & TLB_USER == 0 || !self.smep_smap(acc));
+		let bucket = ((e.phys_meta >> TLB_BUCKET_SHIFT) & 3) as usize;
+		if e.tag_epoch == (self.tlb_gen[bucket] | vpn) && (e.phys_meta & req_perm) != 0 {
+			return Ok((e.phys_meta & !0xFFF) | (lin & 0xFFF));
+		}
+		self.translate_slow(bus, lin, acc, user, slot, e, vpn)
+	}
+
+	#[cold]
+	#[inline(never)]
+	fn translate_slow<B: Bus>(
+		&mut self,
+		bus: &mut B,
+		lin: u64,
+		acc: Access,
+		user: bool,
+		slot: usize,
+		e: TlbEntry,
+		vpn: u64,
+	) -> Result<u64, Fault> {
+		let bucket = ((e.phys_meta >> TLB_BUCKET_SHIFT) & 3) as usize;
+		if !user && e.tag_epoch == (self.tlb_gen[bucket] | vpn) && (e.phys_meta & RAW_USER) != 0 {
+			let ok = (acc != Access::Write || (e.phys_meta & RAW_WRITE) != 0)
+				&& (acc != Access::Fetch || (e.phys_meta & RAW_NX) == 0)
+				&& !self.smep_smap(acc);
 			if ok {
-				return Ok(e.phys | (lin & 0xFFF));
+				return Ok((e.phys_meta & !0xFFF) | (lin & 0xFFF));
 			}
 		}
 		self.walk(bus, lin, acc, user, slot)
 	}
 
+	#[cold]
+	#[inline(never)]
 	fn page_fault(&mut self, lin: u64, present: bool, acc: Access, user: bool, rsvd: bool) -> Fault {
 		self.cr2 = lin;
 		let mut code = present as u32;
@@ -367,6 +429,8 @@ impl System {
 		Fault::new(crate::vector::PF)
 	}
 
+	#[cold]
+	#[inline(never)]
 	fn walk<B: Bus>(&mut self, bus: &mut B, lin: u64, acc: Access, user: bool, slot: usize) -> Result<u64, Fault> {
 		let wp = self.cr0 & CR0_WP != 0;
 		let nxe = self.efer & EFER_NXE != 0;
@@ -497,29 +561,40 @@ impl System {
 		let leaf_dirty = acc == Access::Write || leaf & 0x40 != 0;
 
 		let phys = phys_page | (lin & (page_size - 1) & !0xFFF);
-		let mut flags = 0u8;
-		if usr {
-			flags |= TLB_USER;
-		}
 		// writes hit the TLB only once the dirty bit is set and a write is allowed for any
 		// CPL; a supervisor write to a read-only page with CR0.WP clear walks every time
-		if writable && leaf_dirty {
-			flags |= TLB_WRITE;
+		let can_write = writable && leaf_dirty;
+		let is_global = pge && leaf & 0x100 != 0;
+		let is_large = page_size > 0x1000;
+		let bucket = (is_global as usize) | ((is_large as usize) << 1);
+		let mut meta = (bucket as u64) << TLB_BUCKET_SHIFT;
+		if usr {
+			meta |= RAW_USER | PERM_USER_R;
+			if can_write {
+				meta |= RAW_WRITE | PERM_USER_W;
+			}
+			if !nx {
+				meta |= PERM_USER_X;
+			}
+		} else {
+			meta |= PERM_SUP_R;
+			if can_write {
+				meta |= RAW_WRITE | PERM_SUP_W;
+			}
+			if !nx {
+				meta |= PERM_SUP_X;
+			}
 		}
 		if nx {
-			flags |= TLB_NX;
+			meta |= RAW_NX;
 		}
-		if pge && leaf & 0x100 != 0 {
-			flags |= TLB_GLOBAL;
-		}
-		if page_size > 0x1000 {
-			flags |= TLB_LARGE;
+		if is_large {
 			let mask = !(page_size - 1);
 			self.record_large_page(lin & mask, mask);
 		}
 		let vpn = lin >> 12;
-		let epoch = self.tlb_gen[tlb_bucket(flags)];
-		self.tlb[slot] = TlbEntry { tag: vpn + 1, phys, epoch, flags };
+		let tag_epoch = self.tlb_gen[bucket] | vpn;
+		self.tlb[slot] = TlbEntry { tag_epoch, phys_meta: phys | meta };
 		Ok(phys | (lin & 0xFFF))
 	}
 }

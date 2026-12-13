@@ -666,7 +666,7 @@ impl BlockExecutor for JitExecutor {
 		st.gpr = cpu.gpr;
 		st.rip = cpu.rip;
 		st.rflags = cpu.rflags;
-		st.lazy = Default::default();
+		st.lazy.op = crate::lazy_op::NONE;
 		st.mode = mode_bits;
 		for i in 0..6 {
 			st.seg_base[i] = cpu.seg[i].base;
@@ -695,7 +695,7 @@ impl BlockExecutor for JitExecutor {
 		st.cr8 = cpu.sys.cr8;
 		st.mxcsr = cpu.fpu.mxcsr;
 		st.mxcsr_mask = if cpu.amd { 0x2_FFFF } else { 0xFFFF };
-		st.xmm = cpu.fpu.xmm;
+		st.xmm_ptr = cpu.fpu.xmm.as_mut_ptr();
 		st.budget = max as i64;
 		self.ctx.cpu = cpu;
 		self.ctx.board = board;
@@ -703,6 +703,7 @@ impl BlockExecutor for JitExecutor {
 		st.bus_ctx = &mut *self.ctx as *mut Ctx as *mut c_void;
 		let jit = self.jit.as_mut().unwrap();
 		let exit = jit.run(st);
+		st.xmm_ptr = std::ptr::null_mut();
 		if matches!(exit, Exit::Fault(_)) {
 			self.tlb_dirty = true;
 		}
@@ -761,7 +762,6 @@ impl BlockExecutor for JitExecutor {
 		cpu.sys.kernel_gs_base = st.kernel_gs_base;
 		cpu.sys.cr8 = st.cr8;
 		cpu.fpu.mxcsr = st.mxcsr;
-		cpu.fpu.xmm = st.xmm;
 		cpu.sys.icount = cpu.sys.icount.wrapping_add(retired);
 		cpu.sys.inhibit = false;
 		STATS.jit_insns.fetch_add(retired, Ordering::Relaxed);

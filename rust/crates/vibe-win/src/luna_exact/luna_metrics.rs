@@ -536,7 +536,7 @@ pub struct WindowMetrics {
     pub caption_height: u32,
     /// Rounded top-left / top-right corner radius (6px).
     pub top_corner_radius: u32,
-    /// Left, right, and bottom glossy frame border width (3px each).
+    /// Left, right, and bottom glossy frame border width (`SM_CXSIZEFRAME = 4px`).
     pub border_left: u32,
     pub border_right: u32,
     pub border_bottom: u32,
@@ -585,15 +585,15 @@ impl WindowMetrics {
             LunaColorScheme::Blue => Self {
                 caption_height: 30,
                 top_corner_radius: 6,
-                border_left: 3,
-                border_right: 3,
-                border_bottom: 3,
+                border_left: 4,
+                border_right: 4,
+                border_bottom: 4,
                 button_width: 21,
                 button_height: 21,
                 button_gap: 2,
                 button_top_offset: 5,
-                close_right_offset: 25,
-                max_right_offset: 49,
+                close_right_offset: 27,
+                max_right_offset: 50,
                 min_right_offset: 73,
                 caption_sizing_margins: base_caption_sizing,
                 caption_content_margins: base_caption_content,
@@ -635,15 +635,15 @@ impl WindowMetrics {
             LunaColorScheme::OliveGreen => Self {
                 caption_height: 30,
                 top_corner_radius: 6,
-                border_left: 3,
-                border_right: 3,
-                border_bottom: 3,
+                border_left: 4,
+                border_right: 4,
+                border_bottom: 4,
                 button_width: 21,
                 button_height: 21,
                 button_gap: 2,
                 button_top_offset: 5,
-                close_right_offset: 25,
-                max_right_offset: 49,
+                close_right_offset: 27,
+                max_right_offset: 50,
                 min_right_offset: 73,
                 caption_sizing_margins: base_caption_sizing,
                 caption_content_margins: base_caption_content,
@@ -685,15 +685,15 @@ impl WindowMetrics {
             LunaColorScheme::Silver => Self {
                 caption_height: 30,
                 top_corner_radius: 6,
-                border_left: 3,
-                border_right: 3,
-                border_bottom: 3,
+                border_left: 4,
+                border_right: 4,
+                border_bottom: 4,
                 button_width: 21,
                 button_height: 21,
                 button_gap: 2,
                 button_top_offset: 5,
-                close_right_offset: 25,
-                max_right_offset: 49,
+                close_right_offset: 27,
+                max_right_offset: 50,
                 min_right_offset: 73,
                 caption_sizing_margins: base_caption_sizing,
                 caption_content_margins: base_caption_content,
@@ -733,6 +733,17 @@ impl WindowMetrics {
                 caption_btn_pressed: Rgb::from_hex(0x9C9CB2),
             },
         }
+    }
+
+    /// Exact 16x16 titlebar icon offset relative to the window origin:
+    /// `(border_left + 4, (caption_height - 16) / 2)` = `(8, 7)` at NormalSize.
+    pub const fn icon_pos(&self) -> (u32, u32) {
+        (self.border_left + 4, (self.caption_height - 16) / 2)
+    }
+
+    /// Exact caption title text X offset relative to the window origin (`icon_x + 20`).
+    pub const fn title_x(&self) -> u32 {
+        self.border_left + 4 + 20
     }
 }
 

@@ -20,6 +20,7 @@ const RSP: usize = 4;
 
 use crate::guest_windows::{self, Paging};
 use crate::machine::Hw;
+use crate::ram::Ram;
 
 /// Callback IDs for `FE 38 id` traps owned by `DisplayResizer`.
 pub const CB_DISPLAY_RESIZE: u8 = 0xC1;
@@ -33,7 +34,12 @@ const DM_PELSWIDTH: u32 = 0x0008_0000;
 const DM_PELSHEIGHT: u32 = 0x0010_0000;
 
 const DISP_CHANGE_SUCCESSFUL: i32 = 0;
+const DISP_CHANGE_FAILED: i32 = -1;
 const DISP_CHANGE_BADMODE: i32 = -2;
+
+/// Safety timeout for an in-flight ChangeDisplaySettings call so a crashed/exited thread
+/// cannot permanently wedge future resize requests.
+const IN_FLIGHT_TIMEOUT_INSTRS: u64 = 4_000_000_000;
 
 /// Standard VBE modes supported by Windows display drivers (fallback order when an exact
 /// arbitrary window size is rejected with DISP_CHANGE_BADMODE).
@@ -85,7 +91,8 @@ struct ResizeRequest {
 	include_bpp: bool,
 	attempts: u32,
 	polls: u32,
-	tried_fallback: bool,
+	is_fallback: bool,
+	fallbacks: Vec<(u32, u32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -124,6 +131,7 @@ pub struct DisplayResizer {
 	pending: Option<ResizeRequest>,
 	target: Option<User32Target>,
 	in_flight: Option<SavedCall>,
+	in_flight_instrs: u64,
 	since_poll: u64,
 	since_wake: u64,
 	pub last_result: Option<i32>,
@@ -141,6 +149,7 @@ impl DisplayResizer {
 		if self.in_flight.is_none() {
 			self.disarm_all_hooks(hw);
 		}
+		let fallbacks = fallback_modes_for(width, height);
 		self.pending = Some(ResizeRequest {
 			width,
 			height,
@@ -148,7 +157,8 @@ impl DisplayResizer {
 			include_bpp: false,
 			attempts: 0,
 			polls: 0,
-			tried_fallback: false,
+			is_fallback: false,
+			fallbacks,
 		});
 		self.since_poll = POLL_INTERVAL_DISCOVER;
 		self.since_wake = WAKE_NUDGE_INTERVAL;
@@ -162,13 +172,25 @@ impl DisplayResizer {
 		self.pending = None;
 		self.target = None;
 		self.in_flight = None;
+		self.in_flight_instrs = 0;
 		self.since_poll = 0;
 	}
 
 	/// Called periodically from `Machine::run_instructions` only while `is_active()` is true.
 	pub fn poll(&mut self, cpu: &Cpu, hw: &mut Hw, executed: u64) {
 		if self.in_flight.is_some() {
-			return;
+			self.in_flight_instrs = self.in_flight_instrs.saturating_add(executed);
+			if self.in_flight_instrs >= IN_FLIGHT_TIMEOUT_INSTRS {
+				self.note(format!(
+					"in-flight ChangeDisplaySettings timed out after {} instructions; clearing",
+					self.in_flight_instrs
+				));
+				self.disarm_ret(hw);
+				self.in_flight = None;
+				self.in_flight_instrs = 0;
+			} else {
+				return;
+			}
 		}
 		if self.pending.is_none() {
 			return;
@@ -372,7 +394,10 @@ impl DisplayResizer {
 		if let Some(target) = self.target.as_mut() {
 			target.ret_phys = ret_phys;
 			for k in 0..3 {
-				target.ret_orig[k] = hw.ram[ret_phys[k] as usize];
+				let Some(b) = read_phys_u8(&hw.ram, ret_phys[k]) else {
+					return true;
+				};
+				target.ret_orig[k] = b;
 			}
 			write_phys_3(hw, &ret_phys, &TRAP_RET);
 			target.ret_armed = true;
@@ -406,6 +431,7 @@ impl DisplayResizer {
 			bpp: req.bpp,
 			include_bpp: req.include_bpp,
 		});
+		self.in_flight_instrs = 0;
 
 		// Redirect CPU to ChangeDisplaySettingsW / ChangeDisplaySettingsA.
 		if is_64 {
@@ -430,6 +456,7 @@ impl DisplayResizer {
 		let Some(saved) = self.in_flight.take() else {
 			return false;
 		};
+		self.in_flight_instrs = 0;
 
 		// Restore original thread state cleanly so the original message-pump call proceeds.
 		cpu.gpr = saved.gpr;
@@ -452,26 +479,36 @@ impl DisplayResizer {
 			if let Some(req) = self.pending.as_mut() {
 				if req.width == saved.width && req.height == saved.height {
 					req.attempts += 1;
-					if !req.include_bpp && req.attempts == 1 {
-						// Retry once with DM_BITSPERPEL set in case the driver requires explicit bpp.
+					if !req.is_fallback && !req.include_bpp && req.attempts == 1 {
+						// Retry the exact target once with DM_BITSPERPEL set in case the driver requires explicit bpp.
 						req.include_bpp = true;
-					} else if rc == DISP_CHANGE_BADMODE && !req.tried_fallback {
-						// Arbitrary size not in the guest driver's mode list: snap to the closest
-						// standard VBE mode.
-						req.tried_fallback = true;
-						req.include_bpp = false;
-						if let Some((fw, fh)) = nearest_standard_mode(req.width, req.height, hw.svga.xres, hw.svga.yres) {
-							note_msg = Some(format!(
-								"exact {}x{} rejected (BADMODE), falling back to standard mode {}x{}",
-								req.width, req.height, fw, fh
-							));
-							req.width = fw;
-							req.height = fh;
+					} else if rc == DISP_CHANGE_BADMODE || rc == DISP_CHANGE_FAILED {
+						if !req.fallbacks.is_empty() {
+							let (fw, fh) = req.fallbacks.remove(0);
+							if hw.svga.is_enabled() && fw == hw.svga.xres && fh == hw.svga.yres {
+								note_msg = Some(format!(
+									"mode {}x{} rejected (rc={rc}); guest is already at best fitting standard mode {}x{}",
+									req.width, req.height, fw, fh
+								));
+								self.pending = None;
+							} else {
+								note_msg = Some(format!(
+									"mode {}x{} rejected (rc={rc}), falling back to standard mode {}x{}",
+									req.width, req.height, fw, fh
+								));
+								req.width = fw;
+								req.height = fh;
+								req.is_fallback = true;
+								req.include_bpp = false;
+							}
 						} else {
-							note_msg = Some(format!("giving up on {}x{} (BADMODE, no fallback)", req.width, req.height));
+							note_msg = Some(format!(
+								"giving up on {}x{} (rc={rc}, no more fallback modes)",
+								req.width, req.height
+							));
 							self.pending = None;
 						}
-					} else if req.attempts >= MAX_ATTEMPTS || (rc == DISP_CHANGE_BADMODE && req.tried_fallback) {
+					} else if req.attempts >= MAX_ATTEMPTS {
 						note_msg = Some(format!("giving up after {} attempts (last rc={rc})", req.attempts));
 						self.pending = None;
 					}
@@ -547,18 +584,26 @@ impl DisplayResizer {
 	}
 }
 
-fn nearest_standard_mode(w: u32, h: u32, cur_w: u32, cur_h: u32) -> Option<(u32, u32)> {
-	FALLBACK_MODES
+/// Builds a ranked fallback list of standard VBE modes that fit within `(w, h)`,
+/// ordered from largest pixel area to smallest (never overflowing the viewport).
+/// If `(w, h)` is smaller than 640x480, falls back to `(640, 480)`.
+fn fallback_modes_for(w: u32, h: u32) -> Vec<(u32, u32)> {
+	let mut fitting: Vec<(u32, u32)> = FALLBACK_MODES
 		.iter()
 		.copied()
-		.filter(|&(mw, mh)| !(mw == w && mh == h) && !(mw == cur_w && mh == cur_h))
-		.min_by_key(|&(mw, mh)| {
-			let dw = mw.abs_diff(w) as u64;
-			let dh = mh.abs_diff(h) as u64;
-			// Prefer modes that fit within (w, h), then minimize L1 distance.
-			let fits_penalty = if mw <= w && mh <= h { 0 } else { 400 };
-			fits_penalty + dw + dh
-		})
+		.filter(|&(mw, mh)| mw <= w && mh <= h && !(mw == w && mh == h))
+		.collect();
+	fitting.sort_by(|&(aw, ah), &(bw, bh)| {
+		let area_a = (aw as u64) * (ah as u64);
+		let area_b = (bw as u64) * (bh as u64);
+		let dist_a = aw.abs_diff(w) as u64 + ah.abs_diff(h) as u64;
+		let dist_b = bw.abs_diff(w) as u64 + bh.abs_diff(h) as u64;
+		area_b.cmp(&area_a).then_with(|| dist_a.cmp(&dist_b))
+	});
+	if fitting.is_empty() && !(w == 640 && h == 480) {
+		fitting.push((640, 480));
+	}
+	fitting
 }
 
 fn write_phys_3(hw: &mut Hw, phys: &[u64; 3], bytes: &[u8; 3]) {
@@ -567,108 +612,107 @@ fn write_phys_3(hw: &mut Hw, phys: &[u64; 3], bytes: &[u8; 3]) {
 	}
 }
 
-fn bytes_are(ram: &[u8], phys: &[u64; 3], bytes: &[u8; 3]) -> bool {
-	(0..3).all(|k| (phys[k] as usize) < ram.len() && ram[phys[k] as usize] == bytes[k])
+fn read_phys_u8(ram: &Ram, pa: u64) -> Option<u8> {
+	let mut b = [0u8; 1];
+	ram.read_phys(pa, &mut b).then_some(b[0])
 }
 
-/// Pure read-only linear-to-physical translation for 32-bit, PAE, and 64-bit 4-level paging.
-fn translate_ro(cpu: &Cpu, ram: &[u8], lin: u64) -> Option<u64> {
+fn read_phys_u32(ram: &Ram, pa: u64) -> Option<u32> {
+	let mut b = [0u8; 4];
+	ram.read_phys(pa, &mut b).then(|| u32::from_le_bytes(b))
+}
+
+fn read_phys_u64(ram: &Ram, pa: u64) -> Option<u64> {
+	let mut b = [0u8; 8];
+	ram.read_phys(pa, &mut b).then(|| u64::from_le_bytes(b))
+}
+
+fn bytes_are(ram: &Ram, phys: &[u64; 3], bytes: &[u8; 3]) -> bool {
+	(0..3).all(|k| read_phys_u8(ram, phys[k]) == Some(bytes[k]))
+}
+
+/// Pure read-only linear-to-physical translation for 32-bit, PAE, and 64-bit 4-level paging,
+/// supporting both contiguous flat RAM and lazy ChunkedRam above the flat cap.
+fn translate_ro(cpu: &Cpu, ram: &Ram, lin: u64) -> Option<u64> {
 	if !cpu.sys.paging() {
-		return if (lin as usize) < ram.len() { Some(lin) } else { None };
+		return ram.contains_range(lin, 1).then_some(lin);
 	}
 	let cr4_pae = (cpu.sys.cr4 & 0x20) != 0;
 	let efer_lma = (cpu.sys.efer & 0x400) != 0;
 
-	let r32 = |pa: u64| -> Option<u32> {
-		let i = pa as usize;
-		if i + 4 <= ram.len() {
-			Some(u32::from_le_bytes(ram[i..i + 4].try_into().ok()?))
-		} else {
-			None
-		}
-	};
-	let r64 = |pa: u64| -> Option<u64> {
-		let i = pa as usize;
-		if i + 8 <= ram.len() {
-			Some(u64::from_le_bytes(ram[i..i + 8].try_into().ok()?))
-		} else {
-			None
-		}
-	};
-
 	if efer_lma {
 		// 64-bit 4-level paging
 		let pml4_base = cpu.sys.cr3 & 0x000F_FFFF_FFFF_F000;
-		let pml4e = r64(pml4_base + (((lin >> 39) & 0x1FF) * 8))?;
+		let pml4e = read_phys_u64(ram, pml4_base + (((lin >> 39) & 0x1FF) * 8))?;
 		if pml4e & 1 == 0 {
 			return None;
 		}
-		let pdpte = r64((pml4e & 0x000F_FFFF_FFFF_F000) + (((lin >> 30) & 0x1FF) * 8))?;
+		let pdpte = read_phys_u64(ram, (pml4e & 0x000F_FFFF_FFFF_F000) + (((lin >> 30) & 0x1FF) * 8))?;
 		if pdpte & 1 == 0 {
 			return None;
 		}
 		if pdpte & 0x80 != 0 {
 			let pa = (pdpte & 0x000F_FFFF_C000_0000) | (lin & 0x3FFF_FFFF);
-			return if (pa as usize) < ram.len() { Some(pa) } else { None };
+			return ram.contains_range(pa, 1).then_some(pa);
 		}
-		let pde = r64((pdpte & 0x000F_FFFF_FFFF_F000) + (((lin >> 21) & 0x1FF) * 8))?;
+		let pde = read_phys_u64(ram, (pdpte & 0x000F_FFFF_FFFF_F000) + (((lin >> 21) & 0x1FF) * 8))?;
 		if pde & 1 == 0 {
 			return None;
 		}
 		if pde & 0x80 != 0 {
 			let pa = (pde & 0x000F_FFFF_FFE0_0000) | (lin & 0x1F_FFFF);
-			return if (pa as usize) < ram.len() { Some(pa) } else { None };
+			return ram.contains_range(pa, 1).then_some(pa);
 		}
-		let pte = r64((pde & 0x000F_FFFF_FFFF_F000) + (((lin >> 12) & 0x1FF) * 8))?;
+		let pte = read_phys_u64(ram, (pde & 0x000F_FFFF_FFFF_F000) + (((lin >> 12) & 0x1FF) * 8))?;
 		if pte & 1 == 0 {
 			return None;
 		}
 		let pa = (pte & 0x000F_FFFF_FFFF_F000) | (lin & 0xFFF);
-		return if (pa as usize) < ram.len() { Some(pa) } else { None };
+		return ram.contains_range(pa, 1).then_some(pa);
 	}
 
 	let lin32 = lin & 0xFFFF_FFFF;
 	if cr4_pae {
 		let pdpt_base = cpu.sys.cr3 & 0xFFFF_FFE0;
-		let pdpte = r64(pdpt_base + (((lin32 >> 30) & 3) * 8))?;
+		let pdpte = read_phys_u64(ram, pdpt_base + (((lin32 >> 30) & 3) * 8))?;
 		if pdpte & 1 == 0 {
 			return None;
 		}
-		let pde = r64((pdpte & 0x000F_FFFF_FFFF_F000) + (((lin32 >> 21) & 0x1FF) * 8))?;
+		let pde = read_phys_u64(ram, (pdpte & 0x000F_FFFF_FFFF_F000) + (((lin32 >> 21) & 0x1FF) * 8))?;
 		if pde & 1 == 0 {
 			return None;
 		}
 		if pde & 0x80 != 0 {
 			let pa = (pde & 0x000F_FFFF_FFE0_0000) | (lin32 & 0x1F_FFFF);
-			return if (pa as usize) < ram.len() { Some(pa) } else { None };
+			return ram.contains_range(pa, 1).then_some(pa);
 		}
-		let pte = r64((pde & 0x000F_FFFF_FFFF_F000) + (((lin32 >> 12) & 0x1FF) * 8))?;
+		let pte = read_phys_u64(ram, (pde & 0x000F_FFFF_FFFF_F000) + (((lin32 >> 12) & 0x1FF) * 8))?;
 		if pte & 1 == 0 {
 			return None;
 		}
 		let pa = (pte & 0x000F_FFFF_FFFF_F000) | (lin32 & 0xFFF);
-		return if (pa as usize) < ram.len() { Some(pa) } else { None };
+		return ram.contains_range(pa, 1).then_some(pa);
 	}
 
 	// Classic 32-bit paging
 	let pd_base = cpu.sys.cr3 & 0xFFFF_F000;
-	let pde = r32(pd_base + (((lin32 >> 22) & 0x3FF) * 4))?;
+	let pde = read_phys_u32(ram, pd_base + (((lin32 >> 22) & 0x3FF) * 4))?;
 	if pde & 1 == 0 {
 		return None;
 	}
 	if pde & 0x80 != 0 && (cpu.sys.cr4 & 0x10) != 0 {
 		let pa = ((pde & 0xFFC0_0000) as u64) | (lin32 & 0x3F_FFFF);
-		return if (pa as usize) < ram.len() { Some(pa) } else { None };
+		return ram.contains_range(pa, 1).then_some(pa);
 	}
-	let pte = r32(((pde & 0xFFFF_F000) as u64) + (((lin32 >> 12) & 0x3FF) * 4))?;
+	let pte = read_phys_u32(ram, ((pde & 0xFFFF_F000) as u64) + (((lin32 >> 12) & 0x3FF) * 4))?;
 	if pte & 1 == 0 {
 		return None;
 	}
 	let pa = ((pte & 0xFFFF_F000) as u64) | (lin32 & 0xFFF);
-	if (pa as usize) < ram.len() { Some(pa) } else { None }
+	ram.contains_range(pa, 1).then_some(pa)
 }
 
-fn translate_3(cpu: &Cpu, ram: &[u8], va: u64) -> Option<[u64; 3]> {
+fn translate_3(cpu: &Cpu, ram: &Ram, va: u64) -> Option<[u64; 3]> {
 	Some([
 		translate_ro(cpu, ram, va)?,
 		translate_ro(cpu, ram, va.wrapping_add(1))?,
@@ -676,7 +720,7 @@ fn translate_3(cpu: &Cpu, ram: &[u8], va: u64) -> Option<[u64; 3]> {
 	])
 }
 
-fn read_guest_virt(cpu: &Cpu, ram: &[u8], va: u64, out: &mut [u8]) -> bool {
+fn read_guest_virt(cpu: &Cpu, ram: &Ram, va: u64, out: &mut [u8]) -> bool {
 	let mut off = 0;
 	while off < out.len() {
 		let cur = va.wrapping_add(off as u64);
@@ -685,17 +729,15 @@ fn read_guest_virt(cpu: &Cpu, ram: &[u8], va: u64, out: &mut [u8]) -> bool {
 		};
 		let page_rem = 0x1000 - (cur as usize & 0xFFF);
 		let n = page_rem.min(out.len() - off);
-		let pa_u = pa as usize;
-		if pa_u + n > ram.len() {
+		if !ram.read_phys(pa, &mut out[off..off + n]) {
 			return false;
 		}
-		out[off..off + n].copy_from_slice(&ram[pa_u..pa_u + n]);
 		off += n;
 	}
 	true
 }
 
-fn is_range_writable(cpu: &Cpu, ram: &[u8], va: u64, len: usize) -> bool {
+fn is_range_writable(cpu: &Cpu, ram: &Ram, va: u64, len: usize) -> bool {
 	let mut off = 0;
 	while off < len {
 		let cur = va.wrapping_add(off as u64);
@@ -723,22 +765,22 @@ fn write_guest_virt(cpu: &Cpu, hw: &mut Hw, va: u64, data: &[u8]) -> bool {
 	true
 }
 
-fn read_u16_v(cpu: &Cpu, ram: &[u8], va: u64) -> Option<u16> {
+fn read_u16_v(cpu: &Cpu, ram: &Ram, va: u64) -> Option<u16> {
 	let mut b = [0u8; 2];
 	read_guest_virt(cpu, ram, va, &mut b).then(|| u16::from_le_bytes(b))
 }
 
-fn read_u32_v(cpu: &Cpu, ram: &[u8], va: u64) -> Option<u32> {
+fn read_u32_v(cpu: &Cpu, ram: &Ram, va: u64) -> Option<u32> {
 	let mut b = [0u8; 4];
 	read_guest_virt(cpu, ram, va, &mut b).then(|| u32::from_le_bytes(b))
 }
 
-fn read_u64_v(cpu: &Cpu, ram: &[u8], va: u64) -> Option<u64> {
+fn read_u64_v(cpu: &Cpu, ram: &Ram, va: u64) -> Option<u64> {
 	let mut b = [0u8; 8];
 	read_guest_virt(cpu, ram, va, &mut b).then(|| u64::from_le_bytes(b))
 }
 
-fn read_cstr_v(cpu: &Cpu, ram: &[u8], va: u64, max_len: usize) -> Option<String> {
+fn read_cstr_v(cpu: &Cpu, ram: &Ram, va: u64, max_len: usize) -> Option<String> {
 	let mut buf = Vec::with_capacity(32);
 	for i in 0..max_len {
 		let mut b = [0u8; 1];
@@ -755,7 +797,7 @@ fn read_cstr_v(cpu: &Cpu, ram: &[u8], va: u64, max_len: usize) -> Option<String>
 
 /// Reads the current Ring 3 process image path from `PEB->ProcessParameters->ImagePathName`
 /// (NT x86 and x64), returning the basename (e.g. "explorer.exe" or "dwm.exe").
-fn read_process_name(cpu: &Cpu, ram: &[u8]) -> Option<String> {
+fn read_process_name(cpu: &Cpu, ram: &Ram) -> Option<String> {
 	let (len_bytes, buf_va) = if cpu.mode == Mode::Bits64 {
 		let teb = cpu.seg[5].base;
 		let peb = read_u64_v(cpu, ram, teb.wrapping_add(0x60))?;
@@ -785,7 +827,7 @@ fn read_process_name(cpu: &Cpu, ram: &[u8]) -> Option<String> {
 
 /// Discovers `USER32.dll` in the current Ring 3 process and extracts ChangeDisplaySettings,
 /// message-pump hook addresses, and a 3-byte `.text` slack return trampoline.
-fn discover_user32(cpu: &Cpu, ram: &[u8]) -> Option<User32Target> {
+fn discover_user32(cpu: &Cpu, ram: &Ram) -> Option<User32Target> {
 	let is_64 = cpu.mode == Mode::Bits64;
 	if is_64 {
 		let teb = cpu.seg[5].base; // GS base
@@ -852,7 +894,7 @@ fn discover_user32(cpu: &Cpu, ram: &[u8]) -> Option<User32Target> {
 	None
 }
 
-fn inspect_user32_pe(cpu: &Cpu, ram: &[u8], base: u64, is_64: bool, is_win9x: bool) -> Option<User32Target> {
+fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: bool) -> Option<User32Target> {
 	if read_u16_v(cpu, ram, base)? != 0x5A4D {
 		return None;
 	}
@@ -984,7 +1026,7 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &[u8], base: u64, is_64: bool, is_win9x: bo
 /// Checks for 3 consecutive 0x90 (NOP) or 0xCC (INT3) alignment/hotpatch padding bytes
 /// immediately preceding `fn_va`, falling back to any 4-byte `0xCC`/`0x90` inter-function pad
 /// on the same 4 KiB code page (for older NT 4.0 / Win95 DLLs without `/hotpatch`).
-fn find_padding_near(cpu: &Cpu, ram: &[u8], fn_va: u64) -> Option<u64> {
+fn find_padding_near(cpu: &Cpu, ram: &Ram, fn_va: u64) -> Option<u64> {
 	let page_start = fn_va & !0xFFF;
 	let start = fn_va.saturating_sub(16).max(page_start);
 	let len = (fn_va - start) as usize;
@@ -1018,46 +1060,92 @@ fn find_padding_near(cpu: &Cpu, ram: &[u8], fn_va: u64) -> Option<u64> {
 	None
 }
 
+/// Extracts `(image_base, is_win9x)` from a 4 KiB page containing a PE DLL header with an
+/// export directory matching `is_64`. Returns `None` for non-DLLs or headers without exports.
+fn pe_dll_image_base(page: &[u8], is_64: bool) -> Option<(u64, bool)> {
+	if page.len() < 0x200 || page[0] != b'M' || page[1] != b'Z' {
+		return None;
+	}
+	let lfanew = u32::from_le_bytes(page[0x3C..0x40].try_into().ok()?) as usize;
+	if lfanew < 0x40 || lfanew + 0x98 > page.len() {
+		return None;
+	}
+	let pe = lfanew;
+	if &page[pe..pe + 4] != b"PE\0\0" {
+		return None;
+	}
+	let characteristics = u16::from_le_bytes([page[pe + 22], page[pe + 23]]);
+	if (characteristics & 0x2000) == 0 {
+		return None; // not IMAGE_FILE_DLL
+	}
+	let opt = pe + 24;
+	let magic = u16::from_le_bytes([page[opt], page[opt + 1]]);
+	let (image_base, export_dir_rva) = match magic {
+		0x010B if !is_64 => (
+			u32::from_le_bytes(page[opt + 28..opt + 32].try_into().ok()?) as u64,
+			u32::from_le_bytes(page[opt + 96..opt + 100].try_into().ok()?),
+		),
+		0x020B if is_64 => (
+			u64::from_le_bytes(page[opt + 24..opt + 32].try_into().ok()?),
+			u32::from_le_bytes(page[opt + 112..opt + 116].try_into().ok()?),
+		),
+		_ => return None,
+	};
+	if image_base < 0x1000_0000 || export_dir_rva == 0 {
+		return None;
+	}
+	let is_win9x = !is_64 && (0xBF00_0000..0xC000_0000).contains(&image_base);
+	Some((image_base, is_win9x))
+}
+
 /// Scans physical RAM (4 KiB aligned) for a loaded `USER32.dll` PE header and resolves it via
 /// its `OptionalHeader.ImageBase` in either the current address space or the desktop's page
-/// tables (`guest_windows::find_root`), so it works even while the CPU is halted at CPL 0.
-fn discover_user32_phys(cpu: &Cpu, ram: &[u8], screen_w: i32, screen_h: i32) -> Option<User32Target> {
+/// tables (`guest_windows::detect`), so it works even while the CPU is halted at CPL 0.
+fn discover_user32_phys(cpu: &Cpu, ram: &Ram, screen_w: i32, screen_h: i32) -> Option<User32Target> {
 	let is_64 = (cpu.sys.efer & 0x400) != 0;
 	let desktop_paging: Option<Paging> = if !is_64 {
 		guest_windows::detect(ram, screen_w, screen_h, false).map(|r| r.paging)
 	} else {
 		None
 	};
+	let mut derived_paging: Option<Paging> = None;
+	let mut derive_calls = 0usize;
+
 	let mut pa = 0x10_0000usize;
-	while pa + 0x200 <= ram.len() {
-		if ram[pa] == b'M' && ram[pa + 1] == b'Z' {
-			let lfanew = u32::from_le_bytes(ram[pa + 0x3C..pa + 0x40].try_into().unwrap()) as usize;
-			if lfanew >= 0x40 && lfanew + 0x80 <= 0x1000 && pa + lfanew + 0x80 <= ram.len() {
-				let pe = pa + lfanew;
-				if &ram[pe..pe + 4] == b"PE\0\0" {
-					let opt = pe + 24;
-					let magic = u16::from_le_bytes([ram[opt], ram[opt + 1]]);
-					let image_base = match magic {
-						0x010B if !is_64 => u32::from_le_bytes(ram[opt + 28..opt + 32].try_into().unwrap()) as u64,
-						0x020B if is_64 => u64::from_le_bytes(ram[opt + 24..opt + 32].try_into().unwrap()),
-						_ => 0,
-					};
-					if image_base >= 0x1000_0000 {
-						let is_win9x = !is_64 && image_base >= 0xBF00_0000 && image_base < 0xC000_0000;
-						if let Some(t) = inspect_user32_pe(cpu, ram, image_base, is_64, is_win9x) {
+	while pa + 0x1000 <= ram.len() {
+		if let Some((image_base, is_win9x)) = pe_dll_image_base(&ram[pa..pa + 0x1000], is_64) {
+			if let Some(t) = inspect_user32_pe(cpu, ram, image_base, is_64, is_win9x) {
+				return Some(t);
+			}
+			// If current CR3 already maps image_base to this exact physical page, we already
+			// inspected this DLL and confirmed it is not USER32.dll.
+			let inspected_in_cur = translate_ro(cpu, ram, image_base) == Some(pa as u64);
+			if !is_64 && !inspected_in_cur {
+				let mut inspected_in_pg = false;
+				if let Some(pg) = desktop_paging {
+					if let Some(t) = inspect_user32_pe_with_paging(ram, pg, image_base, is_win9x) {
+						return Some(t);
+					}
+					if guest_windows::translate(ram, pg, image_base as u32) == Some(pa) {
+						inspected_in_pg = true;
+					}
+				}
+				if !inspected_in_pg {
+					if let Some(pg) = derived_paging {
+						if let Some(t) = inspect_user32_pe_with_paging(ram, pg, image_base, is_win9x) {
 							return Some(t);
 						}
-						if let Some(pg) = desktop_paging {
-							if let Some(t) = inspect_user32_pe_with_paging(ram, pg, image_base, is_win9x) {
-								return Some(t);
-							}
+						if guest_windows::translate(ram, pg, image_base as u32) == Some(pa) {
+							inspected_in_pg = true;
 						}
-						if !is_64 {
-							if let Some(pg) = guest_windows::derive_paging(ram, image_base as u32, pa) {
-								if let Some(t) = inspect_user32_pe_with_paging(ram, pg, image_base, is_win9x) {
-									return Some(t);
-								}
-							}
+					}
+				}
+				if !inspected_in_pg && derive_calls < 3 {
+					derive_calls += 1;
+					if let Some(pg) = guest_windows::derive_paging(ram, image_base as u32, pa) {
+						derived_paging = Some(pg);
+						if let Some(t) = inspect_user32_pe_with_paging(ram, pg, image_base, is_win9x) {
+							return Some(t);
 						}
 					}
 				}
@@ -1065,12 +1153,30 @@ fn discover_user32_phys(cpu: &Cpu, ram: &[u8], screen_w: i32, screen_h: i32) -> 
 		}
 		pa += 0x1000;
 	}
+
+	// Also scan non-zero pages in ChunkedRam (for WASM or >flat-cap guests).
+	if ram.has_chunked() {
+		let mut found: Option<User32Target> = None;
+		ram.for_each_nonzero_chunk_page(0x1000, |_page_idx, page| {
+			if found.is_some() {
+				return;
+			}
+			if let Some((image_base, is_win9x)) = pe_dll_image_base(page, is_64) {
+				if let Some(t) = inspect_user32_pe(cpu, ram, image_base, is_64, is_win9x) {
+					found = Some(t);
+				}
+			}
+		});
+		if found.is_some() {
+			return found;
+		}
+	}
 	None
 }
 
 /// Same as `inspect_user32_pe` for 32-bit guests, translating through an explicit `Paging`
 /// (e.g. `explorer.exe`'s desktop page directory when the CPU is halted in the System process).
-fn inspect_user32_pe_with_paging(ram: &[u8], paging: Paging, base: u64, is_win9x: bool) -> Option<User32Target> {
+fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x: bool) -> Option<User32Target> {
 	let tr = |va: u64| -> Option<u64> { guest_windows::translate(ram, paging, va as u32).map(|p| p as u64) };
 	let tr3 = |va: u64| -> Option<[u64; 3]> { Some([tr(va)?, tr(va + 1)?, tr(va + 2)?]) };
 	let read_v = |va: u64, out: &mut [u8]| -> bool {
@@ -1080,11 +1186,9 @@ fn inspect_user32_pe_with_paging(ram: &[u8], paging: Paging, base: u64, is_win9x
 			let Some(pa) = tr(cur) else { return false };
 			let page_rem = 0x1000 - (cur as usize & 0xFFF);
 			let n = page_rem.min(out.len() - off);
-			let pa_u = pa as usize;
-			if pa_u + n > ram.len() {
+			if !ram.read_phys(pa, &mut out[off..off + n]) {
 				return false;
 			}
-			out[off..off + n].copy_from_slice(&ram[pa_u..pa_u + n]);
 			off += n;
 		}
 		true
@@ -1264,10 +1368,69 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn nearest_standard_mode_prefers_fitting_mode() {
-		assert_eq!(nearest_standard_mode(1120, 680, 1024, 768), Some((800, 600)));
-		assert_eq!(nearest_standard_mode(1300, 760, 800, 600), Some((1280, 720)));
-		assert_eq!(nearest_standard_mode(1500, 950, 800, 600), Some((1440, 900)));
-		assert_ne!(nearest_standard_mode(1280, 720, 1280, 720), Some((1280, 720)));
+	fn fallback_modes_never_overflow_viewport() {
+		// 1120x680: 1024x768 is taller than 680, so best fitting modes are 800x600 then 640x480.
+		assert_eq!(fallback_modes_for(1120, 680), vec![(800, 600), (640, 480)]);
+		// 1300x760: 1280x720 fits cleanly, then 800x600, 640x480.
+		let m1300 = fallback_modes_for(1300, 760);
+		assert_eq!(m1300[0], (1280, 720));
+		assert!(m1300.iter().all(|&(w, h)| w <= 1300 && h <= 760));
+		// 1500x950: 1440x900 is the largest fitting standard mode.
+		let m1500 = fallback_modes_for(1500, 950);
+		assert_eq!(m1500[0], (1440, 900));
+		assert!(m1500.iter().all(|&(w, h)| w <= 1500 && h <= 950));
+		// Exact standard mode 1280x720 is excluded from its own fallbacks.
+		let m1280 = fallback_modes_for(1280, 720);
+		assert!(!m1280.contains(&(1280, 720)));
+		assert_eq!(m1280[0], (800, 600));
+		// Tiny viewport below 640x480 falls back to 640x480.
+		assert_eq!(fallback_modes_for(500, 400), vec![(640, 480)]);
+	}
+
+	#[test]
+	fn translate_and_bytes_work_in_chunked_ram() {
+		// 32 MiB guest RAM with a 16 MiB flat cap so 0x0100_0000..0x0200_0000 lives in ChunkedRam.
+		let mut ram = Ram::try_zeroed_with_flat_cap(32 * 1024 * 1024, 16 * 1024 * 1024).unwrap();
+		assert!(ram.has_chunked());
+		let chunk_pa: u64 = 20 * 1024 * 1024; // 0x0140_0000 (inside ChunkedRam)
+		let pd_pa: u64 = 0x0010_0000; // flat RAM
+		let pt_pa: u64 = 20 * 1024 * 1024 + 0x1000; // page table in ChunkedRam
+		let target_va: u64 = 0x7700_0123;
+		let pd_idx = (target_va >> 22) & 0x3FF;
+		let pt_idx = (target_va >> 12) & 0x3FF;
+		assert!(ram.write_phys(pd_pa + pd_idx * 4, &((pt_pa as u32) | 7).to_le_bytes()));
+		assert!(ram.write_phys(pt_pa + pt_idx * 4, &((chunk_pa as u32) | 7).to_le_bytes()));
+		assert!(ram.write_phys(chunk_pa + 0x123, &TRAP_ENTRY));
+
+		let mut cpu = Cpu::new(Mode::Bits32);
+		cpu.sys.cr0 = 0x8000_0001; // PE | PG
+		cpu.sys.cr3 = pd_pa;
+
+		let phys = translate_3(&cpu, &ram, target_va).expect("translate_3 in ChunkedRam");
+		assert_eq!(phys, [chunk_pa + 0x123, chunk_pa + 0x124, chunk_pa + 0x125]);
+		assert!(bytes_are(&ram, &phys, &TRAP_ENTRY));
+		let mut buf = [0u8; 3];
+		assert!(read_guest_virt(&cpu, &ram, target_va, &mut buf));
+		assert_eq!(buf, TRAP_ENTRY);
+	}
+
+	#[test]
+	fn pe_dll_filter_rejects_non_dll_and_no_exports() {
+		let mut page = vec![0u8; 0x1000];
+		page[0] = b'M';
+		page[1] = b'Z';
+		page[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+		page[0x80..0x84].copy_from_slice(b"PE\0\0");
+		let opt = 0x80 + 24;
+		page[opt..opt + 2].copy_from_slice(&0x010Bu16.to_le_bytes());
+		page[opt + 28..opt + 32].copy_from_slice(&0x77E1_0000u32.to_le_bytes());
+		// Missing IMAGE_FILE_DLL and export_dir_rva -> None
+		assert_eq!(pe_dll_image_base(&page, false), None);
+		// Set IMAGE_FILE_DLL but still no export_dir_rva -> None
+		page[0x80 + 22..0x80 + 24].copy_from_slice(&0x2000u16.to_le_bytes());
+		assert_eq!(pe_dll_image_base(&page, false), None);
+		// Set export_dir_rva -> accepted
+		page[opt + 96..opt + 100].copy_from_slice(&0x1000u32.to_le_bytes());
+		assert_eq!(pe_dll_image_base(&page, false), Some((0x77E1_0000, false)));
 	}
 }

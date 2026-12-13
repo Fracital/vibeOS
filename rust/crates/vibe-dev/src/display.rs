@@ -91,7 +91,7 @@ pub struct TileHeader {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Layout {
 	None,
-	Vga(u32, u32),
+	Vga(u32, u32, u8),
 	Svga([u32; 6]),
 }
 
@@ -106,8 +106,11 @@ pub struct Display {
 	hashes: Vec<u64>,
 	/// Per tile: changed and not yet acknowledged by the reader.
 	pending: Vec<bool>,
-	/// The 8 bpp palette the hashes were taken under (pixels change without VRAM writes).
+	/// The 8 bpp SVGA palette the hashes were taken under (pixels change without VRAM writes).
 	palette: Box<[u32; 256]>,
+	/// The VGA DAC and Attribute Controller palette last presented (for full-frame invalidation).
+	vga_dac: Box<[u8; 768]>,
+	vga_attr_palette: [u8; 16],
 	valid: bool,
 }
 
@@ -140,6 +143,8 @@ impl Display {
 			hashes: Vec::new(),
 			pending: Vec::new(),
 			palette: Box::new([0; 256]),
+			vga_dac: Box::new([0; 768]),
+			vga_attr_palette: [0; 16],
 			valid: false,
 		};
 		d.header.scratch = d.scratch.as_ptr() as usize as u32;
@@ -183,31 +188,44 @@ impl Display {
 
 		let now_ms = m.elapsed().as_secs_f64() * 1000.0;
 		let hw = &mut m.board.hw;
-		let (layout, w, h) = if hw.svga.is_enabled() {
+		let (layout, w, h) = if hw.svga.is_active_for_render() {
+			hw.svga.tick_mode_switch_hold();
 			// as Machine::render: an 8 bpp DISPI mode takes its palette from the VGA DAC
-			if hw.vga.dac_dirty && hw.svga.bpp == 8 {
+			if hw.vga.dac_dirty && hw.svga.active_bpp() == 8 {
 				hw.svga.load_vga_dac(&hw.vga.dac);
 				hw.vga.dac_dirty = false;
 			}
-			(Layout::Svga(hw.svga.layout_key()), hw.svga.xres, hw.svga.yres)
+			let (sw, sh) = hw.svga.active_size();
+			(Layout::Svga(hw.svga.layout_key()), sw, sh)
 		} else {
 			let (w, h) = hw.vga.prepare(&hw.ram, now_ms);
-			(Layout::Vga(w, h), w, h)
+			(Layout::Vga(w, h, hw.vga.mode), w, h)
 		};
-		let palette_changed = matches!(layout, Layout::Svga(k) if k[2] <= 8) && hw.svga.palette32() != &*self.palette;
-		if !self.valid || layout != self.layout || palette_changed {
+		let svga_palette_changed = matches!(layout, Layout::Svga(k) if k[2] <= 8) && hw.svga.palette32() != &*self.palette;
+		let vga_full_dirty = matches!(layout, Layout::Vga(..)) && hw.vga.take_full_dirty();
+		let vga_palette_changed = matches!(layout, Layout::Vga(..))
+			&& (hw.vga.dac.as_slice() != &self.vga_dac[..] || hw.vga.attr_palette != self.vga_attr_palette);
+		if !self.valid || layout != self.layout || svga_palette_changed || vga_palette_changed || vga_full_dirty {
 			self.reset_tiles(layout, w, h);
-			if let Layout::Svga(_) = layout {
-				self.palette.copy_from_slice(hw.svga.palette32());
-				// seed every hash, so a later write that restores old bytes reads as unchanged
-				for ty in 0..self.tiles_y {
-					for tx in 0..self.tiles_x {
-						let (x, y, tw, th) = self.tile_rect(tx, ty);
-						let i = (ty * self.tiles_x + tx) as usize;
-						self.hashes[i] = hw.svga.rect_hash(x, y, tw, th);
+			match layout {
+				Layout::Svga(_) => {
+					self.palette.copy_from_slice(hw.svga.palette32());
+					// seed every hash, so a later write that restores old bytes reads as unchanged
+					for ty in 0..self.tiles_y {
+						for tx in 0..self.tiles_x {
+							let (x, y, tw, th) = self.tile_rect(tx, ty);
+							let i = (ty * self.tiles_x + tx) as usize;
+							self.hashes[i] = hw.svga.rect_hash(x, y, tw, th);
+						}
 					}
+					hw.svga.take_dirty_band();
 				}
-				hw.svga.take_dirty_band();
+				Layout::Vga(..) => {
+					let n = hw.vga.dac.len().min(self.vga_dac.len());
+					self.vga_dac[..n].copy_from_slice(&hw.vga.dac[..n]);
+					self.vga_attr_palette = hw.vga.attr_palette;
+				}
+				Layout::None => {}
 			}
 		}
 
@@ -322,7 +340,7 @@ impl Display {
 	fn frame_w(&self) -> u32 {
 		match self.layout {
 			Layout::Svga(k) => k[0],
-			Layout::Vga(w, _) => w,
+			Layout::Vga(w, _, _) => w,
 			Layout::None => 0,
 		}
 	}
@@ -330,7 +348,7 @@ impl Display {
 	fn frame_h(&self) -> u32 {
 		match self.layout {
 			Layout::Svga(k) => k[1],
-			Layout::Vga(_, h) => h,
+			Layout::Vga(_, h, _) => h,
 			Layout::None => 0,
 		}
 	}
@@ -384,5 +402,70 @@ mod tests {
 		assert_eq!(std::mem::offset_of!(TileHeader, tile_count), OFF_TILE_COUNT);
 		assert_eq!(std::mem::offset_of!(TileHeader, atlas), OFF_ATLAS);
 		assert_eq!(std::mem::offset_of!(TileHeader, tiles), OFF_TILES);
+	}
+
+	#[test]
+	fn vga_scroll_palette_and_resolution_changes_invalidate_all_tiles() {
+		let mut mbr = vec![0u8; 512];
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = crate::disk::Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			crate::machine::ColdBootConfig::default()
+				.with_ram_size(4 << 20)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot test machine");
+		let mut d = Display::new();
+		let ack = |d: &Display| {
+			let seq = d.header().seq.load(Ordering::Acquire);
+			d.header().consumed.store(seq, Ordering::Release);
+		};
+
+		// 640x480 planar mode 12h: 10 x 8 = 80 tiles
+		{
+			let hw = &mut m.board.hw;
+			hw.vga.set_mode(&mut hw.ram, 0x12);
+		}
+		assert_eq!(d.present(&mut m), 80);
+		assert_eq!((d.header().width, d.header().height), (640, 480));
+		ack(&d);
+		assert_eq!(d.present(&mut m), 0, "idle frame must publish 0 tiles");
+		ack(&d);
+
+		// CRTC Start Address Low (CR0D) scroll forces full dirty-tile repaint
+		m.board.hw.vga.out8(0x3D4, 0x0D);
+		m.board.hw.vga.out8(0x3D5, 80);
+		assert_eq!(d.present(&mut m), 80, "CR0D scroll must invalidate every tile");
+		ack(&d);
+		assert_eq!(d.present(&mut m), 0);
+		ack(&d);
+
+		// DAC palette update forces full dirty-tile repaint even when VRAM is unchanged
+		m.board.hw.vga.out8(0x3C8, 0);
+		m.board.hw.vga.out8(0x3C9, 10);
+		m.board.hw.vga.out8(0x3C9, 20);
+		m.board.hw.vga.out8(0x3C9, 30);
+		assert_eq!(d.present(&mut m), 80, "DAC palette change must invalidate every tile");
+		ack(&d);
+		assert_eq!(d.present(&mut m), 0);
+		ack(&d);
+
+		// Attribute Controller palette update forces full dirty-tile repaint
+		m.board.hw.vga.set_attr_palette(1, 0x3F);
+		assert_eq!(d.present(&mut m), 80, "attr_palette change must invalidate every tile");
+		ack(&d);
+		assert_eq!(d.present(&mut m), 0);
+		ack(&d);
+
+		// Resolution change to 320x200 mode 13h: 5 x 4 = 20 tiles
+		{
+			let hw = &mut m.board.hw;
+			hw.vga.set_mode(&mut hw.ram, 0x13);
+		}
+		assert_eq!(d.present(&mut m), 20, "resolution change must repaint every tile");
+		assert_eq!((d.header().width, d.header().height), (320, 200));
+		ack(&d);
+		assert_eq!(d.present(&mut m), 0);
 	}
 }

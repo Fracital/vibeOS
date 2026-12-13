@@ -1,0 +1,24 @@
+{
+  "schema": "vibeos.golden_draw_manifest.v1",
+  "edition_count": 12,
+  "states_per_edition": 22,
+  "total_scenes": 264,
+  "total_calls": 6482,
+  "viewport": [1024, 768],
+  "layer_counts": {"Gdi32": 2325, "User32": 1838, "UxTheme": 1507, "DwmApi": 398, "ComCtl32": 414},
+  "states": ["desktop_idle", "taskbar_normal", "taskbar_start_hover", "taskbar_start_pressed", "taskbar_item_hover", "taskbar_tray_clock_flyout", "start_menu_open", "start_menu_item_hover", "start_menu_all_programs", "start_menu_search_typing_note", "start_menu_search_typing_cmd", "start_menu_power_flyout", "start_menu_jump_list", "window_chrome_active", "window_chrome_inactive", "window_chrome_maximized", "window_buttons_states", "explorer_computer", "explorer_documents", "explorer_menus_and_context", "explorer_control_panel", "inbox_apps_notepad_taskmgr_calc"],
+  "editions": [
+    {"edition": "win31", "display_name": "Windows 3.1", "file": "win31.json", "state_count": 22, "total_calls": 297, "layer_counts": {"Gdi32": 140, "User32": 128, "UxTheme": 0, "DwmApi": 0, "ComCtl32": 29}},
+    {"edition": "win95", "display_name": "Windows 95", "file": "win95.json", "state_count": 22, "total_calls": 525, "layer_counts": {"Gdi32": 262, "User32": 228, "UxTheme": 0, "DwmApi": 0, "ComCtl32": 35}},
+    {"edition": "win98", "display_name": "Windows 98", "file": "win98.json", "state_count": 22, "total_calls": 525, "layer_counts": {"Gdi32": 262, "User32": 228, "UxTheme": 0, "DwmApi": 0, "ComCtl32": 35}},
+    {"edition": "winme", "display_name": "Windows Millennium Edition", "file": "winme.json", "state_count": 22, "total_calls": 525, "layer_counts": {"Gdi32": 262, "User32": 228, "UxTheme": 0, "DwmApi": 0, "ComCtl32": 35}},
+    {"edition": "winnt4", "display_name": "Windows NT 4.0", "file": "winnt4.json", "state_count": 22, "total_calls": 525, "layer_counts": {"Gdi32": 262, "User32": 228, "UxTheme": 0, "DwmApi": 0, "ComCtl32": 35}},
+    {"edition": "win2k", "display_name": "Windows 2000", "file": "win2k.json", "state_count": 22, "total_calls": 525, "layer_counts": {"Gdi32": 262, "User32": 228, "UxTheme": 0, "DwmApi": 0, "ComCtl32": 35}},
+    {"edition": "winxp", "display_name": "Windows XP", "file": "winxp.json", "state_count": 22, "total_calls": 559, "layer_counts": {"Gdi32": 148, "User32": 95, "UxTheme": 281, "DwmApi": 0, "ComCtl32": 35}},
+    {"edition": "winvista", "display_name": "Windows Vista", "file": "winvista.json", "state_count": 22, "total_calls": 640, "layer_counts": {"Gdi32": 146, "User32": 95, "UxTheme": 245, "DwmApi": 119, "ComCtl32": 35}},
+    {"edition": "win7", "display_name": "Windows 7", "file": "win7.json", "state_count": 22, "total_calls": 640, "layer_counts": {"Gdi32": 133, "User32": 95, "UxTheme": 258, "DwmApi": 119, "ComCtl32": 35}},
+    {"edition": "win81", "display_name": "Windows 8.1", "file": "win81.json", "state_count": 22, "total_calls": 568, "layer_counts": {"Gdi32": 148, "User32": 95, "UxTheme": 241, "DwmApi": 49, "ComCtl32": 35}},
+    {"edition": "win10", "display_name": "Windows 10", "file": "win10.json", "state_count": 22, "total_calls": 570, "layer_counts": {"Gdi32": 150, "User32": 95, "UxTheme": 241, "DwmApi": 49, "ComCtl32": 35}},
+    {"edition": "win11", "display_name": "Windows 11", "file": "win11.json", "state_count": 22, "total_calls": 583, "layer_counts": {"Gdi32": 150, "User32": 95, "UxTheme": 241, "DwmApi": 62, "ComCtl32": 35}}
+  ]
+}

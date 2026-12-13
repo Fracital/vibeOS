@@ -52,6 +52,9 @@ pub const VBE_DEFAULT_PREFERRED_WIDTH: u32 = 1280;
 pub const VBE_DEFAULT_PREFERRED_HEIGHT: u32 = 720;
 
 const OPAQUE_BLACK: u32 = 0xFF00_0000;
+/// Number of frames to keep rendering the last committed SVGA geometry when a guest briefly
+/// disables DISPI (`VBE_DISPI_DISABLED`) to reprogram XRES/YRES/BPP and re-enable it.
+const SVGA_DISABLE_HOLD_FRAMES: u8 = 4;
 
 const EGA_PALETTE_16: [[u8; 3]; 16] = [
 	[0x00, 0x00, 0x00],
@@ -257,6 +260,16 @@ pub struct Svga {
 	pub preferred_width: u32,
 	pub preferred_height: u32,
 	edid: [u8; 128],
+	/// Atomically committed display geometry used by renderers so mid-mode-switch writes to
+	/// XRES/YRES/BPP while DISPI is disabled never produce mixed-BPP or mixed-stride frames.
+	committed_xres: u32,
+	committed_yres: u32,
+	committed_bpp: u32,
+	committed_virt_width: u32,
+	committed_x_offset: u32,
+	committed_y_offset: u32,
+	has_committed_mode: bool,
+	disable_hold_frames: u8,
 }
 
 impl Svga {
@@ -289,6 +302,14 @@ impl Svga {
 			preferred_width: VBE_DEFAULT_PREFERRED_WIDTH,
 			preferred_height: VBE_DEFAULT_PREFERRED_HEIGHT,
 			edid: build_synthetic_edid(VBE_DEFAULT_PREFERRED_WIDTH, VBE_DEFAULT_PREFERRED_HEIGHT),
+			committed_xres: 640,
+			committed_yres: 480,
+			committed_bpp: 32,
+			committed_virt_width: 640,
+			committed_x_offset: 0,
+			committed_y_offset: 0,
+			has_committed_mode: false,
+			disable_hold_frames: 0,
 		};
 		s.rebuild_palette32();
 		s.recompute_virt_height();
@@ -303,6 +324,70 @@ impl Svga {
 
 	pub fn is_enabled(&self) -> bool {
 		self.enable & DISPI_ENABLED != 0
+	}
+
+	/// True while DISPI is enabled or briefly holding its last committed geometry across a
+	/// VBE disable -> reconfigure -> re-enable sequence.
+	pub fn is_active_for_render(&self) -> bool {
+		self.is_enabled() || (self.has_committed_mode && self.disable_hold_frames > 0)
+	}
+
+	/// Advances the brief mode-switch hold counter once per rendered frame while DISPI is disabled.
+	pub fn tick_mode_switch_hold(&mut self) {
+		if !self.is_enabled() && self.disable_hold_frames > 0 {
+			self.disable_hold_frames -= 1;
+		}
+	}
+
+	/// Immediately ends any brief VBE disable hold (for example when switching back to legacy VGA).
+	pub fn clear_mode_switch_hold(&mut self) {
+		self.disable_hold_frames = 0;
+	}
+
+	fn commit_geometry(&mut self) {
+		self.committed_xres = self.xres;
+		self.committed_yres = self.yres;
+		self.committed_bpp = self.bpp;
+		self.committed_virt_width = self.virt_width;
+		self.committed_x_offset = self.x_offset;
+		self.committed_y_offset = self.y_offset;
+		self.has_committed_mode = true;
+		self.disable_hold_frames = 0;
+	}
+
+	#[inline]
+	fn active_geometry(&self) -> (u32, u32, u32, u32, u32, u32) {
+		if self.has_committed_mode {
+			(
+				self.committed_xres,
+				self.committed_yres,
+				self.committed_bpp,
+				self.committed_virt_width,
+				self.committed_x_offset,
+				self.committed_y_offset,
+			)
+		} else {
+			(self.xres, self.yres, self.bpp, self.virt_width, self.x_offset, self.y_offset)
+		}
+	}
+
+	pub fn active_size(&self) -> (u32, u32) {
+		let (w, h, _, _, _, _) = self.active_geometry();
+		(w, h)
+	}
+
+	pub fn active_bpp(&self) -> u32 {
+		self.active_geometry().2
+	}
+
+	#[inline]
+	fn bytes_per_pixel_for(depth: u32) -> u32 {
+		match depth {
+			15 | 16 => 2,
+			24 => 3,
+			32 => 4,
+			_ => 1,
+		}
 	}
 
 	pub fn is_lfb_enabled(&self) -> bool {
@@ -337,12 +422,7 @@ impl Svga {
 	}
 
 	pub fn bytes_per_pixel(&self) -> u32 {
-		match self.bpp {
-			15 | 16 => 2,
-			24 => 3,
-			32 => 4,
-			_ => 1,
-		}
+		Self::bytes_per_pixel_for(self.bpp)
 	}
 
 	fn recompute_virt_height(&mut self) {
@@ -351,29 +431,31 @@ impl Svga {
 	}
 
 	fn mark_full_dirty(&mut self) {
+		let (_, yres, _, _, _, _) = self.active_geometry();
 		self.dirty = true;
 		self.dirty_y0 = 0;
-		self.dirty_y1 = self.yres;
+		self.dirty_y1 = yres;
 	}
 
 	fn mark_dirty_range(&mut self, off: usize, len: usize) {
+		let (xres, yres, depth, virt_width, x_offset, y_offset) = self.active_geometry();
 		self.dirty = true;
-		let bpp = self.bytes_per_pixel() as i64;
-		let stride = self.xres.max(self.virt_width) as i64 * bpp;
+		let bpp = Self::bytes_per_pixel_for(depth) as i64;
+		let stride = xres.max(virt_width) as i64 * bpp;
 		if stride <= 0 {
 			self.dirty_y0 = 0;
-			self.dirty_y1 = self.yres;
+			self.dirty_y1 = yres;
 			return;
 		}
-		let x_off = self.x_offset as i64 * bpp;
-		let yres = self.yres as i64;
-		let y_start = (off as i64 - x_off).div_euclid(stride) - self.y_offset as i64;
-		let y_end = (off as i64 + len as i64 - 1 - x_off).div_euclid(stride) - self.y_offset as i64 + 1;
-		if y_end <= 0 || y_start >= yres {
+		let x_off = x_offset as i64 * bpp;
+		let yres_i = yres as i64;
+		let y_start = (off as i64 - x_off).div_euclid(stride) - y_offset as i64;
+		let y_end = (off as i64 + len as i64 - 1 - x_off).div_euclid(stride) - y_offset as i64 + 1;
+		if y_end <= 0 || y_start >= yres_i {
 			return;
 		}
 		let cy0 = y_start.max(0) as u32;
-		let cy1 = y_end.min(yres) as u32;
+		let cy1 = y_end.min(yres_i) as u32;
 		self.dirty_y0 = self.dirty_y0.min(cy0);
 		self.dirty_y1 = self.dirty_y1.max(cy1);
 	}
@@ -496,7 +578,10 @@ impl Svga {
 						let visible = ((self.virt_width * self.yres * self.bytes_per_pixel()) as usize).min(self.vram.len());
 						self.vram[..visible].fill(0);
 					}
+					self.commit_geometry();
 					self.mark_full_dirty();
+				} else if was_enabled && v & DISPI_ENABLED == 0 {
+					self.disable_hold_frames = SVGA_DISABLE_HOLD_FRAMES;
 				}
 			}
 			DISPI_INDEX_BANK => {
@@ -507,6 +592,9 @@ impl Svga {
 				let max_w = ((self.vram.len() / self.bytes_per_pixel().max(1) as usize) as u32).min(0xFFFF);
 				self.virt_width = self.xres.max(max_w.min(v32));
 				self.recompute_virt_height();
+				if self.is_enabled() {
+					self.committed_virt_width = self.virt_width;
+				}
 				self.mark_full_dirty();
 			}
 			DISPI_INDEX_VIRT_HEIGHT => {
@@ -517,13 +605,22 @@ impl Svga {
 			}
 			DISPI_INDEX_X_OFFSET => {
 				self.x_offset = v32;
+				if self.is_enabled() {
+					self.committed_x_offset = self.x_offset;
+				}
 				self.mark_full_dirty();
 			}
 			DISPI_INDEX_Y_OFFSET => {
 				self.y_offset = v32;
+				if self.is_enabled() {
+					self.committed_y_offset = self.y_offset;
+				}
 				self.mark_full_dirty();
 			}
-			DISPI_INDEX_LEGACY_MODE => self.pending_legacy_mode = Some(v as u8),
+			DISPI_INDEX_LEGACY_MODE => {
+				self.disable_hold_frames = 0;
+				self.pending_legacy_mode = Some(v as u8);
+			}
 			DISPI_INDEX_CURRENT_VBE_MODE => self.current_vbe_mode = v,
 			_ => {}
 		}
@@ -673,6 +770,12 @@ impl Svga {
 		let n = rgb.len().min(768);
 		self.palette[..n].copy_from_slice(&rgb[..n]);
 		self.rebuild_palette32();
+		if self.is_enabled() {
+			self.commit_geometry();
+		} else {
+			self.has_committed_mode = false;
+			self.disable_hold_frames = 0;
+		}
 		self.mark_full_dirty();
 	}
 
@@ -792,14 +895,15 @@ impl Svga {
 
 	/// Renders the enabled mode into `out` (bytes R, G, B, A per pixel) and returns (w, h).
 	pub fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
-		self.render_rows(out, 0, self.yres)
+		let (_, h, _, _, _, _) = self.active_geometry();
+		self.render_rows(out, 0, h)
 	}
 
 	/// Renders only scanlines [y0, y1) of the frame into `out`, which keeps its other rows.
 	/// Pass dirty_y0/dirty_y1 to redraw what the guest changed since the last render. The
 	/// rows convert in parallel bands (src/raster.rs).
 	pub fn render_rows(&mut self, out: &mut Vec<u32>, y0: u32, y1: u32) -> (u32, u32) {
-		let (w, h) = (self.xres, self.yres);
+		let (w, h, _, _, _, _) = self.active_geometry();
 		let n = (w * h) as usize;
 		if out.len() != n {
 			out.clear();
@@ -822,12 +926,12 @@ impl Svga {
 	/// Converts scanlines [y0, y1) into `out`, a full xres x yres frame, without touching
 	/// device state. A Web Worker that owns a band of the frame calls this for its rows.
 	pub fn convert_rows(&self, out: &mut [u32], y0: u32, y1: u32) {
-		let width = self.xres as usize;
-		let bpp = self.bytes_per_pixel() as usize;
-		let stride = self.xres.max(self.virt_width) as usize * bpp;
-		let x_off = self.x_offset as usize * bpp;
-		let y_off = self.y_offset as usize;
-		let depth = self.bpp;
+		let (xres, _, depth, virt_width, x_offset, y_offset) = self.active_geometry();
+		let width = xres as usize;
+		let bpp = Self::bytes_per_pixel_for(depth) as usize;
+		let stride = xres.max(virt_width) as usize * bpp;
+		let x_off = x_offset as usize * bpp;
+		let y_off = y_offset as usize;
 		let vram = &self.vram[..];
 		let pal32 = &self.palette32;
 		crate::raster::rows(out, width, y0 as usize, y1 as usize, |y, line| {
@@ -838,13 +942,14 @@ impl Svga {
 	/// Converts the rectangle (x, y, w, h) of the visible frame into `out` (w pixels per row)
 	/// without touching device state: one dirty tile for the browser display.
 	pub fn convert_rect(&self, x: u32, y: u32, w: u32, h: u32, out: &mut [u32]) {
-		let bpp = self.bytes_per_pixel() as usize;
-		let stride = self.xres.max(self.virt_width) as usize * bpp;
-		let x_off = (self.x_offset + x) as usize * bpp;
+		let (xres, _, depth, virt_width, x_offset, y_offset) = self.active_geometry();
+		let bpp = Self::bytes_per_pixel_for(depth) as usize;
+		let stride = xres.max(virt_width) as usize * bpp;
+		let x_off = (x_offset + x) as usize * bpp;
 		let wu = w as usize;
 		for r in 0..h as usize {
-			let row = y as usize + r + self.y_offset as usize;
-			convert_line(self.bpp, bpp, &self.vram, &self.palette32, row * stride + x_off, &mut out[r * wu..(r + 1) * wu]);
+			let row = y as usize + r + y_offset as usize;
+			convert_line(depth, bpp, &self.vram, &self.palette32, row * stride + x_off, &mut out[r * wu..(r + 1) * wu]);
 		}
 		self.composite_hw_cursor_rect(out, x, y, w, h);
 	}
@@ -852,13 +957,14 @@ impl Svga {
 	/// A 64-bit hash of the VRAM bytes convert_rect reads for this rectangle, so a display
 	/// can tell which tiles changed without converting them or keeping a previous frame.
 	pub fn rect_hash(&self, x: u32, y: u32, w: u32, h: u32) -> u64 {
-		let bpp = self.bytes_per_pixel() as usize;
-		let stride = self.xres.max(self.virt_width) as usize * bpp;
-		let x_off = (self.x_offset + x) as usize * bpp;
+		let (xres, _, depth, virt_width, x_offset, y_offset) = self.active_geometry();
+		let bpp = Self::bytes_per_pixel_for(depth) as usize;
+		let stride = xres.max(virt_width) as usize * bpp;
+		let x_off = (x_offset + x) as usize * bpp;
 		let len = w as usize * bpp;
 		let mut hash = 0xCBF2_9CE4_8422_2325u64;
 		for r in 0..h as usize {
-			let s = (y as usize + r + self.y_offset as usize) * stride + x_off;
+			let s = (y as usize + r + y_offset as usize) * stride + x_off;
 			let row = self.vram.get(s..(s + len).min(self.vram.len())).unwrap_or(&[]);
 			hash = hash_bytes(hash ^ row.len() as u64, row);
 		}
@@ -881,7 +987,8 @@ impl Svga {
 	/// Everything besides VRAM bytes and the palette that decides where pixels come from;
 	/// a change repaints every tile.
 	pub fn layout_key(&self) -> [u32; 6] {
-		[self.xres, self.yres, self.bpp, self.xres.max(self.virt_width), self.x_offset, self.y_offset]
+		let (xres, yres, depth, virt_width, x_offset, y_offset) = self.active_geometry();
+		[xres, yres, depth, xres.max(virt_width), x_offset, y_offset]
 	}
 
 	pub fn palette32(&self) -> &[u32; 256] {
@@ -891,9 +998,10 @@ impl Svga {
 	/// The scanline band [y0, y1) written since the last call (None when nothing was), and
 	/// clears it, as render_rows does after a redraw.
 	pub fn take_dirty_band(&mut self) -> Option<(u32, u32)> {
-		let band = if self.dirty { Some((self.dirty_y0.min(self.yres), self.dirty_y1.min(self.yres))) } else { None };
+		let (_, yres, _, _, _, _) = self.active_geometry();
+		let band = if self.dirty { Some((self.dirty_y0.min(yres), self.dirty_y1.min(yres))) } else { None };
 		self.dirty = false;
-		self.dirty_y0 = self.yres;
+		self.dirty_y0 = yres;
 		self.dirty_y1 = 0;
 		band.filter(|b| b.0 < b.1)
 	}
@@ -945,6 +1053,12 @@ impl Svga {
 		let n = pal.len().min(768);
 		self.palette[..n].copy_from_slice(&pal[..n]);
 		self.rebuild_palette32();
+		if self.is_enabled() {
+			self.commit_geometry();
+		} else {
+			self.has_committed_mode = false;
+			self.disable_hold_frames = 0;
+		}
 		self.mark_full_dirty();
 	}
 
@@ -1178,5 +1292,89 @@ mod tests {
 		s.set_host_dom_cursor_active(true);
 		s.render(&mut out);
 		assert_eq!(out[4 * 64 + 4], OPAQUE_BLACK);
+	}
+
+	#[test]
+	fn vbe_mode_switch_holds_committed_geometry_while_disabled() {
+		let mut s = Svga::new(16 << 20);
+		// Enable 64x64 @ 32 bpp and write a known pixel at (1, 1)
+		for (i, v) in [(4u32, 0u32), (1, 64), (2, 64), (3, 32), (4, 0x41)] {
+			s.io_write(DISPI_INDEX_PORT, 2, i);
+			s.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		// BGRA in VRAM: B=0x11, G=0x22, R=0x33, X=0x00 -> RGBA u32 0xFF112233
+		s.lfb_write(4 * (64 + 1), &[0x11, 0x22, 0x33, 0x00]);
+		let mut out = Vec::new();
+		assert_eq!(s.render(&mut out), (64, 64));
+		assert_eq!(out[65], rgba(0x33, 0x22, 0x11));
+
+		// Begin mode switch: disable VBE and partially reprogram XRES=128, BPP=16 (without enabling)
+		s.io_write(DISPI_INDEX_PORT, 2, DISPI_INDEX_ENABLE as u32);
+		s.io_write(DISPI_DATA_PORT, 2, 0);
+		s.io_write(DISPI_INDEX_PORT, 2, DISPI_INDEX_XRES as u32);
+		s.io_write(DISPI_DATA_PORT, 2, 128);
+		s.io_write(DISPI_INDEX_PORT, 2, DISPI_INDEX_BPP as u32);
+		s.io_write(DISPI_DATA_PORT, 2, 16);
+
+		// While disabled mid-sequence, renderer holds the last committed (64x64x32) geometry
+		// instead of producing mixed-BPP/mixed-stride garbage.
+		assert!(s.is_active_for_render());
+		assert_eq!(s.render(&mut out), (64, 64));
+		assert_eq!(out[65], rgba(0x33, 0x22, 0x11));
+
+		// Finish mode switch: YRES=96 and re-enable with NOCLEARMEM
+		s.io_write(DISPI_INDEX_PORT, 2, DISPI_INDEX_YRES as u32);
+		s.io_write(DISPI_DATA_PORT, 2, 96);
+		s.io_write(DISPI_INDEX_PORT, 2, DISPI_INDEX_ENABLE as u32);
+		s.io_write(DISPI_DATA_PORT, 2, (DISPI_ENABLED | DISPI_LFB_ENABLED | DISPI_NOCLEARMEM) as u32);
+		assert_eq!(s.render(&mut out), (128, 96));
+	}
+
+	#[test]
+	fn pixel_unpacking_sets_opaque_alpha_for_15_16_24_32_bpp() {
+		let mut s = Svga::new(16 << 20);
+		let mut out = Vec::new();
+
+		// 32-bpp BGRA with zero alpha byte -> must unpack with 0xFF alpha
+		for (i, v) in [(4u32, 0u32), (1, 16), (2, 16), (3, 32), (4, 0x41)] {
+			s.io_write(DISPI_INDEX_PORT, 2, i);
+			s.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		s.lfb_write(0, &[0x44, 0x55, 0x66, 0x00]);
+		s.render(&mut out);
+		assert_eq!(out[0], rgba(0x66, 0x55, 0x44));
+		assert_eq!(out[0] >> 24, 0xFF);
+
+		// 24-bpp BGR
+		for (i, v) in [(4u32, 0u32), (1, 16), (2, 16), (3, 24), (4, 0x41)] {
+			s.io_write(DISPI_INDEX_PORT, 2, i);
+			s.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		s.lfb_write(0, &[0x12, 0x34, 0x56]);
+		s.render(&mut out);
+		assert_eq!(out[0], rgba(0x56, 0x34, 0x12));
+		assert_eq!(out[0] >> 24, 0xFF);
+
+		// 16-bpp RGB565: pure red (0xF800), pure green (0x07E0), pure blue (0x001F)
+		for (i, v) in [(4u32, 0u32), (1, 16), (2, 16), (3, 16), (4, 0x41)] {
+			s.io_write(DISPI_INDEX_PORT, 2, i);
+			s.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		s.lfb_write(0, &[0x00, 0xF8, 0xE0, 0x07, 0x1F, 0x00]);
+		s.render(&mut out);
+		assert_eq!(out[0], rgba(0xFF, 0x00, 0x00));
+		assert_eq!(out[1], rgba(0x00, 0xFF, 0x00));
+		assert_eq!(out[2], rgba(0x00, 0x00, 0xFF));
+
+		// 15-bpp RGB555: pure red (0x7C00), pure green (0x03E0), pure blue (0x001F)
+		for (i, v) in [(4u32, 0u32), (1, 16), (2, 16), (3, 15), (4, 0x41)] {
+			s.io_write(DISPI_INDEX_PORT, 2, i);
+			s.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		s.lfb_write(0, &[0x00, 0x7C, 0xE0, 0x03, 0x1F, 0x00]);
+		s.render(&mut out);
+		assert_eq!(out[0], rgba(0xFF, 0x00, 0x00));
+		assert_eq!(out[1], rgba(0x00, 0xFF, 0x00));
+		assert_eq!(out[2], rgba(0x00, 0x00, 0xFF));
 	}
 }

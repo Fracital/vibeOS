@@ -25,6 +25,8 @@ mod legacy;
 mod native;
 mod native_win_engine;
 mod native_win_fx;
+#[allow(dead_code)]
+mod net_backend;
 mod pe_rsrc_loader;
 mod profile;
 mod resnap;

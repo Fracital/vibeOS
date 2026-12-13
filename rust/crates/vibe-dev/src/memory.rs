@@ -1233,6 +1233,10 @@ impl Chipset {
 	}
 
 	pub fn export(&self, ram_size: usize) -> Value {
+		self.export_u64(ram_size as u64)
+	}
+
+	pub fn export_u64(&self, ram_size: u64) -> Value {
 		let kbd_queue: Vec<Value> = self.kbd_queue.iter().map(|e| serde_json::json!({ "byte": e.byte, "isAux": e.aux })).collect();
 		let sense: Vec<Value> = self.fdc_sense.iter().map(|&(a, b)| serde_json::json!([a, b])).collect();
 		serde_json::json!({
