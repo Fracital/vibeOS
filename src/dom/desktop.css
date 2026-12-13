@@ -219,7 +219,7 @@
 	margin: 0;
 	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #262b34));
 	border-radius: 2px;
-	background: var(--vgtk-color-menu_bg, var(--gtk-menu-bg, #2f343f));
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #2f343f)));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	box-shadow: 0 2px 8px rgb(0 0 0 / 35%);
 	overflow: visible;
@@ -336,7 +336,7 @@
 	padding: 4px 0;
 	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #262b34));
 	border-radius: 2px;
-	background: var(--vgtk-color-menu_bg, var(--gtk-menu-bg, #2f343f));
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #2f343f)));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	box-shadow: 0 2px 8px rgb(0 0 0 / 35%);
 	overflow: visible;

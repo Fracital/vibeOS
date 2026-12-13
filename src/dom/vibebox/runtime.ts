@@ -80,6 +80,10 @@ function createVmSession(
 	if (requestedEngine === 'ts') {
 		return new VibeDosSession(vm);
 	}
+	// Default ALL Windows editions to 100% Rust zero-emulation NativeWinEngine (0% MS EXE).
+	if (!cold && isNativeWinPreset(vm)) {
+		return new VibeNativeWinSession(vm);
+	}
 	const reason = rustEngineFallbackReason(vm, { cold });
 	if (!reason) return new VibeRustSession(vm);
 	console.info(`vibeDOS RS: ${vm.name} (${vm.presetKey ?? vm.id}) cannot resume on vibe-core (${reason})`);

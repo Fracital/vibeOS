@@ -43,9 +43,15 @@ export function nativeWinEditionIdForVm(vm: Pick<VmConfig, 'presetKey' | 'osFami
 	return 11; // Windows 10 default
 }
 
-export function isNativeWinPreset(vm: Pick<VmConfig, 'presetKey' | 'osFamily'>): boolean {
+export function isNativeWinPreset(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): boolean {
 	if (vm.presetKey === 'vibedos-native') return true;
-	return /^(win31|win95|win98|win2k|win7|win81|win10|win11)$/.test(vm.osFamily);
+	const text = `${vm.presetKey ?? ''} ${vm.osFamily ?? ''} ${vm.name ?? ''}`.toLowerCase();
+	if (/(reactos|freedos|msdos|linux|ubuntu|debian|alpine|kolibri|haiku|serenity|redox|bsd|minix|plan9)/.test(text)) {
+		return false;
+	}
+	return /^(win101|win203|win30|win31|win95|win98|winme|winnt|winnt3|winnt4|win2k|winxp|winvista|win7|win8|win81|win10|win11)$/.test(
+		vm.osFamily
+	) || /(windows|win101|win203|win30|win31|win95|win98|winme|winnt|win2k|winxp|tiny7|tiny81|tiny10|tiny11)/.test(text);
 }
 
 let cachedNativeModule: Promise<WebAssembly.Module> | null = null;
