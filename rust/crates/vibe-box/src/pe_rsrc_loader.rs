@@ -194,6 +194,41 @@ impl RgbaSprite {
             a,
         ]
     }
+
+    /// Returns the tight bounding box `(min_x, min_y, width, height)` of visible pixels
+    /// (`alpha >= 16`), or `None` if fully transparent.
+    pub fn opaque_bounds(&self) -> Option<(u32, u32, u32, u32)> {
+        let mut min_x = self.width;
+        let mut min_y = self.height;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+        let mut any = false;
+        for y in 0..self.height {
+            let row = (y * self.width) as usize;
+            for x in 0..self.width {
+                let a = self.pixels[(row + x as usize) * 4 + 3];
+                if a >= 16 {
+                    if !any {
+                        min_x = x;
+                        max_x = x;
+                        min_y = y;
+                        max_y = y;
+                        any = true;
+                    } else {
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+        }
+        if any {
+            Some((min_x, min_y, max_x - min_x + 1, max_y - min_y + 1))
+        } else {
+            None
+        }
+    }
 }
 
 /// Decodes a Windows `BITMAPINFOHEADER` DIB (`RT_BITMAP` or `RT_ICON` payload).
@@ -616,6 +651,8 @@ pub struct WindowsAssetPack {
     pub icon_calc: Option<RgbaSprite>,
     pub icon_mspaint: Option<RgbaSprite>,
     pub icon_settings: Option<RgbaSprite>,
+    pub icon_logoff: Option<RgbaSprite>,
+    pub icon_shutdown: Option<RgbaSprite>,
     // Drives & user folder icons
     pub icon_hard_disk: Option<RgbaSprite>,
     pub icon_system_drive: Option<RgbaSprite>,
@@ -658,6 +695,7 @@ pub struct WindowsAssetPack {
     pub aero_cap_close: Option<RgbaSprite>,
     pub aero_cap_close_hover: Option<RgbaSprite>,
     pub aero_reflection: Option<RgbaSprite>,
+    pub win7_nav_strip: Option<RgbaSprite>,
 }
 
 fn edition_slug(edition: WindowsEdition) -> &'static str {
@@ -707,10 +745,15 @@ pub fn rsrc_cache_dir(edition: WindowsEdition) -> PathBuf {
 
 /// Extracts cached icon/bitmap sprites from any real Windows PE binaries placed in
 /// `~/.cache/vibebox/rsrc/<edition>/pe/` (e.g. `shell32.dll`, `imageres.dll`, `explorer.exe`).
-fn extract_pe_cache_if_present(cache_dir: &Path) {
+fn extract_pe_cache_if_present(cache_dir: &Path, edition: WindowsEdition) {
     let pe_dir = cache_dir.join("pe");
     let Ok(entries) = fs::read_dir(&pe_dir) else {
         return;
+    };
+    let taskmgr_id = if matches!(edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+        30651
+    } else {
+        107
     };
     for ent in entries.flatten() {
         let path = ent.path();
@@ -718,20 +761,40 @@ fn extract_pe_cache_if_present(cache_dir: &Path) {
             continue;
         };
         let lower = fname.to_ascii_lowercase();
-        let out_name = match lower.as_str() {
-            "cmd.exe" => Some(("cmd.png", ResourceKey::Id(1))),
-            "notepad.exe" => Some(("notepad.png", ResourceKey::Id(2))),
-            "explorer.exe" => Some(("explorer.png", ResourceKey::Id(100))),
-            "taskmgr.exe" => Some(("taskmgr.png", ResourceKey::Id(107))),
+        let out_spec: Option<(&str, Vec<ResourceKey>)> = match lower.as_str() {
+            "cmd.exe" | "cmd.exe.mun" => Some((
+                "cmd.png",
+                vec![ResourceKey::Name("IDI_APPICON".into()), ResourceKey::Id(1)],
+            )),
+            "notepad.exe" | "notepad.exe.mun" => Some((
+                "notepad.png",
+                vec![ResourceKey::Id(2), ResourceKey::Id(1)],
+            )),
+            "explorer.exe" | "explorer.exe.mun" => Some((
+                "explorer.png",
+                vec![
+                    ResourceKey::Name("ICO_MYCOMPUTER".into()),
+                    ResourceKey::Id(100),
+                    ResourceKey::Id(101),
+                    ResourceKey::Id(252),
+                ],
+            )),
+            "taskmgr.exe" | "taskmgr.exe.mun" => Some((
+                "taskmgr.png",
+                vec![ResourceKey::Id(taskmgr_id), ResourceKey::Id(107)],
+            )),
             _ => None,
         };
-        if let Some((png_name, key)) = out_name {
+        if let Some((png_name, keys)) = out_spec {
             let out_path = cache_dir.join(png_name);
             if !out_path.exists() {
                 if let Ok(bytes) = fs::read(&path) {
                     if let Ok(table) = PeResourceTable::parse(&bytes) {
-                        if let Some(sprite) = table.extract_icon_group(&key, 48) {
-                            let _ = sprite.save_png(&out_path);
+                        for key in &keys {
+                            if let Some(sprite) = table.extract_icon_group(key, 48) {
+                                let _ = sprite.save_png(&out_path);
+                                break;
+                            }
                         }
                     }
                 }
@@ -762,13 +825,12 @@ impl WindowsAssetPack {
         let mut pack = Self::default();
         let slug = edition_slug(edition);
         let cache_dir = rsrc_cache_dir(edition);
-        extract_pe_cache_if_present(&cache_dir);
+        extract_pe_cache_if_present(&cache_dir, edition);
 
         let public_dir = find_public_dir();
         let real_root = public_dir.as_ref().map(|p| p.join("icons").join("windows-real"));
         let ed_dir = real_root.as_ref().map(|r| r.join(slug));
         let common_dir = real_root.as_ref().map(|r| r.join("common"));
-        let xp_icons_dir = public_dir.as_ref().map(|p| p.join("icons").join("windows-xp"));
 
         let load_from = |name: &str| -> Option<RgbaSprite> {
             let cached = cache_dir.join(name);
@@ -788,12 +850,17 @@ impl WindowsAssetPack {
             None
         };
 
-        let load_common = |name: &str| -> Option<RgbaSprite> {
-            common_dir.as_ref().and_then(|d| RgbaSprite::load_file(&d.join(name)))
+        let load_from_any = |names: &[&str]| -> Option<RgbaSprite> {
+            for &name in names {
+                if let Some(s) = load_from(name) {
+                    return Some(s);
+                }
+            }
+            None
         };
 
-        let load_xp_extra = |name: &str| -> Option<RgbaSprite> {
-            xp_icons_dir.as_ref().and_then(|d| RgbaSprite::load_file(&d.join(name)))
+        let load_common = |name: &str| -> Option<RgbaSprite> {
+            common_dir.as_ref().and_then(|d| RgbaSprite::load_file(&d.join(name)))
         };
 
         // Real Windows wallpaper
@@ -811,47 +878,54 @@ impl WindowsAssetPack {
             }
         }
 
-        // Core desktop & app icons
-        pack.icon_computer = load_from("computer.png");
-        pack.icon_recycle_bin = load_from("recycle-bin-empty.png").or_else(|| load_from("recycle-bin-full.png"));
-        pack.icon_cmd = load_from("cmd.png");
-        pack.icon_notepad = load_from("notepad.png");
-        pack.icon_explorer = load_from("explorer.png").or_else(|| load_from("folder.png"));
-        pack.icon_folder = load_from("folder.png");
-        pack.icon_control_panel = load_from("control-panel.png");
-        pack.icon_network = load_from("network.png");
-        pack.icon_calc = load_from("calc.png");
-        pack.icon_mspaint = load_from("mspaint.png");
-        pack.icon_taskmgr = load_from("taskmgr.png")
-            .or_else(|| load_xp_extra("utilities-system-monitor.png"))
+        // Core desktop & app icons (extracted PE cache first, then public/icons/windows-real/<slug>/,
+        // supporting both canonical and classic -32.png filenames; zero Tango/XFCE fallbacks).
+        pack.icon_computer = load_from_any(&["computer.png", "computer-32.png"]);
+        pack.icon_recycle_bin = load_from_any(&[
+            "recycle-bin-empty.png",
+            "recycle-bin-32.png",
+            "recycle-bin-full.png",
+            "recycle-bin-full-32.png",
+        ]);
+        pack.icon_cmd = load_from_any(&["cmd.png", "command-prompt-32.png", "ms-dos-32.png", "ms-dos.png"]);
+        pack.icon_notepad = load_from_any(&["notepad.png", "notepad-32.png"]);
+        pack.icon_explorer = load_from_any(&["explorer.png", "explorer-32.png", "folder.png", "folder-32.png"]);
+        pack.icon_folder = load_from_any(&["folder.png", "folder-32.png"]);
+        pack.icon_control_panel = load_from_any(&["control-panel.png", "control-panel-32.png"]);
+        pack.icon_network = load_from_any(&["network.png", "network-32.png"]);
+        pack.icon_calc = load_from_any(&["calc.png", "calc-32.png"]);
+        pack.icon_mspaint = load_from_any(&["mspaint.png", "paint-32.png"]);
+        pack.icon_taskmgr = load_from_any(&["taskmgr.png", "taskmgr-32.png"])
             .or_else(|| pack.icon_control_panel.clone());
-        pack.icon_browser = load_from("browser.png")
-            .or_else(|| load_xp_extra("web-browser.png"))
+        pack.icon_browser = load_from_any(&["browser.png", "iexplore-32.png"])
             .or_else(|| pack.icon_network.clone());
         pack.icon_settings = load_common("settings.png").or_else(|| pack.icon_control_panel.clone());
+        pack.icon_logoff = load_from_any(&["logoff.png"]);
+        pack.icon_shutdown = load_from_any(&["shutdown.png", "shut-down-32.png"]);
 
         // Drives & user folder icons
-        pack.icon_hard_disk = load_from("hard-disk-16.png")
-            .or_else(|| load_from("hard-disk.png"))
+        pack.icon_hard_disk = load_from_any(&["hard-disk-16.png", "hard-disk.png", "hard-disk-32.png"])
             .or_else(|| pack.icon_computer.clone());
-        pack.icon_system_drive = load_from("system-drive-16.png")
+        pack.icon_system_drive = load_from_any(&["system-drive-16.png"])
             .or_else(|| pack.icon_hard_disk.clone());
-        pack.icon_cd_drive = load_from("cd-drive-16.png")
+        pack.icon_cd_drive = load_from_any(&["cd-drive-16.png"])
             .or_else(|| pack.icon_hard_disk.clone());
-        pack.icon_floppy = load_from("floppy-16.png")
+        pack.icon_floppy = load_from_any(&["floppy-16.png"])
             .or_else(|| pack.icon_hard_disk.clone());
-        pack.icon_user_folder = load_from("user-folder.png")
+        pack.icon_user_folder = load_from_any(&["user-folder.png", "my-documents-32.png"])
             .or_else(|| pack.icon_folder.clone());
 
         // Win 3.1 Program Manager icons
-        pack.icon_file_manager = load_from("file-manager.png").or_else(|| pack.icon_explorer.clone());
-        pack.icon_printer = load_from("printer.png");
-        pack.icon_clipboard = load_from("clipboard.png");
-        pack.icon_msdos = load_from("ms-dos.png").or_else(|| pack.icon_cmd.clone());
-        pack.icon_setup = load_from("setup.png");
-        pack.icon_pifedit = load_from("pifedit.png");
-        pack.icon_progman_group = load_from("progman-group.png").or_else(|| pack.icon_folder.clone());
-        pack.icon_progman = load_from("progman.png").or_else(|| pack.icon_computer.clone());
+        pack.icon_file_manager = load_from_any(&["file-manager.png"]).or_else(|| pack.icon_explorer.clone());
+        pack.icon_printer = load_from_any(&["printer.png", "printer-32.png"]);
+        pack.icon_clipboard = load_from_any(&["clipboard.png", "clipboard-32.png"]);
+        pack.icon_msdos = load_from_any(&["ms-dos.png", "ms-dos-32.png"]).or_else(|| pack.icon_cmd.clone());
+        pack.icon_setup = load_from_any(&["setup.png"]);
+        pack.icon_pifedit = load_from_any(&["pifedit.png"]);
+        pack.icon_progman_group = load_from_any(&["progman-group.png", "program-group-32.png"])
+            .or_else(|| pack.icon_folder.clone());
+        pack.icon_progman = load_from_any(&["progman.png", "progman-32.png"])
+            .or_else(|| pack.icon_computer.clone());
 
         // Control Panel category / applet icons
         let cpl_dir = real_root.as_ref().map(|r| r.join("cpl").join(slug));
@@ -884,12 +958,10 @@ impl WindowsAssetPack {
         pack.cpl_ease = load_cpl(&["category-accessibility-48.png", "category-accessibility-32.png", "ease-of-access-center-32.png", "accessibility-options-32.png"])
             .or_else(|| pack.icon_settings.clone());
 
-        // Tray icons
-        pack.tray_volume = load_from("volume-tray.png").or_else(|| load_xp_extra("audio-volume-high.png"));
-        pack.tray_wifi = load_from("wifi-tray.png")
-            .or_else(|| load_xp_extra("preferences-system-network.png"))
-            .or_else(|| pack.icon_network.clone());
-        pack.tray_security = load_xp_extra("security-high.png");
+        // Real Windows tray icons (never Tango/XFCE fallbacks)
+        pack.tray_volume = load_from_any(&["volume-tray.png", "volume-16.png"]);
+        pack.tray_wifi = load_from_any(&["wifi-tray.png"]).or_else(|| pack.icon_network.clone());
+        pack.tray_security = None;
         pack.tray_chevron_light = load_common("tray-chevron-light.png");
         pack.tray_chevron_dark = load_common("tray-chevron-dark.png");
         pack.icon_search = load_common("search.png");
@@ -897,6 +969,7 @@ impl WindowsAssetPack {
 
         // Windows 7 Aero Glass real sprites
         if matches!(edition, WindowsEdition::WinVista | WindowsEdition::Win7) {
+            pack.win7_nav_strip = load_from_any(&["explorer-nav-strip.png"]);
             if let Some(ref r) = real_root {
                 let aero = r.join("win7-aero");
                 pack.aero_start_orb_normal = RgbaSprite::load_file(&aero.join("start-orb-normal.png"));

@@ -29,8 +29,10 @@ mod profile;
 mod snapcache;
 mod theme;
 mod ui;
+mod ui_capture;
 mod vbui;
 mod vext;
+mod win_exact_metrics;
 mod window;
 
 use std::path::{Path, PathBuf};
@@ -96,6 +98,8 @@ const USAGE: &str = "usage:
                            shorthand for `vibebox run --hot` plus optional live WASM watcher
   vibebox test [target]    run repo test suites (all, rust, win, kernel, jit, dev, hot, ts, ui)
   vibebox watch [--wasm]   watch rust/crates/ and rebuild vibe-hot.wasm / vibe-core.wasm on save
+  vibebox capture-ui <preset> [--out DIR]
+                           capture real Windows UI draw calls and interactive state patches
   vibebox aot-compile [options] <preset|snapshot> [steps]   compile every block the steps
                            touch into the AOT cache (default steps: --run 20000000)
 
@@ -801,6 +805,13 @@ fn main() -> ExitCode {
 		Some("hmr") => hot_rust::cmd_hmr(&args[1..]),
 		Some("test") => hot_rust::cmd_test(&args[1..]),
 		Some("watch") => hot_rust::cmd_watch(&args[1..]),
+		Some("capture-ui") => match ui_capture::cmd_capture_ui(&args[1..]) {
+			Ok(()) => ExitCode::SUCCESS,
+			Err(e) => {
+				eprintln!("vibebox capture-ui: {e}");
+				ExitCode::FAILURE
+			}
+		},
 		Some(cmd @ ("run" | "aot-compile")) => {
 			let mut o = match parse_run(&args[1..]) {
 				Ok(o) => o,
