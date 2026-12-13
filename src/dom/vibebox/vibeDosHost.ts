@@ -2983,9 +2983,10 @@ class VibeDosHostApp {
 		const w = Math.max(1, this.nativeWidth);
 		const h = Math.max(1, this.nativeHeight);
 		const painted = computePaintedVideoRect(rect, w, h, this.getEffectiveFitMode());
-		// draw the cursor at the guest's pixel scale, like the framebuffer around it
-		const sx = painted.width > 0 ? painted.width / w : 1;
-		const sy = painted.height > 0 ? painted.height / h : 1;
+		// Keep the Windows cursor at native 1:1 minimum scale so it never shrinks when the VM
+		// viewport is smaller than the guest framebuffer.
+		const sx = painted.width > 0 ? Math.max(1, painted.width / w) : 1;
+		const sy = painted.height > 0 ? Math.max(1, painted.height / h) : 1;
 		const dpr = window.devicePixelRatio || 1;
 		const x = Math.round((clientX - this.activeCursorHotX * sx) * dpr) / dpr;
 		const y = Math.round((clientY - this.activeCursorHotY * sy) * dpr) / dpr;

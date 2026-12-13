@@ -2081,68 +2081,6 @@ export function vbOsIconFile(osFamily: VmOsFamily, vmId?: string): string {
 	}
 }
 
-// Real extracted Windows icons in public/icons/windows-real/<era>/ for every Windows desktop session.
-export function vbWindowsRealIconUrl(
-	vm: Pick<VmConfig, 'osFamily'> & Partial<Pick<VmConfig, 'id' | 'presetKey' | 'name'>>,
-	size: 16 | 32 = 32
-): string | null {
-	const id = `${vm.id ?? ''} ${vm.presetKey ?? ''}`.toLowerCase();
-	const text = `${id} ${vm.name ?? ''}`.toLowerCase();
-	if (vm.osFamily === 'reactos' || text.includes('reactos')) return null;
-
-	const classicSuffix = size <= 16 ? '16' : '32';
-	if (id.includes('winnt31') || id.includes('winnt35') || text.includes('nt 3.1') || text.includes('nt 3.5')) {
-		return '/icons/windows-real/win31/computer.png';
-	}
-	if (
-		vm.osFamily === 'win31' ||
-		id.includes('win101') ||
-		id.includes('win203') ||
-		id.includes('win30') ||
-		id.includes('win31')
-	) {
-		return '/icons/windows-real/win31/progman.png';
-	}
-	if (id.includes('winme') || text.includes('millennium') || /\bwindows\s+me\b/.test(text)) {
-		return `/icons/windows-real/winme/computer-${classicSuffix}.png`;
-	}
-	if (vm.osFamily === 'win95' || id.includes('win95')) {
-		return `/icons/windows-real/win95/computer-${classicSuffix}.png`;
-	}
-	if (vm.osFamily === 'win98' || id.includes('win98')) {
-		return `/icons/windows-real/win98/computer-${classicSuffix}.png`;
-	}
-	if (id.includes('winnt4') || text.includes('nt 4')) {
-		return `/icons/windows-real/winnt4/computer-${classicSuffix}.png`;
-	}
-	if (id.includes('winxp') || text.includes('windows xp') || id.includes('sandboxp')) {
-		return '/icons/windows-real/winxp/computer.png';
-	}
-	if (vm.osFamily === 'win2k' || id.includes('win2k')) {
-		return `/icons/windows-real/win2k/computer-${classicSuffix}.png`;
-	}
-	if (vm.osFamily === 'win7' || id.includes('tiny7') || id.includes('win7') || id.includes('vista')) {
-		return '/icons/windows-real/win7/computer.png';
-	}
-	if (vm.osFamily === 'win81' || id.includes('tiny81') || id.includes('win81') || id.includes('win8')) {
-		return '/icons/windows-real/win81/computer.png';
-	}
-	if (vm.osFamily === 'win11' || id.includes('tiny11') || id.includes('win11')) {
-		return '/icons/windows-real/win11/computer.png';
-	}
-	if (vm.osFamily === 'win10' || id.includes('tiny10') || id.includes('win10') || vm.presetKey === 'vibedos-native') {
-		return '/icons/windows-real/win10/computer.png';
-	}
-	return null;
-}
-
-export function vbVmIconUrl(
-	vm: Pick<VmConfig, 'osFamily'> & Partial<Pick<VmConfig, 'id' | 'presetKey' | 'name'>>,
-	size: 16 | 32 = 32
-): string {
-	return vbWindowsRealIconUrl(vm, size) ?? `/vibebox-icons/${vbOsIconFile(vm.osFamily, vm.id)}`;
-}
-
 export function getDefaultVms(): VmConfig[] {
 	return createDefaultVms();
 }

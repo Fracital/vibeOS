@@ -58,6 +58,9 @@ export function createView(context: ViewContext): ViewProgram {
 	let settings: Settings = { ...defaults };
 	let rows = new Map<number, TaskRow>();
 	let lastSequence = -1;
+	let lastStepSize = -1;
+	let lastSettingsUrl: string | undefined;
+	let lastIdentifyUrl: string | undefined;
 	let updating = false;
 	let settingsDialog: XtmSettingsDialog | undefined;
 	let popup: GtkMenu | undefined;
@@ -449,10 +452,16 @@ export function createView(context: ViewContext): ViewProgram {
 			try {
 				settings = snapshot.settings;
 				const settingsUrl = toolbarIconUrl(snapshot.settingsIconUrls, devicePixelRatio);
-				if (settingsUrl) settingsIcon.setFromFile(settingsUrl);
+				if (settingsUrl && settingsUrl !== lastSettingsUrl) {
+					lastSettingsUrl = settingsUrl;
+					settingsIcon.setFromFile(settingsUrl);
+				}
 				identifyButton.setProperty('visible', snapshot.identifyEnabled === true);
 				const identifyUrl = toolbarIconUrl(snapshot.identifyIconUrls, devicePixelRatio);
-				if (identifyUrl) identifyIcon.setFromFile(identifyUrl);
+				if (identifyUrl && identifyUrl !== lastIdentifyUrl) {
+					lastIdentifyUrl = identifyUrl;
+					identifyIcon.setFromFile(identifyUrl);
+				}
 				if (initialFilterIcon) {
 					appliedInitialClearIcon=applyInitialClearIcon(appliedInitialClearIcon,snapshot.filterClearIcons,devicePixelRatio,
 						(url,symbolic)=>filter.setIconFromUrl('secondary',url,symbolic));
@@ -463,8 +472,13 @@ export function createView(context: ViewContext): ViewProgram {
 				rootWarning.setVisible(snapshot.ownerUid === 0);
 				paned.setProperty('position', settings['handle-position']);
 				settingsDialog?.update(settings);
-				cpuMonitor.setStepSize(settings['refresh-rate'] / 1000);
-				memMonitor.setStepSize(settings['refresh-rate'] / 1000);
+				const stepSize = settings['refresh-rate'] / 1000;
+				const stepChanged = stepSize !== lastStepSize;
+				if (stepChanged) {
+					lastStepSize = stepSize;
+					cpuMonitor.setStepSize(stepSize);
+					memMonitor.setStepSize(stepSize);
+				}
 				if (snapshot.info) {
 					const labels = statusbarLabels(snapshot.info, settings['more-precision']);
 					cpuLabel.setText(labels.cpu);
@@ -480,13 +494,16 @@ export function createView(context: ViewContext): ViewProgram {
 					cpuLabel.element.style.color = colors.cpu;
 					memoryLabel.element.style.color = colors.memory;
 					swapLabel.element.style.color = colors.swap;
-					if (snapshot.sampleSequence !== lastSequence) {
+					const newSample = snapshot.sampleSequence !== lastSequence;
+					if (newSample) {
 						lastSequence = snapshot.sampleSequence;
 						cpuMonitor.addPeak(snapshot.info.cpu / 100);
 						memMonitor.addPeak(labels.memoryPercent / 100, labels.swapPercent / 100);
 					}
-					cpuGraph.queueDraw();
-					memGraph.queueDraw();
+					if (newSample || stepChanged) {
+						cpuGraph.queueDraw();
+						memGraph.queueDraw();
+					}
 				}
 			} finally {
 				updating = false;

@@ -602,7 +602,7 @@ export class TerminalPreferencesDialog extends GtkDialog {
 	// terminal_preferences_dialog_init
 	constructor(host:TerminalPreferencesDialogHost){
 		// configure the dialog properties
-		super({'icon-name':'org.xfce.terminal',resizable:false,'default-width':500,'default-height':480,title:'Terminal Preferences'});
+		super({'icon-name':'org.xfce.terminal',resizable:false,'default-width':657,'default-height':715,title:'Terminal Preferences'});
 		Object.assign(this.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 		this.host=host;
 		// grab a reference on the preferences
@@ -633,7 +633,8 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		help.setImage(new GtkImage({'icon-name':'help-browser','icon-size':'button',visible:true}));
 		this.connect('response',(_d:unknown,response:unknown)=>this.onResponse(Number(response)));
 
-		const notebook=new GtkNotebook({'border-width':6,visible:true});
+		const notebook=new GtkNotebook({'border-width':6,'show-border':true,visible:true});
+		notebook.addCssClass('frame');
 		Object.assign(notebook.element.style,{minWidth:'0',minHeight:'0'});
 		this.getContentArea().packStart(notebook,true,true,0);
 		this.dropdownNotebook=notebook;

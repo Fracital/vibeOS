@@ -442,6 +442,8 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 	let shot = o.window_screenshot.clone();
 	let html_ui = o.html_ui;
 	let vm_title = o.title.clone();
+	let cursor_era = crate::win_cursors::cursor_era_for_preset(&o.title)
+		.or_else(|| crate::win_cursors::cursor_era_for_preset(&o.snapshot));
 	let close_after = o.window_seconds;
 	let start_engine = o.engine;
 	let app = gtk::Application::builder().application_id("al.fracit.vibebox").flags(gio::ApplicationFlags::NON_UNIQUE).build();
@@ -628,14 +630,36 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			}
 		};
 		// Always keep the crisp 0ms host GTK4 cursor visible (never "none") while the engine
-		// suppresses guest-drawn cursors, optionally mirroring the guest cursor shape (I-beam, resize, etc.).
-		let last_host_cursor: Arc<Mutex<Option<&'static str>>> = Arc::new(Mutex::new(None));
+		// suppresses guest-drawn cursors, showing the authentic per-version Windows cursor when
+		// running a Windows guest.
+		let last_host_cursor: Arc<Mutex<Option<(&'static str, u32)>>> = Arc::new(Mutex::new(None));
+		if let Some(era) = cursor_era {
+			let scale = crate::win_cursors::cursor_scale_for_widget(&picture);
+			picture.set_cursor(crate::win_cursors::cursor_for(era, "arrow", scale).as_ref());
+			*last_host_cursor.lock().unwrap() = Some(("arrow", scale));
+		}
 		let pointer_inside = std::rc::Rc::new(std::cell::Cell::new(false));
 		let sync_host_cursor = {
 			let (pic, sh, lhc) = (picture.clone(), shared.clone(), last_host_cursor.clone());
 			move |inside: bool| {
+				if let Some(era) = cursor_era {
+					let raw = if inside {
+						sh.lock().unwrap().cursor_name.unwrap_or("arrow")
+					} else {
+						"arrow"
+					};
+					let win_name = crate::win_cursors::css_to_win_cursor_name(raw);
+					let scale = crate::win_cursors::cursor_scale_for_widget(&pic);
+					let desired = Some((win_name, scale));
+					let mut cur = lhc.lock().unwrap();
+					if *cur != desired {
+						*cur = desired;
+						pic.set_cursor(crate::win_cursors::cursor_for(era, win_name, scale).as_ref());
+					}
+					return;
+				}
 				let desired = if inside {
-					sh.lock().unwrap().cursor_name.filter(|&c| !c.is_empty() && c != "none" && c != "auto")
+					sh.lock().unwrap().cursor_name.filter(|&c| !c.is_empty() && c != "none" && c != "auto").map(|c| (c, 1u32))
 				} else {
 					None
 				};
@@ -643,7 +667,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				if *cur != desired {
 					*cur = desired;
 					match desired {
-						Some(name) => pic.set_cursor_from_name(Some(name)),
+						Some((name, _)) => pic.set_cursor_from_name(Some(name)),
 						None => pic.set_cursor(None),
 					}
 				}

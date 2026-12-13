@@ -36,6 +36,7 @@ export * from './widgets/alignment';
 export * from './widgets/spinButton';
 export * from './widgets/fontButton';
 export * from './theme/engine';
+export * from './theme/gtk-css-provider';
 export * from './widgets/chooser';
 export * from './widgets/overlay';
 export * from './widgets/comboBox';

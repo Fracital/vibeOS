@@ -18,6 +18,7 @@ import {
 	GVFS_META_HIGHLIGHT_FG,
 	gvfsMetadata,
 } from '../../gvfs/metadata';
+import { attachViewDndController } from './thunar-dnd';
 
 export interface IconViewLayout {
 	orientation:'horizontal'|'vertical'; width:number; margin:number; layout:'rows'|'columns';
@@ -41,8 +42,11 @@ export abstract class ThunarAbstractIconView {
 	private readonly viewport:ThunarViewportSync;
 	private readonly viewportObserver:ResizeObserver;
 	private readonly stopMetadataSub:()=>void;
+	private readonly stopDnd:()=>void;
+	private readonly send:(type:string,payload?:CloneValue)=>void;
 	private lastRows:FileRow[]=[];
 	constructor(privateSend:(type:string,payload?:CloneValue)=>void){
+		this.send=privateSend;
 		this.scrolledWindow.setShadowType('in');
 		this.scrolledWindow.addCssClass('standard-view');
 		this.iconView=new GtkIconView({'selection-mode':'multiple',model:this.store,'text-column':0,'pixbuf-column':1,hexpand:true,vexpand:true});
@@ -76,8 +80,26 @@ export abstract class ThunarAbstractIconView {
 			if(!isContextMenuKey(event))return false;
 			this.contextMenu?.();return true;
 		});
+		this.scrolledWindow.element.addEventListener('pointerdown',event=>{
+			if(event.button===0&&event.target===this.scrolledWindow.element)this.iconView.grabFocus();
+		});
 		suppressDomContextMenu(this.scrolledWindow.element);
 		this.stopMetadataSub=gvfsMetadata.subscribeMetadata(()=>this.queueMetadataDecorations());
+		this.stopDnd=attachViewDndController({
+			container:this.scrolledWindow.element,
+			dropSurface:this.scrolledWindow.element,
+			itemFromEvent:(target)=>{
+				const cell=target instanceof Element?target.closest('.g-cell'):null;
+				if(!(cell instanceof HTMLElement))return undefined;
+				const cells=this.iconView.element.querySelectorAll<HTMLElement>('.g-cell');
+				const idx=Array.prototype.indexOf.call(cells,cell);
+				const row=idx>=0?this.lastRows[idx]:undefined;
+				return row?{element:cell,uri:row.uri,directory:row.directory}:undefined;
+			},
+			getSelectedUris:()=>this.getSelectedItems(),
+			getCurrentDirectoryUri:()=>this.directory,
+			onDrop:(payload)=>this.send('drop-files',payload as unknown as CloneValue),
+		});
 		this.scrolledWindow.showAll();
 	}
 	// thunar_standard_view_context_menu, set by the window
@@ -114,6 +136,35 @@ export abstract class ThunarAbstractIconView {
 	protected abstract getLayout(state:StandardViewState):IconViewLayout;
 	private uriAtPath(path:TreePath):string|undefined{const iter=this.store.getIter(path);return iter?this.store.get<string>(iter,2):undefined}
 	getSelectedItems():string[]{return this.iconView.getSelectedPaths().map(path=>this.uriAtPath(path)).filter((uri):uri is string=>uri!==undefined)}
+	getRows():readonly FileRow[]{return this.lastRows}
+	getCursorIndex():number{
+		const cursor=this.iconView.getCursor();
+		if(cursor&&cursor.length>0)return cursor[0];
+		const selected=this.iconView.getSelectedPaths()[0];
+		return selected&&selected.length>0?selected[0]:-1;
+	}
+	selectAndScrollIndex(index:number):FileRow|undefined{
+		const row=this.lastRows[index];
+		if(!row)return undefined;
+		const path:TreePath=[index];
+		this.applying=true;
+		try{
+			this.iconView.unselectAll();
+			this.iconView.selectPath(path);
+			this.iconView.setCursor(path,undefined,false);
+		}finally{this.applying=false}
+		this.send('selection',this.getSelectedItems());
+		const cell=this.iconView.element.querySelectorAll<HTMLElement>('.g-cell')[index];
+		cell?.scrollIntoView?.({block:'nearest'});
+		return row;
+	}
+	activateIndex(index:number):boolean{
+		const row=this.lastRows[index];
+		if(!row)return false;
+		this.send('activate',row.uri);
+		return true;
+	}
+	grabFocus():void{this.iconView.grabFocus()}
 	private rowValues(row:FileRow):string[]{return [row.values[columns.indexOf('THUNAR_COLUMN_NAME')],row.iconUrl,row.uri]}
 	private syncRows(rows:FileRow[],selected:string[]):void{
 		this.lastRows=rows;
@@ -127,6 +178,7 @@ export abstract class ThunarAbstractIconView {
 		const cells=this.iconView.element.querySelectorAll<HTMLElement>('.g-cell');
 		for(let i=0;i<cells.length&&i<this.lastRows.length;i++){
 			const cell=cells[i],row=this.lastRows[i];
+			cell.draggable=true;
 			const bg=gvfsMetadata.getMetadata(row.uri,GVFS_META_HIGHLIGHT_BG);
 			const fg=gvfsMetadata.getMetadata(row.uri,GVFS_META_HIGHLIGHT_FG);
 			const emblems=gvfsMetadata.getMetadata(row.uri,GVFS_META_EMBLEMS);
@@ -137,24 +189,38 @@ export abstract class ThunarAbstractIconView {
 			label.style.color=fgStr;
 			if(bgStr)label.style.borderRadius='3px';
 			cell.querySelector('.thunar-gvfs-emblems')?.remove();
-			const emblemList=Array.isArray(emblems)?emblems:typeof emblems==='string'&&emblems?[emblems]:[];
-			if(emblemList.length){
+			const mergedEmblems=new Map<string,string|undefined>();
+			for(const item of row.emblems??[])mergedEmblems.set(item.name,item.iconUrl);
+			const gvfsList=Array.isArray(emblems)?emblems:typeof emblems==='string'&&emblems?[emblems]:[];
+			for(const name of gvfsList)if(!mergedEmblems.has(name))mergedEmblems.set(name,undefined);
+			if(mergedEmblems.size){
 				const badge=cell.ownerDocument.createElement('span');
 				badge.className='thunar-gvfs-emblems';
 				Object.assign(badge.style,{
-					position:'absolute',right:'2px',top:'2px',display:'inline-flex',gap:'2px',
+					position:'absolute',right:'2px',top:'2px',display:'inline-flex',alignItems:'center',gap:'2px',
 					pointerEvents:'none',zIndex:'2',fontSize:'9px',lineHeight:'1',
 				});
-				for(const name of emblemList.slice(0,4)){
-					const chip=cell.ownerDocument.createElement('span');
+				let count=0;
+				for(const [name,iconUrl] of mergedEmblems){
+					if(count++>=4)break;
 					const short=name.startsWith('emblem-')?name.slice(7):name;
-					chip.textContent=short.slice(0,3);
-					chip.title=short;
-					Object.assign(chip.style,{
-						padding:'1px 3px',borderRadius:'3px',background:'rgba(24,24,28,0.82)',
-						color:'#ffffff',fontWeight:'600',letterSpacing:'0.02em',
-					});
-					badge.append(chip);
+					if(iconUrl){
+						const img=cell.ownerDocument.createElement('img');
+						img.className='thunar-emblem-icon';
+						img.src=iconUrl;
+						img.alt=short;
+						img.title=short;
+						badge.append(img);
+					}else{
+						const chip=cell.ownerDocument.createElement('span');
+						chip.textContent=short.slice(0,3);
+						chip.title=short;
+						Object.assign(chip.style,{
+							padding:'1px 3px',borderRadius:'3px',background:'rgba(24,24,28,0.82)',
+							color:'#ffffff',fontWeight:'600',letterSpacing:'0.02em',
+						});
+						badge.append(chip);
+					}
 				}
 				cell.append(badge);
 			}
@@ -172,5 +238,5 @@ export abstract class ThunarAbstractIconView {
 			this.viewport.update(state);
 		}finally{this.applying=false}
 	}
-	dispose():void{if(this.disposed)return;this.disposed=true;this.stopMetadataSub();this.viewportObserver.disconnect();this.viewport.dispose();this.applying=true;this.scrolledWindow.destroy();this.store.dispose()}
+	dispose():void{if(this.disposed)return;this.disposed=true;this.stopDnd();this.stopMetadataSub();this.viewportObserver.disconnect();this.viewport.dispose();this.applying=true;this.scrolledWindow.destroy();this.store.dispose()}
 }

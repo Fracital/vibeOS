@@ -196,7 +196,10 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 						if (!signalIntentAllowed(signal,settings.getProperty('prompt-terminate-task'),payload.confirmed)) return;
 						try {
 							await processes.signal(row.pid, taskSignals[signal]);
-							if (!disposed) context.send('signal-result', { id: row.id, signal, fromMenu: payload.fromMenu === true });
+							if (!disposed) {
+								context.send('signal-result', { id: row.id, signal, fromMenu: payload.fromMenu === true });
+								void collectData();
+							}
 						}
 						catch (error) {
 							if (!disposed) context.send('operation-error', { kind: 'signal', pid: row.pid, error: String(error), id: row.id, signal, fromMenu: payload.fromMenu === true });
@@ -204,7 +207,10 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 					} else if (message.type === 'priority' && typeof payload.priority === 'number') {
 						const nice = Number.isInteger(payload.priority) ? priorityItems[payload.priority]?.nice : undefined;
 						if (nice !== undefined) {
-							try { await processes.setPriority(row.pid, nice); }
+							try {
+								await processes.setPriority(row.pid, nice);
+								if (!disposed) void collectData();
+							}
 							catch (error) {
 								if (!disposed) context.send('operation-error', { kind: 'priority', pid: row.pid, error: String(error) });
 							}

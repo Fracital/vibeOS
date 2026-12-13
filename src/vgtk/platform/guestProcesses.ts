@@ -1,7 +1,11 @@
 // procfs values are the guest's own kernel counters, not browser estimates.
 import type {FileSystem,ProcessInfo,Processes,ProcessSample} from './types';
 export class GuestProcesses implements Processes{
-	constructor(private readonly fs:FileSystem,private readonly sendSignal:(pid:number,signal:number)=>Promise<number>){}
+	constructor(
+		private readonly fs:FileSystem,
+		private readonly sendSignal:(pid:number,signal:number)=>Promise<number>,
+		private readonly setNice?:(pid:number,nice:number)=>Promise<number>,
+	){}
 	private async text(path:string):Promise<string>{return new TextDecoder().decode(await this.fs.readFile(path));}
 	async list():Promise<ProcessInfo[]>{
 		const pids=(await this.fs.readDir('/proc')).filter(x=>/^\d+$/.test(x));
@@ -30,10 +34,10 @@ export class GuestProcesses implements Processes{
 		return {processes,cpuTotal:cpu.reduce((a,b)=>a+b,0),cpuIdle:cpu[3]+(cpu[4]??0),memoryTotal:memory('MemTotal'),memoryFree:memory('MemFree'),timestamp:Date.now()};
 	}
 	async signal(pid:number,signal:number):Promise<void>{
-		// The pre-0e kernel does not implement stop/continue. Never report a
-		// simulated process state or a successful no-op.
-		if(signal===19||signal===18)throw Error('Guest STOP/CONT is not available in this kernel');
 		const result=await this.sendSignal(pid,signal);if(result!==0)throw Error('Guest kill failed: '+result);
 	}
-	async setPriority(_pid:number,_nice:number):Promise<void>{throw Error('Guest setpriority is not available in this kernel');}
+	async setPriority(pid:number,nice:number):Promise<void>{
+		if(!this.setNice)throw Error('Guest setpriority is not available in this kernel');
+		const result=await this.setNice(pid,nice);if(result!==0)throw Error('Guest setpriority failed: '+result);
+	}
 }

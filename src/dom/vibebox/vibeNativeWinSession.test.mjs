@@ -41,10 +41,13 @@ globalThis.document ??= { createElement: () => ({}), addEventListener: () => {},
 
 const {
 	VibeNativeWinSession,
+	cursorEraSetForVm,
 	isNativeWinPreset,
+	mapNativeCursorName,
 	nativeWinEditionIdForVm,
+	wallpaperUrlForEdition,
 } = await import('./vibeNativeWinSession.ts');
-const { vbVmIconUrl, vbWindowsRealIconUrl } = await import('./model.ts');
+const { vbOsIconFile } = await import('./model.ts');
 const { join } = await import('node:path');
 
 const publicDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../public');
@@ -112,30 +115,26 @@ test('VibeNativeWinSession parity methods execute cleanly without throwing', asy
 	assert.equal(session.getHostFps(), 0);
 });
 
-test('all Windows desktop sessions resolve to real extracted PNG icons on disk under /icons/windows-real/', () => {
+test('all Windows desktop sessions resolve to authentic VirtualBox OS icons on disk under /vibebox-icons/', () => {
 	const editions = [
-		{ id: 'vibedos-win31', presetKey: 'vibedos-win31', osFamily: 'win31', name: 'Windows 3.1' },
-		{ id: 'vibedos-win95', presetKey: 'vibedos-win95', osFamily: 'win95', name: 'Windows 95' },
-		{ id: 'vibedos-win98', presetKey: 'vibedos-win98', osFamily: 'win98', name: 'Windows 98' },
-		{ id: 'vibedos-winme', presetKey: 'vibedos-winme', osFamily: 'win98', name: 'Windows ME' },
-		{ id: 'vibedos-winnt4', presetKey: 'vibedos-winnt4', osFamily: 'win2k', name: 'Windows NT 4.0' },
-		{ id: 'vibedos-win2k', presetKey: 'vibedos-win2k', osFamily: 'win2k', name: 'Windows 2000' },
-		{ id: 'vibedos-winxp', presetKey: 'vibedos-winxp', osFamily: 'win2k', name: 'Windows XP' },
-		{ id: 'vibedos-tiny7', presetKey: 'vibedos-tiny7', osFamily: 'win7', name: 'Windows 7 (Tiny7)' },
-		{ id: 'vibedos-tiny81', presetKey: 'vibedos-tiny81', osFamily: 'win81', name: 'Windows 8.1 (Tiny8.1)' },
-		{ id: 'vibedos-tiny10', presetKey: 'vibedos-tiny10', osFamily: 'win10', name: 'Windows 10 (Tiny10)' },
-		{ id: 'vibedos-tiny11', presetKey: 'vibedos-tiny11', osFamily: 'win11', name: 'Windows 11 (Tiny11)' },
+		{ id: 'vibedos-win31', presetKey: 'vibedos-win31', osFamily: 'win31', expected: 'os_win31.png' },
+		{ id: 'vibedos-win95', presetKey: 'vibedos-win95', osFamily: 'win95', expected: 'os_win95.png' },
+		{ id: 'vibedos-win98', presetKey: 'vibedos-win98', osFamily: 'win98', expected: 'os_win98.png' },
+		{ id: 'vibedos-winme', presetKey: 'vibedos-winme', osFamily: 'win98', expected: 'os_winme.png' },
+		{ id: 'vibedos-winnt4', presetKey: 'vibedos-winnt4', osFamily: 'win2k', expected: 'os_winnt4.png' },
+		{ id: 'vibedos-win2k', presetKey: 'vibedos-win2k', osFamily: 'win2k', expected: 'os_win2k.png' },
+		{ id: 'vibedos-winxp', presetKey: 'vibedos-winxp', osFamily: 'win2k', expected: 'os_winxp.png' },
+		{ id: 'vibedos-tiny7', presetKey: 'vibedos-tiny7', osFamily: 'win7', expected: 'os_win7.png' },
+		{ id: 'vibedos-tiny81', presetKey: 'vibedos-tiny81', osFamily: 'win81', expected: 'os_win81.png' },
+		{ id: 'vibedos-tiny10', presetKey: 'vibedos-tiny10', osFamily: 'win10', expected: 'os_win10.png' },
+		{ id: 'vibedos-tiny11', presetKey: 'vibedos-tiny11', osFamily: 'win11', expected: 'os_win11.png' },
 	];
 
 	for (const vm of editions) {
-		for (const size of [16, 32]) {
-			const url = vbVmIconUrl(vm, size);
-			assert.equal(url, vbWindowsRealIconUrl(vm, size), `expected real icon for ${vm.id}`);
-			assert.ok(url.startsWith('/icons/windows-real/'), `${vm.id} icon must be under /icons/windows-real/: ${url}`);
-			assert.ok(url.endsWith('.png'), `${vm.id} icon must be PNG, not SVG: ${url}`);
-			const diskPath = join(publicDir, url);
-			assert.equal(existsSync(diskPath), true, `missing real icon on disk for ${vm.id} (${size}px): ${diskPath}`);
-		}
+		const file = vbOsIconFile(vm.osFamily, vm.id);
+		assert.equal(file, vm.expected, `expected VirtualBox OS icon ${vm.expected} for ${vm.id}`);
+		const diskPath = join(publicDir, 'vibebox-icons', file);
+		assert.equal(existsSync(diskPath), true, `missing VirtualBox OS icon on disk for ${vm.id}: ${diskPath}`);
 	}
 });
 
@@ -208,4 +207,48 @@ test('VibeNativeWinSession.requestGuestResize resizes wasm, canvas, repaints, an
 	} finally {
 		globalThis.ImageData = prevImageData;
 	}
+});
+
+test('cursorEraSetForVm, mapNativeCursorName, and wallpaperUrlForEdition cover all Windows eras with files on disk', () => {
+	const eraCases = [
+		[{ presetKey: 'vibedos-win31', osFamily: 'win31', name: 'Windows 3.1' }, 'nt4', null],
+		[{ presetKey: 'vibedos-win95', osFamily: 'win95', name: 'Windows 95' }, 'nt4', null],
+		[{ presetKey: 'vibedos-win98', osFamily: 'win98', name: 'Windows 98' }, 'nt4', null],
+		[{ presetKey: 'vibedos-winme', osFamily: 'winme', name: 'Windows ME' }, 'nt4', null],
+		[{ presetKey: 'vibedos-winnt4', osFamily: 'winnt4', name: 'Windows NT 4.0' }, 'nt4', null],
+		[{ presetKey: 'vibedos-win2k', osFamily: 'win2k', name: 'Windows 2000' }, 'win2k', null],
+		[{ presetKey: 'vibedos-winxp', osFamily: 'winxp', name: 'Windows XP' }, 'xp', '/icons/windows-real/wallpapers/winxp-bliss.jpg'],
+		[{ presetKey: 'vibedos-vista', osFamily: 'winvista', name: 'Windows Vista' }, 'win7', '/icons/windows-real/wallpapers/win7-img0.jpg'],
+		[{ presetKey: 'vibedos-tiny7', osFamily: 'win7', name: 'Windows 7' }, 'win7', '/icons/windows-real/wallpapers/win7-img0.jpg'],
+		[{ presetKey: 'vibedos-tiny81', osFamily: 'win81', name: 'Windows 8.1' }, 'win81', '/icons/windows-real/wallpapers/win81-img0.jpg'],
+		[{ presetKey: 'vibedos-tiny10', osFamily: 'win10', name: 'Windows 10' }, 'win10', '/icons/windows-real/wallpapers/win10-img0.jpg'],
+		[{ presetKey: 'vibedos-tiny11', osFamily: 'win11', name: 'Windows 11' }, 'win11', '/icons/windows-real/wallpapers/win11-img0.jpg'],
+	];
+
+	for (const [vm, expectedEra, expectedWall] of eraCases) {
+		assert.equal(cursorEraSetForVm(vm), expectedEra);
+		const jsonPath = join(publicDir, 'vibedos-boot', `cursors-${expectedEra}`, 'cursors.json');
+		assert.equal(existsSync(jsonPath), true, `missing cursors.json for ${expectedEra}`);
+		const ed = nativeWinEditionIdForVm(vm);
+		const wall = wallpaperUrlForEdition(ed);
+		assert.equal(wall, expectedWall);
+		if (wall) {
+			assert.equal(existsSync(join(publicDir, wall.slice(1))), true, `missing wallpaper on disk: ${wall}`);
+		}
+	}
+
+	assert.equal(mapNativeCursorName('default'), 'arrow');
+	assert.equal(mapNativeCursorName('text'), 'ibeam');
+	assert.equal(mapNativeCursorName('pointer'), 'hand');
+	assert.equal(mapNativeCursorName('ew-resize'), 'sizewe');
+	assert.equal(mapNativeCursorName('ns-resize'), 'sizens');
+	assert.equal(mapNativeCursorName('nwse-resize'), 'sizenwse');
+	assert.equal(mapNativeCursorName('nesw-resize'), 'sizenesw');
+	assert.equal(mapNativeCursorName('move'), 'sizeall');
+	assert.equal(mapNativeCursorName('wait'), 'wait');
+	assert.equal(mapNativeCursorName('progress'), 'appstarting');
+	assert.equal(mapNativeCursorName('not-allowed'), 'no');
+	assert.equal(mapNativeCursorName('crosshair'), 'cross');
+	assert.equal(mapNativeCursorName('help'), 'help');
+	assert.equal(mapNativeCursorName('ibeam'), 'ibeam');
 });

@@ -7,6 +7,9 @@ import { domCodeToPs2Scancodes } from './vibeDosProtocol';
 import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
 import { VIBE_CORE_WASM_URL } from './vibeRustEngine';
+import { RustCursor } from './vibeRustCursor';
+
+export type WinCursorEraSet = 'nt4' | 'win2k' | 'xp' | 'win7' | 'win81' | 'win10' | 'win11';
 
 interface NativeWinWasmExports {
 	memory: WebAssembly.Memory;
@@ -25,6 +28,9 @@ interface NativeWinWasmExports {
 	vibe_native_win_tick(handle: number, dtMs: number): number;
 	vibe_native_win_status_json(handle: number): number;
 	vibe_native_win_status_ptr(handle: number): number;
+	vibe_native_win_cursor_name?(handle: number): number | string;
+	vibe_native_win_cursor_name_len?(handle: number): number;
+	vibe_native_win_set_wallpaper_rgba?(handle: number, ptr: number, width: number, height: number): number;
 }
 
 export function nativeWinEditionIdForVm(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): number {
@@ -53,6 +59,110 @@ export function nativeWinEditionIdForVm(vm: Pick<VmConfig, 'presetKey' | 'osFami
 	if (text.includes('tiny11') || text.includes('win11') || text.includes('windows 11')) return 12;
 	if (text.includes('tiny10') || text.includes('win10') || text.includes('windows 10')) return 11;
 	return 11; // Windows 10 default
+}
+
+export function cursorEraSetForVm(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): WinCursorEraSet {
+	switch (nativeWinEditionIdForVm(vm)) {
+		case 0:
+		case 1:
+		case 2:
+		case 3:
+		case 4:
+			return 'nt4';
+		case 5:
+			return 'win2k';
+		case 6:
+			return 'xp';
+		case 7:
+		case 8:
+			return 'win7';
+		case 9:
+		case 10:
+			return 'win81';
+		case 12:
+			return 'win11';
+		case 11:
+		default:
+			return 'win10';
+	}
+}
+
+export function wallpaperUrlForEdition(editionId: number): string | null {
+	switch (editionId) {
+		case 6:
+			return '/icons/windows-real/wallpapers/winxp-bliss.jpg';
+		case 7:
+		case 8:
+			return '/icons/windows-real/wallpapers/win7-img0.jpg';
+		case 9:
+		case 10:
+			return '/icons/windows-real/wallpapers/win81-img0.jpg';
+		case 11:
+			return '/icons/windows-real/wallpapers/win10-img0.jpg';
+		case 12:
+			return '/icons/windows-real/wallpapers/win11-img0.jpg';
+		default:
+			return null;
+	}
+}
+
+export function mapNativeCursorName(raw: string | null | undefined): string {
+	switch ((raw ?? '').trim().toLowerCase()) {
+		case '':
+		case 'default':
+		case 'auto':
+		case 'none':
+		case 'arrow':
+			return 'arrow';
+		case 'text':
+		case 'ibeam':
+			return 'ibeam';
+		case 'pointer':
+		case 'hand':
+			return 'hand';
+		case 'ew-resize':
+		case 'col-resize':
+		case 'e-resize':
+		case 'w-resize':
+		case 'sizewe':
+			return 'sizewe';
+		case 'ns-resize':
+		case 'row-resize':
+		case 'n-resize':
+		case 's-resize':
+		case 'sizens':
+			return 'sizens';
+		case 'nwse-resize':
+		case 'nw-resize':
+		case 'se-resize':
+		case 'sizenwse':
+			return 'sizenwse';
+		case 'nesw-resize':
+		case 'ne-resize':
+		case 'sw-resize':
+		case 'sizenesw':
+			return 'sizenesw';
+		case 'move':
+		case 'all-scroll':
+		case 'sizeall':
+			return 'sizeall';
+		case 'wait':
+			return 'wait';
+		case 'progress':
+		case 'appstarting':
+			return 'appstarting';
+		case 'not-allowed':
+		case 'no-drop':
+		case 'no':
+			return 'no';
+		case 'crosshair':
+		case 'cross':
+			return 'cross';
+		case 'help':
+			return 'help';
+		default:
+			return 'arrow';
+	}
 }
 
 export function isNativeWinPreset(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): boolean {
@@ -91,6 +201,52 @@ const NATIVE_TEXT_KEYS: ReadonlyMap<string, { code: string; shift: boolean }> = 
 })();
 
 let cachedNativeModule: Promise<WebAssembly.Module> | null = null;
+const cachedWallpapers = new Map<string, Promise<{ width: number; height: number; rgba: Uint8Array } | null>>();
+
+function loadWallpaperRgba(url: string): Promise<{ width: number; height: number; rgba: Uint8Array } | null> {
+	let p = cachedWallpapers.get(url);
+	if (p) return p;
+	p = new Promise((resolve) => {
+		if (typeof Image === 'undefined' || typeof document === 'undefined') {
+			resolve(null);
+			return;
+		}
+		const img = new Image();
+		img.crossOrigin = 'anonymous';
+		img.onload = () => {
+			try {
+				const maxW = 1280;
+				const maxH = 720;
+				const nw = img.naturalWidth || img.width;
+				const nh = img.naturalHeight || img.height;
+				if (nw <= 0 || nh <= 0) {
+					resolve(null);
+					return;
+				}
+				const scale = Math.min(1, maxW / nw, maxH / nh);
+				const w = Math.max(1, Math.round(nw * scale));
+				const h = Math.max(1, Math.round(nh * scale));
+				const c = document.createElement('canvas');
+				c.width = w;
+				c.height = h;
+				const cx = c.getContext('2d');
+				if (!cx) {
+					resolve(null);
+					return;
+				}
+				cx.drawImage(img, 0, 0, w, h);
+				const data = cx.getImageData(0, 0, w, h).data;
+				resolve({ width: w, height: h, rgba: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) });
+			} catch {
+				resolve(null);
+			}
+		};
+		img.onerror = () => resolve(null);
+		img.src = assetUrl(url);
+	});
+	cachedWallpapers.set(url, p);
+	return p;
+}
 
 function loadNativeWinWasmModule(): Promise<WebAssembly.Module> {
 	if (cachedNativeModule) return cachedNativeModule;
@@ -143,11 +299,21 @@ export class VibeNativeWinSession implements VmSession {
 	private lastPreview: string | null = null;
 	private lastScreenshot: string | null = null;
 	private readonly keyTracker = new VmKeyboardTracker();
+	private readonly cursorEraSet: WinCursorEraSet;
+	private readonly cursor: RustCursor;
+	private lastCursorShape: string | null = null;
 
 	constructor(config: VmConfig) {
 		this.vmId = config.id;
 		this.config = config;
 		this.audioMuted = !config.audioEnabled;
+		this.cursorEraSet = cursorEraSetForVm(config);
+		const isAeroEra =
+			this.cursorEraSet === 'win7' ||
+			this.cursorEraSet === 'win81' ||
+			this.cursorEraSet === 'win10' ||
+			this.cursorEraSet === 'win11';
+		this.cursor = new RustCursor(() => this.canvas, true, isAeroEra, false);
 	}
 
 	getActiveEngine(): 'native' {
@@ -204,6 +370,7 @@ export class VibeNativeWinSession implements VmSession {
 			this.running = true;
 			this.paused = false;
 			this.paintFrame(true);
+			this.uploadRealWallpaper(editionId);
 			this.callbacks.onScreenSize?.(this.width, this.height, true);
 			this.scheduleLoop();
 			callbacks.onProgress?.('Running', 1);
@@ -263,6 +430,97 @@ export class VibeNativeWinSession implements VmSession {
 		copy.set(view);
 		ctx.putImageData(new ImageData(copy, w, h), 0, 0);
 		this.paintedFrames++;
+		if (force || sizeChanged) {
+			this.updateCursorScale();
+		}
+	}
+
+	private uploadRealWallpaper(editionId: number): void {
+		const wasm = this.wasm;
+		const handle = this.handle;
+		if (!wasm || !handle || typeof wasm.vibe_native_win_set_wallpaper_rgba !== 'function') return;
+		const url = wallpaperUrlForEdition(editionId);
+		if (!url) return;
+		void loadWallpaperRgba(url).then((decoded) => {
+			if (!decoded || this.destroyed || this.wasm !== wasm || this.handle !== handle) return;
+			const setWallpaper = wasm.vibe_native_win_set_wallpaper_rgba;
+			if (typeof setWallpaper !== 'function') return;
+			const len = decoded.rgba.byteLength;
+			if (len === 0) return;
+			const ptr = wasm.vibe_alloc(len);
+			if (!ptr) return;
+			try {
+				new Uint8Array(wasm.memory.buffer, ptr, len).set(decoded.rgba);
+				setWallpaper(handle, ptr, decoded.width, decoded.height);
+				if (this.running) this.paintFrame(false);
+			} catch {
+				// Ignore wallpaper upload failures if WASM memory was torn down.
+			} finally {
+				try {
+					wasm.vibe_free(ptr, len);
+				} catch {
+					// Ignore free errors if WASM instance was torn down.
+				}
+			}
+		});
+	}
+
+	private updateCursorScale(): void {
+		const canvas = this.canvas;
+		if (!canvas || this.width <= 0 || this.height <= 0) return;
+		const rect = typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect() : null;
+		if (!rect || rect.width <= 0 || rect.height <= 0) {
+			this.cursor.setScale(1);
+			return;
+		}
+		const fit = typeof canvas.closest === 'function' && canvas.closest('.vibebox-stretch') ? 'fill' : 'contain';
+		const painted = computePaintedVideoRect(rect, this.width, this.height, fit);
+		const scale = Math.min(painted.width / this.width, painted.height / this.height);
+		this.cursor.setScale(Math.max(1, Number.isFinite(scale) && scale > 0 ? scale : 1));
+	}
+
+	private syncWasmCursor(): void {
+		const wasm = this.wasm;
+		if (!wasm || !this.handle || typeof wasm.vibe_native_win_cursor_name !== 'function') return;
+		const raw = wasm.vibe_native_win_cursor_name(this.handle);
+		const CURSOR_CODES = ['arrow', 'ibeam', 'hand', 'sizewe', 'sizens', 'sizenwse', 'sizenesw', 'wait'] as const;
+		let name: string | null = null;
+		if (typeof raw === 'string') {
+			name = raw;
+		} else if (typeof raw === 'number' && raw >= 0 && raw < CURSOR_CODES.length) {
+			name = CURSOR_CODES[raw];
+		} else if (typeof raw === 'number' && raw >= 16 && wasm.memory) {
+			const buf = new Uint8Array(wasm.memory.buffer);
+			if (raw < buf.byteLength) {
+				let len = 0;
+				if (typeof wasm.vibe_native_win_cursor_name_len === 'function') {
+					len = Math.max(0, Math.min(64, wasm.vibe_native_win_cursor_name_len(this.handle) | 0));
+				} else {
+					const maxLen = Math.min(64, buf.byteLength - raw);
+					while (len < maxLen && buf[raw + len] !== 0) len++;
+				}
+				if (len > 0) {
+					name = new TextDecoder().decode(buf.subarray(raw, raw + len));
+				}
+			}
+		}
+		const shape = mapNativeCursorName(name);
+		if (shape !== this.lastCursorShape) {
+			this.lastCursorShape = shape;
+			this.cursor.shape(this.cursorEraSet, shape, false);
+		}
+	}
+
+	private resetCursor(): void {
+		this.lastCursorShape = null;
+		const el = this.canvas;
+		if (!el || !el.style || typeof el.style.removeProperty !== 'function') return;
+		el.style.removeProperty('cursor');
+		if (typeof el.closest === 'function') {
+			el.closest<HTMLElement>('.vibebox-screen')?.style.removeProperty('cursor');
+			el.closest<HTMLElement>('.vibebox-viewport')?.style.removeProperty('cursor');
+			el.closest<HTMLElement>('.vibebox-runtime-central')?.style.removeProperty('cursor');
+		}
 	}
 
 	private attachDisplay(container: HTMLElement): void {
@@ -279,6 +537,9 @@ export class VibeNativeWinSession implements VmSession {
 		canvas.height = this.height;
 		this.canvas = canvas;
 		this.ctx = canvas.getContext('2d', { alpha: false });
+		this.lastCursorShape = 'arrow';
+		this.updateCursorScale();
+		this.cursor.shape(this.cursorEraSet, 'arrow', false);
 		const text = container.querySelector<HTMLElement>('.vibebox-text-screen');
 		if (text) text.hidden = true;
 		if (container.tabIndex < 0) container.tabIndex = 0;
@@ -359,6 +620,7 @@ export class VibeNativeWinSession implements VmSession {
 			if (this.wasm.vibe_native_win_mouse(this.handle, Math.round(p.x), Math.round(p.y), nextButtons) !== 0) {
 				this.paintFrame(false);
 			}
+			this.syncWasmCursor();
 		};
 		const onMove = (ev: PointerEvent): void => {
 			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
@@ -420,7 +682,14 @@ export class VibeNativeWinSession implements VmSession {
 		canvas.addEventListener('wheel', onWheel, { passive: false });
 		canvas.addEventListener('contextmenu', onContext);
 
+		let ro: ResizeObserver | null = null;
+		if (typeof ResizeObserver !== 'undefined') {
+			ro = new ResizeObserver(() => this.updateCursorScale());
+			ro.observe(canvas);
+		}
+
 		this.cleanup.push(() => {
+			ro?.disconnect();
 			window.removeEventListener('keydown', keydown, true);
 			window.removeEventListener('keyup', keyup, true);
 			window.removeEventListener('blur', onBlur);
@@ -434,6 +703,7 @@ export class VibeNativeWinSession implements VmSession {
 	}
 
 	private detachDisplay(): void {
+		this.resetCursor();
 		for (const fn of this.cleanup.splice(0)) fn();
 	}
 
@@ -444,6 +714,7 @@ export class VibeNativeWinSession implements VmSession {
 			cancelAnimationFrame(this.rafId);
 			this.rafId = 0;
 		}
+		this.resetCursor();
 		vibeBoxStore.setState(this.vmId, 'powered-off');
 		this.callbacks.onStopped?.();
 	}
@@ -478,13 +749,17 @@ export class VibeNativeWinSession implements VmSession {
 		this.keyTracker.releaseAll();
 		if (!this.wasm || !this.handle) return;
 		try {
+			const editionId = nativeWinEditionIdForVm(this.config);
 			this.wasm.vibe_native_win_destroy(this.handle);
-			this.handle = this.wasm.vibe_native_win_create(nativeWinEditionIdForVm(this.config), this.width, this.height);
+			this.handle = this.wasm.vibe_native_win_create(editionId, this.width, this.height);
 			this.startedAt = Date.now();
 			this.lastTickMs = performance.now();
 			this.fpsWindowStart = this.lastTickMs;
 			this.fpsWindowTicks = 0;
-			if (this.handle) this.paintFrame(true);
+			if (this.handle) {
+				this.paintFrame(true);
+				this.uploadRealWallpaper(editionId);
+			}
 		} catch {
 			this.handle = 0;
 		}
@@ -605,10 +880,7 @@ export class VibeNativeWinSession implements VmSession {
 	setVisible(_visible: boolean): void {}
 
 	setScale(_mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {
-		const canvas = this.canvas;
-		if (!canvas) return;
-		const rect = canvas.getBoundingClientRect();
-		computePaintedVideoRect(rect, this.width, this.height, 'contain');
+		this.updateCursorScale();
 	}
 
 	requestGuestResize(width: number, height: number): void {

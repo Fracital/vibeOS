@@ -142,6 +142,7 @@ export const structureCss=`
 :where(.vgtk-theme .g-box) {min-width:0;min-height:0;box-sizing:border-box}
 :where(.vgtk-theme .g-entry,.vgtk-theme .g-combobox) {min-width:0;max-width:100%;box-sizing:border-box}
 :where(.vgtk-theme .g-notebook,.vgtk-theme .g-notebook > .g-header,.vgtk-theme .g-notebook > .g-stack) {min-width:0;min-height:0;box-sizing:border-box}
+:where(.vgtk-theme .g-notebook.frame) {border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.2)))}
 :where(.vgtk-theme .g-notebook > .g-header,.vgtk-theme .g-notebook > .g-header > .g-tabs) {overflow:hidden;min-width:0;min-height:0}
 :where(.vgtk-theme .g-notebook > .g-header > .g-tabs > .g-tab) {box-sizing:content-box;overflow:hidden}
 :where(.vgtk-theme .g-notebook > .g-header > .g-tabs > .g-tab > .g-label) {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

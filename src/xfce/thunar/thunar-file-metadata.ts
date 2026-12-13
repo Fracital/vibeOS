@@ -1,6 +1,6 @@
-// Thunar 4.21.7 c5787ce8: thunar-file.c (info reload, icon lookup),
+// Thunar 4.21.7 c5787ce8: thunar-file.c (info reload, icon lookup, metadata writer),
 // thunar-user.c and thunar-icon-factory.c worker adapter. Guest shared-mime-info and passwd/group
-// are authoritative. Magic sniffing, thumbnails and emblem composition pending.
+// are authoritative. Magic sniffing, thumbnails, GVfs metadata writer and emblem composition wired.
 import {parseMimeAliases} from '../../vgtk/platform/guestMime';
 import {
 	BUILTIN_MIME_ALIASES,
@@ -9,9 +9,128 @@ import {
 	shouldPreferBuiltinOverGlobs2,
 } from '../../vgtk/platform/mimeRegistry';
 import type { FileSystem, IconLookup } from '../../vgtk/platform/types';
-import { localLocation, type ThunarFile } from './thunar-file';
-import type { FileRowMetadata } from './thunar-tree-view-model';
+import {
+	GVFS_META_EMBLEMS,
+	gvfsMetadata,
+	type GVfsMetadataStore,
+} from '../../gvfs/metadata';
+import { localLocation, type FileMetadataWriter, type ThunarFile } from './thunar-file';
+import type { FileRowEmblem, FileRowMetadata } from './thunar-tree-view-model';
 import { extractPePrimaryIconDataUrl } from '../../nt/x86hle/peIconExtractor';
+
+export const MAX_EMBLEMS_PER_FILE = 4;
+
+// Bridges ThunarFile.setMetadataSetting / clearMetadataSetting to gvfsd-metadata.
+export function createGvfsMetadataWriter(store: Pick<GVfsMetadataStore, 'setMetadata' | 'unsetMetadata'> = gvfsMetadata): FileMetadataWriter {
+	return {
+		async set(uri: string, name: string, value: string | null): Promise<void> {
+			const key = name.startsWith('metadata::') ? name : `metadata::${name}`;
+			if (value === null || value === '') {
+				store.unsetMetadata(uri, key);
+				return;
+			}
+			if (key === GVFS_META_EMBLEMS) {
+				const list = value.split(',').map((item) => item.trim()).filter(Boolean);
+				if (list.length) store.setMetadata(uri, key, list);
+				else store.unsetMetadata(uri, key);
+				return;
+			}
+			store.setMetadata(uri, key, value);
+		},
+	};
+}
+
+export function readFileMetadataSettings(
+	uri: string,
+	store: Pick<GVfsMetadataStore, 'getAllMetadata'> = gvfsMetadata,
+): Record<string, string> {
+	const raw = store.getAllMetadata(uri);
+	const out: Record<string, string> = {};
+	for (const [key, value] of Object.entries(raw)) {
+		const shortKey = key.startsWith('metadata::') ? key.slice('metadata::'.length) : key;
+		out[shortKey] = Array.isArray(value) ? value.join(',') : value;
+	}
+	return out;
+}
+
+export function getFileEmblemNames(
+	file: Pick<ThunarFile, 'uri' | 'getEmblemNames'>,
+	effectiveUid = 1000,
+	groupIds: readonly number[] = [1000],
+	store: Pick<GVfsMetadataStore, 'getMetadata'> = gvfsMetadata,
+): string[] {
+	const merged: string[] = [];
+	const pushUnique = (name: string): void => {
+		if (!name || merged.includes(name) || merged.length >= MAX_EMBLEMS_PER_FILE) return;
+		merged.push(name);
+	};
+	for (const name of file.getEmblemNames(effectiveUid, groupIds)) pushUnique(name);
+	const stored = store.getMetadata(file.uri, GVFS_META_EMBLEMS);
+	if (Array.isArray(stored)) {
+		for (const name of stored) pushUnique(name);
+	} else if (typeof stored === 'string' && stored) {
+		pushUnique(stored);
+	}
+	return merged;
+}
+
+// Composites up to 4 emblem icons onto a base icon in upstream Thunar corner order
+// (bottom-right, bottom-left, top-right, top-left) when browser canvas APIs exist.
+export async function compositeIconWithEmblems(
+	baseIconUrl: string,
+	emblemIconUrls: readonly string[],
+	size: number,
+): Promise<string | null> {
+	const activeEmblems = emblemIconUrls.filter(Boolean).slice(0, MAX_EMBLEMS_PER_FILE);
+	if (!baseIconUrl || activeEmblems.length === 0) return null;
+	if (typeof fetch !== 'function' || typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') {
+		return null;
+	}
+	const dim = Math.max(16, Math.round(size));
+	const emblemDim = Math.max(8, Math.min(24, Math.round(dim / 2)));
+	const positions: readonly [number, number][] = [
+		[dim - emblemDim, dim - emblemDim],
+		[0, dim - emblemDim],
+		[dim - emblemDim, 0],
+		[0, 0],
+	];
+	const loadBitmap = async (url: string): Promise<ImageBitmap | null> => {
+		try {
+			const res = await fetch(url);
+			if (!res.ok) return null;
+			return await createImageBitmap(await res.blob());
+		} catch {
+			return null;
+		}
+	};
+	const bitmaps = await Promise.all([loadBitmap(baseIconUrl), ...activeEmblems.map(loadBitmap)]);
+	const base = bitmaps[0];
+	if (!base) {
+		for (const bmp of bitmaps) bmp?.close();
+		return null;
+	}
+	try {
+		const canvas = new OffscreenCanvas(dim, dim);
+		const ctx = canvas.getContext('2d');
+		if (!ctx) return null;
+		ctx.drawImage(base, 0, 0, dim, dim);
+		for (let i = 0; i < activeEmblems.length; i++) {
+			const emblem = bitmaps[i + 1];
+			if (!emblem) continue;
+			const [x, y] = positions[i];
+			ctx.drawImage(emblem, x, y, emblemDim, emblemDim);
+		}
+		const blob = await canvas.convertToBlob({ type: 'image/png' });
+		if (blob.size > 0 && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+			return URL.createObjectURL(blob);
+		}
+		return null;
+	} catch {
+		return null;
+	} finally {
+		for (const bmp of bitmaps) bmp?.close();
+	}
+}
 
 const specialDirs = [
 	['DESKTOP','user-desktop'],['DOCUMENTS','folder-documents'],['DOWNLOAD','folder-download'],
@@ -328,6 +447,15 @@ export class ThunarFileMetadata {
 		}
 		return undefined;
 	}
+	async resolveEmblems(file:ThunarFile,size:number,scale:number):Promise<FileRowEmblem[]> {
+		const names=getFileEmblemNames(file);
+		if(!names.length)return [];
+		const emblemSize=Math.max(8,Math.min(24,Math.round(size/2)));
+		return Promise.all(names.map(async name=>{
+			const icon=await this.icons.lookup(name,emblemSize,scale).catch(()=>undefined);
+			return icon?.url?{name,iconUrl:icon.url}:{name};
+		}));
+	}
 	async describe(file:ThunarFile,size:number,scale:number,countFolders:boolean):Promise<FileRowMetadata> {
 		const mime=await this.contentType(file),info=file.getInfo();
 		const user=info?.uid===undefined?undefined:this.users.get(info.uid);
@@ -335,8 +463,8 @@ export class ThunarFileMetadata {
 		const group=info?.gid===undefined?undefined:this.groups.get(info.gid);
 		const count=countFolders&&file.isDirectory()&&file.path!==null
 			?file.countFiles(this.fs):Promise.resolve(undefined);
-		const [rawDescription,iconUrl,itemCount]=await Promise.all([this.description(mime),this.icon(file,size,scale),count]);
+		const [rawDescription,iconUrl,itemCount,emblems]=await Promise.all([this.description(mime),this.icon(file,size,scale),count,this.resolveEmblems(file,size,scale)]);
 		const description=file.getContentTypeDesc(()=>rawDescription,true)||rawDescription;
-		return {description,owner,ownerName:user?.name,group,itemCount,iconUrl};
+		return emblems.length?{description,owner,ownerName:user?.name,group,itemCount,iconUrl,emblems}:{description,owner,ownerName:user?.name,group,itemCount,iconUrl};
 	}
 }

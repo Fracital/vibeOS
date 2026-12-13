@@ -21,8 +21,10 @@ enum Shell {
 
 struct ViewWin {
 	shell: Shell,
+	title: String,
 	title_label: Option<gtk::Label>,
 	picture: gtk::Picture,
+	cursor_era: Option<&'static str>,
 	x: f32,
 	y: f32,
 	w: f32,
@@ -40,6 +42,8 @@ struct Ui {
 	views: HashMap<String, ViewWin>,
 	/// win.open arrived before the view: title, centered, resizable
 	pending: HashMap<String, (String, bool)>,
+	/// Known Windows cursor eras keyed by lowercased VM display name from vm.start.
+	vm_eras: HashMap<String, Option<&'static str>>,
 	focused: Option<String>,
 }
 
@@ -58,7 +62,87 @@ pub fn install(app: AppHandle, gtk_app: gtk::Application, theme: crate::theme::T
 	if let Some(d) = gdk::Display::default() {
 		crate::theme::apply_gtk_theme(&d, &theme);
 	}
-	UI.with(|u| *u.borrow_mut() = Some(Ui { app, gtk_app, views: HashMap::new(), pending: HashMap::new(), focused: None }));
+	UI.with(|u| {
+		*u.borrow_mut() = Some(Ui {
+			app,
+			gtk_app,
+			views: HashMap::new(),
+			pending: HashMap::new(),
+			vm_eras: HashMap::new(),
+			focused: None,
+		})
+	});
+}
+
+fn is_vm_runtime_title(title: &str) -> bool {
+	title.contains("[Running]")
+		|| title.contains("[Paused]")
+		|| title.contains("[Starting]")
+		|| title.contains("[Powered Off]")
+}
+
+fn resolve_view_cursor_era(title: &str, vm_eras: &HashMap<String, Option<&'static str>>) -> Option<&'static str> {
+	if !is_vm_runtime_title(title) {
+		return None;
+	}
+	let lower = title.to_ascii_lowercase();
+	for (vm_name, era) in vm_eras {
+		if !vm_name.is_empty() && lower.contains(vm_name) {
+			return *era;
+		}
+	}
+	crate::win_cursors::cursor_era_for_preset(title)
+}
+
+fn apply_view_cursor(v: &ViewWin, raw_name: &str) {
+	if let Some(era) = v.cursor_era {
+		let scale = crate::win_cursors::cursor_scale_for_widget(&v.picture);
+		v.picture.set_cursor(crate::win_cursors::cursor_for(era, raw_name, scale).as_ref());
+	} else {
+		let css = normalize_host_cursor(raw_name);
+		v.picture.set_cursor_from_name(Some(css));
+	}
+}
+
+/// Registers the Windows cursor era for a started VM and immediately applies the authentic cursor
+/// on its GTK4 Picture if the VM window is already open. Must be called on the GTK main thread.
+pub fn set_vm_cursor_era(vm_name: &str, era: Option<&'static str>) {
+	let key = vm_name.trim().to_ascii_lowercase();
+	with_ui(|ui| {
+		if !key.is_empty() {
+			ui.vm_eras.insert(key.clone(), era);
+		}
+		for v in ui.views.values_mut() {
+			if is_vm_runtime_title(&v.title) {
+				let lower = v.title.to_ascii_lowercase();
+				if (!key.is_empty() && lower.contains(&key)) || v.cursor_era.is_none() {
+					v.cursor_era = era.or_else(|| crate::win_cursors::cursor_era_for_preset(&v.title));
+					if v.cursor_era.is_some() {
+						apply_view_cursor(v, "arrow");
+					}
+				}
+			}
+		}
+	});
+}
+
+/// Updates the active Windows cursor shape on the matching VM window directly from the guest
+/// thread. Must be called on the GTK main thread.
+pub fn set_vm_cursor(vm_name: &str, era: Option<&'static str>, raw_name: &str) {
+	let key = vm_name.trim().to_ascii_lowercase();
+	with_ui(|ui| {
+		for v in ui.views.values_mut() {
+			if is_vm_runtime_title(&v.title) {
+				let lower = v.title.to_ascii_lowercase();
+				if !key.is_empty() && lower.contains(&key) {
+					if v.cursor_era.is_none() {
+						v.cursor_era = era.or_else(|| crate::win_cursors::cursor_era_for_preset(&v.title));
+					}
+					apply_view_cursor(v, raw_name);
+				}
+			}
+		}
+	});
 }
 
 /// An app event, on the GTK thread.
@@ -69,10 +153,9 @@ pub fn event(ev: AppEvent) {
 		AppEvent::ViewClose { id } => close_view(&id),
 		AppEvent::Frame { view } => present(&view),
 		AppEvent::Cursor(name) => {
-			let css = normalize_host_cursor(&name);
 			with_ui(|ui| {
 				for v in ui.views.values() {
-					v.picture.set_cursor_from_name(Some(css));
+					apply_view_cursor(v, &name);
 				}
 			});
 		}
@@ -112,24 +195,42 @@ pub fn host(name: &str, a: &super::json::Json) {
 		"win.open" => {
 			let title = a.get("title").and_then(|v| v.as_str()).unwrap_or("vibeBox").to_string();
 			let center = a.get("center").and_then(|v| v.as_bool()).unwrap_or(false);
-			with_ui(|ui| match ui.views.get(&id) {
-				Some(ViewWin { shell: Shell::Window(w), title_label, .. }) => {
-					w.set_title(Some(&title));
-					if let Some(lbl) = title_label {
-						lbl.set_text(&title);
+			with_ui(|ui| {
+				let era = resolve_view_cursor_era(&title, &ui.vm_eras);
+				match ui.views.get_mut(&id) {
+					Some(v) => {
+						v.title = title.clone();
+						if era.is_some() {
+							v.cursor_era = era;
+							apply_view_cursor(v, "arrow");
+						}
+						if let Shell::Window(w) = &v.shell {
+							w.set_title(Some(&title));
+						}
+						if let Some(lbl) = &v.title_label {
+							lbl.set_text(&title);
+						}
 					}
-				}
-				_ => {
-					ui.pending.insert(id.clone(), (title, center));
+					_ => {
+						ui.pending.insert(id.clone(), (title, center));
+					}
 				}
 			});
 		}
 		"win.title" => {
 			let t = a.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
 			with_ui(|ui| {
-				if let Some(ViewWin { shell: Shell::Window(w), title_label, .. }) = ui.views.get(&id) {
-					w.set_title(Some(&t));
-					if let Some(lbl) = title_label {
+				let era = resolve_view_cursor_era(&t, &ui.vm_eras);
+				if let Some(v) = ui.views.get_mut(&id) {
+					v.title = t.clone();
+					if era.is_some() && v.cursor_era != era {
+						v.cursor_era = era;
+						apply_view_cursor(v, "arrow");
+					}
+					if let Shell::Window(w) = &v.shell {
+						w.set_title(Some(&t));
+					}
+					if let Some(lbl) = &v.title_label {
 						lbl.set_text(&t);
 					}
 				}
@@ -359,7 +460,7 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			return;
 		}
 		let picture = new_picture();
-		let (shell, title_label) = if id.starts_with("popup-") {
+		let (shell, title, title_label, cursor_era) = if id.starts_with("popup-") {
 			// the window whose slot holds the popup's corner, else the focused one
 			let parent = ui
 				.views
@@ -382,7 +483,7 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			pop.set_pointing_to(Some(&gdk::Rectangle::new((x - px) as i32, (y - py) as i32 - 1, w.ceil() as i32, 1)));
 			pop.popup();
 			wire_keys(&pop, &ui.app);
-			(Shell::Popup(pop), None)
+			(Shell::Popup(pop), String::new(), None, None)
 		} else {
 			let win_w = w.ceil() as i32;
 			let win_h = h.ceil() as i32 + 28;
@@ -390,6 +491,11 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			win.add_css_class("vb-window");
 			picture.add_css_class("vb-content");
 			let (title, _center) = ui.pending.remove(id).unwrap_or_else(|| ("vibeBox".into(), false));
+			let cursor_era = resolve_view_cursor_era(&title, &ui.vm_eras);
+			if let Some(era) = cursor_era {
+				let scale = crate::win_cursors::cursor_scale_for_widget(&picture);
+				picture.set_cursor(crate::win_cursors::cursor_for(era, "arrow", scale).as_ref());
+			}
 			win.set_title(Some(&title));
 			let (header, title_label) = crate::theme::build_headerbar(&title);
 			win.set_titlebar(Some(&header));
@@ -459,10 +565,10 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			}
 			crate::theme::center_window_on_monitor(&win, win_w, win_h);
 			win.present();
-			(Shell::Window(win), Some(title_label))
+			(Shell::Window(win), title, Some(title_label), cursor_era)
 		};
 		wire_input(id, &picture, &ui.app);
-		ui.views.insert(id.to_string(), ViewWin { shell, title_label, picture, x, y, w, h, press: None, frame_seq: 0, pending_resize_until: None });
+		ui.views.insert(id.to_string(), ViewWin { shell, title, title_label, picture, cursor_era, x, y, w, h, press: None, frame_seq: 0, pending_resize_until: None });
 	});
 	present(id);
 }

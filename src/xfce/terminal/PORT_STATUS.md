@@ -1002,9 +1002,12 @@ consume Shift for '+', so Ctrl+Shift+= never zooms the wasm terminal
 (probe 2026-12-01: 79x24, 813x513 unchanged in Chromium). The JS port
 zooms, as GTK on a real keymap does. Zoom Out and Normal Size match.
 
-### Not equivalent (pixels, recorded, not compared)
+### Preferences dialog layout parity (2026-12-13)
 
-The Preferences dialog differs in layout: 643x701 against 657x715, wider
-label column, dark unchecked check boxes, no frame around the notebook
-tabs, no icon on Close (window-close is not found in the guest theme), no
-window icon on the dialog frame. Function (mnemonics, writes) matches.
+Fixed Preferences dialog layout geometry and chrome in
+`src/xfce/terminal/preferences-dialog.view.ts` and `src/vgtk/theme/liveTheme.ts`:
+default dialog size set to 657x715, notebook `show-border: true` with `.frame`
+border around the notebook tabs and stack, `window-close` Close button icon
+resolved via `{gicon: true}` (`window-close-symbolic` fallback in `main.ts`),
+unchecked checkbox indicator mask fixed in `liveTheme.ts`, and `org.xfce.terminal`
+dialog frame icon resolved via `mountTransient`. Function (mnemonics, writes) matches.

@@ -18,6 +18,8 @@
 //! `--png PATH` writes the screen. Options are listed in USAGE.
 
 mod chunkdisk;
+#[allow(dead_code)]
+mod desktop_parity_suite;
 mod devtools;
 mod engine;
 mod hot_rust;
@@ -28,10 +30,14 @@ mod native_win_engine;
 mod native_win_fx;
 #[allow(dead_code)]
 mod net_backend;
+#[allow(dead_code)]
+mod parity_crawler;
 mod pe_rsrc_loader;
 mod profile;
 mod resnap;
 mod snapcache;
+#[allow(dead_code)]
+mod system_dialogs_render;
 mod theme;
 #[allow(dead_code)]
 mod tray_flyouts_render;
@@ -39,6 +45,7 @@ mod ui;
 mod ui_capture;
 mod vbui;
 mod vext;
+mod win_cursors;
 mod win_exact_metrics;
 mod window;
 

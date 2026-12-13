@@ -26,7 +26,7 @@ fn machine() -> Option<Machine> {
 	let mut vds = Vec::new();
 	brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut vds).unwrap();
 	let disk = Disk::new(Box::new(MemSource(std::fs::read(&img).unwrap())), 0, false);
-	Some(Machine::restore(&vds, MachineConfig { disks: vec![(0, disk)] }).unwrap())
+	Some(Machine::restore(&vds, MachineConfig { disks: vec![(0, disk)], ..Default::default() }).unwrap())
 }
 
 fn ack(d: &Display) {

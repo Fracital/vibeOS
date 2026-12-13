@@ -28,6 +28,27 @@ const AERO_ARROW: CursorBitmap = { url: '/vibedos-boot/cursor-aero-arrow.png', w
 // Chromium refuses cursor images above 128 CSS px
 const CSS_CURSOR_MAX = 128;
 
+// Authentic Windows cursor drop shadows (SPI_SETCURSORSHADOW, introduced in Windows 2000).
+// Win 3.1 / 95 / 98 / ME / NT 4.0 ('nt4') never drew cursor shadows.
+const SHADOW_ERAS = new Set(['win2k', 'xp', 'win7', 'win81', 'win10', 'win11']);
+
+export function eraUsesCursorShadow(era: string | null): boolean {
+	if (!era) return false;
+	return SHADOW_ERAS.has(era.trim().toLowerCase());
+}
+
+export function hasBakedCursorShadow(rgba: Uint8ClampedArray | Uint8Array): boolean {
+	let softDark = 0;
+	for (let i = 0; i + 3 < rgba.length; i += 4) {
+		const a = rgba[i + 3];
+		if (a >= 8 && a <= 200 && rgba[i] < 64 && rgba[i + 1] < 64 && rgba[i + 2] < 64) {
+			softDark++;
+			if (softDark >= 4) return true;
+		}
+	}
+	return false;
+}
+
 const sets = new Map<string, Promise<Record<string, CursorEntry> | null>>();
 
 function loadSet(set: string): Promise<Record<string, CursorEntry> | null> {
@@ -73,6 +94,7 @@ function hashCursorRgba(rgba: Uint8Array): number {
 
 export class RustCursor {
 	private current: CursorBitmap | null = null;
+	private era: string | null = null;
 	private hidden = false;
 	private known = false;
 	private guestDrawsCursor = false;
@@ -91,11 +113,13 @@ export class RustCursor {
 		target: () => HTMLElement | null,
 		windows: boolean,
 		aero: boolean,
-		guestDrawsCursor = false
+		guestDrawsCursor = false,
+		era?: string | null
 	) {
 		this.target = target;
 		this.guestDrawsCursor = Boolean(guestDrawsCursor);
 		this.fallback = windows ? (aero ? AERO_ARROW : CLASSIC_ARROW) : null;
+		this.era = era ? era.trim().toLowerCase() : windows ? (aero ? 'win7' : 'xp') : null;
 	}
 
 	setGuestDrawsCursor(active: boolean): void {
@@ -124,6 +148,7 @@ export class RustCursor {
 
 	shape(set: string, name: string | null, hidden: boolean): void {
 		const seq = ++this.seq;
+		this.era = set.trim().toLowerCase() || null;
 		this.hidden = hidden;
 		if (!name) {
 			// an application's own cursor the host has no image for: the era arrow stays
@@ -201,8 +226,11 @@ export class RustCursor {
 			this.setElementCursor(el, 'default');
 			return;
 		}
+		// Never shrink the Windows cursor below 1:1 native size when the VM viewport is smaller
+		// than the guest resolution (a shrunk cursor looks tiny and broken compared to real VMs).
+		const minNativeScale = Math.max(1, this.scale);
 		const effScale = Math.min(
-			this.scale,
+			minNativeScale,
 			CSS_CURSOR_MAX / Math.max(1, bmp.width),
 			CSS_CURSOR_MAX / Math.max(1, bmp.height)
 		);
@@ -210,7 +238,9 @@ export class RustCursor {
 		const h = Math.max(1, Math.min(CSS_CURSOR_MAX, Math.round(bmp.height * effScale)));
 		const hx = Math.max(0, Math.min(w - 1, Math.round(bmp.hotX * effScale)));
 		const hy = Math.max(0, Math.min(h - 1, Math.round(bmp.hotY * effScale)));
-		const key = `${w}x${h}|${hx},${hy}|${bmp.url}`;
+		const wantsShadow = eraUsesCursorShadow(this.era);
+		const shadowKey = wantsShadow ? (this.era ?? '') : '';
+		const key = `${w}x${h}|${hx},${hy}|${shadowKey}|${bmp.url}`;
 		const hit = this.css.get(key);
 		if (hit !== undefined) {
 			this.setElementCursor(el, hit ?? 'default');
@@ -242,6 +272,25 @@ export class RustCursor {
 					cx.imageSmoothingQuality = 'high';
 				}
 				cx.drawImage(img, 0, 0, w, h);
+				if (wantsShadow) {
+					let alreadyShadowed = false;
+					try {
+						const data = cx.getImageData(0, 0, w, h).data;
+						alreadyShadowed = hasBakedCursorShadow(data);
+					} catch {
+						alreadyShadowed = false;
+					}
+					if (!alreadyShadowed) {
+						cx.clearRect(0, 0, w, h);
+						cx.save();
+						cx.shadowColor = 'rgba(0, 0, 0, 0.30)';
+						cx.shadowOffsetX = 2 * effScale;
+						cx.shadowOffsetY = 3 * effScale;
+						cx.shadowBlur = 2 * effScale;
+						cx.drawImage(img, 0, 0, w, h);
+						cx.restore();
+					}
+				}
 				value = `url("${c.toDataURL('image/png')}") ${hx} ${hy}, default`;
 			}
 			if (this.css.size > 64) this.css.clear();

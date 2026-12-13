@@ -565,17 +565,29 @@ impl<'a> PeResourceTable<'a> {
                 break;
             }
             let w = if grp[o] == 0 { 256 } else { grp[o] as i32 };
-            let raw_bpp = u16_le(grp, o + 6).unwrap_or(0) as i32;
-            let bpp = if raw_bpp == 0 && w >= 48 { 32 } else { raw_bpp };
             let icon_id = u16_le(grp, o + 12).unwrap_or(0);
-            // Score: prefer size closest to preferred_size and 32bpp RGBA; cap overshoot penalty
-            // so high-res 256x256 PNG frames always beat tiny 16x16 fallbacks.
+            let mut bpp = u16_le(grp, o + 6).unwrap_or(0) as i32;
+            if bpp == 0 {
+                if let Some(icon_raw) =
+                    self.extract_raw(&ResourceKey::Id(RT_ICON), &ResourceKey::Id(icon_id as u32))
+                {
+                    if icon_raw.len() >= 8 && &icon_raw[..8] == b"\x89PNG\r\n\x1a\n" {
+                        bpp = 32;
+                    } else if icon_raw.len() >= 16 {
+                        bpp = u16_le(icon_raw, 14).unwrap_or(0) as i32;
+                    }
+                } else if w >= 48 {
+                    bpp = 32;
+                }
+            }
+            // Score: strongly prefer 32bpp RGBA and size closest to preferred_size; cap overshoot
+            // penalty so high-res 32bpp/PNG frames always beat tiny 16x16 or 4bpp fallbacks.
             let size_penalty = if w >= preferred_size as i32 {
                 (w - preferred_size as i32).min(64)
             } else {
                 (preferred_size as i32 - w) * 6
             };
-            let score = bpp * 8 - size_penalty;
+            let score = bpp * 16 - size_penalty;
             if best.is_none_or(|(bs, _)| score > bs) {
                 best = Some((score, icon_id));
             }
@@ -759,6 +771,19 @@ pub struct WindowsAssetPack {
     pub tray_chevron_light: Option<RgbaSprite>,
     pub tray_chevron_dark: Option<RgbaSprite>,
     pub icon_search: Option<RgbaSprite>,
+    pub icon_run: Option<RgbaSprite>,
+    pub icon_help: Option<RgbaSprite>,
+    pub icon_favorites: Option<RgbaSprite>,
+    pub icon_libraries: Option<RgbaSprite>,
+    pub icon_documents: Option<RgbaSprite>,
+    pub icon_pictures: Option<RgbaSprite>,
+    pub icon_music: Option<RgbaSprite>,
+    pub icon_videos: Option<RgbaSprite>,
+    pub icon_downloads: Option<RgbaSprite>,
+    pub icon_desktop_folder: Option<RgbaSprite>,
+    pub icon_homegroup: Option<RgbaSprite>,
+    pub icon_ethernet_tray: Option<RgbaSprite>,
+    pub cursor_arrow: Option<RgbaSprite>,
     pub icon_task_view: Option<RgbaSprite>,
     // Windows 7 Aero Glass real extracted sprites
     pub aero_start_orb_normal: Option<RgbaSprite>,
@@ -828,14 +853,38 @@ pub fn rsrc_cache_dir(edition: WindowsEdition) -> PathBuf {
     home.join(".cache").join("vibebox").join("rsrc").join(edition_slug(edition))
 }
 
-/// Extracts `RT_GROUP_ICON` specs at 48x48 (preferring 48x48 / 32bpp RGBA / embedded PNG)
-/// from a single PE resource file (`imageres.dll`, `imageres.dll.mun`, `shell32.dll`, etc.)
-/// into `cache_dir` when any target PNG is missing.
-fn extract_icon_specs_from_pe(cache_dir: &Path, pe_path: &Path, specs: &[(&str, &[u32])]) {
+/// Returns `true` when `path` is missing or (if `min_dim > 0`) its decoded PNG is smaller than
+/// `min_dim` on either axis.
+fn needs_icon_extract(path: &Path, min_dim: u32) -> bool {
+    if !path.is_file() {
+        return true;
+    }
+    if min_dim == 0 {
+        return false;
+    }
+    match RgbaSprite::load_file(path) {
+        Some(sp) => sp.width < min_dim || sp.height < min_dim,
+        None => true,
+    }
+}
+
+/// Extracts `RT_GROUP_ICON` specs at `preferred_size` (preferring 32bpp RGBA / embedded PNG)
+/// from a single PE resource file (`imageres.dll`, `shell32.dll`, `pnidui.dll`, `SndVolSSO.dll`,
+/// etc.) into `cache_dir` when any target PNG is missing (or smaller than `min_cached_dim`).
+fn extract_icon_specs_from_pe_sized(
+    cache_dir: &Path,
+    pe_path: &Path,
+    specs: &[(&str, &[u32])],
+    preferred_size: u32,
+    min_cached_dim: u32,
+) {
     if !pe_path.is_file() {
         return;
     }
-    if !specs.iter().any(|(png_name, _)| !cache_dir.join(png_name).exists()) {
+    if !specs
+        .iter()
+        .any(|(png_name, _)| needs_icon_extract(&cache_dir.join(png_name), min_cached_dim))
+    {
         return;
     }
     let Ok(bytes) = fs::read(pe_path) else {
@@ -846,16 +895,25 @@ fn extract_icon_specs_from_pe(cache_dir: &Path, pe_path: &Path, specs: &[(&str, 
     };
     for &(png_name, group_ids) in specs {
         let out_path = cache_dir.join(png_name);
-        if out_path.exists() {
+        if !needs_icon_extract(&out_path, min_cached_dim) {
             continue;
         }
+        let existing_w = RgbaSprite::load_file(&out_path).map(|s| s.width).unwrap_or(0);
         for &gid in group_ids {
-            if let Some(sprite) = table.extract_icon_group(&ResourceKey::Id(gid), 48) {
-                let _ = sprite.save_png(&out_path);
+            if let Some(sprite) = table.extract_icon_group(&ResourceKey::Id(gid), preferred_size) {
+                if sprite.width >= existing_w {
+                    let _ = sprite.save_png(&out_path);
+                }
                 break;
             }
         }
     }
+}
+
+/// Extracts `RT_GROUP_ICON` specs at 48x48 (preferring 48x48 / 32bpp RGBA / embedded PNG)
+/// from a single PE resource file into `cache_dir` when any target PNG is missing.
+fn extract_icon_specs_from_pe(cache_dir: &Path, pe_path: &Path, specs: &[(&str, &[u32])]) {
+    extract_icon_specs_from_pe_sized(cache_dir, pe_path, specs, 48, 0);
 }
 
 /// Extracts cached icon/bitmap sprites from any real Windows PE binaries placed in
@@ -880,6 +938,17 @@ fn extract_pe_cache_if_present(cache_dir: &Path, edition: WindowsEdition) {
         ("control-panel.png", &[27]),
         ("recycle-bin-empty.png", &[55]),
         ("recycle-bin-full.png", &[54]),
+        ("run.png", &[100]),
+        ("help.png", &[99]),
+        ("favorites.png", &[1024]),
+        ("libraries.png", &[1023]),
+        ("documents.png", &[112]),
+        ("pictures.png", &[113]),
+        ("music.png", &[108]),
+        ("videos.png", &[189]),
+        ("downloads.png", &[184]),
+        ("desktop-folder.png", &[183]),
+        ("homegroup.png", &[1013]),
     ];
     const SHELL32_SPECS: &[(&str, &[u32])] = &[
         ("hard-disk.png", &[9]),
@@ -891,8 +960,21 @@ fn extract_pe_cache_if_present(cache_dir: &Path, edition: WindowsEdition) {
         ("control-panel.png", &[137, 22]),
         ("recycle-bin-empty.png", &[32]),
         ("recycle-bin-full.png", &[33]),
+        ("run.png", &[25, 160]),
+        ("search.png", &[23, 323]),
+        ("help.png", &[24, 324]),
+        ("favorites.png", &[44, 322]),
+        ("documents.png", &[235]),
+        ("pictures.png", &[236]),
+        ("music.png", &[237]),
+        ("videos.png", &[238]),
+        ("desktop-folder.png", &[35]),
     ];
     const SHELL32_XP_USER_FOLDER: &[(&str, &[u32])] = &[("user-folder.png", &[235])];
+    const PNIDUI_SPECS: &[(&str, &[u32])] = &[("ethernet-tray.png", &[3048])];
+    const NETSHELL_SPECS: &[(&str, &[u32])] = &[("ethernet-tray.png", &[190, 193])];
+    const SNDVOLSSO_SPECS: &[(&str, &[u32])] = &[("volume-tray.png", &[124, 123, 100])];
+    const SNDVOL32_SPECS: &[(&str, &[u32])] = &[("volume-tray.png", &[304, 300])];
 
     for imageres_name in ["imageres.dll.mun", "imageres.dll"] {
         extract_icon_specs_from_pe(cache_dir, &pe_dir.join(imageres_name), IMAGERES_SPECS);
@@ -904,6 +986,15 @@ fn extract_pe_cache_if_present(cache_dir: &Path, edition: WindowsEdition) {
             extract_icon_specs_from_pe(cache_dir, &p, SHELL32_XP_USER_FOLDER);
         }
     }
+    // Extract authentic Ethernet and speaker tray icons at 32x32 32bpp RGBA.
+    for pnidui_name in ["pnidui.dll.mun", "pnidui.dll"] {
+        extract_icon_specs_from_pe_sized(cache_dir, &pe_dir.join(pnidui_name), PNIDUI_SPECS, 32, 0);
+    }
+    extract_icon_specs_from_pe_sized(cache_dir, &pe_dir.join("netshell.dll"), NETSHELL_SPECS, 32, 0);
+    for snd_name in ["SndVolSSO.dll.mun", "SndVolSSO.dll"] {
+        extract_icon_specs_from_pe_sized(cache_dir, &pe_dir.join(snd_name), SNDVOLSSO_SPECS, 32, 32);
+    }
+    extract_icon_specs_from_pe_sized(cache_dir, &pe_dir.join("sndvol32.exe"), SNDVOL32_SPECS, 32, 32);
 
     let taskmgr_id = if matches!(edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
         30651
@@ -916,14 +1007,16 @@ fn extract_pe_cache_if_present(cache_dir: &Path, edition: WindowsEdition) {
             continue;
         };
         let lower = fname.to_ascii_lowercase();
-        let out_spec: Option<(&str, Vec<ResourceKey>)> = match lower.as_str() {
+        let out_spec: Option<(&str, Vec<ResourceKey>, u32)> = match lower.as_str() {
             "cmd.exe" | "cmd.exe.mun" => Some((
                 "cmd.png",
                 vec![ResourceKey::Name("IDI_APPICON".into()), ResourceKey::Id(1)],
+                0,
             )),
             "notepad.exe" | "notepad.exe.mun" => Some((
                 "notepad.png",
                 vec![ResourceKey::Id(2), ResourceKey::Id(1)],
+                0,
             )),
             "explorer.exe" | "explorer.exe.mun" => Some((
                 "explorer.png",
@@ -933,21 +1026,26 @@ fn extract_pe_cache_if_present(cache_dir: &Path, edition: WindowsEdition) {
                     ResourceKey::Id(101),
                     ResourceKey::Id(252),
                 ],
+                0,
             )),
             "taskmgr.exe" | "taskmgr.exe.mun" => Some((
                 "taskmgr.png",
                 vec![ResourceKey::Id(taskmgr_id), ResourceKey::Id(107)],
+                32,
             )),
             _ => None,
         };
-        if let Some((png_name, keys)) = out_spec {
+        if let Some((png_name, keys, min_dim)) = out_spec {
             let out_path = cache_dir.join(png_name);
-            if !out_path.exists() {
+            if needs_icon_extract(&out_path, min_dim) {
+                let existing_w = RgbaSprite::load_file(&out_path).map(|s| s.width).unwrap_or(0);
                 if let Ok(bytes) = fs::read(&path) {
                     if let Ok(table) = PeResourceTable::parse(&bytes) {
                         for key in &keys {
                             if let Some(sprite) = table.extract_icon_group(key, 48) {
-                                let _ = sprite.save_png(&out_path);
+                                if sprite.width >= existing_w {
+                                    let _ = sprite.save_png(&out_path);
+                                }
                                 break;
                             }
                         }
@@ -1101,7 +1199,7 @@ impl WindowsAssetPack {
         pack.icon_mspaint = load_from_any(&["mspaint.png", "paint-32.png"]).or_else(|| {
             real_root.as_ref().and_then(|r| RgbaSprite::load_file(&r.join("winxp").join("mspaint.png")))
         });
-        pack.icon_taskmgr = load_from_any(&["taskmgr.png", "taskmgr-32.png"])
+        pack.icon_taskmgr = load_from_any(&["taskmgr.png", "taskmgr-32.png", "taskmgr-16.png"])
             .or_else(|| pack.icon_control_panel.clone());
         pack.icon_browser = load_from_any(&["browser.png", "iexplore-32.png"])
             .or_else(|| pack.icon_network.clone());
@@ -1115,6 +1213,7 @@ impl WindowsAssetPack {
         // `imageres.dll(.mun)` / `shell32.dll(.mun)`, and only using 16x16 PNGs as last resort.
         let fallback_pe_editions: &[WindowsEdition] = match edition {
             WindowsEdition::Win11 => &[WindowsEdition::Win10, WindowsEdition::Win7],
+            WindowsEdition::Win10 => &[WindowsEdition::Win7],
             WindowsEdition::Win8 | WindowsEdition::Win81 => &[WindowsEdition::Win7],
             _ => &[],
         };
@@ -1164,6 +1263,26 @@ impl WindowsAssetPack {
         .or_else(|| pack.icon_hard_disk.clone());
         pack.icon_user_folder = load_from_any(&["user-folder.png", "my-documents-32.png"])
             .or_else(|| pack.icon_folder.clone());
+
+        // Authentic shell, Start Menu, and Explorer sidebar icons extracted from shell32.dll /
+        // imageres.dll, with classic public/icons/windows-real/<slug>/ fallbacks for 95/98/ME/NT4/2000.
+        pack.icon_run = load_drive_icon(&["run.png", "run-32.png"], Some("run-16.png"));
+        pack.icon_help = load_drive_icon(&["help.png", "help-32.png"], Some("help-16.png"));
+        pack.icon_favorites = load_drive_icon(&["favorites.png", "favorites-32.png"], None);
+        pack.icon_libraries = load_drive_icon(&["libraries.png", "libraries-32.png"], None);
+        pack.icon_documents = load_drive_icon(
+            &["documents.png", "my-documents-32.png", "documents-menu-32.png", "document-32.png"],
+            Some("documents-menu-16.png"),
+        );
+        pack.icon_pictures = load_drive_icon(&["pictures.png", "pictures-32.png"], None);
+        pack.icon_music = load_drive_icon(&["music.png", "music-32.png"], None);
+        pack.icon_videos = load_drive_icon(&["videos.png", "videos-32.png"], None);
+        pack.icon_downloads = load_drive_icon(&["downloads.png", "downloads-32.png"], None);
+        pack.icon_desktop_folder = load_drive_icon(
+            &["desktop-folder.png", "desktop-32.png"],
+            Some("desktop-16.png"),
+        );
+        pack.icon_homegroup = load_drive_icon(&["homegroup.png"], None);
 
         // Win 3.1 Program Manager icons
         pack.icon_file_manager = load_from_any(&["file-manager.png"]).or_else(|| pack.icon_explorer.clone());
@@ -1239,13 +1358,47 @@ impl WindowsAssetPack {
         }
 
         // Real Windows tray icons (never Tango/XFCE fallbacks)
-        pack.tray_volume = load_from_any(&["volume-tray.png", "volume-16.png"]);
+        pack.tray_volume = load_from_any(&["volume-tray.png", "volume-32.png", "volume-16.png"]);
         pack.tray_wifi = load_from_any(&["wifi-tray.png"]).or_else(|| pack.icon_network.clone());
+        pack.icon_ethernet_tray = load_drive_icon(&["ethernet-tray.png"], None);
         pack.tray_security = None;
         pack.tray_chevron_light = load_common("tray-chevron-light.png");
         pack.tray_chevron_dark = load_common("tray-chevron-dark.png");
-        pack.icon_search = load_common("search.png");
+        pack.icon_search = load_drive_icon(&["search.png", "search-32.png"], Some("search-16.png"))
+            .or_else(|| load_common("search.png"));
         pack.icon_task_view = load_common("task-view.png");
+
+        // Real per-version Windows arrow cursor from public/vibedos-boot/cursors-<era>/
+        if let Some(ref pub_dir) = public_dir {
+            let boot_dir = pub_dir.join("vibedos-boot");
+            let (cursor_dir, names): (&str, &[&str]) = match edition {
+                WindowsEdition::Win31
+                | WindowsEdition::Win95
+                | WindowsEdition::Win98
+                | WindowsEdition::WinMe
+                | WindowsEdition::WinNt4 => ("cursors-nt4", &["arrow.png"]),
+                WindowsEdition::Win2000 => ("cursors-win2k", &["arrow.png"]),
+                WindowsEdition::WinXp => ("cursors-xp", &["arrow.png"]),
+                WindowsEdition::WinVista | WindowsEdition::Win7 => {
+                    ("cursors-win7", &["aero_arrow.png", "arrow.png"])
+                }
+                WindowsEdition::Win8 | WindowsEdition::Win81 => {
+                    ("cursors-win81", &["aero_arrow.png", "arrow.png"])
+                }
+                WindowsEdition::Win10 => ("cursors-win10", &["aero_arrow.png", "arrow.png"]),
+                WindowsEdition::Win11 => ("cursors-win11", &["aero_arrow.png", "arrow.png"]),
+            };
+            let dir = boot_dir.join(cursor_dir);
+            for &name in names {
+                let p = dir.join(name);
+                if p.is_file() {
+                    if let Some(sp) = RgbaSprite::load_file(&p) {
+                        pack.cursor_arrow = Some(sp);
+                        break;
+                    }
+                }
+            }
+        }
 
         // Windows 7 Aero Glass real sprites: prefer direct PE/msstyles extraction from
         // `~/.cache/vibebox/rsrc/win7/`, falling back to pre-extracted `public/icons/windows-real/win7-aero/`.
@@ -1946,6 +2099,76 @@ mod tests {
                     "{ed:?} {name} icon should be 48x48 from PE resources"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn extracts_authentic_xp_and_win7_shell_tray_and_cursor_assets() {
+        let xp = WindowsAssetPack::load(WindowsEdition::WinXp);
+        let win7 = WindowsAssetPack::load(WindowsEdition::Win7);
+
+        // Windows XP: Run, Search, Help, Favorites, user folders, Task Manager, tray, cursor
+        let xp_run = xp.icon_run.as_ref().expect("WinXp should populate icon_run");
+        let xp_cmd = xp.icon_cmd.as_ref().expect("WinXp should populate icon_cmd");
+        let xp_fav = xp.icon_favorites.as_ref().expect("WinXp should populate icon_favorites");
+        let xp_folder = xp.icon_folder.as_ref().expect("WinXp should populate icon_folder");
+        let xp_taskmgr = xp.icon_taskmgr.as_ref().expect("WinXp should populate icon_taskmgr");
+        let xp_cursor = xp.cursor_arrow.as_ref().expect("WinXp should populate cursor_arrow");
+        assert!(xp.icon_search.is_some(), "WinXp should populate icon_search");
+        assert!(xp.icon_help.is_some(), "WinXp should populate icon_help");
+        assert!(xp.icon_documents.is_some(), "WinXp should populate icon_documents");
+        assert!(xp.icon_pictures.is_some(), "WinXp should populate icon_pictures");
+        assert!(xp.icon_music.is_some(), "WinXp should populate icon_music");
+        assert!(xp.icon_videos.is_some(), "WinXp should populate icon_videos");
+        assert!(xp.icon_desktop_folder.is_some(), "WinXp should populate icon_desktop_folder");
+        assert!(xp.icon_ethernet_tray.is_some(), "WinXp should populate icon_ethernet_tray");
+        let xp_vol = xp.tray_volume.as_ref().expect("WinXp should populate tray_volume");
+        assert!(xp_vol.width >= 32, "WinXp tray_volume should be >= 32px, got {}x{}", xp_vol.width, xp_vol.height);
+        assert!(xp_run.width >= 32 && xp_fav.width >= 32 && xp_taskmgr.width >= 32);
+        assert!(xp_cursor.width >= 16 && xp_cursor.height >= 16);
+        assert_ne!(xp_run.pixels, xp_cmd.pixels, "WinXp icon_run must not reuse icon_cmd");
+        assert_ne!(xp_fav.pixels, xp_folder.pixels, "WinXp icon_favorites must not reuse icon_folder");
+
+        // Windows 7: Run, Favorites, Libraries, all user folders, HomeGroup, Task Manager, tray, cursor
+        let w7_run = win7.icon_run.as_ref().expect("Win7 should populate icon_run");
+        let w7_cmd = win7.icon_cmd.as_ref().expect("Win7 should populate icon_cmd");
+        let w7_fav = win7.icon_favorites.as_ref().expect("Win7 should populate icon_favorites");
+        let w7_lib = win7.icon_libraries.as_ref().expect("Win7 should populate icon_libraries");
+        let w7_folder = win7.icon_folder.as_ref().expect("Win7 should populate icon_folder");
+        let w7_taskmgr = win7.icon_taskmgr.as_ref().expect("Win7 should populate icon_taskmgr");
+        let w7_cursor = win7.cursor_arrow.as_ref().expect("Win7 should populate cursor_arrow");
+        assert!(win7.icon_search.is_some(), "Win7 should populate icon_search");
+        assert!(win7.icon_help.is_some(), "Win7 should populate icon_help");
+        assert!(win7.icon_documents.is_some(), "Win7 should populate icon_documents");
+        assert!(win7.icon_pictures.is_some(), "Win7 should populate icon_pictures");
+        assert!(win7.icon_music.is_some(), "Win7 should populate icon_music");
+        assert!(win7.icon_videos.is_some(), "Win7 should populate icon_videos");
+        assert!(win7.icon_downloads.is_some(), "Win7 should populate icon_downloads");
+        assert!(win7.icon_desktop_folder.is_some(), "Win7 should populate icon_desktop_folder");
+        assert!(win7.icon_homegroup.is_some(), "Win7 should populate icon_homegroup");
+        let w7_eth = win7.icon_ethernet_tray.as_ref().expect("Win7 should populate icon_ethernet_tray");
+        let w7_vol = win7.tray_volume.as_ref().expect("Win7 should populate tray_volume");
+        assert!(w7_eth.width >= 32, "Win7 icon_ethernet_tray should be >= 32px, got {}x{}", w7_eth.width, w7_eth.height);
+        assert!(w7_vol.width >= 32, "Win7 tray_volume should be >= 32px, got {}x{}", w7_vol.width, w7_vol.height);
+        assert_eq!((w7_taskmgr.width, w7_taskmgr.height), (48, 48), "Win7 icon_taskmgr should be 48x48 32bpp");
+        assert!(w7_cursor.width >= 16 && w7_cursor.height >= 16);
+        assert_ne!(w7_run.pixels, w7_cmd.pixels, "Win7 icon_run must not reuse icon_cmd");
+        assert_ne!(w7_fav.pixels, w7_folder.pixels, "Win7 icon_favorites must not reuse icon_folder");
+        assert_ne!(w7_lib.pixels, w7_folder.pixels, "Win7 icon_libraries must not reuse icon_folder");
+        assert_ne!(w7_fav.pixels, w7_lib.pixels, "Win7 icon_favorites and icon_libraries must be distinct");
+
+        // Classic editions: fallback-load run, taskmgr, and cursor_arrow from repo assets
+        for ed in [
+            WindowsEdition::Win95,
+            WindowsEdition::Win98,
+            WindowsEdition::WinMe,
+            WindowsEdition::WinNt4,
+            WindowsEdition::Win2000,
+        ] {
+            let p = WindowsAssetPack::load(ed);
+            assert!(p.icon_run.is_some(), "{ed:?} should load classic icon_run");
+            assert!(p.icon_taskmgr.is_some(), "{ed:?} should load classic icon_taskmgr");
+            assert!(p.cursor_arrow.is_some(), "{ed:?} should load classic cursor_arrow");
         }
     }
 }

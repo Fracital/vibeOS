@@ -59,7 +59,7 @@ import { connectedVmIds } from './network';
 import { powerOffVmRuntime, saveVmStateAndClose, sendVmAcpiShutdown } from './runtime';
 import { runningSessions } from './session';
 import { openVmSettings } from './settings';
-import { openNewVmWizard, vbIconEl, vbIconHtml, vbIconUrl, vbStateIconFile, vbVmIconEl } from './wizard';
+import { openNewVmWizard, vbIconEl, vbIconHtml, vbIconUrl, vbOsIconFile, vbStateIconFile } from './wizard';
 import {
 	VBOX_WINDOW_ICON,
 	ChildDialogTracker,
@@ -1964,7 +1964,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 						const iconSpan = document.createElement('span');
 						iconSpan.className = 'vibebox-vm-icon';
-						iconSpan.appendChild(vbVmIconEl(vm, 32));
+						iconSpan.appendChild(vbIconEl(vbOsIconFile(vm.osFamily, vm.id), 32));
 
 						const meta = document.createElement('div');
 						meta.className = 'vibebox-vm-meta';
@@ -2762,7 +2762,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				const left = document.createElement('div');
 				left.className = 'vibebox-vm-header-left';
-				const osIc = vbVmIconEl(vm, 28);
+				const osIc = vbIconEl(vbOsIconFile(vm.osFamily, vm.id), 28);
 				const title = document.createElement('div');
 				title.className = 'vibebox-vm-header-title';
 				title.textContent = cleanVmDisplayName(vm.name);

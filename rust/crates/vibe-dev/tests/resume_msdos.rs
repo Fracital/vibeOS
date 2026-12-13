@@ -24,7 +24,7 @@ fn msdos_dir() {
 	let mut vds = Vec::new();
 	brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut vds).unwrap();
 	let disk = Disk::new(Box::new(MemSource(std::fs::read(&img).unwrap())), 0, false);
-	let mut m = Machine::restore(&vds, MachineConfig { disks: vec![(0, disk)] }).unwrap();
+	let mut m = Machine::restore(&vds, MachineConfig { disks: vec![(0, disk)], ..Default::default() }).unwrap();
 	m.run_instructions(1_000_000);
 	for sc in [0x20u8, 0x17, 0x13, 0x1C] {
 		m.key(sc);

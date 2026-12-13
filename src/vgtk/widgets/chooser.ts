@@ -6,10 +6,8 @@
 // File information that GTK reads through GFile (existence, type) comes
 // from FileChooserHost.queryInfo when the owner supplies it, otherwise from
 // the worker listing of the parent folder (requestFolder/setDirectory).
-// Not ported: the places sidebar, recent and search modes, the path bar,
-// location-entry completion, "~" expansion, multiple selection, previews,
-// extra widgets, shortcut folders, gtk_file_filter_add_custom and the
-// FILENAME/URI filter flags.
+// Not ported: recent and search modes, location-entry completion, "~"
+// expansion, gtk_file_filter_add_custom and the FILENAME/URI filter flags.
 import type { FontFamily, GuestFileEntry } from '../platform/choosers';
 import { guestPath, guessMimeTypeFromName } from '../platform/choosers';
 import { GObject } from '../object';
@@ -162,6 +160,7 @@ class FilterList {
 
 export class GtkFileChooserButton extends GtkButton {
 	private readonly filterList=new FilterList();
+	private readonly shortcutFolders:string[]=[];
 	private readonly iconWidget:GtkImage;
 	private readonly captionLabel:GtkLabel;
 	private readonly arrowEl:HTMLSpanElement;
@@ -198,12 +197,28 @@ export class GtkFileChooserButton extends GtkButton {
 		list.current=filter;this.notify('filter');
 	}
 	getFilter():GtkFileFilter|null{return this.filterList.current;}
-	// the dialog GtkFileChooserButton opens shares its filters: the dialog
-	// lists them in its combo and a filter chosen there becomes the
-	// button's filter
+	// gtk_file_chooser_add_shortcut_folder / remove_shortcut_folder / list_shortcut_folders
+	addShortcutFolder(folder:string):boolean{
+		const normalized=normalizeShortcutFolder(folder);
+		if(!normalized||this.shortcutFolders.includes(normalized))return false;
+		this.shortcutFolders.push(normalized);
+		return true;
+	}
+	removeShortcutFolder(folder:string):boolean{
+		const normalized=normalizeShortcutFolder(folder);
+		if(!normalized)return false;
+		const index=this.shortcutFolders.indexOf(normalized);
+		if(index<0)return false;
+		this.shortcutFolders.splice(index,1);
+		return true;
+	}
+	listShortcutFolders():string[]{return [...this.shortcutFolders];}
+	// the dialog GtkFileChooserButton opens shares its filters and shortcuts:
+	// the dialog lists them and a filter chosen there becomes the button's filter
 	attachDialog(dialog:GtkFileChooserDialog):void{
 		for(const filter of this.filterList.filters)dialog.addFilter(filter);
 		dialog.setFilter(this.filterList.current);
+		for(const folder of this.shortcutFolders)dialog.addShortcutFolder(folder);
 		dialog.connect('notify::filter',()=>this.setFilter(dialog.getFilter()));
 	}
 	private updateFile():void{
@@ -247,6 +262,12 @@ export interface FileChooserHost {
 interface Probe {path:string;resolve:(entries:readonly GuestFileEntry[])=>void;reject:(error:Error)=>void}
 const basename=(path:string)=>path==='/'?'/':path.split('/').filter(Boolean).pop()??'/';
 const dirname=(path:string)=>guestPath(path+'/..');
+function normalizeShortcutFolder(folder:string):string|null{
+	if(typeof folder!=='string')return null;
+	const trimmed=folder.trim();
+	if(!trimmed||!trimmed.startsWith('/'))return null;
+	return guestPath(trimmed);
+}
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
 function formatFilterDisplayName(rawName:string):string{
 	const trimmed=rawName.trim()||'Untitled filter';
@@ -980,6 +1001,7 @@ const SYMBOLIC_SVG:Readonly<Record<string,string>>={
 	pictures:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="3.5" width="12" height="9.5" rx="1.2"/><circle cx="8" cy="8.2" r="2.2"/><path d="M5.5 3.5l1-1.5h3l1 1.5"/></svg>',
 	videos:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="3" width="12" height="10" rx="1"/><path d="M4.5 3v10M11.5 3v10M2 6h2.5M11.5 6H14M2 10h2.5M11.5 10H14"/></svg>',
 	drive:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="2" width="11" height="12" rx="1.2"/><circle cx="8" cy="7" r="2.4"/><path d="M5 11.8h6" stroke-linecap="round"/></svg>',
+	folder:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.5h5.3A1.2 1.2 0 0 1 14 5.7v6.6a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 12.3V4.2z"/></svg>',
 	folderNew:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.5h5.3A1.2 1.2 0 0 1 14 5.7v6.6a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 12.3V4.2z"/><path d="M8 7v4M6 9h4" stroke-linecap="round"/></svg>',
 	chevLeft:'<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5"/></svg>',
 	chevRight:'<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>',
@@ -1107,6 +1129,7 @@ export class GtkFileChooserDialog extends GtkDialog {
 	private readonly pathBar:GtkBox;
 	private readonly sidebar:GtkBox;
 	private readonly placeRows:Array<{label:string;path:string;element:HTMLElement}>=[];
+	private readonly shortcutFolders:string[]=[];
 	private readonly paned:GtkBox;
 	private readonly listing:GtkBox;
 	private readonly cancel:GtkButton;
@@ -1179,32 +1202,7 @@ export class GtkFileChooserDialog extends GtkDialog {
 		this.sidebar.addCssClass('g-filechooser-sidebar');
 		this.sidebar.element.setAttribute('role','listbox');
 		this.sidebar.element.setAttribute('aria-label','Places');
-		const appendPlace=(place:{label:string;path:string;sym:string})=>{
-			const item=doc.createElement('div');
-			item.className='g-filechooser-place';
-			item.setAttribute('role','option');
-			item.setAttribute('aria-selected','false');
-			item.tabIndex=0;
-			const icon=createSymbolicIcon(doc,place.sym);
-			const labelSpan=doc.createElement('span');
-			labelSpan.className='g-filechooser-row-name';
-			labelSpan.textContent=place.label;
-			item.append(icon,labelSpan);
-			const activate=()=>this.requestFolder(place.path);
-			item.addEventListener('click',activate);
-			item.addEventListener('keydown',ev=>{
-				const key=(ev as KeyboardEvent).key;
-				if(key==='Enter'||key===' '){ev.preventDefault();activate();}
-			});
-			this.placeRows.push({label:place.label,path:place.path,element:item});
-			this.sidebar.element.append(item);
-		};
-		for(const place of USER_PLACES)appendPlace(place);
-		const sep=doc.createElement('div');
-		sep.className='g-filechooser-places-sep';
-		sep.setAttribute('role','separator');
-		this.sidebar.element.append(sep);
-		for(const place of SYSTEM_PLACES)appendPlace(place);
+		this.renderSidebar();
 
 		const rightPane=new GtkBox({orientation:'vertical',spacing:0,visible:true});
 		rightPane.addCssClass('g-filechooser-right');
@@ -1525,13 +1523,84 @@ export class GtkFileChooserDialog extends GtkDialog {
 			element.setAttribute('aria-selected',active?'true':'false');
 		}
 	}
-	private refreshPathBarAndPlaces():void{
+	// gtk_file_chooser_add_shortcut_folder
+	addShortcutFolder(folder:string):boolean{
+		const normalized=normalizeShortcutFolder(folder);
+		if(!normalized||this.shortcutFolders.includes(normalized))return false;
+		this.shortcutFolders.push(normalized);
+		this.renderSidebar();
+		return true;
+	}
+	// gtk_file_chooser_remove_shortcut_folder
+	removeShortcutFolder(folder:string):boolean{
+		const normalized=normalizeShortcutFolder(folder);
+		if(!normalized)return false;
+		const index=this.shortcutFolders.indexOf(normalized);
+		if(index<0)return false;
+		this.shortcutFolders.splice(index,1);
+		this.renderSidebar();
+		return true;
+	}
+	// gtk_file_chooser_list_shortcut_folders
+	listShortcutFolders():string[]{
+		return [...this.shortcutFolders];
+	}
+	private renderSidebar():void{
+		const doc=this.sidebar.element.ownerDocument;
+		this.sidebar.element.replaceChildren();
+		this.placeRows.length=0;
+		const appendPlace=(place:{label:string;path:string;sym:string;shortcut?:boolean})=>{
+			const item=doc.createElement('div');
+			item.className='g-filechooser-place'+(place.shortcut?' g-filechooser-shortcut':'');
+			item.setAttribute('role','option');
+			item.setAttribute('aria-selected','false');
+			item.tabIndex=0;
+			if(place.shortcut){
+				item.setAttribute('data-shortcut-folder',place.path);
+				item.title=place.path;
+			}
+			const icon=createSymbolicIcon(doc,place.sym);
+			const labelSpan=doc.createElement('span');
+			labelSpan.className='g-filechooser-row-name';
+			labelSpan.textContent=place.label;
+			item.append(icon,labelSpan);
+			const activate=()=>this.requestFolder(place.path);
+			item.addEventListener('click',activate);
+			item.addEventListener('keydown',ev=>{
+				const key=(ev as KeyboardEvent).key;
+				if(key==='Enter'||key===' '){ev.preventDefault();activate();}
+			});
+			this.placeRows.push({label:place.label,path:place.path,element:item});
+			this.sidebar.element.append(item);
+		};
+		const appendSeparator=()=>{
+			const sep=doc.createElement('div');
+			sep.className='g-filechooser-places-sep';
+			sep.setAttribute('role','separator');
+			this.sidebar.element.append(sep);
+		};
+		for(const place of USER_PLACES)appendPlace(place);
+		appendSeparator();
+		for(const place of SYSTEM_PLACES)appendPlace(place);
+		if(this.shortcutFolders.length>0){
+			appendSeparator();
+			for(const folderPath of this.shortcutFolders){
+				appendPlace({label:basename(folderPath),path:folderPath,sym:'folder',shortcut:true});
+			}
+		}
+		this.updatePlacesActive();
+	}
+	private updatePlacesActive():void{
 		const current=guestPath(this.folder);
 		for(const item of this.placeRows){
 			const active=item.label!=='Recent'&&guestPath(item.path)===current;
 			item.element.classList.toggle('active',active);
 			item.element.setAttribute('aria-selected',active?'true':'false');
 		}
+	}
+	private refreshPathBarAndPlaces():void{
+		const current=guestPath(this.folder);
+		this.updatePlacesActive();
 		const doc=this.pathBar.element.ownerDocument;
 		this.pathBar.element.replaceChildren();
 		const segments:Array<{label:string;path:string;sym?:string}>=[];

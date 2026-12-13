@@ -5,6 +5,8 @@
 //! with 2-pass backdrop blur, inner white glass bevel, and 1px dark outer
 //! border), Windows 10 (dark `#1F1F1F` Acrylic borderless flat flyout), and
 //! Windows 11 (rounded 8px floating Mica/Acrylic card with 12px taskbar gap):
+//! - Tray Icon Slot Renderer with era colors & hover/pressed pills (`render_tray_icon_slot_rgba32`)
+//! - Per-edition Tray Icon Right-Click Context Menus (`tray_icon_context_menu`)
 //! - Tray Overflow Drawer (`render_tray_overflow_flyout`)
 //! - Volume / Mixer Flyout (`render_volume_flyout`)
 //! - Network Flyout (`render_network_flyout`)
@@ -283,6 +285,457 @@ pub fn draw_tray_chevron_button(
 }
 
 // ============================================================================
+// 0. Exact Era Tray Icon Slot Renderer (Colors & Hover/Pressed Highlights)
+// ============================================================================
+
+/// Visual interaction state of a notification area (system tray) icon slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TraySlotState {
+    /// Resting state (pointer outside slot, flyout closed).
+    Normal,
+    /// Pointer hovering over the tray icon slot.
+    Hovered,
+    /// Slot pressed or associated flyout currently open.
+    Pressed,
+}
+
+/// Icon rendered inside a notification area (system tray) slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TraySlotIcon {
+    /// Master speaker/volume tray icon (`volume` in `0..=100`).
+    Volume { volume: u8, muted: bool },
+    /// Real Ethernet adapter tray icon.
+    Network { connected: bool },
+    /// Hidden icons overflow chevron (`^`).
+    HiddenIcons { open: bool },
+    /// Clock slot (renders only the era hover/pressed highlight; caller draws clock text).
+    Clock,
+    /// Generic 16x16 tray icon from [`TrayIconKind`].
+    Overflow(TrayIconKind),
+}
+
+/// Parameters for [`render_tray_icon_slot_rgba32`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TraySlotParams {
+    pub era: FlyoutEra,
+    pub icon: TraySlotIcon,
+    pub state: TraySlotState,
+    /// True when the taskbar surface is dark (relevant for Win10/Win11 contrast).
+    pub dark_taskbar: bool,
+}
+
+/// Renders a 1:1 era-authentic notification area tray icon slot into an RGBA32
+/// buffer, including its exact era hover/pressed highlight pill and crisp icon.
+///
+/// Era behavior:
+/// - `Classic` (Win 95/98/ME/NT4/2000): 16-color/256-color speaker
+///   (`#C0C0C0`/`#808080`/`#000000` with blue sound waves), teal/green
+///   (`#008080`/`#00FF00`) dual-monitor network icon, no hover box at rest or
+///   hover, classic sunken 3D bevel when pressed.
+/// - `WinXp` (Luna): vibrant blue-silver speaker and dual-monitor Ethernet
+///   (`#1B65C7`/`#52A5FF`/`#FFFFFF`) with subtle Luna hover glow pill.
+/// - `Win7` (Vista/7 Aero): pure-white `#FFFFFF` monochrome-glass speaker and
+///   Ethernet monitor+cable icon with 1px `#102030` drop shadow, frosted Aero
+///   glass hover pill (`rgba(255,255,255,0.22)` + 1px `rgba(255,255,255,0.45)`
+///   rim, 2px radius), and brighter pressed glass pill when the flyout is open.
+/// - `Win10` (Win 8/8.1/10): crisp `#FFFFFF` Fluent monochrome icons, flat
+///   translucent `rgba(255,255,255,0.12)` hover rect and `rgba(255,255,255,0.20)`
+///   pressed rect.
+/// - `Win11`: crisp Fluent monochrome icons inside a 4px-rounded translucent
+///   hover pill (`rgba(255,255,255,0.08)` dark / `rgba(0,0,0,0.05)` light).
+pub fn render_tray_icon_slot_rgba32(
+    buf: &mut [u8],
+    bw: usize,
+    bh: usize,
+    rect: FlyoutRect,
+    params: &TraySlotParams,
+) {
+    if rect.w <= 0 || rect.h <= 0 {
+        return;
+    }
+
+    // 1. Era-exact hover / pressed highlight background
+    draw_tray_slot_highlight(buf, bw, bh, rect, params.era, params.state, params.dark_taskbar);
+
+    // 2. Era-exact icon glyph centered in `rect`
+    let cx = rect.x + rect.w / 2;
+    let cy = rect.y + rect.h / 2;
+    let ix = cx - 8;
+    let iy = cy - 8;
+
+    match params.icon {
+        TraySlotIcon::Volume { volume, muted } => {
+            draw_era_tray_speaker_16(
+                buf,
+                bw,
+                bh,
+                ix,
+                iy,
+                params.era,
+                params.dark_taskbar,
+                volume.min(100),
+                muted,
+            );
+        }
+        TraySlotIcon::Network { connected } => {
+            draw_era_tray_network_16(
+                buf,
+                bw,
+                bh,
+                ix,
+                iy,
+                params.era,
+                params.dark_taskbar,
+                connected,
+            );
+        }
+        TraySlotIcon::HiddenIcons { open } => {
+            let inverted = open && params.era == FlyoutEra::Win11;
+            draw_tray_chevron_1px(buf, bw, bh, cx, cy, params.era, params.dark_taskbar, inverted);
+        }
+        TraySlotIcon::Clock => {
+            // Clock text is drawn by the taskbar renderer over this highlight slot.
+        }
+        TraySlotIcon::Overflow(kind) => {
+            draw_tray_icon_16(buf, bw, bh, ix, iy, kind);
+        }
+    }
+}
+
+fn draw_tray_slot_highlight(
+    buf: &mut [u8],
+    bw: usize,
+    bh: usize,
+    rect: FlyoutRect,
+    era: FlyoutEra,
+    state: TraySlotState,
+    dark_taskbar: bool,
+) {
+    if state == TraySlotState::Normal {
+        return;
+    }
+    match era {
+        FlyoutEra::Classic => {
+            // Classic Win 95/98/ME/NT4/2000: no hover box; sunken 3D bevel only when pressed.
+            if state == TraySlotState::Pressed {
+                draw_classic_bevel(buf, bw, bh, rect, false);
+            }
+        }
+        FlyoutEra::WinXp => {
+            let pill = FlyoutRect::new(
+                rect.x + 1,
+                rect.y + 2,
+                (rect.w - 2).max(1),
+                (rect.h - 4).max(1),
+            );
+            match state {
+                TraySlotState::Hovered => {
+                    fill_rounded_rect(buf, bw, bh, pill, 2, [0xFF, 0xFF, 0xFF, 0x3D]);
+                    fill_rect(
+                        buf,
+                        bw,
+                        bh,
+                        FlyoutRect::new(pill.x + 1, pill.y + 1, (pill.w - 2).max(0), 2),
+                        [0xFF, 0xFF, 0xFF, 0x30],
+                    );
+                    stroke_rounded_rect(buf, bw, bh, pill, 2, [0xB4, 0xE0, 0xFF, 0x8C]);
+                }
+                TraySlotState::Pressed => {
+                    fill_rounded_rect(buf, bw, bh, pill, 2, [0x0F, 0x4B, 0xA5, 0x60]);
+                    stroke_rounded_rect(buf, bw, bh, pill, 2, [0xA0, 0xD7, 0xFF, 0xA6]);
+                }
+                TraySlotState::Normal => {}
+            }
+        }
+        FlyoutEra::Win7 => {
+            let pill = FlyoutRect::new(
+                rect.x + 1,
+                rect.y + 2,
+                (rect.w - 2).max(1),
+                (rect.h - 4).max(1),
+            );
+            match state {
+                TraySlotState::Hovered => {
+                    // Frosted Aero glass hover pill: rgba(255,255,255,0.22) + 1px rgba(255,255,255,0.45) rim, 2px radius
+                    fill_rounded_rect(buf, bw, bh, pill, 2, [0xFF, 0xFF, 0xFF, 56]);
+                    stroke_rounded_rect(buf, bw, bh, pill, 2, [0xFF, 0xFF, 0xFF, 115]);
+                }
+                TraySlotState::Pressed => {
+                    // Brighter pressed Aero glass pill when flyout is open
+                    fill_rounded_rect(buf, bw, bh, pill, 2, [0xFF, 0xFF, 0xFF, 92]);
+                    fill_rect(
+                        buf,
+                        bw,
+                        bh,
+                        FlyoutRect::new(pill.x + 1, pill.y + 1, (pill.w - 2).max(0), (pill.h / 2).max(1)),
+                        [0xFF, 0xFF, 0xFF, 38],
+                    );
+                    stroke_rounded_rect(buf, bw, bh, pill, 2, [0xFF, 0xFF, 0xFF, 178]);
+                }
+                TraySlotState::Normal => {}
+            }
+        }
+        FlyoutEra::Win10 => {
+            // Flat translucent rect: rgba(255,255,255,0.12) hover, rgba(255,255,255,0.20) pressed
+            let col = if dark_taskbar {
+                match state {
+                    TraySlotState::Hovered => [0xFF, 0xFF, 0xFF, 31],
+                    TraySlotState::Pressed => [0xFF, 0xFF, 0xFF, 51],
+                    TraySlotState::Normal => [0, 0, 0, 0],
+                }
+            } else {
+                match state {
+                    TraySlotState::Hovered => [0x00, 0x00, 0x00, 20],
+                    TraySlotState::Pressed => [0x00, 0x00, 0x00, 36],
+                    TraySlotState::Normal => [0, 0, 0, 0],
+                }
+            };
+            fill_rect(buf, bw, bh, rect, col);
+        }
+        FlyoutEra::Win11 => {
+            // 4px-rounded translucent pill: rgba(255,255,255,0.08) dark / rgba(0,0,0,0.05) light on hover
+            let pill = FlyoutRect::new(
+                rect.x + 2,
+                rect.y + 4,
+                (rect.w - 4).max(1),
+                (rect.h - 8).max(1),
+            );
+            let col = if dark_taskbar {
+                match state {
+                    TraySlotState::Hovered => [0xFF, 0xFF, 0xFF, 20],
+                    TraySlotState::Pressed => [0xFF, 0xFF, 0xFF, 36],
+                    TraySlotState::Normal => [0, 0, 0, 0],
+                }
+            } else {
+                match state {
+                    TraySlotState::Hovered => [0x00, 0x00, 0x00, 13],
+                    TraySlotState::Pressed => [0x00, 0x00, 0x00, 23],
+                    TraySlotState::Normal => [0, 0, 0, 0],
+                }
+            };
+            fill_rounded_rect(buf, bw, bh, pill, 4, col);
+        }
+    }
+}
+
+/// Renders an era-authentic 16x16 taskbar tray speaker icon at `(x, y)`.
+#[allow(clippy::too_many_arguments)]
+fn draw_era_tray_speaker_16(
+    buf: &mut [u8],
+    bw: usize,
+    bh: usize,
+    x: i32,
+    y: i32,
+    era: FlyoutEra,
+    dark_taskbar: bool,
+    volume: u8,
+    muted: bool,
+) {
+    match era {
+        FlyoutEra::Classic => {
+            // Classic 16-color/256-color speaker: #C0C0C0 body, #808080 shade, #000000 outline, blue sound waves
+            let black = [0x00, 0x00, 0x00, 0xFF];
+            let silver = [0xC0, 0xC0, 0xC0, 0xFF];
+            let dark_gray = [0x80, 0x80, 0x80, 0xFF];
+            let wave_blue = [0x00, 0x00, 0xFF, 0xFF];
+
+            // Outer black outline for box + cone
+            fill_rect(buf, bw, bh, FlyoutRect::new(x, y + 4, 4, 8), black);
+            for col_i in 0..5 {
+                let top = (y + 4 - col_i).max(y + 1);
+                let bot = (y + 11 + col_i).min(y + 14);
+                fill_rect(buf, bw, bh, FlyoutRect::new(x + 4 + col_i, top, 1, bot - top + 1), black);
+            }
+            // Inner #C0C0C0 face + #808080 lower shading
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 1, y + 5, 3, 6), silver);
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 1, y + 9, 3, 2), dark_gray);
+            for col_i in 0..4 {
+                let top = (y + 5 - col_i).max(y + 2);
+                let bot = (y + 10 + col_i).min(y + 13);
+                fill_rect(buf, bw, bh, FlyoutRect::new(x + 4 + col_i, top, 1, bot - top + 1), silver);
+                fill_rect(buf, bw, bh, FlyoutRect::new(x + 4 + col_i, (bot - 1).max(top), 1, 2), dark_gray);
+            }
+
+            if muted || volume == 0 {
+                draw_red_mute_slash_badge(buf, bw, bh, x + 12, y + 11, 4.0);
+            } else {
+                fill_rect(buf, bw, bh, FlyoutRect::new(x + 11, y + 6, 1, 4), wave_blue);
+                if volume >= 33 {
+                    fill_rect(buf, bw, bh, FlyoutRect::new(x + 13, y + 4, 1, 8), wave_blue);
+                }
+                if volume >= 66 {
+                    fill_rect(buf, bw, bh, FlyoutRect::new(x + 15, y + 2, 1, 12), wave_blue);
+                }
+            }
+        }
+        FlyoutEra::WinXp => {
+            // XP Luna vibrant blue-silver speaker (#1B65C7 / #52A5FF / #FFFFFF)
+            let xp_blue = [0x1B, 0x65, 0xC7, 0xFF];
+            let xp_sky = [0x52, 0xA5, 0xFF, 0xFF];
+            let white = [0xFF, 0xFF, 0xFF, 0xFF];
+
+            draw_speaker_icon(buf, bw, bh, x, y, volume, muted, xp_blue, xp_sky);
+            // Specular highlight along upper cone
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 2, y + 6, 2, 2), white);
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 5, y + 4, 2, 2), xp_sky);
+            blend_pixel(buf, bw, bh, x + 6, y + 3, white);
+        }
+        FlyoutEra::Win7 => {
+            // Win Vista / Win 7 Aero: pure-white #FFFFFF monochrome-glass icon with 1px dark #102030 drop shadow
+            let shadow = [0x10, 0x20, 0x30, 0xC8];
+            let white = [0xFF, 0xFF, 0xFF, 0xFF];
+            draw_monochrome_speaker_16(buf, bw, bh, x, y + 1, volume, false, shadow);
+            draw_monochrome_speaker_16(buf, bw, bh, x, y, volume, muted, white);
+        }
+        FlyoutEra::Win10 | FlyoutEra::Win11 => {
+            // Fluent monochrome speaker (#FFFFFF on dark taskbar, #1A1A1A on light)
+            let fg = if dark_taskbar {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            } else {
+                [0x1A, 0x1A, 0x1A, 0xFF]
+            };
+            draw_monochrome_speaker_16(buf, bw, bh, x, y, volume, muted, fg);
+        }
+    }
+}
+
+fn draw_monochrome_speaker_16(
+    buf: &mut [u8],
+    bw: usize,
+    bh: usize,
+    x: i32,
+    y: i32,
+    volume: u8,
+    muted: bool,
+    fg: [u8; 4],
+) {
+    // Speaker box + cone
+    fill_rect(buf, bw, bh, FlyoutRect::new(x + 1, y + 5, 3, 6), fg);
+    for col_i in 0..5 {
+        let top = (y + 5 - col_i).max(y + 1);
+        let bot = (y + 10 + col_i).min(y + 14);
+        fill_rect(buf, bw, bh, FlyoutRect::new(x + 4 + col_i, top, 1, bot - top + 1), fg);
+    }
+    if muted || volume == 0 {
+        draw_red_mute_slash_badge(buf, bw, bh, x + 13, y + 11, 4.0);
+    } else {
+        if volume > 0 {
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 11, y + 6, 1, 4), fg);
+        }
+        if volume >= 33 {
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 13, y + 4, 1, 8), fg);
+        }
+        if volume >= 66 {
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 15, y + 2, 1, 12), fg);
+        }
+    }
+}
+
+/// Renders an era-authentic 16x16 taskbar tray Ethernet network icon at `(x, y)`.
+#[allow(clippy::too_many_arguments)]
+fn draw_era_tray_network_16(
+    buf: &mut [u8],
+    bw: usize,
+    bh: usize,
+    x: i32,
+    y: i32,
+    era: FlyoutEra,
+    dark_taskbar: bool,
+    connected: bool,
+) {
+    match era {
+        FlyoutEra::Classic => {
+            // Classic Win 95-2000 dual-monitor network icon (#008080 teal / #00FF00 active green)
+            let black = [0x00, 0x00, 0x00, 0xFF];
+            let silver = [0xC0, 0xC0, 0xC0, 0xFF];
+            let dark_gray = [0x80, 0x80, 0x80, 0xFF];
+            let teal = [0x00, 0x80, 0x80, 0xFF];
+            let active_green = [0x00, 0xFF, 0x00, 0xFF];
+
+            // Back-right monitor
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 6, y + 1, 9, 8), black);
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 7, y + 2, 7, 6), silver);
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 8, y + 3, 5, 4), teal);
+            // Front-left monitor
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 1, y + 6, 9, 8), black);
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 2, y + 7, 7, 6), silver);
+            fill_rect(
+                buf,
+                bw,
+                bh,
+                FlyoutRect::new(x + 3, y + 8, 5, 4),
+                if connected { active_green } else { dark_gray },
+            );
+            // Base stands
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 4, y + 14, 4, 1), black);
+            if !connected {
+                draw_red_mute_slash_badge(buf, bw, bh, x + 12, y + 12, 3.8);
+            }
+        }
+        FlyoutEra::WinXp => {
+            // XP Luna dual-monitor Ethernet (#1B65C7 / #52A5FF / #FFFFFF)
+            let xp_blue = [0x1B, 0x65, 0xC7, 0xFF];
+            let xp_sky = [0x52, 0xA5, 0xFF, 0xFF];
+            let white = [0xFF, 0xFF, 0xFF, 0xFF];
+
+            // Back monitor
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 6, y + 1, 9, 8), xp_blue);
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 7, y + 2, 7, 6), xp_sky);
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 8, y + 3, 2, 2), white);
+            // Front monitor
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 1, y + 6, 9, 8), xp_blue);
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 2, y + 7, 7, 6), xp_sky);
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 3, y + 8, 2, 2), white);
+            if connected {
+                fill_rect(buf, bw, bh, FlyoutRect::new(x + 6, y + 10, 2, 2), [0x4C, 0xE8, 0x66, 0xFF]);
+            } else {
+                draw_red_mute_slash_badge(buf, bw, bh, x + 12, y + 12, 3.8);
+            }
+        }
+        FlyoutEra::Win7 => {
+            // Win Vista / Win 7 Aero: crisp pure-white #FFFFFF Ethernet monitor+cable with 1px #102030 drop shadow
+            let shadow = [0x10, 0x20, 0x30, 0xC8];
+            let white = [0xFF, 0xFF, 0xFF, 0xFF];
+            draw_monochrome_ethernet_16(buf, bw, bh, x, y + 1, shadow);
+            draw_monochrome_ethernet_16(buf, bw, bh, x, y, white);
+            if !connected {
+                draw_red_mute_slash_badge(buf, bw, bh, x + 12, y + 12, 3.8);
+            }
+        }
+        FlyoutEra::Win10 | FlyoutEra::Win11 => {
+            let fg = if dark_taskbar {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            } else {
+                [0x1A, 0x1A, 0x1A, 0xFF]
+            };
+            draw_monochrome_ethernet_16(buf, bw, bh, x, y, fg);
+            if !connected {
+                draw_red_mute_slash_badge(buf, bw, bh, x + 12, y + 12, 3.8);
+            }
+        }
+    }
+}
+
+/// Draws a crisp 16x16 monochrome Ethernet monitor + RJ45 cable plug glyph.
+fn draw_monochrome_ethernet_16(
+    buf: &mut [u8],
+    bw: usize,
+    bh: usize,
+    x: i32,
+    y: i32,
+    fg: [u8; 4],
+) {
+    // Monitor bezel outline (11x9)
+    stroke_rect(buf, bw, bh, FlyoutRect::new(x + 1, y + 2, 11, 9), fg);
+    // Monitor stand neck + foot
+    fill_rect(buf, bw, bh, FlyoutRect::new(x + 5, y + 11, 3, 2), fg);
+    fill_rect(buf, bw, bh, FlyoutRect::new(x + 3, y + 13, 7, 1), fg);
+    // Ethernet cable + plug on right side
+    fill_rect(buf, bw, bh, FlyoutRect::new(x + 13, y + 4, 2, 5), fg);
+    fill_rect(buf, bw, bh, FlyoutRect::new(x + 14, y + 9, 1, 5), fg);
+}
+
+// ============================================================================
 // 1. Tray Overflow Drawer
 // ============================================================================
 
@@ -527,7 +980,7 @@ impl Default for VolumeFlyoutState {
             volume: 68,
             muted: false,
             peak_level: 0.42,
-            device_name: "Speakers (High Definition Audio Device)".to_string(),
+            device_name: "Speakers (vibeDOS High Definition Audio)".to_string(),
             light_theme: false,
             mixer_hovered: false,
         }
@@ -698,9 +1151,10 @@ pub fn render_volume_flyout(
                 [0x33, 0x99, 0xFF, 0xFF],
             );
 
-            // Vertical slider track + live green peak meter bar
+            // Crisp grooved vertical slider track + live green peak meter bar
             let track = FlyoutRect::new(fx + fw / 2 - 3, inner.y + 42, 6, 122);
             fill_rounded_rect(buf, bw, bh, track, 2, [0xE6, 0xEA, 0xEE, 0xFF]);
+            draw_classic_sunken_groove(buf, bw, bh, track);
             stroke_rounded_rect(buf, bw, bh, track, 2, [0xAC, 0xB4, 0xBC, 0xFF]);
 
             // Blue filled portion below thumb
@@ -741,16 +1195,23 @@ pub fn render_volume_flyout(
                 );
             }
 
-            // Tick marks on the right of the track
+            // 11 horizontal tick marks along the track
             for i in 0..=10 {
                 let ty = track.y + 4 + (i * (track.h - 8)) / 10;
-                let tw = if i == 0 || i == 5 || i == 10 { 4 } else { 2 };
+                let tw = if i == 0 || i == 5 || i == 10 { 5 } else { 3 };
                 fill_rect(
                     buf,
                     bw,
                     bh,
-                    FlyoutRect::new(track.right() + 6, ty, tw, 1),
-                    [0x9C, 0xA4, 0xAE, 0xFF],
+                    FlyoutRect::new(track.right() + 5, ty, tw, 1),
+                    [0x8E, 0x97, 0xA2, 0xFF],
+                );
+                fill_rect(
+                    buf,
+                    bw,
+                    bh,
+                    FlyoutRect::new(track.x - 5 - tw, ty, tw, 1),
+                    [0x8E, 0x97, 0xA2, 0xFF],
                 );
             }
 
@@ -778,7 +1239,7 @@ pub fn render_volume_flyout(
             );
             stroke_rounded_rect(buf, bw, bh, thumb, 3, [0x3C, 0x7F, 0xB1, 0xFF]);
 
-            // Mute icon button below slider
+            // Mute icon button below slider (with red slash badge when muted)
             let mute_btn = FlyoutRect::new(fx + fw / 2 - 14, inner.bottom() - 32, 28, 24);
             if state.muted {
                 fill_rounded_rect(buf, bw, bh, mute_btn, 3, [0xFB, 0xE6, 0xE6, 0xFF]);
@@ -875,7 +1336,7 @@ pub fn render_volume_flyout(
 
             // Output device header
             let device = if state.device_name.is_empty() {
-                "Speakers (High Definition Audio Device)"
+                "Speakers (vibeDOS High Definition Audio)"
             } else {
                 &state.device_name
             };
@@ -963,41 +1424,938 @@ pub fn render_volume_flyout(
     }
 }
 
-// ============================================================================
-// 3. Network Flyout
-// ============================================================================
-
-/// Single Wi-Fi network entry inside the Network flyout.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WifiNetworkEntry {
-    pub ssid: String,
-    /// Signal strength in `1..=5` bars.
-    pub signal_bars: u8,
-    pub secured: bool,
-    pub connected: bool,
+/// Interactive hit-test result for a click or drag inside [`render_volume_flyout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeFlyoutHit {
+    Outside,
+    Panel,
+    Slider { volume: u8 },
+    MuteButton,
+    MixerLink,
 }
 
-impl WifiNetworkEntry {
-    pub fn new(ssid: impl Into<String>, signal_bars: u8, secured: bool, connected: bool) -> Self {
+/// Performs interactive hit-testing against a [`VolumeFlyoutLayout`].
+pub fn hit_test_volume_flyout(
+    layout: &VolumeFlyoutLayout,
+    era: FlyoutEra,
+    px: i32,
+    py: i32,
+) -> VolumeFlyoutHit {
+    if !layout.panel.contains(px, py) {
+        return VolumeFlyoutHit::Outside;
+    }
+    if let Some(link) = layout.mixer_link {
+        if link.contains(px, py) {
+            return VolumeFlyoutHit::MixerLink;
+        }
+    }
+    if layout.mute_button.contains(px, py) {
+        return VolumeFlyoutHit::MuteButton;
+    }
+    if layout.slider_track.contains(px, py) {
+        let vol = match era {
+            FlyoutEra::Win10 | FlyoutEra::Win11 => {
+                let w = layout.slider_track.w.max(1);
+                (((px - layout.slider_track.x) * 100) / w).clamp(0, 100) as u8
+            }
+            FlyoutEra::Classic | FlyoutEra::WinXp | FlyoutEra::Win7 => {
+                let h = layout.slider_track.h.max(1);
+                (((layout.slider_track.bottom() - py) * 100) / h).clamp(0, 100) as u8
+            }
+        };
+        return VolumeFlyoutHit::Slider { volume: vol };
+    }
+    VolumeFlyoutHit::Panel
+}
+
+// ============================================================================
+// 2b. Full Windows Volume Mixer Window (SndVol.exe / sndvol32.exe)
+// ============================================================================
+
+/// Visual 32x32 icon category for a Volume Mixer column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MixerAppIconKind {
+    Speakers,
+    SystemSounds,
+    Browser,
+    MediaPlayer,
+    Terminal,
+    GenericApp,
+}
+
+/// Single per-application audio session column in [`VolumeMixerState`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct VolumeMixerSession {
+    pub id: u32,
+    pub name: String,
+    /// Session volume in `0..=100`.
+    pub volume: u8,
+    pub muted: bool,
+    /// Live audio peak meter in `0.0..=1.0`.
+    pub peak_level: f32,
+    pub icon: MixerAppIconKind,
+}
+
+impl VolumeMixerSession {
+    pub fn new(
+        id: u32,
+        name: impl Into<String>,
+        volume: u8,
+        muted: bool,
+        peak_level: f32,
+        icon: MixerAppIconKind,
+    ) -> Self {
         Self {
-            ssid: ssid.into(),
-            signal_bars: signal_bars.clamp(1, 5),
-            secured,
-            connected,
+            id,
+            name: name.into(),
+            volume: volume.min(100),
+            muted,
+            peak_level: peak_level.clamp(0.0, 1.0),
+            icon,
         }
     }
 }
 
+/// State passed to [`render_volume_mixer_window`].
+#[derive(Debug, Clone)]
+pub struct VolumeMixerState {
+    pub device_name: String,
+    /// Master device volume in `0..=100`.
+    pub master_volume: u8,
+    pub master_muted: bool,
+    /// Live master audio peak meter in `0.0..=1.0`.
+    pub master_peak_level: f32,
+    pub sessions: Vec<VolumeMixerSession>,
+    /// Column index (`0` = Device, `i + 1` = session `i`) whose mute button is hovered.
+    pub hovered_mute_col: Option<usize>,
+    /// Column index (`0` = Device, `i + 1` = session `i`) currently being dragged.
+    pub active_slider_col: Option<usize>,
+    pub light_theme: bool,
+}
+
+impl Default for VolumeMixerState {
+    fn default() -> Self {
+        Self {
+            device_name: "Speakers".to_string(),
+            master_volume: 75,
+            master_muted: false,
+            master_peak_level: 0.42,
+            sessions: vec![
+                VolumeMixerSession::new(
+                    1,
+                    "System Sounds",
+                    100,
+                    false,
+                    0.18,
+                    MixerAppIconKind::SystemSounds,
+                ),
+                VolumeMixerSession::new(
+                    2,
+                    "Internet Explorer",
+                    100,
+                    false,
+                    0.34,
+                    MixerAppIconKind::Browser,
+                ),
+                VolumeMixerSession::new(
+                    3,
+                    "Windows Media Player",
+                    85,
+                    false,
+                    0.56,
+                    MixerAppIconKind::MediaPlayer,
+                ),
+            ],
+            hovered_mute_col: None,
+            active_slider_col: None,
+            light_theme: true,
+        }
+    }
+}
+
+/// Hit-test geometry for a single vertical channel strip inside Volume Mixer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VolumeMixerChannelLayout {
+    /// `None` for the left `Device` master column, `Some(session_id)` for an app column.
+    pub session_id: Option<u32>,
+    pub column_rect: FlyoutRect,
+    pub icon_rect: FlyoutRect,
+    pub slider_track: FlyoutRect,
+    pub thumb_rect: FlyoutRect,
+    pub mute_button: FlyoutRect,
+}
+
+/// Complete hit-test geometry returned by [`render_volume_mixer_window`].
+#[derive(Debug, Clone, Default)]
+pub struct VolumeMixerLayout {
+    pub window_rect: FlyoutRect,
+    pub title_bar: FlyoutRect,
+    pub close_button: FlyoutRect,
+    pub divider_x: i32,
+    pub device_channel: VolumeMixerChannelLayout,
+    pub app_channels: Vec<VolumeMixerChannelLayout>,
+}
+
+/// Interactive click/drag hit-test result for Volume Mixer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeMixerHit {
+    Outside,
+    WindowBody,
+    TitleBar,
+    CloseButton,
+    MasterSlider { volume: u8 },
+    MasterMuteButton,
+    SessionSlider { session_id: u32, volume: u8 },
+    SessionMuteButton { session_id: u32 },
+}
+
+/// Maps a vertical cursor coordinate `py` onto a `0..=100` slider volume for `track`.
+pub fn vertical_slider_volume_from_y(track: FlyoutRect, py: i32) -> u8 {
+    let h = track.h.max(1);
+    (((track.bottom() - py) * 100) / h).clamp(0, 100) as u8
+}
+
+/// Performs interactive click/drag hit-testing against a [`VolumeMixerLayout`].
+pub fn hit_test_volume_mixer(layout: &VolumeMixerLayout, px: i32, py: i32) -> VolumeMixerHit {
+    if !layout.window_rect.contains(px, py) {
+        return VolumeMixerHit::Outside;
+    }
+    if layout.close_button.contains(px, py) {
+        return VolumeMixerHit::CloseButton;
+    }
+    if layout.title_bar.contains(px, py) {
+        return VolumeMixerHit::TitleBar;
+    }
+    if layout.device_channel.mute_button.contains(px, py) {
+        return VolumeMixerHit::MasterMuteButton;
+    }
+    if layout.device_channel.slider_track.contains(px, py)
+        || layout.device_channel.thumb_rect.contains(px, py)
+    {
+        return VolumeMixerHit::MasterSlider {
+            volume: vertical_slider_volume_from_y(layout.device_channel.slider_track, py),
+        };
+    }
+    for ch in &layout.app_channels {
+        let sid = ch.session_id.unwrap_or(0);
+        if ch.mute_button.contains(px, py) {
+            return VolumeMixerHit::SessionMuteButton { session_id: sid };
+        }
+        if ch.slider_track.contains(px, py) || ch.thumb_rect.contains(px, py) {
+            return VolumeMixerHit::SessionSlider {
+                session_id: sid,
+                volume: vertical_slider_volume_from_y(ch.slider_track, py),
+            };
+        }
+    }
+    VolumeMixerHit::WindowBody
+}
+
+/// Computes updated slider volume (`0..=100`) while dragging a captured mixer column
+/// (`active_col == 0` for Master Device, `active_col == i + 1` for session `i`).
+pub fn apply_volume_mixer_drag(
+    layout: &VolumeMixerLayout,
+    active_col: usize,
+    py: i32,
+) -> Option<u8> {
+    if active_col == 0 {
+        return Some(vertical_slider_volume_from_y(
+            layout.device_channel.slider_track,
+            py,
+        ));
+    }
+    let ch = layout.app_channels.get(active_col - 1)?;
+    Some(vertical_slider_volume_from_y(ch.slider_track, py))
+}
+
+/// Renders the full 1:1 Windows Volume Mixer window (`SndVol.exe` / `sndvol32.exe`):
+/// left `Device` column (`Speakers`), crisp vertical divider, and right
+/// `Applications` columns (`System Sounds` + active apps), each with its own
+/// 32x32 icon, vertical slider with 11 horizontal tick marks, live green peak
+/// meter bar, and bottom mute toggle button with red slash when muted.
+pub fn render_volume_mixer_window(
+    buf: &mut [u8],
+    bw: usize,
+    bh: usize,
+    era: FlyoutEra,
+    origin_x: i32,
+    origin_y: i32,
+    state: &VolumeMixerState,
+    mut draw_text: Option<TextDrawFn<'_>>,
+) -> VolumeMixerLayout {
+    let device_col_w = 114;
+    let app_col_w = 104;
+    let app_count = state.sessions.len().max(1) as i32;
+    let divider_gap = 16;
+    let pad_x = 14;
+    let title_h = 30;
+    let win_w = pad_x * 2 + device_col_w + divider_gap + app_count * app_col_w;
+    let win_h = 312;
+
+    let wx = origin_x.clamp(4, (bw as i32 - win_w - 4).max(4));
+    let wy = origin_y.clamp(4, (bh as i32 - win_h - 4).max(4));
+    let window_rect = FlyoutRect::new(wx, wy, win_w, win_h);
+    let title_bar = FlyoutRect::new(wx, wy, win_w, title_h);
+
+    let is_dark = matches!(era, FlyoutEra::Win10 | FlyoutEra::Win11) && !state.light_theme;
+
+    // Window outer chrome
+    draw_flyout_chrome(buf, bw, bh, window_rect, era, !is_dark);
+
+    let (client_rect, close_button) = match era {
+        FlyoutEra::Classic | FlyoutEra::WinXp => {
+            let tb = FlyoutRect::new(wx + 3, wy + 3, win_w - 6, 22);
+            let tb_col = if era == FlyoutEra::WinXp {
+                [0x0A, 0x5E, 0xD6, 0xFF]
+            } else {
+                [0x00, 0x00, 0x80, 0xFF]
+            };
+            fill_rect(buf, bw, bh, tb, tb_col);
+            let close = FlyoutRect::new(tb.right() - 19, tb.y + 3, 16, 16);
+            fill_rect(buf, bw, bh, close, [0xD4, 0xD0, 0xC8, 0xFF]);
+            draw_classic_bevel(buf, bw, bh, close, true);
+            draw_close_x_glyph(buf, bw, bh, close.x + 4, close.y + 4, [0x00, 0x00, 0x00, 0xFF]);
+            (
+                FlyoutRect::new(wx + 4, wy + 27, win_w - 8, win_h - 31),
+                close,
+            )
+        }
+        FlyoutEra::Win7 => {
+            // Aero Glass glossy title bar header + red close button
+            let close = FlyoutRect::new(wx + win_w - 38, wy + 1, 30, 19);
+            fill_vgrad_rect(
+                buf,
+                bw,
+                bh,
+                close,
+                [0xE6, 0x8B, 0x7E, 0xFF],
+                [0xC2, 0x39, 0x2B, 0xFF],
+            );
+            stroke_rect(buf, bw, bh, close, [0x7A, 0x26, 0x1E, 0xFF]);
+            draw_close_x_glyph(buf, bw, bh, close.x + 11, close.y + 5, [0xFF, 0xFF, 0xFF, 0xFF]);
+
+            let client = FlyoutRect::new(wx + 7, wy + title_h, win_w - 14, win_h - title_h - 7);
+            fill_rect(buf, bw, bh, client, [0xFF, 0xFF, 0xFF, 0xFF]);
+            stroke_rect(buf, bw, bh, client, [0x8E, 0x9B, 0xA8, 0xFF]);
+            (client, close)
+        }
+        FlyoutEra::Win10 | FlyoutEra::Win11 => {
+            let tb_bg = if is_dark {
+                [0x24, 0x24, 0x24, 0xFF]
+            } else {
+                [0xF3, 0xF3, 0xF3, 0xFF]
+            };
+            fill_rect(buf, bw, bh, FlyoutRect::new(wx + 1, wy + 1, win_w - 2, title_h - 1), tb_bg);
+            let close = FlyoutRect::new(wx + win_w - 36, wy + 1, 35, title_h - 1);
+            let close_fg = if is_dark {
+                [0xEE, 0xEE, 0xEE, 0xFF]
+            } else {
+                [0x22, 0x22, 0x22, 0xFF]
+            };
+            draw_close_x_glyph(buf, bw, bh, close.x + 13, close.y + 10, close_fg);
+
+            let client_bg = if is_dark {
+                [0x1E, 0x1E, 0x1E, 0xFF]
+            } else {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            };
+            let client = FlyoutRect::new(wx + 1, wy + title_h, win_w - 2, win_h - title_h - 1);
+            fill_rect(buf, bw, bh, client, client_bg);
+            (client, close)
+        }
+    };
+
+    // Title text
+    let dev_short = if state.device_name.is_empty() {
+        "Speakers"
+    } else {
+        state.device_name.as_str()
+    };
+    let title_str = match era {
+        FlyoutEra::Classic | FlyoutEra::WinXp => "Volume Control".to_string(),
+        _ => format!("Volume Mixer - {dev_short}"),
+    };
+    let title_fg = match era {
+        FlyoutEra::Classic | FlyoutEra::WinXp => [0xFF, 0xFF, 0xFF, 0xFF],
+        FlyoutEra::Win7 => [0x11, 0x1E, 0x2B, 0xFF],
+        FlyoutEra::Win10 | FlyoutEra::Win11 => {
+            if is_dark {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            } else {
+                [0x1A, 0x1A, 0x1A, 0xFF]
+            }
+        }
+    };
+    emit_text(
+        buf,
+        bw,
+        bh,
+        wx + 10,
+        wy + 8,
+        12.0,
+        FlyoutFontStyle::Regular,
+        title_fg,
+        close_button.x - 6,
+        &title_str,
+        &mut draw_text,
+    );
+
+    // Section headers: "Device" on left, "Applications" on right
+    let header_col = match era {
+        FlyoutEra::Win7 => [0x00, 0x33, 0x99, 0xFF],
+        FlyoutEra::Classic | FlyoutEra::WinXp => [0x00, 0x00, 0x00, 0xFF],
+        FlyoutEra::Win10 | FlyoutEra::Win11 => {
+            if is_dark {
+                [0x7C, 0xC8, 0xFF, 0xFF]
+            } else {
+                [0x00, 0x5A, 0x9E, 0xFF]
+            }
+        }
+    };
+    let label_col = if is_dark {
+        [0xF0, 0xF0, 0xF0, 0xFF]
+    } else {
+        [0x1E, 0x1E, 0x1E, 0xFF]
+    };
+    let divider_col = if is_dark {
+        [0x3E, 0x3E, 0x3E, 0xFF]
+    } else {
+        [0xD2, 0xDA, 0xE2, 0xFF]
+    };
+
+    let device_col_x = wx + pad_x;
+    let divider_x = device_col_x + device_col_w + divider_gap / 2;
+    let apps_start_x = device_col_x + device_col_w + divider_gap;
+
+    emit_text(
+        buf,
+        bw,
+        bh,
+        device_col_x + 6,
+        client_rect.y + 8,
+        12.0,
+        FlyoutFontStyle::Semibold,
+        header_col,
+        divider_x - 4,
+        "Device",
+        &mut draw_text,
+    );
+    emit_text(
+        buf,
+        bw,
+        bh,
+        apps_start_x + 6,
+        client_rect.y + 8,
+        12.0,
+        FlyoutFontStyle::Semibold,
+        header_col,
+        client_rect.right() - 8,
+        "Applications",
+        &mut draw_text,
+    );
+
+    // Vertical divider between Device and Applications
+    fill_rect(
+        buf,
+        bw,
+        bh,
+        FlyoutRect::new(divider_x, client_rect.y + 10, 1, client_rect.h - 20),
+        divider_col,
+    );
+    if matches!(era, FlyoutEra::Classic | FlyoutEra::WinXp) {
+        fill_rect(
+            buf,
+            bw,
+            bh,
+            FlyoutRect::new(divider_x + 1, client_rect.y + 10, 1, client_rect.h - 20),
+            [0xFF, 0xFF, 0xFF, 0xFF],
+        );
+    }
+
+    // Left master Device channel
+    let device_channel = draw_mixer_channel_column(
+        buf,
+        bw,
+        bh,
+        era,
+        is_dark,
+        FlyoutRect::new(device_col_x, client_rect.y + 28, device_col_w, client_rect.h - 36),
+        None,
+        dev_short,
+        MixerAppIconKind::Speakers,
+        state.master_volume,
+        state.master_muted,
+        state.master_peak_level,
+        state.hovered_mute_col == Some(0),
+        state.active_slider_col == Some(0),
+        label_col,
+        &mut draw_text,
+    );
+
+    // Right Applications channels
+    let mut app_channels = Vec::with_capacity(state.sessions.len());
+    if state.sessions.is_empty() {
+        emit_text(
+            buf,
+            bw,
+            bh,
+            apps_start_x + 8,
+            client_rect.y + 110,
+            11.0,
+            FlyoutFontStyle::Regular,
+            [0x70, 0x78, 0x80, 0xFF],
+            client_rect.right() - 8,
+            "No apps",
+            &mut draw_text,
+        );
+    } else {
+        for (idx, sess) in state.sessions.iter().enumerate() {
+            let cx = apps_start_x + (idx as i32) * app_col_w;
+            let eff_peak = if state.master_muted || sess.muted {
+                0.0
+            } else {
+                (sess.peak_level * (state.master_volume as f32 / 100.0)).clamp(0.0, 1.0)
+            };
+            let ch = draw_mixer_channel_column(
+                buf,
+                bw,
+                bh,
+                era,
+                is_dark,
+                FlyoutRect::new(cx, client_rect.y + 28, app_col_w, client_rect.h - 36),
+                Some(sess.id),
+                &sess.name,
+                sess.icon,
+                sess.volume,
+                sess.muted,
+                eff_peak,
+                state.hovered_mute_col == Some(idx + 1),
+                state.active_slider_col == Some(idx + 1),
+                label_col,
+                &mut draw_text,
+            );
+            app_channels.push(ch);
+        }
+    }
+
+    VolumeMixerLayout {
+        window_rect,
+        title_bar,
+        close_button,
+        divider_x,
+        device_channel,
+        app_channels,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_mixer_channel_column(
+    buf: &mut [u8],
+    bw: usize,
+    bh: usize,
+    era: FlyoutEra,
+    is_dark: bool,
+    col_rect: FlyoutRect,
+    session_id: Option<u32>,
+    label: &str,
+    icon_kind: MixerAppIconKind,
+    volume: u8,
+    muted: bool,
+    peak_level: f32,
+    mute_hovered: bool,
+    slider_active: bool,
+    label_col: [u8; 4],
+    draw_text: &mut Option<TextDrawFn<'_>>,
+) -> VolumeMixerChannelLayout {
+    let vol = volume.min(100);
+    let peak = if muted { 0.0 } else { peak_level.clamp(0.0, 1.0) };
+    let cx = col_rect.x + col_rect.w / 2;
+
+    // Centered column name (clipped to column width)
+    let short_label = if label.len() > 14 {
+        &label[..14]
+    } else {
+        label
+    };
+    let lx = cx - estimate_text_width(short_label, 11.0) / 2;
+    emit_text(
+        buf,
+        bw,
+        bh,
+        lx.max(col_rect.x + 2),
+        col_rect.y + 2,
+        11.0,
+        FlyoutFontStyle::Regular,
+        label_col,
+        col_rect.right() - 2,
+        short_label,
+        draw_text,
+    );
+
+    // 32x32 application / device icon
+    let icon_rect = FlyoutRect::new(cx - 16, col_rect.y + 22, 32, 32);
+    draw_mixer_icon_32(buf, bw, bh, icon_rect.x, icon_rect.y, icon_kind, vol, muted);
+
+    // Grooved vertical slider track with 11 horizontal tick marks + live green peak meter
+    let track = FlyoutRect::new(cx - 3, col_rect.y + 64, 6, 122);
+    let track_bg = if is_dark {
+        [0x36, 0x36, 0x36, 0xFF]
+    } else {
+        [0xE6, 0xEA, 0xEE, 0xFF]
+    };
+    let track_border = if is_dark {
+        [0x5A, 0x5A, 0x5A, 0xFF]
+    } else {
+        [0xAC, 0xB4, 0xBC, 0xFF]
+    };
+    fill_rounded_rect(buf, bw, bh, track, 2, track_bg);
+    if matches!(era, FlyoutEra::Classic | FlyoutEra::WinXp | FlyoutEra::Win7) {
+        draw_classic_sunken_groove(buf, bw, bh, track);
+    }
+    stroke_rounded_rect(buf, bw, bh, track, 2, track_border);
+
+    // Blue fill below thumb
+    let filled_h = ((vol as i32) * (track.h - 2)) / 100;
+    if filled_h > 0 && !muted {
+        let fill_r = FlyoutRect::new(
+            track.x + 1,
+            track.bottom() - 1 - filled_h,
+            track.w - 2,
+            filled_h,
+        );
+        fill_vgrad_rect(
+            buf,
+            bw,
+            bh,
+            fill_r,
+            [0x55, 0xB5, 0xFF, 0xFF],
+            [0x00, 0x78, 0xD7, 0xFF],
+        );
+    }
+
+    // Live green peak meter bar inside track
+    let peak_h = (peak * (track.h - 2) as f32).round() as i32;
+    if peak_h > 0 {
+        let pr = FlyoutRect::new(
+            track.x + 1,
+            track.bottom() - 1 - peak_h,
+            track.w - 2,
+            peak_h,
+        );
+        fill_vgrad_rect(
+            buf,
+            bw,
+            bh,
+            pr,
+            [0x5E, 0xE6, 0x6A, 0xFF],
+            [0x19, 0xA8, 0x35, 0xFF],
+        );
+    }
+
+    // 11 horizontal tick marks on both sides of the track
+    let tick_col = if is_dark {
+        [0x7A, 0x7A, 0x7A, 0xFF]
+    } else {
+        [0x8E, 0x97, 0xA2, 0xFF]
+    };
+    for i in 0..=10 {
+        let ty = track.y + 4 + (i * (track.h - 8)) / 10;
+        let tw = if i == 0 || i == 5 || i == 10 { 5 } else { 3 };
+        fill_rect(buf, bw, bh, FlyoutRect::new(track.right() + 5, ty, tw, 1), tick_col);
+        fill_rect(buf, bw, bh, FlyoutRect::new(track.x - 5 - tw, ty, tw, 1), tick_col);
+    }
+
+    // Slider thumb
+    let thumb_w = 24;
+    let thumb_h = 11;
+    let thumb_y = track.y + ((100 - vol as i32) * (track.h - thumb_h)) / 100;
+    let thumb_rect = FlyoutRect::new(cx - thumb_w / 2, thumb_y, thumb_w, thumb_h);
+    match era {
+        FlyoutEra::Classic | FlyoutEra::WinXp => {
+            let face = if era == FlyoutEra::WinXp {
+                [0xEC, 0xE9, 0xD8, 0xFF]
+            } else {
+                [0xD4, 0xD0, 0xC8, 0xFF]
+            };
+            fill_rect(buf, bw, bh, thumb_rect, face);
+            draw_classic_bevel(buf, bw, bh, thumb_rect, true);
+        }
+        FlyoutEra::Win7 => {
+            fill_rounded_rect(buf, bw, bh, thumb_rect, 3, [0xE4, 0xEC, 0xF5, 0xFF]);
+            fill_rect(
+                buf,
+                bw,
+                bh,
+                FlyoutRect::new(thumb_rect.x + 2, thumb_rect.y + 1, thumb_rect.w - 4, 4),
+                [0xFF, 0xFF, 0xFF, 0xD8],
+            );
+            fill_rect(
+                buf,
+                bw,
+                bh,
+                FlyoutRect::new(thumb_rect.x + 2, thumb_rect.y + 5, thumb_rect.w - 4, 4),
+                if slider_active {
+                    [0x86, 0xC4, 0xF8, 0xFF]
+                } else {
+                    [0xB8, 0xD8, 0xF5, 0xFF]
+                },
+            );
+            stroke_rounded_rect(buf, bw, bh, thumb_rect, 3, [0x3C, 0x7F, 0xB1, 0xFF]);
+        }
+        FlyoutEra::Win10 | FlyoutEra::Win11 => {
+            let tcol = if slider_active {
+                [0x33, 0x99, 0xFF, 0xFF]
+            } else {
+                [0x00, 0x78, 0xD7, 0xFF]
+            };
+            fill_rounded_rect(buf, bw, bh, thumb_rect, 4, tcol);
+        }
+    }
+
+    // Bottom mute button
+    let mute_button = FlyoutRect::new(cx - 14, track.bottom() + 14, 28, 24);
+    if matches!(era, FlyoutEra::Classic | FlyoutEra::WinXp) {
+        let cb = FlyoutRect::new(cx - 24, track.bottom() + 18, 13, 13);
+        fill_rect(buf, bw, bh, cb, [0xFF, 0xFF, 0xFF, 0xFF]);
+        draw_classic_bevel(buf, bw, bh, cb, false);
+        if muted {
+            draw_classic_checkmark(buf, bw, bh, cb.x + 3, cb.y + 3, [0x00, 0x00, 0x00, 0xFF]);
+        }
+        emit_text(
+            buf,
+            bw,
+            bh,
+            cb.right() + 5,
+            cb.y + 1,
+            10.5,
+            FlyoutFontStyle::Regular,
+            [0x00, 0x00, 0x00, 0xFF],
+            col_rect.right() - 2,
+            "Mute",
+            draw_text,
+        );
+    } else {
+        let (btn_bg, btn_border) = if muted {
+            ([0xFB, 0xE6, 0xE6, 0xFF], [0xC9, 0x4A, 0x4A, 0xFF])
+        } else if mute_hovered {
+            ([0xE5, 0xF1, 0xFB, 0xFF], [0x5B, 0x9B, 0xD5, 0xFF])
+        } else if is_dark {
+            ([0x2E, 0x2E, 0x2E, 0xFF], [0x50, 0x50, 0x50, 0xFF])
+        } else {
+            ([0xF2, 0xF5, 0xF8, 0xFF], [0xB6, 0xC0, 0xCA, 0xFF])
+        };
+        fill_rounded_rect(buf, bw, bh, mute_button, 3, btn_bg);
+        stroke_rounded_rect(buf, bw, bh, mute_button, 3, btn_border);
+        let spk_body = if is_dark && !muted {
+            [0xEE, 0xEE, 0xEE, 0xFF]
+        } else {
+            [0x33, 0x4B, 0x63, 0xFF]
+        };
+        draw_speaker_icon(
+            buf,
+            bw,
+            bh,
+            mute_button.x + 5,
+            mute_button.y + 4,
+            vol,
+            muted,
+            spk_body,
+            [0x33, 0x99, 0xFF, 0xFF],
+        );
+    }
+
+    VolumeMixerChannelLayout {
+        session_id,
+        column_rect: col_rect,
+        icon_rect,
+        slider_track: FlyoutRect::new(cx - 18, track.y, 36, track.h),
+        thumb_rect,
+        mute_button: if matches!(era, FlyoutEra::Classic | FlyoutEra::WinXp) {
+            FlyoutRect::new(cx - 26, track.bottom() + 14, 56, 20)
+        } else {
+            mute_button
+        },
+    }
+}
+
+fn draw_close_x_glyph(buf: &mut [u8], bw: usize, bh: usize, x: i32, y: i32, col: [u8; 4]) {
+    for i in 0..8 {
+        blend_pixel(buf, bw, bh, x + i, y + i, col);
+        blend_pixel(buf, bw, bh, x + 7 - i, y + i, col);
+    }
+}
+
+fn draw_mixer_icon_32(
+    buf: &mut [u8],
+    bw: usize,
+    bh: usize,
+    x: i32,
+    y: i32,
+    kind: MixerAppIconKind,
+    volume: u8,
+    muted: bool,
+) {
+    match kind {
+        MixerAppIconKind::Speakers => {
+            // 32x32 desktop speaker enclosure with woofer cone and tweeter
+            let body = FlyoutRect::new(x + 4, y + 3, 16, 26);
+            fill_rounded_rect(buf, bw, bh, body, 3, [0x45, 0x52, 0x60, 0xFF]);
+            stroke_rounded_rect(buf, bw, bh, body, 3, [0x26, 0x30, 0x3A, 0xFF]);
+            fill_circle_aa(buf, bw, bh, (x + 12) as f32, (y + 10) as f32, 3.0, [0x92, 0xA4, 0xB8, 0xFF]);
+            fill_circle_aa(buf, bw, bh, (x + 12) as f32, (y + 21) as f32, 5.5, [0x20, 0x28, 0x30, 0xFF]);
+            fill_circle_aa(buf, bw, bh, (x + 12) as f32, (y + 21) as f32, 2.2, [0xB4, 0xC4, 0xD4, 0xFF]);
+            if muted {
+                draw_red_mute_slash_badge(buf, bw, bh, x + 23, y + 23, 6.0);
+            } else if volume > 0 {
+                let wcol = [0x29, 0x8F, 0xEA, 0xFF];
+                fill_rect(buf, bw, bh, FlyoutRect::new(x + 23, y + 12, 2, 8), wcol);
+                if volume >= 40 {
+                    fill_rect(buf, bw, bh, FlyoutRect::new(x + 26, y + 9, 2, 14), wcol);
+                }
+                if volume >= 75 {
+                    fill_rect(buf, bw, bh, FlyoutRect::new(x + 29, y + 6, 2, 20), wcol);
+                }
+            }
+        }
+        MixerAppIconKind::SystemSounds => {
+            // Classic Windows megaphone / bell chime emblem
+            let card = FlyoutRect::new(x + 3, y + 4, 26, 24);
+            fill_rounded_rect(buf, bw, bh, card, 4, [0xEA, 0xF3, 0xFC, 0xFF]);
+            stroke_rounded_rect(buf, bw, bh, card, 4, [0x5A, 0x8F, 0xC4, 0xFF]);
+            draw_speaker_icon(
+                buf,
+                bw,
+                bh,
+                x + 7,
+                y + 8,
+                volume,
+                muted,
+                [0x23, 0x5B, 0x99, 0xFF],
+                [0x33, 0x99, 0xFF, 0xFF],
+            );
+        }
+        MixerAppIconKind::Browser => {
+            // Blue globe + golden orbit ring
+            fill_circle_aa(buf, bw, bh, (x + 16) as f32, (y + 16) as f32, 12.0, [0x1C, 0x82, 0xE6, 0xFF]);
+            fill_circle_aa(buf, bw, bh, (x + 16) as f32, (y + 16) as f32, 7.5, [0x66, 0xB8, 0xFF, 0xFF]);
+            draw_line_aa(
+                buf,
+                bw,
+                bh,
+                (x + 5) as f32,
+                (y + 23) as f32,
+                (x + 27) as f32,
+                (y + 9) as f32,
+                2.0,
+                [0xF5, 0xC4, 0x3D, 0xFF],
+            );
+        }
+        MixerAppIconKind::MediaPlayer => {
+            // Blue media circle + white play triangle
+            fill_circle_aa(buf, bw, bh, (x + 16) as f32, (y + 16) as f32, 12.0, [0x17, 0x72, 0xC8, 0xFF]);
+            fill_circle_aa(buf, bw, bh, (x + 16) as f32, (y + 16) as f32, 9.5, [0x3D, 0xA0, 0xF5, 0xFF]);
+            for col_i in 0..8 {
+                let half = 7 - col_i;
+                fill_rect(
+                    buf,
+                    bw,
+                    bh,
+                    FlyoutRect::new(x + 13 + col_i, y + 16 - half, 1, half * 2 + 1),
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                );
+            }
+        }
+        MixerAppIconKind::Terminal => {
+            let win = FlyoutRect::new(x + 3, y + 5, 26, 22);
+            fill_rounded_rect(buf, bw, bh, win, 2, [0x14, 0x18, 0x1E, 0xFF]);
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 4, y + 6, 24, 4), [0x33, 0x6B, 0xAD, 0xFF]);
+            stroke_rect(buf, bw, bh, win, [0x58, 0x64, 0x72, 0xFF]);
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 7, y + 14, 6, 2), [0xD8, 0xE2, 0xEC, 0xFF]);
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 15, y + 18, 6, 2), [0xD8, 0xE2, 0xEC, 0xFF]);
+        }
+        MixerAppIconKind::GenericApp => {
+            let win = FlyoutRect::new(x + 3, y + 5, 26, 22);
+            fill_rounded_rect(buf, bw, bh, win, 3, [0xF0, 0xF4, 0xF8, 0xFF]);
+            fill_rect(buf, bw, bh, FlyoutRect::new(x + 4, y + 6, 24, 5), [0x2B, 0x73, 0xC4, 0xFF]);
+            stroke_rounded_rect(buf, bw, bh, win, 3, [0x6E, 0x82, 0x98, 0xFF]);
+        }
+    }
+}
+
+fn draw_red_mute_slash_badge(buf: &mut [u8], bw: usize, bh: usize, cx: i32, cy: i32, radius: f32) {
+    let red = [0xD9, 0x26, 0x26, 0xFF];
+    fill_circle_aa(buf, bw, bh, cx as f32, cy as f32, radius, red);
+    fill_circle_aa(
+        buf,
+        bw,
+        bh,
+        cx as f32,
+        cy as f32,
+        (radius - 1.6).max(1.0),
+        [0xFF, 0xFF, 0xFF, 0xFF],
+    );
+    let d = radius * 0.65;
+    draw_line_aa(
+        buf,
+        bw,
+        bh,
+        cx as f32 - d,
+        cy as f32 - d,
+        cx as f32 + d,
+        cy as f32 + d,
+        1.6,
+        red,
+    );
+}
+
+// ============================================================================
+// 3. Network Flyout - Single Real vibeDOS Virtual Ethernet Adapter Only
+// ============================================================================
+
+/// Formats a byte counter into a concise human-readable unit (`B`, `KB`, `MB`, `GB`).
+fn format_net_bytes(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = 1024 * 1024;
+    const GB: u64 = 1024 * 1024 * 1024;
+    if bytes >= GB {
+        format!("{:.1} GB", bytes as f64 / GB as f64)
+    } else if bytes >= MB {
+        format!("{:.1} MB", bytes as f64 / MB as f64)
+    } else if bytes >= KB {
+        format!("{:.1} KB", bytes as f64 / KB as f64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// State passed to [`render_network_flyout`].
+///
+/// Exposes ONLY the single real `vibeDOS Virtual Ethernet Adapter` NIC with
+/// zero spoofed Wi-Fi networks or fake wireless radios.
 #[derive(Debug, Clone)]
 pub struct NetworkFlyoutState {
-    pub active_name: String,
-    pub active_status: String,
-    pub wired_connected: bool,
-    pub wifi_enabled: bool,
-    pub airplane_mode: bool,
-    pub wifi_networks: Vec<WifiNetworkEntry>,
-    pub hovered_wifi: Option<usize>,
+    /// Optional override for the connection name. When empty, defaults to
+    /// `Local Area Connection` (Classic/XP/Win7) or `Ethernet` (Win10/11).
+    pub adapter_name: String,
+    /// Real NIC driver name (`vibeDOS Virtual Ethernet Adapter`).
+    pub driver_name: String,
+    /// Connectivity status label (`Internet access` / `Connected`).
+    pub status_text: String,
+    /// True when the virtual Ethernet link is up.
+    pub connected: bool,
+    /// True when the NIC advertises unlimited host-speed link.
+    pub link_speed_unlimited: bool,
+    /// IPv4 address assigned to the adapter (default `10.0.2.15`).
+    pub ipv4_address: String,
+    /// Live transmitted byte counter.
+    pub tx_bytes: u64,
+    /// Live received byte counter.
+    pub rx_bytes: u64,
+    /// Live transmitted packet counter.
+    pub tx_packets: u64,
+    /// Live received packet counter.
+    pub rx_packets: u64,
+    pub adapter_hovered: bool,
     pub settings_link_hovered: bool,
     pub light_theme: bool,
 }
@@ -1005,20 +2363,58 @@ pub struct NetworkFlyoutState {
 impl Default for NetworkFlyoutState {
     fn default() -> Self {
         Self {
-            active_name: "Network".to_string(),
-            active_status: "Internet access".to_string(),
-            wired_connected: true,
-            wifi_enabled: true,
-            airplane_mode: false,
-            wifi_networks: vec![
-                WifiNetworkEntry::new("Home-5G", 5, true, false),
-                WifiNetworkEntry::new("NETGEAR42", 4, true, false),
-                WifiNetworkEntry::new("xfinitywifi", 3, false, false),
-                WifiNetworkEntry::new("ATT-Fiber-88", 2, true, false),
-            ],
-            hovered_wifi: None,
+            adapter_name: String::new(),
+            driver_name: "vibeDOS Virtual Ethernet Adapter".to_string(),
+            status_text: "Internet access".to_string(),
+            connected: true,
+            link_speed_unlimited: true,
+            ipv4_address: "10.0.2.15".to_string(),
+            tx_bytes: 0,
+            rx_bytes: 0,
+            tx_packets: 0,
+            rx_packets: 0,
+            adapter_hovered: false,
             settings_link_hovered: false,
             light_theme: false,
+        }
+    }
+}
+
+impl NetworkFlyoutState {
+    fn resolved_adapter_name(&self, era: FlyoutEra) -> &str {
+        if !self.adapter_name.is_empty() {
+            &self.adapter_name
+        } else {
+            match era {
+                FlyoutEra::Classic | FlyoutEra::WinXp | FlyoutEra::Win7 => "Local Area Connection",
+                FlyoutEra::Win10 | FlyoutEra::Win11 => "Ethernet",
+            }
+        }
+    }
+
+    fn resolved_driver_name(&self) -> &str {
+        if self.driver_name.is_empty() {
+            "vibeDOS Virtual Ethernet Adapter"
+        } else {
+            &self.driver_name
+        }
+    }
+
+    fn resolved_speed_label(&self) -> &'static str {
+        if !self.connected {
+            "Disconnected"
+        } else if self.link_speed_unlimited {
+            "Unlimited (Host)"
+        } else {
+            "1.0 Gbps"
+        }
+    }
+
+    fn resolved_ipv4(&self) -> &str {
+        if self.ipv4_address.is_empty() {
+            "10.0.2.15"
+        } else {
+            &self.ipv4_address
         }
     }
 }
@@ -1027,23 +2423,20 @@ impl Default for NetworkFlyoutState {
 #[derive(Debug, Clone, Default)]
 pub struct NetworkFlyoutLayout {
     pub panel: FlyoutRect,
-    pub wifi_rows: Vec<FlyoutRect>,
+    pub adapter_row: FlyoutRect,
     pub settings_link: Option<FlyoutRect>,
-    pub wifi_tile: Option<FlyoutRect>,
-    pub airplane_tile: Option<FlyoutRect>,
 }
 
-/// Renders the era-authentic Windows Network flyout.
+/// Renders the era-authentic Windows Network flyout for the single real
+/// `vibeDOS Virtual Ethernet Adapter` NIC (zero fake Wi-Fi networks).
 ///
-/// - `Win7` (`pnidui`): `280x320` Aero Glass floating popup with
-///   `Currently connected to:` section (`Network` + `Internet access` +
-///   Ethernet icon), separator, `Wireless Network Connection` list with 5-bar
-///   signal strength icons + lock badge, and `Open Network and Sharing Center`
-///   link at bottom.
-/// - `Win10` / `Win11`: `360x420` flyout with connected `Network (Connected)`
-///   card, Wi-Fi list, and `Network & Internet settings` + `Wi-Fi` / `Airplane
-///   mode` quick tiles at bottom.
-/// - `Classic` / `WinXp`: Classic `260x216` raised status dialog.
+/// - `Classic` / `WinXp`: `264x218` raised `Local Area Connection Status` dialog.
+/// - `Win7` (`pnidui`): `280x216` Aero Glass floating popup with
+///   `Currently connected to:` (`Local Area Connection` + `Internet access`),
+///   real adapter details (`vibeDOS Virtual Ethernet Adapter`, `Unlimited (Host)`,
+///   IPv4 `10.0.2.15`, live TX/RX counters), and `Open Network and Sharing Center`.
+/// - `Win10` / `Win11`: `360x224` flyout with connected `Ethernet` card,
+///   real NIC telemetry, and `Network & Internet settings`.
 pub fn render_network_flyout(
     buf: &mut [u8],
     bw: usize,
@@ -1054,9 +2447,16 @@ pub fn render_network_flyout(
     state: &NetworkFlyoutState,
     mut draw_text: Option<TextDrawFn<'_>>,
 ) -> NetworkFlyoutLayout {
+    let adapter_name = state.resolved_adapter_name(era);
+    let driver_name = state.resolved_driver_name();
+    let speed_label = state.resolved_speed_label();
+    let ipv4 = state.resolved_ipv4();
+    let tx_str = format_net_bytes(state.tx_bytes);
+    let rx_str = format_net_bytes(state.rx_bytes);
+
     match era {
         FlyoutEra::Classic | FlyoutEra::WinXp => {
-            let (fw, fh) = (260, 216);
+            let (fw, fh) = (264, 218);
             let (fx, fy) = compute_flyout_origin(
                 era,
                 fw,
@@ -1092,69 +2492,69 @@ pub fn render_network_flyout(
             );
 
             // Connection group box
-            let grp = FlyoutRect::new(fx + 12, fy + 34, fw - 24, 128);
+            let grp = FlyoutRect::new(fx + 10, fy + 32, fw - 20, 140);
             stroke_rect(buf, bw, bh, grp, [0x80, 0x80, 0x80, 0xFF]);
-            draw_ethernet_icon(buf, bw, bh, grp.x + 12, grp.y + 16, true);
+            draw_ethernet_icon(buf, bw, bh, grp.x + 10, grp.y + 12, state.connected);
             emit_text(
                 buf,
                 bw,
                 bh,
-                grp.x + 42,
-                grp.y + 16,
+                grp.x + 38,
+                grp.y + 10,
                 11.0,
                 FlyoutFontStyle::Bold,
                 [0x00, 0x00, 0x00, 0xFF],
-                grp.right() - 8,
-                &state.active_name,
+                grp.right() - 6,
+                adapter_name,
                 &mut draw_text,
             );
-            let status_line = if state.wired_connected {
+            emit_text(
+                buf,
+                bw,
+                bh,
+                grp.x + 38,
+                grp.y + 26,
+                10.0,
+                FlyoutFontStyle::Regular,
+                [0x3A, 0x3A, 0x3A, 0xFF],
+                grp.right() - 6,
+                driver_name,
+                &mut draw_text,
+            );
+
+            let status_line = if state.connected {
                 "Status: Connected"
             } else {
                 "Status: Disconnected"
             };
-            emit_text(
-                buf,
-                bw,
-                bh,
-                grp.x + 42,
-                grp.y + 34,
-                11.0,
-                FlyoutFontStyle::Regular,
-                [0x00, 0x00, 0x00, 0xFF],
-                grp.right() - 8,
-                status_line,
-                &mut draw_text,
-            );
-            emit_text(
-                buf,
-                bw,
-                bh,
-                grp.x + 12,
-                grp.y + 66,
-                11.0,
-                FlyoutFontStyle::Regular,
-                [0x00, 0x00, 0x00, 0xFF],
-                grp.right() - 8,
-                "Speed: 100.0 Mbps",
-                &mut draw_text,
-            );
-            emit_text(
-                buf,
-                bw,
-                bh,
-                grp.x + 12,
-                grp.y + 88,
-                11.0,
-                FlyoutFontStyle::Regular,
-                [0x00, 0x00, 0x00, 0xFF],
-                grp.right() - 8,
-                &state.active_status,
-                &mut draw_text,
+            let speed_line = format!("Speed: {speed_label}");
+            let ip_line = format!("IPv4: {ipv4}");
+            let counters_line = format!(
+                "TX: {} ({tx_str})  RX: {} ({rx_str})",
+                state.tx_packets, state.rx_packets
             );
 
+            for (idx, line) in [status_line, &speed_line, &ip_line, &counters_line]
+                .iter()
+                .enumerate()
+            {
+                emit_text(
+                    buf,
+                    bw,
+                    bh,
+                    grp.x + 10,
+                    grp.y + 52 + (idx as i32) * 20,
+                    10.5,
+                    FlyoutFontStyle::Regular,
+                    [0x00, 0x00, 0x00, 0xFF],
+                    grp.right() - 6,
+                    line,
+                    &mut draw_text,
+                );
+            }
+
             // Properties button
-            let prop_btn = FlyoutRect::new(fx + 12, fy + fh - 36, 84, 23);
+            let prop_btn = FlyoutRect::new(fx + 10, fy + fh - 34, 84, 23);
             draw_classic_bevel(buf, bw, bh, prop_btn, true);
             emit_text(
                 buf,
@@ -1172,14 +2572,12 @@ pub fn render_network_flyout(
 
             NetworkFlyoutLayout {
                 panel,
-                wifi_rows: Vec::new(),
+                adapter_row: grp,
                 settings_link: Some(prop_btn),
-                wifi_tile: None,
-                airplane_tile: None,
             }
         }
         FlyoutEra::Win7 => {
-            let (fw, fh) = (280, 320);
+            let (fw, fh) = (280, 216);
             let (fx, fy) = compute_flyout_origin(
                 era,
                 fw,
@@ -1212,38 +2610,65 @@ pub fn render_network_flyout(
                 &mut draw_text,
             );
 
-            // Active connection row
-            let active_y = inner.y + 30;
-            draw_ethernet_icon(buf, bw, bh, inner.x + 14, active_y + 4, state.wired_connected);
-            emit_text(
+            // Active single real Ethernet adapter row
+            let adapter_row = FlyoutRect::new(inner.x + 6, inner.y + 28, inner.w - 12, 42);
+            if state.adapter_hovered {
+                fill_vgrad_rect(
+                    buf,
+                    bw,
+                    bh,
+                    adapter_row,
+                    [0xF0, 0xF8, 0xFF, 0xFF],
+                    [0xD5, 0xEB, 0xFF, 0xFF],
+                );
+                stroke_rounded_rect(buf, bw, bh, adapter_row, 2, [0x82, 0xBD, 0xEE, 0xFF]);
+            }
+            draw_ethernet_icon(
                 buf,
                 bw,
                 bh,
-                inner.x + 42,
-                active_y + 2,
-                12.0,
-                FlyoutFontStyle::Semibold,
-                [0x1E, 0x1E, 0x1E, 0xFF],
-                inner.right() - 10,
-                &state.active_name,
-                &mut draw_text,
+                adapter_row.x + 8,
+                adapter_row.y + 10,
+                state.connected,
             );
             emit_text(
                 buf,
                 bw,
                 bh,
-                inner.x + 42,
-                active_y + 18,
+                adapter_row.x + 36,
+                adapter_row.y + 5,
+                12.0,
+                FlyoutFontStyle::Semibold,
+                [0x1E, 0x1E, 0x1E, 0xFF],
+                adapter_row.right() - 8,
+                adapter_name,
+                &mut draw_text,
+            );
+            let status_sub = if state.connected {
+                if state.status_text.is_empty() {
+                    "Internet access"
+                } else {
+                    &state.status_text
+                }
+            } else {
+                "Not connected"
+            };
+            emit_text(
+                buf,
+                bw,
+                bh,
+                adapter_row.x + 36,
+                adapter_row.y + 22,
                 11.0,
                 FlyoutFontStyle::Regular,
                 [0x5A, 0x6A, 0x7A, 0xFF],
-                inner.right() - 10,
-                &state.active_status,
+                adapter_row.right() - 8,
+                status_sub,
                 &mut draw_text,
             );
 
             // Separator
-            let sep_y = active_y + 42;
+            let sep_y = adapter_row.bottom() + 6;
             fill_rect(
                 buf,
                 bw,
@@ -1252,7 +2677,7 @@ pub fn render_network_flyout(
                 [0xD8, 0xE1, 0xEA, 0xFF],
             );
 
-            // "Wireless Network Connection" header
+            // Real NIC hardware & live telemetry (zero fake Wi-Fi)
             emit_text(
                 buf,
                 bw,
@@ -1262,89 +2687,30 @@ pub fn render_network_flyout(
                 11.5,
                 FlyoutFontStyle::Semibold,
                 [0x1F, 0x4E, 0x79, 0xFF],
-                inner.right() - 28,
-                "Wireless Network Connection",
+                inner.right() - 10,
+                driver_name,
                 &mut draw_text,
             );
-
-            // Wi-Fi list rows (up to 4 visible)
-            let mut wifi_rows = Vec::new();
-            let row_h = 42;
-            let list_y = sep_y + 30;
-            for (idx, net) in state.wifi_networks.iter().take(4).enumerate() {
-                let row = FlyoutRect::new(
-                    inner.x + 6,
-                    list_y + (idx as i32) * row_h,
-                    inner.w - 12,
-                    row_h - 2,
-                );
-                wifi_rows.push(row);
-
-                if state.hovered_wifi == Some(idx) || net.connected {
-                    fill_vgrad_rect(
-                        buf,
-                        bw,
-                        bh,
-                        row,
-                        [0xF0, 0xF8, 0xFF, 0xFF],
-                        [0xD5, 0xEB, 0xFF, 0xFF],
-                    );
-                    stroke_rounded_rect(buf, bw, bh, row, 2, [0x82, 0xBD, 0xEE, 0xFF]);
-                }
-
-                // SSID name
+            let speed_line = format!("Speed: {speed_label}");
+            let ip_line = format!("IPv4: {ipv4}");
+            let counters_line = format!(
+                "TX: {} ({tx_str})  RX: {} ({rx_str})",
+                state.tx_packets, state.rx_packets
+            );
+            for (idx, line) in [&speed_line, &ip_line, &counters_line].iter().enumerate() {
                 emit_text(
                     buf,
                     bw,
                     bh,
-                    row.x + 10,
-                    row.y + 6,
-                    12.0,
-                    if net.connected {
-                        FlyoutFontStyle::Semibold
-                    } else {
-                        FlyoutFontStyle::Regular
-                    },
-                    [0x1A, 0x1A, 0x1A, 0xFF],
-                    row.right() - 44,
-                    &net.ssid,
-                    &mut draw_text,
-                );
-                let sub = if net.connected {
-                    "Connected"
-                } else if net.secured {
-                    "Secured"
-                } else {
-                    "Open"
-                };
-                emit_text(
-                    buf,
-                    bw,
-                    bh,
-                    row.x + 10,
-                    row.y + 22,
+                    inner.x + 12,
+                    sep_y + 30 + (idx as i32) * 18,
                     10.5,
                     FlyoutFontStyle::Regular,
-                    [0x66, 0x72, 0x7E, 0xFF],
-                    row.right() - 44,
-                    sub,
+                    [0x4C, 0x5A, 0x68, 0xFF],
+                    inner.right() - 10,
+                    line,
                     &mut draw_text,
                 );
-
-                // 5-bar signal strength icon + optional lock badge
-                draw_signal_bars_5(
-                    buf,
-                    bw,
-                    bh,
-                    row.right() - 32,
-                    row.y + 12,
-                    net.signal_bars,
-                    [0x39, 0xB5, 0x4A, 0xFF],
-                    [0xC8, 0xD0, 0xD8, 0xFF],
-                );
-                if net.secured {
-                    draw_lock_badge(buf, bw, bh, row.right() - 13, row.y + 20);
-                }
             }
 
             // Bottom Aero glass link: "Open Network and Sharing Center"
@@ -1381,14 +2747,12 @@ pub fn render_network_flyout(
 
             NetworkFlyoutLayout {
                 panel,
-                wifi_rows,
+                adapter_row,
                 settings_link: Some(FlyoutRect::new(fx + 16, fy + fh - 28, fw - 32, 22)),
-                wifi_tile: None,
-                airplane_tile: None,
             }
         }
         FlyoutEra::Win10 | FlyoutEra::Win11 => {
-            let (fw, fh) = (360, 420);
+            let (fw, fh) = (360, 224);
             let (fx, fy) = compute_flyout_origin(
                 era,
                 fw,
@@ -1412,15 +2776,6 @@ pub fn render_network_flyout(
             } else {
                 [0xB0, 0xB0, 0xB0, 0xFF]
             };
-            let accent = if era == FlyoutEra::Win11 {
-                if light {
-                    [0x00, 0x67, 0xC0, 0xFF]
-                } else {
-                    [0x60, 0xCD, 0xFF, 0xFF]
-                }
-            } else {
-                [0x00, 0x78, 0xD7, 0xFF]
-            };
             let link_col = if light {
                 [0x00, 0x67, 0xC0, 0xFF]
             } else {
@@ -1432,9 +2787,15 @@ pub fn render_network_flyout(
                 [0xFF, 0xFF, 0xFF, 0x1C]
             };
 
-            // Connected Network card at top
-            let card = FlyoutRect::new(fx + 8, fy + 8, fw - 16, 62);
-            let card_bg = if light {
+            // Connected real Ethernet adapter card at top
+            let card = FlyoutRect::new(fx + 8, fy + 10, fw - 16, 72);
+            let card_bg = if state.adapter_hovered {
+                if light {
+                    [0x00, 0x00, 0x00, 0x12]
+                } else {
+                    [0xFF, 0xFF, 0xFF, 0x1B]
+                }
+            } else if light {
                 [0x00, 0x00, 0x00, 0x0A]
             } else {
                 [0xFF, 0xFF, 0xFF, 0x12]
@@ -1444,21 +2805,21 @@ pub fn render_network_flyout(
             } else {
                 fill_rect(buf, bw, bh, card, card_bg);
             }
-            draw_ethernet_icon(buf, bw, bh, card.x + 14, card.y + 20, state.wired_connected);
+            draw_ethernet_icon(buf, bw, bh, card.x + 14, card.y + 24, state.connected);
             emit_text(
                 buf,
                 bw,
                 bh,
                 card.x + 48,
-                card.y + 14,
+                card.y + 10,
                 14.0,
                 FlyoutFontStyle::Semibold,
                 fg,
                 card.right() - 12,
-                &state.active_name,
+                adapter_name,
                 &mut draw_text,
             );
-            let conn_sub = if state.wired_connected {
+            let conn_sub = if state.connected {
                 "Connected"
             } else {
                 "Not connected"
@@ -1468,7 +2829,7 @@ pub fn render_network_flyout(
                 bw,
                 bh,
                 card.x + 48,
-                card.y + 34,
+                card.y + 30,
                 12.0,
                 FlyoutFontStyle::Regular,
                 muted,
@@ -1476,93 +2837,65 @@ pub fn render_network_flyout(
                 conn_sub,
                 &mut draw_text,
             );
+            emit_text(
+                buf,
+                bw,
+                bh,
+                card.x + 48,
+                card.y + 48,
+                11.0,
+                FlyoutFontStyle::Regular,
+                muted,
+                card.right() - 12,
+                driver_name,
+                &mut draw_text,
+            );
 
-            // Wi-Fi list
-            let mut wifi_rows = Vec::new();
-            let list_y = card.bottom() + 10;
-            let row_h = 52;
-            for (idx, net) in state.wifi_networks.iter().take(4).enumerate() {
-                let row = FlyoutRect::new(
-                    fx + 8,
-                    list_y + (idx as i32) * row_h,
-                    fw - 16,
-                    row_h - 4,
-                );
-                wifi_rows.push(row);
+            // Real NIC telemetry lines (speed, IPv4, live TX/RX counters)
+            let speed_ip = format!("Link speed: {speed_label}   IPv4: {ipv4}");
+            let counters = format!(
+                "TX: {} pkts ({tx_str})   RX: {} pkts ({rx_str})",
+                state.tx_packets, state.rx_packets
+            );
+            emit_text(
+                buf,
+                bw,
+                bh,
+                fx + 16,
+                card.bottom() + 14,
+                11.5,
+                FlyoutFontStyle::Regular,
+                fg,
+                fx + fw - 16,
+                &speed_ip,
+                &mut draw_text,
+            );
+            emit_text(
+                buf,
+                bw,
+                bh,
+                fx + 16,
+                card.bottom() + 34,
+                11.0,
+                FlyoutFontStyle::Regular,
+                muted,
+                fx + fw - 16,
+                &counters,
+                &mut draw_text,
+            );
 
-                if state.hovered_wifi == Some(idx) {
-                    let hcol = if light {
-                        [0x00, 0x00, 0x00, 0x0D]
-                    } else {
-                        [0xFF, 0xFF, 0xFF, 0x16]
-                    };
-                    if era == FlyoutEra::Win11 {
-                        fill_rounded_rect(buf, bw, bh, row, 4, hcol);
-                    } else {
-                        fill_rect(buf, bw, bh, row, hcol);
-                    }
-                }
-
-                // Signal bars on left
-                draw_signal_bars_5(
-                    buf,
-                    bw,
-                    bh,
-                    row.x + 14,
-                    row.y + 16,
-                    net.signal_bars,
-                    fg,
-                    if light {
-                        [0x00, 0x00, 0x00, 0x2A]
-                    } else {
-                        [0xFF, 0xFF, 0xFF, 0x35]
-                    },
-                );
-                if net.secured {
-                    draw_lock_badge(buf, bw, bh, row.x + 32, row.y + 24);
-                }
-
-                emit_text(
-                    buf,
-                    bw,
-                    bh,
-                    row.x + 48,
-                    row.y + 9,
-                    13.5,
-                    FlyoutFontStyle::Regular,
-                    fg,
-                    row.right() - 12,
-                    &net.ssid,
-                    &mut draw_text,
-                );
-                let sub = if net.connected {
-                    "Connected, secured"
-                } else if net.secured {
-                    "Secured"
-                } else {
-                    "Open"
-                };
-                emit_text(
-                    buf,
-                    bw,
-                    bh,
-                    row.x + 48,
-                    row.y + 27,
-                    11.5,
-                    FlyoutFontStyle::Regular,
-                    muted,
-                    row.right() - 12,
-                    sub,
-                    &mut draw_text,
-                );
-            }
-
-            // Separator above settings & quick tiles
-            let footer_y = fy + fh - 124;
-            fill_rect(buf, bw, bh, FlyoutRect::new(fx + 12, footer_y, fw - 24, 1), sep_col);
+            // Separator above settings link
+            let footer_y = fy + fh - 64;
+            fill_rect(
+                buf,
+                bw,
+                bh,
+                FlyoutRect::new(fx + 12, footer_y, fw - 24, 1),
+                sep_col,
+            );
 
             // "Network & Internet settings" link
-            let link_rect = FlyoutRect::new(fx + 16, footer_y + 10, fw - 32, 34);
+            let link_rect = FlyoutRect::new(fx + 16, footer_y + 12, fw - 32, 38);
             emit_text(
                 buf,
                 bw,
@@ -1590,97 +2923,10 @@ pub fn render_network_flyout(
                 &mut draw_text,
             );
 
-            // Bottom quick tiles: Wi-Fi & Airplane mode
-            let tile_y = fy + fh - 68;
-            let tile_w = 104;
-            let tile_h = 56;
-            let wifi_tile = FlyoutRect::new(fx + 16, tile_y, tile_w, tile_h);
-            let air_tile = FlyoutRect::new(fx + 16 + tile_w + 8, tile_y, tile_w, tile_h);
-
-            let inactive_tile = if light {
-                [0x00, 0x00, 0x00, 0x10]
-            } else {
-                [0x38, 0x38, 0x38, 0xFF]
-            };
-            let tile_radius = if era == FlyoutEra::Win11 { 4 } else { 0 };
-
-            // Wi-Fi tile
-            let wifi_bg = if state.wifi_enabled && !state.airplane_mode {
-                accent
-            } else {
-                inactive_tile
-            };
-            let wifi_fg = if state.wifi_enabled && !state.airplane_mode {
-                if era == FlyoutEra::Win11 && !light {
-                    [0x00, 0x00, 0x00, 0xFF]
-                } else {
-                    [0xFF, 0xFF, 0xFF, 0xFF]
-                }
-            } else {
-                fg
-            };
-            fill_rounded_rect(buf, bw, bh, wifi_tile, tile_radius, wifi_bg);
-            draw_signal_bars_5(
-                buf,
-                bw,
-                bh,
-                wifi_tile.x + 10,
-                wifi_tile.y + 10,
-                4,
-                wifi_fg,
-                [wifi_fg[0], wifi_fg[1], wifi_fg[2], 0x44],
-            );
-            emit_text(
-                buf,
-                bw,
-                bh,
-                wifi_tile.x + 10,
-                wifi_tile.y + 34,
-                11.5,
-                FlyoutFontStyle::Regular,
-                wifi_fg,
-                wifi_tile.right() - 6,
-                "Wi-Fi",
-                &mut draw_text,
-            );
-
-            // Airplane mode tile
-            let air_bg = if state.airplane_mode {
-                accent
-            } else {
-                inactive_tile
-            };
-            let air_fg = if state.airplane_mode {
-                if era == FlyoutEra::Win11 && !light {
-                    [0x00, 0x00, 0x00, 0xFF]
-                } else {
-                    [0xFF, 0xFF, 0xFF, 0xFF]
-                }
-            } else {
-                fg
-            };
-            fill_rounded_rect(buf, bw, bh, air_tile, tile_radius, air_bg);
-            draw_airplane_icon(buf, bw, bh, air_tile.x + 10, air_tile.y + 9, air_fg);
-            emit_text(
-                buf,
-                bw,
-                bh,
-                air_tile.x + 10,
-                air_tile.y + 34,
-                11.5,
-                FlyoutFontStyle::Regular,
-                air_fg,
-                air_tile.right() - 6,
-                "Airplane mode",
-                &mut draw_text,
-            );
-
             NetworkFlyoutLayout {
                 panel,
-                wifi_rows,
+                adapter_row: card,
                 settings_link: Some(link_rect),
-                wifi_tile: Some(wifi_tile),
-                airplane_tile: Some(air_tile),
             }
         }
     }
@@ -2838,12 +4084,8 @@ fn draw_speaker_icon(
     }
 
     if muted || volume == 0 {
-        // Crisp red X on right
-        let red = [0xD9, 0x30, 0x25, 0xFF];
-        for i in 0..6 {
-            blend_pixel(buf, bw, bh, x + 11 + i, y + 5 + i, red);
-            blend_pixel(buf, bw, bh, x + 16 - i, y + 5 + i, red);
-        }
+        // Authentic Windows red no-entry circle with diagonal slash
+        draw_red_mute_slash_badge(buf, bw, bh, x + 13, y + 11, 4.5);
     } else {
         let waves = if volume >= 66 {
             3
@@ -2878,49 +4120,12 @@ fn draw_ethernet_icon(buf: &mut [u8], bw: usize, bh: usize, x: i32, y: i32, conn
     // Stand
     fill_rect(buf, bw, bh, FlyoutRect::new(x + 8, y + 14, 4, 2), [0x4A, 0x55, 0x62, 0xFF]);
     fill_rect(buf, bw, bh, FlyoutRect::new(x + 5, y + 16, 10, 2), [0x4A, 0x55, 0x62, 0xFF]);
-    // Network cable plug badge on left
+    // Network cable plug badge on right
     if connected {
         fill_rect(buf, bw, bh, FlyoutRect::new(x + 14, y + 11, 5, 5), [0x2E, 0xB8, 0x45, 0xFF]);
     } else {
         fill_rect(buf, bw, bh, FlyoutRect::new(x + 14, y + 11, 5, 5), [0xD9, 0x30, 0x25, 0xFF]);
     }
-}
-
-fn draw_signal_bars_5(
-    buf: &mut [u8],
-    bw: usize,
-    bh: usize,
-    x: i32,
-    y: i32,
-    bars: u8,
-    active_col: [u8; 4],
-    inactive_col: [u8; 4],
-) {
-    let active = bars.clamp(0, 5);
-    for i in 0..5u8 {
-        let bar_h = 3 + (i as i32) * 2;
-        let bx = x + (i as i32) * 3;
-        let by = y + 12 - bar_h;
-        let col = if i < active { active_col } else { inactive_col };
-        fill_rect(buf, bw, bh, FlyoutRect::new(bx, by, 2, bar_h), col);
-    }
-}
-
-fn draw_lock_badge(buf: &mut [u8], bw: usize, bh: usize, x: i32, y: i32) {
-    let gold = [0xE6, 0xB8, 0x30, 0xFF];
-    let dark = [0x7A, 0x5A, 0x10, 0xFF];
-    // Shackle
-    stroke_rect(buf, bw, bh, FlyoutRect::new(x + 1, y, 5, 4), dark);
-    // Body
-    fill_rect(buf, bw, bh, FlyoutRect::new(x, y + 3, 7, 5), gold);
-    stroke_rect(buf, bw, bh, FlyoutRect::new(x, y + 3, 7, 5), dark);
-}
-
-fn draw_airplane_icon(buf: &mut [u8], bw: usize, bh: usize, x: i32, y: i32, col: [u8; 4]) {
-    // Crisp 14x14 airplane silhouette
-    fill_rect(buf, bw, bh, FlyoutRect::new(x + 6, y + 1, 2, 12), col);
-    fill_rect(buf, bw, bh, FlyoutRect::new(x + 1, y + 6, 12, 2), col);
-    fill_rect(buf, bw, bh, FlyoutRect::new(x + 4, y + 11, 6, 2), col);
 }
 
 fn draw_tray_icon_16(buf: &mut [u8], bw: usize, bh: usize, x: i32, y: i32, kind: TrayIconKind) {
@@ -3380,6 +4585,250 @@ fn ascii_5x7(ch: char) -> [u8; 7] {
 }
 
 // ============================================================================
+// 5. Per-Edition Tray Icon Right-Click Context Menus
+// ============================================================================
+
+/// Notification area icon targeted by a right-click context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrayIconTarget {
+    Volume,
+    Network,
+    Clock,
+    HiddenIcons,
+}
+
+/// Command dispatched when the user activates a tray context menu item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrayContextMenuAction {
+    // Volume
+    OpenVolumeMixer,
+    OpenVolumeControl,
+    AdjustAudioProperties,
+    PlaybackDevices,
+    RecordingDevices,
+    Sounds,
+    VolumeControlOptions,
+    OpenSoundSettings,
+    SpatialSound,
+    TroubleshootSoundProblems,
+    // Network
+    NetworkStatus,
+    NetworkRepair,
+    OpenNetworkConnections,
+    TroubleshootProblems,
+    OpenNetworkAndSharingCenter,
+    OpenNetworkAndInternetSettings,
+    // Clock & Taskbar
+    AdjustDateTime,
+    CustomizeNotificationIcons,
+    Toolbars,
+    CascadeWindows,
+    ShowWindowsStacked,
+    ShowWindowsSideBySide,
+    ShowTheDesktop,
+    StartTaskManager,
+    LockTheTaskbar,
+    TaskbarProperties,
+    TaskbarSettings,
+}
+
+/// Single entry inside a notification area right-click context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrayContextMenuItem {
+    pub label: &'static str,
+    pub action: Option<TrayContextMenuAction>,
+    pub is_separator: bool,
+    pub is_default: bool,
+    pub checked: bool,
+    pub has_submenu: bool,
+}
+
+impl TrayContextMenuItem {
+    pub const fn item(label: &'static str, action: TrayContextMenuAction) -> Self {
+        Self {
+            label,
+            action: Some(action),
+            is_separator: false,
+            is_default: false,
+            checked: false,
+            has_submenu: false,
+        }
+    }
+
+    pub const fn default_item(label: &'static str, action: TrayContextMenuAction) -> Self {
+        Self {
+            label,
+            action: Some(action),
+            is_separator: false,
+            is_default: true,
+            checked: false,
+            has_submenu: false,
+        }
+    }
+
+    pub const fn submenu(label: &'static str, action: TrayContextMenuAction) -> Self {
+        Self {
+            label,
+            action: Some(action),
+            is_separator: false,
+            is_default: false,
+            checked: false,
+            has_submenu: true,
+        }
+    }
+
+    pub const fn checkbox(label: &'static str, action: TrayContextMenuAction, checked: bool) -> Self {
+        Self {
+            label,
+            action: Some(action),
+            is_separator: false,
+            is_default: false,
+            checked,
+            has_submenu: false,
+        }
+    }
+
+    pub const fn separator() -> Self {
+        Self {
+            label: "",
+            action: None,
+            is_separator: true,
+            is_default: false,
+            checked: false,
+            has_submenu: false,
+        }
+    }
+}
+
+/// Returns the exact per-edition Windows right-click context menu for a
+/// notification area tray icon (`Volume`, `Network`, `Clock`, `HiddenIcons`),
+/// assuming the taskbar is locked by default.
+pub fn tray_icon_context_menu(
+    era: FlyoutEra,
+    target: TrayIconTarget,
+) -> Vec<TrayContextMenuItem> {
+    tray_icon_context_menu_with_lock(era, target, true)
+}
+
+/// Returns the exact per-edition Windows right-click context menu for a
+/// notification area tray icon, with explicit `taskbar_locked` checkmark state.
+pub fn tray_icon_context_menu_with_lock(
+    era: FlyoutEra,
+    target: TrayIconTarget,
+    taskbar_locked: bool,
+) -> Vec<TrayContextMenuItem> {
+    use TrayContextMenuAction as Act;
+    use TrayContextMenuItem as Item;
+
+    match (era, target) {
+        // ---- Volume ----
+        (FlyoutEra::Classic | FlyoutEra::WinXp, TrayIconTarget::Volume) => vec![
+            Item::default_item("Open Volume Control", Act::OpenVolumeControl),
+            Item::item("Adjust Audio Properties", Act::AdjustAudioProperties),
+        ],
+        (FlyoutEra::Win7, TrayIconTarget::Volume) => vec![
+            Item::item("Open Volume Mixer", Act::OpenVolumeMixer),
+            Item::item("Playback devices", Act::PlaybackDevices),
+            Item::item("Recording devices", Act::RecordingDevices),
+            Item::item("Sounds", Act::Sounds),
+            Item::item("Volume control options", Act::VolumeControlOptions),
+        ],
+        (FlyoutEra::Win10 | FlyoutEra::Win11, TrayIconTarget::Volume) => vec![
+            Item::item("Open Sound settings", Act::OpenSoundSettings),
+            Item::item("Open Volume mixer", Act::OpenVolumeMixer),
+            Item::submenu("Spatial sound (Off)", Act::SpatialSound),
+            Item::item("Sounds", Act::Sounds),
+            Item::item("Troubleshoot sound problems", Act::TroubleshootSoundProblems),
+        ],
+
+        // ---- Network ----
+        (FlyoutEra::Classic | FlyoutEra::WinXp, TrayIconTarget::Network) => vec![
+            Item::default_item("Status", Act::NetworkStatus),
+            Item::item("Repair", Act::NetworkRepair),
+            Item::separator(),
+            Item::item("Open Network Connections", Act::OpenNetworkConnections),
+        ],
+        (FlyoutEra::Win7, TrayIconTarget::Network) => vec![
+            Item::item("Troubleshoot problems", Act::TroubleshootProblems),
+            Item::item(
+                "Open Network and Sharing Center",
+                Act::OpenNetworkAndSharingCenter,
+            ),
+        ],
+        (FlyoutEra::Win10 | FlyoutEra::Win11, TrayIconTarget::Network) => vec![
+            Item::item("Troubleshoot problems", Act::TroubleshootProblems),
+            Item::item(
+                "Open Network & Internet settings",
+                Act::OpenNetworkAndInternetSettings,
+            ),
+        ],
+
+        // ---- Clock ----
+        (FlyoutEra::Classic | FlyoutEra::WinXp, TrayIconTarget::Clock) => vec![
+            Item::item("Adjust Date/Time", Act::AdjustDateTime),
+            Item::separator(),
+            Item::submenu("Toolbars", Act::Toolbars),
+            Item::separator(),
+            Item::item("Cascade Windows", Act::CascadeWindows),
+            Item::item("Tile Windows Horizontally", Act::ShowWindowsStacked),
+            Item::item("Tile Windows Vertically", Act::ShowWindowsSideBySide),
+            Item::item("Show the Desktop", Act::ShowTheDesktop),
+            Item::separator(),
+            Item::item("Task Manager", Act::StartTaskManager),
+            Item::separator(),
+            Item::checkbox("Lock the Taskbar", Act::LockTheTaskbar, taskbar_locked),
+            Item::item("Properties", Act::TaskbarProperties),
+        ],
+        (FlyoutEra::Win7, TrayIconTarget::Clock) => vec![
+            Item::item("Adjust date/time", Act::AdjustDateTime),
+            Item::item(
+                "Customize notification icons",
+                Act::CustomizeNotificationIcons,
+            ),
+            Item::separator(),
+            Item::submenu("Toolbars", Act::Toolbars),
+            Item::item("Cascade windows", Act::CascadeWindows),
+            Item::item("Show windows stacked", Act::ShowWindowsStacked),
+            Item::item("Show windows side by side", Act::ShowWindowsSideBySide),
+            Item::item("Show the desktop", Act::ShowTheDesktop),
+            Item::separator(),
+            Item::item("Start Task Manager", Act::StartTaskManager),
+            Item::checkbox("Lock the taskbar", Act::LockTheTaskbar, taskbar_locked),
+            Item::item("Properties", Act::TaskbarProperties),
+        ],
+        (FlyoutEra::Win10 | FlyoutEra::Win11, TrayIconTarget::Clock) => vec![
+            Item::item("Adjust date/time", Act::AdjustDateTime),
+            Item::item("Notification area icons", Act::CustomizeNotificationIcons),
+            Item::separator(),
+            Item::submenu("Toolbars", Act::Toolbars),
+            Item::item("Cascade windows", Act::CascadeWindows),
+            Item::item("Show windows stacked", Act::ShowWindowsStacked),
+            Item::item("Show windows side by side", Act::ShowWindowsSideBySide),
+            Item::item("Show the desktop", Act::ShowTheDesktop),
+            Item::separator(),
+            Item::item("Task Manager", Act::StartTaskManager),
+            Item::checkbox("Lock the taskbar", Act::LockTheTaskbar, taskbar_locked),
+            Item::item("Taskbar settings", Act::TaskbarSettings),
+        ],
+
+        // ---- Hidden Icons (^) ----
+        (FlyoutEra::Classic | FlyoutEra::WinXp | FlyoutEra::Win7, TrayIconTarget::HiddenIcons) => {
+            vec![
+                Item::item(
+                    "Customize notification icons",
+                    Act::CustomizeNotificationIcons,
+                ),
+                Item::separator(),
+                Item::item("Properties", Act::TaskbarProperties),
+            ]
+        }
+        (FlyoutEra::Win10 | FlyoutEra::Win11, TrayIconTarget::HiddenIcons) => vec![
+            Item::item("Taskbar settings", Act::TaskbarSettings),
+        ],
+    }
+}
+
+// ============================================================================
 // Unit Tests
 // ============================================================================
 
@@ -3536,12 +4985,20 @@ mod tests {
     }
 
     #[test]
-    fn network_flyout_exact_dimensions_and_content() {
-        let state = NetworkFlyoutState::default();
+    fn network_flyout_single_real_vibedos_ethernet_adapter_only() {
+        let state = NetworkFlyoutState {
+            tx_bytes: 2048,
+            rx_bytes: 16_384,
+            tx_packets: 12,
+            rx_packets: 34,
+            ..NetworkFlyoutState::default()
+        };
         let cases = [
-            (FlyoutEra::Win7, 280, 320),
-            (FlyoutEra::Win10, 360, 420),
-            (FlyoutEra::Win11, 360, 420),
+            (FlyoutEra::Classic, 264, 218),
+            (FlyoutEra::WinXp, 264, 218),
+            (FlyoutEra::Win7, 280, 216),
+            (FlyoutEra::Win10, 360, 224),
+            (FlyoutEra::Win11, 360, 224),
         ];
         for (era, ew, eh) in cases {
             let before = make_backdrop(800, 600);
@@ -3562,17 +5019,133 @@ mod tests {
             let layout =
                 render_network_flyout(&mut after, 800, 600, era, 790, 560, &state, Some(&mut cb));
             assert_eq!((layout.panel.w, layout.panel.h), (ew, eh));
-            assert_eq!(layout.wifi_rows.len(), 4);
+            assert!(layout.settings_link.is_some());
             assert!(count_changed_pixels(&before, &after) > (ew * eh / 2) as usize);
-            if era == FlyoutEra::Win7 {
-                assert!(texts.iter().any(|t| t == "Currently connected to:"));
-                assert!(texts.iter().any(|t| t == "Open Network and Sharing Center"));
-            } else {
-                assert!(layout.wifi_tile.is_some());
-                assert!(layout.airplane_tile.is_some());
-                assert!(texts.iter().any(|t| t == "Network & Internet settings"));
+
+            // Real vibeDOS Ethernet adapter details must appear, zero fake Wi-Fi SSIDs.
+            assert!(texts.iter().any(|t| t.contains("vibeDOS Virtual Ethernet Adapter")));
+            assert!(texts.iter().any(|t| t.contains("Unlimited (Host)")));
+            assert!(texts.iter().any(|t| t.contains("10.0.2.15")));
+            assert!(!texts.iter().any(|t| t.contains("Home-5G") || t.contains("NETGEAR") || t.contains("xfinity")));
+
+            match era {
+                FlyoutEra::Classic | FlyoutEra::WinXp => {
+                    assert!(texts.iter().any(|t| t == "Local Area Connection"));
+                }
+                FlyoutEra::Win7 => {
+                    assert!(texts.iter().any(|t| t == "Currently connected to:"));
+                    assert!(texts.iter().any(|t| t == "Local Area Connection"));
+                    assert!(texts.iter().any(|t| t == "Open Network and Sharing Center"));
+                }
+                FlyoutEra::Win10 | FlyoutEra::Win11 => {
+                    assert!(texts.iter().any(|t| t == "Ethernet"));
+                    assert!(texts.iter().any(|t| t == "Network & Internet settings"));
+                }
             }
         }
+    }
+
+    #[test]
+    fn volume_mixer_window_renders_all_eras_and_hit_tests() {
+        let state = VolumeMixerState::default();
+        for era in [
+            FlyoutEra::Classic,
+            FlyoutEra::WinXp,
+            FlyoutEra::Win7,
+            FlyoutEra::Win10,
+            FlyoutEra::Win11,
+        ] {
+            let before = make_backdrop(800, 600);
+            let mut after = before.clone();
+            let mut texts = Vec::<String>::new();
+            let mut cb = |_b: &mut [u8],
+                          _bw: usize,
+                          _bh: usize,
+                          _x: i32,
+                          _y: i32,
+                          _px: f32,
+                          _st: FlyoutFontStyle,
+                          _col: [u8; 4],
+                          _mx: i32,
+                          t: &str| {
+                texts.push(t.to_string());
+            };
+            let layout =
+                render_volume_mixer_window(&mut after, 800, 600, era, 120, 120, &state, Some(&mut cb));
+            assert_eq!(layout.app_channels.len(), 3);
+            assert!(layout.divider_x > layout.device_channel.column_rect.right());
+            assert!(count_changed_pixels(&before, &after) > 50_000);
+            assert!(texts.iter().any(|t| t == "Device"));
+            assert!(texts.iter().any(|t| t == "Applications"));
+            assert!(texts.iter().any(|t| t == "Speakers"));
+            assert!(texts.iter().any(|t| t == "System Sounds"));
+
+            // Hit-testing: close button, master mute, master slider top/bottom, session slider & mute.
+            let cb_r = layout.close_button;
+            assert_eq!(
+                hit_test_volume_mixer(&layout, cb_r.x + 2, cb_r.y + 2),
+                VolumeMixerHit::CloseButton
+            );
+            let mm = layout.device_channel.mute_button;
+            assert_eq!(
+                hit_test_volume_mixer(&layout, mm.x + 4, mm.y + 4),
+                VolumeMixerHit::MasterMuteButton
+            );
+            let mt = layout.device_channel.slider_track;
+            assert_eq!(
+                hit_test_volume_mixer(&layout, mt.x + mt.w / 2, mt.y + 1),
+                VolumeMixerHit::MasterSlider { volume: 99 }
+            );
+            let app0 = layout.app_channels[0];
+            assert_eq!(
+                hit_test_volume_mixer(&layout, app0.mute_button.x + 4, app0.mute_button.y + 4),
+                VolumeMixerHit::SessionMuteButton { session_id: 1 }
+            );
+            assert_eq!(
+                apply_volume_mixer_drag(&layout, 0, mt.bottom()),
+                Some(0)
+            );
+            assert_eq!(
+                apply_volume_mixer_drag(&layout, 1, app0.slider_track.y),
+                Some(100)
+            );
+        }
+    }
+
+    #[test]
+    fn volume_flyout_hit_test_and_muted_red_slash() {
+        let state = VolumeFlyoutState {
+            volume: 60,
+            muted: true,
+            ..VolumeFlyoutState::default()
+        };
+        let mut buf = make_backdrop(800, 600);
+        let layout = render_volume_flyout(&mut buf, 800, 600, FlyoutEra::Win7, 790, 560, &state, None);
+        let ml = layout.mixer_link.unwrap();
+        assert_eq!(
+            hit_test_volume_flyout(&layout, FlyoutEra::Win7, ml.x + 4, ml.y + 4),
+            VolumeFlyoutHit::MixerLink
+        );
+        assert_eq!(
+            hit_test_volume_flyout(
+                &layout,
+                FlyoutEra::Win7,
+                layout.mute_button.x + 4,
+                layout.mute_button.y + 4
+            ),
+            VolumeFlyoutHit::MuteButton
+        );
+        // Verify red slash pixels are rendered inside the mute button when muted.
+        let mut red_px = 0;
+        for py in layout.mute_button.y..layout.mute_button.bottom() {
+            for px in layout.mute_button.x..layout.mute_button.right() {
+                let i = (py as usize * 800 + px as usize) * 4;
+                if buf[i] > 180 && buf[i] > buf[i + 1].saturating_add(80) && buf[i] > buf[i + 2].saturating_add(80) {
+                    red_px += 1;
+                }
+            }
+        }
+        assert!(red_px >= 10, "expected red mute slash pixels, got {red_px}");
     }
 
     #[test]
@@ -3671,5 +5244,465 @@ mod tests {
         // Center pixel of the 7x4 chevron peak at (16, 18) should be white
         let i = (18 * w + 16) * 4;
         assert_eq!((buf[i], buf[i + 1], buf[i + 2]), (255, 255, 255));
+    }
+
+    #[test]
+    fn tray_icon_slot_all_eras_rest_hover_pressed_and_exact_colors() {
+        let (w, h) = (48, 48);
+        let slot = FlyoutRect::new(8, 8, 28, 32);
+
+        // 1. Classic (Win 95/98/ME/NT4/2000): no hover box at rest or hover, sunken bevel on pressed
+        let base_classic = vec![0xC0u8; w * h * 4];
+        let mut classic_rest = base_classic.clone();
+        let mut classic_hover = base_classic.clone();
+        let mut classic_pressed = base_classic.clone();
+        render_tray_icon_slot_rgba32(
+            &mut classic_rest,
+            w,
+            h,
+            slot,
+            &TraySlotParams {
+                era: FlyoutEra::Classic,
+                icon: TraySlotIcon::Volume { volume: 75, muted: false },
+                state: TraySlotState::Normal,
+                dark_taskbar: false,
+            },
+        );
+        render_tray_icon_slot_rgba32(
+            &mut classic_hover,
+            w,
+            h,
+            slot,
+            &TraySlotParams {
+                era: FlyoutEra::Classic,
+                icon: TraySlotIcon::Volume { volume: 75, muted: false },
+                state: TraySlotState::Hovered,
+                dark_taskbar: false,
+            },
+        );
+        render_tray_icon_slot_rgba32(
+            &mut classic_pressed,
+            w,
+            h,
+            slot,
+            &TraySlotParams {
+                era: FlyoutEra::Classic,
+                icon: TraySlotIcon::Volume { volume: 75, muted: false },
+                state: TraySlotState::Pressed,
+                dark_taskbar: false,
+            },
+        );
+        assert_eq!(classic_rest, classic_hover, "Classic tray slot must have no hover box");
+        assert_ne!(classic_rest, classic_pressed, "Classic pressed tray slot must draw sunken bevel");
+        // Top-left border of classic sunken bevel is #808080
+        let tl_idx = (slot.y as usize * w + slot.x as usize) * 4;
+        assert_eq!(
+            (classic_pressed[tl_idx], classic_pressed[tl_idx + 1], classic_pressed[tl_idx + 2]),
+            (0x80, 0x80, 0x80)
+        );
+        // Classic speaker must have blue wave pixels and black outline pixels
+        let mut has_blue_wave = false;
+        let mut has_black_outline = false;
+        for chunk in classic_rest.chunks_exact(4) {
+            if chunk[0] == 0x00 && chunk[1] == 0x00 && chunk[2] == 0xFF {
+                has_blue_wave = true;
+            }
+            if chunk[0] == 0x00 && chunk[1] == 0x00 && chunk[2] == 0x00 {
+                has_black_outline = true;
+            }
+        }
+        assert!(has_blue_wave, "Classic speaker must render blue sound waves");
+        assert!(has_black_outline, "Classic speaker must render #000000 outline");
+
+        // Classic network icon must contain #008080 teal and #00FF00 active green
+        let mut classic_net = base_classic.clone();
+        render_tray_icon_slot_rgba32(
+            &mut classic_net,
+            w,
+            h,
+            slot,
+            &TraySlotParams {
+                era: FlyoutEra::Classic,
+                icon: TraySlotIcon::Network { connected: true },
+                state: TraySlotState::Normal,
+                dark_taskbar: false,
+            },
+        );
+        assert!(classic_net.chunks_exact(4).any(|p| p[0] == 0x00 && p[1] == 0x80 && p[2] == 0x80));
+        assert!(classic_net.chunks_exact(4).any(|p| p[0] == 0x00 && p[1] == 0xFF && p[2] == 0x00));
+
+        // 2. WinXP Luna: #1B65C7 / #52A5FF / #FFFFFF icon and hover glow pill
+        let base_xp = vec![0x20u8; w * h * 4];
+        let mut xp_rest = base_xp.clone();
+        let mut xp_hover = base_xp.clone();
+        render_tray_icon_slot_rgba32(
+            &mut xp_rest,
+            w,
+            h,
+            slot,
+            &TraySlotParams {
+                era: FlyoutEra::WinXp,
+                icon: TraySlotIcon::Network { connected: true },
+                state: TraySlotState::Normal,
+                dark_taskbar: true,
+            },
+        );
+        render_tray_icon_slot_rgba32(
+            &mut xp_hover,
+            w,
+            h,
+            slot,
+            &TraySlotParams {
+                era: FlyoutEra::WinXp,
+                icon: TraySlotIcon::Network { connected: true },
+                state: TraySlotState::Hovered,
+                dark_taskbar: true,
+            },
+        );
+        assert!(xp_rest.chunks_exact(4).any(|p| p[0] == 0x1B && p[1] == 0x65 && p[2] == 0xC7));
+        assert!(xp_rest.chunks_exact(4).any(|p| p[0] == 0x52 && p[1] == 0xA5 && p[2] == 0xFF));
+        assert!(count_changed_pixels(&xp_rest, &xp_hover) > 150);
+
+        // 3. Win7 Aero: pure-white #FFFFFF icon with dark #102030 drop shadow, frosted hover & brighter pressed pill
+        let base_aero = vec![0x40u8; w * h * 4];
+        let mut w7_rest = base_aero.clone();
+        let mut w7_hover = base_aero.clone();
+        let mut w7_pressed = base_aero.clone();
+        for (buf, st) in [
+            (&mut w7_rest, TraySlotState::Normal),
+            (&mut w7_hover, TraySlotState::Hovered),
+            (&mut w7_pressed, TraySlotState::Pressed),
+        ] {
+            render_tray_icon_slot_rgba32(
+                buf,
+                w,
+                h,
+                slot,
+                &TraySlotParams {
+                    era: FlyoutEra::Win7,
+                    icon: TraySlotIcon::Volume { volume: 80, muted: false },
+                    state: st,
+                    dark_taskbar: true,
+                },
+            );
+        }
+        assert!(w7_rest.chunks_exact(4).any(|p| p[0] == 0xFF && p[1] == 0xFF && p[2] == 0xFF));
+        // Dark drop shadow must darken at least some pixels below the white icon relative to 0x40 backdrop
+        assert!(w7_rest.chunks_exact(4).any(|p| p[0] < 0x30 && p[1] < 0x35));
+        // Pressed glass pill must be brighter than hovered glass pill at an interior non-icon corner pixel
+        let bg_px = ((slot.y + 4) as usize * w + (slot.x + 4) as usize) * 4;
+        assert!(w7_hover[bg_px] > w7_rest[bg_px]);
+        assert!(w7_pressed[bg_px] > w7_hover[bg_px]);
+
+        // 4. Win10 & Win11: flat translucent vs 4px-rounded hover/pressed pills
+        for era in [FlyoutEra::Win10, FlyoutEra::Win11] {
+            let base = vec![0x18u8; w * h * 4];
+            let mut rest = base.clone();
+            let mut hover = base.clone();
+            let mut pressed = base.clone();
+            for (buf, st) in [
+                (&mut rest, TraySlotState::Normal),
+                (&mut hover, TraySlotState::Hovered),
+                (&mut pressed, TraySlotState::Pressed),
+            ] {
+                render_tray_icon_slot_rgba32(
+                    buf,
+                    w,
+                    h,
+                    slot,
+                    &TraySlotParams {
+                        era,
+                        icon: TraySlotIcon::Network { connected: true },
+                        state: st,
+                        dark_taskbar: true,
+                    },
+                );
+            }
+            assert!(rest.chunks_exact(4).any(|p| p[0] == 0xFF && p[1] == 0xFF && p[2] == 0xFF));
+            assert!(count_changed_pixels(&rest, &hover) > 100);
+            assert!(count_changed_pixels(&hover, &pressed) > 100);
+        }
+
+        // Win11 light taskbar hover pill darkens light backdrop
+        let base_light = vec![0xF0u8; w * h * 4];
+        let mut w11_light_hover = base_light.clone();
+        render_tray_icon_slot_rgba32(
+            &mut w11_light_hover,
+            w,
+            h,
+            slot,
+            &TraySlotParams {
+                era: FlyoutEra::Win11,
+                icon: TraySlotIcon::Clock,
+                state: TraySlotState::Hovered,
+                dark_taskbar: false,
+            },
+        );
+        let center_px = ((slot.y + slot.h / 2) as usize * w + (slot.x + slot.w / 2) as usize) * 4;
+        assert!(w11_light_hover[center_px] < base_light[center_px]);
+    }
+
+    #[test]
+    fn win7_analog_clock_and_calendar_flyout_complete() {
+        let state = ClockCalendarState {
+            today_year: 2026,
+            today_month: 12,
+            today_day: 13,
+            view_year: 2026,
+            view_month: 12,
+            selected_day: Some(15),
+            hour: 23,
+            minute: 8,
+            second: 42,
+            settings_hovered: true,
+            light_theme: false,
+        };
+        // Win7: analog clock + calendar + "Change date and time settings..."
+        let mut w7_buf = make_backdrop(800, 600);
+        let mut w7_texts = Vec::<String>::new();
+        let mut w7_cb = |_b: &mut [u8],
+                         _bw: usize,
+                         _bh: usize,
+                         _x: i32,
+                         _y: i32,
+                         _px: f32,
+                         _st: FlyoutFontStyle,
+                         _col: [u8; 4],
+                         _mx: i32,
+                         t: &str| {
+            w7_texts.push(t.to_string());
+        };
+        let w7_layout = render_clock_calendar_flyout(
+            &mut w7_buf,
+            800,
+            600,
+            FlyoutEra::Win7,
+            790,
+            560,
+            &state,
+            Some(&mut w7_cb),
+        );
+        assert!(w7_layout.settings_link.is_some());
+        assert_eq!(w7_layout.day_cells.len(), 42);
+        assert!(w7_texts.iter().any(|t| t == "Change date and time settings..."));
+        assert!(w7_texts.iter().any(|t| t == "11:08:42 PM"));
+        assert!(w7_texts.iter().any(|t| t == "Sunday, December 13, 2026"));
+
+        // Win10 & Win11: large digital clock "11:08:42 PM" + full date + calendar grid
+        for era in [FlyoutEra::Win10, FlyoutEra::Win11] {
+            let mut buf = make_backdrop(800, 600);
+            let mut texts = Vec::<String>::new();
+            let mut cb = |_b: &mut [u8],
+                          _bw: usize,
+                          _bh: usize,
+                          _x: i32,
+                          _y: i32,
+                          _px: f32,
+                          _st: FlyoutFontStyle,
+                          _col: [u8; 4],
+                          _mx: i32,
+                          t: &str| {
+                texts.push(t.to_string());
+            };
+            let layout = render_clock_calendar_flyout(
+                &mut buf,
+                800,
+                600,
+                era,
+                790,
+                560,
+                &state,
+                Some(&mut cb),
+            );
+            assert_eq!(layout.day_cells.len(), 42);
+            assert!(texts.iter().any(|t| t == "11:08:42 PM"));
+            assert!(texts.iter().any(|t| t == "Sunday, December 13, 2026"));
+            assert!(texts.iter().any(|t| t == "December 2026"));
+        }
+    }
+
+    #[test]
+    fn volume_flyout_slider_mute_and_vibedos_device_header() {
+        // Win7 SndVolSSO: green peak-level bar pixels + Mixer link + vertical slider hit test
+        let state = VolumeFlyoutState {
+            volume: 72,
+            muted: false,
+            peak_level: 0.65,
+            ..VolumeFlyoutState::default()
+        };
+        let mut w7_buf = make_backdrop(800, 600);
+        let w7_layout = render_volume_flyout(
+            &mut w7_buf,
+            800,
+            600,
+            FlyoutEra::Win7,
+            790,
+            560,
+            &state,
+            None,
+        );
+        assert!(w7_layout.mixer_link.is_some());
+        // Verify green peak-level bar pixels inside slider track
+        let tr = w7_layout.slider_track;
+        let mut green_px = 0;
+        for py in tr.y..tr.bottom() {
+            for px in tr.x..tr.right() {
+                let i = (py as usize * 800 + px as usize) * 4;
+                if w7_buf[i + 1] > 150
+                    && w7_buf[i + 1] > w7_buf[i].saturating_add(50)
+                    && w7_buf[i + 1] > w7_buf[i + 2].saturating_add(40)
+                {
+                    green_px += 1;
+                }
+            }
+        }
+        assert!(green_px >= 40, "expected live green peak-level pixels in Win7 SndVolSSO, got {green_px}");
+
+        // Win10 / Win11: Speakers (vibeDOS High Definition Audio) header + horizontal slider
+        for era in [FlyoutEra::Win10, FlyoutEra::Win11] {
+            let mut buf = make_backdrop(800, 600);
+            let mut texts = Vec::<String>::new();
+            let mut cb = |_b: &mut [u8],
+                          _bw: usize,
+                          _bh: usize,
+                          _x: i32,
+                          _y: i32,
+                          _px: f32,
+                          _st: FlyoutFontStyle,
+                          _col: [u8; 4],
+                          _mx: i32,
+                          t: &str| {
+                texts.push(t.to_string());
+            };
+            let layout = render_volume_flyout(&mut buf, 800, 600, era, 790, 560, &state, Some(&mut cb));
+            assert!(
+                texts.iter().any(|t| t == "Speakers (vibeDOS High Definition Audio)"),
+                "expected exact vibeDOS audio device header, got {texts:?}"
+            );
+            assert!(texts.iter().any(|t| t == "72"));
+            let hit_mid = hit_test_volume_flyout(
+                &layout,
+                era,
+                layout.slider_track.x + layout.slider_track.w / 2,
+                layout.slider_track.y + layout.slider_track.h / 2,
+            );
+            assert_eq!(hit_mid, VolumeFlyoutHit::Slider { volume: 50 });
+        }
+    }
+
+    #[test]
+    fn network_flyout_ethernet_only_zero_wifi_strings() {
+        let state = NetworkFlyoutState {
+            tx_bytes: 4096,
+            rx_bytes: 32_768,
+            tx_packets: 25,
+            rx_packets: 80,
+            ..NetworkFlyoutState::default()
+        };
+        let forbidden_wifi = ["wi-fi", "wifi", "wireless", "ssid", "home-5g", "netgear", "xfinity", "wlan"];
+        for era in [
+            FlyoutEra::Classic,
+            FlyoutEra::WinXp,
+            FlyoutEra::Win7,
+            FlyoutEra::Win10,
+            FlyoutEra::Win11,
+        ] {
+            let mut buf = make_backdrop(800, 600);
+            let mut texts = Vec::<String>::new();
+            let mut cb = |_b: &mut [u8],
+                          _bw: usize,
+                          _bh: usize,
+                          _x: i32,
+                          _y: i32,
+                          _px: f32,
+                          _st: FlyoutFontStyle,
+                          _col: [u8; 4],
+                          _mx: i32,
+                          t: &str| {
+                texts.push(t.to_string());
+            };
+            let _layout = render_network_flyout(&mut buf, 800, 600, era, 790, 560, &state, Some(&mut cb));
+            assert!(texts.iter().any(|t| t.contains("vibeDOS Virtual Ethernet Adapter")));
+            assert!(texts.iter().any(|t| t.contains("Unlimited (Host)")));
+            assert!(texts.iter().any(|t| t.contains("TX:") && t.contains("RX:")));
+            for text in &texts {
+                let lower = text.to_ascii_lowercase();
+                for bad in forbidden_wifi {
+                    assert!(
+                        !lower.contains(bad),
+                        "Network flyout for {era:?} must contain zero Wi-Fi strings, found {text:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tray_icon_context_menus_per_edition_exact_items() {
+        // Win7 Volume right-click exact 5 items
+        let vol_w7 = tray_icon_context_menu(FlyoutEra::Win7, TrayIconTarget::Volume);
+        let vol_w7_labels: Vec<&str> = vol_w7.iter().map(|i| i.label).collect();
+        assert_eq!(
+            vol_w7_labels,
+            vec![
+                "Open Volume Mixer",
+                "Playback devices",
+                "Recording devices",
+                "Sounds",
+                "Volume control options",
+            ]
+        );
+
+        // Win7 Network right-click exact 2 items
+        let net_w7 = tray_icon_context_menu(FlyoutEra::Win7, TrayIconTarget::Network);
+        let net_w7_labels: Vec<&str> = net_w7.iter().map(|i| i.label).collect();
+        assert_eq!(
+            net_w7_labels,
+            vec![
+                "Troubleshoot problems",
+                "Open Network and Sharing Center",
+            ]
+        );
+
+        // Win7 Clock right-click exact 12 entries (including 2 separators)
+        let clk_w7 = tray_icon_context_menu(FlyoutEra::Win7, TrayIconTarget::Clock);
+        let clk_w7_labels: Vec<&str> = clk_w7
+            .iter()
+            .map(|i| if i.is_separator { "---" } else { i.label })
+            .collect();
+        assert_eq!(
+            clk_w7_labels,
+            vec![
+                "Adjust date/time",
+                "Customize notification icons",
+                "---",
+                "Toolbars",
+                "Cascade windows",
+                "Show windows stacked",
+                "Show windows side by side",
+                "Show the desktop",
+                "---",
+                "Start Task Manager",
+                "Lock the taskbar",
+                "Properties",
+            ]
+        );
+        assert!(clk_w7[3].has_submenu);
+        assert!(clk_w7[10].checked);
+
+        // Lock state toggle works
+        let clk_unlocked = tray_icon_context_menu_with_lock(FlyoutEra::Win7, TrayIconTarget::Clock, false);
+        assert!(!clk_unlocked[10].checked);
+
+        // Classic/WinXp and Win10/Win11 edition menus are non-empty and era-authentic
+        let vol_xp = tray_icon_context_menu(FlyoutEra::WinXp, TrayIconTarget::Volume);
+        assert_eq!(vol_xp[0].label, "Open Volume Control");
+        assert!(vol_xp[0].is_default);
+
+        let net_10 = tray_icon_context_menu(FlyoutEra::Win10, TrayIconTarget::Network);
+        assert_eq!(net_10[1].label, "Open Network & Internet settings");
+
+        let clk_11 = tray_icon_context_menu(FlyoutEra::Win11, TrayIconTarget::Clock);
+        assert_eq!(clk_11.last().unwrap().label, "Taskbar settings");
     }
 }

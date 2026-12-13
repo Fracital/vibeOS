@@ -112,7 +112,11 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	const captures=guestCaptureClient(rpc);cleanups.push(()=>captures.dispose());
 	const ptys=ptyAvailable?guestPtyClient(rpc):undefined;
 	if(ptys)cleanups.push(()=>ptys.dispose());
-	const processes=new GuestProcesses(fs,(pid,signal)=>rpc.call('guest.kill',[pid,signal]));
+	const processes=new GuestProcesses(
+		fs,
+		(pid,signal)=>rpc.call('guest.kill',[pid,signal]),
+		(pid,nice)=>rpc.call('guest.setPriority',[pid,nice]),
+	);
 	const tryDirectPageOpen=async(argv:readonly string[]):Promise<boolean>=>{
 		const cmd=argv[0]?.slice(argv[0].lastIndexOf('/')+1);
 		if(cmd==='vibeos-open'&&argv[1]&&!argv[1].startsWith('-')){

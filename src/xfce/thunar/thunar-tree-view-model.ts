@@ -9,6 +9,10 @@ import type { ThunarFolder } from './thunar-folder';
 import type { ThunarPreferences } from './thunar-preferences';
 import { columns, type ThunarColumn } from './thunar-enum-types';
 
+export interface FileRowEmblem {
+	name: string;
+	iconUrl?: string;
+}
 export interface FileRowMetadata {
 	description?: string;
 	owner?: string;
@@ -16,12 +20,14 @@ export interface FileRowMetadata {
 	group?: string;
 	itemCount?: number;
 	iconUrl?: string;
+	emblems?: FileRowEmblem[];
 }
 export interface FileRow {
 	uri: string;
 	values: string[];
 	iconUrl: string;
 	directory: boolean;
+	emblems?: FileRowEmblem[];
 }
 const dateColumns = {
 	THUNAR_COLUMN_DATE_CREATED:'created',THUNAR_COLUMN_DATE_ACCESSED:'accessed',
@@ -172,7 +178,12 @@ export class ThunarTreeViewModel extends GObject {
 		}
 	}
 	snapshot(now?:Date):FileRow[] {
-		return this.files.map(file=>({uri:file.uri,values:columns.map(c=>this.getValue(file,c,now)),iconUrl:this.metadata.get(file)?.iconUrl??'',directory:file.isDirectory()}));
+		return this.files.map(file=>{
+			const meta=this.metadata.get(file);
+			const row:FileRow={uri:file.uri,values:columns.map(c=>this.getValue(file,c,now)),iconUrl:meta?.iconUrl??'',directory:file.isDirectory()};
+			if(meta?.emblems?.length)row.emblems=meta.emblems;
+			return row;
+		});
 	}
 	override dispose():void {
 		this.setFolder(null);

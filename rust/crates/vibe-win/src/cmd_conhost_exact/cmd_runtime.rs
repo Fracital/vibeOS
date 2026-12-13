@@ -91,6 +91,27 @@ impl VirtualFs {
             "C:\\Windows\\System32\\hostname.exe",
             "C:\\Windows\\System32\\systeminfo.exe",
             "C:\\Windows\\System32\\xcopy.exe",
+            "C:\\Windows\\System32\\more.com",
+            "C:\\Windows\\System32\\tree.com",
+            "C:\\Windows\\System32\\attrib.exe",
+            "C:\\Windows\\System32\\sort.exe",
+            "C:\\Windows\\System32\\fc.exe",
+            "C:\\Windows\\System32\\label.exe",
+            "C:\\Windows\\System32\\chkdsk.exe",
+            "C:\\Windows\\System32\\doskey.exe",
+            "C:\\Windows\\System32\\help.exe",
+            "C:\\Windows\\System32\\clip.exe",
+            "C:\\Windows\\System32\\wmic.exe",
+            "C:\\Windows\\System32\\driverquery.exe",
+            "C:\\Windows\\System32\\powercfg.exe",
+            "C:\\Windows\\System32\\shutdown.exe",
+            "C:\\Windows\\System32\\ping.exe",
+            "C:\\Windows\\System32\\tracert.exe",
+            "C:\\Windows\\System32\\arp.exe",
+            "C:\\Windows\\System32\\route.exe",
+            "C:\\Windows\\System32\\nslookup.exe",
+            "C:\\Windows\\System32\\timeout.exe",
+            "C:\\Windows\\System32\\choice.exe",
         ] {
             let _ = fs.write_file(exe, b"MZ");
         }
@@ -142,6 +163,38 @@ impl VirtualFs {
                 size: 0,
             }),
         }
+    }
+
+    pub fn set_attributes(&mut self, path: &str, attrs: &str) -> bool {
+        match self.entries.get_mut(&Self::key(path)) {
+            Some(FsEntry::File(f)) => {
+                f.attributes = attrs.to_string();
+                true
+            }
+            Some(FsEntry::Dir(d)) => {
+                d.attributes = attrs.to_string();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn stats(&self) -> (usize, usize, u64) {
+        let mut files = 0usize;
+        let mut dirs = 0usize;
+        let mut bytes = 0u64;
+        for entry in self.entries.values() {
+            match entry {
+                FsEntry::File(f) => {
+                    files += 1;
+                    bytes += f.content.len() as u64;
+                }
+                FsEntry::Dir(_) => {
+                    dirs += 1;
+                }
+            }
+        }
+        (files, dirs, bytes)
     }
 
     pub fn mkdir_all(&mut self, path: &str) {
@@ -695,6 +748,7 @@ pub struct VirtualHost {
     pub random_seed: u32,
     pub volume_label: String,
     pub volume_serial: String,
+    pub volume_free_bytes: u64,
     pub multi_user: MultiUserSessionManager,
 }
 
@@ -832,6 +886,7 @@ impl VirtualHost {
             random_seed: 1337,
             volume_label: "VIBEOS".to_string(),
             volume_serial: "A1B2-C3D4".to_string(),
+            volume_free_bytes: 42_949_672_960,
             multi_user,
         }
     }
@@ -1167,6 +1222,15 @@ pub struct CmdRuntime {
     pub cursor_x: u16,
     pub cursor_y: u16,
     pub screen_cleared: bool,
+    pub output_lines: Vec<String>,
+    pub scroll_offset: usize,
+    pub viewport_rows: usize,
+    pub auto_scroll: bool,
+    pub command_history: Vec<String>,
+    pub clipboard: String,
+    pub doskey_macros: BTreeMap<String, String>,
+    pub active_power_scheme: String,
+    pub pending_shutdown: Option<String>,
     local_stack: Vec<LocalScope>,
     call_depth: usize,
     max_call_depth: usize,
@@ -1203,6 +1267,15 @@ impl CmdRuntime {
             cursor_x: 0,
             cursor_y: 0,
             screen_cleared: false,
+            output_lines: Vec::new(),
+            scroll_offset: 0,
+            viewport_rows: 25,
+            auto_scroll: true,
+            command_history: Vec::new(),
+            clipboard: String::new(),
+            doskey_macros: BTreeMap::new(),
+            active_power_scheme: "381b4222-f694-41f0-9685-ff5bb260df2e".to_string(),
+            pending_shutdown: None,
             local_stack: Vec::new(),
             call_depth: 0,
             max_call_depth: 64,
@@ -1355,9 +1428,118 @@ impl CmdRuntime {
         }
     }
 
+    /// Maximum valid top-line scroll offset for the current viewport height.
+    pub fn max_scroll(&self) -> usize {
+        self.output_lines
+            .len()
+            .saturating_sub(self.viewport_rows.max(1))
+    }
+
+    /// Snap the console viewport to the bottom and re-enable automatic scroll-to-bottom.
+    pub fn scroll_to_bottom(&mut self) {
+        self.scroll_offset = self.max_scroll();
+        self.auto_scroll = true;
+    }
+
+    /// Scroll the viewport by a signed line delta (negative = up, positive = down).
+    pub fn scroll_by(&mut self, delta: isize) {
+        let max_s = self.max_scroll();
+        let next = if delta < 0 {
+            self.scroll_offset.saturating_sub(delta.unsigned_abs())
+        } else {
+            self.scroll_offset
+                .saturating_add(delta as usize)
+                .min(max_s)
+        };
+        self.scroll_offset = next;
+        self.auto_scroll = self.scroll_offset >= max_s;
+    }
+
+    /// Return the slice of lines currently visible in the console viewport.
+    pub fn visible_lines(&self) -> &[String] {
+        let total = self.output_lines.len();
+        let rows = self.viewport_rows.max(1);
+        let start = self.scroll_offset.min(total);
+        let end = (start + rows).min(total);
+        &self.output_lines[start..end]
+    }
+
+    /// Update viewport height in rows and keep the bottom pinned when auto-scroll is active.
+    pub fn set_viewport_rows(&mut self, rows: usize) {
+        self.viewport_rows = rows.max(1);
+        self.console_lines = self.viewport_rows.min(u16::MAX as usize) as u16;
+        if self.auto_scroll {
+            self.scroll_offset = self.max_scroll();
+        } else {
+            self.scroll_offset = self.scroll_offset.min(self.max_scroll());
+        }
+    }
+
+    /// Append a single line to the console output buffer and auto-scroll if enabled.
+    pub fn write_line(&mut self, line: &str) {
+        self.output_lines.push(line.to_string());
+        self.cursor_x = 0;
+        self.cursor_y = self.output_lines.len().min(u16::MAX as usize) as u16;
+        if self.auto_scroll {
+            self.scroll_offset = self.max_scroll();
+        }
+    }
+
+    /// Append multi-line text to the console output buffer and auto-scroll if enabled.
+    pub fn write_str(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let cleaned = text.replace("\x1b[2J\x1b[H", "");
+        if cleaned.is_empty() {
+            return;
+        }
+        for line in cleaned.split('\n') {
+            self.output_lines.push(line.trim_end_matches('\r').to_string());
+        }
+        if cleaned.ends_with('\n') {
+            self.output_lines.pop();
+        }
+        self.cursor_x = 0;
+        self.cursor_y = self.output_lines.len().min(u16::MAX as usize) as u16;
+        if self.auto_scroll {
+            self.scroll_offset = self.max_scroll();
+        }
+    }
+
+    /// Clear the console scrollback buffer and reset cursor and scroll position.
+    pub fn clear_screen(&mut self) {
+        self.output_lines.clear();
+        self.scroll_offset = 0;
+        self.cursor_x = 0;
+        self.cursor_y = 0;
+        self.screen_cleared = true;
+    }
+
+    /// Notify the console of a user keystroke so the viewport snaps back to the prompt.
+    pub fn on_keystroke(&mut self) {
+        self.scroll_to_bottom();
+    }
+
+    /// Execute an interactive command line, echoing the prompt + command and
+    /// capturing stdout/stderr into `output_lines` with auto-scroll.
+    pub fn exec_command(&mut self, line: &str) -> CmdResult {
+        let prompt = self.format_prompt();
+        self.write_line(&format!("{}{}", prompt, line));
+        let res = self.run_command(line);
+        if self.auto_scroll {
+            self.scroll_offset = self.max_scroll();
+        }
+        res
+    }
+
     /// Execute a single interactive command line.
     pub fn run_command(&mut self, line: &str) -> CmdResult {
         self.step_count = 0;
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            self.command_history.push(trimmed.to_string());
+        }
         let mut io = ExecIo::new(String::new());
         let mut frame = BatchFrame {
             args: vec!["cmd.exe".to_string()],
@@ -1375,6 +1557,15 @@ impl CmdRuntime {
                 self.errorlevel = c;
             }
             _ => {}
+        }
+        if !io.stdout.is_empty() {
+            self.write_str(&io.stdout);
+        }
+        if !io.stderr.is_empty() {
+            self.write_str(&io.stderr);
+        }
+        if self.auto_scroll {
+            self.scroll_offset = self.max_scroll();
         }
         CmdResult {
             exit_code: self.errorlevel,
@@ -2242,9 +2433,7 @@ impl CmdRuntime {
             }
             "cls" => {
                 io.stdout.push_str("\x1b[2J\x1b[H");
-                self.cursor_x = 0;
-                self.cursor_y = 0;
-                self.screen_cleared = true;
+                self.clear_screen();
                 self.errorlevel = 0;
                 FlowControl::None
             }
@@ -2260,11 +2449,58 @@ impl CmdRuntime {
             }
             "vol" => {
                 let drive = self.cwd.chars().next().unwrap_or('C').to_ascii_uppercase();
-                io.stdout.push_str(&format!(
-                    " Volume in drive {} is {}\n Volume Serial Number is {}\n",
-                    drive, self.host.volume_label, self.host.volume_serial
-                ));
+                if self.host.volume_label.is_empty() {
+                    io.stdout.push_str(&format!(
+                        " Volume in drive {} has no label.\n Volume Serial Number is {}\n",
+                        drive, self.host.volume_serial
+                    ));
+                } else {
+                    io.stdout.push_str(&format!(
+                        " Volume in drive {} is {}\n Volume Serial Number is {}\n",
+                        drive, self.host.volume_label, self.host.volume_serial
+                    ));
+                }
                 self.errorlevel = 0;
+                FlowControl::None
+            }
+            "label" => {
+                self.cmd_label(args_raw, io);
+                FlowControl::None
+            }
+            "chkdsk" => {
+                self.cmd_chkdsk(args_raw, io);
+                FlowControl::None
+            }
+            "more" => {
+                self.cmd_more(args_raw, io);
+                FlowControl::None
+            }
+            "tree" => {
+                self.cmd_tree(args_raw, io);
+                FlowControl::None
+            }
+            "attrib" => {
+                self.cmd_attrib(args_raw, io);
+                FlowControl::None
+            }
+            "sort" => {
+                self.cmd_sort(args_raw, io);
+                FlowControl::None
+            }
+            "fc" => {
+                self.cmd_fc(args_raw, io);
+                FlowControl::None
+            }
+            "doskey" => {
+                self.cmd_doskey(args_raw, io);
+                FlowControl::None
+            }
+            "help" => {
+                self.cmd_help(args_raw, io);
+                FlowControl::None
+            }
+            "clip" => {
+                self.cmd_clip(io);
                 FlowControl::None
             }
             "path" => {
@@ -2418,6 +2654,42 @@ impl CmdRuntime {
                 self.cmd_netstat(args_raw, io);
                 FlowControl::None
             }
+            "ping" => {
+                self.cmd_ping(args_raw, io);
+                FlowControl::None
+            }
+            "tracert" => {
+                self.cmd_tracert(args_raw, io);
+                FlowControl::None
+            }
+            "arp" => {
+                self.cmd_arp(args_raw, io);
+                FlowControl::None
+            }
+            "route" => {
+                self.cmd_route(args_raw, io);
+                FlowControl::None
+            }
+            "nslookup" => {
+                self.cmd_nslookup(args_raw, io);
+                FlowControl::None
+            }
+            "wmic" => {
+                self.cmd_wmic(args_raw, io);
+                FlowControl::None
+            }
+            "driverquery" => {
+                self.cmd_driverquery(args_raw, io);
+                FlowControl::None
+            }
+            "powercfg" => {
+                self.cmd_powercfg(args_raw, io);
+                FlowControl::None
+            }
+            "shutdown" => {
+                self.cmd_shutdown(args_raw, io);
+                FlowControl::None
+            }
             "rundll32" => {
                 match Rundll32Parser::parse(line) {
                     Ok(inv) => {
@@ -2555,7 +2827,7 @@ impl CmdRuntime {
                 if let (Ok(c), Ok(l)) = (parts[0].parse::<u16>(), parts[1].parse::<u16>()) {
                     if (15..=300).contains(&c) && (5..=9999).contains(&l) {
                         self.console_cols = c;
-                        self.console_lines = l;
+                        self.set_viewport_rows(l as usize);
                         self.errorlevel = 0;
                         return;
                     }
@@ -2589,7 +2861,7 @@ impl CmdRuntime {
         }
         if updated {
             self.console_cols = next_cols;
-            self.console_lines = next_lines;
+            self.set_viewport_rows(next_lines as usize);
         } else {
             io.stdout.push_str(&status(self));
         }
@@ -3045,6 +3317,7 @@ impl CmdRuntime {
     fn cmd_dir(&mut self, args: &str, io: &mut ExecIo) {
         let toks = tokenize_args(args);
         let mut bare = false;
+        let mut wide = false;
         let mut recursive = false;
         let mut attr_filter: Option<String> = None;
         let mut sort_spec: Option<String> = None;
@@ -3055,6 +3328,8 @@ impl CmdRuntime {
                 let u = flag.to_ascii_uppercase();
                 if u == "B" {
                     bare = true;
+                } else if u == "W" {
+                    wide = true;
                 } else if u == "S" {
                     recursive = true;
                 } else if let Some(a) = u.strip_prefix("A:") {
@@ -3102,33 +3377,36 @@ impl CmdRuntime {
             if !wildcard_match(&pattern, name) {
                 continue;
             }
-            let (is_dir, size, ts) = match entry {
-                FsEntry::Dir(d) => (true, 0, d.timestamp.clone()),
-                FsEntry::File(f) => (false, f.content.len() as u64, f.timestamp.clone()),
+            let (is_dir, size, ts, attrs) = match entry {
+                FsEntry::Dir(d) => (true, 0, d.timestamp.clone(), d.attributes.to_ascii_uppercase()),
+                FsEntry::File(f) => (
+                    false,
+                    f.content.len() as u64,
+                    f.timestamp.clone(),
+                    f.attributes.to_ascii_uppercase(),
+                ),
             };
             if let Some(ref af) = attr_filter {
-                if af.contains("-D") && is_dir {
-                    continue;
-                }
-                if af.contains('D') && !af.contains("-D") && !is_dir {
+                if !dir_attr_matches(af, is_dir, &attrs) {
                     continue;
                 }
             }
             items.push((path, is_dir, size, ts));
         }
 
-        // Apply /O sort
+        // Apply /O sort (NT 5.1 dir.c: N name, S size, D date, E extension, G group dirs)
         if let Some(ref spec) = sort_spec {
             let desc = spec.starts_with('-');
             let key_ch = spec.trim_start_matches('-').chars().next().unwrap_or('N');
             items.sort_by(|a, b| {
                 let ord = match key_ch {
                     'S' => a.2.cmp(&b.2),
+                    'D' => a.3.cmp(&b.3).then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase())),
                     'G' => b.1.cmp(&a.1).then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase())),
                     'E' => {
                         let ea = a.0.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
                         let eb = b.0.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-                        ea.cmp(&eb)
+                        ea.cmp(&eb).then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
                     }
                     _ => a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()),
                 };
@@ -3155,29 +3433,72 @@ impl CmdRuntime {
             }
         } else {
             let drive = base_dir.chars().next().unwrap_or('C').to_ascii_uppercase();
-            io.stdout.push_str(&format!(
-                " Volume in drive {} is {}\n Volume Serial Number is {}\n\n Directory of {}\n\n",
-                drive, self.host.volume_label, self.host.volume_serial, base_dir
-            ));
+            if self.host.volume_label.is_empty() {
+                io.stdout.push_str(&format!(
+                    " Volume in drive {} has no label.\n Volume Serial Number is {}\n\n Directory of {}\n\n",
+                    drive, self.host.volume_serial, base_dir
+                ));
+            } else {
+                io.stdout.push_str(&format!(
+                    " Volume in drive {} is {}\n Volume Serial Number is {}\n\n Directory of {}\n\n",
+                    drive, self.host.volume_label, self.host.volume_serial, base_dir
+                ));
+            }
             let mut file_count = 0usize;
             let mut dir_count = 0usize;
             let mut total_bytes = 0u64;
-            for (path, is_dir, size, ts) in &items {
-                let name = path.rsplit('\\').next().unwrap_or(path);
-                if *is_dir {
-                    dir_count += 1;
-                    io.stdout
-                        .push_str(&format!("{}    <DIR>          {}\n", ts, name));
-                } else {
-                    file_count += 1;
-                    total_bytes += *size;
-                    io.stdout
-                        .push_str(&format!("{}    {:>14} {}\n", ts, size, name));
+
+            if wide {
+                let mut labels: Vec<String> = Vec::with_capacity(items.len());
+                for (path, is_dir, size, _) in &items {
+                    let name = path.rsplit('\\').next().unwrap_or(path);
+                    if *is_dir {
+                        dir_count += 1;
+                        labels.push(format!("[{}]", name));
+                    } else {
+                        file_count += 1;
+                        total_bytes += *size;
+                        labels.push(name.to_string());
+                    }
+                }
+                let max_len = labels.iter().map(|s| s.len()).max().unwrap_or(0);
+                let col_w = (max_len + 2).max(16);
+                let cols = ((self.console_cols as usize) / col_w).max(1);
+                for chunk in labels.chunks(cols) {
+                    let mut line = String::new();
+                    for (idx, lbl) in chunk.iter().enumerate() {
+                        if idx + 1 == chunk.len() {
+                            line.push_str(lbl);
+                        } else {
+                            line.push_str(&format!("{:<width$}", lbl, width = col_w));
+                        }
+                    }
+                    io.stdout.push_str(&line);
+                    io.stdout.push('\n');
+                }
+            } else {
+                for (path, is_dir, size, ts) in &items {
+                    let name = path.rsplit('\\').next().unwrap_or(path);
+                    if *is_dir {
+                        dir_count += 1;
+                        io.stdout
+                            .push_str(&format!("{}    <DIR>          {}\n", ts, name));
+                    } else {
+                        file_count += 1;
+                        total_bytes += *size;
+                        let size_str = format_with_commas(*size);
+                        io.stdout
+                            .push_str(&format!("{}    {:>14} {}\n", ts, size_str, name));
+                    }
                 }
             }
+
             io.stdout.push_str(&format!(
-                "{:>16} File(s) {:>14} bytes\n{:>16} Dir(s)\n",
-                file_count, total_bytes, dir_count
+                "{:>16} File(s) {:>14} bytes\n{:>16} Dir(s)  {:>14} bytes free\n",
+                file_count,
+                format_with_commas(total_bytes),
+                dir_count,
+                format_with_commas(self.host.volume_free_bytes)
             ));
         }
         self.errorlevel = 0;
@@ -3935,13 +4256,122 @@ impl CmdRuntime {
     fn cmd_net(&mut self, args: &str, io: &mut ExecIo) {
         let toks = tokenize_args(args);
         if toks.is_empty() {
-            io.stdout.push_str("The syntax of this command is:\n\nNET [ USER | LOCALGROUP ]\n");
+            io.stdout.push_str(
+                "The syntax of this command is:\n\nNET [ USER | LOCALGROUP | START | STOP | STATISTICS | VIEW ]\n",
+            );
             self.errorlevel = 1;
             return;
         }
         match toks[0].to_ascii_lowercase().as_str() {
             "user" => self.cmd_net_user(&toks[1..], io),
             "localgroup" => self.cmd_net_localgroup(&toks[1..], io),
+            "start" => {
+                if toks.len() == 1 {
+                    io.stdout.push_str("These Windows services are started:\n\n");
+                    for svc in self.host.services.values() {
+                        if svc.running {
+                            io.stdout.push_str(&format!("   {}\n", svc.display_name));
+                        }
+                    }
+                    io.stdout.push_str("\nThe command completed successfully.\n");
+                    self.errorlevel = 0;
+                } else {
+                    let target = toks[1..].join(" ");
+                    let key = target.to_ascii_lowercase();
+                    if let Some(svc) = self
+                        .host
+                        .services
+                        .values_mut()
+                        .find(|s| {
+                            s.name.eq_ignore_ascii_case(&key)
+                                || s.display_name.eq_ignore_ascii_case(&target)
+                        })
+                    {
+                        svc.running = true;
+                        io.stdout.push_str(&format!(
+                            "The {} service was started successfully.\n",
+                            svc.display_name
+                        ));
+                        self.errorlevel = 0;
+                    } else {
+                        io.stderr.push_str(
+                            "The service name is invalid.\nMore help is available by typing NET HELPMSG 2185.\n",
+                        );
+                        self.errorlevel = 2;
+                    }
+                }
+            }
+            "stop" => {
+                if toks.len() < 2 {
+                    io.stderr.push_str("The syntax of this command is:\n\nNET STOP service\n");
+                    self.errorlevel = 1;
+                } else {
+                    let target = toks[1..].join(" ");
+                    let key = target.to_ascii_lowercase();
+                    if let Some(svc) = self
+                        .host
+                        .services
+                        .values_mut()
+                        .find(|s| {
+                            s.name.eq_ignore_ascii_case(&key)
+                                || s.display_name.eq_ignore_ascii_case(&target)
+                        })
+                    {
+                        svc.running = false;
+                        io.stdout.push_str(&format!(
+                            "The {} service was stopped successfully.\n",
+                            svc.display_name
+                        ));
+                        self.errorlevel = 0;
+                    } else {
+                        io.stderr.push_str(
+                            "The service name is invalid.\nMore help is available by typing NET HELPMSG 2185.\n",
+                        );
+                        self.errorlevel = 2;
+                    }
+                }
+            }
+            "stat" | "statistics" => {
+                let host = self.host.env.get("COMPUTERNAME").unwrap_or("VIBEOS");
+                let sub = toks.get(1).map(|s| s.to_ascii_uppercase()).unwrap_or_default();
+                if sub == "SERVER" || sub == "SRV" {
+                    io.stdout.push_str(&format!(
+                        "Server Statistics for \\\\{}\n\n\
+                         Statistics since {}\n\n\
+                         Sessions accepted                  1\n\
+                         Sessions timed-out                 0\n\
+                         Sessions errored-out               0\n\
+                         Kilobytes sent                     128\n\
+                         Kilobytes received                 64\n\n\
+                         The command completed successfully.\n",
+                        host, self.host.date_str
+                    ));
+                } else {
+                    io.stdout.push_str(&format!(
+                        "Workstation Statistics for \\\\{}\n\n\
+                         Statistics since {}\n\n\
+                         Bytes received                     131072\n\
+                         Server Message Blocks (SMBs) received  42\n\
+                         Bytes transmitted                  65536\n\
+                         Server Message Blocks (SMBs) transmitted  38\n\
+                         Network errors                     0\n\n\
+                         The command completed successfully.\n",
+                        host, self.host.date_str
+                    ));
+                }
+                self.errorlevel = 0;
+            }
+            "view" => {
+                let host = self.host.env.get("COMPUTERNAME").unwrap_or("VIBEOS");
+                io.stdout.push_str(&format!(
+                    "Server Name            Remark\n\
+                     -------------------------------------------------------------------------------\n\
+                     \\\\{:<20} vibeOS Workstation\n\
+                     The command completed successfully.\n",
+                    host
+                ));
+                self.errorlevel = 0;
+            }
             other => {
                 io.stderr
                     .push_str(&format!("NET subcommand '{}' is not supported.\n", other));
@@ -4195,23 +4625,42 @@ impl CmdRuntime {
 
     fn cmd_systeminfo(&mut self, io: &mut ExecIo) {
         let host = self.host.env.get("COMPUTERNAME").unwrap_or("VIBEOS");
+        let owner = self.host.env.get("USERNAME").unwrap_or("User");
         io.stdout.push_str(&format!(
             "Host Name:                 {}\n\
              OS Name:                   Microsoft Windows 10 Pro\n\
              OS Version:                10.0.19045 N/A Build 19045\n\
              OS Manufacturer:           Microsoft Corporation\n\
+             OS Configuration:          Standalone Workstation\n\
+             Registered Owner:          {}\n\
+             System Manufacturer:       vibeOS\n\
+             System Model:              vibeDOS Virtual Machine\n\
              System Type:               x64-based PC\n\
+             Processor(s):              1 Processor(s) Installed.\n\
+                                        [01]: x64 Family 6 Model 158 Stepping 10 GenuineIntel ~3200 Mhz\n\
+             BIOS Version:              vibeBIOS 1.0, 12/12/2026\n\
              Windows Directory:         C:\\Windows\n\
-             System Directory:          C:\\Windows\\system32\n",
-            host
+             System Directory:          C:\\Windows\\system32\n\
+             Boot Device:               \\Device\\HarddiskVolume1\n\
+             Total Physical Memory:     4,096 MB\n\
+             Available Physical Memory: 3,240 MB\n\
+             Network Card(s):           1 NIC(s) Installed.\n\
+                                        [01]: vibeDOS Virtual Ethernet Adapter\n\
+                                              Connection Name: Local Area Connection\n\
+                                              DHCP Enabled:    Yes\n\
+                                              DHCP Server:     10.0.2.2\n\
+                                              IP address(es)\n\
+                                              [01]: 10.0.2.15\n",
+            host, owner
         ));
         self.errorlevel = 0;
     }
 
     fn cmd_tasklist(&mut self, args: &str, io: &mut ExecIo) {
         let toks = tokenize_args(args);
-        let mut csv = false;
+        let mut format = "TABLE".to_string();
         let mut no_header = false;
+        let mut filters: Vec<String> = Vec::new();
         let mut i = 0;
         while i < toks.len() {
             let u = toks[i].to_ascii_uppercase();
@@ -4219,22 +4668,49 @@ impl CmdRuntime {
                 no_header = true;
             } else if u == "/FO" && i + 1 < toks.len() {
                 i += 1;
-                if toks[i].eq_ignore_ascii_case("CSV") {
-                    csv = true;
-                }
+                format = toks[i].to_ascii_uppercase();
+            } else if u == "/FI" && i + 1 < toks.len() {
+                i += 1;
+                filters.push(toks[i].clone());
             }
             i += 1;
         }
-        if csv {
+
+        let matched: Vec<&VirtualProcess> = self
+            .host
+            .processes
+            .iter()
+            .filter(|p| filters.iter().all(|f| tasklist_matches_filter(p, f)))
+            .collect();
+
+        if matched.is_empty() && !filters.is_empty() {
+            io.stdout
+                .push_str("INFO: No tasks are running which match the specified criteria.\n");
+            self.errorlevel = 0;
+            return;
+        }
+
+        if format == "CSV" {
             if !no_header {
                 io.stdout.push_str(
                     "\"Image Name\",\"PID\",\"Session Name\",\"Session#\",\"Mem Usage\"\n",
                 );
             }
-            for p in &self.host.processes {
+            for p in &matched {
                 io.stdout.push_str(&format!(
                     "\"{}\",\"{}\",\"{}\",\"{}\",\"{} K\"\n",
                     p.image_name, p.pid, p.session_name, p.session_num, p.mem_kb
+                ));
+            }
+        } else if format == "LIST" {
+            for p in &matched {
+                io.stdout.push_str(&format!(
+                    "\nImage Name:   {}\nPID:          {}\nSession Name: {}\nSession#:     {}\nMem Usage:    {} K\n",
+                    p.image_name,
+                    p.pid,
+                    p.session_name,
+                    p.session_num,
+                    format_with_commas(p.mem_kb as u64)
                 ));
             }
         } else {
@@ -4244,7 +4720,7 @@ impl CmdRuntime {
                      ========================= ======== ================ =========== ============\n",
                 );
             }
-            for p in &self.host.processes {
+            for p in &matched {
                 io.stdout.push_str(&format!(
                     "{:<25} {:>8} {:<16} {:>11} {:>10} K\n",
                     p.image_name, p.pid, p.session_name, p.session_num, p.mem_kb
@@ -4479,29 +4955,86 @@ impl CmdRuntime {
     }
 
     fn cmd_ipconfig(&mut self, args: &str, io: &mut ExecIo) {
-        let all = args.to_ascii_uppercase().contains("/ALL");
+        let upper = args.to_ascii_uppercase();
+        if upper.contains("/FLUSHDNS") {
+            io.stdout.push_str(
+                "\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.\n",
+            );
+            self.errorlevel = 0;
+            return;
+        }
+        if upper.contains("/DISPLAYDNS") {
+            io.stdout.push_str(
+                "\nWindows IP Configuration\n\n\
+                 \x20   localhost\n\
+                 \x20   ----------------------------------------\n\
+                 \x20   Record Name . . . . . : localhost\n\
+                 \x20   Record Type . . . . . : 1\n\
+                 \x20   Time To Live  . . . . : 86400\n\
+                 \x20   A (Host) Record . . . : 127.0.0.1\n",
+            );
+            self.errorlevel = 0;
+            return;
+        }
+
+        let all = upper.contains("/ALL");
         io.stdout.push_str("\nWindows IP Configuration\n\n");
         if all {
             let host = self.host.env.get("COMPUTERNAME").unwrap_or("VIBEOS");
             io.stdout.push_str(&format!(
                 "   Host Name . . . . . . . . . . . . : {}\n\
-                    Node Type . . . . . . . . . . . . : Hybrid\n\
-                    IP Routing Enabled. . . . . . . . : No\n\n",
+                 \x20  Primary Dns Suffix  . . . . . . . : \n\
+                 \x20  Node Type . . . . . . . . . . . . : Hybrid\n\
+                 \x20  IP Routing Enabled. . . . . . . . : No\n\
+                 \x20  WINS Proxy Enabled. . . . . . . . : No\n\n",
                 host
             ));
         }
+        io.stdout.push_str("Ethernet adapter Local Area Connection:\n\n");
+        io.stdout.push_str("   Connection-specific DNS Suffix  . : local\n");
+        if all {
+            io.stdout.push_str(
+                "   Description . . . . . . . . . . . : vibeDOS Virtual Ethernet Adapter\n\
+                 \x20  Physical Address. . . . . . . . . : 52-54-00-12-34-56\n\
+                 \x20  DHCP Enabled. . . . . . . . . . . : Yes\n\
+                 \x20  Autoconfiguration Enabled . . . . : Yes\n",
+            );
+        }
         io.stdout.push_str(
-            "Ethernet adapter Ethernet:\n\n\
-             \x20  Connection-specific DNS Suffix  . : local\n\
-             \x20  IPv4 Address. . . . . . . . . . . : 10.0.2.15\n\
+            "   IPv4 Address. . . . . . . . . . . : 10.0.2.15\n\
              \x20  Subnet Mask . . . . . . . . . . . : 255.255.255.0\n\
              \x20  Default Gateway . . . . . . . . . : 10.0.2.2\n",
         );
+        if all {
+            io.stdout.push_str(
+                "   DHCP Server . . . . . . . . . . . : 10.0.2.2\n\
+                 \x20  DNS Servers . . . . . . . . . . . : 10.0.2.3\n",
+            );
+        }
         self.errorlevel = 0;
     }
 
     fn cmd_netstat(&mut self, args: &str, io: &mut ExecIo) {
-        let show_pid = args.to_ascii_lowercase().contains('o');
+        let lower = args.to_ascii_lowercase();
+        if lower.contains('r') {
+            self.cmd_route("PRINT", io);
+            return;
+        }
+        if lower.contains('e') {
+            io.stdout.push_str(
+                "Interface Statistics\n\n\
+                 \x20                          Received            Sent\n\n\
+                 Bytes                        131072           65536\n\
+                 Unicast packets                 248             196\n\
+                 Non-unicast packets              12               4\n\
+                 Discards                          0               0\n\
+                 Errors                            0               0\n\
+                 Unknown protocols                 0\n",
+            );
+            self.errorlevel = 0;
+            return;
+        }
+        let show_pid = lower.contains('o');
         io.stdout.push_str("\nActive Connections\n\n");
         if show_pid {
             io.stdout.push_str(
@@ -4524,6 +5057,1039 @@ impl CmdRuntime {
                 ));
             }
         }
+        self.errorlevel = 0;
+    }
+
+    fn cmd_more(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        let mut squeeze = false;
+        let mut start_line = 0usize;
+        let mut files = Vec::new();
+        for tok in toks {
+            let u = tok.to_ascii_uppercase();
+            if u == "/S" {
+                squeeze = true;
+            } else if u == "/C" || u == "/E" || u == "/P" {
+                // Accepted compatibility flags
+            } else if let Some(n) = tok.strip_prefix('+') {
+                if let Ok(v) = n.parse::<usize>() {
+                    start_line = v.saturating_sub(1);
+                }
+            } else if !tok.starts_with('/') {
+                files.push(tok);
+            }
+        }
+
+        let content = if files.is_empty() {
+            io.stdin.clone()
+        } else {
+            let mut combined = String::new();
+            for f in &files {
+                let full = resolve_full_windows_path(f, &self.cwd);
+                match self.host.fs.read_file_string(&full) {
+                    Ok(c) => combined.push_str(&c),
+                    Err(_) => {
+                        io.stderr.push_str(&format!("Cannot access file {}\n", f));
+                        self.errorlevel = 1;
+                        return;
+                    }
+                }
+            }
+            combined
+        };
+
+        let mut prev_blank = false;
+        for (idx, line) in content.lines().enumerate() {
+            if idx < start_line {
+                continue;
+            }
+            let clean = line.trim_end_matches('\r');
+            if squeeze && clean.trim().is_empty() {
+                if prev_blank {
+                    continue;
+                }
+                prev_blank = true;
+            } else {
+                prev_blank = false;
+            }
+            io.stdout.push_str(clean);
+            io.stdout.push('\n');
+        }
+        self.errorlevel = 0;
+    }
+
+    fn cmd_tree(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        let mut include_files = false;
+        let mut ascii = false;
+        let mut target: Option<String> = None;
+        for tok in toks {
+            let u = tok.to_ascii_uppercase();
+            if u == "/F" {
+                include_files = true;
+            } else if u == "/A" {
+                ascii = true;
+            } else if !tok.starts_with('/') && target.is_none() {
+                target = Some(tok);
+            }
+        }
+        let root = match target {
+            Some(t) => resolve_full_windows_path(&t, &self.cwd),
+            None => self.cwd.clone(),
+        };
+        if !self.host.fs.is_dir(&root) {
+            io.stderr.push_str("Invalid path - ");
+            io.stderr.push_str(&root);
+            io.stderr.push('\n');
+            self.errorlevel = 1;
+            return;
+        }
+        let label = if self.host.volume_label.is_empty() {
+            "Local Disk"
+        } else {
+            &self.host.volume_label
+        };
+        io.stdout.push_str(&format!(
+            "Folder PATH listing for volume {}\nVolume serial number is {}\n{}\n",
+            label,
+            self.host.volume_serial,
+            root.to_ascii_uppercase()
+        ));
+        let mut any_subdirs = false;
+        self.render_tree_dir(&root, "", include_files, ascii, &mut any_subdirs, &mut io.stdout);
+        if !any_subdirs && !include_files {
+            io.stdout.push_str("No subfolders exist \n\n");
+        }
+        self.errorlevel = 0;
+    }
+
+    fn render_tree_dir(
+        &self,
+        dir: &str,
+        prefix: &str,
+        include_files: bool,
+        ascii: bool,
+        any_subdirs: &mut bool,
+        out: &mut String,
+    ) {
+        let entries = self.host.fs.list_dir(dir);
+        let mut subdirs: Vec<String> = Vec::new();
+        let mut files: Vec<String> = Vec::new();
+        for (path, entry) in entries {
+            match entry {
+                FsEntry::Dir(_) => subdirs.push(path),
+                FsEntry::File(_) => files.push(path),
+            }
+        }
+        subdirs.sort_by_key(|p| p.to_ascii_lowercase());
+        files.sort_by_key(|p| p.to_ascii_lowercase());
+
+        let (mid_branch, last_branch, pipe_seg, empty_seg) = if ascii {
+            ("+---", "\\---", "|   ", "    ")
+        } else {
+            ("\u{251C}\u{2500}\u{2500}\u{2500}", "\u{2514}\u{2500}\u{2500}\u{2500}", "\u{2502}   ", "    ")
+        };
+
+        if include_files {
+            let file_prefix = if subdirs.is_empty() { empty_seg } else { pipe_seg };
+            for f in &files {
+                let name = f.rsplit('\\').next().unwrap_or(f);
+                out.push_str(&format!("{}{}{}\n", prefix, file_prefix, name));
+            }
+        }
+
+        let count = subdirs.len();
+        for (idx, sub) in subdirs.iter().enumerate() {
+            *any_subdirs = true;
+            let is_last = idx + 1 == count;
+            let name = sub.rsplit('\\').next().unwrap_or(sub);
+            out.push_str(&format!(
+                "{}{}{}\n",
+                prefix,
+                if is_last { last_branch } else { mid_branch },
+                name
+            ));
+            let next_prefix = format!("{}{}", prefix, if is_last { empty_seg } else { pipe_seg });
+            self.render_tree_dir(sub, &next_prefix, include_files, ascii, any_subdirs, out);
+        }
+    }
+
+    fn cmd_attrib(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        let mut ops: Vec<(bool, char)> = Vec::new();
+        let mut recursive = false;
+        let mut target: Option<String> = None;
+
+        for tok in toks {
+            let u = tok.to_ascii_uppercase();
+            if u == "/S" {
+                recursive = true;
+            } else if u == "/D" {
+                // Included for Windows compatibility
+            } else if (u.starts_with('+') || u.starts_with('-')) && u.len() == 2 {
+                let add = u.starts_with('+');
+                let ch = u.chars().nth(1).unwrap_or(' ');
+                if matches!(ch, 'R' | 'A' | 'S' | 'H') {
+                    ops.push((add, ch));
+                }
+            } else if !tok.starts_with('/') && target.is_none() {
+                target = Some(tok);
+            }
+        }
+
+        let paths: Vec<String> = match target {
+            None => {
+                let list = if recursive {
+                    self.host.fs.list_dir_recursive(&self.cwd)
+                } else {
+                    self.host.fs.list_dir(&self.cwd)
+                };
+                list.into_iter()
+                    .filter(|(_, e)| matches!(e, FsEntry::File(_)))
+                    .map(|(p, _)| p)
+                    .collect()
+            }
+            Some(ref t) => {
+                if t.contains('*') || t.contains('?') {
+                    self.host.fs.glob(t, &self.cwd, false)
+                } else {
+                    let full = resolve_full_windows_path(t, &self.cwd);
+                    if self.host.fs.exists(&full) {
+                        vec![full]
+                    } else {
+                        Vec::new()
+                    }
+                }
+            }
+        };
+
+        if paths.is_empty() {
+            io.stderr.push_str("File not found\n");
+            self.errorlevel = 1;
+            return;
+        }
+
+        if ops.is_empty() {
+            for p in &paths {
+                let meta = self.host.fs.get_meta(p);
+                let a = meta
+                    .map(|m| m.attributes.to_ascii_uppercase())
+                    .unwrap_or_default();
+                let flag_a = if a.contains('A') { 'A' } else { ' ' };
+                let flag_s = if a.contains('S') { 'S' } else { ' ' };
+                let flag_h = if a.contains('H') { 'H' } else { ' ' };
+                let flag_r = if a.contains('R') { 'R' } else { ' ' };
+                io.stdout.push_str(&format!(
+                    "{}  {}{}{}       {}\n",
+                    flag_a, flag_s, flag_h, flag_r, p
+                ));
+            }
+        } else {
+            for p in &paths {
+                let current = self
+                    .host
+                    .fs
+                    .get_meta(p)
+                    .map(|m| m.attributes)
+                    .unwrap_or_else(|| "-a-------".to_string());
+                let mut chars: Vec<char> = current.chars().collect();
+                while chars.len() < 9 {
+                    chars.push('-');
+                }
+                for &(add, ch) in &ops {
+                    let idx = match ch {
+                        'A' => 1,
+                        'R' => 2,
+                        'H' => 3,
+                        'S' => 4,
+                        _ => continue,
+                    };
+                    chars[idx] = if add { ch.to_ascii_lowercase() } else { '-' };
+                }
+                let updated: String = chars.into_iter().collect();
+                self.host.fs.set_attributes(p, &updated);
+            }
+        }
+        self.errorlevel = 0;
+    }
+
+    fn cmd_sort(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        let mut reverse = false;
+        let mut col_offset = 0usize;
+        let mut file_arg: Option<String> = None;
+
+        for tok in toks {
+            let u = tok.to_ascii_uppercase();
+            if u == "/R" {
+                reverse = true;
+            } else if let Some(rest) = u.strip_prefix("/+") {
+                if let Ok(n) = rest.parse::<usize>() {
+                    col_offset = n.saturating_sub(1);
+                }
+            } else if !tok.starts_with('/') && file_arg.is_none() {
+                file_arg = Some(tok);
+            }
+        }
+
+        let input = if let Some(f) = file_arg {
+            let full = resolve_full_windows_path(&f, &self.cwd);
+            match self.host.fs.read_file_string(&full) {
+                Ok(c) => c,
+                Err(_) => {
+                    io.stderr
+                        .push_str("The system cannot find the file specified.\n");
+                    self.errorlevel = 1;
+                    return;
+                }
+            }
+        } else {
+            io.stdin.clone()
+        };
+
+        let mut lines: Vec<String> = input
+            .lines()
+            .map(|l| l.trim_end_matches('\r').to_string())
+            .collect();
+        lines.sort_by(|a, b| {
+            let ka = if col_offset < a.len() { &a[col_offset..] } else { "" };
+            let kb = if col_offset < b.len() { &b[col_offset..] } else { "" };
+            let ord = ka.to_ascii_lowercase().cmp(&kb.to_ascii_lowercase());
+            if reverse { ord.reverse() } else { ord }
+        });
+        for l in lines {
+            io.stdout.push_str(&l);
+            io.stdout.push('\n');
+        }
+        self.errorlevel = 0;
+    }
+
+    fn cmd_fc(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        let mut case_insensitive = false;
+        let mut show_nums = false;
+        let mut binary = false;
+        let mut files = Vec::new();
+        for tok in toks {
+            let u = tok.to_ascii_uppercase();
+            match u.as_str() {
+                "/C" => case_insensitive = true,
+                "/N" => show_nums = true,
+                "/B" => binary = true,
+                "/L" | "/W" | "/A" => {}
+                _ if !tok.starts_with('/') => files.push(tok),
+                _ => {}
+            }
+        }
+        if files.len() < 2 {
+            io.stderr.push_str("FC: Insufficient number of file specifications\n");
+            self.errorlevel = 2;
+            return;
+        }
+        let p1 = resolve_full_windows_path(&files[0], &self.cwd);
+        let p2 = resolve_full_windows_path(&files[1], &self.cwd);
+        let b1 = match self.host.fs.read_file(&p1) {
+            Ok(b) => b,
+            Err(_) => {
+                io.stderr.push_str(&format!("FC: cannot open {} - No such file or folder\n", files[0]));
+                self.errorlevel = 2;
+                return;
+            }
+        };
+        let b2 = match self.host.fs.read_file(&p2) {
+            Ok(b) => b,
+            Err(_) => {
+                io.stderr.push_str(&format!("FC: cannot open {} - No such file or folder\n", files[1]));
+                self.errorlevel = 2;
+                return;
+            }
+        };
+
+        io.stdout.push_str(&format!(
+            "Comparing files {} and {}\n",
+            files[0].to_ascii_uppercase(),
+            files[1].to_ascii_uppercase()
+        ));
+
+        if binary {
+            let max_len = b1.len().max(b2.len());
+            let mut diffs = 0usize;
+            for i in 0..max_len {
+                let x = b1.get(i).copied();
+                let y = b2.get(i).copied();
+                if x != y {
+                    diffs += 1;
+                    io.stdout.push_str(&format!(
+                        "{:08X}: {:02X} {:02X}\n",
+                        i,
+                        x.unwrap_or(0),
+                        y.unwrap_or(0)
+                    ));
+                }
+            }
+            if diffs == 0 {
+                io.stdout.push_str("FC: no differences encountered\n");
+                self.errorlevel = 0;
+            } else {
+                self.errorlevel = 1;
+            }
+            return;
+        }
+
+        let s1 = String::from_utf8_lossy(&b1);
+        let s2 = String::from_utf8_lossy(&b2);
+        let l1: Vec<&str> = s1.lines().map(|l| l.trim_end_matches('\r')).collect();
+        let l2: Vec<&str> = s2.lines().map(|l| l.trim_end_matches('\r')).collect();
+        let max_lines = l1.len().max(l2.len());
+        let mut diffs = 0usize;
+        for i in 0..max_lines {
+            let a = l1.get(i).copied().unwrap_or("");
+            let b = l2.get(i).copied().unwrap_or("");
+            let same = if case_insensitive {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            };
+            if !same {
+                diffs += 1;
+                io.stdout.push_str(&format!("***** {}\n", files[0].to_ascii_uppercase()));
+                if show_nums {
+                    io.stdout.push_str(&format!("{:>5}:  {}\n", i + 1, a));
+                } else {
+                    io.stdout.push_str(&format!("{}\n", a));
+                }
+                io.stdout.push_str(&format!("***** {}\n", files[1].to_ascii_uppercase()));
+                if show_nums {
+                    io.stdout.push_str(&format!("{:>5}:  {}\n", i + 1, b));
+                } else {
+                    io.stdout.push_str(&format!("{}\n", b));
+                }
+                io.stdout.push_str("*****\n\n");
+            }
+        }
+        if diffs == 0 {
+            io.stdout.push_str("FC: no differences encountered\n");
+            self.errorlevel = 0;
+        } else {
+            self.errorlevel = 1;
+        }
+    }
+
+    fn cmd_label(&mut self, args: &str, io: &mut ExecIo) {
+        let trimmed = args.trim();
+        let drive = self.cwd.chars().next().unwrap_or('C').to_ascii_uppercase();
+        if trimmed.is_empty() {
+            if self.host.volume_label.is_empty() {
+                io.stdout.push_str(&format!(
+                    "Volume in drive {} has no label.\nVolume Serial Number is {}\n",
+                    drive, self.host.volume_serial
+                ));
+            } else {
+                io.stdout.push_str(&format!(
+                    "Volume in drive {} is {}\nVolume Serial Number is {}\n",
+                    drive, self.host.volume_label, self.host.volume_serial
+                ));
+            }
+            self.errorlevel = 0;
+            return;
+        }
+        let new_label = if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' {
+            trimmed[2..].trim()
+        } else {
+            trimmed
+        };
+        if new_label.eq_ignore_ascii_case("/NONE") {
+            self.host.volume_label.clear();
+        } else {
+            self.host.volume_label = new_label.chars().take(32).collect();
+        }
+        self.errorlevel = 0;
+    }
+
+    fn cmd_chkdsk(&mut self, args: &str, io: &mut ExecIo) {
+        let drive = args
+            .trim()
+            .chars()
+            .next()
+            .filter(|c| c.is_ascii_alphabetic())
+            .unwrap_or_else(|| self.cwd.chars().next().unwrap_or('C'))
+            .to_ascii_uppercase();
+        let (file_count, dir_count, used_bytes) = self.host.fs.stats();
+        let total_kb = (self.host.volume_free_bytes + used_bytes) / 1024;
+        let used_kb = (used_bytes / 1024).max(4);
+        let free_kb = self.host.volume_free_bytes / 1024;
+        io.stdout.push_str(&format!(
+            "The type of the file system is NTFS.\n\
+             Volume label is {}.\n\n\
+             CHKDSK is verifying files (stage 1 of 3)...\n\
+             \x20 {} file records processed.\n\
+             File verification completed.\n\
+             CHKDSK is verifying indexes (stage 2 of 3)...\n\
+             \x20 {} index entries processed.\n\
+             Index verification completed.\n\
+             CHKDSK is verifying security descriptors (stage 3 of 3)...\n\
+             Security descriptor verification completed.\n\n\
+             Windows has checked the file system and found no problems.\n\n\
+             {:>12} KB total disk space.\n\
+             {:>12} KB in {} files.\n\
+             {:>12} KB in {} indexes.\n\
+             {:>12} KB available on disk.\n",
+            if self.host.volume_label.is_empty() {
+                "Local Disk"
+            } else {
+                &self.host.volume_label
+            },
+            file_count,
+            dir_count,
+            format_with_commas(total_kb),
+            format_with_commas(used_kb),
+            file_count,
+            format_with_commas((dir_count as u64) * 4),
+            dir_count,
+            format_with_commas(free_kb)
+        ));
+        let _ = drive;
+        self.errorlevel = 0;
+    }
+
+    fn cmd_doskey(&mut self, args: &str, io: &mut ExecIo) {
+        let trimmed = args.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        if upper == "/HISTORY" || upper == "/H" {
+            for h in &self.command_history {
+                io.stdout.push_str(h);
+                io.stdout.push('\n');
+            }
+            self.errorlevel = 0;
+            return;
+        }
+        if upper == "/MACROS" || upper == "/M" {
+            for (k, v) in &self.doskey_macros {
+                io.stdout.push_str(&format!("{}={}\n", k, v));
+            }
+            self.errorlevel = 0;
+            return;
+        }
+        if let Some((name, body)) = trimmed.split_once('=') {
+            let k = name.trim().to_ascii_lowercase();
+            let v = body.trim().to_string();
+            if v.is_empty() {
+                self.doskey_macros.remove(&k);
+            } else {
+                self.doskey_macros.insert(k, v);
+            }
+            self.errorlevel = 0;
+            return;
+        }
+        io.stdout.push_str(
+            "Edits command lines, recalls Windows commands, and creates macros.\n\nDOSKEY [/HISTORY] [/MACROS] [macroname=[text]]\n",
+        );
+        self.errorlevel = 0;
+    }
+
+    fn cmd_help(&mut self, args: &str, io: &mut ExecIo) {
+        let topic = args.trim().to_ascii_uppercase();
+        if !topic.is_empty() {
+            let desc = match topic.as_str() {
+                "DIR" => "Displays a list of files and subdirectories in a directory.\n\nDIR [drive:][path][filename] [/A[[:]attributes]] [/B] [/O[[:]sortorder]] [/S] [/W]\n",
+                "CD" | "CHDIR" => "Displays the name of or changes the current directory.\n\nCHDIR [/D] [drive:][path]\n",
+                "COLOR" => "Sets the default console foreground and background colors.\n\nCOLOR [attr]\n",
+                "SET" => "Displays, sets, or removes cmd.exe environment variables.\n\nSET [variable=[string]]\nSET /A expression\n",
+                "PROMPT" => "Changes the cmd.exe command prompt.\n\nPROMPT [text]\n",
+                "TREE" => "Graphically displays the directory structure of a drive or path.\n\nTREE [drive:][path] [/F] [/A]\n",
+                "FIND" => "Searches for a text string in a file or files.\n\nFIND [/V] [/C] [/N] [/I] \"string\" [[drive:][path]filename[ ...]]\n",
+                "FINDSTR" => "Searches for strings in files.\n\nFINDSTR [/I] [/N] [/V] [/M] strings [[drive:][path]filename[ ...]]\n",
+                "SORT" => "Sorts input.\n\nSORT [/R] [/+n] [filename]\n",
+                "IPCONFIG" => "Displays all current TCP/IP network configuration values.\n\nIPCONFIG [/ALL | /FLUSHDNS | /DISPLAYDNS | /RELEASE | /RENEW]\n",
+                _ => "",
+            };
+            if !desc.is_empty() {
+                io.stdout.push_str(desc);
+                self.errorlevel = 0;
+                return;
+            }
+        }
+        io.stdout.push_str(
+            "For more information on a specific command, type HELP command-name\n\
+             ARP            Displays and modifies the IP-to-Physical address translation tables.\n\
+             ASSOC          Displays or modifies file extension associations.\n\
+             ATTRIB         Displays or changes file attributes.\n\
+             CALL           Calls one batch program from another.\n\
+             CD             Displays the name of or changes the current directory.\n\
+             CHCP           Displays or sets the active code page number.\n\
+             CHDIR          Displays the name of or changes the current directory.\n\
+             CHKDSK         Checks a disk and displays a status report.\n\
+             CHOICE         Prompts the user to select one item from a list of choices.\n\
+             CLIP           Redirects output of command line tools to the Windows clipboard.\n\
+             CLS            Clears the screen.\n\
+             CMD            Starts a new instance of the Windows command interpreter.\n\
+             COLOR          Sets the default console foreground and background colors.\n\
+             COPY           Copies one or more files to another location.\n\
+             DATE           Displays or sets the date.\n\
+             DEL            Deletes one or more files.\n\
+             DIR            Displays a list of files and subdirectories in a directory.\n\
+             DOSKEY         Edits command lines, recalls commands, and creates macros.\n\
+             DRIVERQUERY    Displays current device driver status and properties.\n\
+             ECHO           Displays messages, or turns command echoing on or off.\n\
+             ENDLOCAL       Ends localization of environment changes in a batch file.\n\
+             ERASE          Deletes one or more files.\n\
+             EXIT           Quits the CMD.EXE program (command interpreter).\n\
+             FC             Compares two files or sets of files, and displays the differences.\n\
+             FIND           Searches for a text string in a file or files.\n\
+             FINDSTR        Searches for strings in files.\n\
+             FOR            Runs a specified command for each file in a set of files.\n\
+             FTYPE          Displays or modifies file types used in file extension associations.\n\
+             GOTO           Directs the Windows command interpreter to a labeled line.\n\
+             HELP           Provides Help information for Windows commands.\n\
+             HOSTNAME       Prints the name of the current host.\n\
+             IF             Performs conditional processing in batch programs.\n\
+             IPCONFIG       Displays all current TCP/IP network configuration values.\n\
+             LABEL          Creates, changes, or deletes the volume label of a disk.\n\
+             MD             Creates a directory.\n\
+             MKDIR          Creates a directory.\n\
+             MODE           Configures a system device.\n\
+             MORE           Displays output one screen at a time.\n\
+             MOVE           Moves one or more files from one directory to another directory.\n\
+             NET            Manages network resources, users, groups, and services.\n\
+             NETSTAT        Displays protocol statistics and current TCP/IP network connections.\n\
+             NSLOOKUP       Displays information from Domain Name System (DNS) name servers.\n\
+             PATH           Displays or sets a search path for executable files.\n\
+             PAUSE          Suspends processing of a batch file and displays a message.\n\
+             PING           Verifies IP-level connectivity to another TCP/IP computer.\n\
+             POPD           Restores the previous value of the current directory saved by PUSHD.\n\
+             POWERCFG       Configures system power settings.\n\
+             PROMPT         Changes the Windows command prompt.\n\
+             PUSHD          Saves the current directory then changes it.\n\
+             RD             Removes a directory.\n\
+             REG            Console Registry Tool for Windows.\n\
+             REM            Records comments (remarks) in batch files.\n\
+             REN            Renames a file or files.\n\
+             RENAME         Renames a file or files.\n\
+             RMDIR          Removes a directory.\n\
+             ROUTE          Manipulates network routing tables.\n\
+             SC             Communicates with the Service Controller and services.\n\
+             SET            Displays, sets, or removes Windows environment variables.\n\
+             SETLOCAL       Begins localization of environment changes in a batch file.\n\
+             SHIFT          Shifts the position of replaceable parameters in batch files.\n\
+             SHUTDOWN       Allows proper local or remote shutdown of machine.\n\
+             SORT           Sorts input.\n\
+             START          Starts a separate window to run a specified program or command.\n\
+             SYSTEMINFO     Displays machine specific properties and configuration.\n\
+             TASKKILL       Kill or stop a running process or application.\n\
+             TASKLIST       Displays all currently running tasks including services.\n\
+             TIME           Displays or sets the system time.\n\
+             TIMEOUT        Pauses the command processor for the specified number of seconds.\n\
+             TITLE          Sets the window title for a CMD.EXE session.\n\
+             TRACERT        Determines the path taken to a destination.\n\
+             TREE           Graphically displays the directory structure of a drive or path.\n\
+             TYPE           Displays the contents of a text file.\n\
+             VER            Displays the Windows version.\n\
+             VOL            Displays a disk volume label and serial number.\n\
+             WHERE          Displays the location of files that match the search pattern.\n\
+             WHOAMI         Displays user, group and privileges information for the current user.\n\
+             WMIC           Displays WMI information inside interactive command shell.\n\
+             XCOPY          Copies files and directory trees.\n",
+        );
+        self.errorlevel = 0;
+    }
+
+    fn cmd_clip(&mut self, io: &mut ExecIo) {
+        self.clipboard = io.stdin.clone();
+        self.errorlevel = 0;
+    }
+
+    fn cmd_wmic(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        if toks.is_empty() {
+            io.stdout.push_str("wmic:root\\cli> (supported aliases: OS, CPU, PROCESS, COMPUTERSYSTEM, BIOS, NIC, LOGICALDISK)\n");
+            self.errorlevel = 0;
+            return;
+        }
+        let alias = toks[0].to_ascii_uppercase();
+        let host = self.host.env.get("COMPUTERNAME").unwrap_or("VIBEOS").to_string();
+        let user = self.host.env.get("USERNAME").unwrap_or("User").to_string();
+
+        match alias.as_str() {
+            "OS" => {
+                io.stdout.push_str(
+                    "BuildNumber  Caption                       OSArchitecture  Version\n\
+                     19045        Microsoft Windows 10 Pro      64-bit          10.0.19045\n",
+                );
+                self.errorlevel = 0;
+            }
+            "CPU" => {
+                io.stdout.push_str(
+                    "MaxClockSpeed  Name                                         NumberOfCores  NumberOfLogicalProcessors\n\
+                     3200           Intel(R) Core(TM) i7 Virtual CPU @ 3.20GHz   4              4\n",
+                );
+                self.errorlevel = 0;
+            }
+            "PROCESS" => {
+                io.stdout.push_str("Name                      ProcessId  WorkingSetSize\n");
+                for p in &self.host.processes {
+                    io.stdout.push_str(&format!(
+                        "{:<25} {:<10} {}\n",
+                        p.image_name,
+                        p.pid,
+                        (p.mem_kb as u64) * 1024
+                    ));
+                }
+                self.errorlevel = 0;
+            }
+            "COMPUTERSYSTEM" => {
+                io.stdout.push_str(&format!(
+                    "Domain  Manufacturer  Model                    Name    TotalPhysicalMemory  UserName\n\
+                     WORKGROUP  vibeOS     vibeDOS Virtual Machine  {:<7} 4294967296           {}\\{}\n",
+                    host, host, user
+                ));
+                self.errorlevel = 0;
+            }
+            "BIOS" => {
+                io.stdout.push_str(
+                    "Manufacturer  Name          SerialNumber  SMBIOSBIOSVersion\n\
+                     vibeOS        vibeBIOS 1.0  VIBE-0001     1.0\n",
+                );
+                self.errorlevel = 0;
+            }
+            "NIC" => {
+                io.stdout.push_str(
+                    "MACAddress         Name                              NetEnabled\n\
+                     52:54:00:12:34:56  vibeDOS Virtual Ethernet Adapter  TRUE\n",
+                );
+                self.errorlevel = 0;
+            }
+            "LOGICALDISK" => {
+                io.stdout.push_str(&format!(
+                    "DeviceID  FileSystem  FreeSpace    Size         VolumeName\n\
+                     C:        NTFS        {}  45097156608  {}\n",
+                    self.host.volume_free_bytes, self.host.volume_label
+                ));
+                self.errorlevel = 0;
+            }
+            _ => {
+                io.stderr.push_str(&format!("{} - Alias not found.\n", toks[0]));
+                self.errorlevel = 1;
+            }
+        }
+    }
+
+    fn cmd_driverquery(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        let mut format = "TABLE".to_string();
+        let mut no_header = false;
+        let mut i = 0;
+        while i < toks.len() {
+            let u = toks[i].to_ascii_uppercase();
+            if u == "/NH" {
+                no_header = true;
+            } else if u == "/FO" && i + 1 < toks.len() {
+                i += 1;
+                format = toks[i].to_ascii_uppercase();
+            }
+            i += 1;
+        }
+        let drivers = [
+            ("ACPI", "Microsoft ACPI Driver", "Kernel", "12/12/2026 12:00:00 PM"),
+            ("disk", "Disk Driver", "Kernel", "12/12/2026 12:00:00 PM"),
+            ("kbdclass", "Keyboard Class Driver", "Kernel", "12/12/2026 12:00:00 PM"),
+            ("mouclass", "Mouse Class Driver", "Kernel", "12/12/2026 12:00:00 PM"),
+            ("NTFS", "NTFS File System Driver", "File System", "12/12/2026 12:00:00 PM"),
+            ("Tcpip", "TCP/IP Protocol Driver", "Kernel", "12/12/2026 12:00:00 PM"),
+            ("vga", "VGA Display Driver", "Kernel", "12/12/2026 12:00:00 PM"),
+            ("vibeeth", "vibeDOS Virtual Ethernet Adapter", "Kernel", "12/12/2026 12:00:00 PM"),
+        ];
+        if format == "CSV" {
+            if !no_header {
+                io.stdout.push_str("\"Module Name\",\"Display Name\",\"Driver Type\",\"Link Date\"\n");
+            }
+            for (m, d, t, dt) in drivers {
+                io.stdout.push_str(&format!("\"{}\",\"{}\",\"{}\",\"{}\"\n", m, d, t, dt));
+            }
+        } else if format == "LIST" {
+            for (m, d, t, dt) in drivers {
+                io.stdout.push_str(&format!(
+                    "\nModule Name:  {}\nDisplay Name: {}\nDriver Type:  {}\nLink Date:    {}\n",
+                    m, d, t, dt
+                ));
+            }
+        } else {
+            if !no_header {
+                io.stdout.push_str(
+                    "\nModule Name  Display Name                           Driver Type   Link Date\n\
+                     ============ ====================================== ============= ======================\n",
+                );
+            }
+            for (m, d, t, dt) in drivers {
+                io.stdout.push_str(&format!("{:<12} {:<38} {:<13} {}\n", m, d, t, dt));
+            }
+        }
+        self.errorlevel = 0;
+    }
+
+    fn cmd_powercfg(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        let first = toks.first().map(|s| s.to_ascii_uppercase()).unwrap_or_default();
+        let schemes = [
+            ("381b4222-f694-41f0-9685-ff5bb260df2e", "Balanced"),
+            ("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", "High performance"),
+            ("a1841308-3541-4fab-bc81-f71556f20b4a", "Power saver"),
+        ];
+        match first.as_str() {
+            "/L" | "/LIST" | "-L" | "-LIST" | "" => {
+                io.stdout.push_str("\nExisting Power Schemes (* Active)\n-----------------------------------\n");
+                for (guid, name) in schemes {
+                    let active = if self.active_power_scheme.eq_ignore_ascii_case(guid) {
+                        " *"
+                    } else {
+                        ""
+                    };
+                    io.stdout.push_str(&format!("Power Scheme GUID: {}  ({}){}\n", guid, name, active));
+                }
+                self.errorlevel = 0;
+            }
+            "/GETACTIVESCHEME" | "-GETACTIVESCHEME" => {
+                let name = schemes
+                    .iter()
+                    .find(|(g, _)| g.eq_ignore_ascii_case(&self.active_power_scheme))
+                    .map(|(_, n)| *n)
+                    .unwrap_or("Balanced");
+                io.stdout.push_str(&format!(
+                    "Power Scheme GUID: {}  ({})\n",
+                    self.active_power_scheme, name
+                ));
+                self.errorlevel = 0;
+            }
+            "/S" | "/SETACTIVE" | "-S" | "-SETACTIVE" => {
+                if let Some(target) = toks.get(1) {
+                    if let Some((guid, _)) = schemes.iter().find(|(g, _)| g.eq_ignore_ascii_case(target)) {
+                        self.active_power_scheme = (*guid).to_string();
+                        self.errorlevel = 0;
+                        return;
+                    }
+                }
+                io.stderr.push_str("Invalid Parameters -- try \"/?\" for help\n");
+                self.errorlevel = 1;
+            }
+            "/A" | "-A" => {
+                io.stdout.push_str(
+                    "The following sleep states are available on this system:\n\
+                     \x20   Standby (S3)\n\
+                     \x20   Hibernate\n",
+                );
+                self.errorlevel = 0;
+            }
+            _ => {
+                io.stdout.push_str("POWERCFG [/LIST | /GETACTIVESCHEME | /SETACTIVE <GUID> | /A]\n");
+                self.errorlevel = 0;
+            }
+        }
+    }
+
+    fn cmd_shutdown(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        if toks.is_empty() {
+            io.stdout.push_str("Usage: shutdown [/i | /l | /s | /r | /a] [/f] [/t xxx] [/c \"comment\"]\n");
+            self.errorlevel = 0;
+            return;
+        }
+        let mut mode = None;
+        let mut timeout = 30u32;
+        let mut i = 0;
+        while i < toks.len() {
+            let u = toks[i].to_ascii_uppercase();
+            match u.as_str() {
+                "/S" | "-S" => mode = Some("shutdown"),
+                "/R" | "-R" => mode = Some("restart"),
+                "/L" | "-L" => mode = Some("logoff"),
+                "/A" | "-A" => mode = Some("abort"),
+                "/T" | "-T" if i + 1 < toks.len() => {
+                    i += 1;
+                    if let Ok(t) = toks[i].parse::<u32>() {
+                        timeout = t;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        match mode {
+            Some("abort") => {
+                if self.pending_shutdown.take().is_some() {
+                    io.stdout.push_str("The scheduled shutdown has been cancelled.\n");
+                    self.errorlevel = 0;
+                } else {
+                    io.stderr.push_str("Unable to abort the system shutdown because no shutdown was in progress.(1116)\n");
+                    self.errorlevel = 1;
+                }
+            }
+            Some(m) => {
+                self.pending_shutdown = Some(format!("{} in {}s", m, timeout));
+                io.stdout.push_str(&format!(
+                    "System {} scheduled in {} seconds.\n",
+                    m, timeout
+                ));
+                self.errorlevel = 0;
+            }
+            None => {
+                io.stdout.push_str("Usage: shutdown [/i | /l | /s | /r | /a] [/f] [/t xxx]\n");
+                self.errorlevel = 0;
+            }
+        }
+    }
+
+    fn cmd_ping(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        let mut count = 4usize;
+        let mut size = 32usize;
+        let mut target: Option<String> = None;
+        let mut i = 0;
+        while i < toks.len() {
+            let l = toks[i].to_ascii_lowercase();
+            if (l == "-n" || l == "/n") && i + 1 < toks.len() {
+                i += 1;
+                count = toks[i].parse::<usize>().unwrap_or(4).clamp(1, 16);
+            } else if (l == "-l" || l == "/l") && i + 1 < toks.len() {
+                i += 1;
+                size = toks[i].parse::<usize>().unwrap_or(32).clamp(1, 65500);
+            } else if !l.starts_with('-') && !l.starts_with('/') && target.is_none() {
+                target = Some(toks[i].clone());
+            }
+            i += 1;
+        }
+        let Some(host) = target else {
+            io.stdout.push_str("Usage: ping [-n count] [-l size] target_name\n");
+            self.errorlevel = 1;
+            return;
+        };
+        let ip = resolve_virtual_host_ip(&host);
+        if host == ip {
+            io.stdout.push_str(&format!("\nPinging {} with {} bytes of data:\n", ip, size));
+        } else {
+            io.stdout.push_str(&format!(
+                "\nPinging {} [{}] with {} bytes of data:\n",
+                host, ip, size
+            ));
+        }
+        for _ in 0..count {
+            io.stdout.push_str(&format!(
+                "Reply from {}: bytes={} time<1ms TTL=128\n",
+                ip, size
+            ));
+        }
+        io.stdout.push_str(&format!(
+            "\nPing statistics for {}:\n\
+             \x20   Packets: Sent = {}, Received = {}, Lost = 0 (0% loss),\n\
+             Approximate round trip times in milli-seconds:\n\
+             \x20   Minimum = 0ms, Maximum = 0ms, Average = 0ms\n",
+            ip, count, count
+        ));
+        self.errorlevel = 0;
+    }
+
+    fn cmd_tracert(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        let mut max_hops = 30usize;
+        let mut target: Option<String> = None;
+        let mut i = 0;
+        while i < toks.len() {
+            let l = toks[i].to_ascii_lowercase();
+            if (l == "-h" || l == "/h") && i + 1 < toks.len() {
+                i += 1;
+                max_hops = toks[i].parse::<usize>().unwrap_or(30).clamp(1, 64);
+            } else if !l.starts_with('-') && !l.starts_with('/') && target.is_none() {
+                target = Some(toks[i].clone());
+            }
+            i += 1;
+        }
+        let Some(host) = target else {
+            io.stdout.push_str("Usage: tracert [-d] [-h maximum_hops] target_name\n");
+            self.errorlevel = 1;
+            return;
+        };
+        let ip = resolve_virtual_host_ip(&host);
+        io.stdout.push_str(&format!(
+            "\nTracing route to {} [{}]\nover a maximum of {} hops:\n\n",
+            host, ip, max_hops
+        ));
+        if ip == "127.0.0.1" || ip == "10.0.2.15" {
+            io.stdout.push_str(&format!("  1    <1 ms    <1 ms    <1 ms  {}\n", ip));
+        } else {
+            io.stdout.push_str("  1    <1 ms    <1 ms    <1 ms  10.0.2.2\n");
+            if max_hops >= 2 && ip != "10.0.2.2" {
+                io.stdout.push_str(&format!("  2     1 ms     1 ms     1 ms  {}\n", ip));
+            }
+        }
+        io.stdout.push_str("\nTrace complete.\n");
+        self.errorlevel = 0;
+    }
+
+    fn cmd_arp(&mut self, args: &str, io: &mut ExecIo) {
+        let lower = args.trim().to_ascii_lowercase();
+        if lower.is_empty() || lower.contains("-a") || lower.contains("-g") || lower.contains("/a") {
+            io.stdout.push_str(
+                "\nInterface: 10.0.2.15 --- 0x2\n\
+                 \x20 Internet Address      Physical Address      Type\n\
+                 \x20 10.0.2.2              52-55-0a-00-02-02     dynamic\n\
+                 \x20 10.0.2.3              52-55-0a-00-02-03     dynamic\n\
+                 \x20 10.0.2.255            ff-ff-ff-ff-ff-ff     static\n\
+                 \x20 224.0.0.22            01-00-5e-00-00-16     static\n\
+                 \x20 255.255.255.255       ff-ff-ff-ff-ff-ff     static\n",
+            );
+            self.errorlevel = 0;
+        } else {
+            io.stdout.push_str("Displays and modifies the IP-to-Physical address translation tables.\n\nARP -a [inet_addr]\n");
+            self.errorlevel = 0;
+        }
+    }
+
+    fn cmd_route(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        let sub = toks.first().map(|s| s.to_ascii_uppercase()).unwrap_or_default();
+        if sub.is_empty() || sub == "PRINT" {
+            io.stdout.push_str(
+                "===========================================================================\n\
+                 Interface List\n\
+                 \x20 2...52 54 00 12 34 56 ......vibeDOS Virtual Ethernet Adapter\n\
+                 \x20 1...........................Software Loopback Interface 1\n\
+                 ===========================================================================\n\n\
+                 IPv4 Route Table\n\
+                 ===========================================================================\n\
+                 Active Routes:\n\
+                 Network Destination        Netmask          Gateway       Interface  Metric\n\
+                 \x20         0.0.0.0          0.0.0.0         10.0.2.2        10.0.2.15     25\n\
+                 \x20        10.0.2.0    255.255.255.0         On-link         10.0.2.15    281\n\
+                 \x20       10.0.2.15  255.255.255.255         On-link         10.0.2.15    281\n\
+                 \x20       127.0.0.0        255.0.0.0         On-link         127.0.0.1    331\n\
+                 \x20       127.0.0.1  255.255.255.255         On-link         127.0.0.1    331\n\
+                 ===========================================================================\n\
+                 Persistent Routes:\n\
+                 \x20 None\n",
+            );
+            self.errorlevel = 0;
+        } else {
+            io.stdout.push_str("Manipulates network routing tables.\n\nROUTE PRINT\n");
+            self.errorlevel = 0;
+        }
+    }
+
+    fn cmd_nslookup(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        let host = toks.first().cloned().unwrap_or_else(|| {
+            self.host
+                .env
+                .get("COMPUTERNAME")
+                .unwrap_or("VIBEOS")
+                .to_string()
+        });
+        let ip = resolve_virtual_host_ip(&host);
+        io.stdout.push_str(&format!(
+            "Server:  dns.local\n\
+             Address:  10.0.2.3\n\n\
+             Non-authoritative answer:\n\
+             Name:    {}\n\
+             Address:  {}\n",
+            host, ip
+        ));
         self.errorlevel = 0;
     }
 
@@ -4854,5 +6420,110 @@ fn findstr_line_matches(
         h.ends_with(&n)
     } else {
         h.contains(&n)
+    }
+}
+
+fn format_with_commas(n: u64) -> String {
+    let s = n.to_string();
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    let rem = bytes.len() % 3;
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 && (i % 3 == rem) {
+            out.push(',');
+        }
+        out.push(b as char);
+    }
+    out
+}
+
+fn dir_attr_matches(spec: &str, is_dir: bool, attrs_upper: &str) -> bool {
+    let bytes = spec.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let neg = if bytes[i] == b'-' {
+            i += 1;
+            true
+        } else {
+            false
+        };
+        if i >= bytes.len() {
+            break;
+        }
+        let ch = (bytes[i] as char).to_ascii_uppercase();
+        i += 1;
+        let has = match ch {
+            'D' => is_dir,
+            'R' => attrs_upper.contains('R'),
+            'H' => attrs_upper.contains('H'),
+            'S' => attrs_upper.contains('S'),
+            'A' => attrs_upper.contains('A'),
+            _ => continue,
+        };
+        if neg && has {
+            return false;
+        }
+        if !neg && !has {
+            return false;
+        }
+    }
+    true
+}
+
+fn tasklist_matches_filter(p: &VirtualProcess, filter: &str) -> bool {
+    let parts: Vec<&str> = filter.split_whitespace().collect();
+    if parts.len() < 3 {
+        return true;
+    }
+    let field = parts[0].to_ascii_uppercase();
+    let op = parts[1].to_ascii_uppercase();
+    let val = parts[2..].join(" ");
+    match field.as_str() {
+        "IMAGENAME" => {
+            let eq = wildcard_match(&val, &p.image_name);
+            if op == "NE" { !eq } else { eq }
+        }
+        "SESSIONNAME" => {
+            let eq = p.session_name.eq_ignore_ascii_case(&val);
+            if op == "NE" { !eq } else { eq }
+        }
+        "STATUS" => {
+            let eq = val.eq_ignore_ascii_case("RUNNING");
+            if op == "NE" { !eq } else { eq }
+        }
+        "PID" => {
+            let Ok(target) = val.parse::<u32>() else {
+                return true;
+            };
+            match op.as_str() {
+                "EQ" => p.pid == target,
+                "NE" => p.pid != target,
+                "GT" => p.pid > target,
+                "GE" => p.pid >= target,
+                "LT" => p.pid < target,
+                "LE" => p.pid <= target,
+                _ => true,
+            }
+        }
+        _ => true,
+    }
+}
+
+fn resolve_virtual_host_ip(host: &str) -> String {
+    let trimmed = host.trim();
+    // Already an IPv4 literal
+    if trimmed.split('.').count() == 4
+        && trimmed.split('.').all(|oct| oct.parse::<u8>().is_ok())
+    {
+        return trimmed.to_string();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "localhost" | "127.0.0.1" => "127.0.0.1".to_string(),
+        "vibeos" | "vibeos.local" => "10.0.2.15".to_string(),
+        "gateway" | "router.local" => "10.0.2.2".to_string(),
+        "dns.local" => "10.0.2.3".to_string(),
+        "example.com" => "93.184.216.34".to_string(),
+        _ => "10.0.2.2".to_string(),
     }
 }

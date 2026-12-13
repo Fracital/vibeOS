@@ -15,8 +15,9 @@ import {
 	is3dCapableController,
 	vibeBoxStore,
 	vboxIcon,
-	vbVmIconUrl,
+	vbOsIconFile,
 } from './model';
+import { vbIconUrl } from './wizard';
 import type { VmConfig, VmState } from './model';
 import { VibeDosSession } from './vibeDosBridge';
 import { VibeRustSession, rustEngineFallbackReason } from './vibeRustEngine';
@@ -438,7 +439,7 @@ export function launchVmRuntime(
 	const win = api.openWindow({
 		title: `${cleanVmDisplayName(vm.name)} [Running] - vibeBox`,
 		appId: 'vibebox-runtime',
-		icon: vbVmIconUrl(vm, 16),
+		icon: vbIconUrl(vbOsIconFile(vm.osFamily, vm.id)),
 		width: defaultWinWidth,
 		height: defaultWinHeight,
 		minWidth: Math.min(420, initWork.width),
@@ -582,7 +583,7 @@ export function launchVmRuntime(
 			const updateWindowTitle = (): void => {
 				const st = vibeBoxStore.getState(vmId);
 				windowHandle.setTitle(`${cleanVmDisplayName(vm.name)} [${stateTitleTag(st)}] - vibeBox`);
-				windowHandle.setIcon(vbVmIconUrl(vm, 16));
+				windowHandle.setIcon(vbIconUrl(vbOsIconFile(vm.osFamily, vm.id)));
 			};
 
 			const showStatus = (text: string): void => {

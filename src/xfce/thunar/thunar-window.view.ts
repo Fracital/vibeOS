@@ -30,6 +30,7 @@ import type { Shortcut } from './thunar-shortcuts-model';
 import { sameHistoryMenuRequest, type HistoryMenuEntry, type HistoryMenuRequest } from './thunar-history';
 import { showHistoryMenu } from './thunar-history.view';
 import { ThunarDetailsView } from './thunar-details-view.view';
+import { ThunarTypeaheadPopup, isEditableTarget, type TypeaheadViewTarget } from './thunar-typeahead';
 import { ThunarPathEntryView } from './thunar-path-entry.view';
 import { ThunarLocationButtonsView } from './thunar-location-buttons.view';
 import type { PathEntryResult } from './thunar-path-entry';
@@ -95,6 +96,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	packThunarSidepane(pane,sidepaneBox,side);
 	const content=new GtkBox({orientation:'vertical',visible:true,hexpand:true,vexpand:true});
 	const notebook=new GtkNotebook({visible:true,hexpand:true,vexpand:true,'show-tabs':false});
+	notebook.element.style.position='relative';
 	const notebookHeader=notebook.element.querySelector<HTMLElement>('.g-header');
 	const notebookTabStrip=notebook.element.querySelector<HTMLElement>('.g-tabs');
 	if(notebookHeader)Object.assign(notebookHeader.style,{overflow:'hidden',minWidth:'0'});
@@ -180,9 +182,16 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	searchBar.packStart(searchEntry,true,true);
 	searchBar.packStart(searchCount,false,false);
 	searchBar.packEnd(searchClose,false,false);
-	const focusCurrentView=()=>{
+	const getActiveViewTarget=():TypeaheadViewTarget|undefined=>{
 		const p=activeId===null?undefined:pages.get(activeId);
-		if(p){if(p.state?.viewType==='ThunarIconView')p.icons.iconView.grabFocus();else if(p.state?.viewType==='ThunarCompactView')p.compact.iconView.grabFocus();else p.details.treeView.grabFocus()}
+		if(!p)return undefined;
+		if(p.state?.viewType==='ThunarIconView')return p.icons;
+		if(p.state?.viewType==='ThunarCompactView')return p.compact;
+		return p.details;
+	};
+	const typeahead=new ThunarTypeaheadPopup({container:notebook.element,getTarget:getActiveViewTarget});
+	const focusCurrentView=()=>{
+		getActiveViewTarget()?.grabFocus();
 	};
 	const filterViewState=(next:StandardViewState):StandardViewState=>{
 		if(!searchQuery)return next;
@@ -210,6 +219,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		focusCurrentView();
 	};
 	const openSearch=()=>{
+		typeahead.close(false);
 		searchOpen=true;
 		searchBar.show();
 		searchEntry.grabFocus();
@@ -231,14 +241,14 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	notebook.connect('switch-page',(_sender,child:GtkWidget)=>{
 		if(applyingTabs)return;
 		const found=[...pages].find(([,p])=>p.page===child);
-		if(found){if(activeId!==found[0])cancelHistoryMenu();activeId=found[0];context.send('switch-tab',found[0]);if(found[1].state){applyPageState(found[0],found[1].state);applyState(found[1].state)}}
+		if(found){if(activeId!==found[0]){cancelHistoryMenu();typeahead.close(false)}activeId=found[0];context.send('switch-tab',found[0]);if(found[1].state){applyPageState(found[0],found[1].state);applyState(found[1].state)}}
 	});
 	notebook.connect('page-reordered',(_sender,child:GtkWidget,position:number)=>{
 		if(applyingTabs)return;
 		const found=[...pages].find(([,p])=>p.page===child);if(found)context.send('reorder-tab',{id:found[0],position});
 	});
 	function applyTabs(next:WindowTabsState):void{
-		const changed=activeId!==next.activeId;if(changed)cancelHistoryMenu();
+		const changed=activeId!==next.activeId;if(changed){cancelHistoryMenu();typeahead.close(false)}
 		applyingTabs=true;
 		try{
 			const desired=new Set(next.pages.map(p=>p.id));
@@ -691,6 +701,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		setStatus(next.statusbarText);
 		if(directoryChanged){
 			cancelHistoryMenu();
+			typeahead.close(false);
 			path=next.fullParsedPath;
 			if(next.directory?.startsWith('file:')&&path&&!path.endsWith('/'))path+='/';
 			pathEntry.setDirectory(path);applyShortcuts(shortcutRows);
@@ -742,7 +753,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	pane.connect('notify::position',()=>{if(!applying)context.send('paned-position',pane.getProperty<number>('position'))});
 	root.connect('key-press-event',(_sender,event:KeyboardEvent)=>{
 		if(menubar.windowActivateMenubar(event)||menubar.windowMnemonicActivate(event))return true;
-		const inInput=event.target===location.input||event.target===searchEntry.input;
+		const inInput=event.target===location.input||event.target===searchEntry.input||isEditableTarget(event.target);
 		let action:string|undefined;
 		if(event.altKey&&event.key==='Left'||event.altKey&&event.key==='ArrowLeft')action='back';
 		else if(event.altKey&&event.key==='ArrowRight')action='forward';
@@ -781,6 +792,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		else if(event.ctrlKey&&event.key.toLowerCase()==='s'&&!inInput)action='request-select-pattern';
 		else if(event.ctrlKey&&event.key.toLowerCase()==='a'&&!inInput)action='select-all';
 		if(action){run(action);return true}
+		if(!inInput&&!popup&&!closeDialog&&typeahead.handleKeyDown(event))return true;
 	});
 	const propertiesDialogs=new ThunarPropertiesDialogsView(context);
 	const chooserDialogs=new ThunarChooserDialogsView(context);
@@ -896,6 +908,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'error':setStatus(String(message.payload));break;
 			}
 		},
-		dispose(){disposed=true;stopGoogleDriveSub();stopGVfsSub();if(typeof window!=='undefined'&&typeof window.removeEventListener==='function'){window.removeEventListener(VIBEBOX_VM_MOUNTS_EVENT,onVmMountsChanged);window.removeEventListener(VIBEBOX_VM_MOUNTS_LEGACY_EVENT,onVmMountsChanged);}stopVolumeSub();cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();for(const menu of menubarMenus)menu.destroy();if(popup&&!menubarMenus.includes(popup))popup.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
+		dispose(){disposed=true;typeahead.dispose();stopGoogleDriveSub();stopGVfsSub();if(typeof window!=='undefined'&&typeof window.removeEventListener==='function'){window.removeEventListener(VIBEBOX_VM_MOUNTS_EVENT,onVmMountsChanged);window.removeEventListener(VIBEBOX_VM_MOUNTS_LEGACY_EVENT,onVmMountsChanged);}stopVolumeSub();cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();for(const menu of menubarMenus)menu.destroy();if(popup&&!menubarMenus.includes(popup))popup.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
 	};
 }

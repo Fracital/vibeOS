@@ -32,6 +32,7 @@ interface VmEvent {
 	dir?: 'tx' | 'rx';
 	engine?: NativeEngine;
 	cursor?: string;
+	era?: string;
 	diskReads?: number;
 	diskWrites?: number;
 }
@@ -97,6 +98,7 @@ export class NativeVmSession implements VmSession {
 			vmId: this.vmId,
 			name: this.config.name,
 			presetKey: this.config.presetKey ?? null,
+			osFamily: this.config.osFamily ?? null,
 			state: options?.cold ? null : this.config.stateImageUrl ?? null,
 			memoryMb: this.config.memoryMb,
 			cpuCount: Math.max(1, this.config.cpuCount ?? 1),
@@ -134,11 +136,30 @@ export class NativeVmSession implements VmSession {
 		}
 		canvas.hidden = false;
 		canvas.style.display = '';
+		canvas.style.objectFit = 'contain';
 		canvas.width = this.width;
 		canvas.height = this.height;
 		this.canvas = canvas;
 		native?.bindSurface(canvas, this.surfaceName());
 		this.applyGuestCursor(this.guestCursor);
+		if (this.engine === 'native' && typeof ResizeObserver !== 'undefined') {
+			let lastReqW = this.width;
+			let lastReqH = this.height;
+			const syncNativeSize = (): void => {
+				if (!this.running || this.paused) return;
+				const w = Math.max(320, Math.floor(container.clientWidth) & ~1);
+				const h = Math.max(240, Math.floor(container.clientHeight) & ~1);
+				if (w >= 320 && h >= 240 && (w !== lastReqW || h !== lastReqH)) {
+					lastReqW = w;
+					lastReqH = h;
+					this.requestGuestResize(w, h);
+				}
+			};
+			const ro = new ResizeObserver(syncNativeSize);
+			ro.observe(container);
+			this.cleanup.push(() => ro.disconnect());
+			requestAnimationFrame(syncNativeSize);
+		}
 		const text = container.querySelector<HTMLElement>('.vibebox-text-screen');
 		if (text) text.hidden = true;
 
@@ -546,6 +567,9 @@ export class NativeVmSession implements VmSession {
 	}
 	getRenderStats(): { hostFps: number; mips: number } {
 		return { hostFps: this.hostFps, mips: this.mips };
+	}
+	getHostFps(): number {
+		return this.hostFps;
 	}
 	getPaintedFrames(): number {
 		return this.frames;

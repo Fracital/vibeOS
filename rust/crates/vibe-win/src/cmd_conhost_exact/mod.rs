@@ -489,4 +489,275 @@ ECHO star=%STR:*_=after_%
         assert_eq!(qw.exit_code, 0);
         assert_eq!(qw.stdout, qs.stdout);
     }
+
+    #[test]
+    fn test_auto_scroll_to_bottom_after_100_plus_lines() {
+        let mut rt = CmdRuntime::new();
+        assert_eq!(rt.viewport_rows, 25);
+        assert!(rt.auto_scroll);
+        assert_eq!(rt.scroll_offset, 0);
+
+        for i in 1..=120 {
+            rt.write_line(&format!("line {:03}", i));
+        }
+        assert_eq!(rt.output_lines.len(), 120);
+        assert_eq!(rt.max_scroll(), 95);
+        assert_eq!(rt.scroll_offset, 95);
+        let vis = rt.visible_lines();
+        assert_eq!(vis.len(), 25);
+        assert_eq!(vis.first().map(String::as_str), Some("line 096"));
+        assert_eq!(vis.last().map(String::as_str), Some("line 120"));
+
+        // Scrolling up pauses auto_scroll
+        rt.scroll_by(-30);
+        assert_eq!(rt.scroll_offset, 65);
+        assert!(!rt.auto_scroll);
+
+        // Keystroke snaps back to bottom and re-enables auto_scroll
+        rt.on_keystroke();
+        assert!(rt.auto_scroll);
+        assert_eq!(rt.scroll_offset, rt.max_scroll());
+
+        // exec_command appends prompt + output and stays pinned to bottom
+        let res = rt.exec_command("ECHO latest-output");
+        assert_eq!(res.exit_code, 0);
+        assert_eq!(rt.scroll_offset, rt.max_scroll());
+        assert_eq!(
+            rt.visible_lines().last().map(String::as_str),
+            Some("latest-output")
+        );
+
+        // CLS clears scrollback and resets scroll_offset to 0
+        let cls = rt.run_command("CLS");
+        assert_eq!(cls.exit_code, 0);
+        assert!(rt.output_lines.is_empty());
+        assert_eq!(rt.scroll_offset, 0);
+    }
+
+    #[test]
+    fn test_nt51_dir_wide_bare_sort_commas_and_label() {
+        let mut rt = CmdRuntime::new();
+        rt.host
+            .fs
+            .write_file("C:\\Users\\User\\big.bin", &vec![b'x'; 12_345])
+            .unwrap();
+        rt.host
+            .fs
+            .write_file("C:\\Users\\User\\alpha.txt", b"hello")
+            .unwrap();
+        rt.host.fs.mkdir_all("C:\\Users\\User\\SubDir");
+
+        // Clear label -> authentic "has no label." header
+        let lbl = rt.run_command("LABEL /NONE");
+        assert_eq!(lbl.exit_code, 0);
+
+        let dir = rt.run_command("DIR");
+        assert_eq!(dir.exit_code, 0);
+        assert!(dir.stdout.contains("Volume in drive C has no label."));
+        assert!(dir.stdout.contains("Volume Serial Number is"));
+        assert!(dir.stdout.contains("Directory of C:\\Users\\User"));
+        assert!(dir.stdout.contains("<DIR>"));
+        assert!(dir.stdout.contains("12,345"));
+        assert!(dir.stdout.contains("File(s)"));
+        assert!(dir.stdout.contains("bytes free"));
+
+        // Wide format wraps directories in [brackets]
+        let wide = rt.run_command("DIR /W");
+        assert_eq!(wide.exit_code, 0);
+        assert!(wide.stdout.contains("[SubDir]"));
+        assert!(wide.stdout.contains("big.bin"));
+        assert!(wide.stdout.contains("bytes free"));
+
+        // Bare format with /O:S (size ascending: alpha.txt before big.bin)
+        let bare_size = rt.run_command("DIR /B /A:-D /O:S");
+        assert_eq!(bare_size.exit_code, 0);
+        let lines: Vec<&str> = bare_size.stdout.lines().collect();
+        let pos_alpha = lines.iter().position(|&l| l == "alpha.txt").unwrap();
+        let pos_big = lines.iter().position(|&l| l == "big.bin").unwrap();
+        assert!(pos_alpha < pos_big);
+    }
+
+    #[test]
+    fn test_tree_attrib_fc_chkdsk_sort_more_clip_doskey_help_and_pipes() {
+        let mut rt = CmdRuntime::new();
+        rt.host.fs.mkdir_all("C:\\Users\\User\\proj\\src");
+        rt.host
+            .fs
+            .write_file("C:\\Users\\User\\proj\\src\\main.rs", b"fn main() {}\n")
+            .unwrap();
+        rt.host
+            .fs
+            .write_file("C:\\Users\\User\\f1.txt", b"zeta\nalpha\nmid\n")
+            .unwrap();
+        rt.host
+            .fs
+            .write_file("C:\\Users\\User\\f2.txt", b"zeta\nalpha\nmid\n")
+            .unwrap();
+
+        // TREE /F /A
+        let tree = rt.run_command("TREE /F /A proj");
+        assert_eq!(tree.exit_code, 0);
+        assert!(tree.stdout.contains("\\---src"));
+        assert!(tree.stdout.contains("main.rs"));
+
+        // Piping: dir C:\ | find /i "win"
+        let piped = rt.run_command(r#"dir C:\ | find /i "win""#);
+        assert_eq!(piped.exit_code, 0);
+        assert!(piped.stdout.contains("Windows"));
+
+        // Piping: TYPE f1.txt | SORT /R
+        let sorted = rt.run_command("TYPE f1.txt | SORT /R");
+        assert_eq!(sorted.exit_code, 0);
+        let s_lines: Vec<&str> = sorted.stdout.lines().collect();
+        assert_eq!(s_lines, vec!["zeta", "mid", "alpha"]);
+
+        // Piping into CLIP
+        let clipped = rt.run_command("ECHO clipboard-payload | CLIP");
+        assert_eq!(clipped.exit_code, 0);
+        assert_eq!(rt.clipboard.trim(), "clipboard-payload");
+
+        // MORE
+        let more = rt.run_command("TYPE f1.txt | MORE");
+        assert_eq!(more.exit_code, 0);
+        assert!(more.stdout.contains("alpha"));
+
+        // ATTRIB +R / query
+        let set_attr = rt.run_command("ATTRIB +R f1.txt");
+        assert_eq!(set_attr.exit_code, 0);
+        let get_attr = rt.run_command("ATTRIB f1.txt");
+        assert_eq!(get_attr.exit_code, 0);
+        assert!(get_attr.stdout.contains('R'));
+
+        // FC identical files
+        let fc = rt.run_command("FC f1.txt f2.txt");
+        assert_eq!(fc.exit_code, 0);
+        assert!(fc.stdout.contains("FC: no differences encountered"));
+
+        // CHKDSK
+        let chk = rt.run_command("CHKDSK");
+        assert_eq!(chk.exit_code, 0);
+        assert!(chk.stdout.contains("Windows has checked the file system and found no problems."));
+
+        // DOSKEY /HISTORY
+        let hist = rt.run_command("DOSKEY /HISTORY");
+        assert_eq!(hist.exit_code, 0);
+        assert!(hist.stdout.contains("CHKDSK"));
+
+        // HELP
+        let help = rt.run_command("HELP");
+        assert_eq!(help.exit_code, 0);
+        assert!(help.stdout.contains("IPCONFIG"));
+        assert!(help.stdout.contains("WMIC"));
+    }
+
+    #[test]
+    fn test_networking_ethernet_only_and_system_admin_utilities() {
+        let mut rt = CmdRuntime::for_user("Darcy Reed", "C:\\Documents and Settings\\Darcy Reed");
+
+        // WHOAMI /ALL -> Darcy Reed
+        let who = rt.run_command("WHOAMI /ALL");
+        assert_eq!(who.exit_code, 0);
+        assert!(who.stdout.contains("Darcy Reed"));
+        assert!(who.stdout.contains("USER INFORMATION"));
+        assert!(who.stdout.contains("GROUP INFORMATION"));
+
+        // IPCONFIG /ALL -> single vibeDOS Virtual Ethernet Adapter, ZERO Wi-Fi
+        let ipc = rt.run_command("IPCONFIG /ALL");
+        assert_eq!(ipc.exit_code, 0);
+        assert!(ipc.stdout.contains("vibeDOS Virtual Ethernet Adapter"));
+        assert!(ipc.stdout.contains("10.0.2.15"));
+        assert!(!ipc.stdout.to_ascii_lowercase().contains("wi-fi"));
+        assert!(!ipc.stdout.to_ascii_lowercase().contains("wireless"));
+
+        let flush = rt.run_command("IPCONFIG /FLUSHDNS");
+        assert_eq!(flush.exit_code, 0);
+        assert!(flush.stdout.contains("Successfully flushed the DNS Resolver Cache."));
+
+        // PING, TRACERT, ARP, ROUTE, NSLOOKUP
+        let ping = rt.run_command("PING -n 2 10.0.2.2");
+        assert_eq!(ping.exit_code, 0);
+        assert!(ping.stdout.contains("Reply from 10.0.2.2"));
+        assert!(ping.stdout.contains("Sent = 2, Received = 2"));
+
+        let trace = rt.run_command("TRACERT example.com");
+        assert_eq!(trace.exit_code, 0);
+        assert!(trace.stdout.contains("10.0.2.2"));
+        assert!(trace.stdout.contains("Trace complete."));
+
+        let arp = rt.run_command("ARP -a");
+        assert_eq!(arp.exit_code, 0);
+        assert!(arp.stdout.contains("Interface: 10.0.2.15"));
+
+        let route = rt.run_command("ROUTE PRINT");
+        assert_eq!(route.exit_code, 0);
+        assert!(route.stdout.contains("vibeDOS Virtual Ethernet Adapter"));
+        assert!(route.stdout.contains("10.0.2.2"));
+
+        let ns = rt.run_command("NSLOOKUP vibeos");
+        assert_eq!(ns.exit_code, 0);
+        assert!(ns.stdout.contains("10.0.2.15"));
+
+        // NET START, STAT, VIEW
+        let net_start = rt.run_command("NET START");
+        assert_eq!(net_start.exit_code, 0);
+        assert!(net_start.stdout.contains("Print Spooler"));
+        let net_stat = rt.run_command("NET STAT WORKSTATION");
+        assert_eq!(net_stat.exit_code, 0);
+        assert!(net_stat.stdout.contains("Workstation Statistics"));
+        let net_view = rt.run_command("NET VIEW");
+        assert_eq!(net_view.exit_code, 0);
+        assert!(net_view.stdout.contains("VIBEOS"));
+
+        // SYSTEMINFO, TASKLIST /FI, WMIC, DRIVERQUERY, POWERCFG, SHUTDOWN
+        let sys = rt.run_command("SYSTEMINFO");
+        assert_eq!(sys.exit_code, 0);
+        assert!(sys.stdout.contains("vibeDOS Virtual Ethernet Adapter"));
+        assert!(sys.stdout.contains("Darcy Reed"));
+
+        let tl = rt.run_command(r#"TASKLIST /FI "IMAGENAME eq explorer.exe" /FO LIST"#);
+        assert_eq!(tl.exit_code, 0);
+        assert!(tl.stdout.contains("Image Name:   explorer.exe"));
+        assert!(!tl.stdout.contains("smss.exe"));
+
+        let wmic_os = rt.run_command("WMIC OS");
+        assert_eq!(wmic_os.exit_code, 0);
+        assert!(wmic_os.stdout.contains("Microsoft Windows 10 Pro"));
+
+        let wmic_cpu = rt.run_command("WMIC CPU");
+        assert_eq!(wmic_cpu.exit_code, 0);
+        assert!(wmic_cpu.stdout.contains("NumberOfCores"));
+
+        let wmic_proc = rt.run_command("WMIC PROCESS");
+        assert_eq!(wmic_proc.exit_code, 0);
+        assert!(wmic_proc.stdout.contains("explorer.exe"));
+
+        let wmic_cs = rt.run_command("WMIC COMPUTERSYSTEM");
+        assert_eq!(wmic_cs.exit_code, 0);
+        assert!(wmic_cs.stdout.contains("Darcy Reed"));
+
+        let drv = rt.run_command("DRIVERQUERY");
+        assert_eq!(drv.exit_code, 0);
+        assert!(drv.stdout.contains("vibeeth"));
+
+        let pwr = rt.run_command("POWERCFG /L");
+        assert_eq!(pwr.exit_code, 0);
+        assert!(pwr.stdout.contains("Balanced"));
+
+        let sd = rt.run_command("SHUTDOWN /S /T 60");
+        assert_eq!(sd.exit_code, 0);
+        assert!(rt.pending_shutdown.is_some());
+        let sda = rt.run_command("SHUTDOWN /A");
+        assert_eq!(sda.exit_code, 0);
+        assert!(rt.pending_shutdown.is_none());
+
+        // Chaining && and || with %VAR% expansion and SET /A
+        let chain = rt.run_command("SET /A X=6*7 && ECHO answer=%X% || ECHO failed");
+        assert_eq!(chain.exit_code, 0);
+        // Note: %X% expands before command execution per NT 5.1 cmd.exe, so test in two steps too:
+        let chain2 = rt.run_command("ECHO val=%X% && TYPE missing_file_xyz.txt 2>NUL || ECHO fallback");
+        // ECHO preserves ERRORLEVEL from the failed TYPE per NT 5.1 cmd.exe
+        assert_eq!(chain2.exit_code, 1);
+        assert!(chain2.stdout.contains("val=42"));
+        assert!(chain2.stdout.contains("fallback"));
+    }
 }

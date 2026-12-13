@@ -818,6 +818,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		registerPageProcess?(spec:{argv:string[];runtime:'js';path:string;ppid?:number},handlers:{onExit:(code:number,signal:number)=>void;onSignal:(signal:number)=>void}):Promise<number>;
 		unregisterPageProcess?(pid:number,code:number,signal:number):Promise<boolean>;
 		killAcknowledged?(pid:number,signal:number):Promise<number>;
+		setPriority?(pid:number,nice:number,caller?:number,which?:number):Promise<number>|number;
 		pickWindow?(pid:number,signal?:AbortSignal):Promise<number>;
 		writePageProcess?(pid:number,fd:number,bytes:Uint8Array):Promise<number>|number;
 		setPageProcessSignalDisposition?(pid:number,signal:number,disposition:string):Promise<number>|number;
@@ -1005,6 +1006,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		return guestStatvfs(requireBridge().kernel as GuestSystemKernel,path);
 	});
 	rpc.handle('guest.kill',(pid:number,signal:number)=>{const b=requireBridge(),k=b.kernel as ProcessKernel;return k.killAcknowledged?k.killAcknowledged(pid,signal):b.kill(pid,signal);});
+	rpc.handle('guest.setPriority',(pid:number,nice:number,caller?:number,which?:number)=>{const b=requireBridge(),k=b.kernel as ProcessKernel;if(!k.setPriority)throw Error('Guest setpriority is not available in this kernel');return k.setPriority(pid,nice,caller,which);});
 	const liveSession=(id:string)=>!dead&&id==='session'&&descriptors.has('session')&&processIds.has(id);
 	rpc.handle('session.root.capture',async(id:string)=>{
 		if(!liveSession(id))return;

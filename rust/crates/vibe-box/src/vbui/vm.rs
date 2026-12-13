@@ -219,6 +219,19 @@ impl Machines {
 			o.snapshot.clear();
 		}
 		o.title = a.get("name").and_then(Json::as_str).unwrap_or(&o.title).to_string();
+		let cursor_era = a
+			.get("presetKey")
+			.and_then(Json::as_str)
+			.and_then(crate::win_cursors::cursor_era_for_preset)
+			.or_else(|| a.get("osFamily").and_then(Json::as_str).and_then(crate::win_cursors::cursor_era_for_preset))
+			.or_else(|| crate::win_cursors::cursor_era_for_preset(&o.title))
+			.or_else(|| crate::win_cursors::cursor_era_for_preset(&o.snapshot));
+		{
+			let vm_title = o.title.clone();
+			gtk4::glib::MainContext::default().invoke(move || {
+				super::windows::set_vm_cursor_era(&vm_title, cursor_era);
+			});
+		}
 		let surface_name = a.get("surface").and_then(Json::as_str).unwrap_or(id).to_string();
 		let app = self.app.get().cloned().ok_or("the UI is not running")?;
 		let surface = Surface::new(1, 1);
@@ -228,7 +241,7 @@ impl Machines {
 		let thread = std::thread::Builder::new()
 			.name(format!("vm-{id}"))
 			.stack_size(64 << 20)
-			.spawn(move || guest_thread(vm_id, o, surface, app, rx))
+			.spawn(move || guest_thread(vm_id, o, cursor_era, surface, app, rx))
 			.map_err(|e| e.to_string())?;
 		self.vms.lock().unwrap().insert(id.to_string(), Running { tx, thread: Some(thread) });
 		Ok(())
@@ -251,7 +264,7 @@ fn post(app: &AppHandle, vm: &str, kind: &str, fields: &str) {
 	app.post("vm", &format!("{{\"vmId\":{},\"type\":\"{kind}\"{sep}{fields}}}", json::quote(vm)));
 }
 
-fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHandle, rx: Receiver<Cmd>) {
+fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static str>, surface: Surface, app: AppHandle, rx: Receiver<Cmd>) {
 	let fail = |e: String| {
 		eprintln!("vibebox: {vm}: {e}");
 		post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&e)));
@@ -305,6 +318,13 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 	};
 	post(&app, &vm, "engine", &format!("\"engine\":\"{}\"", engine_tag(o.engine)));
 	post(&app, &vm, "ready", "");
+	if let Some(era) = cursor_era {
+		post(&app, &vm, "cursor", &format!("\"cursor\":\"default\",\"era\":{}", json::quote(era)));
+		let vm_title = o.title.clone();
+		gtk4::glib::MainContext::default().invoke(move || {
+			super::windows::set_vm_cursor(&vm_title, Some(era), "arrow");
+		});
+	}
 	let mut tools = Tools::new(&o);
 	let frame = Duration::from_secs_f64(1.0 / 60.0);
 	let mut paused = false;
@@ -486,7 +506,16 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 		if cur != last_cursor {
 			last_cursor = cur;
 			let css = cur.unwrap_or("default");
-			post(&app, &vm, "cursor", &format!("\"cursor\":{}", json::quote(css)));
+			if let Some(era) = cursor_era {
+				post(&app, &vm, "cursor", &format!("\"cursor\":{},\"era\":{}", json::quote(css), json::quote(era)));
+				let vm_title = o.title.clone();
+				let css_owned = css.to_string();
+				gtk4::glib::MainContext::default().invoke(move || {
+					super::windows::set_vm_cursor(&vm_title, Some(era), &css_owned);
+				});
+			} else {
+				post(&app, &vm, "cursor", &format!("\"cursor\":{}", json::quote(css)));
+			}
 		}
 		if w > 0 && h > 0 {
 			if (w, h) != (last_w, last_h) {

@@ -1,7 +1,7 @@
 // vibeBox New Virtual Machine wizard modal dialog built on vqt with real VirtualBox icons.
 import type { DesktopAPI, DesktopWindow } from '../types';
 import { VBOX_WINDOW_ICON } from './dialogs';
-import { vbOsIconFile, vbVmIconUrl } from './model';
+import { vbOsIconFile } from './model';
 import {
 	QComboBox,
 	QFormLayout,
@@ -52,21 +52,7 @@ export function vbIconEl(filename: string, size: number): HTMLImageElement {
 }
 
 // moved to model.ts so the file manager can name VM icons without loading the wizard UI
-export { vbOsIconFile, vbVmIconUrl };
-
-export function vbVmIconEl(
-	vm: Pick<VmConfig, 'osFamily'> & Partial<Pick<VmConfig, 'id' | 'presetKey' | 'name'>>,
-	size: number
-): HTMLImageElement {
-	const img = document.createElement('img');
-	img.className = 'vb-icon';
-	img.src = vbVmIconUrl(vm, size <= 16 ? 16 : 32);
-	img.width = size;
-	img.height = size;
-	img.alt = '';
-	img.draggable = false;
-	return img;
-}
+export { vbOsIconFile };
 
 export function vbStateIconFile(state: VmState): string {
 	switch (state) {
@@ -334,7 +320,7 @@ export function openNewVmWizard(
 
 			familyCombo.currentDataChanged.connect((val) => {
 				const fam = val as VmOsFamily;
-				bannerIcon.src = vbVmIconUrl({ osFamily: fam }, 32);
+				bannerIcon.src = vbIconUrl(vbOsIconFile(fam));
 				const info = OS_FAMILIES.find((f) => f.value === fam);
 				if (!info) return;
 				if (!osLabelEdited) osLabelInput.setText(info.defaultOsLabel);
@@ -360,7 +346,7 @@ export function openNewVmWizard(
 				selectedPreset = presets.find((p) => p.id === val) ?? null;
 				if (selectedPreset) {
 					familyCombo.setCurrentData(selectedPreset.osFamily);
-					bannerIcon.src = vbVmIconUrl(selectedPreset, 32);
+					bannerIcon.src = vbIconUrl(vbOsIconFile(selectedPreset.osFamily, selectedPreset.id));
 					osLabelInput.setText(cleanVmDisplayName(selectedPreset.osLabel));
 					osLabelEdited = false;
 					setMemory(selectedPreset.memoryMb);

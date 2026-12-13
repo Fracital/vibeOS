@@ -4,7 +4,7 @@
 // device monitor, application ownership and window placement remain pending.
 import { createStandardViewResources, createStandardViewSession, isThunarViewType, type ThunarViewType, type StandardViewSession, type StandardViewState } from './thunar-standard-view';
 import { ThunarShortcutsModel, type GoogleDriveShortcutState, type GVfsShortcutMount } from './thunar-shortcuts-model';
-import { localLocation, GioError, type ThunarFile } from './thunar-file';
+import { DragAction, fileLocation, localLocation, GioError, type ThunarFile } from './thunar-file';
 import { createFiles, childPath, makeDirectories, renameFile, type ExclusiveTreeOperations } from './thunar-io-jobs';
 import { nextNewFileNameRaw, filenameExtension } from './thunar-util';
 import {associationSource,fileListGetApplications,getDefaultHandler,launchDefaultHandler,type AppInfo} from './thunar-file-applications';
@@ -14,7 +14,8 @@ import { ThunarPathEntry, pathEntryText } from './thunar-path-entry';
 import { isHistoryMenuRequest,type HistoryLists } from './thunar-history';
 import { activateLocation } from './thunar-location-entry';
 import { ThunarLocationButtonsModel, type LocationButtonRow } from './thunar-location-buttons';
-import { copyTo, type ConflictResponse } from './thunar-transfer-job';
+import { copyInto, copyTo, linkInto, moveInto, type ConflictResponse } from './thunar-transfer-job';
+import type { DropFilesPayload } from './thunar-dnd';
 import { ThunarWindowTabs, tabTitle, type TabTitle, type TabBehavior } from './thunar-window-tabs';
 import { csdWindowIcons } from './thunar-window-csd';
 import { ThunarPreferencesDialogs, processAccelMap } from './thunar-preferences-dialog';
@@ -663,6 +664,31 @@ export async function createThunarWindowWorker(rawContext:WorkerContext,setTitle
 					case 'tab-event':{
 						const data=message.payload as {id?:number;type?:string;payload?:CloneValue}|undefined;
 						const page=tabs.getPages().find(page=>page.id===data?.id);
+						if(page&&data?.type==='drop-files'){
+							const drop=data.payload as DropFilesPayload|undefined;
+							if(!drop||!Array.isArray(drop.sources)||!drop.sources.length||typeof drop.targetUri!=='string'||job)return;
+							const targetFile=await files.getForUri(drop.targetUri).catch(()=>null);
+							if(!targetFile)return;
+							const sourceLocations=drop.sources.map(uri=>fileLocation(uri));
+							const policy=await createExecutePolicy({env,prefs,metadata,types});
+							const offered=DragAction.Copy|DragAction.Move|DragAction.Link;
+							const requested=drop.action==='link'?DragAction.Link:drop.action==='copy'?DragAction.Copy:DragAction.Move;
+							const decision=await files.acceptsDrop(targetFile,sourceLocations,offered,requested,async()=>(await files.canExecute(targetFile,policy)).canExecute);
+							if(!decision.actions)return;
+							if(targetFile.isDirectory()&&targetFile.path!==null){
+								const targetDir=targetFile.path;
+								const chosen=requested&decision.actions?requested:decision.suggested;
+								startJob(targetDir,(signal,completed)=>{
+									const opts={signal,ask:askConflict,onCopied:(_source:string,path:string)=>completed(path)};
+									if(chosen===DragAction.Link)return linkInto(transferFS,drop.sources,targetDir,opts);
+									if(chosen===DragAction.Move&&transferFS.renameNoReplace)return moveInto(transferFS,drop.sources,targetDir,opts);
+									return copyInto(transferFS,drop.sources,targetDir,opts);
+								});
+							}else{
+								await executeThunarFile({files,fs:services.fs,env,launcher:services.launcher,policy},targetFile,null,false,drop.sources);
+							}
+							return;
+						}
 						if(page&&typeof data?.type==='string'&&['open','back','forward','up','reload','activate','selection','select-all','select-none','invert-selection','select-by-pattern','visible-range','scroll-to-file','sort','column-order','show-hidden'].includes(data.type))
 							await page.view.session.receive({type:data.type,payload:data.payload});
 						return;

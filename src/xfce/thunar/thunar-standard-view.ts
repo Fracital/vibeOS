@@ -12,7 +12,7 @@ import { ThunarHistory, isHistoryMenuRequest, sameHistoryMenuRequest, type Histo
 import { ThunarTreeViewModel, type FileRow, type FileRowMetadata } from './thunar-tree-view-model';
 import { ThunarColumnModel } from './thunar-column-model';
 import {launchDefaultHandler} from './thunar-file-applications';
-import { ThunarFileMetadata } from './thunar-file-metadata';
+import { createGvfsMetadataWriter, ThunarFileMetadata } from './thunar-file-metadata';
 import { ThunarContentTypes } from './thunar-content-types';
 import { createExecutePolicy, executeThunarFile } from './thunar-launcher';
 import { ThunarPreferences, ensureDefaultThumbnailMode, readLegacyConfiguration } from './thunar-preferences';
@@ -373,7 +373,10 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 				const entries=await Promise.all(files.slice(offset,offset+16).map(async file=>{
 					const meta:FileRowMetadata=await this.services.metadata.describe(file,size,scale,count).catch(()=>({}));
 					const cachedThumb=thumbnailer?.peek(file);
-					if(cachedThumb)meta.iconUrl=cachedThumb;
+					if(cachedThumb){
+						meta.iconUrl=cachedThumb;
+						void file.updateThumbnail('ready','normal',async()=>cachedThumb);
+					}
 					return [file,meta] as const;
 				}));
 				if(this.viewDisposed||generation!==this.metadataGeneration)return;
@@ -387,7 +390,12 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 				const updates=new Map<ThunarFile,Partial<FileRowMetadata>>();
 				await Promise.all(batch.map(async file=>{
 					const url=await thumbnailer.thumbnail(file).catch(()=>null);
-					if(url)updates.set(file,{iconUrl:url});
+					if(url){
+						updates.set(file,{iconUrl:url});
+						await file.updateThumbnail('ready','normal',async()=>url);
+					}else{
+						await file.updateThumbnail('none','normal',async()=>null);
+					}
 				}));
 				if(this.viewDisposed||generation!==this.metadataGeneration)return;
 				if(updates.size)this.model.patchMetadata(updates);
@@ -438,6 +446,7 @@ export interface StandardViewResources {
 	readonly folders:ThunarFolderCache;
 	readonly preferences:ThunarPreferences;
 	readonly metadata:ThunarFileMetadata;
+	readonly metadataWriter:ReturnType<typeof createGvfsMetadataWriter>;
 	readonly thumbnailer:ThunarThumbnailer;
 	readonly types:ThunarContentTypes;
 	readonly home:string;
@@ -454,6 +463,7 @@ export interface StandardViewSession extends WorkerProgram {
 	readonly folders:ThunarFolderCache;
 	readonly preferences:ThunarPreferences;
 	readonly metadata:ThunarFileMetadata;
+	readonly metadataWriter:ReturnType<typeof createGvfsMetadataWriter>;
 	readonly thumbnailer:ThunarThumbnailer;
 	readonly types:ThunarContentTypes;
 	readonly home:string;
@@ -476,11 +486,12 @@ export async function createStandardViewResources(context:WorkerContext):Promise
 	const trashFs=withLocalTrashFs(services.fs,dataHome);
 	const files=new ThunarFileCache(trashFs),folders=new ThunarFolderCache(trashFs,files);
 	const metadata=new ThunarFileMetadata(services.fs,services.icons,services.env);
+	const metadataWriter=createGvfsMetadataWriter();
 	const thumbnailer=new ThunarThumbnailer(trashFs,preferences);
 	const types=new ThunarContentTypes(services,metadata);
 	const scale=()=>services.display.monitors().find(m=>m.id===services.display.activeMonitor())?.scale??1;
 	const lifetime:PoolLifetime={services,refs:0,closed:false,finalize:()=>{thumbnailer.dispose();folders.dispose();files.dispose();preferences.dispose()}};
-	const resources:StandardViewResources={files,folders,preferences,metadata,thumbnailer,types,home,scale,dispose(){
+	const resources:StandardViewResources={files,folders,preferences,metadata,metadataWriter,thumbnailer,types,home,scale,dispose(){
 		if(lifetime.closed)return;
 		lifetime.closed=true;
 		if(!lifetime.refs)lifetime.finalize();
@@ -528,7 +539,7 @@ export async function createStandardViewSession(context:WorkerContext,shared?:St
 		lookupIcon:async(name,size,scale)=>(await services.icons.lookup(name,size,scale))?.url,
 	};
 	return {
-		view,resources,preferences,files,folders,metadata,thumbnailer,types:resources.types,home,scale,
+		view,resources,preferences,files,folders,metadata,metadataWriter:resources.metadataWriter,thumbnailer,types:resources.types,home,scale,
 		async receive(message:ProgramMessage){
 			if(disposed)return;
 			try{
