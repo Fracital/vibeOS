@@ -2114,6 +2114,8 @@ G.indexedDB = undefined;
 let buttons = 0, lastX = 0, lastY = 0, lastClick = { t: 0, x: 0, y: 0, n: 0, target: null };
 const modsOf = (m) => ({ shiftKey: !!(m & 1), ctrlKey: !!(m & 2), altKey: !!(m & 4), metaKey: !!(m & 8) });
 const BUTTON_BIT = [1, 2, 4];
+// vibe-html uses GLFW button numbering (0=left, 1=right, 2=middle); DOM uses (0=left, 1=middle, 2=right).
+const DOM_BUTTON = [0, 2, 1];
 const mouseInit = (x, y, button, mods, extra) => Object.assign({ bubbles: true, cancelable: true, clientX: x, clientY: y, button, buttons }, modsOf(mods), extra);
 const fire = (t, ev) => { ev.isTrusted = true; return dispatch(t, ev); };
 function synthClick(el) {
@@ -2149,11 +2151,12 @@ G.__vnEvent = (type, targetId, x, y, button, key, mods, value, checked, bubbles,
 			if (type === 'mousedown') buttons |= BUTTON_BIT[button] || 0;
 			if (type === 'mouseup') buttons &= ~(BUTTON_BIT[button] || 0);
 			if (type === 'mousemove') buttons = key;
+			const domBtn = DOM_BUTTON[button] ?? button;
 			const tgt = captureEl && captureEl.isConnected ? captureEl : t;
-			const pe = new PointerEvent(pointerTypes[type], mouseInit(x, y, type === 'mousemove' ? -1 : button, mods, { pointerId: 1, isPrimary: true }));
+			const pe = new PointerEvent(pointerTypes[type], mouseInit(x, y, type === 'mousemove' ? -1 : domBtn, mods, { pointerId: 1, isPrimary: true }));
 			let ok = fire(tgt, pe);
 			if (type === 'mouseup' && captureEl) { const c = captureEl; captureEl = null; fire(c, new PointerEvent('lostpointercapture', { bubbles: true, pointerId: 1 })); }
-			const me = new MouseEvent(type, mouseInit(x, y, type === 'mousemove' ? 0 : button, mods));
+			const me = new MouseEvent(type, mouseInit(x, y, type === 'mousemove' ? 0 : domBtn, mods));
 			if (!pe.defaultPrevented || type !== 'mousedown') ok = fire(tgt, me) && ok;
 			else fire(tgt, me);
 			return ok && !pe.defaultPrevented;

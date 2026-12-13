@@ -2413,4 +2413,72 @@ mod scrollbar_tests {
 
 		app.quit();
 	}
+
+	#[test]
+	fn vibe_html_right_and_middle_mouse_button_dom_mapping() {
+		let _guard = DOC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+		let html = r#"<!doctype html><html><head><style>
+			html, body { margin: 0; padding: 0; width: 200px; height: 200px; }
+			#target { width: 200px; height: 200px; }
+		</style></head><body><div id="target"></div></body></html>"#;
+
+		let events: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+		let ev_sink = events.clone();
+		let mut spec = AppSpec::new("mouse-btn-test", std::env::temp_dir(), html.to_string());
+		spec.width = 200;
+		spec.height = 200;
+		spec.on_event = Some(Arc::new(move |e| {
+			if let AppEvent::Emit { name, json } = e {
+				ev_sink.lock().unwrap().push((name, json));
+			}
+		}));
+		let app = spawn(spec).expect("spawn native app");
+
+		let wait_for = |key: &str| -> String {
+			let deadline = Instant::now() + Duration::from_secs(5);
+			loop {
+				if let Some(val) = events.lock().unwrap().iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()) {
+					return val;
+				}
+				assert!(Instant::now() < deadline, "timed out waiting for emit {key}");
+				std::thread::sleep(Duration::from_millis(10));
+			}
+		};
+
+		app.send(Input::Eval(
+			r#"(() => {
+				const t = document.getElementById('target');
+				const log = [];
+				for (const ty of ['pointerdown', 'mousedown', 'contextmenu', 'pointerup', 'mouseup']) {
+					t.addEventListener(ty, (e) => {
+						log.push(ty + ':' + e.button + ':' + e.buttons);
+						vibeNative.emit('log', log.join(','));
+					});
+				}
+				vibeNative.emit('ready', '1');
+			})();"#
+				.into(),
+		));
+		assert_eq!(wait_for("ready"), "1");
+
+		// GLFW button 1 = right click -> DOM button 2, buttons bit 2
+		app.send(Input::MouseMove { x: 50.0, y: 50.0 });
+		app.send(Input::MouseButton { button: 1, down: true, mods: Mods::default() });
+		app.send(Input::MouseButton { button: 1, down: false, mods: Mods::default() });
+		// GLFW button 2 = middle click -> DOM button 1, buttons bit 4
+		app.send(Input::MouseButton { button: 2, down: true, mods: Mods::default() });
+		app.send(Input::MouseButton { button: 2, down: false, mods: Mods::default() });
+		app.send(Input::Eval("vibeNative.emit('done', '1');".into()));
+		assert_eq!(wait_for("done"), "1");
+
+		let got = wait_for("log");
+		assert!(got.contains("pointerdown:2:2"), "expected right pointerdown button=2 buttons=2, got {got}");
+		assert!(got.contains("mousedown:2:2"), "expected right mousedown button=2 buttons=2, got {got}");
+		assert!(got.contains("contextmenu:2:"), "expected contextmenu button=2, got {got}");
+		assert!(got.contains("mouseup:2:0"), "expected right mouseup button=2 buttons=0, got {got}");
+		assert!(got.contains("mousedown:1:4"), "expected middle mousedown button=1 buttons=4, got {got}");
+		assert!(got.contains("mouseup:1:0"), "expected middle mouseup button=1 buttons=0, got {got}");
+
+		app.quit();
+	}
 }
