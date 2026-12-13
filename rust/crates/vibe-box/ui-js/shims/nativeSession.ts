@@ -434,10 +434,6 @@ export class NativeVmSession implements VmSession {
 
 	setSeamlessMode(_enabled: boolean, _onPointerNorm?: (normX: number, normY: number) => void): void {}
 
-	requestSeamlessFrame(): { width: number; height: number; rgba: Uint8ClampedArray } | null {
-		return null;
-	}
-
 	async saveState(): Promise<ArrayBuffer> {
 		const r = host<{ path?: string; error?: string }>('vm.save', { vmId: this.vmId });
 		if (!r?.path) throw new Error(r?.error ?? 'the machine could not be saved');

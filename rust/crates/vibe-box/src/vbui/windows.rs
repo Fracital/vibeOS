@@ -30,6 +30,8 @@ struct ViewWin {
 	/// the press that started a title bar drag or an edge resize: device, button, surface x, y, time
 	press: Option<(gdk::Device, u32, f64, f64, u32)>,
 	frame_seq: u64,
+	/// deadline while a programmatic move_view resize is settling so the tick callback does not clobber it
+	pending_resize_until: Option<std::time::Instant>,
 }
 
 struct Ui {
@@ -370,14 +372,25 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 				picture.add_tick_callback(move |pic, _| {
 					let (pw, ph) = (pic.width(), pic.height());
 					if pw > 0 && ph > 0 {
-						let same = with_ui(|ui| {
-							ui.views.get(&id).map(|v| (v.w.round() as i32 - pw).abs() <= 1 && (v.h.round() as i32 - ph).abs() <= 1)
+						let status = with_ui(|ui| {
+							ui.views.get_mut(&id).map(|v| {
+								let same = (v.w.round() as i32 - pw).abs() <= 1 && (v.h.round() as i32 - ph).abs() <= 1;
+								if same {
+									v.pending_resize_until = None;
+									return (true, false);
+								}
+								let pending = v.pending_resize_until.map(|until| std::time::Instant::now() < until).unwrap_or(false);
+								if !pending {
+									v.pending_resize_until = None;
+								}
+								(false, pending)
+							})
 						})
 						.flatten()
-						.unwrap_or(true);
-						if same {
+						.unwrap_or((true, false));
+						if status.0 {
 							last_sent.set((pw, ph));
-						} else if (pw, ph) != last_sent.get() {
+						} else if !status.1 && (pw, ph) != last_sent.get() {
 							last_sent.set((pw, ph));
 							post_win(&app, &id, "resize", &format!(",\"width\":{pw},\"height\":{ph}"));
 						}
@@ -390,7 +403,7 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			(Shell::Window(win), Some(title_label))
 		};
 		wire_input(id, &picture, &ui.app);
-		ui.views.insert(id.to_string(), ViewWin { shell, title_label, picture, x, y, w, h, press: None, frame_seq: 0 });
+		ui.views.insert(id.to_string(), ViewWin { shell, title_label, picture, x, y, w, h, press: None, frame_seq: 0, pending_resize_until: None });
 	});
 	present(id);
 }
@@ -414,6 +427,7 @@ fn move_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 				};
 				let (tw, th) = (w.round() as i32, h.round() as i32);
 				if resized && ((cw - tw).abs() > 1 || (ch - th).abs() > 1) {
+					v.pending_resize_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(150));
 					resize_window(win, &v.picture, tw, th);
 				}
 			}

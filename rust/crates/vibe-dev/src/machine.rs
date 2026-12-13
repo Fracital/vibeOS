@@ -22,7 +22,12 @@ use vibe_cpu::system::{SysSeg, ATTR_DB, ATTR_G, ATTR_L};
 use vibe_cpu::{Bus, Cpu, Mode, Segment};
 
 use crate::acpi::{AcpiPm, AcpiPmEvent};
-use crate::apic::{IoApic, LocalApic, APIC_DELIVERY_FIXED, APIC_SHORTHAND_ALL_INCL, APIC_SHORTHAND_NONE, APIC_SHORTHAND_SELF, IO_APIC_BASE, IO_APIC_SIZE, LOCAL_APIC_BASE, LOCAL_APIC_SIZE};
+use crate::apic::{
+	IoApic, IoApicDelivery, Ipi, LocalApic, APIC_DELIVERY_FIXED, APIC_DELIVERY_INIT,
+	APIC_DELIVERY_LOWEST, APIC_DELIVERY_NMI, APIC_DELIVERY_SIPI, APIC_SHORTHAND_ALL_EXCL,
+	APIC_SHORTHAND_ALL_INCL, APIC_SHORTHAND_NONE, APIC_SHORTHAND_SELF, IO_APIC_BASE, IO_APIC_SIZE,
+	LOCAL_APIC_BASE, LOCAL_APIC_SIZE,
+};
 use crate::audio::AudioHardware;
 use crate::bios::Bios;
 use crate::device::{DevCtx, Device, IrqEvent, IrqSink, PhysMem};
@@ -53,6 +58,15 @@ pub use vibe_cpu::{CS, DS, ES, FS, GS, SS};
 
 const PIT_HZ: f64 = 1_193_182.0;
 
+/// Pending IPI / timer state queued by `Hw` for an application processor (AP).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ApPending {
+	pub wake: bool,
+	pub init: bool,
+	pub sipi: Option<u8>,
+	pub nmi: bool,
+}
+
 /// Everything on the far side of the CPU: memory map, devices, disks.
 pub struct Hw {
 	pub ram: Ram,
@@ -70,8 +84,20 @@ pub struct Hw {
 	pub code_writes: Vec<u32>,
 	/// Primary ATA channel (0x1F0-0x1F7, 0x3F6-0x3F7, IRQ 14) over disks 0x80 and 0x81.
 	pub ide: IdeController,
-	/// The BSP's local APIC at 0xFEE00000. APs are not modelled yet: IPIs reach the BSP only.
+	/// The BSP's local APIC at 0xFEE00000.
 	pub lapic: LocalApic,
+	/// Application processor (AP) local APICs (index i = APIC ID i + 1).
+	pub ap_lapics: Vec<LocalApic>,
+	/// CPU currently executing on the bus: 0 = BSP, 1.. = AP index `active_cpu - 1`.
+	pub active_cpu: usize,
+	/// Pending wake / INIT / SIPI / NMI actions for each AP, drained by `Machine`.
+	pub ap_pending: Vec<ApPending>,
+	/// Fast flag: true when any entry in `ap_pending` has work for `Machine`.
+	pub has_ap_pending: bool,
+	/// Fast flag: true when any AP LAPIC has queued EOIs or IPIs for `service()`.
+	pub ap_lapic_dirty: bool,
+	/// Pending NMI for the BSP.
+	pub bsp_nmi: bool,
 	pub ioapic: IoApic,
 	pub hpet: Hpet,
 	pub acpi_pm: AcpiPm,
@@ -434,8 +460,165 @@ impl Hw {
 		self.ioapic.lower_irq(gsi as i32);
 	}
 
+	#[inline]
+	pub fn active_lapic(&self) -> &LocalApic {
+		if self.active_cpu == 0 {
+			&self.lapic
+		} else {
+			&self.ap_lapics[self.active_cpu - 1]
+		}
+	}
+
+	#[inline]
+	pub fn active_lapic_write32(&mut self, off: u32, v: u32) {
+		if self.active_cpu == 0 {
+			self.lapic.write32(&mut self.ram, off, v);
+		} else {
+			self.ap_lapics[self.active_cpu - 1].write32(&mut self.ram, off, v);
+			self.ap_lapic_dirty = true;
+		}
+	}
+
+	#[inline]
+	pub fn active_lapic_write_sized(&mut self, off: u32, size: u8, v: u32) {
+		if self.active_cpu == 0 {
+			self.lapic.write_sized(&mut self.ram, off, size, v);
+		} else {
+			self.ap_lapics[self.active_cpu - 1].write_sized(&mut self.ram, off, size, v);
+			self.ap_lapic_dirty = true;
+		}
+	}
+
+	pub fn active_lapic_write_assist_msr(&mut self, lo: u32, hi: u32) {
+		let apic = if self.active_cpu == 0 {
+			&mut self.lapic
+		} else {
+			&mut self.ap_lapics[self.active_cpu - 1]
+		};
+		let assist = apic.assist.get_or_insert_with(HvApicAssistPage::default);
+		assist.write_msr(lo, hi, Some(&mut self.ram));
+		if assist.enabled {
+			let gpa = assist.gpa;
+			self.note_code_write(gpa, HV_PAGE_SIZE);
+		}
+	}
+
+	fn lapic_by_idx(&self, idx: usize) -> &LocalApic {
+		if idx == 0 { &self.lapic } else { &self.ap_lapics[idx - 1] }
+	}
+
+	fn route_ioapic_delivery(&mut self, d: IoApicDelivery) {
+		let total = 1 + self.ap_lapics.len();
+		if total == 1 {
+			self.lapic.raise_vector(d.vector as u32, d.level);
+			self.wake = true;
+			return;
+		}
+		let mut matches = [0usize; 64];
+		let mut count = 0usize;
+		for idx in 0..total.min(matches.len()) {
+			let apic = self.lapic_by_idx(idx);
+			let matched = if d.dest_mode == 1 {
+				(((apic.ldr >> 24) as u8) & d.dest) != 0
+			} else {
+				d.dest == 0xFF || apic.apic_id == d.dest as u32
+			};
+			if matched {
+				matches[count] = idx;
+				count += 1;
+			}
+		}
+		if count == 0 {
+			self.lapic.raise_vector(d.vector as u32, d.level);
+			self.wake = true;
+			return;
+		}
+		if d.delivery_mode == APIC_DELIVERY_LOWEST {
+			let mut best = matches[0];
+			let mut best_tpr = self.lapic_by_idx(best).tpr;
+			for &idx in &matches[1..count] {
+				let tpr = self.lapic_by_idx(idx).tpr;
+				if tpr < best_tpr {
+					best = idx;
+					best_tpr = tpr;
+				}
+			}
+			self.deliver_vector_to_cpu(best, d.vector as u32, d.level);
+		} else {
+			for &idx in &matches[..count] {
+				self.deliver_vector_to_cpu(idx, d.vector as u32, d.level);
+			}
+		}
+	}
+
+	fn deliver_vector_to_cpu(&mut self, idx: usize, vector: u32, level: bool) {
+		if idx == 0 {
+			self.lapic.raise_vector(vector, level);
+			self.wake = true;
+		} else {
+			self.ap_lapics[idx - 1].raise_vector(vector, level);
+			self.ap_pending[idx - 1].wake = true;
+			self.has_ap_pending = true;
+		}
+	}
+
+	fn route_ipi(&mut self, sender_idx: usize, is_logical: bool, ipi: Ipi) {
+		let total = 1 + self.ap_lapics.len();
+		for idx in 0..total {
+			let targeted = match ipi.shorthand {
+				APIC_SHORTHAND_SELF => idx == sender_idx,
+				APIC_SHORTHAND_ALL_INCL => true,
+				APIC_SHORTHAND_ALL_EXCL => idx != sender_idx,
+				APIC_SHORTHAND_NONE => {
+					let apic = self.lapic_by_idx(idx);
+					if is_logical {
+						(((apic.ldr >> 24) as u8) & ipi.dest) != 0
+					} else {
+						ipi.dest == 0xFF || apic.apic_id == ipi.dest as u32
+					}
+				}
+				_ => false,
+			};
+			if !targeted {
+				continue;
+			}
+			match ipi.delivery_mode {
+				APIC_DELIVERY_INIT if idx > 0 => {
+					let ap = idx - 1;
+					self.ap_lapics[ap].reset();
+					self.ap_pending[ap].init = true;
+					self.ap_pending[ap].sipi = None;
+					self.ap_pending[ap].wake = false;
+					self.ap_pending[ap].nmi = false;
+					self.has_ap_pending = true;
+				}
+				APIC_DELIVERY_SIPI if idx > 0 => {
+					let ap = idx - 1;
+					self.ap_pending[ap].sipi = Some(ipi.vector);
+					self.ap_pending[ap].wake = true;
+					self.has_ap_pending = true;
+				}
+				APIC_DELIVERY_NMI => {
+					if idx == 0 {
+						self.bsp_nmi = true;
+						self.wake = true;
+					} else {
+						let ap = idx - 1;
+						self.ap_pending[ap].nmi = true;
+						self.ap_pending[ap].wake = true;
+						self.has_ap_pending = true;
+					}
+				}
+				APIC_DELIVERY_FIXED | APIC_DELIVERY_LOWEST => {
+					self.deliver_vector_to_cpu(idx, ipi.vector as u32, false);
+				}
+				_ => {}
+			}
+		}
+	}
+
 	/// Routes everything the devices raised since the last call: ISA lines to the 8259 pair
-	/// and the I/O APIC, HPET comparators, I/O APIC deliveries and IPIs to the local APIC,
+	/// and the I/O APIC, HPET comparators, I/O APIC deliveries and IPIs to the local APICs,
 	/// local APIC EOIs back to the I/O APIC, and ACPI power events.
 	#[inline]
 	pub fn service(&mut self) {
@@ -444,6 +627,7 @@ impl Hw {
 			&& self.ioapic.delivered.is_empty()
 			&& self.lapic.eois.is_empty()
 			&& self.lapic.ipis.is_empty()
+			&& !self.ap_lapic_dirty
 			&& self.acpi_pm.events.is_empty()
 		{
 			return;
@@ -476,30 +660,39 @@ impl Hw {
 			busy |= self.drain_isa();
 			for d in std::mem::take(&mut self.ioapic.delivered) {
 				busy = true;
-				self.lapic.raise_vector(d.vector as u32, d.level);
-				self.wake = true;
+				self.route_ioapic_delivery(d);
 			}
 			for v in std::mem::take(&mut self.lapic.eois) {
 				busy = true;
 				self.ioapic.handle_eoi(v as u32);
 			}
-			for ipi in std::mem::take(&mut self.lapic.ipis) {
-				busy = true;
-				// handleIpi with the BSP as the only CPU: INIT and SIPI address APs only
-				let to_bsp = match ipi.shorthand {
-					APIC_SHORTHAND_SELF | APIC_SHORTHAND_ALL_INCL => true,
-					APIC_SHORTHAND_NONE => {
-						if self.lapic.icr_lo & (1 << 11) != 0 {
-							((self.lapic.ldr >> 24) as u8 & ipi.dest) != 0
-						} else {
-							self.lapic.apic_id == ipi.dest as u32
+			if !self.lapic.ipis.is_empty() {
+				let is_logical = self.lapic.icr_lo & (1 << 11) != 0;
+				let ipis = std::mem::take(&mut self.lapic.ipis);
+				for ipi in ipis {
+					busy = true;
+					self.route_ipi(0, is_logical, ipi);
+				}
+			}
+			if self.ap_lapic_dirty {
+				self.ap_lapic_dirty = false;
+				let ap_count = self.ap_lapics.len();
+				for i in 0..ap_count {
+					if !self.ap_lapics[i].eois.is_empty() {
+						let eois = std::mem::take(&mut self.ap_lapics[i].eois);
+						for v in eois {
+							busy = true;
+							self.ioapic.handle_eoi(v as u32);
 						}
 					}
-					_ => false,
-				};
-				if to_bsp && (ipi.delivery_mode == APIC_DELIVERY_FIXED || ipi.delivery_mode == 1) {
-					self.lapic.raise_vector(ipi.vector as u32, false);
-					self.wake = true;
+					if !self.ap_lapics[i].ipis.is_empty() {
+						let is_logical = self.ap_lapics[i].icr_lo & (1 << 11) != 0;
+						let ipis = std::mem::take(&mut self.ap_lapics[i].ipis);
+						for ipi in ipis {
+							busy = true;
+							self.route_ipi(i + 1, is_logical, ipi);
+						}
+					}
 				}
 			}
 			for e in std::mem::take(&mut self.acpi_pm.events) {
@@ -543,6 +736,15 @@ impl Hw {
 		self.acpi_pm.read_pm_timer(&mut self.irq);
 		if self.lapic.timer_current_count != 0 {
 			self.lapic.tick_cycles(apic_cycles);
+		}
+		for (i, ap_lapic) in self.ap_lapics.iter_mut().enumerate() {
+			if ap_lapic.timer_current_count != 0 {
+				ap_lapic.tick_cycles(apic_cycles);
+				if ap_lapic.is_enabled() && ap_lapic.irr != [0; 8] {
+					self.ap_pending[i].wake = true;
+					self.has_ap_pending = true;
+				}
+			}
 		}
 		if self.inport_mouse.is_listening() {
 			let isr = self.chip.pic[0].isr;
@@ -599,7 +801,7 @@ impl Hw {
 
 	fn mmio_dev_read(&mut self, dev: u8, off: u32, size: u8) -> u32 {
 		let v = match dev {
-			0 => self.lapic.read_sized(off, size),
+			0 => self.active_lapic().read_sized(off, size),
 			1 => self.ioapic.read_sized(off, size),
 			2 => self.hpet.read_sized(&mut self.irq, off, size),
 			_ => {
@@ -613,7 +815,7 @@ impl Hw {
 
 	fn mmio_dev_write(&mut self, dev: u8, off: u32, size: u8, v: u32) {
 		match dev {
-			0 => self.lapic.write_sized(&mut self.ram, off, size, v),
+			0 => self.active_lapic_write_sized(off, size, v),
 			1 => self.ioapic.write_sized(off, size, v),
 			2 => self.hpet.write_sized(&mut self.irq, off, size, v),
 			_ => {
@@ -910,11 +1112,11 @@ impl Bus for Board {
 		if (0x800..=0x83F).contains(&idx) {
 			let reg = (idx - 0x800) << 4;
 			if reg == 0x300 {
-				let lo = self.hw.lapic.read32(0x300) as u64;
-				let hi = self.hw.lapic.read32(0x310) as u64;
+				let lo = self.hw.active_lapic().read32(0x300) as u64;
+				let hi = self.hw.active_lapic().read32(0x310) as u64;
 				return Some(lo | (hi << 32));
 			}
-			return Some(self.hw.lapic.read32(reg) as u64);
+			return Some(self.hw.active_lapic().read32(reg) as u64);
 		}
 		if idx == HV_X64_MSR_TIME_REF_COUNT {
 			let (lo, hi) = self.hw.hyperv.read_time_ref_count_ns(self.hw.now_ns);
@@ -925,12 +1127,12 @@ impl Bus for Board {
 			return Some(lo as u64 | ((hi as u64) << 32));
 		}
 		if idx == HV_X64_MSR_APIC_ASSIST_PAGE {
-			let (lo, hi) = self.hw.lapic.assist.as_ref().map(|a| a.read_msr()).unwrap_or((0, 0));
+			let (lo, hi) = self.hw.active_lapic().assist.as_ref().map(|a| a.read_msr()).unwrap_or((0, 0));
 			return Some(lo as u64 | ((hi as u64) << 32));
 		}
 		if (0x4000_0000..=0x4000_00FF).contains(&idx) {
-			let tpr = self.hw.lapic.read32(0x080);
-			let vp_idx = self.hw.lapic.apic_id;
+			let tpr = self.hw.active_lapic().read32(0x080);
+			let vp_idx = self.hw.active_lapic().apic_id;
 			let now_ms = self.hw.now_ns as f64 / 1e6;
 			if let Some((lo, hi)) = self.hw.hyperv.read_msr(idx, vp_idx, 0, now_ms, Some(tpr)) {
 				return Some(lo as u64 | ((hi as u64) << 32));
@@ -944,10 +1146,10 @@ impl Bus for Board {
 		if (0x800..=0x83F).contains(&idx) {
 			let reg = (idx - 0x800) << 4;
 			if reg == 0x300 {
-				self.hw.lapic.write32(&mut self.hw.ram, 0x310, hi);
-				self.hw.lapic.write32(&mut self.hw.ram, 0x300, lo);
+				self.hw.active_lapic_write32(0x310, hi);
+				self.hw.active_lapic_write32(0x300, lo);
 			} else {
-				self.hw.lapic.write32(&mut self.hw.ram, reg, lo);
+				self.hw.active_lapic_write32(reg, lo);
 			}
 			self.hw.service();
 			return true;
@@ -961,12 +1163,7 @@ impl Bus for Board {
 			return true;
 		}
 		if idx == HV_X64_MSR_APIC_ASSIST_PAGE {
-			let assist = self.hw.lapic.assist.get_or_insert_with(HvApicAssistPage::default);
-			assist.write_msr(lo, hi, Some(&mut self.hw.ram));
-			if assist.enabled {
-				let gpa = assist.gpa;
-				self.hw.note_code_write(gpa, HV_PAGE_SIZE);
-			}
+			self.hw.active_lapic_write_assist_msr(lo, hi);
 			return true;
 		}
 		if (0x4000_0000..=0x4000_00FF).contains(&idx) && self.hw.hyperv.write_msr(idx, lo, hi) {
@@ -974,12 +1171,12 @@ impl Bus for Board {
 				let ops = std::mem::take(&mut self.hw.hyperv.apic_ops);
 				for op in ops {
 					match op {
-						HvApicOp::Eoi => self.hw.lapic.write32(&mut self.hw.ram, 0x0B0, 0),
+						HvApicOp::Eoi => self.hw.active_lapic_write32(0x0B0, 0),
 						HvApicOp::IcrWrite(icr_lo, icr_hi) => {
-							self.hw.lapic.write32(&mut self.hw.ram, 0x310, icr_hi);
-							self.hw.lapic.write32(&mut self.hw.ram, 0x300, icr_lo);
+							self.hw.active_lapic_write32(0x310, icr_hi);
+							self.hw.active_lapic_write32(0x300, icr_lo);
 						}
-						HvApicOp::TprWrite(tpr) => self.hw.lapic.write32(&mut self.hw.ram, 0x080, tpr),
+						HvApicOp::TprWrite(tpr) => self.hw.active_lapic_write32(0x080, tpr),
 					}
 				}
 				self.hw.service();
@@ -1017,6 +1214,10 @@ pub struct RunStats {
 
 pub struct Machine {
 	pub cpu: Cpu,
+	/// Application processors (APs 1..N-1), matching `board.hw.ap_lapics`.
+	pub ap_cpus: Vec<Cpu>,
+	/// True while an AP is in Intel wait-for-SIPI state (after reset/INIT, before first SIPI).
+	ap_wait_for_sipi: Vec<bool>,
 	pub board: Board,
 	/// The last unimplemented instructions met (deduplicated), for the host to report.
 	pub unimplemented: Vec<String>,
@@ -1443,6 +1644,40 @@ fn import_cpu(cpu: &mut Cpu, c: &Value) {
 	cpu.sys.flush_tlb();
 }
 
+/// Initializes a real-mode application processor (AP) after INIT or SIPI.
+fn reset_ap_cpu(apic_id: u32, cpu_count: u32, sipi_vector: Option<u8>, tsc: u64) -> Cpu {
+	let mut cpu = Cpu::new(Mode::Bits16);
+	cpu.sys = vibe_cpu::system::System::default();
+	cpu.sys.apic_id = apic_id;
+	cpu.sys.cpu_count = cpu_count.max(1);
+	cpu.sys.cr0 = vibe_cpu::system::CR0_ET;
+	cpu.sys.cpl = 0;
+	cpu.sys.seg_attr = [0x93, 0x9B, 0x93, 0x93, 0x93, 0x93];
+	cpu.sys.tsc = tsc;
+	cpu.rflags = 2;
+	for s in &mut cpu.seg {
+		s.selector = 0;
+		s.base = 0;
+		s.limit = 0xFFFF;
+		s.big = false;
+	}
+	if let Some(vec) = sipi_vector {
+		let sel = (vec as u16) << 8;
+		cpu.seg[CS].selector = sel;
+		cpu.seg[CS].base = (sel as u64) << 4;
+		cpu.rip = 0;
+		cpu.sys.halted = false;
+	} else {
+		cpu.seg[CS].selector = 0xF000;
+		cpu.seg[CS].base = 0xF_0000;
+		cpu.rip = 0xFFF0;
+		cpu.sys.halted = true;
+	}
+	cpu.update_mode();
+	cpu.sys.flush_tlb();
+	cpu
+}
+
 impl Machine {
 	/// Restores a VDS1 snapshot (already brotli-decoded).
 	pub fn restore(vds: &[u8], cfg: MachineConfig) -> Result<Machine, String> {
@@ -1461,6 +1696,7 @@ impl Machine {
 				"guestTimeNs": hw.now_ns,
 			},
 			"cpu": export_cpu(&self.cpu),
+			"apCpus": self.ap_cpus.iter().map(export_cpu).collect::<Vec<_>>(),
 			"memory": hw.chip.export(hw.ram.len()),
 			"vga": hw.vga.export_state(),
 			"svga": hw.svga.export_state(),
@@ -1468,6 +1704,7 @@ impl Machine {
 			"bios": self.board.bios.export_state(),
 			"ide": hw.ide.export(),
 			"apic": hw.lapic.export(),
+			"apApics": hw.ap_lapics.iter().map(LocalApic::export).collect::<Vec<_>>(),
 			"ioApic": hw.ioapic.export(),
 			"hpet": hw.hpet.export(),
 			"acpiPm": hw.acpi_pm.export(),
@@ -1586,7 +1823,36 @@ impl Machine {
 		if meta["apic"].is_object() {
 			lapic.import(&meta["apic"]);
 		}
-		let cpu_count = cpu.sys.cpu_count;
+		let ap_cpu_states = meta["apCpus"].as_array();
+		let ap_apic_states = meta["apApics"].as_array();
+		let meta_cpu_count = num(&meta["machine"], "cpuCount") as u32;
+		let cpu_count = cpu.sys.cpu_count.max(meta_cpu_count).max(1 + ap_cpu_states.map_or(0, |a| a.len()) as u32);
+		cpu.sys.cpu_count = cpu_count;
+		let ap_count = cpu_count.saturating_sub(1) as usize;
+		let mut ap_lapics = Vec::with_capacity(ap_count);
+		let mut ap_cpus = Vec::with_capacity(ap_count);
+		let mut ap_wait_for_sipi = Vec::with_capacity(ap_count);
+		for i in 0..ap_count {
+			let apic_id = (i + 1) as u32;
+			let mut ap_lapic = LocalApic::new(apic_id);
+			if let Some(v) = ap_apic_states.and_then(|a| a.get(i)).filter(|v| v.is_object()) {
+				ap_lapic.import(v);
+			}
+			let (ap_cpu, wait_sipi) = if let Some(v) = ap_cpu_states.and_then(|a| a.get(i)).filter(|v| v.is_object()) {
+				let mut ap = Cpu::new(Mode::Bits16);
+				import_cpu(&mut ap, v);
+				ap.sys.apic_id = apic_id;
+				ap.sys.cpu_count = cpu_count;
+				let waiting = ap.sys.halted && !ap.sys.protected() && !ap_lapic.is_enabled();
+				(ap, waiting)
+			} else {
+				(reset_ap_cpu(apic_id, cpu_count, None, cpu.sys.tsc), true)
+			};
+			ap_lapics.push(ap_lapic);
+			ap_cpus.push(ap_cpu);
+			ap_wait_for_sipi.push(wait_sipi);
+		}
+		let ap_pending = vec![ApPending::default(); ap_count];
 		let mut ioapic = IoApic::new(cpu_count);
 		if meta["ioApic"].is_object() {
 			ioapic.import(&meta["ioApic"]);
@@ -1684,6 +1950,12 @@ impl Machine {
 			code_writes: Vec::new(),
 			ide,
 			lapic,
+			ap_lapics,
+			active_cpu: 0,
+			ap_pending,
+			has_ap_pending: false,
+			ap_lapic_dirty: false,
+			bsp_nmi: false,
 			ioapic,
 			hpet,
 			acpi_pm,
@@ -1747,6 +2019,8 @@ impl Machine {
 		let now = Instant::now();
 		Ok(Machine {
 			cpu,
+			ap_cpus,
+			ap_wait_for_sipi,
 			board: Board { hw, bios, win32k: Win32kHle::default(), hle64: Hle64Bridge::new(), display_resize: DisplayResizer::default() },
 			unimplemented: Vec::new(),
 			pit_time: now,
@@ -1775,6 +2049,9 @@ impl Machine {
 		let ticks = ticks_f.floor() as i64;
 		self.pit_frac = ticks_f - ticks as f64;
 		self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(dt_ns.saturating_mul(3));
+		for ap in &mut self.ap_cpus {
+			ap.sys.tsc = self.cpu.sys.tsc;
+		}
 		if ticks <= 0 {
 			return dt_ns;
 		}
@@ -1841,6 +2118,12 @@ impl Machine {
 	/// Cpu16.deliverPendingIrq: a local APIC vector of 16 or above goes first, then the 8259.
 	#[inline]
 	fn deliver_irq(&mut self) -> bool {
+		if self.board.hw.bsp_nmi {
+			self.board.hw.bsp_nmi = false;
+			self.cpu.sys.halted = false;
+			self.cpu.interrupt(&mut self.board, 2);
+			return true;
+		}
 		if !self.has_any_irq_candidate() || !self.cpu.interruptible() {
 			return false;
 		}
@@ -1893,6 +2176,14 @@ impl Machine {
 			}
 			slice = slice.min(c as u64);
 		}
+		for ap_lapic in &hw.ap_lapics {
+			if let Some(c) = ap_lapic.next_timer_deadline_cycles() {
+				if c < 5_000.0 {
+					return BASE_SLICE;
+				}
+				slice = slice.min(c as u64);
+			}
+		}
 		if let Some(hpet_ns) = hw.hpet.next_deadline_ns() {
 			if hpet_ns < 50_000.0 {
 				return BASE_SLICE;
@@ -1905,9 +2196,297 @@ impl Machine {
 		slice.max(BASE_SLICE)
 	}
 
-	/// Runs up to `n` instructions (or until the CPU halts with nothing to wake it), through
+	/// Applies queued INIT, SIPI, NMI, and wake events from `Hw::ap_pending` to `ap_cpus`.
+	fn apply_ap_pending(&mut self) {
+		if !self.board.hw.has_ap_pending {
+			return;
+		}
+		self.board.hw.has_ap_pending = false;
+		let cpu_count = self.cpu.sys.cpu_count;
+		let bsp_tsc = self.cpu.sys.tsc;
+		for i in 0..self.ap_cpus.len() {
+			let p = std::mem::take(&mut self.board.hw.ap_pending[i]);
+			if p.init {
+				self.ap_cpus[i] = reset_ap_cpu((i + 1) as u32, cpu_count, None, bsp_tsc);
+				self.ap_wait_for_sipi[i] = true;
+			}
+			if let Some(vec) = p.sipi {
+				// Per Intel SDM Vol 3A, ignore a second SIPI once the AP has left wait-for-SIPI.
+				if self.ap_wait_for_sipi[i] || self.ap_cpus[i].sys.halted {
+					self.ap_cpus[i] = reset_ap_cpu((i + 1) as u32, cpu_count, Some(vec), bsp_tsc);
+					self.ap_wait_for_sipi[i] = false;
+				}
+				continue;
+			}
+			if self.ap_wait_for_sipi[i] {
+				continue;
+			}
+			if p.nmi {
+				self.board.hw.ap_pending[i].nmi = true;
+				self.ap_cpus[i].sys.halted = false;
+			}
+			if p.wake {
+				self.ap_cpus[i].sys.halted = false;
+			}
+		}
+	}
+
+	#[inline]
+	fn ap_has_irq_candidate(&self, i: usize) -> bool {
+		if self.ap_wait_for_sipi[i] {
+			return false;
+		}
+		let apic = &self.board.hw.ap_lapics[i];
+		if apic.assist.is_some() {
+			return true;
+		}
+		if apic.is_enabled() {
+			let irr = &apic.irr;
+			if (irr[0] | irr[1] | irr[2] | irr[3] | irr[4] | irr[5] | irr[6] | irr[7]) != 0 {
+				return true;
+			}
+		}
+		false
+	}
+
+	fn ap_has_deliverable_irq(&mut self, i: usize) -> bool {
+		if self.ap_wait_for_sipi[i] {
+			return false;
+		}
+		if self.board.hw.ap_pending[i].nmi {
+			return true;
+		}
+		if !self.ap_cpus[i].interruptible() || !self.ap_has_irq_candidate(i) {
+			return false;
+		}
+		self.board.hw.ap_lapics[i].cr8 = if self.ap_cpus[i].mode == Mode::Bits64 {
+			(self.ap_cpus[i].sys.cr8 & 0xF) as u8
+		} else {
+			0
+		};
+		let hw = &mut self.board.hw;
+		hw.ap_lapics[i].has_pending_interrupt(&mut hw.ram)
+	}
+
+	fn ap_is_runnable(&mut self, i: usize) -> bool {
+		if self.ap_wait_for_sipi[i] {
+			return false;
+		}
+		!self.ap_cpus[i].sys.halted || self.ap_has_deliverable_irq(i)
+	}
+
+	fn any_ap_runnable(&mut self) -> bool {
+		for i in 0..self.ap_cpus.len() {
+			if self.ap_is_runnable(i) {
+				return true;
+			}
+		}
+		false
+	}
+
+	fn all_cpus_halted(&mut self) -> bool {
+		if std::mem::take(&mut self.board.hw.wake) {
+			self.cpu.sys.halted = false;
+		}
+		self.apply_ap_pending();
+		let bsp_idle = self.cpu.sys.halted && !self.board.hw.bsp_nmi && !(self.cpu.interruptible() && self.irq_pending());
+		if !bsp_idle {
+			return false;
+		}
+		!self.any_ap_runnable()
+	}
+
+	fn deliver_ap_irq(&mut self, i: usize) -> bool {
+		if self.ap_wait_for_sipi[i] {
+			return false;
+		}
+		if std::mem::take(&mut self.board.hw.ap_pending[i].nmi) {
+			self.ap_cpus[i].sys.halted = false;
+			self.ap_cpus[i].interrupt(&mut self.board, 2);
+			return true;
+		}
+		if !self.ap_cpus[i].interruptible() || !self.ap_has_irq_candidate(i) {
+			return false;
+		}
+		self.board.hw.ap_lapics[i].cr8 = if self.ap_cpus[i].mode == Mode::Bits64 {
+			(self.ap_cpus[i].sys.cr8 & 0xF) as u8
+		} else {
+			0
+		};
+		let apic_vec = {
+			let hw = &mut self.board.hw;
+			hw.ap_lapics[i].take_pending_vector(&mut hw.ram)
+		};
+		if !self.board.hw.ap_lapics[i].eois.is_empty() {
+			self.board.hw.ap_lapic_dirty = true;
+			self.board.hw.service();
+		}
+		if apic_vec >= 16 {
+			if self.trace_irq {
+				eprintln!("ap{} apic vec {:02X} at {:04X}:{:X} icount {}", i + 1, apic_vec, self.ap_cpus[i].seg[CS].selector, self.ap_cpus[i].rip, self.total_instructions);
+			}
+			self.ap_cpus[i].sys.halted = false;
+			self.ap_cpus[i].interrupt(&mut self.board, apic_vec as u8);
+			return true;
+		}
+		false
+	}
+
+	fn run_ap_slice(&mut self, i: usize, n: u64, ex: &mut Option<Box<dyn BlockExecutor>>) -> u64 {
+		let mut done = 0;
+		self.board.hw.active_cpu = i + 1;
+		while done < n {
+			if self.board.hw.powered_off {
+				self.ap_cpus[i].sys.halted = true;
+				break;
+			}
+			if self.ap_cpus[i].sys.halted {
+				if !self.deliver_ap_irq(i) {
+					break;
+				}
+			} else if self.ap_cpus[i].interruptible() || self.board.hw.ap_pending[i].nmi {
+				self.deliver_ap_irq(i);
+			}
+			if self.board.hle64.is_active()
+				&& self.ap_cpus[i].mode == Mode::Bits64
+				&& self.board.hle64.handle_trap(&mut self.ap_cpus[i], &mut self.board.hw)
+			{
+				done += 1;
+				continue;
+			}
+			if let Some(executor) = ex.as_mut() {
+				let max = n - done;
+				if let Some(k) = executor.execute(&mut self.ap_cpus[i], &mut self.board, max) {
+					debug_assert!(k >= 1 && k <= max, "ap block retired {} of {}", k, max);
+					done += k.clamp(1, max);
+					if self.board.hw.reset_requested || self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset) {
+						break;
+					}
+					continue;
+				}
+			}
+			if !self.ap_cpus[i].run_step(&mut self.board) {
+				if let Some(u) = self.ap_cpus[i].sys.unimplemented.take() {
+					if !self.unimplemented.contains(&u) {
+						self.unimplemented.push(u);
+					}
+				}
+			}
+			done += 1;
+			if self.board.hw.reset_requested || self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset) {
+				break;
+			}
+		}
+		self.board.hw.active_cpu = 0;
+		self.total_instructions += done;
+		done
+	}
+
+	fn sync_warp_tsc(&mut self) {
+		let warp_ns = std::mem::take(&mut self.board.hw.pit_warp_tsc_ns);
+		if warp_ns > 0 {
+			self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(warp_ns.saturating_mul(3));
+			for ap in &mut self.ap_cpus {
+				ap.sys.tsc = self.cpu.sys.tsc;
+			}
+		}
+	}
+
+	fn run_slice_smp(&mut self, n: u64) -> u64 {
+		let mut ex = self.executor.take();
+		let mut total_done = 0u64;
+		while total_done < n {
+			if self.board.hw.powered_off || self.board.hw.reset_requested {
+				break;
+			}
+			self.apply_ap_pending();
+			let any_ap_active = self.any_ap_runnable();
+			if std::mem::take(&mut self.board.hw.wake) {
+				self.cpu.sys.halted = false;
+			}
+			let bsp_active = !self.cpu.sys.halted || self.board.hw.bsp_nmi || (self.cpu.interruptible() && self.irq_pending());
+			if !bsp_active && !any_ap_active {
+				break;
+			}
+			let rem = n - total_done;
+			if !any_ap_active {
+				self.board.hw.active_cpu = 0;
+				let done = match ex.as_mut() {
+					Some(executor) => self.run_slice_with(rem, |cpu, board, max| executor.execute(cpu, board, max)),
+					None => self.run_slice_with(rem, |_, _, _| None),
+				};
+				total_done += done;
+				let step = done.max(1);
+				self.board.hw.advance_devices(done * 10, step as f64);
+				self.sync_warp_tsc();
+				self.apply_ap_pending();
+				if done == 0 && !self.any_ap_runnable() {
+					break;
+				}
+				continue;
+			}
+			let tight_barrier = !self.cpu.sys.halted && !self.cpu.interruptible();
+			let quantum = if tight_barrier { 64 } else { 2048 };
+			let slice = rem.min(quantum);
+			let base_tsc = self.cpu.sys.tsc;
+
+			self.board.hw.active_cpu = 0;
+			let bsp_done = match ex.as_mut() {
+				Some(executor) => self.run_slice_with(slice, |cpu, board, max| executor.execute(cpu, board, max)),
+				None => self.run_slice_with(slice, |_, _, _| None),
+			};
+			let mut round_max_tsc = self.cpu.sys.tsc;
+			let mut round_instrs = bsp_done;
+			self.apply_ap_pending();
+
+			let ap_count = self.ap_cpus.len();
+			for i in 0..ap_count {
+				self.apply_ap_pending();
+				if !self.ap_is_runnable(i) {
+					continue;
+				}
+				let ap_tsc = base_tsc.max(self.ap_cpus[i].sys.tsc);
+				self.ap_cpus[i].sys.tsc = ap_tsc;
+				let ap_done = self.run_ap_slice(i, slice, &mut ex);
+				if self.ap_cpus[i].sys.tsc > round_max_tsc {
+					round_max_tsc = self.ap_cpus[i].sys.tsc;
+				}
+				round_instrs += ap_done;
+				if !self.board.hw.ap_lapics[i].eois.is_empty() || !self.board.hw.ap_lapics[i].ipis.is_empty() {
+					self.board.hw.ap_lapic_dirty = true;
+					self.board.hw.service();
+				}
+			}
+			self.board.hw.active_cpu = 0;
+			self.cpu.sys.tsc = round_max_tsc;
+			self.apply_ap_pending();
+
+			total_done += round_instrs;
+			let time_cycles = bsp_done.max(if round_instrs > 0 { slice } else { 1 });
+			self.board.hw.advance_devices(time_cycles * 10, time_cycles as f64);
+			self.sync_warp_tsc();
+			if round_instrs == 0 {
+				break;
+			}
+		}
+		self.board.hw.active_cpu = 0;
+		self.executor = ex;
+		if self.board.win32k.enabled {
+			self.board.win32k.poll(&self.cpu, &mut self.board.hw, total_done);
+			self.flush_win32k_ring();
+		}
+		if self.board.display_resize.is_active() {
+			self.board.display_resize.poll(&self.cpu, &mut self.board.hw, total_done);
+		}
+		total_done
+	}
+
+	/// Runs up to `n` instructions (or until all CPUs halt with nothing to wake them), through
 	/// the installed block executor when there is one.
 	fn run_slice(&mut self, n: u64) -> u64 {
+		if !self.ap_cpus.is_empty() {
+			return self.run_slice_smp(n);
+		}
 		let done = match self.executor.take() {
 			Some(mut ex) => {
 				let done = self.run_slice_with(n, |cpu, board, max| ex.execute(cpu, board, max));
@@ -1919,10 +2498,7 @@ impl Machine {
 		// stepFrame's guest clock: 10 ns per instruction for the HPET and the PM timer, and
 		// the local APIC timer counts instructions
 		self.board.hw.advance_devices(done * 10, done as f64);
-		let warp_ns = std::mem::take(&mut self.board.hw.pit_warp_tsc_ns);
-		if warp_ns > 0 {
-			self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(warp_ns.saturating_mul(3));
-		}
+		self.sync_warp_tsc();
 		if self.board.win32k.enabled {
 			self.board.win32k.poll(&self.cpu, &mut self.board.hw, done);
 			self.flush_win32k_ring();
@@ -1933,14 +2509,19 @@ impl Machine {
 		done
 	}
 
-	/// Guest time a halted CPU skips to: the nearest of the PIT, the local APIC timer
-	/// deadline, and any interrupt-enabled HPET comparator deadline.
+	/// Guest time a halted CPU skips to: the nearest of the PIT, any local APIC timer
+	/// deadline (BSP or AP), and any interrupt-enabled HPET comparator deadline.
 	fn halt_wait_ns(&self) -> f64 {
 		let hw = &self.board.hw;
 		let pit = (hw.chip.pit.ticks_to_fire() as f64 - self.pit_frac).max(0.0) * 1e9 / PIT_HZ;
 		let mut ns = pit;
 		if let Some(c) = hw.lapic.next_timer_deadline_cycles() {
 			ns = ns.min((c * 10.0).max(1000.0));
+		}
+		for ap_lapic in &hw.ap_lapics {
+			if let Some(c) = ap_lapic.next_timer_deadline_cycles() {
+				ns = ns.min((c * 10.0).max(1000.0));
+			}
 		}
 		if let Some(hpet_ns) = hw.hpet.next_deadline_ns() {
 			ns = ns.min(hpet_ns.max(1000.0));
@@ -1997,7 +2578,10 @@ impl Machine {
 				if let Some(k) = block(&mut self.cpu, &mut self.board, max) {
 					debug_assert!(k >= 1 && k <= max, "block retired {} of {}", k, max);
 					done += k.clamp(1, max);
-					if self.board.hw.reset_requested || self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
+					if self.board.hw.reset_requested
+						|| self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset)
+						|| self.board.hw.has_ap_pending
+					{
 						break;
 					}
 					continue;
@@ -2011,7 +2595,10 @@ impl Machine {
 				}
 			}
 			done += 1;
-			if self.board.hw.reset_requested || self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
+			if self.board.hw.reset_requested
+				|| self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset)
+				|| self.board.hw.has_ap_pending
+			{
 				break;
 			}
 		}
@@ -2029,10 +2616,7 @@ impl Machine {
 			if now >= deadline {
 				break;
 			}
-			if std::mem::take(&mut self.board.hw.wake) {
-				self.cpu.sys.halted = false;
-			}
-			if self.cpu.sys.halted && !(self.cpu.interruptible() && self.irq_pending()) {
+			if self.all_cpus_halted() {
 				// sleep to the next timer interrupt or the deadline
 				// wasm32 has no thread sleep: hand the rest of the slice back to the page
 				#[cfg(target_arch = "wasm32")]
@@ -2055,7 +2639,8 @@ impl Machine {
 				break;
 			}
 		}
-		RunStats { instructions: instr, halted: self.cpu.sys.halted, elapsed: t0.elapsed() }
+		let all_halted = self.cpu.sys.halted && self.ap_cpus.iter().all(|ap| ap.sys.halted);
+		RunStats { instructions: instr, halted: all_halted, elapsed: t0.elapsed() }
 	}
 
 	/// Runs in real time until `deadline` or `max` instructions, whichever comes first, and
@@ -2077,10 +2662,7 @@ impl Machine {
 			if now >= deadline {
 				break;
 			}
-			if std::mem::take(&mut self.board.hw.wake) {
-				self.cpu.sys.halted = false;
-			}
-			if self.cpu.sys.halted && !(self.cpu.interruptible() && self.irq_pending()) {
+			if self.all_cpus_halted() {
 				// Warp short HLT timer waits (up to 20 ms, 8 rounds/frame) when not blocked
 				// in BIOS ROM INT 16h keyboard wait, so 15.625 ms Windows HAL HLT loops do not stall a frame.
 				let in_bios_kbd_wait = !self.cpu.sys.protected() && self.cpu.seg[CS].selector == 0xF000;
@@ -2095,12 +2677,12 @@ impl Machine {
 						chip.tick_rtc();
 					}
 					self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(wait_ns.saturating_mul(3));
+					for ap in &mut self.ap_cpus {
+						ap.sys.tsc = self.cpu.sys.tsc;
+					}
 					self.idle_devices(wait_ns);
 					warp_rounds += 1;
-					if std::mem::take(&mut self.board.hw.wake) {
-						self.cpu.sys.halted = false;
-					}
-					if self.irq_pending() || !self.cpu.sys.halted {
+					if !self.all_cpus_halted() {
 						continue;
 					}
 				}
@@ -2112,7 +2694,8 @@ impl Machine {
 				break;
 			}
 		}
-		RunStats { instructions: instr, halted: self.cpu.sys.halted, elapsed: t0.elapsed() }
+		let all_halted = self.cpu.sys.halted && self.ap_cpus.iter().all(|ap| ap.sys.halted);
+		RunStats { instructions: instr, halted: all_halted, elapsed: t0.elapsed() }
 	}
 
 	/// Runs a fixed number of instructions on virtual time (one PIT clock per 1000 guest
@@ -2131,10 +2714,7 @@ impl Machine {
 				chip.tick_rtc();
 				self.board.hw.service();
 			}
-			if std::mem::take(&mut self.board.hw.wake) {
-				self.cpu.sys.halted = false;
-			}
-			if self.cpu.sys.halted && !(self.cpu.interruptible() && self.irq_pending()) {
+			if self.all_cpus_halted() {
 				// warp to the next timer interrupt (PIT, local APIC or HPET)
 				let wait = self.halt_wait_ns();
 				let wait_ns = wait.ceil().max(1.0) as u64;
@@ -2146,6 +2726,9 @@ impl Machine {
 					chip.tick_rtc();
 				}
 				self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(wait_ns.saturating_mul(3));
+				for ap in &mut self.ap_cpus {
+					ap.sys.tsc = self.cpu.sys.tsc;
+				}
 				self.idle_devices(wait_ns);
 				done += 1;
 			}
@@ -2153,7 +2736,8 @@ impl Machine {
 				break;
 			}
 		}
-		RunStats { instructions: done, halted: self.cpu.sys.halted, elapsed: t0.elapsed() }
+		let all_halted = self.cpu.sys.halted && self.ap_cpus.iter().all(|ap| ap.sys.halted);
+		RunStats { instructions: done, halted: all_halted, elapsed: t0.elapsed() }
 	}
 
 	/// Renders the visible screen (SVGA when its DISPI mode is enabled, else VGA) into `out`
@@ -2799,5 +3383,77 @@ mod tests {
 		m.board.io_write(0x80, 1, 0xAA);
 		assert_eq!(m.board.io_read(0x80, 1), 0xFF);
 		assert!(!m.board.hw.unknown_ports.contains(&0x80));
+	}
+
+	#[test]
+	fn smp_init_sipi_ipi_and_snapshot_roundtrip() {
+		let ram = vec![0u8; 2 * 1024 * 1024];
+		let vram = vec![0u8; 64 * 1024];
+		let planes = [vec![0u8; 64 * 1024], vec![0u8; 64 * 1024], vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]];
+		let meta = serde_json::json!({
+			"version": 1,
+			"machine": { "cpuCount": 2, "guestTimeNs": 0 },
+			"cpu": {
+				"apicId": 0,
+				"cpuCount": 2,
+				"cs": 0,
+				"ip": 0x7000,
+				"sp": 0x6000,
+				"eflags": 0x0002,
+				"halted": true
+			},
+			"memory": { "ramSize": ram.len(), "a20Enabled": true },
+			"vga": {},
+			"svga": {},
+			"pci": {},
+			"bios": {},
+			"apic": { "apicId": 0, "svr": 0x1FF }
+		});
+		let vds = snapshot::serialize(&meta, &ram, &vram, &planes).expect("serialize");
+		let mut m = Machine::restore(&vds, MachineConfig::default()).expect("restore");
+		assert_eq!(m.ap_cpus.len(), 1);
+		assert_eq!(m.board.hw.ap_lapics.len(), 1);
+		assert!(m.ap_cpus[0].sys.halted);
+		assert_eq!(m.ap_cpus[0].sys.apic_id, 1);
+
+		// Real-mode AP trampoline at physical 0x8000 (SIPI vector 0x08 -> CS=0x0800, IP=0):
+		//   mov ax, 0x0000; mov ds, ax; mov word ptr [0x5000], 0xCAFE; hlt
+		let trampoline: &[u8] = &[
+			0xB8, 0x00, 0x00, // mov ax, 0
+			0x8E, 0xD8,       // mov ds, ax
+			0xC7, 0x06, 0x00, 0x50, 0xFE, 0xCA, // mov word [0x5000], 0xCAFE
+			0xF4,             // hlt
+		];
+		m.board.hw.ram[0x8000..0x8000 + trampoline.len()].copy_from_slice(trampoline);
+
+		// BSP sends INIT then SIPI (vector 0x08) to APIC ID 1.
+		m.board.hw.active_cpu = 0;
+		m.board.hw.mmio_dev_write(0, 0x310, 4, 1 << 24);
+		m.board.hw.mmio_dev_write(0, 0x300, 4, 0x0000_4500); // INIT assert
+		m.apply_ap_pending();
+		assert!(m.ap_cpus[0].sys.halted);
+
+		m.board.hw.mmio_dev_write(0, 0x310, 4, 1 << 24);
+		m.board.hw.mmio_dev_write(0, 0x300, 4, 0x0000_4608); // SIPI vector 0x08
+		m.run_slice(256);
+
+		assert_eq!(m.board.hw.r16(0x5000), 0xCAFE);
+		assert!(m.ap_cpus[0].sys.halted);
+
+		// Fixed IPI from BSP to AP 1 raises vector 0x55 in AP 1's LAPIC and wakes AP 1.
+		m.board.hw.ap_lapics[0].svr = 0x1FF;
+		m.board.hw.mmio_dev_write(0, 0x310, 4, 1 << 24);
+		m.board.hw.mmio_dev_write(0, 0x300, 4, 0x0000_4055); // Fixed vector 0x55
+		m.apply_ap_pending();
+		assert!(!m.ap_cpus[0].sys.halted);
+		assert_eq!(m.board.hw.ap_lapics[0].irr[0x55 >> 5] & (1 << (0x55 & 31)), 1 << (0x55 & 31));
+
+		// Snapshot save/restore preserves AP CPU and AP LAPIC state.
+		m.ap_cpus[0].gpr[0] = 0x1234_5678;
+		let saved = m.save().expect("save");
+		let m2 = Machine::restore(&saved, MachineConfig::default()).expect("restore 2");
+		assert_eq!(m2.ap_cpus.len(), 1);
+		assert_eq!(m2.ap_cpus[0].gpr[0] as u32, 0x1234_5678);
+		assert_eq!(m2.board.hw.ap_lapics[0].svr, 0x1FF);
 	}
 }

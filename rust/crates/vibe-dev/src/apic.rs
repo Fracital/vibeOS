@@ -28,6 +28,8 @@ pub const IO_APIC_BASE: u64 = 0xFEC0_0000;
 pub const IO_APIC_SIZE: u64 = 0x1000;
 
 pub const APIC_DELIVERY_FIXED: u8 = 0;
+pub const APIC_DELIVERY_LOWEST: u8 = 1;
+pub const APIC_DELIVERY_NMI: u8 = 4;
 pub const APIC_DELIVERY_INIT: u8 = 5;
 pub const APIC_DELIVERY_SIPI: u8 = 6;
 

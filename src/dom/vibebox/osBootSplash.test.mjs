@@ -20,7 +20,12 @@ const {
 	isNormalNtBootText,
 	createWindowsBootSplash,
 } = await import('./osBootSplash.ts');
-const { getBugcheckEra, mapBootErrorToBugcheck } = await import('./windowsBugcheck.ts');
+const {
+	getBugcheckEra,
+	mapBootErrorToBugcheck,
+	generateWindowsStopcodeQr,
+	WINDOWS_STOPCODE_URL,
+} = await import('./windowsBugcheck.ts');
 
 function makeFrame(width, height, r, g, b) {
 	const rgba = new Uint8ClampedArray(width * height * 4);
@@ -430,7 +435,16 @@ test('osBootSplash.setError renders era-accurate Windows BugCheck screens for al
 			} else if (expectedEra === 'winnt') {
 				assert.ok(fullText.includes('*** STOP: 0x0000007B'), `${kind} has NT STOP header`);
 				assert.ok(fullText.includes('CPUID:GenuineIntel'), `${kind} has CPUID line`);
-				assert.ok(fullText.includes('ntoskrnl.exe') && fullText.includes('hal.dll') && fullText.includes('atapi.sys'), `${kind} has driver table`);
+				assert.ok(
+					fullText.includes('ntoskrnl.exe') &&
+						fullText.includes('hal.dll') &&
+						fullText.includes('atapi.sys') &&
+						fullText.includes('pci.sys') &&
+						fullText.includes('disk.sys') &&
+						fullText.includes('ntfs.sys'),
+					`${kind} has full NT driver table`
+				);
+				assert.ok(fullText.includes('Address  dword dump   Build ['), `${kind} has NT stack dump`);
 				assert.equal(svgs.length, 0, `${kind} has no QR SVG`);
 			} else if (expectedEra === 'win2k') {
 				assert.ok(fullText.includes('*** STOP: 0x0000007B'), `${kind} has Win2k STOP header`);
@@ -440,25 +454,37 @@ test('osBootSplash.setError renders era-accurate Windows BugCheck screens for al
 				assert.ok(fullText.includes('A problem has been detected and Windows has been shut down'), `${kind} has XP/7 headline`);
 				assert.ok(fullText.includes('Technical information:'), `${kind} has Technical information`);
 				assert.ok(fullText.includes('*** STOP: 0x0000007B'), `${kind} has XP/7 STOP hex`);
+				assert.ok(fullText.includes('DateStamp 4802539d'), `${kind} has module DateStamp`);
 				assert.ok(fullText.includes('Collecting data for crash dump ...'), `${kind} has crash dump line`);
+				assert.ok(fullText.includes('Initializing disk for crash dump ...'), `${kind} has init dump line`);
+				assert.ok(fullText.includes('Beginning dump of physical memory.'), `${kind} has physical memory dump line`);
 				assert.equal(svgs.length, 0, `${kind} has no QR SVG`);
 			} else if (expectedEra === 'win81') {
 				assert.ok(fullText.includes(':('), `${kind} has sad emoticon`);
 				assert.ok(fullText.includes('Your PC ran into a problem and needs to restart.'), `${kind} has Win8.1 headline`);
+				assert.ok(fullText.includes('(0% complete)'), `${kind} has Win8.1 inline progress`);
 				assert.ok(fullText.includes('search online later for this error: INACCESSIBLE_BOOT_DEVICE'), `${kind} has Win8.1 search text`);
 				assert.equal(svgs.length, 0, `${kind} has no QR code (authentic Win8.1)`);
 			} else if (expectedEra === 'win10') {
 				assert.ok(fullText.includes(':('), `${kind} has sad emoticon`);
 				assert.ok(fullText.includes('Your PC ran into a problem and needs to restart.'), `${kind} has Win10 headline`);
+				assert.ok(fullText.includes('0% complete'), `${kind} has Win10 initial progress`);
 				assert.ok(fullText.includes('Stop code: INACCESSIBLE_BOOT_DEVICE'), `${kind} has Win10 stop code`);
 				assert.ok(fullText.includes('What failed: Failed to fetch boot disk image (HTTP 404)'), `${kind} has Win10 What failed`);
 				assert.equal(svgs.length, 1, `${kind} renders crisp SVG QR code`);
+				assert.equal(svgs[0].getAttribute('viewBox'), '0 0 37 37', `${kind} QR SVG has 29x29 + 4-module quiet zone`);
+				assert.equal(svgs[0].getAttribute('shape-rendering'), 'crispEdges', `${kind} QR SVG uses crispEdges`);
+				assert.equal(svgs[0].getAttribute('data-qr-version'), '3', `${kind} QR SVG is Version 3`);
 			} else if (expectedEra === 'win11') {
 				assert.ok(fullText.includes(':('), `${kind} has sad emoticon`);
 				assert.ok(fullText.includes('Your device ran into a problem and needs to restart.'), `${kind} has Win11 headline`);
+				assert.ok(fullText.includes('0% complete'), `${kind} has Win11 initial progress`);
 				assert.ok(fullText.includes('Stop code: INACCESSIBLE_BOOT_DEVICE'), `${kind} has Win11 stop code`);
 				assert.ok(fullText.includes('What failed: Failed to fetch boot disk image (HTTP 404)'), `${kind} has Win11 What failed`);
 				assert.equal(svgs.length, 1, `${kind} renders crisp SVG QR code`);
+				assert.equal(svgs[0].getAttribute('viewBox'), '0 0 37 37', `${kind} QR SVG has 29x29 + 4-module quiet zone`);
+				assert.equal(svgs[0].getAttribute('shape-rendering'), 'crispEdges', `${kind} QR SVG uses crispEdges`);
+				assert.equal(svgs[0].getAttribute('data-qr-version'), '3', `${kind} QR SVG is Version 3`);
 			}
 
 			// Clearing the error returns the splash to absent (hidden)
@@ -501,4 +527,179 @@ test('classifyBootFrame reveals dark-wallpaper Windows 10 desktop with bottom ta
 	fillRect(darkDesktop, 14, 740, 20, 20, 245, 245, 245); // Start button flag
 	fillRect(darkDesktop, 960, 736, 52, 26, 235, 235, 235); // System clock
 	assert.equal(classifyBootFrame(darkDesktop, true, 'win10'), 'desktop-or-ui');
+});
+
+test('generateWindowsStopcodeQr produces a standards-compliant ISO/IEC 18004 Version 3-M QR code', () => {
+	const qr = generateWindowsStopcodeQr();
+	assert.equal(qr.version, 3);
+	assert.equal(qr.size, 29);
+	assert.equal(qr.quietZone, 4);
+	assert.equal(qr.modules.length, 29 * 29);
+	assert.ok(qr.mask >= 0 && qr.mask <= 7);
+
+	const at = (x, y) => qr.modules[y * qr.size + x];
+
+	// 1. Verify 7x7 finder patterns + 1-module white separators at (0,0), (22,0), (0,22)
+	for (const [ox, oy] of [
+		[0, 0],
+		[22, 0],
+		[0, 22],
+	]) {
+		for (let dy = -1; dy <= 7; dy++) {
+			for (let dx = -1; dx <= 7; dx++) {
+				const x = ox + dx;
+				const y = oy + dy;
+				if (x < 0 || x >= 29 || y < 0 || y >= 29) continue;
+				const inFinder = dx >= 0 && dx <= 6 && dy >= 0 && dy <= 6;
+				const expected =
+					inFinder &&
+					(dx === 0 ||
+						dx === 6 ||
+						dy === 0 ||
+						dy === 6 ||
+						(dx >= 2 && dx <= 4 && dy >= 2 && dy <= 4))
+						? 1
+						: 0;
+				assert.equal(at(x, y), expected, `finder/separator (${ox},${oy}) at (${x},${y})`);
+			}
+		}
+	}
+
+	// 2. Verify 5x5 Version 3 alignment pattern centered at (22, 22)
+	for (let dy = -2; dy <= 2; dy++) {
+		for (let dx = -2; dx <= 2; dx++) {
+			const expected = Math.max(Math.abs(dx), Math.abs(dy)) !== 1 ? 1 : 0;
+			assert.equal(at(22 + dx, 22 + dy), expected, `alignment at (${22 + dx},${22 + dy})`);
+		}
+	}
+
+	// 3. Verify alternating timing patterns on row 6 and col 6 (indices 8..20)
+	for (let i = 8; i <= 20; i++) {
+		const expected = (i & 1) === 0 ? 1 : 0;
+		assert.equal(at(i, 6), expected, `horizontal timing at (${i},6)`);
+		assert.equal(at(6, i), expected, `vertical timing at (6,${i})`);
+	}
+
+	// 4. Verify dark module at (8, 21)
+	assert.equal(at(8, 21), 1, 'dark module at (8,21) must be 1');
+
+	// 5. Verify both copies of 15-bit BCH(15,5) format info match and decode cleanly
+	let copy1 = 0;
+	for (let i = 0; i <= 5; i++) copy1 |= at(8, i) << i;
+	copy1 |= at(8, 7) << 6;
+	copy1 |= at(8, 8) << 7;
+	copy1 |= at(7, 8) << 8;
+	for (let i = 9; i < 15; i++) copy1 |= at(14 - i, 8) << i;
+
+	let copy2 = 0;
+	for (let i = 0; i < 8; i++) copy2 |= at(28 - i, 8) << i;
+	for (let i = 8; i < 15; i++) copy2 |= at(8, 14 + i) << i;
+
+	assert.equal(copy1, qr.formatBits, 'format info copy 1 matches formatBits');
+	assert.equal(copy2, qr.formatBits, 'format info copy 2 matches formatBits');
+
+	const unmaskedFormat = copy1 ^ 0x5412;
+	let bchRem = unmaskedFormat;
+	for (let i = 14; i >= 10; i--) {
+		if (bchRem & (1 << i)) bchRem ^= 0x537 << (i - 10);
+	}
+	assert.equal(bchRem, 0, 'format info must be a valid BCH(15,5) codeword mod 0x537');
+	assert.equal((unmaskedFormat >>> 13) & 3, 0, 'EC level indicator must be M (00)');
+	assert.equal((unmaskedFormat >>> 10) & 7, qr.mask, 'format mask must match selected mask');
+
+	// 6. Unmask matrix, extract 70 codewords in zigzag order, verify all 26 RS syndromes == 0,
+	//    and decode the byte-mode payload back to https://www.windows.com/stopcode
+	const isFunc = new Uint8Array(29 * 29);
+	const markRect = (x0, y0, x1, y1) => {
+		for (let y = Math.max(0, y0); y <= Math.min(28, y1); y++) {
+			for (let x = Math.max(0, x0); x <= Math.min(28, x1); x++) isFunc[y * 29 + x] = 1;
+		}
+	};
+	markRect(0, 0, 8, 8);
+	markRect(21, 0, 28, 8);
+	markRect(0, 21, 8, 28);
+	markRect(20, 20, 24, 24);
+	markRect(6, 0, 6, 28);
+	markRect(0, 6, 28, 6);
+
+	const maskFn = (m, r, c) => {
+		switch (m) {
+			case 0:
+				return ((r + c) & 1) === 0;
+			case 1:
+				return (r & 1) === 0;
+			case 2:
+				return c % 3 === 0;
+			case 3:
+				return (r + c) % 3 === 0;
+			case 4:
+				return (((r >> 1) + Math.floor(c / 3)) & 1) === 0;
+			case 5:
+				return ((r * c) & 1) + ((r * c) % 3) === 0;
+			case 6:
+				return ((((r * c) & 1) + ((r * c) % 3)) & 1) === 0;
+			default:
+				return ((((r + c) & 1) + ((r * c) % 3)) & 1) === 0;
+		}
+	};
+
+	const extractedBits = [];
+	let upward = true;
+	for (let rightCol = 28; rightCol >= 1; rightCol -= 2) {
+		if (rightCol === 6) rightCol--;
+		for (let step = 0; step < 29; step++) {
+			const y = upward ? 28 - step : step;
+			for (let dx = 0; dx < 2; dx++) {
+				const x = rightCol - dx;
+				if (isFunc[y * 29 + x]) continue;
+				const bit = at(x, y) ^ (maskFn(qr.mask, y, x) ? 1 : 0);
+				extractedBits.push(bit);
+			}
+		}
+		upward = !upward;
+	}
+	assert.equal(extractedBits.length, 567, 'Version 3 has 567 data+EC+remainder modules');
+
+	const codewords = new Uint8Array(70);
+	for (let i = 0; i < 70; i++) {
+		let b = 0;
+		for (let j = 0; j < 8; j++) b = (b << 1) | extractedBits[i * 8 + j];
+		codewords[i] = b;
+	}
+
+	// Verify GF(256) Reed-Solomon syndromes at alpha^0 .. alpha^25 are all 0
+	const gfExp = new Uint8Array(512);
+	const gfLog = new Uint8Array(256);
+	for (let i = 0, x = 1; i < 255; i++) {
+		gfExp[i] = x;
+		gfLog[x] = i;
+		x <<= 1;
+		if (x & 0x100) x ^= 0x11d;
+	}
+	for (let i = 255; i < 512; i++) gfExp[i] = gfExp[i - 255];
+	const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : gfExp[gfLog[a] + gfLog[b]]);
+
+	for (let rootIdx = 0; rootIdx < 26; rootIdx++) {
+		const root = gfExp[rootIdx];
+		let acc = 0;
+		for (let i = 0; i < 70; i++) {
+			acc = gfMul(acc, root) ^ codewords[i];
+		}
+		assert.equal(acc, 0, `RS syndrome at alpha^${rootIdx} must be 0`);
+	}
+
+	// Decode Byte-mode header + payload from the 44 data codewords
+	const readBits = (offset, count) => {
+		let val = 0;
+		for (let i = 0; i < count; i++) val = (val << 1) | extractedBits[offset + i];
+		return val;
+	};
+	assert.equal(readBits(0, 4), 0b0100, 'Byte mode indicator 0100');
+	const charCount = readBits(4, 8);
+	assert.equal(charCount, WINDOWS_STOPCODE_URL.length, 'Byte count matches stopcode URL');
+	const decodedBytes = new Uint8Array(charCount);
+	for (let i = 0; i < charCount; i++) {
+		decodedBytes[i] = readBits(12 + i * 8, 8);
+	}
+	assert.equal(new TextDecoder().decode(decodedBytes), WINDOWS_STOPCODE_URL);
 });

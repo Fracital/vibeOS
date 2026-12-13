@@ -19,6 +19,7 @@ pub mod kd_vf;
 pub mod ke_sched;
 pub mod mm_exec;
 pub mod net_drivers;
+pub mod net_gfx_sec_drivers;
 pub mod object_manager;
 pub mod registry;
 pub mod rtl;

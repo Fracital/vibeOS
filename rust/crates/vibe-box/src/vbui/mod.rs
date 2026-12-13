@@ -289,3 +289,194 @@ pub mod b64 {
 		Some(out)
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::time::{Duration, Instant};
+
+	fn save_premul_png(path: &Path, w: u32, h: u32, rgba: &[u8]) {
+		if let Some(parent) = path.parent() {
+			let _ = std::fs::create_dir_all(parent);
+		}
+		let mut out = Vec::new();
+		{
+			let mut enc = png::Encoder::new(&mut out, w, h);
+			enc.set_color(png::ColorType::Rgba);
+			enc.set_depth(png::BitDepth::Eight);
+			let mut wr = enc.write_header().expect("png header");
+			// Un-premultiply for PNG inspection
+			let mut straight = vec![0u8; rgba.len()];
+			for (d, s) in straight.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+				let a = s[3] as u32;
+				if a == 0 {
+					d.copy_from_slice(&[0, 0, 0, 0]);
+				} else if a == 255 {
+					d.copy_from_slice(s);
+				} else {
+					d[0] = ((s[0] as u32 * 255) / a).min(255) as u8;
+					d[1] = ((s[1] as u32 * 255) / a).min(255) as u8;
+					d[2] = ((s[2] as u32 * 255) / a).min(255) as u8;
+					d[3] = s[3];
+				}
+			}
+			wr.write_image_data(&straight).expect("png data");
+		}
+		std::fs::write(path, &out).expect("write png");
+	}
+
+	fn band_has_non_uniform_pixels(rgba: &[u8], w: u32, y0: u32, y1: u32) -> bool {
+		let mut first: Option<[u8; 3]> = None;
+		for y in y0..y1 {
+			for x in 0..w {
+				let i = ((y * w + x) * 4) as usize;
+				if i + 3 >= rgba.len() {
+					continue;
+				}
+				let rgb = [rgba[i], rgba[i + 1], rgba[i + 2]];
+				match first {
+					None => first = Some(rgb),
+					Some(f) if f != rgb => return true,
+					_ => {}
+				}
+			}
+		}
+		false
+	}
+
+	fn band_has_bright_pixels(rgba: &[u8], w: u32, y0: u32, y1: u32) -> bool {
+		for y in y0..y1 {
+			for x in 0..w {
+				let i = ((y * w + x) * 4) as usize;
+				if i + 3 >= rgba.len() {
+					continue;
+				}
+				if rgba[i] > 80 || rgba[i + 1] > 80 || rgba[i + 2] > 80 {
+					return true;
+				}
+			}
+		}
+		false
+	}
+
+	fn run_tiny10_headless(dpr: f32, out_png: Option<&Path>) {
+		let theme = crate::theme::resolve_theme_name("Arc-Dark");
+		let (js, css) = ensure_bundle().expect("ensure_bundle");
+		let html = document(&css, &theme).expect("document");
+		let temp_storage = std::env::temp_dir().join(format!("vbui-tiny10-test-dpr-{}", (dpr * 10.0) as u32));
+		let _ = std::fs::remove_dir_all(&temp_storage);
+		std::fs::create_dir_all(&temp_storage).expect("storage dir");
+
+		let app_cell: Arc<OnceLock<AppHandle>> = Arc::new(OnceLock::new());
+		let started_vm_id: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
+		let machines = Arc::new(vm::Machines::new(app_cell.clone()));
+		let mut hosts: Vec<(String, HostFn)> = Vec::new();
+		for name in ["vm.start", "vm.keys", "vm.mouse", "vm.wheel", "vm.type", "vm.pause", "vm.reset", "vm.acpi", "vm.engine", "vm.save", "vm.restore", "vm.screenshot", "vm.stop", "vm.mute", "vm.resize"] {
+			let m = machines.clone();
+			let n = name.to_string();
+			let vid = started_vm_id.clone();
+			hosts.push((
+				name.into(),
+				Box::new(move |arg: &str| {
+					if n == "vm.start" {
+						if let Some(id) = json::parse(arg).ok().and_then(|j| j.get("vmId").and_then(json::Json::as_str).map(str::to_string)) {
+							let _ = vid.set(id);
+						}
+					}
+					m.host(&n, arg)
+				}),
+			));
+		}
+		for name in ["win.open", "win.title", "win.icon", "win.focus", "win.minimize", "win.maximize", "win.fullscreen", "win.modal", "win.transient", "win.keepAbove", "win.hints", "win.moveBy", "win.menu", "win.popup", "win.beginMove", "win.beginResize"] {
+			hosts.push((name.into(), Box::new(|_arg: &str| "{}".to_string())));
+		}
+		for name in ["fs.mkdir", "fs.writeFile", "fs.open"] {
+			let n = name.to_string();
+			hosts.push((name.into(), Box::new(move |arg: &str| fs_host(&n, arg))));
+		}
+
+		let frame_count: Arc<std::sync::atomic::AtomicU64> = Arc::new(std::sync::atomic::AtomicU64::new(0));
+		let fc_c = frame_count.clone();
+
+		let mut spec = AppSpec::new("vibebox-test", crate::repo_root().join("public"), html);
+		spec.scripts = vec![js];
+		spec.width = PAGE_W;
+		spec.height = PAGE_H;
+		spec.dpr = dpr;
+		spec.main_view = false;
+		spec.hosts = hosts;
+		spec.storage_dir = Some(temp_storage.clone());
+		spec.on_event = Some(Arc::new(move |ev: AppEvent| {
+			if let AppEvent::Frame { ref view } = ev {
+				if view == "vo-window-2" {
+					fc_c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+				}
+			}
+		}));
+
+		let app = native::spawn(spec).expect("spawn native app");
+		let _ = app_cell.set(app.clone());
+		app.post("open", "{\"profile\":\"tiny10\"}");
+
+		let deadline = Instant::now() + Duration::from_secs(20);
+		let mut resized_at: Option<Instant> = None;
+		let mut frames_at_resize = 0u64;
+		while Instant::now() < deadline {
+			let views = app.views();
+			if let Some((_, _, _, vw, vh)) = views.iter().find(|(id, ..)| id == "vo-window-2") {
+				let fc = frame_count.load(std::sync::atomic::Ordering::Relaxed);
+				if *vw >= 1020.0 && *vh >= 810.0 {
+					if resized_at.is_none() {
+						resized_at = Some(Instant::now());
+						frames_at_resize = fc;
+					}
+					if resized_at.unwrap().elapsed() >= Duration::from_millis(500) && fc >= frames_at_resize + 3 {
+						break;
+					}
+				}
+			}
+			std::thread::sleep(Duration::from_millis(50));
+		}
+
+		let views = app.views();
+		let (_, vx, vy, vw, vh) = views.iter().find(|(id, ..)| id == "vo-window-2").cloned().expect("vo-window-2 view");
+		assert_eq!(vx, 4096.0, "vo-window-2 must stay pinned at slot 1 x");
+		assert_eq!(vy, 0.0, "vo-window-2 must stay pinned at slot 1 y");
+		assert!(vw >= 1020.0 && vh >= 810.0, "vo-window-2 view did not resize to fit tiny10 + chrome (got {vw}x{vh})");
+
+		let frame = app.view_frame("vo-window-2").expect("vo-window-2 frame");
+		assert_eq!(frame.w, (vw * dpr).round() as u32, "frame width mismatch at dpr={dpr}");
+		assert_eq!(frame.h, (vh * dpr).round() as u32, "frame height mismatch at dpr={dpr}");
+
+		let menu_h = (24.0 * dpr).round() as u32;
+		let status_y = frame.h.saturating_sub(menu_h);
+		assert!(band_has_non_uniform_pixels(&frame.rgba, frame.w, 0, menu_h), "menubar band is blank at dpr={dpr}");
+		assert!(band_has_bright_pixels(&frame.rgba, frame.w, menu_h, status_y), "desktop band is solid black at dpr={dpr}");
+		assert!(band_has_non_uniform_pixels(&frame.rgba, frame.w, status_y, frame.h), "statusbar band is blank/missing at dpr={dpr}");
+
+		if let Some(path) = out_png {
+			save_premul_png(path, frame.w, frame.h, &frame.rgba);
+		}
+
+		// Verify vm.resize host call validates and forwards to running machine.
+		let vm_id = started_vm_id.get().expect("vm.start vmId");
+		let invalid = machines.host("vm.resize", &format!("{{\"vmId\":{},\"width\":0,\"height\":0}}", json::quote(vm_id)));
+		assert!(invalid.contains("\"ok\":false"), "vm.resize 0x0 should fail: {invalid}");
+		let valid = machines.host("vm.resize", &format!("{{\"vmId\":{},\"width\":800,\"height\":600}}", json::quote(vm_id)));
+		assert!(valid.contains("\"ok\":true"), "vm.resize 800x600 should succeed: {valid}");
+
+		app.quit();
+		drop(machines);
+		let _ = std::fs::remove_dir_all(&temp_storage);
+	}
+
+	#[test]
+	#[ignore]
+	fn vbui_tiny10_renders_menubar_desktop_and_statusbar_dpr1_and_dpr2() {
+		let save_dir = std::env::var_os("VIBEBOX_SAVE_TEST_PNG").map(PathBuf::from);
+		let p1 = save_dir.as_ref().map(|d| d.join("tiny10_dpr1.png"));
+		let p2 = save_dir.as_ref().map(|d| d.join("tiny10_dpr2.png"));
+		run_tiny10_headless(1.0, p1.as_deref());
+		run_tiny10_headless(2.0, p2.as_deref());
+	}
+}

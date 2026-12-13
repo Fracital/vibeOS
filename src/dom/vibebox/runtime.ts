@@ -2027,10 +2027,7 @@ export function launchVmRuntime(
 
 				adjustingWindowSize = true;
 				if (!isAuto) userResizedWindow = false;
-				winEl.style.width = `${bounds.outerWidth}px`;
-				winEl.style.height = `${bounds.outerHeight}px`;
-				winEl.style.left = `${bounds.left}px`;
-				winEl.style.top = `${bounds.top}px`;
+				windowHandle.setBounds(bounds.left, bounds.top, bounds.outerWidth, bounds.outerHeight);
 
 				applyDisplayScale(!bounds.clamped);
 				lastObservedVpW = viewport.clientWidth;
@@ -2094,10 +2091,7 @@ export function launchVmRuntime(
 					Math.min(work.top + Math.max(0, work.height - nextH), Math.max(work.top, curTop))
 				);
 				adjustingWindowSize = true;
-				winEl.style.width = `${nextW}px`;
-				winEl.style.height = `${nextH}px`;
-				winEl.style.left = `${nextLeft}px`;
-				winEl.style.top = `${nextTop}px`;
+				windowHandle.setBounds(nextLeft, nextTop, nextW, nextH);
 				applyDisplayScale();
 				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
 				adjustWindowRaf = window.requestAnimationFrame(() => {
@@ -2709,10 +2703,23 @@ export function launchVmRuntime(
 
 					if (savedSeamlessGeometry) {
 						if (!isWindowInteractivelyMovingOrResizing(winEl)) {
-							winEl.style.left = savedSeamlessGeometry.left;
-							winEl.style.top = savedSeamlessGeometry.top;
-							winEl.style.width = savedSeamlessGeometry.width;
-							winEl.style.height = savedSeamlessGeometry.height;
+							const sl = Number.parseFloat(savedSeamlessGeometry.left);
+							const st = Number.parseFloat(savedSeamlessGeometry.top);
+							const sw = Number.parseFloat(savedSeamlessGeometry.width);
+							const sh = Number.parseFloat(savedSeamlessGeometry.height);
+							if (Number.isFinite(sw) && sw > 0 && Number.isFinite(sh) && sh > 0) {
+								windowHandle.setBounds(
+									Number.isFinite(sl) ? sl : winEl.offsetLeft,
+									Number.isFinite(st) ? st : winEl.offsetTop,
+									sw,
+									sh
+								);
+							} else {
+								winEl.style.left = savedSeamlessGeometry.left;
+								winEl.style.top = savedSeamlessGeometry.top;
+								winEl.style.width = savedSeamlessGeometry.width;
+								winEl.style.height = savedSeamlessGeometry.height;
+							}
 							if (savedSeamlessGeometry.wasMaximized && !windowHandle.isMaximized()) {
 								windowHandle.toggleMaximize();
 							}

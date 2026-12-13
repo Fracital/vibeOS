@@ -201,64 +201,492 @@ function makeSvgNode(tag: string): Element {
 	return document.createElement(tag);
 }
 
-// 21x21 version-1 QR pattern (white background with #0078D7 modules) matching real
-// Windows 10/11 stop screen QR code proportions and finder patterns.
-const QR_SIZE = 21;
-const QR_DATA_ROWS: readonly string[] = [
-	'111111101011001111111',
-	'100000100100101000001',
-	'101110101101001011101',
-	'101110100011101011101',
-	'101110101001001011101',
-	'100000100110101000001',
-	'111111101010101111111',
-	'000000001101000000000',
-	'101101110010110110010',
-	'010010001101001001101',
-	'110110110110110110100',
-	'001001001001001001011',
-	'101110111011101110110',
-	'000000001010010001001',
-	'111111100101101100110',
-	'100000101010010011001',
-	'101110101101101110100',
-	'101110100010010001011',
-	'101110101101101010110',
-	'100000100010010101001',
-	'111111101101101100101',
-];
+// ISO/IEC 18004 QR Code Version 3-M (29x29, 44 data codewords, 26 RS EC codewords)
+// Zero-dependency encoder used to render a real scannable QR code for
+// https://www.windows.com/stopcode on Windows 10 and Windows 11 bugchecks.
 
-function createModernQrSvg(): Element {
+export const WINDOWS_STOPCODE_URL = 'https://www.windows.com/stopcode';
+
+const QR_VERSION = 3;
+const QR_SIZE = 17 + 4 * QR_VERSION; // 29
+const QR_QUIET_ZONE = 4;
+const QR_DATA_CODEWORDS = 44;
+const QR_EC_CODEWORDS = 26;
+const QR_EC_LEVEL_M_BITS = 0; // ISO/IEC 18004 Table 25: M = 00
+
+const GF_EXP = new Uint8Array(512);
+const GF_LOG = new Uint8Array(256);
+{
+	let x = 1;
+	for (let i = 0; i < 255; i++) {
+		GF_EXP[i] = x;
+		GF_LOG[x] = i;
+		x <<= 1;
+		if (x & 0x100) x ^= 0x11d;
+	}
+	for (let i = 255; i < 512; i++) {
+		GF_EXP[i] = GF_EXP[i - 255];
+	}
+}
+
+function gfMul(a: number, b: number): number {
+	if (a === 0 || b === 0) return 0;
+	return GF_EXP[GF_LOG[a] + GF_LOG[b]];
+}
+
+function rsGeneratorPoly(degree: number): Uint8Array {
+	let poly = new Uint8Array([1]);
+	for (let i = 0; i < degree; i++) {
+		const next = new Uint8Array(poly.length + 1);
+		const root = GF_EXP[i];
+		for (let j = 0; j < poly.length; j++) {
+			next[j] ^= poly[j];
+			next[j + 1] ^= gfMul(poly[j], root);
+		}
+		poly = next;
+	}
+	return poly;
+}
+
+function rsComputeRemainder(data: Uint8Array, ecCount: number): Uint8Array {
+	const gen = rsGeneratorPoly(ecCount);
+	const rem = new Uint8Array(ecCount);
+	for (let i = 0; i < data.length; i++) {
+		const factor = data[i] ^ rem[0];
+		rem.copyWithin(0, 1);
+		rem[ecCount - 1] = 0;
+		if (factor !== 0) {
+			for (let j = 0; j < ecCount; j++) {
+				rem[j] ^= gfMul(gen[j + 1], factor);
+			}
+		}
+	}
+	return rem;
+}
+
+function computeFormatBits(ecLevelBits: number, mask: number): number {
+	const data = ((ecLevelBits & 3) << 3) | (mask & 7);
+	let rem = data << 10;
+	for (let i = 14; i >= 10; i--) {
+		if (rem & (1 << i)) {
+			rem ^= 0x537 << (i - 10);
+		}
+	}
+	return ((data << 10) | rem) ^ 0x5412;
+}
+
+function encodeByteModeDataCodewords(text: string, capacity: number): Uint8Array {
+	const bytes = new TextEncoder().encode(text);
+	const bitLen = 4 + 8 + bytes.length * 8;
+	if (bitLen > capacity * 8) {
+		throw new Error(`QR Version 3-M payload exceeds ${capacity} bytes (${bytes.length} input bytes)`);
+	}
+
+	const bits: number[] = [];
+	const pushBits = (val: number, count: number): void => {
+		for (let i = count - 1; i >= 0; i--) {
+			bits.push((val >>> i) & 1);
+		}
+	};
+
+	pushBits(0b0100, 4); // Byte mode indicator
+	pushBits(bytes.length, 8); // 8-bit character count for Version 1-9
+	for (let i = 0; i < bytes.length; i++) {
+		pushBits(bytes[i], 8);
+	}
+
+	// Up to 4-bit terminator
+	const terminatorLen = Math.min(4, capacity * 8 - bits.length);
+	for (let i = 0; i < terminatorLen; i++) bits.push(0);
+
+	// Pad to byte boundary
+	while ((bits.length & 7) !== 0) bits.push(0);
+
+	const out = new Uint8Array(capacity);
+	let byteIdx = 0;
+	for (let i = 0; i < bits.length; i += 8) {
+		let b = 0;
+		for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+		out[byteIdx++] = b;
+	}
+
+	// Alternating 0xEC and 0x11 pad codewords
+	let padToggle = 0;
+	while (byteIdx < capacity) {
+		out[byteIdx++] = padToggle === 0 ? 0xec : 0x11;
+		padToggle ^= 1;
+	}
+	return out;
+}
+
+function applyFormatBits(modules: Uint8Array, formatBits: number): void {
+	// Copy 1: around top-left finder
+	for (let i = 0; i <= 5; i++) {
+		modules[i * QR_SIZE + 8] = (formatBits >>> i) & 1;
+	}
+	modules[7 * QR_SIZE + 8] = (formatBits >>> 6) & 1;
+	modules[8 * QR_SIZE + 8] = (formatBits >>> 7) & 1;
+	modules[8 * QR_SIZE + 7] = (formatBits >>> 8) & 1;
+	for (let i = 9; i < 15; i++) {
+		modules[8 * QR_SIZE + (14 - i)] = (formatBits >>> i) & 1;
+	}
+
+	// Copy 2: top-right row 8 (bits 0..7) and bottom-left col 8 (bits 8..14)
+	for (let i = 0; i < 8; i++) {
+		modules[8 * QR_SIZE + (QR_SIZE - 1 - i)] = (formatBits >>> i) & 1;
+	}
+	for (let i = 8; i < 15; i++) {
+		modules[(QR_SIZE - 15 + i) * QR_SIZE + 8] = (formatBits >>> i) & 1;
+	}
+}
+
+function maskBit(mask: number, r: number, c: number): boolean {
+	switch (mask) {
+		case 0:
+			return ((r + c) & 1) === 0;
+		case 1:
+			return (r & 1) === 0;
+		case 2:
+			return c % 3 === 0;
+		case 3:
+			return (r + c) % 3 === 0;
+		case 4:
+			return (((r >> 1) + Math.floor(c / 3)) & 1) === 0;
+		case 5:
+			return ((r * c) & 1) + ((r * c) % 3) === 0;
+		case 6:
+			return ((((r * c) & 1) + ((r * c) % 3)) & 1) === 0;
+		default:
+			return ((((r + c) & 1) + ((r * c) % 3)) & 1) === 0;
+	}
+}
+
+function scoreQrPenalty(modules: Uint8Array): number {
+	let penalty = 0;
+
+	// Rule 1: 5 or more same-colored modules in a row or column
+	for (let y = 0; y < QR_SIZE; y++) {
+		let runColor = modules[y * QR_SIZE];
+		let runLen = 1;
+		for (let x = 1; x < QR_SIZE; x++) {
+			const c = modules[y * QR_SIZE + x];
+			if (c === runColor) {
+				runLen++;
+			} else {
+				if (runLen >= 5) penalty += 3 + (runLen - 5);
+				runColor = c;
+				runLen = 1;
+			}
+		}
+		if (runLen >= 5) penalty += 3 + (runLen - 5);
+	}
+	for (let x = 0; x < QR_SIZE; x++) {
+		let runColor = modules[x];
+		let runLen = 1;
+		for (let y = 1; y < QR_SIZE; y++) {
+			const c = modules[y * QR_SIZE + x];
+			if (c === runColor) {
+				runLen++;
+			} else {
+				if (runLen >= 5) penalty += 3 + (runLen - 5);
+				runColor = c;
+				runLen = 1;
+			}
+		}
+		if (runLen >= 5) penalty += 3 + (runLen - 5);
+	}
+
+	// Rule 2: 2x2 blocks of same color
+	for (let y = 0; y < QR_SIZE - 1; y++) {
+		for (let x = 0; x < QR_SIZE - 1; x++) {
+			const c = modules[y * QR_SIZE + x];
+			if (
+				c === modules[y * QR_SIZE + x + 1] &&
+				c === modules[(y + 1) * QR_SIZE + x] &&
+				c === modules[(y + 1) * QR_SIZE + x + 1]
+			) {
+				penalty += 3;
+			}
+		}
+	}
+
+	// Rule 3: finder-like 1:1:3:1:1 pattern with 4 light modules on either side
+	const matchesFinderLike = (get: (i: number) => number, start: number): boolean => {
+		const a =
+			get(start) === 1 &&
+			get(start + 1) === 0 &&
+			get(start + 2) === 1 &&
+			get(start + 3) === 1 &&
+			get(start + 4) === 1 &&
+			get(start + 5) === 0 &&
+			get(start + 6) === 1 &&
+			get(start + 7) === 0 &&
+			get(start + 8) === 0 &&
+			get(start + 9) === 0 &&
+			get(start + 10) === 0;
+		if (a) return true;
+		return (
+			get(start) === 0 &&
+			get(start + 1) === 0 &&
+			get(start + 2) === 0 &&
+			get(start + 3) === 0 &&
+			get(start + 4) === 1 &&
+			get(start + 5) === 0 &&
+			get(start + 6) === 1 &&
+			get(start + 7) === 1 &&
+			get(start + 8) === 1 &&
+			get(start + 9) === 0 &&
+			get(start + 10) === 1
+		);
+	};
+
+	for (let y = 0; y < QR_SIZE; y++) {
+		const rowOffset = y * QR_SIZE;
+		const rowGet = (i: number): number => modules[rowOffset + i];
+		for (let x = 0; x <= QR_SIZE - 11; x++) {
+			if (matchesFinderLike(rowGet, x)) penalty += 40;
+		}
+	}
+	for (let x = 0; x < QR_SIZE; x++) {
+		const colGet = (i: number): number => modules[i * QR_SIZE + x];
+		for (let y = 0; y <= QR_SIZE - 11; y++) {
+			if (matchesFinderLike(colGet, y)) penalty += 40;
+		}
+	}
+
+	// Rule 4: balance of dark and light modules
+	let dark = 0;
+	for (let i = 0; i < modules.length; i++) dark += modules[i];
+	const total = QR_SIZE * QR_SIZE;
+	const k = Math.floor(Math.abs(dark * 20 - total * 10) / total);
+	penalty += k * 10;
+
+	return penalty;
+}
+
+export interface QrMatrixResult {
+	readonly version: number;
+	readonly size: number;
+	readonly quietZone: number;
+	readonly mask: number;
+	readonly formatBits: number;
+	readonly modules: Uint8Array;
+}
+
+export function generateWindowsStopcodeQr(text = WINDOWS_STOPCODE_URL): QrMatrixResult {
+	const dataCodewords = encodeByteModeDataCodewords(text, QR_DATA_CODEWORDS);
+	const ecCodewords = rsComputeRemainder(dataCodewords, QR_EC_CODEWORDS);
+	const allCodewords = new Uint8Array(QR_DATA_CODEWORDS + QR_EC_CODEWORDS);
+	allCodewords.set(dataCodewords, 0);
+	allCodewords.set(ecCodewords, QR_DATA_CODEWORDS);
+
+	const base = new Uint8Array(QR_SIZE * QR_SIZE);
+	const isFunc = new Uint8Array(QR_SIZE * QR_SIZE);
+
+	const setFunc = (x: number, y: number, dark: boolean): void => {
+		const idx = y * QR_SIZE + x;
+		isFunc[idx] = 1;
+		base[idx] = dark ? 1 : 0;
+	};
+
+	// 1. Finder patterns (7x7) + 1-module white separators at (0,0), (22,0), (0,22)
+	const finderOrigins: ReadonlyArray<readonly [number, number]> = [
+		[0, 0],
+		[QR_SIZE - 7, 0],
+		[0, QR_SIZE - 7],
+	];
+	for (const [ox, oy] of finderOrigins) {
+		for (let dy = -1; dy <= 7; dy++) {
+			for (let dx = -1; dx <= 7; dx++) {
+				const x = ox + dx;
+				const y = oy + dy;
+				if (x < 0 || x >= QR_SIZE || y < 0 || y >= QR_SIZE) continue;
+				const inFinder = dx >= 0 && dx <= 6 && dy >= 0 && dy <= 6;
+				const dark =
+					inFinder &&
+					(dx === 0 ||
+						dx === 6 ||
+						dy === 0 ||
+						dy === 6 ||
+						(dx >= 2 && dx <= 4 && dy >= 2 && dy <= 4));
+				setFunc(x, y, dark);
+			}
+		}
+	}
+
+	// 2. Version 3 alignment pattern (5x5) centered at (22, 22)
+	const alignCenter = 22;
+	for (let dy = -2; dy <= 2; dy++) {
+		for (let dx = -2; dx <= 2; dx++) {
+			const dark = Math.max(Math.abs(dx), Math.abs(dy)) !== 1;
+			setFunc(alignCenter + dx, alignCenter + dy, dark);
+		}
+	}
+
+	// 3. Timing patterns on row 6 and col 6
+	for (let i = 8; i < QR_SIZE - 8; i++) {
+		setFunc(i, 6, (i & 1) === 0);
+		setFunc(6, i, (i & 1) === 0);
+	}
+
+	// 4. Reserve format information modules and set dark module at (8, 21)
+	for (let i = 0; i < 9; i++) {
+		if (!isFunc[i * QR_SIZE + 8]) setFunc(8, i, false);
+		if (!isFunc[8 * QR_SIZE + i]) setFunc(i, 8, false);
+	}
+	for (let i = 0; i < 8; i++) {
+		setFunc(QR_SIZE - 1 - i, 8, false);
+	}
+	for (let i = 0; i < 7; i++) {
+		setFunc(8, QR_SIZE - 1 - i, false);
+	}
+	setFunc(8, 4 * QR_VERSION + 9, true); // Dark module at (8, 21)
+
+	// 5. Place 70 codewords (560 bits) + 7 remainder zero bits in zigzag order
+	const totalDataBits = allCodewords.length * 8;
+	let bitIndex = 0;
+	let upward = true;
+	for (let rightCol = QR_SIZE - 1; rightCol >= 1; rightCol -= 2) {
+		if (rightCol === 6) rightCol--;
+		for (let step = 0; step < QR_SIZE; step++) {
+			const y = upward ? QR_SIZE - 1 - step : step;
+			for (let dx = 0; dx < 2; dx++) {
+				const x = rightCol - dx;
+				const idx = y * QR_SIZE + x;
+				if (isFunc[idx]) continue;
+				let bit = 0;
+				if (bitIndex < totalDataBits) {
+					bit = (allCodewords[bitIndex >>> 3] >>> (7 - (bitIndex & 7))) & 1;
+				}
+				base[idx] = bit;
+				bitIndex++;
+			}
+		}
+		upward = !upward;
+	}
+
+	// 6. Evaluate all 8 masks and pick the lowest-penalty pattern
+	let bestMask = 0;
+	let bestFormat = computeFormatBits(QR_EC_LEVEL_M_BITS, 0);
+	let bestPenalty = Number.POSITIVE_INFINITY;
+	let bestModules = new Uint8Array(QR_SIZE * QR_SIZE);
+
+	for (let mask = 0; mask < 8; mask++) {
+		const candidate = new Uint8Array(base);
+		for (let y = 0; y < QR_SIZE; y++) {
+			for (let x = 0; x < QR_SIZE; x++) {
+				const idx = y * QR_SIZE + x;
+				if (!isFunc[idx] && maskBit(mask, y, x)) {
+					candidate[idx] ^= 1;
+				}
+			}
+		}
+		const formatBits = computeFormatBits(QR_EC_LEVEL_M_BITS, mask);
+		applyFormatBits(candidate, formatBits);
+		const penalty = scoreQrPenalty(candidate);
+		if (penalty < bestPenalty) {
+			bestPenalty = penalty;
+			bestMask = mask;
+			bestFormat = formatBits;
+			bestModules = candidate;
+		}
+	}
+
+	return {
+		version: QR_VERSION,
+		size: QR_SIZE,
+		quietZone: QR_QUIET_ZONE,
+		mask: bestMask,
+		formatBits: bestFormat,
+		modules: bestModules,
+	};
+}
+
+let cachedStopcodeQr: QrMatrixResult | null = null;
+function getStopcodeQr(): QrMatrixResult {
+	if (!cachedStopcodeQr) {
+		cachedStopcodeQr = generateWindowsStopcodeQr(WINDOWS_STOPCODE_URL);
+	}
+	return cachedStopcodeQr;
+}
+
+function createModernQrSvg(moduleColor = '#0078D7'): Element {
+	const qr = getStopcodeQr();
+	const total = qr.size + qr.quietZone * 2;
 	const svg = makeSvgNode('svg');
 	svg.setAttribute('class', 'vb-bsod-qr-svg');
-	svg.setAttribute('viewBox', `0 0 ${QR_SIZE + 2} ${QR_SIZE + 2}`);
-	svg.setAttribute('width', '96');
-	svg.setAttribute('height', '96');
+	svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+	svg.setAttribute('width', '108');
+	svg.setAttribute('height', '108');
+	svg.setAttribute('shape-rendering', 'crispEdges');
 	svg.setAttribute('role', 'img');
-	svg.setAttribute('aria-label', 'Windows stop code QR code');
+	svg.setAttribute('aria-label', `QR code for ${WINDOWS_STOPCODE_URL}`);
+	svg.setAttribute('data-qr-version', String(qr.version));
+	svg.setAttribute('data-qr-size', String(qr.size));
+	svg.setAttribute('data-qr-mask', String(qr.mask));
 
 	const bg = makeSvgNode('rect');
 	bg.setAttribute('x', '0');
 	bg.setAttribute('y', '0');
-	bg.setAttribute('width', String(QR_SIZE + 2));
-	bg.setAttribute('height', String(QR_SIZE + 2));
+	bg.setAttribute('width', String(total));
+	bg.setAttribute('height', String(total));
 	bg.setAttribute('fill', '#ffffff');
 	svg.appendChild(bg);
 
+	// Merge horizontal dark runs into compact path subpaths for sharp rendering
 	const parts: string[] = [];
-	for (let y = 0; y < QR_SIZE; y++) {
-		const row = QR_DATA_ROWS[y];
-		for (let x = 0; x < QR_SIZE; x++) {
-			if (row[x] === '1') {
-				parts.push(`M${x + 1} ${y + 1}h1v1h-1z`);
+	for (let y = 0; y < qr.size; y++) {
+		const rowOffset = y * qr.size;
+		let x = 0;
+		while (x < qr.size) {
+			if (qr.modules[rowOffset + x] === 1) {
+				const startX = x;
+				while (x < qr.size && qr.modules[rowOffset + x] === 1) x++;
+				const run = x - startX;
+				parts.push(`M${startX + qr.quietZone} ${y + qr.quietZone}h${run}v1h-${run}z`);
+			} else {
+				x++;
 			}
 		}
 	}
+
 	const path = makeSvgNode('path');
 	path.setAttribute('d', parts.join(''));
-	path.setAttribute('fill', '#0078D7');
+	path.setAttribute('fill', moduleColor);
 	svg.appendChild(path);
 	return svg;
+}
+
+function startProgressTicker(
+	root: HTMLDivElement,
+	target: HTMLElement,
+	format: (pct: number) => string
+): void {
+	if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return;
+	const steps: ReadonlyArray<readonly [number, number]> = [
+		[15, 700],
+		[30, 950],
+		[45, 1100],
+		[65, 1300],
+		[85, 1400],
+		[100, 1200],
+	];
+	let idx = 0;
+	const tick = (): void => {
+		if (idx >= steps.length) return;
+		if ('isConnected' in root && root.isConnected === false) return;
+		const [pct, nextDelay] = steps[idx++];
+		target.textContent = format(pct);
+		if (idx < steps.length) {
+			window.setTimeout(tick, nextDelay);
+		}
+	};
+	window.setTimeout(tick, steps[0][1]);
+}
+
+function moduleBaseAddress(addrHex: string): string {
+	const raw = addrHex.replace(/^0x/i, '').toUpperCase().padStart(8, '0');
+	return `${raw.slice(0, 4)}0000`;
 }
 
 function buildWin9xBugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): void {
@@ -294,22 +722,29 @@ function buildWin9xBugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): vo
 	root.appendChild(inner);
 }
 
-function ntVersionMeta(kind: WindowsBootSplashKind): { header: string; sysver: string } {
+function ntVersionMeta(kind: WindowsBootSplashKind): {
+	header: string;
+	sysver: string;
+	build: string;
+} {
 	if (kind === 'winnt31') {
 		return {
 			header: 'Windows NT Version 3.1 (Build 528)',
 			sysver: '0xf0000210',
+			build: '528',
 		};
 	}
 	if (kind === 'winnt35') {
 		return {
 			header: 'Windows NT Version 3.51 (Build 1057: Service Pack 5)',
 			sysver: '0xf0000421',
+			build: '1057',
 		};
 	}
 	return {
 		header: 'Windows NT Version 4.0 (Build 1381: Service Pack 6)',
 		sysver: '0xf0000565',
+		build: '1381',
 	};
 }
 
@@ -320,12 +755,20 @@ function buildWinNtBugcheck(
 ): void {
 	const meta = ntVersionMeta(kind);
 	const inner = makeDiv('vb-bsod-nt-inner');
+	const faultAddr = info.params[0].slice(2);
+	const faultBase = moduleBaseAddress(info.params[0]);
 
 	const driverTable = [
 		'Dll Base DateStmp - Name               Dll Base DateStmp - Name',
 		'80100000 384d9b17 - ntoskrnl.exe       80001000 37d8c520 - hal.dll',
-		'80010000 37b1a402 - atapi.sys          80018000 37b1a418 - scsiport.sys',
-		'80024000 37b1a440 - disk.sys           8002c000 37b1a464 - class2.sys',
+		'80010000 37b1a402 - atapi.sys          80018000 37b1a418 - pci.sys',
+		'80024000 37b1a440 - disk.sys           8002c000 37b1a464 - ntfs.sys',
+		'80038000 37b1a488 - scsiport.sys       80044000 37b1a4ac - class2.sys',
+		'',
+		`Address  dword dump   Build [${meta.build}]                             - Name`,
+		`8013c6b8 8014981c ${faultAddr} 00000000 80100000 00000000 - ntoskrnl.exe`,
+		`8013c6dc 80004b20 ${faultBase} c0000034 80010000 00000000 - ${info.failedModule}`,
+		'8013c700 801412a4 80001000 0000001f 00000000 00000000 - hal.dll',
 	].join('\n');
 
 	const pre = document.createElement('pre');
@@ -335,15 +778,19 @@ function buildWinNtBugcheck(
 	inner.append(
 		makeDiv('vb-bsod-line', `*** STOP: ${info.stopCodeHex} (${info.params.join(',')})`),
 		makeDiv('vb-bsod-line', info.stopCodeName),
+		makeDiv(
+			'vb-bsod-line',
+			`*** Address ${faultAddr} has base at ${faultBase} - ${info.failedModule}`
+		),
 		makeDiv('vb-bsod-line vb-bsod-detail', `*** ${info.failedModule} - ${info.detail}`),
 		makeDiv(
 			'vb-bsod-line vb-bsod-gap',
-			`CPUID:GenuineIntel 6.8.1 irql:1f  SYSVER ${meta.sysver}  (${meta.header})`
+			`CPUID:GenuineIntel 6.8.3 irql:1f  SYSVER ${meta.sysver}  (${meta.header})`
 		),
 		pre,
 		makeDiv(
 			'vb-bsod-line vb-bsod-gap',
-			'Restart and set the recovery options in the system control panel or the /CRASHDEBUG system start option.'
+			'Restart and set the recovery options in the system control panel or the /CRASHDEBUG system start option. If this message reappears, contact your system administrator or technical support group.'
 		)
 	);
 
@@ -352,10 +799,17 @@ function buildWinNtBugcheck(
 
 function buildWin2kBugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): void {
 	const inner = makeDiv('vb-bsod-win2k-inner');
+	const faultAddr = info.params[0].slice(2);
+	const faultBase = moduleBaseAddress(info.params[0]);
+
 	inner.append(
 		makeDiv('vb-bsod-line', `*** STOP: ${info.stopCodeHex} (${info.params.join(',')})`),
 		makeDiv('vb-bsod-line', info.stopCodeName),
-		makeDiv('vb-bsod-line vb-bsod-gap vb-bsod-detail', `*** ${info.failedModule} - ${info.detail}`),
+		makeDiv(
+			'vb-bsod-line vb-bsod-gap',
+			`*** Address ${faultAddr} base at ${faultBase}, DateStamp 384d9b17 - ${info.failedModule}`
+		),
+		makeDiv('vb-bsod-line vb-bsod-detail', `*** ${info.failedModule} - ${info.detail}`),
 		makeDiv(
 			'vb-bsod-line vb-bsod-gap',
 			"If this is the first time you've seen this Stop error screen, restart your computer. If this screen appears again, follow these steps:"
@@ -368,13 +822,20 @@ function buildWin2kBugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): vo
 			'vb-bsod-line vb-bsod-gap',
 			'Refer to your Getting Started manual for more information on troubleshooting Stop errors.'
 		),
-		makeDiv('vb-bsod-line vb-bsod-gap', 'Beginning dump of physical memory')
+		makeDiv('vb-bsod-line vb-bsod-gap', 'Beginning dump of physical memory'),
+		makeDiv(
+			'vb-bsod-line',
+			'Physical memory dump complete. Contact your system administrator or technical support group.'
+		)
 	);
 	root.appendChild(inner);
 }
 
 function buildWinXpBugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): void {
 	const inner = makeDiv('vb-bsod-winxp-inner');
+	const faultAddr = info.params[0].slice(2);
+	const faultBase = moduleBaseAddress(info.params[0]);
+
 	inner.append(
 		makeDiv(
 			'vb-bsod-line',
@@ -391,25 +852,34 @@ function buildWinXpBugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): vo
 		),
 		makeDiv(
 			'vb-bsod-line vb-bsod-gap',
-			'If problems continue, disable or remove any newly installed hardware or software. Disable BIOS memory options such as caching or shadowing.'
+			'If problems continue, disable or remove any newly installed hardware or software. Disable BIOS memory options such as caching or shadowing. If you need to use Safe Mode to remove or disable components, restart your computer, press F8 to select Advanced Startup Options, and then select Safe Mode.'
 		),
 		makeDiv('vb-bsod-line vb-bsod-gap', 'Technical information:'),
 		makeDiv('vb-bsod-line', `*** STOP: ${info.stopCodeHex} (${info.params.join(', ')})`),
-		makeDiv('vb-bsod-line vb-bsod-detail', `*** ${info.failedModule} - ${info.detail}`),
-		makeDiv('vb-bsod-line vb-bsod-gap', 'Collecting data for crash dump ...')
+		makeDiv(
+			'vb-bsod-line vb-bsod-gap',
+			`***  ${info.failedModule} - Address ${faultAddr} base at ${faultBase}, DateStamp 4802539d`
+		),
+		makeDiv('vb-bsod-line vb-bsod-detail', `***  ${info.detail}`),
+		makeDiv('vb-bsod-line vb-bsod-gap', 'Collecting data for crash dump ...'),
+		makeDiv('vb-bsod-line', 'Initializing disk for crash dump ...'),
+		makeDiv('vb-bsod-line', 'Beginning dump of physical memory.')
 	);
 	root.appendChild(inner);
 }
 
 function buildWin81Bugcheck(root: HTMLDivElement, info: WindowsBugcheckInfo): void {
 	const inner = makeDiv('vb-bsod-modern-inner vb-bsod-win81-inner');
+	const lead = makeDiv('vb-bsod-modern-lead');
+	const leadPrefix =
+		"Your PC ran into a problem and needs to restart. We're just collecting some error info, and then we'll restart for you. ";
+	const progressSpan = makeSpan('vb-bsod-modern-progress-inline', '(0% complete)');
+	lead.append(makeSpan('vb-bsod-modern-lead-copy', leadPrefix), progressSpan);
+	startProgressTicker(root, progressSpan, (pct) => `(${pct}% complete)`);
+
 	inner.append(
 		makeDiv('vb-bsod-sad', ':('),
-		makeDiv(
-			'vb-bsod-modern-lead',
-			"Your PC ran into a problem and needs to restart. We're just collecting some error info, and then we'll restart for you."
-		),
-		makeDiv('vb-bsod-modern-progress', '0% complete'),
+		lead,
 		makeDiv(
 			'vb-bsod-win81-stop',
 			`If you'd like to know more, you can search online later for this error: ${info.stopCodeName}`
@@ -426,21 +896,25 @@ function buildWin10Or11Bugcheck(
 ): void {
 	const inner = makeDiv(`vb-bsod-modern-inner vb-bsod-${era}-inner`);
 	const subject = era === 'win11' ? 'Your device' : 'Your PC';
+	const progressEl = makeDiv('vb-bsod-modern-progress', '0% complete');
+	startProgressTicker(root, progressEl, (pct) => `${pct}% complete`);
 
 	const qrRow = makeDiv('vb-bsod-qr-row');
 	const qrWrap = makeDiv('vb-bsod-qr-wrap');
-	qrWrap.appendChild(createModernQrSvg());
+	qrWrap.appendChild(createModernQrSvg('#0078D7'));
 
 	const qrText = makeDiv('vb-bsod-qr-text');
-	qrText.append(
-		makeDiv(
-			'vb-bsod-qr-link',
-			'For more information about this issue and possible fixes, visit https://www.windows.com/stopcode'
-		),
+	const qrLink = makeDiv(
+		'vb-bsod-qr-link',
+		`For more information about this issue and possible fixes, visit ${WINDOWS_STOPCODE_URL}`
+	);
+	const qrSupportBlock = makeDiv('vb-bsod-qr-support-block');
+	qrSupportBlock.append(
 		makeDiv('vb-bsod-qr-support', 'If you call a support person, give them this info:'),
 		makeDiv('vb-bsod-qr-stop', `Stop code: ${info.stopCodeName}`),
 		makeDiv('vb-bsod-qr-failed vb-bsod-detail', `What failed: ${info.detail}`)
 	);
+	qrText.append(qrLink, qrSupportBlock);
 
 	qrRow.append(qrWrap, qrText);
 
@@ -450,7 +924,7 @@ function buildWin10Or11Bugcheck(
 			'vb-bsod-modern-lead',
 			`${subject} ran into a problem and needs to restart. We're just collecting some error info, and then we'll restart for you.`
 		),
-		makeDiv('vb-bsod-modern-progress', '0% complete'),
+		progressEl,
 		qrRow
 	);
 	root.appendChild(inner);

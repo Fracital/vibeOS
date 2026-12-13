@@ -30,6 +30,7 @@ enum Cmd {
 	Save(Sender<Result<PathBuf, String>>),
 	Screenshot(Sender<Option<(u32, u32, Vec<u32>)>>),
 	Restore(Vec<u8>, Sender<Result<(), String>>),
+	Resize(u32, u32),
 	Stop,
 }
 
@@ -131,8 +132,17 @@ impl Machines {
 				}
 				"{\"ok\":true}".into()
 			}
-			// mute, guest resize: no audio device and no display resize request in vibe-dev yet
-			"vm.mute" | "vm.resize" => "{\"ok\":true}".into(),
+			"vm.resize" => {
+				let w = a.get("width").and_then(Json::as_f64).unwrap_or(0.0).round() as u32;
+				let h = a.get("height").and_then(Json::as_f64).unwrap_or(0.0).round() as u32;
+				if w == 0 || h == 0 {
+					"{\"ok\":false,\"error\":\"invalid resize dimensions\"}".into()
+				} else {
+					ok(self.send(&id, Cmd::Resize(w, h)))
+				}
+			}
+			// mute: no audio device in vibe-dev yet
+			"vm.mute" => "{\"ok\":true}".into(),
 			_ => format!("{{\"ok\":false,\"error\":{}}}", json::quote(&format!("unknown host call {name}"))),
 		}
 	}
@@ -351,6 +361,9 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, surface: Surface, app: AppHan
 				}
 				Cmd::Restore(bytes, reply) => {
 					let _ = reply.send(e.load(&bytes));
+				}
+				Cmd::Resize(w, h) => {
+					e.request_display_resize(w, h);
 				}
 				Cmd::Stop => return,
 			}

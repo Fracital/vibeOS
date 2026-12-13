@@ -31,6 +31,7 @@ interface NativeWindow {
 	transientFor: string | null;
 	modal: boolean;
 	stateListeners: Set<(state: { maximized: boolean; focused: boolean }) => void>;
+	syncing: boolean;
 	close(): void;
 }
 
@@ -66,10 +67,15 @@ function iconUrl(icon: string): string {
 // the host window follows the section's border box
 function syncView(w: NativeWindow): void {
 	const o = slotOrigin(w.slot);
-	w.element.style.left = `${o.x}px`;
-	w.element.style.top = `${o.y}px`;
-	w.element.style.width = `${w.width}px`;
-	w.element.style.height = `${w.height}px`;
+	w.syncing = true;
+	try {
+		w.element.style.left = `${o.x}px`;
+		w.element.style.top = `${o.y}px`;
+		w.element.style.width = `${w.width}px`;
+		w.element.style.height = `${w.height}px`;
+	} finally {
+		w.syncing = false;
+	}
 	native?.moveView?.(w.id, o.x, o.y, w.width, w.height);
 }
 
@@ -198,6 +204,7 @@ function openWindow(spec: WindowSpec): DesktopWindow {
 		transientFor: null,
 		modal: false,
 		stateListeners: new Set(),
+		syncing: false,
 		close: () => {},
 	};
 	windows.set(id, w);
@@ -362,11 +369,33 @@ function openWindow(spec: WindowSpec): DesktopWindow {
 
 	layer.append(element);
 	const o = slotOrigin(slot);
-	element.style.left = `${o.x}px`;
-	element.style.top = `${o.y}px`;
-	element.style.width = `${width}px`;
-	element.style.height = `${height}px`;
-	element.style.zIndex = '102';
+	w.syncing = true;
+	try {
+		element.style.left = `${o.x}px`;
+		element.style.top = `${o.y}px`;
+		element.style.width = `${width}px`;
+		element.style.height = `${height}px`;
+		element.style.zIndex = '102';
+	} finally {
+		w.syncing = false;
+	}
+	const styleObserver = new MutationObserver(() => {
+		if (closed || w.syncing) return;
+		const parsedW = Number.parseFloat(element.style.width);
+		const parsedH = Number.parseFloat(element.style.height);
+		const nextW = Number.isFinite(parsedW) && parsedW > 0 ? Math.min(SLOT_W, Math.max(1, Math.round(parsedW))) : w.width;
+		const nextH = Number.isFinite(parsedH) && parsedH > 0 ? Math.min(SLOT_H, Math.max(1, Math.round(parsedH))) : w.height;
+		const curL = Number.parseFloat(element.style.left);
+		const curT = Number.parseFloat(element.style.top);
+		const origin = slotOrigin(w.slot);
+		if (nextW !== w.width || nextH !== w.height || curL !== origin.x || curT !== origin.y) {
+			w.width = nextW;
+			w.height = nextH;
+			syncView(w);
+		}
+	});
+	styleObserver.observe(element, { attributes: true, attributeFilter: ['style'] });
+	cleanups.push(() => styleObserver.disconnect());
 	native?.openView?.(id, o.x, o.y, width, height);
 	host('win.open', {
 		id,
