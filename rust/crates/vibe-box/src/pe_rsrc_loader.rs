@@ -704,6 +704,15 @@ pub struct WindowsAssetPack {
     pub aero_cap_close_hover: Option<RgbaSprite>,
     pub aero_reflection: Option<RgbaSprite>,
     pub win7_nav_strip: Option<RgbaSprite>,
+    // Windows XP Luna real extracted luna.msstyles sprites (optional; procedural fallback is exact)
+    pub luna_caption_bar: Option<RgbaSprite>,
+    pub luna_cap_min: Option<RgbaSprite>,
+    pub luna_cap_max: Option<RgbaSprite>,
+    pub luna_cap_restore: Option<RgbaSprite>,
+    pub luna_cap_close: Option<RgbaSprite>,
+    pub luna_start_btn: Option<RgbaSprite>,
+    pub luna_taskbar_bg: Option<RgbaSprite>,
+    pub luna_taskbar_tray: Option<RgbaSprite>,
 }
 
 fn edition_slug(edition: WindowsEdition) -> &'static str {
@@ -800,6 +809,53 @@ fn extract_pe_cache_if_present(cache_dir: &Path, edition: WindowsEdition) {
                     if let Ok(table) = PeResourceTable::parse(&bytes) {
                         for key in &keys {
                             if let Some(sprite) = table.extract_icon_group(key, 48) {
+                                let _ = sprite.save_png(&out_path);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Extract real Windows XP luna.msstyles BITMAP resources when luna.msstyles is present.
+    if edition == WindowsEdition::WinXp {
+        let msstyles_dir = cache_dir.join("msstyles");
+        let msstyles_path = [
+            msstyles_dir.join("luna.msstyles"),
+            pe_dir.join("luna.msstyles"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file());
+        if let Some(path) = msstyles_path {
+            if let Ok(bytes) = fs::read(&path) {
+                if let Ok(table) = PeResourceTable::parse(&bytes) {
+                    let _ = fs::create_dir_all(&msstyles_dir);
+                    let specs: [(&str, &[&str]); 8] = [
+                        ("luna-caption-bar.png", &["BLUE_FRAMETOP_BMP", "BLUE_CAPTIONBAR_BMP"]),
+                        ("luna-cap-min.png", &["BLUE_MINBUTTON_BMP"]),
+                        ("luna-cap-max.png", &["BLUE_MAXBUTTON_BMP"]),
+                        ("luna-cap-restore.png", &["BLUE_RESTOREBUTTON_BMP"]),
+                        ("luna-cap-close.png", &["BLUE_CLOSEBUTTON_BMP"]),
+                        ("luna-start-btn.png", &["BLUE_STARTBUTTON_BMP"]),
+                        ("luna-taskbar-bg.png", &["BLUE_TASKBARBACKGROUND_BMP"]),
+                        ("luna-taskbar-tray.png", &["BLUE_TASKBARTRAY_BMP"]),
+                    ];
+                    for (png_name, rsrc_names) in specs {
+                        let out_path = msstyles_dir.join(png_name);
+                        if out_path.exists() {
+                            continue;
+                        }
+                        for rsrc_name in rsrc_names {
+                            let key = ResourceKey::Name((*rsrc_name).to_string());
+                            if let Some(mut sprite) = table.extract_bitmap(&key) {
+                                // Key out standard WinXP msstyles #FF00FF magenta transparency.
+                                for px in sprite.pixels.chunks_exact_mut(4) {
+                                    if px[0] == 255 && px[1] == 0 && px[2] == 255 {
+                                        px[3] = 0;
+                                    }
+                                }
                                 let _ = sprite.save_png(&out_path);
                                 break;
                             }
@@ -1026,6 +1082,19 @@ impl WindowsAssetPack {
                 pack.aero_cap_close_hover = RgbaSprite::load_file(&aero.join("caption-close-hover.png"));
                 pack.aero_reflection = RgbaSprite::load_file(&aero.join("aero-reflection.png"));
             }
+        }
+
+        // Windows XP Luna real luna.msstyles sprites (from ~/.cache/vibebox/rsrc/winxp/msstyles/)
+        if edition == WindowsEdition::WinXp {
+            let ms = cache_dir.join("msstyles");
+            pack.luna_caption_bar = RgbaSprite::load_file(&ms.join("luna-caption-bar.png"));
+            pack.luna_cap_min = RgbaSprite::load_file(&ms.join("luna-cap-min.png"));
+            pack.luna_cap_max = RgbaSprite::load_file(&ms.join("luna-cap-max.png"));
+            pack.luna_cap_restore = RgbaSprite::load_file(&ms.join("luna-cap-restore.png"));
+            pack.luna_cap_close = RgbaSprite::load_file(&ms.join("luna-cap-close.png"));
+            pack.luna_start_btn = RgbaSprite::load_file(&ms.join("luna-start-btn.png"));
+            pack.luna_taskbar_bg = RgbaSprite::load_file(&ms.join("luna-taskbar-bg.png"));
+            pack.luna_taskbar_tray = RgbaSprite::load_file(&ms.join("luna-taskbar-tray.png"));
         }
 
         pack

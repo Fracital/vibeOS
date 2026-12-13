@@ -1627,9 +1627,14 @@ fn resolve_font_path(style: FontStyle) -> Option<PathBuf> {
         }
         FontStyle::TahomaBoldItalic => {
             if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("tahomabd.ttf"));
+                candidates.push(wf.join("framdit.ttf"));
+                candidates.push(wf.join("trebucbi.ttf"));
             }
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf"));
+            candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf"));
+            if let Some(ref wf) = win_fonts {
+                candidates.push(wf.join("tahomabd.ttf"));
+            }
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"));
         }
         FontStyle::Mono => {
@@ -2685,7 +2690,7 @@ impl NativeWinEngine {
             }
             WindowsEdition::WinXp => {
                 let w = 380.min(self.width as i32 - 16);
-                let h = 408.min(work_h - 8);
+                let h = 436.min(work_h - 8);
                 DwmRect::new(0, work_h - h, w, h)
             }
             _ => {
@@ -2713,7 +2718,9 @@ impl NativeWinEngine {
                 DwmRect::new(menu.x + 12, menu.y + 14 + (index as i32) * 42, 224, 38)
             }
             WindowsEdition::WinXp => {
-                DwmRect::new(menu.x + 8, menu.y + 62 + (index as i32) * 42, 186, 38)
+                // First 2 items are Pinned above the separator; remaining items are MFU below it.
+                let extra_gap = if index >= 2 { 10 } else { 0 };
+                DwmRect::new(menu.x + 6, menu.y + 62 + (index as i32) * 38 + extra_gap, 178, 36)
             }
             _ => DwmRect::new(menu.x + 28, menu.y + 8 + (index as i32) * 34, menu.w - 34, 32),
         }
@@ -2725,23 +2732,25 @@ impl NativeWinEngine {
         let mut out = Vec::new();
         match self.edition {
             WindowsEdition::WinXp => {
-                let rx = menu.x + 202;
-                let rw = menu.w - 208;
+                let rx = menu.x + 194;
+                let rw = menu.w - 198;
                 let places = [
                     (62, ExplorerLocation::Documents),
-                    (90, ExplorerLocation::Pictures),
-                    (118, ExplorerLocation::Documents),
-                    (146, ExplorerLocation::Computer),
-                    (182, ExplorerLocation::ControlPanel),
-                    (210, ExplorerLocation::Network),
+                    (86, ExplorerLocation::Documents),
+                    (110, ExplorerLocation::Pictures),
+                    (134, ExplorerLocation::Documents),
+                    (158, ExplorerLocation::Computer),
+                    (192, ExplorerLocation::ControlPanel),
+                    (216, ExplorerLocation::ControlPanel),
+                    (240, ExplorerLocation::ControlPanel),
                 ];
                 for (dy, loc) in places {
-                    out.push((DwmRect::new(rx, menu.y + dy, rw, 26), PopupMenuAction::OpenExplorerAt(loc)));
+                    out.push((DwmRect::new(rx, menu.y + dy, rw, 23), PopupMenuAction::OpenExplorerAt(loc)));
                 }
-                out.push((DwmRect::new(rx, menu.y + 302, rw, 26), PopupMenuAction::OpenApp(NativeAppKind::RunDialog)));
+                out.push((DwmRect::new(rx, menu.y + 322, rw, 23), PopupMenuAction::OpenApp(NativeAppKind::RunDialog)));
                 out.push((
-                    DwmRect::new(menu.x + 8, menu.bottom() - 72, 188, 28),
-                    PopupMenuAction::OpenAllProgramsMenu(menu.x + 196, menu.y + 40),
+                    DwmRect::new(menu.x + 6, menu.bottom() - 74, 178, 28),
+                    PopupMenuAction::OpenAllProgramsMenu(menu.x + 190, menu.y + 40),
                 ));
             }
             WindowsEdition::Win7 | WindowsEdition::WinVista => {
@@ -5001,52 +5010,81 @@ impl NativeWinEngine {
 
             match self.edition {
                 WindowsEdition::WinXp => {
-                    draw_drop_shadow(surf, b, 8.0, 10, if active { 95 } else { 55 });
-                    // Outer Luna blue rounded-top frame
+                    draw_drop_shadow(surf, b, 6.0, 10, if active { 95 } else { 55 });
+                    // Outer Luna blue rounded-top frame (3px glossy #0054E3 side/bottom borders)
                     let border_c = if active { Rgba8::new(0, 84, 227, 255) } else { Rgba8::new(122, 150, 223, 255) };
-                    fill_rounded_rect_aa(surf, b, 8.0, 8.0, 0.0, 0.0, border_c);
-                    // Glossy Luna titlebar with 4-stop gradient
-                    let tb = DwmRect::new(b.x, b.y, b.w, tb_h);
-                    let stops = if active {
-                        [
-                            (0.00, Rgba8::new(12, 92, 228, 255)),
-                            (0.14, Rgba8::new(62, 150, 255, 255)),
-                            (0.32, Rgba8::new(10, 96, 238, 255)),
-                            (0.88, Rgba8::new(0, 74, 212, 255)),
-                            (1.00, Rgba8::new(0, 56, 184, 255)),
-                        ]
-                    } else {
-                        [
-                            (0.00, Rgba8::new(120, 150, 214, 255)),
-                            (0.14, Rgba8::new(158, 186, 236, 255)),
-                            (0.32, Rgba8::new(124, 154, 218, 255)),
-                            (0.88, Rgba8::new(112, 142, 208, 255)),
-                            (1.00, Rgba8::new(102, 130, 196, 255)),
-                        ]
-                    };
-                    fill_rounded_multistop_vgrad_aa(surf, tb, 8.0, 8.0, 0.0, 0.0, &stops);
-                    stroke_rounded_rect_aa(surf, b, 8.0, 8.0, 0.0, 0.0, Rgba8::new(0, 48, 156, 255));
+                    let inner_sheen = if active { Rgba8::new(22, 106, 238, 255) } else { Rgba8::new(155, 181, 236, 255) };
+                    let outer_edge = if active { Rgba8::new(0, 60, 158, 255) } else { Rgba8::new(104, 130, 198, 255) };
+                    fill_rounded_rect_aa(surf, b, 6.0, 6.0, 0.0, 0.0, border_c);
+                    // Subtle glossy 1px inner sheen on left/right/bottom 3px borders
+                    surf.fill_rect(DwmRect::new(b.x + 1, b.y + tb_h, 1, (b.h - tb_h - 1).max(0)), inner_sheen);
+                    surf.fill_rect(DwmRect::new(b.right() - 2, b.y + tb_h, 1, (b.h - tb_h - 1).max(0)), inner_sheen);
+                    surf.fill_rect(DwmRect::new(b.x + 1, b.bottom() - 2, (b.w - 2).max(0), 1), inner_sheen);
 
-                    // App icon + crisp Tahoma 11.5px bold white title with exact 1px #0A1883 shadow
-                    if let Some(sp) = self.sprite_for_app(win.app) {
-                        blit_sprite_scaled(surf, sp, b.x + 8, b.y + 7, 16, 16);
+                    // Glossy Luna titlebar (30px tall, 6px rounded top corners)
+                    let tb = DwmRect::new(b.x, b.y, b.w, tb_h);
+                    if let Some(sp) = self.assets.luna_caption_bar.as_ref() {
+                        blit_sprite_strip_frame(surf, sp, if active { 0 } else { 1 }, 2, tb);
+                    } else if active {
+                        let active_stops = [
+                            (0.00, Rgba8::new(0, 88, 238, 255)),   // #0058EE top highlight
+                            (0.08, Rgba8::new(53, 147, 255, 255)), // #3593FF upper sheen
+                            (0.15, Rgba8::new(40, 142, 255, 255)), // #288EFF
+                            (0.24, Rgba8::new(18, 125, 255, 255)), // #127DFF
+                            (0.35, Rgba8::new(3, 111, 252, 255)),  // #036FFC
+                            (0.48, Rgba8::new(2, 98, 238, 255)),   // #0262EE
+                            (0.62, Rgba8::new(0, 87, 229, 255)),   // #0057E5
+                            (0.74, Rgba8::new(0, 84, 227, 255)),   // #0054E3
+                            (0.82, Rgba8::new(0, 85, 235, 255)),   // #0055EB
+                            (0.90, Rgba8::new(0, 91, 245, 255)),   // #005BF5
+                            (0.96, Rgba8::new(2, 106, 254, 255)),  // #026AFE
+                            (1.00, Rgba8::new(0, 98, 239, 255)),   // #0062EF bottom edge
+                        ];
+                        fill_rounded_multistop_vgrad_aa(surf, tb, 6.0, 6.0, 0.0, 0.0, &active_stops);
+                    } else {
+                        let inactive_stops = [
+                            (0.00, Rgba8::new(122, 150, 223, 255)), // #7A96DF
+                            (0.14, Rgba8::new(155, 181, 236, 255)), // #9BB5EC
+                            (0.38, Rgba8::new(136, 162, 226, 255)),
+                            (0.80, Rgba8::new(122, 150, 223, 255)),
+                            (1.00, Rgba8::new(117, 144, 213, 255)), // #7590D5
+                        ];
+                        fill_rounded_multistop_vgrad_aa(surf, tb, 6.0, 6.0, 0.0, 0.0, &inactive_stops);
                     }
+                    stroke_rounded_rect_aa(surf, b, 6.0, 6.0, 0.0, 0.0, outer_edge);
+
+                    // Crisp 16x16 app icon + Bold Tahoma white title with exact (1, 1) #0A1883 drop shadow
+                    if let Some(sp) = self.sprite_for_app(win.app) {
+                        blit_sprite_scaled(surf, sp, b.x + 7, b.y + 7, 16, 16);
+                    }
+                    let title_fg = if active { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(216, 228, 248, 255) };
+                    let title_sh = if active { Rgba8::new(10, 24, 131, 255) } else { Rgba8::new(90, 118, 184, 220) };
                     draw_text_shadow_ft(
                         surf,
-                        b.x + 28,
+                        b.x + 27,
                         b.y + 8,
                         edition_ui_bold(self.edition),
                         11.5,
                         &win.title,
-                        Rgba8::new(255, 255, 255, 255),
-                        Rgba8::new(10, 24, 131, 255),
+                        title_fg,
+                        title_sh,
                         min_btn.x - 6,
                     );
 
-                    // Glossy Luna Minimize, Maximize, Close buttons
-                    draw_xp_caption_btn(surf, min_btn, false, min_hover, 0);
-                    draw_xp_caption_btn(surf, max_btn, false, max_hover, 1);
-                    draw_xp_caption_btn(surf, close_btn, true, close_hover, 2);
+                    // Glossy 21x21 Luna Minimize, Maximize/Restore, Close buttons
+                    let mouse_down = (self.prev_buttons & 1) != 0;
+                    let is_maximized = win.pre_snap_bounds.is_some();
+                    let max_kind = if is_maximized { 3 } else { 1 };
+                    let min_sp = self.assets.luna_cap_min.as_ref();
+                    let max_sp = if is_maximized {
+                        self.assets.luna_cap_restore.as_ref().or(self.assets.luna_cap_max.as_ref())
+                    } else {
+                        self.assets.luna_cap_max.as_ref()
+                    };
+                    let cls_sp = self.assets.luna_cap_close.as_ref();
+                    draw_xp_caption_btn(surf, min_btn, false, active, min_hover, min_hover && mouse_down, 0, min_sp);
+                    draw_xp_caption_btn(surf, max_btn, false, active, max_hover, max_hover && mouse_down, max_kind, max_sp);
+                    draw_xp_caption_btn(surf, close_btn, true, active, close_hover, close_hover && mouse_down, 2, cls_sp);
                 }
                 WindowsEdition::WinVista | WindowsEdition::Win7 => {
                     draw_drop_shadow(surf, b, 7.0, 16, if active { 125 } else { 70 });
@@ -5291,10 +5329,23 @@ impl NativeWinEngine {
                 self.draw_powershell_client(surf, win, client, active);
             }
             NativeAppKind::Notepad => {
+                let is_xp = self.edition == WindowsEdition::WinXp;
+                let mb_bg = if is_xp { Rgba8::new(236, 233, 216, 255) } else { Rgba8::new(245, 246, 247, 255) };
+                let mb_div = if is_xp { Rgba8::new(172, 168, 153, 255) } else { Rgba8::new(218, 220, 224, 255) };
+                let ui_f = edition_ui_regular(self.edition);
+                let ui_px = if is_xp { 11.0 } else { 12.0 };
+                let mono_f = edition_mono(self.edition);
                 surf.fill_rect(client, Rgba8::new(255, 255, 255, 255));
-                surf.fill_rect(DwmRect::new(client.x, client.y, client.w, 22), Rgba8::new(245, 246, 247, 255));
-                draw_text_ft(surf, client.x + 8, client.y + 4, FontStyle::UiRegular, 12.0, "File    Edit    Format    View    Help", Rgba8::new(24, 24, 24, 255), client.right() - 8);
-                surf.fill_rect(DwmRect::new(client.x, client.y + 22, client.w, 1), Rgba8::new(218, 220, 224, 255));
+                surf.fill_rect(DwmRect::new(client.x, client.y, client.w, 22), mb_bg);
+                draw_text_ft(surf, client.x + 8, client.y + 5, ui_f, ui_px, "File    Edit    Format    View    Help", Rgba8::new(16, 16, 16, 255), client.right() - 8);
+                surf.fill_rect(DwmRect::new(client.x, client.y + 22, client.w, 1), mb_div);
+                let text_right = if is_xp && client.w > 40 {
+                    let sb = DwmRect::new(client.right() - 17, client.y + 23, 17, (client.h - 23).max(34));
+                    draw_xp_luna_scrollbar_v(surf, sb, 0.0, 0.45);
+                    sb.x - 4
+                } else {
+                    client.right() - 8
+                };
                 let mut y = client.y + 30;
                 for (idx, line) in win.notepad_lines.iter().enumerate() {
                     if y + 16 > client.bottom() - 4 {
@@ -5305,7 +5356,7 @@ impl NativeWinEngine {
                     } else {
                         line.clone()
                     };
-                    draw_text_ft(surf, client.x + 10, y, FontStyle::Mono, 13.0, &shown, Rgba8::new(20, 20, 20, 255), client.right() - 8);
+                    draw_text_ft(surf, client.x + 10, y, mono_f, 13.0, &shown, Rgba8::new(20, 20, 20, 255), text_right);
                     y += 17;
                 }
             }
@@ -6190,6 +6241,9 @@ impl NativeWinEngine {
                 if is_default {
                     stroke_rect(surf, btn_r, Rgba8::new(0, 0, 0, 255));
                 }
+            } else if self.edition == WindowsEdition::WinXp {
+                draw_xp_luna_button(surf, btn_r, label, is_default, hover, reg_f, 11.0);
+                continue;
             } else if self.edition == WindowsEdition::Win11 {
                 let fill = if is_default {
                     if hover { Rgba8::new(0, 92, 174, 255) } else { WIN11_ACCENT_BLUE }
@@ -7432,58 +7486,78 @@ impl NativeWinEngine {
                     draw_text_ft(surf, right - 62, ty + tb_metrics.clock_time_y, xp_font, tb_metrics.clock_time_font_px, &clock_time, fg, right - 6);
                     return;
                 }
-                // 30px Glossy Luna Royal-Blue Taskbar with exact 2px #3168D5 / #4993E6 top bevel
-                let bar_stops = [
-                    (0.00, Rgba8::new(49, 104, 213, 255)),
-                    (0.10, Rgba8::new(73, 147, 230, 255)),
-                    (0.24, Rgba8::new(36, 93, 218, 255)),
-                    (0.86, Rgba8::new(31, 83, 200, 255)),
-                    (1.00, Rgba8::new(25, 65, 165, 255)),
-                ];
-                fill_rounded_multistop_vgrad_aa(surf, bar, 0.0, 0.0, 0.0, 0.0, &bar_stops);
-                surf.fill_rect(DwmRect::new(0, ty, self.width as i32, 1), tb_metrics.top_border.outer);
-                surf.fill_rect(DwmRect::new(0, ty + 1, self.width as i32, 1), tb_metrics.top_border.inner);
-
-                // Rounded pill-shaped glossy green Luna Start button (curved right edge)
-                let start_stops = if start_open {
-                    [
-                        (0.00, Rgba8::new(40, 118, 40, 255)),
-                        (0.15, Rgba8::new(58, 144, 56, 255)),
-                        (0.50, Rgba8::new(44, 126, 44, 255)),
-                        (0.90, Rgba8::new(32, 104, 32, 255)),
-                        (1.00, Rgba8::new(24, 86, 24, 255)),
-                    ]
-                } else if start_hover {
-                    [
-                        (0.00, Rgba8::new(118, 208, 102, 255)),
-                        (0.15, Rgba8::new(84, 186, 74, 255)),
-                        (0.50, Rgba8::new(66, 166, 62, 255)),
-                        (0.90, Rgba8::new(48, 138, 46, 255)),
-                        (1.00, Rgba8::new(36, 114, 36, 255)),
-                    ]
+                // 30px Glossy Luna Royal-Blue Taskbar:
+                // #3168D5 top hairline -> #4993E6 2px bright specular highlight -> #245EDC body -> #1E52B7 lower -> #1941A5 bottom edge
+                if let Some(sp) = self.assets.luna_taskbar_bg.as_ref() {
+                    blit_sprite_scaled(surf, sp, bar.x, bar.y, bar.w as u32, bar.h as u32);
                 } else {
-                    [
-                        (0.00, Rgba8::new(106, 194, 92, 255)),
-                        (0.14, Rgba8::new(72, 174, 64, 255)),
-                        (0.48, Rgba8::new(56, 154, 52, 255)),
-                        (0.88, Rgba8::new(42, 128, 40, 255)),
-                        (1.00, Rgba8::new(30, 104, 30, 255)),
-                    ]
-                };
-                fill_rounded_multistop_vgrad_aa(surf, start, 0.0, 13.0, 13.0, 0.0, &start_stops);
-                stroke_rounded_rect_aa(surf, start, 0.0, 13.0, 13.0, 0.0, Rgba8::new(24, 82, 24, 210));
-                draw_xp_waving_flag_aa(surf, start.x + 11, start.y + 6, 17);
-                draw_text_shadow_ft(
-                    surf,
-                    start.x + 33,
-                    start.y + 6,
-                    edition_ui_bold_italic(self.edition),
-                    15.5,
-                    "start",
-                    Rgba8::new(255, 255, 255, 255),
-                    Rgba8::new(16, 68, 16, 175),
-                    start.right() - 6,
-                );
+                    let bar_stops = [
+                        (0.00, Rgba8::new(49, 104, 213, 255)),  // #3168D5
+                        (0.10, Rgba8::new(73, 147, 230, 255)),  // #4993E6
+                        (0.22, Rgba8::new(36, 94, 220, 255)),   // #245EDC
+                        (0.84, Rgba8::new(30, 82, 183, 255)),   // #1E52B7
+                        (1.00, Rgba8::new(25, 65, 165, 255)),   // #1941A5
+                    ];
+                    fill_rounded_multistop_vgrad_aa(surf, bar, 0.0, 0.0, 0.0, 0.0, &bar_stops);
+                    surf.fill_rect(DwmRect::new(0, ty, self.width as i32, 1), Rgba8::new(49, 104, 213, 255));
+                    surf.fill_rect(DwmRect::new(0, ty + 1, self.width as i32, 2), Rgba8::new(73, 147, 230, 255));
+                }
+
+                // Iconic Green Rounded-Right Start Button (98x30, 10px radius on right side only, flush left)
+                let start_pressed = start_open || (start_hover && (self.prev_buttons & 1) != 0);
+                if let Some(sp) = self.assets.luna_start_btn.as_ref() {
+                    let frame = if start_pressed { 2 } else if start_hover { 1 } else { 0 };
+                    blit_sprite_strip_frame(surf, sp, frame, 5, start);
+                } else {
+                    let start_stops = if start_pressed {
+                        [
+                            (0.00, Rgba8::new(28, 107, 28, 255)),  // #1C6B1C
+                            (0.14, Rgba8::new(36, 122, 36, 255)),
+                            (0.45, Rgba8::new(32, 114, 32, 255)),
+                            (0.85, Rgba8::new(26, 98, 26, 255)),
+                            (1.00, Rgba8::new(22, 84, 22, 255)),
+                        ]
+                    } else if start_hover {
+                        [
+                            (0.00, Rgba8::new(88, 198, 88, 255)),
+                            (0.12, Rgba8::new(116, 220, 116, 255)),
+                            (0.28, Rgba8::new(77, 184, 77, 255)),  // #4DB84D
+                            (0.80, Rgba8::new(54, 158, 54, 255)),
+                            (1.00, Rgba8::new(40, 133, 40, 255)),
+                        ]
+                    } else {
+                        [
+                            (0.00, Rgba8::new(61, 157, 61, 255)),  // #3D9D3D
+                            (0.12, Rgba8::new(91, 185, 91, 255)),  // #5BB95B top specular
+                            (0.30, Rgba8::new(56, 149, 56, 255)),  // #389538
+                            (0.78, Rgba8::new(41, 130, 41, 255)),  // #298229
+                            (1.00, Rgba8::new(31, 117, 31, 255)),  // #1F751F bottom
+                        ]
+                    };
+                    fill_rounded_multistop_vgrad_aa(surf, start, 0.0, 10.0, 10.0, 0.0, &start_stops);
+                    if !start_pressed {
+                        // Subtle upper dome specular highlight + inner bright edge
+                        let sheen = DwmRect::new(start.x, start.y + 1, start.w - 4, 4);
+                        fill_rounded_rect_aa(surf, sheen, 0.0, 6.0, 0.0, 0.0, Rgba8::new(186, 242, 186, 72));
+                    } else {
+                        // Sunken top inner shadow when pressed/open
+                        surf.fill_rect(DwmRect::new(start.x, start.y + 1, start.w - 8, 2), Rgba8::new(14, 58, 14, 150));
+                    }
+                    stroke_rounded_rect_aa(surf, start, 0.0, 10.0, 10.0, 0.0, Rgba8::new(22, 86, 22, 230));
+                    let ofs = if start_pressed { 1 } else { 0 };
+                    draw_xp_waving_flag_aa(surf, start.x + 10 + ofs, start.y + 6 + ofs, 17);
+                    draw_text_shadow_ft(
+                        surf,
+                        start.x + 32 + ofs,
+                        start.y + 6 + ofs,
+                        edition_ui_bold_italic(self.edition),
+                        15.5,
+                        "start",
+                        Rgba8::new(255, 255, 255, 255),
+                        Rgba8::new(18, 74, 18, 220),
+                        start.right() - 6,
+                    );
+                }
 
                 // Quick Launch icons (16x16: Explorer, real IE6, Cmd)
                 for (item, rect) in self.pinned_taskbar_rects() {
@@ -7498,56 +7572,82 @@ impl NativeWinEngine {
                 surf.fill_rect(DwmRect::new(start.right() + 90, ty + 5, 1, th - 10), Rgba8::new(16, 56, 148, 220));
                 surf.fill_rect(DwmRect::new(start.right() + 91, ty + 5, 1, th - 10), Rgba8::new(82, 148, 248, 180));
 
-                // Open window Luna buttons (Tahoma 11px)
+                // Open window Luna buttons (rounded 3px tabs: #3C81F3 normal, #1E52B7 sunken active, #5395FF hover)
                 let xp_font = edition_ui_regular(self.edition);
                 for (win_id, rect) in self.taskbar_window_rects() {
                     let Some(win) = self.windows.iter().find(|w| w.id == win_id) else {
                         continue;
                     };
                     let active = Some(win_id) == self.focused_win && !win.minimized;
+                    let hover = rect.contains(self.mouse_x, self.mouse_y);
                     let stops = if active {
                         [
-                            (0.00, Rgba8::new(22, 68, 164, 255)),
-                            (0.18, Rgba8::new(28, 82, 186, 255)),
-                            (0.85, Rgba8::new(34, 92, 198, 255)),
-                            (1.00, Rgba8::new(26, 76, 174, 255)),
-                            (1.00, Rgba8::new(26, 76, 174, 255)),
+                            (0.00, Rgba8::new(22, 62, 148, 255)),
+                            (0.18, Rgba8::new(30, 82, 183, 255)),  // #1E52B7 sunken active
+                            (0.82, Rgba8::new(34, 90, 196, 255)),
+                            (1.00, Rgba8::new(26, 74, 170, 255)),
+                            (1.00, Rgba8::new(26, 74, 170, 255)),
+                        ]
+                    } else if hover {
+                        [
+                            (0.00, Rgba8::new(118, 178, 255, 255)),
+                            (0.16, Rgba8::new(83, 149, 255, 255)), // #5395FF hover
+                            (0.82, Rgba8::new(66, 134, 248, 255)),
+                            (1.00, Rgba8::new(48, 114, 232, 255)),
+                            (1.00, Rgba8::new(48, 114, 232, 255)),
                         ]
                     } else {
                         [
-                            (0.00, Rgba8::new(92, 158, 252, 255)),
-                            (0.18, Rgba8::new(62, 130, 244, 255)),
-                            (0.85, Rgba8::new(50, 114, 232, 255)),
+                            (0.00, Rgba8::new(92, 154, 250, 255)),
+                            (0.16, Rgba8::new(60, 129, 243, 255)), // #3C81F3 normal
+                            (0.84, Rgba8::new(48, 114, 232, 255)),
                             (1.00, Rgba8::new(36, 94, 210, 255)),
                             (1.00, Rgba8::new(36, 94, 210, 255)),
                         ]
                     };
                     fill_rounded_multistop_vgrad_aa(surf, rect, 3.0, 3.0, 3.0, 3.0, &stops);
+                    if active {
+                        // Sunken dark top/left bevel on active taskbar tab
+                        surf.fill_rect(DwmRect::new(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), 1), Rgba8::new(14, 44, 112, 220));
+                        surf.fill_rect(DwmRect::new(rect.x + 1, rect.y + 2, 1, (rect.h - 4).max(0)), Rgba8::new(14, 44, 112, 200));
+                    } else {
+                        // Crisp glossy top inner highlight on inactive/hover tab
+                        surf.fill_rect(DwmRect::new(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), 1), Rgba8::new(168, 208, 255, 160));
+                    }
                     stroke_rounded_rect_aa(
                         surf,
                         rect,
                         3.0, 3.0, 3.0, 3.0,
-                        if active { Rgba8::new(14, 48, 126, 255) } else { Rgba8::new(26, 78, 184, 255) },
+                        if active { Rgba8::new(14, 46, 120, 255) } else { Rgba8::new(26, 78, 184, 255) },
                     );
+                    let ofs = if active { 1 } else { 0 };
                     if let Some(sp) = self.sprite_for_app(win.app) {
-                        blit_sprite_scaled(surf, sp, rect.x + 6, rect.y + 4, 16, 16);
+                        blit_sprite_scaled(surf, sp, rect.x + 6 + ofs, rect.y + 4 + ofs, 16, 16);
                     }
-                    draw_text_ft(surf, rect.x + 26, rect.y + 6, xp_font, 11.0, &win.title, Rgba8::new(255, 255, 255, 255), rect.right() - 6);
+                    draw_text_ft(surf, rect.x + 26 + ofs, rect.y + 6 + ofs, xp_font, 11.0, &win.title, Rgba8::new(255, 255, 255, 255), rect.right() - 6);
                 }
 
-                // Right-side light-blue Luna notification tray (real netshell + sndvol32 icons, NO green Tango shield!)
+                // Right-side light-blue System Tray Well (#0F8FEF -> #1290E9)
+                // Exact #095BC9 left dark divider + #38B0FF inner highlight + #16A3FF top specular + white Tahoma clock
                 let tray_w = 112;
                 let tray_x = self.width as i32 - tray_w;
-                let tray_stops = [
-                    (0.00, Rgba8::new(22, 164, 244, 255)),
-                    (0.14, Rgba8::new(18, 152, 238, 255)),
-                    (0.86, Rgba8::new(14, 130, 224, 255)),
-                    (1.00, Rgba8::new(12, 106, 198, 255)),
-                    (1.00, Rgba8::new(12, 106, 198, 255)),
-                ];
-                fill_rounded_multistop_vgrad_aa(surf, DwmRect::new(tray_x, ty, tray_w, th), 0.0, 0.0, 0.0, 0.0, &tray_stops);
-                surf.fill_rect(DwmRect::new(tray_x, ty, 1, th), Rgba8::new(10, 74, 152, 255));
-                surf.fill_rect(DwmRect::new(tray_x + 1, ty, 1, th), Rgba8::new(66, 194, 255, 220));
+                let tray_r = DwmRect::new(tray_x, ty, tray_w, th);
+                if let Some(sp) = self.assets.luna_taskbar_tray.as_ref() {
+                    blit_sprite_scaled(surf, sp, tray_r.x, tray_r.y, tray_r.w as u32, tray_r.h as u32);
+                } else {
+                    let tray_stops = [
+                        (0.00, Rgba8::new(22, 163, 255, 255)),  // #16A3FF top specular
+                        (0.14, Rgba8::new(15, 143, 239, 255)),  // #0F8FEF
+                        (0.55, Rgba8::new(18, 144, 233, 255)),  // #1290E9
+                        (0.88, Rgba8::new(14, 128, 220, 255)),
+                        (1.00, Rgba8::new(11, 108, 196, 255)),
+                    ];
+                    fill_rounded_multistop_vgrad_aa(surf, tray_r, 0.0, 0.0, 0.0, 0.0, &tray_stops);
+                    surf.fill_rect(DwmRect::new(tray_x, ty, tray_w, 1), Rgba8::new(9, 91, 201, 255));
+                    surf.fill_rect(DwmRect::new(tray_x + 1, ty + 1, tray_w - 1, 2), Rgba8::new(22, 163, 255, 255));
+                    surf.fill_rect(DwmRect::new(tray_x, ty, 1, th), Rgba8::new(9, 91, 201, 255));     // #095BC9 left dark divider
+                    surf.fill_rect(DwmRect::new(tray_x + 1, ty + 1, 1, th - 1), Rgba8::new(56, 176, 255, 255)); // #38B0FF inner highlight
+                }
                 if let Some(sp) = self.assets.tray_wifi.as_ref() {
                     blit_sprite_scaled(surf, sp, tray_x + 10, ty + 7, 16, 16);
                 }
@@ -7731,6 +7831,9 @@ impl NativeWinEngine {
         surf.fill_rect(client, Rgba8::new(255, 255, 255, 255));
 
         // 1. Menubar: File  Edit  View  Favorites  Tools  Help (24px)
+        let xp_reg = edition_ui_regular(self.edition);
+        let xp_bold = edition_ui_bold(self.edition);
+        let xp_px = edition_ui_px(self.edition);
         let mb = DwmRect::new(client.x, client.y, client.w, 24);
         surf.fill_rect(mb, chrome_bg);
         let active_menu_idx = self.popup_menu.as_ref().and_then(|m| {
@@ -7740,12 +7843,14 @@ impl NativeWinEngine {
             let hover = r.contains(self.mouse_x, self.mouse_y) || active_menu_idx == Some(idx);
             if hover {
                 surf.fill_rect(*r, Rgba8::new(49, 106, 197, 255));
-                draw_text_ft(surf, r.x + 8, r.y + 4, FontStyle::UiRegular, 12.0, label, Rgba8::new(255, 255, 255, 255), r.right() - 2);
+                draw_text_ft(surf, r.x + 8, r.y + 5, xp_reg, xp_px, label, Rgba8::new(255, 255, 255, 255), r.right() - 2);
             } else {
-                draw_text_ft(surf, r.x + 8, r.y + 4, FontStyle::UiRegular, 12.0, label, Rgba8::new(16, 16, 16, 255), r.right() - 2);
+                draw_text_ft(surf, r.x + 8, r.y + 5, xp_reg, xp_px, label, Rgba8::new(16, 16, 16, 255), r.right() - 2);
             }
         }
-        // Windows flag emblem on right of menubar
+        // Etched vertical divider + Windows flag emblem on right of menubar
+        surf.fill_rect(DwmRect::new(client.right() - 38, client.y + 1, 1, 22), divider_col);
+        surf.fill_rect(DwmRect::new(client.right() - 37, client.y + 1, 1, 22), Rgba8::new(255, 255, 255, 255));
         let flag_box = DwmRect::new(client.right() - 36, client.y + 1, 35, 22);
         surf.fill_rect(flag_box, Rgba8::new(255, 255, 255, 255));
         draw_xp_waving_flag_aa(surf, flag_box.x + 10, flag_box.y + 4, 14);
@@ -7754,7 +7859,8 @@ impl NativeWinEngine {
         // 2. Standard Buttons toolbar (34px): Back | Forward | Up | Search | Folders | Views
         let tb = DwmRect::new(client.x, client.y + 24, client.w, 34);
         if is_xp {
-            fill_vgradient(surf, tb, Rgba8::new(248, 246, 238, 255), Rgba8::new(232, 228, 212, 255));
+            fill_vgradient(surf, tb, Rgba8::new(247, 245, 236, 255), Rgba8::new(236, 233, 216, 255));
+            surf.fill_rect(DwmRect::new(client.x, client.y + 24, client.w, 1), Rgba8::new(255, 255, 255, 255));
         } else {
             surf.fill_rect(tb, chrome_bg);
         }
@@ -7766,38 +7872,54 @@ impl NativeWinEngine {
         let folders_r = DwmRect::new(client.x + 216, tb_y, 72, 28);
         let views_r = DwmRect::new(client.x + 296, tb_y, 56, 28);
 
-        // Back button with green XP circle + crisp vector arrow (zero ASCII '<')
-        let xp_reg = edition_ui_regular(self.edition);
-        let xp_bold = edition_ui_bold(self.edition);
-        let xp_px = edition_ui_px(self.edition);
+        // Back button with glossy green XP circle + crisp vector arrow
         if back_r.contains(self.mouse_x, self.mouse_y) {
-            fill_rounded_rect_aa(surf, back_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(255, 255, 255, 180));
-            stroke_rounded_rect_aa(surf, back_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(160, 178, 206, 255));
+            fill_rounded_rect_aa(surf, back_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(250, 248, 240, 255));
+            stroke_rounded_rect_aa(surf, back_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(206, 206, 195, 255));
         }
-        let back_col = if exp.can_go_back() { Rgba8::new(56, 168, 56, 255) } else { Rgba8::new(164, 176, 164, 255) };
         let back_circ = DwmRect::new(back_r.x + 4, back_r.y + 4, 20, 20);
-        fill_rounded_rect_aa(surf, back_circ, 10.0, 10.0, 10.0, 10.0, back_col);
+        if exp.can_go_back() {
+            let g_stops = [
+                (0.00, Rgba8::new(114, 210, 102, 255)),
+                (0.45, Rgba8::new(56, 168, 56, 255)),
+                (1.00, Rgba8::new(34, 126, 34, 255)),
+            ];
+            fill_rounded_multistop_vgrad_aa(surf, back_circ, 10.0, 10.0, 10.0, 10.0, &g_stops);
+            stroke_rounded_rect_aa(surf, back_circ, 10.0, 10.0, 10.0, 10.0, Rgba8::new(28, 102, 28, 220));
+        } else {
+            fill_rounded_rect_aa(surf, back_circ, 10.0, 10.0, 10.0, 10.0, Rgba8::new(164, 176, 164, 255));
+        }
         draw_ui_glyph_centered(surf, UiGlyph::BackArrow, back_circ, 13, 1.8, Rgba8::new(255, 255, 255, 255));
         let back_txt = if exp.can_go_back() { Rgba8::new(16, 16, 16, 255) } else { Rgba8::new(128, 128, 128, 255) };
         draw_text_ft(surf, back_r.x + 28, back_r.y + 8, xp_reg, xp_px, "Back", back_txt, back_r.right());
 
-        // Forward button + crisp vector arrow (zero ASCII '>')
-        let fwd_col = if exp.can_go_forward() { Rgba8::new(56, 168, 56, 255) } else { Rgba8::new(164, 176, 164, 255) };
+        // Forward button + crisp vector arrow
         let fwd_circ = DwmRect::new(fwd_r.x + 4, fwd_r.y + 4, 20, 20);
-        fill_rounded_rect_aa(surf, fwd_circ, 10.0, 10.0, 10.0, 10.0, fwd_col);
+        if exp.can_go_forward() {
+            let g_stops = [
+                (0.00, Rgba8::new(114, 210, 102, 255)),
+                (0.45, Rgba8::new(56, 168, 56, 255)),
+                (1.00, Rgba8::new(34, 126, 34, 255)),
+            ];
+            fill_rounded_multistop_vgrad_aa(surf, fwd_circ, 10.0, 10.0, 10.0, 10.0, &g_stops);
+            stroke_rounded_rect_aa(surf, fwd_circ, 10.0, 10.0, 10.0, 10.0, Rgba8::new(28, 102, 28, 220));
+        } else {
+            fill_rounded_rect_aa(surf, fwd_circ, 10.0, 10.0, 10.0, 10.0, Rgba8::new(164, 176, 164, 255));
+        }
         draw_ui_glyph_centered(surf, UiGlyph::ForwardArrow, fwd_circ, 13, 1.8, Rgba8::new(255, 255, 255, 255));
 
         // Up button
         if up_r.contains(self.mouse_x, self.mouse_y) {
-            fill_rounded_rect_aa(surf, up_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(255, 255, 255, 180));
-            stroke_rounded_rect_aa(surf, up_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(160, 178, 206, 255));
+            fill_rounded_rect_aa(surf, up_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(250, 248, 240, 255));
+            stroke_rounded_rect_aa(surf, up_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(206, 206, 195, 255));
         }
         if let Some(sp) = self.assets.icon_folder.as_ref() {
             blit_sprite_scaled(surf, sp, up_r.x + 6, up_r.y + 6, 16, 16);
         }
 
-        // Separator
+        // Etched toolbar separator
         surf.fill_rect(DwmRect::new(client.x + 139, tb_y + 3, 1, 22), divider_col);
+        surf.fill_rect(DwmRect::new(client.x + 140, tb_y + 3, 1, 22), Rgba8::new(255, 255, 255, 255));
 
         // Search, Folders, Views buttons
         for (btn_r, label, pressed, icon_opt, is_search) in [
@@ -7806,11 +7928,11 @@ impl NativeWinEngine {
             (views_r, "Views", false, None, false),
         ] {
             if pressed {
-                fill_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(212, 224, 244, 255));
-                stroke_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(49, 106, 197, 255));
+                fill_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(225, 224, 212, 255));
+                stroke_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(156, 154, 140, 255));
             } else if btn_r.contains(self.mouse_x, self.mouse_y) {
-                fill_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(255, 255, 255, 180));
-                stroke_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(160, 178, 206, 255));
+                fill_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(250, 248, 240, 255));
+                stroke_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(206, 206, 195, 255));
             }
             let text_x = if is_search {
                 draw_ui_glyph_centered(
@@ -7835,30 +7957,39 @@ impl NativeWinEngine {
         // 3. Address bar (28px): Address [icon path    v] [Go]
         let ab = DwmRect::new(client.x, client.y + 58, client.w, 28);
         surf.fill_rect(ab, chrome_bg);
-        draw_text_ft(surf, client.x + 8, ab.y + 7, FontStyle::UiRegular, 11.5, "Address", Rgba8::new(92, 92, 92, 255), client.x + 60);
-        let addr_box = DwmRect::new(client.x + 60, ab.y + 3, (client.w - 114).max(80), 22);
+        surf.fill_rect(DwmRect::new(client.x, client.y + 58, client.w, 1), Rgba8::new(255, 255, 255, 255));
+        draw_text_ft(surf, client.x + 8, ab.y + 7, xp_reg, xp_px, "Address", Rgba8::new(100, 100, 92, 255), client.x + 58);
+        let addr_box = DwmRect::new(client.x + 60, ab.y + 3, (client.w - 118).max(80), 22);
         surf.fill_rect(addr_box, Rgba8::new(255, 255, 255, 255));
         stroke_rect(surf, addr_box, Rgba8::new(127, 157, 185, 255));
         if let Some(sp) = self.explorer_location_icon(exp.location) {
             blit_sprite_scaled(surf, sp, addr_box.x + 4, addr_box.y + 3, 16, 16);
         }
         let addr_str = exp.location.address_path(self.edition, user);
-        draw_text_ft(surf, addr_box.x + 24, addr_box.y + 4, FontStyle::UiRegular, 12.0, &addr_str, Rgba8::new(16, 16, 16, 255), addr_box.right() - 20);
-        // Dropdown arrow in address box (Marlett / SDF chevron, zero ASCII 'v')
-        let dd = DwmRect::new(addr_box.right() - 18, addr_box.y + 1, 17, 20);
-        surf.fill_rect(dd, Rgba8::new(198, 214, 242, 255));
+        draw_text_ft(surf, addr_box.x + 24, addr_box.y + 5, xp_reg, xp_px, &addr_str, Rgba8::new(16, 16, 16, 255), addr_box.right() - 20);
+        // Glossy XP Luna combobox dropdown button
+        let dd = DwmRect::new(addr_box.right() - 18, addr_box.y + 2, 16, 18);
+        fill_vgradient(surf, dd, Rgba8::new(212, 228, 252, 255), Rgba8::new(164, 194, 240, 255));
+        stroke_rect(surf, dd, Rgba8::new(127, 157, 185, 255));
         draw_icon_glyph_ft_or_sdf(surf, FontStyle::Marlett, 0x36, UiGlyph::ChevronDown, dd, 11.0, 1.5, Rgba8::new(42, 68, 120, 255));
-        // Go button
-        let go_r = DwmRect::new(addr_box.right() + 4, ab.y + 3, 44, 22);
-        fill_rounded_rect_aa(surf, go_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(62, 168, 56, 255));
-        draw_text_ft(surf, go_r.x + 12, go_r.y + 5, xp_bold, xp_px, "Go", Rgba8::new(255, 255, 255, 255), go_r.right());
+        // Glossy green Go button with white right arrow + Go text
+        let go_r = DwmRect::new(addr_box.right() + 5, ab.y + 3, 46, 22);
+        let go_stops = [
+            (0.00, Rgba8::new(108, 202, 98, 255)),
+            (0.45, Rgba8::new(56, 168, 56, 255)),
+            (1.00, Rgba8::new(34, 126, 34, 255)),
+        ];
+        fill_rounded_multistop_vgrad_aa(surf, go_r, 3.0, 3.0, 3.0, 3.0, &go_stops);
+        stroke_rounded_rect_aa(surf, go_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(28, 102, 28, 220));
+        draw_ui_glyph_centered(surf, UiGlyph::ForwardArrow, DwmRect::new(go_r.x + 3, go_r.y + 4, 14, 14), 10, 1.6, Rgba8::new(255, 255, 255, 255));
+        draw_text_ft(surf, go_r.x + 20, go_r.y + 5, xp_bold, xp_px, "Go", Rgba8::new(255, 255, 255, 255), go_r.right() - 2);
         surf.fill_rect(DwmRect::new(client.x, client.y + 85, client.w, 1), divider_col);
 
-        // 4. Body: XP Blue Common Tasks left pane OR Folders tree + Content
+        // 4. Body: XP Blue Common Tasks left pane (185px) OR Folders tree + Content
         let body_top = client.y + 86;
         let status_h = 22;
         let body_h = (client.bottom() - status_h - body_top).max(40);
-        let left_w = 186;
+        let left_w = 185;
         let left_pane = DwmRect::new(client.x, body_top, left_w, body_h);
         if is_xp && !exp.show_folders_pane {
             self.draw_xp_common_tasks_pane(surf, left_pane, exp, user);
@@ -7874,85 +8005,99 @@ impl NativeWinEngine {
         let sb = DwmRect::new(client.x, client.bottom() - status_h, client.w, status_h);
         surf.fill_rect(sb, chrome_bg);
         surf.fill_rect(DwmRect::new(sb.x, sb.y, sb.w, 1), divider_col);
+        surf.fill_rect(DwmRect::new(sb.x, sb.y + 1, sb.w, 1), Rgba8::new(255, 255, 255, 255));
         let count_str = format!("{} objects", entries.len());
-        draw_text_ft(surf, sb.x + 8, sb.y + 4, FontStyle::UiRegular, 11.5, &count_str, Rgba8::new(24, 24, 24, 255), sb.x + 180);
+        draw_text_ft(surf, sb.x + 8, sb.y + 5, xp_reg, xp_px, &count_str, Rgba8::new(24, 24, 24, 255), sb.x + 180);
         surf.fill_rect(DwmRect::new(sb.right() - 150, sb.y + 3, 1, sb.h - 6), divider_col);
+        surf.fill_rect(DwmRect::new(sb.right() - 149, sb.y + 3, 1, sb.h - 6), Rgba8::new(255, 255, 255, 255));
         if let Some(sp) = self.explorer_location_icon(exp.location) {
             blit_sprite_scaled(surf, sp, sb.right() - 142, sb.y + 3, 15, 15);
         }
         let loc_title = exp.location.display_title(self.edition, user);
-        draw_text_ft(surf, sb.right() - 122, sb.y + 4, FontStyle::UiRegular, 11.5, &loc_title, Rgba8::new(24, 24, 24, 255), sb.right() - 6);
+        draw_text_ft(surf, sb.right() - 122, sb.y + 5, xp_reg, xp_px, &loc_title, Rgba8::new(24, 24, 24, 255), sb.right() - 6);
     }
 
     fn draw_xp_common_tasks_pane(&self, surf: &mut Surface, pane: DwmRect, exp: &ExplorerState, user: &str) {
+        // Iconic XP Common Tasks Blue Left Pane (#7BA2E7 -> #6375D6 vertical gradient)
         fill_vgradient(surf, pane, Rgba8::new(123, 162, 231, 255), Rgba8::new(99, 117, 214, 255));
         let card_x = pane.x + 10;
         let card_w = (pane.w - 20).max(80);
         let xp_reg = edition_ui_regular(self.edition);
         let xp_bold = edition_ui_bold(self.edition);
 
+        let draw_card_shell = |surf: &mut Surface, rect: DwmRect, title: &str| {
+            // Card body (#D6DFF7) with crisp 1px white border
+            fill_rounded_rect_aa(surf, rect, 4.0, 4.0, 0.0, 0.0, Rgba8::new(214, 223, 247, 255));
+            // Rounded-top collapsible header (#FFFFFF -> #C6D3F7)
+            let hdr = DwmRect::new(rect.x, rect.y, rect.w, 23);
+            fill_rounded_hgrad_aa(surf, hdr, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 255), Rgba8::new(198, 211, 247, 255));
+            stroke_rounded_rect_aa(surf, rect, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 240));
+            draw_text_ft(surf, rect.x + 10, rect.y + 6, xp_bold, 11.0, title, Rgba8::new(33, 93, 198, 255), rect.right() - 26);
+            // Authentic XP circular collapse chevron button on top-right of card header
+            let chev_c = DwmRect::new(rect.right() - 21, rect.y + 4, 15, 15);
+            fill_rounded_rect_aa(surf, chev_c, 7.5, 7.5, 7.5, 7.5, Rgba8::new(255, 255, 255, 235));
+            stroke_rounded_rect_aa(surf, chev_c, 7.5, 7.5, 7.5, 7.5, Rgba8::new(168, 188, 232, 255));
+            draw_ui_glyph_centered(surf, UiGlyph::ChevronUp, chev_c, 8, 1.4, Rgba8::new(33, 93, 198, 255));
+        };
+
         if exp.location == ExplorerLocation::ControlPanel {
-            // Exact captured XP Control Panel left task pane: "Control Panel" + "See Also"
             let c1 = DwmRect::new(card_x, pane.y + 10, card_w, 60);
-            fill_rounded_rect_aa(surf, c1, 4.0, 4.0, 0.0, 0.0, Rgba8::new(214, 223, 247, 255));
-            stroke_rounded_rect_aa(surf, c1, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 230));
-            fill_hgradient(surf, DwmRect::new(c1.x, c1.y, c1.w, 22), Rgba8::new(255, 255, 255, 255), Rgba8::new(198, 211, 247, 255));
-            draw_text_ft(surf, c1.x + 10, c1.y + 5, xp_bold, 11.0, "Control Panel", Rgba8::new(33, 93, 198, 255), c1.right() - 6);
-            draw_text_ft(surf, c1.x + 10, c1.y + 30, xp_reg, 11.0, "Switch to Category View", Rgba8::new(33, 93, 198, 255), c1.right() - 6);
+            draw_card_shell(surf, c1, "Control Panel");
+            draw_text_ft(surf, c1.x + 10, c1.y + 31, xp_reg, 10.5, "Switch to Category View", Rgba8::new(33, 93, 198, 255), c1.right() - 6);
 
             let c2 = DwmRect::new(card_x, pane.y + 82, card_w, 82);
-            fill_rounded_rect_aa(surf, c2, 4.0, 4.0, 0.0, 0.0, Rgba8::new(214, 223, 247, 255));
-            stroke_rounded_rect_aa(surf, c2, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 230));
-            fill_hgradient(surf, DwmRect::new(c2.x, c2.y, c2.w, 22), Rgba8::new(255, 255, 255, 255), Rgba8::new(198, 211, 247, 255));
-            draw_text_ft(surf, c2.x + 10, c2.y + 5, xp_bold, 11.0, "See Also", Rgba8::new(33, 93, 198, 255), c2.right() - 6);
-            draw_text_ft(surf, c2.x + 10, c2.y + 30, xp_reg, 11.0, "Windows Update", Rgba8::new(33, 93, 198, 255), c2.right() - 6);
-            draw_text_ft(surf, c2.x + 10, c2.y + 52, xp_reg, 11.0, "Help and Support", Rgba8::new(33, 93, 198, 255), c2.right() - 6);
+            draw_card_shell(surf, c2, "See Also");
+            draw_text_ft(surf, c2.x + 10, c2.y + 31, xp_reg, 10.5, "Windows Update", Rgba8::new(33, 93, 198, 255), c2.right() - 6);
+            draw_text_ft(surf, c2.x + 10, c2.y + 52, xp_reg, 10.5, "Help and Support", Rgba8::new(33, 93, 198, 255), c2.right() - 6);
             return;
         }
 
         // Card 1: System Tasks
         let c1 = DwmRect::new(card_x, pane.y + 10, card_w, 98);
-        fill_rounded_rect_aa(surf, c1, 4.0, 4.0, 0.0, 0.0, Rgba8::new(214, 223, 247, 255));
-        stroke_rounded_rect_aa(surf, c1, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 230));
-        fill_hgradient(surf, DwmRect::new(c1.x, c1.y, c1.w, 22), Rgba8::new(255, 255, 255, 255), Rgba8::new(198, 211, 247, 255));
-        draw_text_ft(surf, c1.x + 10, c1.y + 4, FontStyle::UiBold, 11.5, "System Tasks", Rgba8::new(33, 93, 198, 255), c1.right() - 6);
-        let sys_links = [
-            "View system information",
-            "Add or remove programs",
-            "Change a setting",
+        draw_card_shell(surf, c1, "System Tasks");
+        let sys_links: [(&str, Option<&RgbaSprite>); 3] = [
+            ("View system information", self.assets.icon_computer.as_ref()),
+            ("Add or remove programs", self.assets.icon_control_panel.as_ref()),
+            ("Change a setting", self.assets.icon_control_panel.as_ref()),
         ];
-        for (i, txt) in sys_links.iter().enumerate() {
-            let ly = c1.y + 28 + (i as i32) * 21;
-            draw_text_ft(surf, c1.x + 10, ly, FontStyle::UiRegular, 11.0, txt, Rgba8::new(33, 93, 198, 255), c1.right() - 6);
+        for (i, (txt, sp)) in sys_links.iter().enumerate() {
+            let ly = c1.y + 29 + (i as i32) * 21;
+            let row_r = DwmRect::new(c1.x + 6, ly - 1, c1.w - 12, 18);
+            let hover = row_r.contains(self.mouse_x, self.mouse_y);
+            if let Some(sp) = sp {
+                blit_sprite_scaled(surf, sp, c1.x + 8, ly, 14, 14);
+            }
+            let fg = if hover { Rgba8::new(66, 142, 255, 255) } else { Rgba8::new(33, 93, 198, 255) };
+            draw_text_ft(surf, c1.x + 26, ly + 1, xp_reg, 10.5, txt, fg, c1.right() - 6);
         }
 
         // Card 2: Other Places
-        let c2 = DwmRect::new(card_x, pane.y + 118, card_w, 116);
-        fill_rounded_rect_aa(surf, c2, 4.0, 4.0, 0.0, 0.0, Rgba8::new(214, 223, 247, 255));
-        stroke_rounded_rect_aa(surf, c2, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 230));
-        fill_hgradient(surf, DwmRect::new(c2.x, c2.y, c2.w, 22), Rgba8::new(255, 255, 255, 255), Rgba8::new(198, 211, 247, 255));
-        draw_text_ft(surf, c2.x + 10, c2.y + 4, FontStyle::UiBold, 11.5, "Other Places", Rgba8::new(33, 93, 198, 255), c2.right() - 6);
-        let places = [
-            "My Network Places",
-            "My Documents",
-            "Shared Documents",
-            "Control Panel",
+        let c2 = DwmRect::new(card_x, pane.y + 118, card_w, 118);
+        draw_card_shell(surf, c2, "Other Places");
+        let places: [(&str, Option<&RgbaSprite>); 4] = [
+            ("My Network Places", self.assets.icon_network.as_ref()),
+            ("My Documents", self.assets.icon_user_folder.as_ref().or(self.assets.icon_folder.as_ref())),
+            ("Shared Documents", self.assets.icon_folder.as_ref()),
+            ("Control Panel", self.assets.icon_control_panel.as_ref()),
         ];
-        for (i, txt) in places.iter().enumerate() {
-            let ly = c2.y + 28 + (i as i32) * 21;
-            draw_text_ft(surf, c2.x + 10, ly, FontStyle::UiRegular, 11.0, txt, Rgba8::new(33, 93, 198, 255), c2.right() - 6);
+        for (i, (txt, sp)) in places.iter().enumerate() {
+            let ly = c2.y + 29 + (i as i32) * 21;
+            let row_r = DwmRect::new(c2.x + 6, ly - 1, c2.w - 12, 18);
+            let hover = row_r.contains(self.mouse_x, self.mouse_y);
+            if let Some(sp) = sp {
+                blit_sprite_scaled(surf, sp, c2.x + 8, ly, 14, 14);
+            }
+            let fg = if hover { Rgba8::new(66, 142, 255, 255) } else { Rgba8::new(33, 93, 198, 255) };
+            draw_text_ft(surf, c2.x + 26, ly + 1, xp_reg, 10.5, txt, fg, c2.right() - 6);
         }
 
         // Card 3: Details
-        let c3 = DwmRect::new(card_x, pane.y + 244, card_w, 72);
+        let c3 = DwmRect::new(card_x, pane.y + 246, card_w, 72);
         if c3.bottom() <= pane.bottom() - 4 {
-            fill_rounded_rect_aa(surf, c3, 4.0, 4.0, 0.0, 0.0, Rgba8::new(214, 223, 247, 255));
-            stroke_rounded_rect_aa(surf, c3, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 230));
-            fill_hgradient(surf, DwmRect::new(c3.x, c3.y, c3.w, 22), Rgba8::new(255, 255, 255, 255), Rgba8::new(198, 211, 247, 255));
-            draw_text_ft(surf, c3.x + 10, c3.y + 4, FontStyle::UiBold, 11.5, "Details", Rgba8::new(33, 93, 198, 255), c3.right() - 6);
+            draw_card_shell(surf, c3, "Details");
             let loc_title = exp.location.display_title(self.edition, user);
-            draw_text_ft(surf, c3.x + 10, c3.y + 28, FontStyle::UiBold, 11.0, &loc_title, Rgba8::new(16, 36, 78, 255), c3.right() - 6);
-            draw_text_ft(surf, c3.x + 10, c3.y + 46, FontStyle::UiRegular, 10.5, "System Folder", Rgba8::new(48, 68, 108, 255), c3.right() - 6);
+            draw_text_ft(surf, c3.x + 10, c3.y + 30, xp_bold, 10.5, &loc_title, Rgba8::new(16, 36, 78, 255), c3.right() - 6);
+            draw_text_ft(surf, c3.x + 10, c3.y + 47, xp_reg, 10.5, "System Folder", Rgba8::new(48, 68, 108, 255), c3.right() - 6);
         }
     }
 
@@ -8472,12 +8617,40 @@ impl NativeWinEngine {
             return;
         }
 
+        let is_xp = self.edition == WindowsEdition::WinXp;
+        let ui_reg = edition_ui_regular(self.edition);
+        let ui_bold = edition_ui_bold(self.edition);
+
         if exp.view_mode == ExplorerViewMode::Details && exp.location != ExplorerLocation::Computer && exp.location != ExplorerLocation::ControlPanel {
-            let hy = content.y + 8;
-            draw_text_ft(surf, content.x + 34, hy, FontStyle::UiBold, 11.5, "Name", text_secondary, content.x + 220);
-            draw_text_ft(surf, content.x + 230, hy, FontStyle::UiBold, 11.5, "Type", text_secondary, content.x + 380);
-            draw_text_ft(surf, content.x + 390, hy, FontStyle::UiBold, 11.5, "Size", text_secondary, content.right() - 8);
-            surf.fill_rect(DwmRect::new(content.x + 8, hy + 18, content.w - 16, 1), line_col);
+            if is_xp {
+                // Authentic XP Luna HEADER bar (#ECE9D8 with warm #E2DECD bottom border & orange #E3914F hover accent)
+                let hdr_bar = DwmRect::new(content.x, content.y, content.w, 22);
+                fill_vgradient(surf, hdr_bar, Rgba8::new(250, 249, 245, 255), Rgba8::new(236, 233, 216, 255));
+                surf.fill_rect(DwmRect::new(hdr_bar.x, hdr_bar.bottom() - 3, hdr_bar.w, 2), Rgba8::new(226, 222, 205, 255)); // #E2DECD
+                surf.fill_rect(DwmRect::new(hdr_bar.x, hdr_bar.bottom() - 1, hdr_bar.w, 1), Rgba8::new(214, 210, 194, 255));
+                let cols = [
+                    ("Name", content.x, 224),
+                    ("Type", content.x + 224, 156),
+                    ("Size", content.x + 380, (content.w - 380).max(60)),
+                ];
+                for (label, cx, cw) in cols {
+                    let cr = DwmRect::new(cx, hdr_bar.y, cw, hdr_bar.h);
+                    if cr.contains(self.mouse_x, self.mouse_y) {
+                        fill_vgradient(surf, cr, Rgba8::new(255, 255, 253, 255), Rgba8::new(250, 248, 243, 255));
+                        surf.fill_rect(DwmRect::new(cr.x, cr.bottom() - 3, cr.w, 2), Rgba8::new(227, 145, 79, 255)); // #E3914F hover accent
+                    }
+                    draw_text_ft(surf, cr.x + 8, cr.y + 5, ui_reg, 11.0, label, Rgba8::new(16, 16, 16, 255), cr.right() - 4);
+                    // Vertical column divider
+                    surf.fill_rect(DwmRect::new(cr.right() - 2, cr.y + 3, 1, cr.h - 7), Rgba8::new(203, 199, 184, 255));
+                    surf.fill_rect(DwmRect::new(cr.right() - 1, cr.y + 3, 1, cr.h - 7), Rgba8::new(255, 255, 255, 255));
+                }
+            } else {
+                let hy = content.y + 8;
+                draw_text_ft(surf, content.x + 34, hy, FontStyle::UiBold, 11.5, "Name", text_secondary, content.x + 220);
+                draw_text_ft(surf, content.x + 230, hy, FontStyle::UiBold, 11.5, "Type", text_secondary, content.x + 380);
+                draw_text_ft(surf, content.x + 390, hy, FontStyle::UiBold, 11.5, "Size", text_secondary, content.right() - 8);
+                surf.fill_rect(DwmRect::new(content.x + 8, hy + 18, content.w - 16, 1), line_col);
+            }
             let rects = layout_explorer_entries(content, exp, entries);
             for (idx, (entry, r)) in entries.iter().zip(rects.iter()).enumerate() {
                 if r.bottom() > content.bottom() - 4 {
@@ -8486,7 +8659,9 @@ impl NativeWinEngine {
                 let selected = exp.selected_item == Some(idx);
                 let hover = r.contains(self.mouse_x, self.mouse_y);
                 if selected || hover {
-                    let hi = if dark {
+                    let hi = if is_xp {
+                        if selected { Rgba8::new(49, 106, 197, 255) } else { Rgba8::new(236, 243, 254, 255) }
+                    } else if dark {
                         if selected { Rgba8::new(76, 194, 255, 52) } else { Rgba8::new(255, 255, 255, 18) }
                     } else if selected {
                         Rgba8::new(204, 232, 255, 255)
@@ -8498,9 +8673,16 @@ impl NativeWinEngine {
                 if let Some(sp) = self.sprite_for_entry_icon(entry.icon) {
                     blit_sprite_scaled(surf, sp, r.x + 6, r.y + 3, 16, 16);
                 }
-                draw_text_ft(surf, r.x + 28, r.y + 4, FontStyle::UiRegular, 12.0, &entry.label, text_primary, r.x + 220);
-                draw_text_ft(surf, r.x + 224, r.y + 4, FontStyle::UiRegular, 11.5, entry.type_str, text_secondary, r.x + 374);
-                draw_text_ft(surf, r.x + 384, r.y + 4, FontStyle::UiRegular, 11.5, entry.size_str, text_secondary, r.right() - 6);
+                let row_fg = if is_xp && selected { Rgba8::new(255, 255, 255, 255) } else { text_primary };
+                let row_sub = if is_xp && selected { Rgba8::new(232, 240, 255, 255) } else { text_secondary };
+                let row_px = if is_xp { 11.0 } else { 12.0 };
+                draw_text_ft(surf, r.x + 28, r.y + 4, ui_reg, row_px, &entry.label, row_fg, r.x + 220);
+                draw_text_ft(surf, r.x + 224, r.y + 4, ui_reg, row_px, entry.type_str, row_sub, r.x + 374);
+                draw_text_ft(surf, r.x + 384, r.y + 4, ui_reg, row_px, entry.size_str, row_sub, r.right() - 22);
+            }
+            if is_xp && content.w > 40 {
+                let sb = DwmRect::new(content.right() - 17, content.y + 22, 17, (content.h - 22).max(34));
+                draw_xp_luna_scrollbar_v(surf, sb, 0.0, 0.55);
             }
             return;
         }
@@ -8512,11 +8694,23 @@ impl NativeWinEngine {
             if !entry.group.is_empty() && entry.group != last_group {
                 let gy = r.y - 24;
                 if gy >= content.y + 2 && gy < content.bottom() - 16 {
-                    draw_text_ft(surf, content.x + 14, gy, FontStyle::UiBold, 12.0, entry.group, header_col, content.right() - 12);
-                    let (gw, _, _) = measure_text_ft(FontStyle::UiBold, 12.0, entry.group);
-                    let lx = content.x + 14 + gw.round() as i32 + 10;
-                    if lx < content.right() - 16 {
-                        surf.fill_rect(DwmRect::new(lx, gy + 8, content.right() - 14 - lx, 1), line_col);
+                    if is_xp {
+                        draw_text_ft(surf, content.x + 14, gy, ui_bold, 11.0, entry.group, Rgba8::new(0, 0, 0, 255), content.right() - 24);
+                        // Iconic XP blue horizontal gradient fade line under group title
+                        let line_w = (content.w - 42).max(40);
+                        fill_hgradient(
+                            surf,
+                            DwmRect::new(content.x + 12, gy + 16, line_w, 1),
+                            Rgba8::new(112, 162, 226, 255),
+                            Rgba8::new(255, 255, 255, 255),
+                        );
+                    } else {
+                        draw_text_ft(surf, content.x + 14, gy, FontStyle::UiBold, 12.0, entry.group, header_col, content.right() - 12);
+                        let (gw, _, _) = measure_text_ft(FontStyle::UiBold, 12.0, entry.group);
+                        let lx = content.x + 14 + gw.round() as i32 + 10;
+                        if lx < content.right() - 16 {
+                            surf.fill_rect(DwmRect::new(lx, gy + 8, content.right() - 14 - lx, 1), line_col);
+                        }
                     }
                 }
                 last_group = entry.group;
@@ -8605,8 +8799,12 @@ impl NativeWinEngine {
                     draw_text_ft(surf, tx, r.y + 24, FontStyle::UiRegular, 11.0, &entry.sublabel, text_secondary, r.right() - 4);
                 }
             } else if !entry.sublabel.is_empty() {
-                draw_text_ft(surf, tx, r.y + 24, FontStyle::UiRegular, 11.0, &entry.sublabel, text_secondary, r.right() - 4);
+                draw_text_ft(surf, tx, r.y + 24, ui_reg, if is_xp { 10.5 } else { 11.0 }, &entry.sublabel, text_secondary, r.right() - 4);
             }
+        }
+        if is_xp && content.w > 40 {
+            let sb = DwmRect::new(content.right() - 17, content.y, 17, content.h.max(34));
+            draw_xp_luna_scrollbar_v(surf, sb, 0.0, 0.65);
         }
     }
 
@@ -9034,94 +9232,195 @@ impl NativeWinEngine {
             WindowsEdition::WinXp => {
                 let xp_reg = edition_ui_regular(self.edition);
                 let xp_bold = edition_ui_bold(self.edition);
-                draw_drop_shadow(surf, menu, 7.0, 16, 120);
-                fill_rounded_rect_aa(surf, menu, 7.0, 7.0, 0.0, 0.0, Rgba8::new(211, 229, 250, 255));
-                // Glossy blue Luna top header (54px)
+                draw_drop_shadow(surf, menu, 6.0, 14, 120);
+                fill_rounded_rect_aa(surf, menu, 6.0, 6.0, 0.0, 0.0, Rgba8::new(211, 229, 250, 255));
+
+                // Glossy blue 54px User Header (#1D56C8 -> #4282E6)
                 let header_stops = [
-                    (0.00, Rgba8::new(20, 94, 216, 255)),
-                    (0.20, Rgba8::new(56, 146, 252, 255)),
-                    (0.50, Rgba8::new(34, 118, 234, 255)),
-                    (0.85, Rgba8::new(24, 96, 214, 255)),
-                    (1.00, Rgba8::new(18, 82, 198, 255)),
+                    (0.00, Rgba8::new(29, 86, 200, 255)),  // #1D56C8
+                    (0.14, Rgba8::new(66, 130, 230, 255)), // #4282E6
+                    (0.45, Rgba8::new(42, 114, 224, 255)),
+                    (0.85, Rgba8::new(29, 86, 200, 255)),
+                    (1.00, Rgba8::new(22, 72, 178, 255)),
                 ];
-                fill_rounded_multistop_vgrad_aa(surf, DwmRect::new(menu.x, menu.y, menu.w, 54), 7.0, 7.0, 0.0, 0.0, &header_stops);
-                // Framed user avatar + username
-                let av = DwmRect::new(menu.x + 10, menu.y + 7, 40, 40);
-                fill_rounded_rect_aa(surf, av, 4.0, 4.0, 4.0, 4.0, Rgba8::new(112, 178, 252, 255));
-                stroke_rounded_rect_aa(surf, av, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 240));
-                draw_text_ft(surf, av.x + 13, av.y + 10, xp_bold, 17.0, &user[..1.min(user.len())], Rgba8::new(255, 255, 255, 255), av.right());
-                draw_text_shadow_ft(surf, menu.x + 60, menu.y + 18, xp_bold, 14.5, user, Rgba8::new(255, 255, 255, 255), Rgba8::new(10, 38, 108, 175), menu.right() - 12);
-                // Signature orange accent line under header
-                surf.fill_rect(DwmRect::new(menu.x + 2, menu.y + 54, menu.w - 4, 2), Rgba8::new(230, 144, 48, 255));
+                fill_rounded_multistop_vgrad_aa(surf, DwmRect::new(menu.x, menu.y, menu.w, 54), 6.0, 6.0, 0.0, 0.0, &header_stops);
 
-                // Left white column + All Programs bar (crisp green circle + SDF ChevronRight, zero ASCII '>')
-                let left_col = DwmRect::new(menu.x + 2, menu.y + 56, 196, menu.h - 94);
+                // 48x48 framed user avatar + bold white User with drop shadow
+                let av = DwmRect::new(menu.x + 8, menu.y + 3, 48, 48);
+                fill_rounded_rect_aa(surf, av, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 245));
+                let av_inner = DwmRect::new(av.x + 2, av.y + 2, av.w - 4, av.h - 4);
+                let av_stops = [
+                    (0.00, Rgba8::new(152, 204, 255, 255)),
+                    (0.50, Rgba8::new(92, 162, 244, 255)),
+                    (1.00, Rgba8::new(52, 118, 212, 255)),
+                ];
+                fill_rounded_multistop_vgrad_aa(surf, av_inner, 3.0, 3.0, 3.0, 3.0, &av_stops);
+                stroke_rounded_rect_aa(surf, av, 4.0, 4.0, 4.0, 4.0, Rgba8::new(16, 56, 140, 200));
+                draw_text_shadow_ft(
+                    surf,
+                    av.x + 16,
+                    av.y + 13,
+                    xp_bold,
+                    19.0,
+                    &user[..1.min(user.len())],
+                    Rgba8::new(255, 255, 255, 255),
+                    Rgba8::new(18, 54, 130, 180),
+                    av.right(),
+                );
+                draw_text_shadow_ft(
+                    surf,
+                    menu.x + 64,
+                    menu.y + 18,
+                    xp_bold,
+                    14.5,
+                    user,
+                    Rgba8::new(255, 255, 255, 255),
+                    Rgba8::new(10, 38, 108, 210),
+                    menu.right() - 12,
+                );
+
+                // Orange/gold accent strip directly beneath the 54px header
+                fill_hgradient(
+                    surf,
+                    DwmRect::new(menu.x + 2, menu.y + 54, (menu.w - 4) / 2, 2),
+                    Rgba8::new(224, 136, 42, 255),
+                    Rgba8::new(248, 186, 86, 255),
+                );
+                fill_hgradient(
+                    surf,
+                    DwmRect::new(menu.x + 2 + (menu.w - 4) / 2, menu.y + 54, (menu.w - 4) - (menu.w - 4) / 2, 2),
+                    Rgba8::new(248, 186, 86, 255),
+                    Rgba8::new(224, 136, 42, 255),
+                );
+
+                // Left column (190px, #FFFFFF): Pinned + separator + MFU + All Programs with green circular right-arrow badge
+                let footer_h = 42;
+                let body_h = menu.h - 56 - footer_h;
+                let left_col = DwmRect::new(menu.x + 2, menu.y + 56, 188, body_h);
                 surf.fill_rect(left_col, Rgba8::new(255, 255, 255, 255));
-                surf.fill_rect(DwmRect::new(left_col.x + 10, left_col.bottom() - 34, left_col.w - 20, 1), Rgba8::new(210, 214, 224, 255));
-                draw_text_ft(surf, left_col.x + 36, left_col.bottom() - 24, xp_bold, 11.5, "All Programs", Rgba8::new(24, 24, 24, 255), left_col.right() - 32);
-                let ap_circ = DwmRect::new(left_col.right() - 28, left_col.bottom() - 26, 18, 18);
-                fill_rounded_rect_aa(surf, ap_circ, 9.0, 9.0, 9.0, 9.0, Rgba8::new(56, 168, 56, 255));
-                draw_ui_glyph_centered(surf, UiGlyph::ChevronRight, ap_circ, 10, 1.7, Rgba8::new(255, 255, 255, 255));
+                // Pinned / MFU horizontal fade separator after first 2 pinned apps
+                let pin_sep_y = menu.y + 62 + 2 * 38 + 3;
+                fill_hgradient(surf, DwmRect::new(left_col.x + 10, pin_sep_y, (left_col.w - 20) / 2, 1), Rgba8::new(255, 255, 255, 255), Rgba8::new(211, 211, 218, 255));
+                fill_hgradient(surf, DwmRect::new(left_col.x + 10 + (left_col.w - 20) / 2, pin_sep_y, (left_col.w - 20) / 2, 1), Rgba8::new(211, 211, 218, 255), Rgba8::new(255, 255, 255, 255));
 
-                // Right light-blue column
-                surf.fill_rect(DwmRect::new(menu.x + 198, menu.y + 56, 1, menu.h - 94), Rgba8::new(150, 182, 226, 255));
-                let rx = menu.x + 202;
-                let rw = menu.w - 208;
-                let xp_places = [
-                    (62, "My Documents", true, self.assets.icon_folder.as_ref()),
-                    (90, "My Pictures", true, self.assets.icon_folder.as_ref()),
-                    (118, "My Music", true, self.assets.icon_folder.as_ref()),
-                    (146, "My Computer", true, self.assets.icon_computer.as_ref()),
-                    (182, "Control Panel", false, self.assets.icon_control_panel.as_ref()),
-                    (210, "My Network Places", false, self.assets.icon_network.as_ref()),
-                    (246, "Help and Support", false, self.assets.icon_settings.as_ref()),
-                    (274, "Search", false, self.assets.icon_search.as_ref()),
-                    (302, "Run...", false, self.assets.icon_cmd.as_ref()),
+                // All Programs bar at bottom of white column
+                let ap_sep_y = left_col.bottom() - 32;
+                fill_hgradient(surf, DwmRect::new(left_col.x + 10, ap_sep_y, (left_col.w - 20) / 2, 1), Rgba8::new(255, 255, 255, 255), Rgba8::new(211, 211, 218, 255));
+                fill_hgradient(surf, DwmRect::new(left_col.x + 10 + (left_col.w - 20) / 2, ap_sep_y, (left_col.w - 20) / 2, 1), Rgba8::new(211, 211, 218, 255), Rgba8::new(255, 255, 255, 255));
+                let ap_row = DwmRect::new(left_col.x + 4, left_col.bottom() - 28, left_col.w - 8, 24);
+                let ap_hover = ap_row.contains(self.mouse_x, self.mouse_y);
+                if ap_hover {
+                    surf.fill_rect(ap_row, Rgba8::new(49, 106, 197, 255));
+                }
+                draw_text_ft(
+                    surf,
+                    left_col.x + 42,
+                    ap_row.y + 6,
+                    xp_bold,
+                    11.0,
+                    "All Programs",
+                    if ap_hover { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(24, 24, 24, 255) },
+                    left_col.right() - 34,
+                );
+                let ap_circ = DwmRect::new(left_col.right() - 30, ap_row.y + 3, 18, 18);
+                let ap_stops = [
+                    (0.00, Rgba8::new(112, 206, 102, 255)),
+                    (0.45, Rgba8::new(56, 168, 56, 255)),
+                    (1.00, Rgba8::new(34, 128, 34, 255)),
                 ];
-                surf.fill_rect(DwmRect::new(rx + 6, menu.y + 176, rw - 12, 1), Rgba8::new(154, 188, 232, 255));
-                surf.fill_rect(DwmRect::new(rx + 6, menu.y + 240, rw - 12, 1), Rgba8::new(154, 188, 232, 255));
-                for (dy, label, bold, sp) in xp_places {
-                    let pr = DwmRect::new(rx, menu.y + dy, rw, 26);
+                fill_rounded_multistop_vgrad_aa(surf, ap_circ, 9.0, 9.0, 9.0, 9.0, &ap_stops);
+                stroke_rounded_rect_aa(surf, ap_circ, 9.0, 9.0, 9.0, 9.0, Rgba8::new(26, 98, 26, 220));
+                draw_ui_glyph_centered(surf, UiGlyph::ChevronRight, ap_circ, 10, 1.8, Rgba8::new(255, 255, 255, 255));
+
+                // Right column (190px, #D3E5FA with #95BDEE left border)
+                surf.fill_rect(DwmRect::new(menu.x + 190, menu.y + 56, 1, body_h), Rgba8::new(149, 189, 238, 255)); // #95BDEE
+                let rx = menu.x + 194;
+                let rw = menu.w - 198;
+                let xp_places: [(i32, &str, bool, bool, Option<&RgbaSprite>); 11] = [
+                    (62, "My Documents", true, false, self.assets.icon_user_folder.as_ref().or(self.assets.icon_folder.as_ref())),
+                    (86, "My Recent Documents", true, true, self.assets.icon_folder.as_ref()),
+                    (110, "My Pictures", true, false, self.assets.icon_folder.as_ref()),
+                    (134, "My Music", true, false, self.assets.icon_folder.as_ref()),
+                    (158, "My Computer", true, false, self.assets.icon_computer.as_ref()),
+                    (192, "Control Panel", false, false, self.assets.icon_control_panel.as_ref()),
+                    (216, "Set Program Access and Defaults", false, false, self.assets.icon_control_panel.as_ref()),
+                    (240, "Printers and Faxes", false, false, self.assets.icon_printer.as_ref().or(self.assets.icon_control_panel.as_ref())),
+                    (274, "Help and Support", false, false, None),
+                    (298, "Search", false, false, None),
+                    (322, "Run...", false, false, self.assets.icon_cmd.as_ref()),
+                ];
+                surf.fill_rect(DwmRect::new(rx + 4, menu.y + 186, rw - 10, 1), Rgba8::new(149, 189, 238, 255));
+                surf.fill_rect(DwmRect::new(rx + 4, menu.y + 268, rw - 10, 1), Rgba8::new(149, 189, 238, 255));
+                for (dy, label, bold, has_arrow, sp) in xp_places {
+                    let pr = DwmRect::new(rx, menu.y + dy, rw, 23);
                     let hover = pr.contains(self.mouse_x, self.mouse_y);
                     if hover {
                         surf.fill_rect(pr, Rgba8::new(49, 106, 197, 255));
                     }
                     if label == "Search" {
                         let ic = if hover { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(34, 86, 168, 255) };
-                        draw_ui_glyph_centered(surf, UiGlyph::SearchMagnifier, DwmRect::new(pr.x + 6, pr.y + 5, 16, 16), 13, 1.5, ic);
+                        draw_ui_glyph_centered(surf, UiGlyph::SearchMagnifier, DwmRect::new(pr.x + 5, pr.y + 4, 15, 15), 12, 1.5, ic);
                     } else if label == "Help and Support" {
-                        let ic = if hover { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(34, 86, 168, 255) };
-                        draw_ui_glyph_centered(surf, UiGlyph::SettingsGear, DwmRect::new(pr.x + 6, pr.y + 5, 16, 16), 13, 1.4, ic);
+                        // Iconic XP green/blue Help '?' badge
+                        let badge = DwmRect::new(pr.x + 5, pr.y + 4, 15, 15);
+                        fill_rounded_rect_aa(surf, badge, 7.5, 7.5, 7.5, 7.5, Rgba8::new(42, 148, 56, 255));
+                        draw_text_ft(surf, badge.x + 4, badge.y + 1, xp_bold, 10.5, "?", Rgba8::new(255, 255, 255, 255), badge.right());
                     } else if let Some(sp) = sp {
-                        blit_sprite_scaled(surf, sp, pr.x + 6, pr.y + 5, 16, 16);
+                        blit_sprite_scaled(surf, sp, pr.x + 5, pr.y + 3, 16, 16);
                     }
-                    let fg = if hover { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(12, 42, 104, 255) };
+                    let fg = if hover { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(10, 36, 106, 255) };
                     let st = if bold { xp_bold } else { xp_reg };
-                    draw_text_ft(surf, pr.x + 28, pr.y + 7, st, 11.0, label, fg, pr.right() - 4);
+                    let item_px = if label.len() > 24 { 9.5 } else { 10.5 };
+                    let max_x = if has_arrow { pr.right() - 16 } else { pr.right() - 4 };
+                    draw_text_ft(surf, pr.x + 25, pr.y + 6, st, item_px, label, fg, max_x);
+                    if has_arrow {
+                        draw_ui_glyph_centered(surf, UiGlyph::ChevronRight, DwmRect::new(pr.right() - 14, pr.y + 5, 10, 12), 8, 1.4, fg);
+                    }
                 }
 
-                // Glossy blue footer (38px) with REAL shell32.dll ID 325 (logoff.png) & ID 329 (shutdown.png) at 24x24!
-                let ftr = DwmRect::new(menu.x, menu.bottom() - 38, menu.w, 38);
-                fill_vgradient(surf, ftr, Rgba8::new(56, 134, 240, 255), Rgba8::new(22, 86, 202, 255));
-                let logoff_r = DwmRect::new(ftr.right() - 246, ftr.y + 7, 24, 24);
+                // Footer (42px, glossy blue #3A75E3 -> #1D56C8): Amber Log Off + Red Turn Off Computer
+                let ftr = DwmRect::new(menu.x, menu.bottom() - footer_h, menu.w, footer_h);
+                let ftr_stops = [
+                    (0.00, Rgba8::new(58, 117, 227, 255)),  // #3A75E3
+                    (0.20, Rgba8::new(48, 108, 220, 255)),
+                    (0.82, Rgba8::new(29, 86, 200, 255)),   // #1D56C8
+                    (1.00, Rgba8::new(22, 70, 174, 255)),
+                ];
+                fill_rounded_multistop_vgrad_aa(surf, ftr, 0.0, 0.0, 0.0, 0.0, &ftr_stops);
+                surf.fill_rect(DwmRect::new(ftr.x + 1, ftr.y, ftr.w - 2, 1), Rgba8::new(22, 70, 168, 255));
+                surf.fill_rect(DwmRect::new(ftr.x + 1, ftr.y + 1, ftr.w - 2, 1), Rgba8::new(98, 152, 246, 200));
+
+                let logoff_r = DwmRect::new(ftr.right() - 242, ftr.y + 9, 24, 24);
                 if let Some(sp) = self.assets.icon_logoff.as_ref() {
                     blit_sprite_scaled(surf, sp, logoff_r.x, logoff_r.y, 24, 24);
                 } else {
-                    fill_rounded_rect_aa(surf, logoff_r, 4.0, 4.0, 4.0, 4.0, Rgba8::new(238, 178, 36, 255));
+                    let amber_stops = [
+                        (0.00, Rgba8::new(252, 212, 92, 255)),
+                        (0.50, Rgba8::new(236, 170, 32, 255)),
+                        (1.00, Rgba8::new(196, 126, 16, 255)),
+                    ];
+                    fill_rounded_multistop_vgrad_aa(surf, logoff_r, 4.0, 4.0, 4.0, 4.0, &amber_stops);
+                    stroke_rounded_rect_aa(surf, logoff_r, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 220));
                     draw_ui_glyph_centered(surf, UiGlyph::Lock, logoff_r, 14, 1.5, Rgba8::new(255, 255, 255, 255));
                 }
-                draw_text_shadow_ft(surf, ftr.right() - 216, ftr.y + 13, xp_reg, 11.0, "Log Off", Rgba8::new(255, 255, 255, 255), Rgba8::new(12, 42, 110, 160), ftr.right() - 160);
+                draw_text_shadow_ft(surf, ftr.right() - 212, ftr.y + 15, xp_reg, 11.0, "Log Off", Rgba8::new(255, 255, 255, 255), Rgba8::new(12, 42, 110, 190), ftr.right() - 156);
 
-                let shutdown_r = DwmRect::new(ftr.right() - 156, ftr.y + 7, 24, 24);
+                let shutdown_r = DwmRect::new(ftr.right() - 154, ftr.y + 9, 24, 24);
                 if let Some(sp) = self.assets.icon_shutdown.as_ref() {
                     blit_sprite_scaled(surf, sp, shutdown_r.x, shutdown_r.y, 24, 24);
                 } else {
-                    fill_rounded_rect_aa(surf, shutdown_r, 4.0, 4.0, 4.0, 4.0, Rgba8::new(222, 62, 34, 255));
+                    let red_stops = [
+                        (0.00, Rgba8::new(246, 126, 98, 255)),
+                        (0.50, Rgba8::new(222, 62, 34, 255)),
+                        (1.00, Rgba8::new(178, 34, 16, 255)),
+                    ];
+                    fill_rounded_multistop_vgrad_aa(surf, shutdown_r, 4.0, 4.0, 4.0, 4.0, &red_stops);
+                    stroke_rounded_rect_aa(surf, shutdown_r, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 220));
                     draw_ui_glyph_centered(surf, UiGlyph::Power, shutdown_r, 14, 1.6, Rgba8::new(255, 255, 255, 255));
                 }
-                draw_text_shadow_ft(surf, ftr.right() - 126, ftr.y + 13, xp_reg, 11.0, "Turn Off Computer", Rgba8::new(255, 255, 255, 255), Rgba8::new(12, 42, 110, 160), ftr.right() - 6);
+                draw_text_shadow_ft(surf, ftr.right() - 124, ftr.y + 15, xp_reg, 11.0, "Turn Off Computer", Rgba8::new(255, 255, 255, 255), Rgba8::new(12, 42, 110, 190), ftr.right() - 6);
 
-                stroke_rounded_rect_aa(surf, menu, 7.0, 7.0, 0.0, 0.0, Rgba8::new(18, 72, 186, 255));
+                stroke_rounded_rect_aa(surf, menu, 6.0, 6.0, 0.0, 0.0, Rgba8::new(16, 62, 162, 255));
             }
             _ => {
                 // Classic Windows 95 / 98 / ME / NT4 / 2000 single-column Start Menu with vertical banner
@@ -10129,17 +10428,24 @@ fn stroke_rounded_rect_aa(surf: &mut Surface, r: DwmRect, r_tl: f32, r_tr: f32, 
     }
 }
 
-fn sample_stops(stops: &[(f32, Rgba8); 5], t: f32) -> Rgba8 {
+fn sample_stops(stops: &[(f32, Rgba8)], t: f32) -> Rgba8 {
+    if stops.is_empty() {
+        return Rgba8::new(0, 0, 0, 255);
+    }
+    if stops.len() == 1 {
+        return stops[0].1;
+    }
     let t = t.clamp(0.0, 1.0);
-    for i in 0..4 {
+    let last = stops.len() - 1;
+    for i in 0..last {
         let (t0, c0) = stops[i];
         let (t1, c1) = stops[i + 1];
-        if t <= t1 || i == 3 {
+        if t <= t1 || i + 1 == last {
             let span = (t1 - t0).max(1e-4);
             return c0.lerp(c1, ((t - t0) / span).clamp(0.0, 1.0));
         }
     }
-    stops[4].1
+    stops[last].1
 }
 
 fn fill_rounded_multistop_vgrad_aa(
@@ -10149,7 +10455,7 @@ fn fill_rounded_multistop_vgrad_aa(
     r_tr: f32,
     r_br: f32,
     r_bl: f32,
-    stops: &[(f32, Rgba8); 5],
+    stops: &[(f32, Rgba8)],
 ) {
     let clamped = r.clamp_to_bounds(surf.width, surf.height);
     let h = (r.h - 1).max(1) as f32;
@@ -10168,6 +10474,138 @@ fn fill_rounded_multistop_vgrad_aa(
             }
         }
     }
+}
+
+fn fill_rounded_hgrad_aa(
+    surf: &mut Surface,
+    r: DwmRect,
+    r_tl: f32,
+    r_tr: f32,
+    r_br: f32,
+    r_bl: f32,
+    left: Rgba8,
+    right: Rgba8,
+) {
+    let clamped = r.clamp_to_bounds(surf.width, surf.height);
+    let w = (r.w - 1).max(1) as f32;
+    for py in clamped.y..clamped.bottom() {
+        for px in clamped.x..clamped.right() {
+            let cov = rounded_rect_coverage(px as f32 + 0.5, py as f32 + 0.5, r, r_tl, r_tr, r_br, r_bl);
+            if cov <= 0.0 {
+                continue;
+            }
+            let t = ((px - r.x) as f32 / w).clamp(0.0, 1.0);
+            let c = left.lerp(right, t);
+            if cov >= 0.999 && c.a == 255 {
+                surf.set_pixel(px, py, c);
+            } else {
+                let a = (cov * c.a as f32).round() as u8;
+                if a > 0 {
+                    surf.blend_pixel(px, py, Rgba8::new(c.r, c.g, c.b, a));
+                }
+            }
+        }
+    }
+}
+
+/// Blits a single vertical frame `frame_idx` out of `total_frames` from a Windows msstyles sprite strip.
+fn blit_sprite_strip_frame(surf: &mut Surface, sp: &RgbaSprite, frame_idx: u32, total_frames: u32, dst: DwmRect) {
+    if sp.width == 0 || sp.height == 0 || total_frames == 0 || dst.w <= 0 || dst.h <= 0 {
+        return;
+    }
+    let frame_h = (sp.height / total_frames).max(1);
+    let clamped_idx = frame_idx.min(total_frames - 1);
+    let src_y0 = clamped_idx * frame_h;
+    let clamped = dst.clamp_to_bounds(surf.width, surf.height);
+    for py in clamped.y..clamped.bottom() {
+        let sy = src_y0 + (((py - dst.y) as u32 * frame_h) / (dst.h as u32)).min(frame_h - 1);
+        for px in clamped.x..clamped.right() {
+            let sx = (((px - dst.x) as u32 * sp.width) / (dst.w as u32)).min(sp.width - 1);
+            let off = ((sy * sp.width + sx) * 4) as usize;
+            if off + 3 < sp.pixels.len() {
+                let a = sp.pixels[off + 3];
+                if a > 0 {
+                    surf.blend_pixel(px, py, Rgba8::new(sp.pixels[off], sp.pixels[off + 1], sp.pixels[off + 2], a));
+                }
+            }
+        }
+    }
+}
+
+/// Authentic Windows XP Luna vertical scrollbar (17px wide, glossy light-blue thumb & arrow buttons).
+fn draw_xp_luna_scrollbar_v(surf: &mut Surface, r: DwmRect, scroll_frac: f32, thumb_frac: f32) {
+    if r.w < 10 || r.h < 34 {
+        return;
+    }
+    // Track (#F1EFE2 -> #FAF9F5 subtle horizontal sheen)
+    fill_hgradient(surf, r, Rgba8::new(238, 236, 226, 255), Rgba8::new(249, 248, 243, 255));
+    surf.fill_rect(DwmRect::new(r.x, r.y, 1, r.h), Rgba8::new(214, 210, 194, 255));
+
+    let btn_h = 17.min(r.h / 2);
+    let up_btn = DwmRect::new(r.x + 1, r.y, r.w - 1, btn_h);
+    let dn_btn = DwmRect::new(r.x + 1, r.bottom() - btn_h, r.w - 1, btn_h);
+    let btn_stops = [
+        (0.00, Rgba8::new(212, 228, 254, 255)),
+        (0.45, Rgba8::new(182, 208, 248, 255)),
+        (1.00, Rgba8::new(156, 188, 240, 255)),
+    ];
+    for (br, is_up) in [(up_btn, true), (dn_btn, false)] {
+        fill_rounded_multistop_vgrad_aa(surf, br, 2.0, 2.0, 2.0, 2.0, &btn_stops);
+        stroke_rounded_rect_aa(surf, br, 2.0, 2.0, 2.0, 2.0, Rgba8::new(124, 156, 212, 255));
+        draw_ui_glyph_centered(
+            surf,
+            if is_up { UiGlyph::ChevronUp } else { UiGlyph::ChevronDown },
+            br,
+            8,
+            1.4,
+            Rgba8::new(66, 98, 156, 255),
+        );
+    }
+
+    // Glossy light-blue thumb with 3 horizontal grip lines
+    let track_top = up_btn.bottom() + 1;
+    let track_h = (dn_btn.y - track_top - 1).max(0);
+    if track_h >= 18 {
+        let th = ((track_h as f32 * thumb_frac.clamp(0.15, 0.95)).round() as i32).max(18).min(track_h);
+        let ty = track_top + ((track_h - th) as f32 * scroll_frac.clamp(0.0, 1.0)).round() as i32;
+        let thumb = DwmRect::new(r.x + 1, ty, r.w - 2, th);
+        fill_rounded_hgrad_aa(surf, thumb, 2.0, 2.0, 2.0, 2.0, Rgba8::new(208, 226, 254, 255), Rgba8::new(164, 194, 244, 255));
+        stroke_rounded_rect_aa(surf, thumb, 2.0, 2.0, 2.0, 2.0, Rgba8::new(122, 154, 212, 255));
+        let mid_y = thumb.y + thumb.h / 2;
+        for dy in [-3, 0, 3] {
+            surf.fill_rect(DwmRect::new(thumb.x + 4, mid_y + dy, (thumb.w - 8).max(2), 1), Rgba8::new(255, 255, 255, 220));
+            surf.fill_rect(DwmRect::new(thumb.x + 4, mid_y + dy + 1, (thumb.w - 8).max(2), 1), Rgba8::new(124, 158, 216, 255));
+        }
+    }
+}
+
+/// Authentic Windows XP Luna rounded pushbutton (`#003C74` border, cream/white vertical sheen, orange hover ring, blue default ring).
+fn draw_xp_luna_button(
+    surf: &mut Surface,
+    r: DwmRect,
+    label: &str,
+    is_default: bool,
+    hover: bool,
+    font: FontStyle,
+    px: f32,
+) {
+    let stops = [
+        (0.00, Rgba8::new(255, 255, 255, 255)),
+        (0.18, Rgba8::new(248, 247, 242, 255)),
+        (0.82, Rgba8::new(236, 234, 224, 255)),
+        (1.00, Rgba8::new(218, 214, 200, 255)),
+    ];
+    fill_rounded_multistop_vgrad_aa(surf, r, 3.0, 3.0, 3.0, 3.0, &stops);
+    let inner = DwmRect::new(r.x + 1, r.y + 1, (r.w - 2).max(1), (r.h - 2).max(1));
+    if hover {
+        stroke_rounded_rect_aa(surf, inner, 2.0, 2.0, 2.0, 2.0, Rgba8::new(248, 182, 82, 255));
+    } else if is_default {
+        stroke_rounded_rect_aa(surf, inner, 2.0, 2.0, 2.0, 2.0, Rgba8::new(156, 198, 247, 255));
+    }
+    stroke_rounded_rect_aa(surf, r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(0, 60, 116, 255));
+    let (tw, _, _) = measure_text_ft(font, px, label);
+    let tx = r.x + ((r.w as f32 - tw) * 0.5).round() as i32;
+    draw_text_ft(surf, tx, r.y + (r.h - 12) / 2, font, px, label, Rgba8::new(0, 0, 0, 255), r.right() - 2);
 }
 
 fn draw_drop_shadow(surf: &mut Surface, r: DwmRect, radius: f32, spread: i32, max_alpha: u8) {
@@ -10191,45 +10629,97 @@ fn draw_drop_shadow(surf: &mut Surface, r: DwmRect, radius: f32, spread: i32, ma
     }
 }
 
-fn draw_xp_caption_btn(surf: &mut Surface, r: DwmRect, is_close: bool, hover: bool, kind: u8) {
+fn draw_xp_caption_btn(
+    surf: &mut Surface,
+    r: DwmRect,
+    is_close: bool,
+    active: bool,
+    hover: bool,
+    pressed: bool,
+    kind: u8,
+    msstyles_sprite: Option<&RgbaSprite>,
+) {
+    if let Some(sp) = msstyles_sprite {
+        // luna.msstyles caption button bitmaps have 8 vertical states:
+        // 0: active normal, 1: active hover, 2: active pressed, 3: active disabled,
+        // 4: inactive normal, 5: inactive hover, 6: inactive pressed, 7: inactive disabled.
+        let base = if active { 0 } else { 4 };
+        let frame = base + if pressed { 2 } else if hover { 1 } else { 0 };
+        blit_sprite_strip_frame(surf, sp, frame, 8, r);
+        return;
+    }
     let stops = if is_close {
-        if hover {
+        if !active {
             [
-                (0.00, Rgba8::new(252, 134, 108, 255)),
-                (0.22, Rgba8::new(242, 92, 64, 255)),
-                (0.65, Rgba8::new(220, 56, 32, 255)),
-                (1.00, Rgba8::new(186, 36, 18, 255)),
-                (1.00, Rgba8::new(186, 36, 18, 255)),
+                (0.00, Rgba8::new(224, 152, 138, 255)),
+                (0.24, Rgba8::new(210, 126, 110, 255)),
+                (0.68, Rgba8::new(192, 104, 88, 255)),
+                (1.00, Rgba8::new(172, 86, 70, 255)),
+            ]
+        } else if pressed {
+            [
+                (0.00, Rgba8::new(152, 34, 14, 255)),
+                (0.22, Rgba8::new(176, 42, 14, 255)),  // #B02A0E
+                (0.70, Rgba8::new(192, 52, 22, 255)),
+                (1.00, Rgba8::new(166, 36, 12, 255)),
+            ]
+        } else if hover {
+            [
+                (0.00, Rgba8::new(255, 168, 142, 255)),
+                (0.22, Rgba8::new(245, 131, 101, 255)), // #F58365
+                (0.66, Rgba8::new(228, 72, 42, 255)),
+                (1.00, Rgba8::new(196, 46, 20, 255)),
             ]
         } else {
             [
-                (0.00, Rgba8::new(244, 118, 94, 255)),
-                (0.22, Rgba8::new(228, 78, 52, 255)),
-                (0.65, Rgba8::new(204, 48, 26, 255)),
-                (1.00, Rgba8::new(170, 32, 16, 255)),
-                (1.00, Rgba8::new(170, 32, 16, 255)),
+                (0.00, Rgba8::new(246, 152, 126, 255)),
+                (0.22, Rgba8::new(232, 111, 80, 255)),  // #E86F50
+                (0.66, Rgba8::new(212, 59, 27, 255)),   // #D43B1B
+                (1.00, Rgba8::new(178, 38, 16, 255)),
             ]
         }
+    } else if !active {
+        [
+            (0.00, Rgba8::new(156, 180, 236, 255)),
+            (0.24, Rgba8::new(128, 156, 224, 255)),
+            (0.68, Rgba8::new(108, 138, 212, 255)),
+            (1.00, Rgba8::new(92, 122, 198, 255)),
+        ]
+    } else if pressed {
+        [
+            (0.00, Rgba8::new(18, 60, 156, 255)),
+            (0.22, Rgba8::new(22, 72, 184, 255)),   // #1648B8
+            (0.70, Rgba8::new(28, 86, 204, 255)),
+            (1.00, Rgba8::new(20, 66, 168, 255)),
+        ]
     } else if hover {
         [
-            (0.00, Rgba8::new(124, 188, 255, 255)),
-            (0.22, Rgba8::new(72, 148, 252, 255)),
-            (0.65, Rgba8::new(42, 114, 232, 255)),
-            (1.00, Rgba8::new(26, 86, 204, 255)),
-            (1.00, Rgba8::new(26, 86, 204, 255)),
+            (0.00, Rgba8::new(146, 204, 255, 255)),
+            (0.22, Rgba8::new(91, 162, 255, 255)),  // #5BA2FF
+            (0.66, Rgba8::new(42, 118, 240, 255)),
+            (1.00, Rgba8::new(26, 92, 216, 255)),
         ]
     } else {
         [
-            (0.00, Rgba8::new(98, 166, 254, 255)),
-            (0.22, Rgba8::new(50, 128, 242, 255)),
-            (0.65, Rgba8::new(28, 96, 218, 255)),
-            (1.00, Rgba8::new(18, 72, 186, 255)),
-            (1.00, Rgba8::new(18, 72, 186, 255)),
+            (0.00, Rgba8::new(118, 184, 255, 255)),
+            (0.22, Rgba8::new(62, 137, 248, 255)),  // #3E89F8
+            (0.66, Rgba8::new(26, 91, 216, 255)),   // #1A5BD8
+            (1.00, Rgba8::new(16, 70, 184, 255)),
         ]
     };
     fill_rounded_multistop_vgrad_aa(surf, r, 3.0, 3.0, 3.0, 3.0, &stops);
-    stroke_rounded_rect_aa(surf, r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(255, 255, 255, 220));
-    draw_caption_glyph(surf, r, kind, Rgba8::new(255, 255, 255, 255));
+    // Glossy upper dome highlight
+    if !pressed {
+        let dome = DwmRect::new(r.x + 2, r.y + 2, (r.w - 4).max(1), 6);
+        fill_rounded_rect_aa(surf, dome, 2.0, 2.0, 0.0, 0.0, Rgba8::new(255, 255, 255, if active { 64 } else { 36 }));
+    }
+    // Crisp 1px white inner border + subtle dark bottom bevel
+    let white_a = if active { 235 } else { 180 };
+    stroke_rounded_rect_aa(surf, r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(255, 255, 255, white_a));
+    let bot_bevel = if is_close { Rgba8::new(124, 24, 10, 140) } else { Rgba8::new(0, 44, 132, 140) };
+    surf.fill_rect(DwmRect::new(r.x + 2, r.bottom() - 2, (r.w - 4).max(1), 1), bot_bevel);
+    let glyph_r = if pressed { DwmRect::new(r.x + 1, r.y + 1, r.w, r.h) } else { r };
+    draw_caption_glyph(surf, glyph_r, kind, Rgba8::new(255, 255, 255, if active { 255 } else { 220 }));
 }
 
 fn draw_modern_caption_btn(surf: &mut Surface, r: DwmRect, kind: u8, hover: bool, dark: bool) {
@@ -10270,6 +10760,13 @@ fn draw_caption_glyph(surf: &mut Surface, r: DwmRect, kind: u8, col: Rgba8) {
             // Maximize square
             stroke_rect(surf, DwmRect::new(cx - 5, cy - 5, 10, 10), col);
             surf.fill_rect(DwmRect::new(cx - 5, cy - 5, 10, 2), col);
+        }
+        3 => {
+            // Restore overlapping double squares
+            stroke_rect(surf, DwmRect::new(cx - 2, cy - 5, 7, 7), col);
+            surf.fill_rect(DwmRect::new(cx - 2, cy - 5, 7, 2), col);
+            stroke_rect(surf, DwmRect::new(cx - 5, cy - 2, 7, 7), col);
+            surf.fill_rect(DwmRect::new(cx - 5, cy - 2, 7, 2), col);
         }
         _ => {
             // Anti-aliased diagonal X
