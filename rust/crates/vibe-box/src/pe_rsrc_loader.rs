@@ -616,6 +616,30 @@ pub struct WindowsAssetPack {
     pub icon_calc: Option<RgbaSprite>,
     pub icon_mspaint: Option<RgbaSprite>,
     pub icon_settings: Option<RgbaSprite>,
+    // Drives & user folder icons
+    pub icon_hard_disk: Option<RgbaSprite>,
+    pub icon_system_drive: Option<RgbaSprite>,
+    pub icon_cd_drive: Option<RgbaSprite>,
+    pub icon_floppy: Option<RgbaSprite>,
+    pub icon_user_folder: Option<RgbaSprite>,
+    // Win 3.1 Program Manager icons
+    pub icon_file_manager: Option<RgbaSprite>,
+    pub icon_printer: Option<RgbaSprite>,
+    pub icon_clipboard: Option<RgbaSprite>,
+    pub icon_msdos: Option<RgbaSprite>,
+    pub icon_setup: Option<RgbaSprite>,
+    pub icon_pifedit: Option<RgbaSprite>,
+    pub icon_progman_group: Option<RgbaSprite>,
+    pub icon_progman: Option<RgbaSprite>,
+    // Control Panel category / applet icons
+    pub cpl_system: Option<RgbaSprite>,
+    pub cpl_network: Option<RgbaSprite>,
+    pub cpl_hardware: Option<RgbaSprite>,
+    pub cpl_programs: Option<RgbaSprite>,
+    pub cpl_users: Option<RgbaSprite>,
+    pub cpl_appearance: Option<RgbaSprite>,
+    pub cpl_clock: Option<RgbaSprite>,
+    pub cpl_ease: Option<RgbaSprite>,
     pub tray_volume: Option<RgbaSprite>,
     pub tray_wifi: Option<RgbaSprite>,
     pub tray_security: Option<RgbaSprite>,
@@ -805,6 +829,60 @@ impl WindowsAssetPack {
             .or_else(|| load_xp_extra("web-browser.png"))
             .or_else(|| pack.icon_network.clone());
         pack.icon_settings = load_common("settings.png").or_else(|| pack.icon_control_panel.clone());
+
+        // Drives & user folder icons
+        pack.icon_hard_disk = load_from("hard-disk-16.png")
+            .or_else(|| load_from("hard-disk.png"))
+            .or_else(|| pack.icon_computer.clone());
+        pack.icon_system_drive = load_from("system-drive-16.png")
+            .or_else(|| pack.icon_hard_disk.clone());
+        pack.icon_cd_drive = load_from("cd-drive-16.png")
+            .or_else(|| pack.icon_hard_disk.clone());
+        pack.icon_floppy = load_from("floppy-16.png")
+            .or_else(|| pack.icon_hard_disk.clone());
+        pack.icon_user_folder = load_from("user-folder.png")
+            .or_else(|| pack.icon_folder.clone());
+
+        // Win 3.1 Program Manager icons
+        pack.icon_file_manager = load_from("file-manager.png").or_else(|| pack.icon_explorer.clone());
+        pack.icon_printer = load_from("printer.png");
+        pack.icon_clipboard = load_from("clipboard.png");
+        pack.icon_msdos = load_from("ms-dos.png").or_else(|| pack.icon_cmd.clone());
+        pack.icon_setup = load_from("setup.png");
+        pack.icon_pifedit = load_from("pifedit.png");
+        pack.icon_progman_group = load_from("progman-group.png").or_else(|| pack.icon_folder.clone());
+        pack.icon_progman = load_from("progman.png").or_else(|| pack.icon_computer.clone());
+
+        // Control Panel category / applet icons
+        let cpl_dir = real_root.as_ref().map(|r| r.join("cpl").join(slug));
+        let load_cpl = |names: &[&str]| -> Option<RgbaSprite> {
+            let dir = cpl_dir.as_ref()?;
+            for name in names {
+                let p = dir.join(name);
+                if p.is_file() {
+                    if let Some(s) = RgbaSprite::load_file(&p) {
+                        return Some(s);
+                    }
+                }
+            }
+            None
+        };
+        pack.cpl_system = load_cpl(&["category-system-security-48.png", "category-system-security-32.png", "system-32.png"])
+            .or_else(|| pack.icon_computer.clone());
+        pack.cpl_network = load_cpl(&["category-network-internet-48.png", "category-network-internet-32.png", "network-and-sharing-center-32.png", "network-connections-32.png"])
+            .or_else(|| pack.icon_network.clone());
+        pack.cpl_hardware = load_cpl(&["category-printers-hardware-48.png", "category-printers-hardware-32.png", "devices-and-printers-32.png", "device-manager-32.png"])
+            .or_else(|| pack.icon_control_panel.clone());
+        pack.cpl_programs = load_cpl(&["category-programs-48.png", "category-programs-32.png", "programs-and-features-32.png", "add-or-remove-programs-32.png"])
+            .or_else(|| pack.icon_explorer.clone());
+        pack.cpl_users = load_cpl(&["category-user-accounts-48.png", "category-user-accounts-32.png", "user-accounts-32.png"])
+            .or_else(|| pack.icon_user_folder.clone());
+        pack.cpl_appearance = load_cpl(&["category-appearance-48.png", "category-appearance-32.png", "personalization-32.png", "display-32.png"])
+            .or_else(|| pack.icon_mspaint.clone());
+        pack.cpl_clock = load_cpl(&["category-clock-region-48.png", "category-clock-region-32.png", "date-and-time-32.png", "region-32.png"])
+            .or_else(|| pack.icon_control_panel.clone());
+        pack.cpl_ease = load_cpl(&["category-accessibility-48.png", "category-accessibility-32.png", "ease-of-access-center-32.png", "accessibility-options-32.png"])
+            .or_else(|| pack.icon_settings.clone());
 
         // Tray icons
         pack.tray_volume = load_from("volume-tray.png").or_else(|| load_xp_extra("audio-volume-high.png"));

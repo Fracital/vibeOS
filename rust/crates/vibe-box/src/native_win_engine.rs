@@ -25,6 +25,7 @@ use vibe_win::explorer_hot::{
     DesktopHostState, ExplorerEdition, ShellTrayHost, StartHotController, StartVisibility,
     TrayHitTarget,
 };
+use vibe_win::multi_user::{MultiUserSessionManager, ProfileLayout};
 use vibe_win::native_win_host::{NativeWindowsSession, WindowsEdition};
 
 use crate::engine::{CpuState, Engine, EngineProfileProbe, RunStats};
@@ -162,6 +163,330 @@ enum PinnedIconKind {
     TaskMgr,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExplorerLocation {
+    Computer,
+    DriveC,
+    WindowsDir,
+    System32Dir,
+    UsersDir,
+    UserHome,
+    Documents,
+    Desktop,
+    Downloads,
+    Pictures,
+    ControlPanel,
+    RecycleBin,
+    Network,
+}
+
+impl ExplorerLocation {
+    fn display_title(self, edition: WindowsEdition, user: &str) -> String {
+        match self {
+            Self::Computer => match edition {
+                WindowsEdition::Win10 | WindowsEdition::Win11 => "This PC".into(),
+                WindowsEdition::WinVista | WindowsEdition::Win7 | WindowsEdition::Win8 | WindowsEdition::Win81 => "Computer".into(),
+                _ => "My Computer".into(),
+            },
+            Self::DriveC => "Local Disk (C:)".into(),
+            Self::WindowsDir => "Windows".into(),
+            Self::System32Dir => "System32".into(),
+            Self::UsersDir => match edition {
+                WindowsEdition::WinNt4 | WindowsEdition::Win2000 | WindowsEdition::WinXp => "Documents and Settings".into(),
+                _ => "Users".into(),
+            },
+            Self::UserHome => user.to_string(),
+            Self::Documents => match edition {
+                WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinMe | WindowsEdition::WinNt4 | WindowsEdition::Win2000 | WindowsEdition::WinXp => "My Documents".into(),
+                _ => "Documents".into(),
+            },
+            Self::Desktop => "Desktop".into(),
+            Self::Downloads => "Downloads".into(),
+            Self::Pictures => match edition {
+                WindowsEdition::WinXp => "My Pictures".into(),
+                _ => "Pictures".into(),
+            },
+            Self::ControlPanel => "Control Panel".into(),
+            Self::RecycleBin => "Recycle Bin".into(),
+            Self::Network => match edition {
+                WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinMe | WindowsEdition::WinNt4 | WindowsEdition::Win2000 | WindowsEdition::WinXp => "My Network Places".into(),
+                _ => "Network".into(),
+            },
+        }
+    }
+
+    fn address_path(self, edition: WindowsEdition, user: &str) -> String {
+        let nt5 = matches!(
+            edition,
+            WindowsEdition::WinNt4 | WindowsEdition::Win2000 | WindowsEdition::WinXp
+        );
+        match self {
+            Self::Computer => self.display_title(edition, user),
+            Self::DriveC => "C:\\".into(),
+            Self::WindowsDir => "C:\\Windows".into(),
+            Self::System32Dir => "C:\\Windows\\System32".into(),
+            Self::UsersDir => {
+                if nt5 {
+                    "C:\\Documents and Settings".into()
+                } else {
+                    "C:\\Users".into()
+                }
+            }
+            Self::UserHome => {
+                if nt5 {
+                    format!("C:\\Documents and Settings\\{user}")
+                } else {
+                    format!("C:\\Users\\{user}")
+                }
+            }
+            Self::Documents => {
+                if nt5 {
+                    format!("C:\\Documents and Settings\\{user}\\My Documents")
+                } else {
+                    format!("C:\\Users\\{user}\\Documents")
+                }
+            }
+            Self::Desktop => {
+                if nt5 {
+                    format!("C:\\Documents and Settings\\{user}\\Desktop")
+                } else {
+                    format!("C:\\Users\\{user}\\Desktop")
+                }
+            }
+            Self::Downloads => format!("C:\\Users\\{user}\\Downloads"),
+            Self::Pictures => {
+                if nt5 {
+                    format!("C:\\Documents and Settings\\{user}\\My Documents\\My Pictures")
+                } else {
+                    format!("C:\\Users\\{user}\\Pictures")
+                }
+            }
+            Self::ControlPanel => "Control Panel".into(),
+            Self::RecycleBin => "Recycle Bin".into(),
+            Self::Network => self.display_title(edition, user),
+        }
+    }
+
+    fn breadcrumbs(self, edition: WindowsEdition, user: &str) -> Vec<(String, ExplorerLocation)> {
+        let comp = Self::Computer.display_title(edition, user);
+        match self {
+            Self::Computer => vec![(comp, Self::Computer)],
+            Self::DriveC => vec![(comp, Self::Computer), ("Local Disk (C:)".into(), Self::DriveC)],
+            Self::WindowsDir => vec![
+                (comp, Self::Computer),
+                ("Local Disk (C:)".into(), Self::DriveC),
+                ("Windows".into(), Self::WindowsDir),
+            ],
+            Self::System32Dir => vec![
+                (comp, Self::Computer),
+                ("Local Disk (C:)".into(), Self::DriveC),
+                ("Windows".into(), Self::WindowsDir),
+                ("System32".into(), Self::System32Dir),
+            ],
+            Self::UsersDir => vec![
+                (comp, Self::Computer),
+                ("Local Disk (C:)".into(), Self::DriveC),
+                (Self::UsersDir.display_title(edition, user), Self::UsersDir),
+            ],
+            Self::UserHome => vec![
+                (comp, Self::Computer),
+                ("Local Disk (C:)".into(), Self::DriveC),
+                (Self::UsersDir.display_title(edition, user), Self::UsersDir),
+                (user.to_string(), Self::UserHome),
+            ],
+            Self::Documents => vec![(comp, Self::Computer), (self.display_title(edition, user), Self::Documents)],
+            Self::Desktop => vec![(comp, Self::Computer), ("Desktop".into(), Self::Desktop)],
+            Self::Downloads => vec![(comp, Self::Computer), ("Downloads".into(), Self::Downloads)],
+            Self::Pictures => vec![(comp, Self::Computer), (self.display_title(edition, user), Self::Pictures)],
+            Self::ControlPanel => vec![("Control Panel".into(), Self::ControlPanel), ("All Control Panel Items".into(), Self::ControlPanel)],
+            Self::RecycleBin => vec![("Recycle Bin".into(), Self::RecycleBin)],
+            Self::Network => vec![(self.display_title(edition, user), Self::Network)],
+        }
+    }
+
+    fn parent(self) -> Option<ExplorerLocation> {
+        match self {
+            Self::Computer => None,
+            Self::DriveC | Self::Documents | Self::Desktop | Self::Downloads | Self::Pictures | Self::ControlPanel | Self::RecycleBin | Self::Network => Some(Self::Computer),
+            Self::WindowsDir | Self::UsersDir => Some(Self::DriveC),
+            Self::System32Dir => Some(Self::WindowsDir),
+            Self::UserHome => Some(Self::UsersDir),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExplorerViewMode {
+    Tiles,
+    Icons,
+    Details,
+}
+
+#[derive(Clone, Debug)]
+struct ExplorerState {
+    location: ExplorerLocation,
+    history: Vec<ExplorerLocation>,
+    history_idx: usize,
+    selected_item: Option<usize>,
+    show_folders_pane: bool,
+    active_ribbon_tab: usize,
+    view_mode: ExplorerViewMode,
+    sort_by: &'static str,
+    tab_count: usize,
+}
+
+impl ExplorerState {
+    fn new(initial: ExplorerLocation, show_folders_pane: bool) -> Self {
+        Self {
+            location: initial,
+            history: vec![initial],
+            history_idx: 0,
+            selected_item: None,
+            show_folders_pane,
+            active_ribbon_tab: 1, // Home
+            view_mode: ExplorerViewMode::Tiles,
+            sort_by: "Name",
+            tab_count: 1,
+        }
+    }
+
+    fn navigate(&mut self, loc: ExplorerLocation) {
+        if self.location == loc {
+            return;
+        }
+        self.history.truncate(self.history_idx + 1);
+        self.history.push(loc);
+        self.history_idx = self.history.len() - 1;
+        self.location = loc;
+        self.selected_item = None;
+    }
+
+    fn can_go_back(&self) -> bool {
+        self.history_idx > 0
+    }
+
+    fn can_go_forward(&self) -> bool {
+        self.history_idx + 1 < self.history.len()
+    }
+
+    fn go_back(&mut self) -> bool {
+        if self.can_go_back() {
+            self.history_idx -= 1;
+            self.location = self.history[self.history_idx];
+            self.selected_item = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn go_forward(&mut self) -> bool {
+        if self.can_go_forward() {
+            self.history_idx += 1;
+            self.location = self.history[self.history_idx];
+            self.selected_item = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn go_up(&mut self) -> bool {
+        if let Some(p) = self.location.parent() {
+            self.navigate(p);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ProgmanState {
+    active_group: usize, // 0=Main, 1=Accessories, 2=Games, 3=StartUp
+    selected_icon: Option<usize>,
+}
+
+impl Default for ProgmanState {
+    fn default() -> Self {
+        Self { active_group: 0, selected_icon: None }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum PopupMenuAction {
+    NoOp,
+    CloseWindow(u32),
+    OpenApp(NativeAppKind),
+    OpenExplorerAt(ExplorerLocation),
+    ExplorerNavigate(u32, ExplorerLocation),
+    ExplorerSetView(u32, ExplorerViewMode),
+    ExplorerSetSort(u32, &'static str),
+    ExplorerToggleFolders(u32),
+    ExplorerGoUp(u32),
+    ProgmanSelectGroup(u32, usize),
+    DesktopRefresh,
+}
+
+#[derive(Clone, Debug)]
+struct PopupMenuItem {
+    label: String,
+    shortcut: &'static str,
+    separator: bool,
+    enabled: bool,
+    action: PopupMenuAction,
+}
+
+impl PopupMenuItem {
+    fn item(label: impl Into<String>, shortcut: &'static str, action: PopupMenuAction) -> Self {
+        Self { label: label.into(), shortcut, separator: false, enabled: true, action }
+    }
+    fn disabled(label: impl Into<String>, shortcut: &'static str) -> Self {
+        Self { label: label.into(), shortcut, separator: false, enabled: false, action: PopupMenuAction::NoOp }
+    }
+    fn sep() -> Self {
+        Self { label: String::new(), shortcut: "", separator: true, enabled: false, action: PopupMenuAction::NoOp }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PopupMenu {
+    x: i32,
+    y: i32,
+    w: i32,
+    items: Vec<PopupMenuItem>,
+    dark: bool,
+    rounded: bool,
+    source_win: Option<u32>,
+    source_menu_idx: Option<usize>,
+}
+
+impl PopupMenu {
+    fn height(&self) -> i32 {
+        let mut h = 8;
+        for it in &self.items {
+            h += if it.separator { 9 } else { 24 };
+        }
+        h
+    }
+
+    fn rect(&self) -> DwmRect {
+        DwmRect::new(self.x, self.y, self.w, self.height())
+    }
+
+    fn item_rect(&self, idx: usize) -> DwmRect {
+        let mut y = self.y + 4;
+        for (i, it) in self.items.iter().enumerate() {
+            let h = if it.separator { 9 } else { 24 };
+            if i == idx {
+                return DwmRect::new(self.x + 3, y, (self.w - 6).max(1), h);
+            }
+            y += h;
+        }
+        DwmRect::new(self.x, self.y, 0, 0)
+    }
+}
+
 struct NativeWindow {
     id: u32,
     app: NativeAppKind,
@@ -171,6 +496,8 @@ struct NativeWindow {
     cmd_lines: Vec<String>,
     cmd_input: String,
     notepad_lines: Vec<String>,
+    explorer: ExplorerState,
+    progman: ProgmanState,
 }
 
 enum ShellHost {
@@ -487,6 +814,7 @@ pub struct NativeWinEngine {
     height: u32,
     boot_elapsed: Duration,
     session: NativeWindowsSession,
+    multi_user: MultiUserSessionManager,
     registry: NtRegistry,
     objects: NtObjectManager,
     scm: ServiceControlManager,
@@ -502,6 +830,7 @@ pub struct NativeWinEngine {
     windows: Vec<NativeWindow>,
     next_win_id: u32,
     focused_win: Option<u32>,
+    popup_menu: Option<PopupMenu>,
     mouse_x: i32,
     mouse_y: i32,
     prev_buttons: u8,
@@ -533,18 +862,34 @@ impl NativeWinEngine {
         let scm = ServiceControlManager::new();
         let kernel = NtFastKernel::new(3_000_000_000, 0, 133_800_000_000_000_000);
 
-        // 2. Boot `vibe-win` native session & shell.
+        // 2. Boot `vibe-win` native session, multi-user session manager & shell.
         let session = NativeWindowsSession::boot(edition);
+        let profile_layout = match edition {
+            WindowsEdition::WinNt4 | WindowsEdition::Win2000 | WindowsEdition::WinXp => {
+                ProfileLayout::DocumentsAndSettings
+            }
+            _ => ProfileLayout::Users,
+        };
+        let mut multi_user = MultiUserSessionManager::new(profile_layout);
+        let _ = multi_user.sam.create_user("User", "", "User", true);
+        let _ = multi_user.logon_user_w("User", "", "");
+        let active_user = multi_user
+            .active_session()
+            .map(|s| s.token.username.clone())
+            .unwrap_or_else(|| "User".to_string());
         let shell = Self::init_shell(edition, width as i32, height as i32);
 
-        // 3. Configure `cmd.exe` runtime with authentic `User` profile & environment.
-        let mut cmd_runtime = CmdRuntime::new();
-        let profile_dir = user_profile_dir(edition);
-        let _ = cmd_runtime.run_batch(
-            &format!("set USERNAME=User\r\nset USERPROFILE={profile_dir}\r\nset HOMEPATH=\\Users\\User\r\n"),
-            "C:\\Windows\\System32\\init.cmd",
-            &[],
-        );
+        // 3. Configure `cmd.exe` runtime via `CmdRuntime::for_user` with authentic user profile.
+        let profile_dir = match edition {
+            WindowsEdition::Win31 | WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinMe => {
+                "C:\\WINDOWS".to_string()
+            }
+            WindowsEdition::WinNt4 | WindowsEdition::Win2000 | WindowsEdition::WinXp => {
+                format!("C:\\Documents and Settings\\{active_user}")
+            }
+            _ => format!("C:\\Users\\{active_user}"),
+        };
+        let mut cmd_runtime = CmdRuntime::for_user(&active_user, &profile_dir);
         let _ = cmd_runtime.host.fs.write_file(
             &format!("{profile_dir}\\Desktop\\notes.txt"),
             b"Welcome to Windows.\r\n",
@@ -570,7 +915,7 @@ impl NativeWinEngine {
         let start_items = vec![
             StartMenuItem {
                 label: "Command Prompt",
-                subtitle: "Windows Command Processor",
+                subtitle: "Command Processor",
                 app: NativeAppKind::CmdPrompt,
             },
             StartMenuItem {
@@ -608,6 +953,7 @@ impl NativeWinEngine {
             height,
             boot_elapsed: Duration::ZERO,
             session,
+            multi_user,
             registry,
             objects,
             scm,
@@ -623,6 +969,7 @@ impl NativeWinEngine {
             windows: Vec::new(),
             next_win_id: 1,
             focused_win: None,
+            popup_menu: None,
             mouse_x: (width as i32) / 2,
             mouse_y: (height as i32) / 2,
             prev_buttons: 0,
@@ -863,33 +1210,61 @@ impl NativeWinEngine {
         }
     }
 
+    pub fn active_username(&self) -> &str {
+        self.multi_user
+            .active_session()
+            .map(|s| s.token.username.as_str())
+            .unwrap_or("User")
+    }
+
+    pub fn active_profile_dir(&self) -> String {
+        let user = self.active_username();
+        match self.edition {
+            WindowsEdition::Win31 | WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinMe => {
+                "C:\\WINDOWS".to_string()
+            }
+            WindowsEdition::WinNt4 | WindowsEdition::Win2000 | WindowsEdition::WinXp => {
+                format!("C:\\Documents and Settings\\{user}")
+            }
+            _ => format!("C:\\Users\\{user}"),
+        }
+    }
+
+    pub fn has_popup_menu(&self) -> bool {
+        self.popup_menu.is_some()
+    }
+
+    pub fn explorer_location(&self, win_id: u32) -> Option<ExplorerLocation> {
+        self.windows.iter().find(|w| w.id == win_id && w.app == NativeAppKind::Explorer).map(|w| w.explorer.location)
+    }
+
     fn start_menu_rect(&self) -> DwmRect {
         let th = self.taskbar_height();
         let work_h = (self.height as i32 - th).max(160);
         match self.edition {
             WindowsEdition::Win11 => {
-                let w = 440.min(self.width as i32 - 24);
-                let h = 340.min(work_h - 16);
+                let w = 528.min(self.width as i32 - 24);
+                let h = 446.min(work_h - 16);
                 DwmRect::new((self.width as i32 - w) / 2, work_h - h - 10, w, h)
             }
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
-                let w = 380.min(self.width as i32 - 16);
-                let h = 340.min(work_h - 8);
+                let w = 516.min(self.width as i32 - 16);
+                let h = 420.min(work_h - 8);
                 DwmRect::new(0, work_h - h, w, h)
             }
             WindowsEdition::Win7 | WindowsEdition::WinVista => {
-                let w = 360.min(self.width as i32 - 16);
-                let h = 344.min(work_h - 8);
+                let w = 392.min(self.width as i32 - 16);
+                let h = 418.min(work_h - 8);
                 DwmRect::new(0, work_h - h, w, h)
             }
             WindowsEdition::WinXp => {
-                let w = 350.min(self.width as i32 - 16);
-                let h = 316.min(work_h - 8);
+                let w = 380.min(self.width as i32 - 16);
+                let h = 408.min(work_h - 8);
                 DwmRect::new(0, work_h - h, w, h)
             }
             _ => {
-                let w = 232.min(self.width as i32 - 16);
-                let h = 230.min(work_h - 8);
+                let w = 236.min(self.width as i32 - 16);
+                let h = 256.min(work_h - 8);
                 DwmRect::new(2, work_h - h, w, h)
             }
         }
@@ -899,58 +1274,148 @@ impl NativeWinEngine {
         let menu = self.start_menu_rect();
         match self.edition {
             WindowsEdition::Win11 => {
-                let col = (index % 2) as i32;
-                let row = (index / 2) as i32;
-                let cell_w = (menu.w - 48) / 2;
-                DwmRect::new(menu.x + 20 + col * (cell_w + 8), menu.y + 72 + row * 68, cell_w, 58)
+                let col = (index % 4) as i32;
+                let row = (index / 4) as i32;
+                let cell_w = (menu.w - 48) / 4;
+                DwmRect::new(menu.x + 24 + col * cell_w, menu.y + 92 + row * 78, cell_w - 6, 70)
             }
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
-                DwmRect::new(menu.x + 12, menu.y + 44 + (index as i32) * 52, 200, 44)
+                // Left rail is 48px wide; app list starts at x+54
+                DwmRect::new(menu.x + 54, menu.y + 44 + (index as i32) * 44, 198, 40)
             }
             WindowsEdition::Win7 | WindowsEdition::WinVista => {
-                DwmRect::new(menu.x + 10, menu.y + 16 + (index as i32) * 52, 206, 44)
+                DwmRect::new(menu.x + 12, menu.y + 14 + (index as i32) * 44, 224, 40)
             }
             WindowsEdition::WinXp => {
-                DwmRect::new(menu.x + 8, menu.y + 54 + (index as i32) * 48, 186, 42)
+                DwmRect::new(menu.x + 8, menu.y + 62 + (index as i32) * 46, 186, 42)
             }
-            _ => DwmRect::new(menu.x + 28, menu.y + 10 + (index as i32) * 44, menu.w - 34, 38),
+            _ => DwmRect::new(menu.x + 28, menu.y + 10 + (index as i32) * 42, menu.w - 34, 38),
         }
     }
 
+    /// Clickable secondary items in the Start Menu (right column places, Live Tiles, Recommended).
+    fn start_menu_extra_targets(&self) -> Vec<(DwmRect, PopupMenuAction)> {
+        let menu = self.start_menu_rect();
+        let mut out = Vec::new();
+        match self.edition {
+            WindowsEdition::WinXp => {
+                let rx = menu.x + 202;
+                let rw = menu.w - 208;
+                let places = [
+                    (62, ExplorerLocation::Documents),
+                    (90, ExplorerLocation::Pictures),
+                    (118, ExplorerLocation::Documents),
+                    (146, ExplorerLocation::Computer),
+                    (182, ExplorerLocation::ControlPanel),
+                    (210, ExplorerLocation::Network),
+                ];
+                for (dy, loc) in places {
+                    out.push((DwmRect::new(rx, menu.y + dy, rw, 26), PopupMenuAction::OpenExplorerAt(loc)));
+                }
+            }
+            WindowsEdition::Win7 | WindowsEdition::WinVista => {
+                let rx = menu.x + 248;
+                let rw = menu.w - 256;
+                let places = [
+                    (54, ExplorerLocation::UserHome),
+                    (82, ExplorerLocation::Documents),
+                    (110, ExplorerLocation::Pictures),
+                    (138, ExplorerLocation::Documents),
+                    (174, ExplorerLocation::Computer),
+                    (210, ExplorerLocation::ControlPanel),
+                    (238, ExplorerLocation::Network),
+                ];
+                for (dy, loc) in places {
+                    out.push((DwmRect::new(rx, menu.y + dy, rw, 26), PopupMenuAction::OpenExplorerAt(loc)));
+                }
+            }
+            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+                let tx = menu.x + 266;
+                out.push((DwmRect::new(tx, menu.y + 44, 114, 92), PopupMenuAction::OpenExplorerAt(ExplorerLocation::Computer)));
+                out.push((DwmRect::new(tx + 120, menu.y + 44, 114, 92), PopupMenuAction::OpenApp(NativeAppKind::CmdPrompt)));
+                out.push((DwmRect::new(tx, menu.y + 142, 114, 92), PopupMenuAction::OpenApp(NativeAppKind::Notepad)));
+                out.push((DwmRect::new(tx + 120, menu.y + 142, 114, 92), PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)));
+                out.push((DwmRect::new(tx, menu.y + 240, 234, 82), PopupMenuAction::OpenApp(NativeAppKind::TaskManager)));
+            }
+            WindowsEdition::Win11 => {
+                let cell_w = (menu.w - 48) / 4;
+                // Row 2 of Pinned (Control Panel, Recycle Bin)
+                out.push((DwmRect::new(menu.x + 24, menu.y + 170, cell_w - 6, 70), PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)));
+                out.push((DwmRect::new(menu.x + 24 + cell_w, menu.y + 170, cell_w - 6, 70), PopupMenuAction::OpenExplorerAt(ExplorerLocation::RecycleBin)));
+                // Recommended items
+                let rec_y = menu.y + 286;
+                let hw = (menu.w - 56) / 2;
+                out.push((DwmRect::new(menu.x + 24, rec_y, hw, 42), PopupMenuAction::OpenApp(NativeAppKind::Notepad)));
+                out.push((DwmRect::new(menu.x + 32 + hw, rec_y, hw, 42), PopupMenuAction::OpenExplorerAt(ExplorerLocation::DriveC)));
+                out.push((DwmRect::new(menu.x + 24, rec_y + 46, hw, 42), PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)));
+                out.push((DwmRect::new(menu.x + 32 + hw, rec_y + 46, hw, 42), PopupMenuAction::OpenExplorerAt(ExplorerLocation::System32Dir)));
+            }
+            _ => {}
+        }
+        out
+    }
+
     pub fn open_app(&mut self, app: NativeAppKind) -> u32 {
+        self.open_app_with_location(app, ExplorerLocation::Computer)
+    }
+
+    pub fn open_explorer_at(&mut self, location: ExplorerLocation) -> u32 {
+        self.open_app_with_location(NativeAppKind::Explorer, location)
+    }
+
+    fn open_app_with_location(&mut self, app: NativeAppKind, initial_loc: ExplorerLocation) -> u32 {
         let _ = self.session.launch(app.exe_name());
         let id = self.next_win_id;
         self.next_win_id += 1;
 
-        let offset = ((self.windows.len() as i32) % 6) * 28;
+        let offset = ((self.windows.len() as i32) % 6) * 24;
         let work_h = (self.height as i32 - self.taskbar_height()).max(200);
         let (dw, dh) = match app {
-            NativeAppKind::CmdPrompt => (600, 380),
-            NativeAppKind::Notepad => (540, 360),
-            NativeAppKind::Explorer => (580, 380),
-            NativeAppKind::TaskManager => (540, 360),
-            NativeAppKind::ProgramManager => (500, 320),
+            NativeAppKind::CmdPrompt => (620, 390),
+            NativeAppKind::Notepad => (560, 380),
+            NativeAppKind::Explorer => (760, 510),
+            NativeAppKind::TaskManager => (560, 380),
+            NativeAppKind::ProgramManager => (740, 520),
         };
         let w = dw.min(self.width as i32 - 32).max(260);
-        let h = dh.min(work_h - 32).max(180);
-        let x = (132 + offset).min((self.width as i32 - w - 8).max(8));
-        let y = (54 + offset).min((work_h - h - 8).max(8));
+        let h = dh.min(work_h - 24).max(180);
+        let (base_x, base_y) = if app == NativeAppKind::ProgramManager {
+            (((self.width as i32 - w) / 2).max(16), ((work_h - h) / 2).max(16))
+        } else {
+            (120, 38)
+        };
+        let x = (base_x + offset).min((self.width as i32 - w - 8).max(8));
+        let y = (base_y + offset).min((work_h - h - 8).max(8));
 
         let cmd_lines = cmd_banner_lines(self.edition);
         let notepad_lines = vec![String::new()];
+        let show_folders = matches!(
+            self.edition,
+            WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinMe | WindowsEdition::WinNt4 | WindowsEdition::Win2000
+        );
+        let explorer = ExplorerState::new(initial_loc, show_folders);
+        let user = self.active_username().to_string();
+        let title = if app == NativeAppKind::Explorer {
+            initial_loc.display_title(self.edition, &user)
+        } else {
+            app.title(self.edition).to_string()
+        };
 
         self.windows.push(NativeWindow {
             id,
             app,
-            title: app.title(self.edition).to_string(),
+            title,
             bounds: DwmRect::new(x, y, w, h),
             minimized: false,
             cmd_lines,
             cmd_input: String::new(),
             notepad_lines,
+            explorer,
+            progman: ProgmanState::default(),
         });
         self.focused_win = Some(id);
         self.set_start_menu_open(false);
+        self.popup_menu = None;
         id
     }
 
@@ -1034,7 +1499,314 @@ impl NativeWinEngine {
         }
     }
 
+    fn open_popup_clamped(&mut self, mut menu: PopupMenu) {
+        let mh = menu.height();
+        let max_x = (self.width as i32 - menu.w - 4).max(4);
+        let max_y = (self.height as i32 - self.taskbar_height() - mh - 4).max(4);
+        menu.x = menu.x.clamp(4, max_x);
+        menu.y = menu.y.clamp(4, max_y);
+        self.popup_menu = Some(menu);
+    }
+
+    fn explorer_navigate(&mut self, win_id: u32, loc: ExplorerLocation) {
+        let user = self.active_username().to_string();
+        let ed = self.edition;
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+            w.explorer.navigate(loc);
+            w.title = loc.display_title(ed, &user);
+        }
+    }
+
+    fn execute_popup_action(&mut self, action: PopupMenuAction) {
+        self.popup_menu = None;
+        match action {
+            PopupMenuAction::NoOp | PopupMenuAction::DesktopRefresh => {}
+            PopupMenuAction::CloseWindow(id) => self.close_window(id),
+            PopupMenuAction::OpenApp(app) => {
+                self.open_app(app);
+            }
+            PopupMenuAction::OpenExplorerAt(loc) => {
+                self.open_explorer_at(loc);
+            }
+            PopupMenuAction::ExplorerNavigate(win_id, loc) => {
+                self.explorer_navigate(win_id, loc);
+            }
+            PopupMenuAction::ExplorerSetView(win_id, mode) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                    w.explorer.view_mode = mode;
+                }
+            }
+            PopupMenuAction::ExplorerSetSort(win_id, sort_by) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                    w.explorer.sort_by = sort_by;
+                }
+            }
+            PopupMenuAction::ExplorerToggleFolders(win_id) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                    w.explorer.show_folders_pane = !w.explorer.show_folders_pane;
+                }
+            }
+            PopupMenuAction::ExplorerGoUp(win_id) => {
+                let user = self.active_username().to_string();
+                let ed = self.edition;
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                    if w.explorer.go_up() {
+                        w.title = w.explorer.location.display_title(ed, &user);
+                    }
+                }
+            }
+            PopupMenuAction::ProgmanSelectGroup(win_id, group_idx) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                    w.progman.active_group = group_idx;
+                    w.progman.selected_icon = None;
+                }
+            }
+        }
+    }
+
+    fn open_explorer_dropdown(&mut self, win_id: u32, menu_idx: usize, x: i32, y: i32) {
+        let dark = self.edition == WindowsEdition::Win11;
+        let rounded = matches!(self.edition, WindowsEdition::Win11 | WindowsEdition::Win7 | WindowsEdition::WinVista);
+        let items = match menu_idx {
+            0 => vec![
+                // File
+                PopupMenuItem::item("Open", "Enter", PopupMenuAction::ExplorerNavigate(win_id, ExplorerLocation::DriveC)),
+                PopupMenuItem::item("Explore", "", PopupMenuAction::ExplorerToggleFolders(win_id)),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("New Folder", "Ctrl+Shift+N", PopupMenuAction::NoOp),
+                PopupMenuItem::disabled("Create Shortcut", ""),
+                PopupMenuItem::disabled("Delete", "Del"),
+                PopupMenuItem::disabled("Rename", "F2"),
+                PopupMenuItem::item("Properties", "Alt+Enter", PopupMenuAction::ExplorerNavigate(win_id, ExplorerLocation::ControlPanel)),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Close", "Alt+F4", PopupMenuAction::CloseWindow(win_id)),
+            ],
+            1 => vec![
+                // Edit
+                PopupMenuItem::disabled("Undo", "Ctrl+Z"),
+                PopupMenuItem::sep(),
+                PopupMenuItem::disabled("Cut", "Ctrl+X"),
+                PopupMenuItem::disabled("Copy", "Ctrl+C"),
+                PopupMenuItem::disabled("Paste", "Ctrl+V"),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Select All", "Ctrl+A", PopupMenuAction::NoOp),
+                PopupMenuItem::item("Invert Selection", "", PopupMenuAction::NoOp),
+            ],
+            2 => vec![
+                // View
+                PopupMenuItem::item("Folders Pane", "", PopupMenuAction::ExplorerToggleFolders(win_id)),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Tiles", "", PopupMenuAction::ExplorerSetView(win_id, ExplorerViewMode::Tiles)),
+                PopupMenuItem::item("Icons", "", PopupMenuAction::ExplorerSetView(win_id, ExplorerViewMode::Icons)),
+                PopupMenuItem::item("Details", "", PopupMenuAction::ExplorerSetView(win_id, ExplorerViewMode::Details)),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Refresh", "F5", PopupMenuAction::DesktopRefresh),
+            ],
+            3 => vec![
+                // Favorites
+                PopupMenuItem::item("Desktop", "", PopupMenuAction::ExplorerNavigate(win_id, ExplorerLocation::Desktop)),
+                PopupMenuItem::item("My Documents", "", PopupMenuAction::ExplorerNavigate(win_id, ExplorerLocation::Documents)),
+                PopupMenuItem::item("Downloads", "", PopupMenuAction::ExplorerNavigate(win_id, ExplorerLocation::Downloads)),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Control Panel", "", PopupMenuAction::ExplorerNavigate(win_id, ExplorerLocation::ControlPanel)),
+            ],
+            4 => vec![
+                // Tools
+                PopupMenuItem::item("Map Network Drive...", "", PopupMenuAction::ExplorerNavigate(win_id, ExplorerLocation::Network)),
+                PopupMenuItem::disabled("Disconnect Network Drive...", ""),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Folder Options...", "", PopupMenuAction::ExplorerNavigate(win_id, ExplorerLocation::ControlPanel)),
+            ],
+            5 => vec![
+                // Help
+                PopupMenuItem::item("Help and Support Center", "F1", PopupMenuAction::NoOp),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("About Windows", "", PopupMenuAction::OpenApp(NativeAppKind::CmdPrompt)),
+            ],
+            6 => vec![
+                // Win7 Organize menu
+                PopupMenuItem::disabled("Cut", "Ctrl+X"),
+                PopupMenuItem::disabled("Copy", "Ctrl+C"),
+                PopupMenuItem::disabled("Paste", "Ctrl+V"),
+                PopupMenuItem::disabled("Undo", "Ctrl+Z"),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Select all", "Ctrl+A", PopupMenuAction::NoOp),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Layout: Tiles", "", PopupMenuAction::ExplorerSetView(win_id, ExplorerViewMode::Tiles)),
+                PopupMenuItem::item("Layout: Details", "", PopupMenuAction::ExplorerSetView(win_id, ExplorerViewMode::Details)),
+                PopupMenuItem::item("Folder and search options", "", PopupMenuAction::ExplorerNavigate(win_id, ExplorerLocation::ControlPanel)),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Close", "Alt+F4", PopupMenuAction::CloseWindow(win_id)),
+            ],
+            7 => vec![
+                // Win11 + New menu
+                PopupMenuItem::item("Folder", "", PopupMenuAction::NoOp),
+                PopupMenuItem::item("Shortcut", "", PopupMenuAction::NoOp),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Text Document", "", PopupMenuAction::OpenApp(NativeAppKind::Notepad)),
+                PopupMenuItem::item("Compressed (zipped) Folder", "", PopupMenuAction::NoOp),
+            ],
+            8 => vec![
+                // Win11 Sort menu
+                PopupMenuItem::item("Name", "", PopupMenuAction::ExplorerSetSort(win_id, "Name")),
+                PopupMenuItem::item("Date modified", "", PopupMenuAction::ExplorerSetSort(win_id, "Date modified")),
+                PopupMenuItem::item("Type", "", PopupMenuAction::ExplorerSetSort(win_id, "Type")),
+                PopupMenuItem::item("Size", "", PopupMenuAction::ExplorerSetSort(win_id, "Size")),
+            ],
+            _ => vec![
+                // Win11 View menu
+                PopupMenuItem::item("Large icons", "", PopupMenuAction::ExplorerSetView(win_id, ExplorerViewMode::Icons)),
+                PopupMenuItem::item("Tiles", "", PopupMenuAction::ExplorerSetView(win_id, ExplorerViewMode::Tiles)),
+                PopupMenuItem::item("Details", "", PopupMenuAction::ExplorerSetView(win_id, ExplorerViewMode::Details)),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Show Navigation pane", "", PopupMenuAction::ExplorerToggleFolders(win_id)),
+            ],
+        };
+        self.open_popup_clamped(PopupMenu {
+            x,
+            y,
+            w: 204,
+            items,
+            dark,
+            rounded,
+            source_win: Some(win_id),
+            source_menu_idx: Some(menu_idx),
+        });
+    }
+
+    fn open_progman_dropdown(&mut self, win_id: u32, menu_idx: usize, x: i32, y: i32) {
+        let items = match menu_idx {
+            0 => vec![
+                PopupMenuItem::item("New...", "", PopupMenuAction::NoOp),
+                PopupMenuItem::item("Open", "Enter", PopupMenuAction::OpenApp(NativeAppKind::Explorer)),
+                PopupMenuItem::item("Move...", "F7", PopupMenuAction::NoOp),
+                PopupMenuItem::item("Copy...", "F8", PopupMenuAction::NoOp),
+                PopupMenuItem::disabled("Delete", "Del"),
+                PopupMenuItem::item("Properties...", "Alt+Enter", PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Run...", "", PopupMenuAction::OpenApp(NativeAppKind::CmdPrompt)),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Exit Windows...", "", PopupMenuAction::CloseWindow(win_id)),
+            ],
+            1 => vec![
+                PopupMenuItem::item("Auto Arrange", "", PopupMenuAction::NoOp),
+                PopupMenuItem::item("Minimize on Use", "", PopupMenuAction::NoOp),
+                PopupMenuItem::item("Save Settings on Exit", "", PopupMenuAction::NoOp),
+            ],
+            2 => vec![
+                PopupMenuItem::item("Cascade", "Shift+F5", PopupMenuAction::NoOp),
+                PopupMenuItem::item("Tile", "Shift+F4", PopupMenuAction::NoOp),
+                PopupMenuItem::item("Arrange Icons", "", PopupMenuAction::NoOp),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("1 Main", "", PopupMenuAction::ProgmanSelectGroup(win_id, 0)),
+                PopupMenuItem::item("2 Accessories", "", PopupMenuAction::ProgmanSelectGroup(win_id, 1)),
+                PopupMenuItem::item("3 Games", "", PopupMenuAction::ProgmanSelectGroup(win_id, 2)),
+                PopupMenuItem::item("4 StartUp", "", PopupMenuAction::ProgmanSelectGroup(win_id, 3)),
+            ],
+            _ => vec![
+                PopupMenuItem::item("Contents", "", PopupMenuAction::NoOp),
+                PopupMenuItem::item("Search for Help on...", "", PopupMenuAction::NoOp),
+                PopupMenuItem::item("How to Use Help", "", PopupMenuAction::NoOp),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("About Program Manager...", "", PopupMenuAction::OpenApp(NativeAppKind::CmdPrompt)),
+            ],
+        };
+        self.open_popup_clamped(PopupMenu {
+            x,
+            y,
+            w: 196,
+            items,
+            dark: false,
+            rounded: false,
+            source_win: Some(win_id),
+            source_menu_idx: Some(menu_idx),
+        });
+    }
+
+    fn handle_right_down(&mut self, x: i32, y: i32) {
+        self.set_start_menu_open(false);
+        let dark = self.edition == WindowsEdition::Win11;
+        let rounded = matches!(self.edition, WindowsEdition::Win11 | WindowsEdition::Win7 | WindowsEdition::WinVista);
+
+        // Check if right-clicked inside an Explorer window
+        let hit_explorer = self
+            .windows
+            .iter()
+            .rev()
+            .find(|w| !w.minimized && w.bounds.contains(x, y))
+            .map(|w| (w.id, w.app));
+
+        if let Some((win_id, NativeAppKind::Explorer)) = hit_explorer {
+            self.focus_window(win_id);
+            let items = vec![
+                PopupMenuItem::item("View: Tiles", "", PopupMenuAction::ExplorerSetView(win_id, ExplorerViewMode::Tiles)),
+                PopupMenuItem::item("View: Details", "", PopupMenuAction::ExplorerSetView(win_id, ExplorerViewMode::Details)),
+                PopupMenuItem::item("Sort by Name", "", PopupMenuAction::ExplorerSetSort(win_id, "Name")),
+                PopupMenuItem::item("Refresh", "F5", PopupMenuAction::DesktopRefresh),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("Go Up", "Alt+Up", PopupMenuAction::ExplorerGoUp(win_id)),
+                PopupMenuItem::item("Open Control Panel", "", PopupMenuAction::ExplorerNavigate(win_id, ExplorerLocation::ControlPanel)),
+                PopupMenuItem::sep(),
+                PopupMenuItem::item("New Folder", "", PopupMenuAction::NoOp),
+                PopupMenuItem::item("Properties", "", PopupMenuAction::ExplorerNavigate(win_id, ExplorerLocation::ControlPanel)),
+            ];
+            self.open_popup_clamped(PopupMenu {
+                x,
+                y,
+                w: 196,
+                items,
+                dark,
+                rounded,
+                source_win: Some(win_id),
+                source_menu_idx: None,
+            });
+            return;
+        }
+
+        // Desktop right-click context menu
+        let props_label = match self.edition {
+            WindowsEdition::Win10 | WindowsEdition::Win11 => "Display settings",
+            WindowsEdition::Win7 | WindowsEdition::Win8 | WindowsEdition::Win81 => "Screen resolution",
+            _ => "Properties",
+        };
+        let items = vec![
+            PopupMenuItem::item("View", ">", PopupMenuAction::NoOp),
+            PopupMenuItem::item("Sort by", ">", PopupMenuAction::NoOp),
+            PopupMenuItem::item("Refresh", "", PopupMenuAction::DesktopRefresh),
+            PopupMenuItem::sep(),
+            PopupMenuItem::item("New Text Document", "", PopupMenuAction::OpenApp(NativeAppKind::Notepad)),
+            PopupMenuItem::item("Open Terminal / CMD", "", PopupMenuAction::OpenApp(NativeAppKind::CmdPrompt)),
+            PopupMenuItem::sep(),
+            PopupMenuItem::item(props_label, "", PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)),
+        ];
+        self.open_popup_clamped(PopupMenu {
+            x,
+            y,
+            w: 196,
+            items,
+            dark,
+            rounded,
+            source_win: None,
+            source_menu_idx: None,
+        });
+    }
+
     fn handle_left_down(&mut self, x: i32, y: i32) {
+        // 1. Check active popup / dropdown / context menu first
+        if let Some(menu) = self.popup_menu.clone() {
+            if menu.rect().contains(x, y) {
+                for (idx, it) in menu.items.iter().enumerate() {
+                    if !it.separator && it.enabled && menu.item_rect(idx).contains(x, y) {
+                        self.execute_popup_action(it.action.clone());
+                        return;
+                    }
+                }
+                return;
+            } else {
+                self.popup_menu = None;
+            }
+        }
+
         let start_rect = self.start_button_rect();
         if start_rect.w > 0 && start_rect.contains(x, y) {
             self.toggle_start_menu();
@@ -1048,6 +1820,13 @@ impl NativeWinEngine {
                     if self.start_item_rect(i).contains(x, y) {
                         let app = self.start_items[i].app;
                         self.open_app(app);
+                        return;
+                    }
+                }
+                for (rect, action) in self.start_menu_extra_targets() {
+                    if rect.contains(x, y) {
+                        self.set_start_menu_open(false);
+                        self.execute_popup_action(action);
                         return;
                     }
                 }
@@ -1106,24 +1885,32 @@ impl NativeWinEngine {
                 return;
             }
             self.focus_window(id);
+
+            // Win11 Explorer tab bar '+' button in titlebar
+            if app == NativeAppKind::Explorer && self.edition == WindowsEdition::Win11 {
+                let plus_rect = DwmRect::new(bounds.x + 218, bounds.y + 6, 26, 22);
+                if plus_rect.contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+                        w.explorer.tab_count = (w.explorer.tab_count + 1).min(4);
+                    }
+                    return;
+                }
+            }
+
             let titlebar = DwmRect::new(bounds.x, bounds.y, bounds.w, tb_h);
             if titlebar.contains(x, y) {
                 self.drag_win = Some((id, x - bounds.x, y - bounds.y));
                 return;
             }
-            if app == NativeAppKind::ProgramManager {
-                let items = [
-                    (NativeAppKind::CmdPrompt, client.x + 24, client.y + 32),
-                    (NativeAppKind::Notepad, client.x + 132, client.y + 32),
-                    (NativeAppKind::Explorer, client.x + 240, client.y + 32),
-                    (NativeAppKind::TaskManager, client.x + 348, client.y + 32),
-                ];
-                for (target_app, ix, iy) in items {
-                    if DwmRect::new(ix, iy, 88, 64).contains(x, y) {
-                        self.open_app(target_app);
-                        return;
-                    }
+
+            match app {
+                NativeAppKind::ProgramManager => {
+                    self.handle_progman_click(id, client, x, y);
                 }
+                NativeAppKind::Explorer => {
+                    self.handle_explorer_click(id, client, x, y);
+                }
+                _ => {}
             }
             return;
         }
@@ -1142,7 +1929,11 @@ impl NativeWinEngine {
         if let Some((icon_id, app)) = hit_icon {
             if self.last_clicked_icon == Some(icon_id) {
                 self.last_clicked_icon = None;
-                self.open_app(app);
+                if icon_id == 2 && app == NativeAppKind::Explorer {
+                    self.open_explorer_at(ExplorerLocation::RecycleBin);
+                } else {
+                    self.open_app(app);
+                }
             } else {
                 self.last_clicked_icon = Some(icon_id);
             }
@@ -1152,13 +1943,355 @@ impl NativeWinEngine {
         }
     }
 
+    fn handle_progman_click(&mut self, win_id: u32, client: DwmRect, x: i32, y: i32) {
+        // 1. Menubar: File  Options  Window  Help
+        let menus = progman_menubar_rects(client);
+        for (idx, (_, r)) in menus.iter().enumerate() {
+            if r.contains(x, y) {
+                self.open_progman_dropdown(win_id, idx, r.x, r.bottom());
+                return;
+            }
+        }
+
+        // 2. Minimized group icons along bottom of MDI workspace
+        let groups_y = client.bottom() - 62;
+        for g_idx in 0..3 {
+            let gx = client.x + 18 + (g_idx as i32) * 96;
+            let gr = DwmRect::new(gx, groups_y, 84, 54);
+            if gr.contains(x, y) {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                    w.progman.active_group = g_idx + 1;
+                    w.progman.selected_icon = None;
+                }
+                return;
+            }
+        }
+
+        // 3. Active MDI child window icons
+        let active_group = self
+            .windows
+            .iter()
+            .find(|w| w.id == win_id)
+            .map(|w| w.progman.active_group)
+            .unwrap_or(0);
+        let mdi = DwmRect::new(client.x + 10, client.y + 30, (client.w - 20).max(200), (client.h - 102).max(120));
+        let group_items = progman_group_items(active_group);
+        for (idx, item) in group_items.iter().enumerate() {
+            let col = (idx % 4) as i32;
+            let row = (idx / 4) as i32;
+            let ix = mdi.x + 20 + col * 144;
+            let iy = mdi.y + 34 + row * 82;
+            if DwmRect::new(ix, iy, 120, 72).contains(x, y) {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                    w.progman.selected_icon = Some(idx);
+                }
+                match item.action {
+                    ProgmanItemAction::App(app) => {
+                        self.open_app(app);
+                    }
+                    ProgmanItemAction::Explorer(loc) => {
+                        self.open_explorer_at(loc);
+                    }
+                    ProgmanItemAction::None => {}
+                }
+                return;
+            }
+        }
+    }
+
+    fn handle_explorer_click(&mut self, win_id: u32, client: DwmRect, x: i32, y: i32) {
+        let Some(exp) = self.windows.iter().find(|w| w.id == win_id).map(|w| w.explorer.clone()) else {
+            return;
+        };
+        let user = self.active_username().to_string();
+        let ed = self.edition;
+
+        match ed {
+            WindowsEdition::Win11 => {
+                // Address / Nav bar: y..y+38
+                let nav_y = client.y + 6;
+                if DwmRect::new(client.x + 8, nav_y, 28, 26).contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        if w.explorer.go_back() {
+                            w.title = w.explorer.location.display_title(ed, &user);
+                        }
+                    }
+                    return;
+                }
+                if DwmRect::new(client.x + 38, nav_y, 28, 26).contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        if w.explorer.go_forward() {
+                            w.title = w.explorer.location.display_title(ed, &user);
+                        }
+                    }
+                    return;
+                }
+                if DwmRect::new(client.x + 68, nav_y, 28, 26).contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        if w.explorer.go_up() {
+                            w.title = w.explorer.location.display_title(ed, &user);
+                        }
+                    }
+                    return;
+                }
+                // Command bar: y+40..y+78
+                let cmd_y = client.y + 44;
+                if DwmRect::new(client.x + 10, cmd_y, 76, 28).contains(x, y) {
+                    self.open_explorer_dropdown(win_id, 7, client.x + 10, cmd_y + 30);
+                    return;
+                }
+                if DwmRect::new(client.x + 286, cmd_y, 64, 28).contains(x, y) {
+                    self.open_explorer_dropdown(win_id, 8, client.x + 286, cmd_y + 30);
+                    return;
+                }
+                if DwmRect::new(client.x + 356, cmd_y, 64, 28).contains(x, y) {
+                    self.open_explorer_dropdown(win_id, 9, client.x + 356, cmd_y + 30);
+                    return;
+                }
+                if DwmRect::new(client.x + 426, cmd_y, 34, 28).contains(x, y) {
+                    self.open_explorer_dropdown(win_id, 0, client.x + 426, cmd_y + 30);
+                    return;
+                }
+                // Navigation pane & content
+                let body_top = client.y + 82;
+                let body_h = (client.bottom() - 24 - body_top).max(40);
+                let nav_w = 176;
+                if self.handle_nav_tree_click(win_id, DwmRect::new(client.x, body_top, nav_w, body_h), x, y) {
+                    return;
+                }
+                let content_rect = DwmRect::new(client.x + nav_w + 1, body_top, (client.w - nav_w - 1).max(80), body_h);
+                self.handle_explorer_content_click(win_id, content_rect, &exp, x, y);
+            }
+            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+                // Ribbon tabs: File | Home | Share | View
+                let tabs = [("File", 54), ("Home", 58), ("Share", 58), ("View", 54)];
+                let mut tx = client.x;
+                for (idx, (_, tw)) in tabs.iter().enumerate() {
+                    let tr = DwmRect::new(tx, client.y, *tw, 24);
+                    if tr.contains(x, y) {
+                        if idx == 0 {
+                            self.open_explorer_dropdown(win_id, 0, tr.x, tr.bottom());
+                        } else if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                            w.explorer.active_ribbon_tab = idx;
+                        }
+                        return;
+                    }
+                    tx += *tw;
+                }
+                // Ribbon command buttons on View tab (index 3)
+                if exp.active_ribbon_tab == 3 {
+                    let ry = client.y + 26;
+                    if DwmRect::new(client.x + 210, ry + 4, 68, 42).contains(x, y) {
+                        self.execute_popup_action(PopupMenuAction::ExplorerSetView(win_id, ExplorerViewMode::Tiles));
+                        return;
+                    }
+                    if DwmRect::new(client.x + 282, ry + 4, 68, 42).contains(x, y) {
+                        self.execute_popup_action(PopupMenuAction::ExplorerSetView(win_id, ExplorerViewMode::Details));
+                        return;
+                    }
+                }
+                // Address / Nav bar: y+78..y+108
+                let nav_y = client.y + 82;
+                if DwmRect::new(client.x + 8, nav_y, 24, 24).contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        if w.explorer.go_back() {
+                            w.title = w.explorer.location.display_title(ed, &user);
+                        }
+                    }
+                    return;
+                }
+                if DwmRect::new(client.x + 34, nav_y, 24, 24).contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        if w.explorer.go_forward() {
+                            w.title = w.explorer.location.display_title(ed, &user);
+                        }
+                    }
+                    return;
+                }
+                if DwmRect::new(client.x + 60, nav_y, 24, 24).contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        if w.explorer.go_up() {
+                            w.title = w.explorer.location.display_title(ed, &user);
+                        }
+                    }
+                    return;
+                }
+                let body_top = client.y + 112;
+                let body_h = (client.bottom() - 24 - body_top).max(40);
+                let nav_w = 172;
+                if self.handle_nav_tree_click(win_id, DwmRect::new(client.x, body_top, nav_w, body_h), x, y) {
+                    return;
+                }
+                let content_rect = DwmRect::new(client.x + nav_w + 1, body_top, (client.w - nav_w - 1).max(80), body_h);
+                self.handle_explorer_content_click(win_id, content_rect, &exp, x, y);
+            }
+            WindowsEdition::Win7 | WindowsEdition::WinVista => {
+                // Aero nav bar: Back/Forward round buttons
+                if DwmRect::new(client.x + 8, client.y + 4, 26, 26).contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        if w.explorer.go_back() {
+                            w.title = w.explorer.location.display_title(ed, &user);
+                        }
+                    }
+                    return;
+                }
+                if DwmRect::new(client.x + 38, client.y + 4, 26, 26).contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        if w.explorer.go_forward() {
+                            w.title = w.explorer.location.display_title(ed, &user);
+                        }
+                    }
+                    return;
+                }
+                // Aero Command Bar: y+36..y+66
+                let cb_y = client.y + 38;
+                if DwmRect::new(client.x + 8, cb_y, 82, 24).contains(x, y) {
+                    self.open_explorer_dropdown(win_id, 6, client.x + 8, cb_y + 26);
+                    return;
+                }
+                if DwmRect::new(client.x + 504, cb_y, 126, 24).contains(x, y) {
+                    self.explorer_navigate(win_id, ExplorerLocation::ControlPanel);
+                    return;
+                }
+                let body_top = client.y + 68;
+                let body_h = (client.bottom() - 52 - body_top).max(40);
+                let nav_w = 170;
+                if self.handle_nav_tree_click(win_id, DwmRect::new(client.x, body_top, nav_w, body_h), x, y) {
+                    return;
+                }
+                let content_rect = DwmRect::new(client.x + nav_w + 1, body_top, (client.w - nav_w - 1).max(80), body_h);
+                self.handle_explorer_content_click(win_id, content_rect, &exp, x, y);
+            }
+            _ => {
+                // Win 95 / 98 / ME / NT4 / 2000 / XP
+                // 1. Menubar: File Edit View Favorites Tools Help
+                for (idx, (_, r)) in xp_explorer_menubar_rects(client).iter().enumerate() {
+                    if r.contains(x, y) {
+                        self.open_explorer_dropdown(win_id, idx, r.x, r.bottom());
+                        return;
+                    }
+                }
+                // 2. Standard Buttons toolbar: y+24..y+58
+                let tb_y = client.y + 26;
+                if DwmRect::new(client.x + 6, tb_y, 64, 28).contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        if w.explorer.go_back() {
+                            w.title = w.explorer.location.display_title(ed, &user);
+                        }
+                    }
+                    return;
+                }
+                if DwmRect::new(client.x + 74, tb_y, 28, 28).contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        if w.explorer.go_forward() {
+                            w.title = w.explorer.location.display_title(ed, &user);
+                        }
+                    }
+                    return;
+                }
+                if DwmRect::new(client.x + 106, tb_y, 28, 28).contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        if w.explorer.go_up() {
+                            w.title = w.explorer.location.display_title(ed, &user);
+                        }
+                    }
+                    return;
+                }
+                if DwmRect::new(client.x + 216, tb_y, 72, 28).contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        w.explorer.show_folders_pane = !w.explorer.show_folders_pane;
+                    }
+                    return;
+                }
+                if DwmRect::new(client.x + 296, tb_y, 56, 28).contains(x, y) {
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        w.explorer.view_mode = match w.explorer.view_mode {
+                            ExplorerViewMode::Tiles => ExplorerViewMode::Details,
+                            ExplorerViewMode::Details => ExplorerViewMode::Icons,
+                            ExplorerViewMode::Icons => ExplorerViewMode::Tiles,
+                        };
+                    }
+                    return;
+                }
+                // 3. Body: XP Common Tasks pane OR Folders tree + Content
+                let body_top = client.y + 86;
+                let body_h = (client.bottom() - 22 - body_top).max(40);
+                let left_w = 186;
+                if exp.show_folders_pane || ed != WindowsEdition::WinXp {
+                    if self.handle_nav_tree_click(win_id, DwmRect::new(client.x, body_top, left_w, body_h), x, y) {
+                        return;
+                    }
+                } else {
+                    // XP Common Tasks clickable links
+                    let links = xp_task_pane_links(DwmRect::new(client.x, body_top, left_w, body_h));
+                    for (r, loc) in links {
+                        if r.contains(x, y) {
+                            self.explorer_navigate(win_id, loc);
+                            return;
+                        }
+                    }
+                }
+                let content_rect = DwmRect::new(client.x + left_w, body_top, (client.w - left_w).max(80), body_h);
+                self.handle_explorer_content_click(win_id, content_rect, &exp, x, y);
+            }
+        }
+    }
+
+    fn handle_nav_tree_click(&mut self, win_id: u32, pane: DwmRect, x: i32, y: i32) -> bool {
+        if !pane.contains(x, y) {
+            return false;
+        }
+        let items = nav_tree_entries(self.edition);
+        let mut cy = pane.y + 8;
+        for entry in items {
+            let row = DwmRect::new(pane.x + 4, cy, pane.w - 8, 22);
+            if row.contains(x, y) {
+                if let Some(loc) = entry.target {
+                    self.explorer_navigate(win_id, loc);
+                }
+                return true;
+            }
+            cy += 24;
+        }
+        true
+    }
+
+    fn handle_explorer_content_click(
+        &mut self,
+        win_id: u32,
+        content: DwmRect,
+        exp: &ExplorerState,
+        x: i32,
+        y: i32,
+    ) {
+        if !content.contains(x, y) {
+            return;
+        }
+        let user = self.active_username().to_string();
+        let entries = explorer_content_entries(exp.location, self.edition, &user);
+        let rects = layout_explorer_entries(content, exp, &entries);
+        for (idx, r) in rects.into_iter().enumerate() {
+            if r.contains(x, y) {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                    w.explorer.selected_item = Some(idx);
+                }
+                if let Some(target_loc) = entries[idx].target_loc {
+                    self.explorer_navigate(win_id, target_loc);
+                } else if let Some(target_app) = entries[idx].target_app {
+                    self.open_app(target_app);
+                }
+                return;
+            }
+        }
+    }
+
     fn execute_cmd_line(&mut self, win_id: u32) {
         let Some(pos) = self.windows.iter().position(|w| w.id == win_id) else {
             return;
         };
         let cmdline = std::mem::take(&mut self.windows[pos].cmd_input);
         let trimmed = cmdline.trim().to_string();
-        let prompt_dir = user_profile_dir(self.edition);
+        let prompt_dir = self.active_profile_dir();
         self.windows[pos].cmd_lines.push(format!("{prompt_dir}>{trimmed}"));
         if trimmed.eq_ignore_ascii_case("cls") {
             self.windows[pos].cmd_lines.clear();
@@ -1491,15 +2624,60 @@ impl NativeWinEngine {
                     fill_rounded_rect_aa(surf, b, 8.0, 8.0, 8.0, 8.0, mica_bg);
                     stroke_rounded_rect_aa(surf, b, 8.0, 8.0, 8.0, 8.0, Rgba8::new(255, 255, 255, if active { 42 } else { 22 }));
 
-                    if let Some(sp) = self.sprite_for_app(win.app) {
-                        blit_sprite_scaled(surf, sp, b.x + 10, b.y + 8, 16, 16);
+                    if win.app == NativeAppKind::Explorer {
+                        // Win11 Explorer Tabs bar in titlebar
+                        let tab_r = DwmRect::new(b.x + 8, b.y + 4, 204, 28);
+                        fill_rounded_rect_aa(surf, tab_r, 6.0, 6.0, 0.0, 0.0, Rgba8::new(44, 48, 56, 255));
+                        stroke_rounded_rect_aa(surf, tab_r, 6.0, 6.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 22));
+                        if let Some(sp) = self.explorer_location_icon(win.explorer.location) {
+                            blit_sprite_scaled(surf, sp, tab_r.x + 10, tab_r.y + 6, 15, 15);
+                        }
+                        draw_text_ft(surf, tab_r.x + 30, tab_r.y + 7, FontStyle::UiRegular, 12.0, &win.title, Rgba8::new(242, 245, 250, 255), tab_r.right() - 24);
+                        draw_text_ft(surf, tab_r.right() - 18, tab_r.y + 6, FontStyle::UiRegular, 12.0, "x", Rgba8::new(172, 178, 190, 255), tab_r.right() - 4);
+                        // '+' new tab button
+                        let plus_r = DwmRect::new(b.x + 218, b.y + 6, 26, 22);
+                        if plus_r.contains(self.mouse_x, self.mouse_y) {
+                            fill_rounded_rect_aa(surf, plus_r, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 24));
+                        }
+                        draw_text_ft(surf, plus_r.x + 8, plus_r.y + 3, FontStyle::UiRegular, 14.0, "+", Rgba8::new(220, 226, 236, 255), plus_r.right());
+                    } else {
+                        if let Some(sp) = self.sprite_for_app(win.app) {
+                            blit_sprite_scaled(surf, sp, b.x + 10, b.y + 8, 16, 16);
+                        }
+                        let title_col = if active { Rgba8::new(244, 246, 252, 255) } else { Rgba8::new(168, 174, 186, 255) };
+                        draw_text_ft(surf, b.x + 32, b.y + 8, FontStyle::UiRegular, 12.5, &win.title, title_col, min_btn.x - 8);
                     }
-                    let title_col = if active { Rgba8::new(244, 246, 252, 255) } else { Rgba8::new(168, 174, 186, 255) };
-                    draw_text_ft(surf, b.x + 32, b.y + 8, FontStyle::UiRegular, 12.5, &win.title, title_col, min_btn.x - 8);
 
                     draw_modern_caption_btn(surf, min_btn, 0, min_hover, true);
                     draw_modern_caption_btn(surf, max_btn, 1, max_hover, true);
                     draw_modern_caption_btn(surf, close_btn, 2, close_hover, true);
+                }
+                WindowsEdition::Win31 => {
+                    // Authentic Windows 3.1 bordered window with [-] system box and centered navy titlebar
+                    surf.fill_rect(b, Rgba8::new(192, 192, 192, 255));
+                    stroke_rect(surf, b, Rgba8::new(0, 0, 0, 255));
+                    stroke_rect(surf, DwmRect::new(b.x + 1, b.y + 1, b.w - 2, b.h - 2), Rgba8::new(192, 192, 192, 255));
+                    stroke_rect(surf, DwmRect::new(b.x + 3, b.y + 3, b.w - 6, b.h - 6), Rgba8::new(0, 0, 0, 255));
+                    let tb = DwmRect::new(b.x + 4, b.y + 4, b.w - 8, tb_h - 4);
+                    let tb_col = if active { Rgba8::new(0, 0, 128, 255) } else { Rgba8::new(255, 255, 255, 255) };
+                    let title_fg = if active { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(0, 0, 0, 255) };
+                    surf.fill_rect(tb, tb_col);
+                    // Left [-] system menu box
+                    let sys_box = DwmRect::new(tb.x, tb.y, tb.h, tb.h);
+                    surf.fill_rect(sys_box, Rgba8::new(192, 192, 192, 255));
+                    stroke_rect(surf, sys_box, Rgba8::new(0, 0, 0, 255));
+                    surf.fill_rect(DwmRect::new(sys_box.x + 4, sys_box.y + sys_box.h / 2 - 1, sys_box.w - 8, 3), Rgba8::new(255, 255, 255, 255));
+                    stroke_rect(surf, DwmRect::new(sys_box.x + 4, sys_box.y + sys_box.h / 2 - 1, sys_box.w - 8, 3), Rgba8::new(0, 0, 0, 255));
+                    // Centered bold title
+                    let (tw, _, _) = measure_text_ft(FontStyle::UiBold, 12.0, &win.title);
+                    let tx = (tb.x + ((tb.w as f32 - tw) * 0.5).round() as i32).max(sys_box.right() + 6);
+                    draw_text_ft(surf, tx, tb.y + 1, FontStyle::UiBold, 12.0, &win.title, title_fg, min_btn.x - 4);
+                    // Classic Win 3.1 min / max / close buttons
+                    for (btn, kind) in [(min_btn, 0), (max_btn, 1), (close_btn, 2)] {
+                        surf.fill_rect(btn, Rgba8::new(192, 192, 192, 255));
+                        draw_bevel_3d(surf, btn, true);
+                        draw_caption_glyph(surf, btn, kind, Rgba8::new(0, 0, 0, 255));
+                    }
                 }
                 _ => {
                     // Classic 95/98/Me/NT4/2000/3.1 beveled frame
@@ -1542,7 +2720,7 @@ impl NativeWinEngine {
                     draw_text_ft(surf, client.x + 8, y, FontStyle::Mono, 13.0, line, Rgba8::new(204, 204, 204, 255), client.right() - 8);
                     y += line_h;
                 }
-                let prompt = format!("{}>{}_", user_profile_dir(self.edition), win.cmd_input);
+                let prompt = format!("{}>{}_", self.active_profile_dir(), win.cmd_input);
                 draw_text_ft(surf, client.x + 8, y, FontStyle::Mono, 13.0, &prompt, Rgba8::new(235, 235, 235, 255), client.right() - 8);
             }
             NativeAppKind::Notepad => {
@@ -1565,42 +2743,7 @@ impl NativeWinEngine {
                 }
             }
             NativeAppKind::Explorer => {
-                surf.fill_rect(client, Rgba8::new(255, 255, 255, 255));
-                surf.fill_rect(DwmRect::new(client.x, client.y, client.w, 30), Rgba8::new(243, 245, 248, 255));
-                let addr_box = DwmRect::new(client.x + 10, client.y + 4, (client.w - 20).max(40), 22);
-                surf.fill_rect(addr_box, Rgba8::new(255, 255, 255, 255));
-                stroke_rect(surf, addr_box, Rgba8::new(204, 210, 220, 255));
-                draw_text_ft(surf, addr_box.x + 8, addr_box.y + 4, FontStyle::UiRegular, 12.0, "C:\\Windows\\System32", Rgba8::new(28, 32, 40, 255), addr_box.right() - 6);
-                surf.fill_rect(DwmRect::new(client.x, client.y + 30, client.w, 1), Rgba8::new(218, 222, 230, 255));
-
-                let mut y = client.y + 38;
-                draw_text_ft(surf, client.x + 34, y, FontStyle::UiBold, 12.0, "Name", Rgba8::new(92, 100, 114, 255), client.right() - 8);
-                draw_text_ft(surf, client.x + 220, y, FontStyle::UiBold, 12.0, "Type", Rgba8::new(92, 100, 114, 255), client.right() - 8);
-                draw_text_ft(surf, client.x + 390, y, FontStyle::UiBold, 12.0, "Size", Rgba8::new(92, 100, 114, 255), client.right() - 8);
-                y += 20;
-                surf.fill_rect(DwmRect::new(client.x + 8, y - 4, client.w - 16, 1), Rgba8::new(232, 235, 240, 255));
-
-                let rows = [
-                    ("cmd.exe", "Application", "289 KB"),
-                    ("notepad.exe", "Application", "201 KB"),
-                    ("explorer.exe", "Application", "4,482 KB"),
-                    ("taskmgr.exe", "Application", "1,128 KB"),
-                    ("kernel32.dll", "Application extension", "768 KB"),
-                    ("user32.dll", "Application extension", "1,692 KB"),
-                    ("shell32.dll", "Application extension", "7,420 KB"),
-                ];
-                for (name, typ, sz) in rows {
-                    if y + 18 > client.bottom() - 8 {
-                        break;
-                    }
-                    if let Some(sp) = self.assets.icon_folder.as_ref() {
-                        blit_sprite_scaled(surf, sp, client.x + 12, y - 1, 16, 16);
-                    }
-                    draw_text_ft(surf, client.x + 34, y, FontStyle::UiRegular, 12.0, name, Rgba8::new(22, 26, 34, 255), client.x + 212);
-                    draw_text_ft(surf, client.x + 220, y, FontStyle::UiRegular, 12.0, typ, Rgba8::new(82, 88, 100, 255), client.x + 382);
-                    draw_text_ft(surf, client.x + 390, y, FontStyle::UiRegular, 12.0, sz, Rgba8::new(82, 88, 100, 255), client.right() - 8);
-                    y += 22;
-                }
+                self.draw_explorer_client(surf, win, client);
             }
             NativeAppKind::TaskManager => {
                 surf.fill_rect(client, Rgba8::new(255, 255, 255, 255));
@@ -1635,20 +2778,7 @@ impl NativeWinEngine {
                 draw_text_ft(surf, client.x + 12, client.bottom() - 18, FontStyle::UiRegular, 11.5, &status, Rgba8::new(54, 60, 70, 255), client.right() - 8);
             }
             NativeAppKind::ProgramManager => {
-                surf.fill_rect(client, Rgba8::new(255, 255, 255, 255));
-                draw_text_ft(surf, client.x + 12, client.y + 10, FontStyle::UiBold, 13.0, "Main", Rgba8::new(0, 0, 128, 255), client.right() - 8);
-                let items = [
-                    ("MS-DOS Prompt", NativeAppKind::CmdPrompt, client.x + 24, client.y + 36),
-                    ("Notepad", NativeAppKind::Notepad, client.x + 132, client.y + 36),
-                    ("File Manager", NativeAppKind::Explorer, client.x + 240, client.y + 36),
-                    ("Task List", NativeAppKind::TaskManager, client.x + 348, client.y + 36),
-                ];
-                for (label, app, ix, iy) in items {
-                    if let Some(sp) = self.sprite_for_app(app) {
-                        blit_sprite_scaled(surf, sp, ix + 18, iy, 32, 32);
-                    }
-                    draw_text_ft(surf, ix + 4, iy + 38, FontStyle::UiRegular, 11.5, label, Rgba8::new(0, 0, 0, 255), ix + 96);
-                }
+                self.draw_progman_client(surf, win, client);
             }
         }
     }
@@ -2035,64 +3165,1156 @@ impl NativeWinEngine {
         }
     }
 
+    fn explorer_location_icon(&self, loc: ExplorerLocation) -> Option<&RgbaSprite> {
+        match loc {
+            ExplorerLocation::Computer => self.assets.icon_computer.as_ref(),
+            ExplorerLocation::DriveC => self.assets.icon_system_drive.as_ref().or(self.assets.icon_hard_disk.as_ref()),
+            ExplorerLocation::ControlPanel => self.assets.icon_control_panel.as_ref(),
+            ExplorerLocation::RecycleBin => self.assets.icon_recycle_bin.as_ref(),
+            ExplorerLocation::Network => self.assets.icon_network.as_ref(),
+            ExplorerLocation::UserHome => self.assets.icon_user_folder.as_ref().or(self.assets.icon_folder.as_ref()),
+            _ => self.assets.icon_folder.as_ref(),
+        }
+    }
+
+    fn sprite_for_entry_icon(&self, icon: ExplorerEntryIcon) -> Option<&RgbaSprite> {
+        match icon {
+            ExplorerEntryIcon::Computer => self.assets.icon_computer.as_ref(),
+            ExplorerEntryIcon::SystemDrive => self.assets.icon_system_drive.as_ref().or(self.assets.icon_hard_disk.as_ref()),
+            ExplorerEntryIcon::HardDisk => self.assets.icon_hard_disk.as_ref(),
+            ExplorerEntryIcon::CdDrive => self.assets.icon_cd_drive.as_ref().or(self.assets.icon_hard_disk.as_ref()),
+            ExplorerEntryIcon::Floppy => self.assets.icon_floppy.as_ref().or(self.assets.icon_hard_disk.as_ref()),
+            ExplorerEntryIcon::Folder => self.assets.icon_folder.as_ref(),
+            ExplorerEntryIcon::UserFolder => self.assets.icon_user_folder.as_ref().or(self.assets.icon_folder.as_ref()),
+            ExplorerEntryIcon::Cmd => self.assets.icon_cmd.as_ref(),
+            ExplorerEntryIcon::Notepad => self.assets.icon_notepad.as_ref(),
+            ExplorerEntryIcon::Explorer => self.assets.icon_explorer.as_ref().or(self.assets.icon_computer.as_ref()),
+            ExplorerEntryIcon::TaskMgr => self.assets.icon_taskmgr.as_ref(),
+            ExplorerEntryIcon::ControlPanel => self.assets.icon_control_panel.as_ref(),
+            ExplorerEntryIcon::Network => self.assets.icon_network.as_ref(),
+            ExplorerEntryIcon::CplSystem => self.assets.cpl_system.as_ref().or(self.assets.icon_computer.as_ref()),
+            ExplorerEntryIcon::CplNetwork => self.assets.cpl_network.as_ref().or(self.assets.icon_network.as_ref()),
+            ExplorerEntryIcon::CplHardware => self.assets.cpl_hardware.as_ref().or(self.assets.icon_control_panel.as_ref()),
+            ExplorerEntryIcon::CplPrograms => self.assets.cpl_programs.as_ref().or(self.assets.icon_explorer.as_ref()),
+            ExplorerEntryIcon::CplUsers => self.assets.cpl_users.as_ref().or(self.assets.icon_user_folder.as_ref()),
+            ExplorerEntryIcon::CplAppearance => self.assets.cpl_appearance.as_ref().or(self.assets.icon_mspaint.as_ref()),
+            ExplorerEntryIcon::CplClock => self.assets.cpl_clock.as_ref().or(self.assets.icon_control_panel.as_ref()),
+            ExplorerEntryIcon::CplEase => self.assets.cpl_ease.as_ref().or(self.assets.icon_settings.as_ref()),
+        }
+    }
+
+    fn draw_explorer_client(&self, surf: &mut Surface, win: &NativeWindow, client: DwmRect) {
+        let user = self.active_username();
+        let exp = &win.explorer;
+        match self.edition {
+            WindowsEdition::Win11 => self.draw_explorer_win11(surf, win, client, user),
+            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+                self.draw_explorer_win10(surf, win, client, user)
+            }
+            WindowsEdition::Win7 | WindowsEdition::WinVista => {
+                self.draw_explorer_win7(surf, win, client, user)
+            }
+            _ => self.draw_explorer_xp_classic(surf, win, client, user, exp),
+        }
+    }
+
+    fn draw_explorer_xp_classic(
+        &self,
+        surf: &mut Surface,
+        win: &NativeWindow,
+        client: DwmRect,
+        user: &str,
+        exp: &ExplorerState,
+    ) {
+        let is_xp = self.edition == WindowsEdition::WinXp;
+        let chrome_bg = if is_xp { Rgba8::new(236, 233, 216, 255) } else { Rgba8::new(212, 208, 200, 255) };
+        let divider_col = Rgba8::new(172, 168, 153, 255);
+        surf.fill_rect(client, Rgba8::new(255, 255, 255, 255));
+
+        // 1. Menubar: File  Edit  View  Favorites  Tools  Help (24px)
+        let mb = DwmRect::new(client.x, client.y, client.w, 24);
+        surf.fill_rect(mb, chrome_bg);
+        let active_menu_idx = self.popup_menu.as_ref().and_then(|m| {
+            if m.source_win == Some(win.id) { m.source_menu_idx } else { None }
+        });
+        for (idx, (label, r)) in xp_explorer_menubar_rects(client).iter().enumerate() {
+            let hover = r.contains(self.mouse_x, self.mouse_y) || active_menu_idx == Some(idx);
+            if hover {
+                surf.fill_rect(*r, Rgba8::new(49, 106, 197, 255));
+                draw_text_ft(surf, r.x + 8, r.y + 4, FontStyle::UiRegular, 12.0, label, Rgba8::new(255, 255, 255, 255), r.right() - 2);
+            } else {
+                draw_text_ft(surf, r.x + 8, r.y + 4, FontStyle::UiRegular, 12.0, label, Rgba8::new(16, 16, 16, 255), r.right() - 2);
+            }
+        }
+        // Windows flag emblem on right of menubar
+        let flag_box = DwmRect::new(client.right() - 36, client.y + 1, 35, 22);
+        surf.fill_rect(flag_box, Rgba8::new(255, 255, 255, 255));
+        draw_xp_waving_flag_aa(surf, flag_box.x + 10, flag_box.y + 4, 14);
+        surf.fill_rect(DwmRect::new(client.x, client.y + 23, client.w, 1), divider_col);
+
+        // 2. Standard Buttons toolbar (34px): Back | Forward | Up | Search | Folders | Views
+        let tb = DwmRect::new(client.x, client.y + 24, client.w, 34);
+        if is_xp {
+            fill_vgradient(surf, tb, Rgba8::new(248, 246, 238, 255), Rgba8::new(232, 228, 212, 255));
+        } else {
+            surf.fill_rect(tb, chrome_bg);
+        }
+        let tb_y = client.y + 26;
+        let back_r = DwmRect::new(client.x + 6, tb_y, 64, 28);
+        let fwd_r = DwmRect::new(client.x + 74, tb_y, 28, 28);
+        let up_r = DwmRect::new(client.x + 106, tb_y, 28, 28);
+        let search_r = DwmRect::new(client.x + 144, tb_y, 68, 28);
+        let folders_r = DwmRect::new(client.x + 216, tb_y, 72, 28);
+        let views_r = DwmRect::new(client.x + 296, tb_y, 56, 28);
+
+        // Back button with green XP circle
+        if back_r.contains(self.mouse_x, self.mouse_y) {
+            fill_rounded_rect_aa(surf, back_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(255, 255, 255, 180));
+            stroke_rounded_rect_aa(surf, back_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(160, 178, 206, 255));
+        }
+        let back_col = if exp.can_go_back() { Rgba8::new(56, 168, 56, 255) } else { Rgba8::new(164, 176, 164, 255) };
+        fill_rounded_rect_aa(surf, DwmRect::new(back_r.x + 4, back_r.y + 4, 20, 20), 10.0, 10.0, 10.0, 10.0, back_col);
+        draw_text_ft(surf, back_r.x + 9, back_r.y + 6, FontStyle::UiBold, 12.0, "<", Rgba8::new(255, 255, 255, 255), back_r.right());
+        let back_txt = if exp.can_go_back() { Rgba8::new(16, 16, 16, 255) } else { Rgba8::new(128, 128, 128, 255) };
+        draw_text_ft(surf, back_r.x + 28, back_r.y + 7, FontStyle::UiRegular, 12.0, "Back", back_txt, back_r.right());
+
+        // Forward button
+        let fwd_col = if exp.can_go_forward() { Rgba8::new(56, 168, 56, 255) } else { Rgba8::new(164, 176, 164, 255) };
+        fill_rounded_rect_aa(surf, DwmRect::new(fwd_r.x + 4, fwd_r.y + 4, 20, 20), 10.0, 10.0, 10.0, 10.0, fwd_col);
+        draw_text_ft(surf, fwd_r.x + 10, fwd_r.y + 6, FontStyle::UiBold, 12.0, ">", Rgba8::new(255, 255, 255, 255), fwd_r.right());
+
+        // Up button
+        if up_r.contains(self.mouse_x, self.mouse_y) {
+            fill_rounded_rect_aa(surf, up_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(255, 255, 255, 180));
+            stroke_rounded_rect_aa(surf, up_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(160, 178, 206, 255));
+        }
+        if let Some(sp) = self.assets.icon_folder.as_ref() {
+            blit_sprite_scaled(surf, sp, up_r.x + 6, up_r.y + 6, 16, 16);
+        }
+
+        // Separator
+        surf.fill_rect(DwmRect::new(client.x + 139, tb_y + 3, 1, 22), divider_col);
+
+        // Search, Folders, Views buttons
+        for (btn_r, label, pressed, icon_opt) in [
+            (search_r, "Search", false, self.assets.icon_search.as_ref()),
+            (folders_r, "Folders", exp.show_folders_pane, self.assets.icon_folder.as_ref()),
+            (views_r, "Views", false, None),
+        ] {
+            if pressed {
+                fill_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(212, 224, 244, 255));
+                stroke_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(49, 106, 197, 255));
+            } else if btn_r.contains(self.mouse_x, self.mouse_y) {
+                fill_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(255, 255, 255, 180));
+                stroke_rounded_rect_aa(surf, btn_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(160, 178, 206, 255));
+            }
+            let text_x = if let Some(sp) = icon_opt {
+                blit_sprite_scaled(surf, sp, btn_r.x + 5, btn_r.y + 6, 16, 16);
+                btn_r.x + 24
+            } else {
+                btn_r.x + 10
+            };
+            draw_text_ft(surf, text_x, btn_r.y + 7, FontStyle::UiRegular, 11.5, label, Rgba8::new(16, 16, 16, 255), btn_r.right() - 2);
+        }
+        surf.fill_rect(DwmRect::new(client.x, client.y + 57, client.w, 1), divider_col);
+
+        // 3. Address bar (28px): Address [icon path    v] [Go]
+        let ab = DwmRect::new(client.x, client.y + 58, client.w, 28);
+        surf.fill_rect(ab, chrome_bg);
+        draw_text_ft(surf, client.x + 8, ab.y + 7, FontStyle::UiRegular, 11.5, "Address", Rgba8::new(92, 92, 92, 255), client.x + 60);
+        let addr_box = DwmRect::new(client.x + 60, ab.y + 3, (client.w - 114).max(80), 22);
+        surf.fill_rect(addr_box, Rgba8::new(255, 255, 255, 255));
+        stroke_rect(surf, addr_box, Rgba8::new(127, 157, 185, 255));
+        if let Some(sp) = self.explorer_location_icon(exp.location) {
+            blit_sprite_scaled(surf, sp, addr_box.x + 4, addr_box.y + 3, 16, 16);
+        }
+        let addr_str = exp.location.address_path(self.edition, user);
+        draw_text_ft(surf, addr_box.x + 24, addr_box.y + 4, FontStyle::UiRegular, 12.0, &addr_str, Rgba8::new(16, 16, 16, 255), addr_box.right() - 20);
+        // Dropdown arrow in address box
+        let dd = DwmRect::new(addr_box.right() - 18, addr_box.y + 1, 17, 20);
+        surf.fill_rect(dd, Rgba8::new(198, 214, 242, 255));
+        draw_text_ft(surf, dd.x + 5, dd.y + 3, FontStyle::UiBold, 10.0, "v", Rgba8::new(42, 68, 120, 255), dd.right());
+        // Go button
+        let go_r = DwmRect::new(addr_box.right() + 4, ab.y + 3, 44, 22);
+        fill_rounded_rect_aa(surf, go_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(62, 168, 56, 255));
+        draw_text_ft(surf, go_r.x + 12, go_r.y + 4, FontStyle::UiBold, 11.5, "Go", Rgba8::new(255, 255, 255, 255), go_r.right());
+        surf.fill_rect(DwmRect::new(client.x, client.y + 85, client.w, 1), divider_col);
+
+        // 4. Body: XP Blue Common Tasks left pane OR Folders tree + Content
+        let body_top = client.y + 86;
+        let status_h = 22;
+        let body_h = (client.bottom() - status_h - body_top).max(40);
+        let left_w = 186;
+        let left_pane = DwmRect::new(client.x, body_top, left_w, body_h);
+        if is_xp && !exp.show_folders_pane {
+            self.draw_xp_common_tasks_pane(surf, left_pane, exp, user);
+        } else {
+            self.draw_nav_tree_pane(surf, left_pane, exp, false);
+        }
+
+        let content_rect = DwmRect::new(client.x + left_w, body_top, (client.w - left_w).max(80), body_h);
+        let entries = explorer_content_entries(exp.location, self.edition, user);
+        self.draw_explorer_content(surf, content_rect, exp, &entries, false, false);
+
+        // 5. Status bar (22px)
+        let sb = DwmRect::new(client.x, client.bottom() - status_h, client.w, status_h);
+        surf.fill_rect(sb, chrome_bg);
+        surf.fill_rect(DwmRect::new(sb.x, sb.y, sb.w, 1), divider_col);
+        let count_str = format!("{} objects", entries.len());
+        draw_text_ft(surf, sb.x + 8, sb.y + 4, FontStyle::UiRegular, 11.5, &count_str, Rgba8::new(24, 24, 24, 255), sb.x + 180);
+        surf.fill_rect(DwmRect::new(sb.right() - 150, sb.y + 3, 1, sb.h - 6), divider_col);
+        if let Some(sp) = self.explorer_location_icon(exp.location) {
+            blit_sprite_scaled(surf, sp, sb.right() - 142, sb.y + 3, 15, 15);
+        }
+        let loc_title = exp.location.display_title(self.edition, user);
+        draw_text_ft(surf, sb.right() - 122, sb.y + 4, FontStyle::UiRegular, 11.5, &loc_title, Rgba8::new(24, 24, 24, 255), sb.right() - 6);
+    }
+
+    fn draw_xp_common_tasks_pane(&self, surf: &mut Surface, pane: DwmRect, exp: &ExplorerState, user: &str) {
+        fill_vgradient(surf, pane, Rgba8::new(123, 162, 231, 255), Rgba8::new(99, 117, 214, 255));
+        let card_x = pane.x + 10;
+        let card_w = (pane.w - 20).max(80);
+
+        // Card 1: System Tasks
+        let c1 = DwmRect::new(card_x, pane.y + 10, card_w, 98);
+        fill_rounded_rect_aa(surf, c1, 4.0, 4.0, 0.0, 0.0, Rgba8::new(214, 223, 247, 255));
+        stroke_rounded_rect_aa(surf, c1, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 230));
+        fill_hgradient(surf, DwmRect::new(c1.x, c1.y, c1.w, 22), Rgba8::new(255, 255, 255, 255), Rgba8::new(198, 211, 247, 255));
+        draw_text_ft(surf, c1.x + 10, c1.y + 4, FontStyle::UiBold, 11.5, "System Tasks", Rgba8::new(33, 93, 198, 255), c1.right() - 6);
+        let sys_links = [
+            "View system information",
+            "Add or remove programs",
+            "Change a setting",
+        ];
+        for (i, txt) in sys_links.iter().enumerate() {
+            let ly = c1.y + 28 + (i as i32) * 21;
+            draw_text_ft(surf, c1.x + 10, ly, FontStyle::UiRegular, 11.0, txt, Rgba8::new(33, 93, 198, 255), c1.right() - 6);
+        }
+
+        // Card 2: Other Places
+        let c2 = DwmRect::new(card_x, pane.y + 118, card_w, 116);
+        fill_rounded_rect_aa(surf, c2, 4.0, 4.0, 0.0, 0.0, Rgba8::new(214, 223, 247, 255));
+        stroke_rounded_rect_aa(surf, c2, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 230));
+        fill_hgradient(surf, DwmRect::new(c2.x, c2.y, c2.w, 22), Rgba8::new(255, 255, 255, 255), Rgba8::new(198, 211, 247, 255));
+        draw_text_ft(surf, c2.x + 10, c2.y + 4, FontStyle::UiBold, 11.5, "Other Places", Rgba8::new(33, 93, 198, 255), c2.right() - 6);
+        let places = [
+            "My Network Places",
+            "My Documents",
+            "Shared Documents",
+            "Control Panel",
+        ];
+        for (i, txt) in places.iter().enumerate() {
+            let ly = c2.y + 28 + (i as i32) * 21;
+            draw_text_ft(surf, c2.x + 10, ly, FontStyle::UiRegular, 11.0, txt, Rgba8::new(33, 93, 198, 255), c2.right() - 6);
+        }
+
+        // Card 3: Details
+        let c3 = DwmRect::new(card_x, pane.y + 244, card_w, 72);
+        if c3.bottom() <= pane.bottom() - 4 {
+            fill_rounded_rect_aa(surf, c3, 4.0, 4.0, 0.0, 0.0, Rgba8::new(214, 223, 247, 255));
+            stroke_rounded_rect_aa(surf, c3, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 230));
+            fill_hgradient(surf, DwmRect::new(c3.x, c3.y, c3.w, 22), Rgba8::new(255, 255, 255, 255), Rgba8::new(198, 211, 247, 255));
+            draw_text_ft(surf, c3.x + 10, c3.y + 4, FontStyle::UiBold, 11.5, "Details", Rgba8::new(33, 93, 198, 255), c3.right() - 6);
+            let loc_title = exp.location.display_title(self.edition, user);
+            draw_text_ft(surf, c3.x + 10, c3.y + 28, FontStyle::UiBold, 11.0, &loc_title, Rgba8::new(16, 36, 78, 255), c3.right() - 6);
+            draw_text_ft(surf, c3.x + 10, c3.y + 46, FontStyle::UiRegular, 10.5, "System Folder", Rgba8::new(48, 68, 108, 255), c3.right() - 6);
+        }
+    }
+
+    fn draw_explorer_win7(&self, surf: &mut Surface, win: &NativeWindow, client: DwmRect, user: &str) {
+        let exp = &win.explorer;
+        surf.fill_rect(client, Rgba8::new(255, 255, 255, 255));
+
+        // 1. Aero Glass Top Nav & Breadcrumb Bar (36px)
+        let nav_bar = DwmRect::new(client.x, client.y, client.w, 36);
+        fill_vgradient(surf, nav_bar, Rgba8::new(198, 224, 248, 255), Rgba8::new(172, 206, 238, 255));
+
+        // Blue round Back & Forward buttons
+        let back_r = DwmRect::new(client.x + 8, client.y + 5, 26, 26);
+        let fwd_r = DwmRect::new(client.x + 38, client.y + 5, 26, 26);
+        let back_c = if exp.can_go_back() { Rgba8::new(34, 122, 214, 255) } else { Rgba8::new(150, 180, 210, 255) };
+        let fwd_c = if exp.can_go_forward() { Rgba8::new(34, 122, 214, 255) } else { Rgba8::new(150, 180, 210, 255) };
+        fill_rounded_rect_aa(surf, back_r, 13.0, 13.0, 13.0, 13.0, back_c);
+        stroke_rounded_rect_aa(surf, back_r, 13.0, 13.0, 13.0, 13.0, Rgba8::new(255, 255, 255, 210));
+        draw_text_ft(surf, back_r.x + 8, back_r.y + 5, FontStyle::UiBold, 13.0, "<", Rgba8::new(255, 255, 255, 255), back_r.right());
+
+        fill_rounded_rect_aa(surf, fwd_r, 13.0, 13.0, 13.0, 13.0, fwd_c);
+        stroke_rounded_rect_aa(surf, fwd_r, 13.0, 13.0, 13.0, 13.0, Rgba8::new(255, 255, 255, 210));
+        draw_text_ft(surf, fwd_r.x + 9, fwd_r.y + 5, FontStyle::UiBold, 13.0, ">", Rgba8::new(255, 255, 255, 255), fwd_r.right());
+
+        // Breadcrumb Address Bar
+        let search_w = 190.min((client.w / 3).max(110));
+        let addr_r = DwmRect::new(client.x + 76, client.y + 6, (client.w - 86 - search_w - 8).max(120), 24);
+        fill_rounded_rect_aa(surf, addr_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(252, 254, 255, 245));
+        stroke_rounded_rect_aa(surf, addr_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(98, 138, 178, 220));
+        if let Some(sp) = self.explorer_location_icon(exp.location) {
+            blit_sprite_scaled(surf, sp, addr_r.x + 5, addr_r.y + 4, 16, 16);
+        }
+        let mut bx = addr_r.x + 26;
+        for (i, (crumb, _)) in exp.location.breadcrumbs(self.edition, user).iter().enumerate() {
+            if i > 0 {
+                draw_text_ft(surf, bx, addr_r.y + 5, FontStyle::UiRegular, 11.5, ">", Rgba8::new(96, 108, 124, 255), addr_r.right() - 24);
+                bx += 14;
+            }
+            let (cw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, crumb);
+            draw_text_ft(surf, bx, addr_r.y + 5, FontStyle::UiRegular, 12.0, crumb, Rgba8::new(22, 28, 36, 255), addr_r.right() - 24);
+            bx += cw.round() as i32 + 10;
+        }
+
+        // Search Computer box
+        let search_r = DwmRect::new(addr_r.right() + 8, client.y + 6, search_w, 24);
+        fill_rounded_rect_aa(surf, search_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(252, 254, 255, 245));
+        stroke_rounded_rect_aa(surf, search_r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(98, 138, 178, 220));
+        let search_hint = format!("Search {}", exp.location.display_title(self.edition, user));
+        draw_text_ft(surf, search_r.x + 8, search_r.y + 5, FontStyle::UiRegular, 11.5, &search_hint, Rgba8::new(118, 128, 142, 255), search_r.right() - 24);
+        if let Some(sp) = self.assets.icon_search.as_ref() {
+            blit_sprite_tinted(surf, sp, search_r.right() - 20, search_r.y + 5, 14, 14, Rgba8::new(66, 118, 186, 255));
+        }
+
+        // 2. Aero Command Bar (32px): Organize | System properties | Uninstall or change a program | Map network drive | Open Control Panel
+        let cb = DwmRect::new(client.x, client.y + 36, client.w, 32);
+        fill_vgradient(surf, cb, Rgba8::new(244, 248, 253, 255), Rgba8::new(226, 236, 248, 255));
+        surf.fill_rect(DwmRect::new(cb.x, cb.bottom() - 1, cb.w, 1), Rgba8::new(186, 204, 224, 255));
+        let cmd_items = [
+            (8, 78, "Organize v"),
+            (90, 112, "System properties"),
+            (204, 178, "Uninstall or change a program"),
+            (384, 118, "Map network drive"),
+            (504, 126, "Open Control Panel"),
+        ];
+        for (ox, w, label) in cmd_items {
+            let r = DwmRect::new(client.x + ox, cb.y + 4, w, 24);
+            if r.right() > client.right() - 8 {
+                break;
+            }
+            if r.contains(self.mouse_x, self.mouse_y) {
+                fill_rounded_rect_aa(surf, r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(212, 232, 252, 220));
+                stroke_rounded_rect_aa(surf, r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(124, 174, 226, 220));
+            }
+            draw_text_ft(surf, r.x + 8, r.y + 5, FontStyle::UiRegular, 11.5, label, Rgba8::new(28, 52, 86, 255), r.right() - 4);
+        }
+
+        // 3. Body: Navigation Tree + Content
+        let body_top = client.y + 68;
+        let details_h = 52;
+        let body_h = (client.bottom() - details_h - body_top).max(40);
+        let nav_w = 170;
+        self.draw_nav_tree_pane(surf, DwmRect::new(client.x, body_top, nav_w, body_h), exp, false);
+        let content_rect = DwmRect::new(client.x + nav_w + 1, body_top, (client.w - nav_w - 1).max(80), body_h);
+        let entries = explorer_content_entries(exp.location, self.edition, user);
+        self.draw_explorer_content(surf, content_rect, exp, &entries, false, true);
+
+        // 4. Bottom Aero Details Pane (52px)
+        let dp = DwmRect::new(client.x, client.bottom() - details_h, client.w, details_h);
+        fill_vgradient(surf, dp, Rgba8::new(238, 244, 252, 255), Rgba8::new(222, 234, 248, 255));
+        surf.fill_rect(DwmRect::new(dp.x, dp.y, dp.w, 1), Rgba8::new(178, 198, 222, 255));
+        if let Some(sp) = self.explorer_location_icon(exp.location) {
+            blit_sprite_scaled(surf, sp, dp.x + 14, dp.y + 8, 36, 36);
+        }
+        let loc_title = exp.location.display_title(self.edition, user);
+        draw_text_ft(surf, dp.x + 62, dp.y + 10, FontStyle::UiRegular, 13.0, &loc_title, Rgba8::new(22, 42, 76, 255), dp.x + 260);
+        let count_str = format!("{} items", entries.len());
+        draw_text_ft(surf, dp.x + 62, dp.y + 28, FontStyle::UiRegular, 11.5, &count_str, Rgba8::new(82, 98, 122, 255), dp.x + 260);
+        draw_text_ft(surf, dp.x + 260, dp.y + 11, FontStyle::UiRegular, 11.5, "Workgroup:  WORKGROUP", Rgba8::new(56, 72, 96, 255), dp.right() - 12);
+        draw_text_ft(surf, dp.x + 260, dp.y + 28, FontStyle::UiRegular, 11.5, "Memory:  4.00 GB    System type:  64-bit Operating System", Rgba8::new(56, 72, 96, 255), dp.right() - 12);
+    }
+
+    fn draw_explorer_win10(&self, surf: &mut Surface, win: &NativeWindow, client: DwmRect, user: &str) {
+        let exp = &win.explorer;
+        surf.fill_rect(client, Rgba8::new(255, 255, 255, 255));
+
+        // 1. Ribbon tab strip (24px): File | Home | Share | View
+        let tab_bar = DwmRect::new(client.x, client.y, client.w, 24);
+        surf.fill_rect(tab_bar, Rgba8::new(255, 255, 255, 255));
+        let tabs = [("File", 54), ("Home", 58), ("Share", 58), ("View", 54)];
+        let mut tx = client.x;
+        for (idx, (label, tw)) in tabs.iter().enumerate() {
+            let tr = DwmRect::new(tx, client.y, *tw, 24);
+            if idx == 0 {
+                surf.fill_rect(tr, Rgba8::new(0, 120, 215, 255));
+                draw_text_ft(surf, tr.x + 15, tr.y + 5, FontStyle::UiRegular, 12.0, label, Rgba8::new(255, 255, 255, 255), tr.right());
+            } else if exp.active_ribbon_tab == idx {
+                surf.fill_rect(tr, Rgba8::new(245, 246, 247, 255));
+                stroke_rect(surf, tr, Rgba8::new(218, 220, 224, 255));
+                surf.fill_rect(DwmRect::new(tr.x + 1, tr.bottom() - 1, tr.w - 2, 2), Rgba8::new(245, 246, 247, 255));
+                draw_text_ft(surf, tr.x + 12, tr.y + 5, FontStyle::UiRegular, 12.0, label, Rgba8::new(16, 16, 16, 255), tr.right());
+            } else {
+                draw_text_ft(surf, tr.x + 12, tr.y + 5, FontStyle::UiRegular, 12.0, label, Rgba8::new(48, 52, 60, 255), tr.right());
+            }
+            tx += *tw;
+        }
+
+        // 2. Compact Ribbon command strip (54px)
+        let rib = DwmRect::new(client.x, client.y + 24, client.w, 54);
+        surf.fill_rect(rib, Rgba8::new(245, 246, 247, 255));
+        surf.fill_rect(DwmRect::new(rib.x, rib.bottom() - 1, rib.w, 1), Rgba8::new(218, 220, 224, 255));
+        let rib_cmds: &[(&str, i32)] = match exp.active_ribbon_tab {
+            2 => &[("Share", 66), ("Email", 66), ("Zip", 56), ("Burn to disc", 92), ("Print", 62), ("Advanced security", 124)],
+            3 => &[("Navigation pane", 104), ("Preview pane", 96), ("Tiles", 68), ("Details", 68), ("Sort by", 70), ("Options", 66)],
+            _ => &[("Pin to Quick access", 124), ("Copy", 54), ("Paste", 56), ("Move to", 66), ("Delete", 60), ("Rename", 68), ("New folder", 84), ("Properties", 78)],
+        };
+        let mut rx = client.x + 8;
+        for &(cmd, cw) in rib_cmds {
+            let cr = DwmRect::new(rx, rib.y + 6, cw, 42);
+            if cr.right() > client.right() - 8 {
+                break;
+            }
+            if cr.contains(self.mouse_x, self.mouse_y) {
+                surf.fill_rect(cr, Rgba8::new(226, 238, 252, 255));
+                stroke_rect(surf, cr, Rgba8::new(158, 198, 242, 255));
+            }
+            draw_text_ft(surf, cr.x + 8, cr.y + 14, FontStyle::UiRegular, 11.5, cmd, Rgba8::new(28, 32, 38, 255), cr.right() - 4);
+            rx += cw + 4;
+        }
+
+        // 3. Navigation & Breadcrumb Address Bar (34px)
+        let nav_y = client.y + 82;
+        for (ox, sym, enabled) in [(8, "<-", exp.can_go_back()), (34, "->", exp.can_go_forward()), (60, "^", exp.location.parent().is_some())] {
+            let r = DwmRect::new(client.x + ox, nav_y, 24, 24);
+            if r.contains(self.mouse_x, self.mouse_y) && enabled {
+                surf.fill_rect(r, Rgba8::new(229, 243, 255, 255));
+            }
+            let c = if enabled { Rgba8::new(28, 32, 40, 255) } else { Rgba8::new(168, 172, 180, 255) };
+            draw_text_ft(surf, r.x + 5, r.y + 5, FontStyle::UiRegular, 11.5, sym, c, r.right());
+        }
+        let search_w = 186.min((client.w / 3).max(110));
+        let addr_r = DwmRect::new(client.x + 92, nav_y, (client.w - 104 - search_w - 8).max(120), 24);
+        surf.fill_rect(addr_r, Rgba8::new(255, 255, 255, 255));
+        stroke_rect(surf, addr_r, Rgba8::new(217, 217, 217, 255));
+        if let Some(sp) = self.explorer_location_icon(exp.location) {
+            blit_sprite_scaled(surf, sp, addr_r.x + 5, addr_r.y + 4, 16, 16);
+        }
+        let mut bx = addr_r.x + 26;
+        for (i, (crumb, _)) in exp.location.breadcrumbs(self.edition, user).iter().enumerate() {
+            if i > 0 {
+                draw_text_ft(surf, bx, addr_r.y + 5, FontStyle::UiRegular, 11.5, ">", Rgba8::new(108, 112, 120, 255), addr_r.right() - 18);
+                bx += 14;
+            }
+            let (cw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, crumb);
+            draw_text_ft(surf, bx, addr_r.y + 5, FontStyle::UiRegular, 12.0, crumb, Rgba8::new(24, 24, 24, 255), addr_r.right() - 18);
+            bx += cw.round() as i32 + 10;
+        }
+        let search_r = DwmRect::new(addr_r.right() + 8, nav_y, search_w, 24);
+        surf.fill_rect(search_r, Rgba8::new(255, 255, 255, 255));
+        stroke_rect(surf, search_r, Rgba8::new(217, 217, 217, 255));
+        let sh = format!("Search {}", exp.location.display_title(self.edition, user));
+        draw_text_ft(surf, search_r.x + 8, search_r.y + 5, FontStyle::UiRegular, 11.5, &sh, Rgba8::new(112, 116, 124, 255), search_r.right() - 22);
+        if let Some(sp) = self.assets.icon_search.as_ref() {
+            blit_sprite_tinted(surf, sp, search_r.right() - 19, search_r.y + 5, 14, 14, Rgba8::new(96, 100, 108, 255));
+        }
+
+        // 4. Body: Navigation Tree + Content
+        let body_top = client.y + 112;
+        let status_h = 24;
+        let body_h = (client.bottom() - status_h - body_top).max(40);
+        let nav_w = 172;
+        self.draw_nav_tree_pane(surf, DwmRect::new(client.x, body_top, nav_w, body_h), exp, false);
+        let content_rect = DwmRect::new(client.x + nav_w + 1, body_top, (client.w - nav_w - 1).max(80), body_h);
+        let entries = explorer_content_entries(exp.location, self.edition, user);
+        self.draw_explorer_content(surf, content_rect, exp, &entries, false, true);
+
+        // 5. Status bar
+        let sb = DwmRect::new(client.x, client.bottom() - status_h, client.w, status_h);
+        surf.fill_rect(sb, Rgba8::new(255, 255, 255, 255));
+        surf.fill_rect(DwmRect::new(sb.x, sb.y, sb.w, 1), Rgba8::new(232, 234, 238, 255));
+        let count_str = format!("{} items", entries.len());
+        draw_text_ft(surf, sb.x + 10, sb.y + 5, FontStyle::UiRegular, 11.5, &count_str, Rgba8::new(52, 56, 64, 255), sb.right() - 60);
+    }
+
+    fn draw_explorer_win11(&self, surf: &mut Surface, win: &NativeWindow, client: DwmRect, user: &str) {
+        let exp = &win.explorer;
+        // Dark Mica Explorer canvas
+        surf.fill_rect(client, Rgba8::new(25, 29, 36, 255));
+
+        // 1. Address / Nav bar (40px)
+        let nav_bg = DwmRect::new(client.x, client.y, client.w, 40);
+        surf.fill_rect(nav_bg, Rgba8::new(44, 48, 56, 255));
+        let nav_y = client.y + 6;
+        for (ox, sym, enabled) in [(8, "<-", exp.can_go_back()), (38, "->", exp.can_go_forward()), (68, "^", exp.location.parent().is_some())] {
+            let r = DwmRect::new(client.x + ox, nav_y, 28, 26);
+            if r.contains(self.mouse_x, self.mouse_y) && enabled {
+                fill_rounded_rect_aa(surf, r, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 24));
+            }
+            let c = if enabled { Rgba8::new(236, 240, 248, 255) } else { Rgba8::new(110, 116, 128, 255) };
+            draw_text_ft(surf, r.x + 6, r.y + 6, FontStyle::UiRegular, 12.0, sym, c, r.right());
+        }
+        let search_w = 192.min((client.w / 3).max(110));
+        let addr_r = DwmRect::new(client.x + 104, nav_y, (client.w - 116 - search_w - 8).max(120), 26);
+        fill_rounded_rect_aa(surf, addr_r, 5.0, 5.0, 5.0, 5.0, Rgba8::new(56, 61, 71, 255));
+        stroke_rounded_rect_aa(surf, addr_r, 5.0, 5.0, 5.0, 5.0, Rgba8::new(255, 255, 255, 22));
+        if let Some(sp) = self.explorer_location_icon(exp.location) {
+            blit_sprite_scaled(surf, sp, addr_r.x + 8, addr_r.y + 5, 15, 15);
+        }
+        let mut bx = addr_r.x + 30;
+        for (i, (crumb, _)) in exp.location.breadcrumbs(self.edition, user).iter().enumerate() {
+            if i > 0 {
+                draw_text_ft(surf, bx, addr_r.y + 6, FontStyle::UiRegular, 11.5, ">", Rgba8::new(164, 172, 186, 255), addr_r.right() - 18);
+                bx += 14;
+            }
+            let (cw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, crumb);
+            draw_text_ft(surf, bx, addr_r.y + 6, FontStyle::UiRegular, 12.0, crumb, Rgba8::new(240, 244, 250, 255), addr_r.right() - 18);
+            bx += cw.round() as i32 + 10;
+        }
+        let search_r = DwmRect::new(addr_r.right() + 8, nav_y, search_w, 26);
+        fill_rounded_rect_aa(surf, search_r, 5.0, 5.0, 5.0, 5.0, Rgba8::new(56, 61, 71, 255));
+        stroke_rounded_rect_aa(surf, search_r, 5.0, 5.0, 5.0, 5.0, Rgba8::new(255, 255, 255, 22));
+        let sh = format!("Search {}", exp.location.display_title(self.edition, user));
+        draw_text_ft(surf, search_r.x + 10, search_r.y + 6, FontStyle::UiRegular, 11.5, &sh, Rgba8::new(168, 176, 190, 255), search_r.right() - 24);
+        if let Some(sp) = self.assets.icon_search.as_ref() {
+            blit_sprite_tinted(surf, sp, search_r.right() - 20, search_r.y + 6, 14, 14, Rgba8::new(190, 198, 212, 255));
+        }
+
+        // 2. WinUI 3 Command Bar (42px): + New | Cut Copy Paste Rename Share Delete | Sort | View | ...
+        let cmd_bar = DwmRect::new(client.x, client.y + 40, client.w, 42);
+        surf.fill_rect(cmd_bar, Rgba8::new(32, 36, 44, 255));
+        surf.fill_rect(DwmRect::new(cmd_bar.x, cmd_bar.bottom() - 1, cmd_bar.w, 1), Rgba8::new(255, 255, 255, 18));
+        let cmd_y = client.y + 44;
+        let win11_cmds = [
+            (10, 76, "+ New v", true),
+            (96, 36, "Cut", false),
+            (134, 42, "Copy", false),
+            (178, 44, "Paste", false),
+            (224, 54, "Delete", false),
+            (286, 64, "Sort v", true),
+            (356, 64, "View v", true),
+            (426, 34, "...", true),
+        ];
+        for (ox, w, label, accent) in win11_cmds {
+            let r = DwmRect::new(client.x + ox, cmd_y, w, 28);
+            if r.right() > client.right() - 8 {
+                break;
+            }
+            if r.contains(self.mouse_x, self.mouse_y) {
+                fill_rounded_rect_aa(surf, r, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 24));
+            }
+            let fg = if accent { Rgba8::new(238, 242, 248, 255) } else { Rgba8::new(152, 158, 170, 255) };
+            draw_text_ft(surf, r.x + 8, r.y + 7, FontStyle::UiRegular, 12.0, label, fg, r.right() - 2);
+        }
+
+        // 3. Body: Dark Navigation Tree + Dark Content
+        let body_top = client.y + 82;
+        let status_h = 24;
+        let body_h = (client.bottom() - status_h - body_top).max(40);
+        let nav_w = 176;
+        self.draw_nav_tree_pane(surf, DwmRect::new(client.x, body_top, nav_w, body_h), exp, true);
+        let content_rect = DwmRect::new(client.x + nav_w + 1, body_top, (client.w - nav_w - 1).max(80), body_h);
+        let entries = explorer_content_entries(exp.location, self.edition, user);
+        self.draw_explorer_content(surf, content_rect, exp, &entries, true, true);
+
+        // 4. Status bar
+        let sb = DwmRect::new(client.x, client.bottom() - status_h, client.w, status_h);
+        surf.fill_rect(sb, Rgba8::new(32, 36, 44, 255));
+        surf.fill_rect(DwmRect::new(sb.x, sb.y, sb.w, 1), Rgba8::new(255, 255, 255, 16));
+        let count_str = format!("{} items", entries.len());
+        draw_text_ft(surf, sb.x + 12, sb.y + 5, FontStyle::UiRegular, 11.5, &count_str, Rgba8::new(196, 204, 218, 255), sb.right() - 40);
+    }
+
+    fn draw_nav_tree_pane(&self, surf: &mut Surface, pane: DwmRect, exp: &ExplorerState, dark: bool) {
+        let bg = if dark { Rgba8::new(28, 32, 40, 255) } else { Rgba8::new(248, 250, 253, 255) };
+        let div = if dark { Rgba8::new(255, 255, 255, 18) } else { Rgba8::new(222, 226, 232, 255) };
+        surf.fill_rect(pane, bg);
+        surf.fill_rect(DwmRect::new(pane.right() - 1, pane.y, 1, pane.h), div);
+
+        let items = nav_tree_entries(self.edition);
+        let mut cy = pane.y + 8;
+        for entry in items {
+            if cy + 22 > pane.bottom() - 4 {
+                break;
+            }
+            let row = DwmRect::new(pane.x + 4, cy, pane.w - 8, 22);
+            let is_cur = entry.target == Some(exp.location) && entry.label != "Quick access" && entry.label != "Home";
+            let hover = row.contains(self.mouse_x, self.mouse_y);
+            if is_cur {
+                let hi = if dark { Rgba8::new(76, 194, 255, 48) } else { Rgba8::new(204, 232, 255, 255) };
+                fill_rounded_rect_aa(surf, row, 4.0, 4.0, 4.0, 4.0, hi);
+                if dark {
+                    fill_rounded_rect_aa(surf, DwmRect::new(row.x + 1, row.y + 4, 3, row.h - 8), 1.5, 1.5, 1.5, 1.5, Rgba8::new(76, 194, 255, 255));
+                }
+            } else if hover {
+                let hi = if dark { Rgba8::new(255, 255, 255, 18) } else { Rgba8::new(229, 243, 255, 255) };
+                fill_rounded_rect_aa(surf, row, 4.0, 4.0, 4.0, 4.0, hi);
+            }
+            let indent = if entry.indented { 14 } else { 4 };
+            if let Some(sp) = self.sprite_for_entry_icon(entry.icon) {
+                blit_sprite_scaled(surf, sp, row.x + indent + 4, row.y + 3, 15, 15);
+            }
+            let fg = if dark {
+                if entry.bold { Rgba8::new(244, 246, 252, 255) } else { Rgba8::new(214, 220, 232, 255) }
+            } else {
+                Rgba8::new(24, 28, 36, 255)
+            };
+            let style = if entry.bold { FontStyle::UiBold } else { FontStyle::UiRegular };
+            draw_text_ft(surf, row.x + indent + 24, row.y + 4, style, 11.5, entry.label, fg, row.right() - 4);
+            cy += 24;
+        }
+    }
+
+    fn draw_explorer_content(
+        &self,
+        surf: &mut Surface,
+        content: DwmRect,
+        exp: &ExplorerState,
+        entries: &[ExplorerEntry],
+        dark: bool,
+        show_capacity_bars: bool,
+    ) {
+        let bg = if dark { Rgba8::new(25, 29, 36, 255) } else { Rgba8::new(255, 255, 255, 255) };
+        surf.fill_rect(content, bg);
+
+        let text_primary = if dark { Rgba8::new(242, 245, 250, 255) } else { Rgba8::new(22, 26, 34, 255) };
+        let text_secondary = if dark { Rgba8::new(164, 172, 188, 255) } else { Rgba8::new(92, 100, 114, 255) };
+        let header_col = if dark {
+            Rgba8::new(146, 206, 255, 255)
+        } else {
+            Rgba8::new(30, 88, 168, 255)
+        };
+        let line_col = if dark { Rgba8::new(255, 255, 255, 22) } else { Rgba8::new(218, 226, 238, 255) };
+
+        if entries.is_empty() {
+            draw_text_ft(surf, content.x + 24, content.y + 24, FontStyle::UiRegular, 12.5, "This folder is empty.", text_secondary, content.right() - 12);
+            return;
+        }
+
+        if exp.view_mode == ExplorerViewMode::Details && exp.location != ExplorerLocation::Computer && exp.location != ExplorerLocation::ControlPanel {
+            let hy = content.y + 8;
+            draw_text_ft(surf, content.x + 34, hy, FontStyle::UiBold, 11.5, "Name", text_secondary, content.x + 220);
+            draw_text_ft(surf, content.x + 230, hy, FontStyle::UiBold, 11.5, "Type", text_secondary, content.x + 380);
+            draw_text_ft(surf, content.x + 390, hy, FontStyle::UiBold, 11.5, "Size", text_secondary, content.right() - 8);
+            surf.fill_rect(DwmRect::new(content.x + 8, hy + 18, content.w - 16, 1), line_col);
+            let rects = layout_explorer_entries(content, exp, entries);
+            for (idx, (entry, r)) in entries.iter().zip(rects.iter()).enumerate() {
+                if r.bottom() > content.bottom() - 4 {
+                    break;
+                }
+                let selected = exp.selected_item == Some(idx);
+                let hover = r.contains(self.mouse_x, self.mouse_y);
+                if selected || hover {
+                    let hi = if dark {
+                        if selected { Rgba8::new(76, 194, 255, 52) } else { Rgba8::new(255, 255, 255, 18) }
+                    } else if selected {
+                        Rgba8::new(204, 232, 255, 255)
+                    } else {
+                        Rgba8::new(229, 243, 255, 255)
+                    };
+                    surf.fill_rect(*r, hi);
+                }
+                if let Some(sp) = self.sprite_for_entry_icon(entry.icon) {
+                    blit_sprite_scaled(surf, sp, r.x + 6, r.y + 3, 16, 16);
+                }
+                draw_text_ft(surf, r.x + 28, r.y + 4, FontStyle::UiRegular, 12.0, &entry.label, text_primary, r.x + 220);
+                draw_text_ft(surf, r.x + 224, r.y + 4, FontStyle::UiRegular, 11.5, entry.type_str, text_secondary, r.x + 374);
+                draw_text_ft(surf, r.x + 384, r.y + 4, FontStyle::UiRegular, 11.5, entry.size_str, text_secondary, r.right() - 6);
+            }
+            return;
+        }
+
+        // Grouped tile/icon view (My Computer, Computer, This PC, Control Panel, Folders)
+        let rects = layout_explorer_entries(content, exp, entries);
+        let mut last_group = "";
+        for (idx, (entry, r)) in entries.iter().zip(rects.iter()).enumerate() {
+            if !entry.group.is_empty() && entry.group != last_group {
+                let gy = r.y - 24;
+                if gy >= content.y + 2 && gy < content.bottom() - 16 {
+                    draw_text_ft(surf, content.x + 14, gy, FontStyle::UiBold, 12.0, entry.group, header_col, content.right() - 12);
+                    let (gw, _, _) = measure_text_ft(FontStyle::UiBold, 12.0, entry.group);
+                    let lx = content.x + 14 + gw.round() as i32 + 10;
+                    if lx < content.right() - 16 {
+                        surf.fill_rect(DwmRect::new(lx, gy + 8, content.right() - 14 - lx, 1), line_col);
+                    }
+                }
+                last_group = entry.group;
+            }
+            if r.bottom() > content.bottom() - 2 {
+                continue;
+            }
+            let selected = exp.selected_item == Some(idx);
+            let hover = r.contains(self.mouse_x, self.mouse_y);
+            if selected || hover {
+                let hi = if dark {
+                    if selected { Rgba8::new(76, 194, 255, 56) } else { Rgba8::new(255, 255, 255, 20) }
+                } else if selected {
+                    Rgba8::new(204, 232, 255, 255)
+                } else {
+                    Rgba8::new(229, 243, 255, 255)
+                };
+                fill_rounded_rect_aa(surf, *r, 4.0, 4.0, 4.0, 4.0, hi);
+                if selected {
+                    stroke_rounded_rect_aa(surf, *r, 4.0, 4.0, 4.0, 4.0, Rgba8::new(76, 168, 245, 210));
+                }
+            }
+            let icon_sz: u32 = if entry.capacity_pct.is_some() { 36 } else { 32 };
+            if let Some(sp) = self.sprite_for_entry_icon(entry.icon) {
+                blit_sprite_scaled(surf, sp, r.x + 8, r.y + (r.h - icon_sz as i32) / 2, icon_sz, icon_sz);
+            }
+            let tx = r.x + icon_sz as i32 + 16;
+            draw_text_ft(surf, tx, r.y + 6, FontStyle::UiRegular, 12.0, &entry.label, text_primary, r.right() - 6);
+            if let Some(pct) = entry.capacity_pct {
+                if show_capacity_bars {
+                    let bar_r = DwmRect::new(tx, r.y + 24, (r.w - (tx - r.x) - 10).max(60), 10);
+                    draw_capacity_bar(surf, bar_r, pct, dark);
+                    draw_text_ft(surf, tx, r.y + 38, FontStyle::UiRegular, 10.5, &entry.sublabel, text_secondary, r.right() - 4);
+                } else if !entry.sublabel.is_empty() {
+                    draw_text_ft(surf, tx, r.y + 24, FontStyle::UiRegular, 11.0, &entry.sublabel, text_secondary, r.right() - 4);
+                }
+            } else if !entry.sublabel.is_empty() {
+                draw_text_ft(surf, tx, r.y + 24, FontStyle::UiRegular, 11.0, &entry.sublabel, text_secondary, r.right() - 4);
+            }
+        }
+    }
+
+    fn draw_progman_client(&self, surf: &mut Surface, win: &NativeWindow, client: DwmRect) {
+        // 1. Classic Win 3.1 menubar: File  Options  Window  Help
+        let mb = DwmRect::new(client.x, client.y, client.w, 22);
+        surf.fill_rect(mb, Rgba8::new(255, 255, 255, 255));
+        let active_menu_idx = self.popup_menu.as_ref().and_then(|m| {
+            if m.source_win == Some(win.id) { m.source_menu_idx } else { None }
+        });
+        for (idx, (label, r)) in progman_menubar_rects(client).iter().enumerate() {
+            let hover = r.contains(self.mouse_x, self.mouse_y) || active_menu_idx == Some(idx);
+            if hover {
+                surf.fill_rect(*r, Rgba8::new(0, 0, 128, 255));
+                draw_text_ft(surf, r.x + 8, r.y + 4, FontStyle::UiBold, 12.0, label, Rgba8::new(255, 255, 255, 255), r.right());
+            } else {
+                draw_text_ft(surf, r.x + 8, r.y + 4, FontStyle::UiBold, 12.0, label, Rgba8::new(0, 0, 0, 255), r.right());
+            }
+        }
+        surf.fill_rect(DwmRect::new(client.x, client.y + 21, client.w, 1), Rgba8::new(0, 0, 0, 255));
+
+        // 2. MDI Workspace background (light gray / white classic Win 3.1)
+        let ws = DwmRect::new(client.x, client.y + 22, client.w, (client.h - 22).max(1));
+        surf.fill_rect(ws, Rgba8::new(255, 255, 255, 255));
+
+        // 3. Open MDI Child Group Window (Main / Accessories / Games / StartUp)
+        let mdi = DwmRect::new(client.x + 10, client.y + 30, (client.w - 20).max(200), (client.h - 102).max(120));
+        surf.fill_rect(mdi, Rgba8::new(255, 255, 255, 255));
+        stroke_rect(surf, mdi, Rgba8::new(0, 0, 0, 255));
+        stroke_rect(surf, DwmRect::new(mdi.x + 1, mdi.y + 1, mdi.w - 2, mdi.h - 2), Rgba8::new(192, 192, 192, 255));
+        stroke_rect(surf, DwmRect::new(mdi.x + 2, mdi.y + 2, mdi.w - 4, mdi.h - 4), Rgba8::new(0, 0, 0, 255));
+
+        // MDI Child Titlebar
+        let child_tb = DwmRect::new(mdi.x + 3, mdi.y + 3, mdi.w - 6, 20);
+        surf.fill_rect(child_tb, Rgba8::new(0, 0, 128, 255));
+        // [-] box
+        let csys = DwmRect::new(child_tb.x, child_tb.y, 20, 20);
+        surf.fill_rect(csys, Rgba8::new(192, 192, 192, 255));
+        stroke_rect(surf, csys, Rgba8::new(0, 0, 0, 255));
+        surf.fill_rect(DwmRect::new(csys.x + 4, csys.y + 9, 12, 2), Rgba8::new(0, 0, 0, 255));
+        let group_title = match win.progman.active_group {
+            0 => "Main",
+            1 => "Accessories",
+            2 => "Games",
+            _ => "StartUp",
+        };
+        let (gw, _, _) = measure_text_ft(FontStyle::UiBold, 12.0, group_title);
+        let gtx = (child_tb.x + ((child_tb.w as f32 - gw) * 0.5).round() as i32).max(csys.right() + 6);
+        draw_text_ft(surf, gtx, child_tb.y + 3, FontStyle::UiBold, 12.0, group_title, Rgba8::new(255, 255, 255, 255), child_tb.right() - 42);
+        // Min / Max buttons on MDI child
+        for (i, sym) in ["v", "^"].iter().enumerate() {
+            let br = DwmRect::new(child_tb.right() - 40 + (i as i32) * 20, child_tb.y, 20, 20);
+            surf.fill_rect(br, Rgba8::new(192, 192, 192, 255));
+            draw_bevel_3d(surf, br, true);
+            draw_text_ft(surf, br.x + 6, br.y + 3, FontStyle::UiBold, 11.0, sym, Rgba8::new(0, 0, 0, 255), br.right());
+        }
+
+        // MDI Child Icons (4x2 grid)
+        let group_items = progman_group_items(win.progman.active_group);
+        for (idx, item) in group_items.iter().enumerate() {
+            let col = (idx % 4) as i32;
+            let row = (idx / 4) as i32;
+            let ix = mdi.x + 20 + col * 144;
+            let iy = mdi.y + 34 + row * 82;
+            if iy + 64 > mdi.bottom() - 4 {
+                break;
+            }
+            let icon_sprite = match item.icon {
+                ProgmanIcon::FileManager => self.assets.icon_file_manager.as_ref(),
+                ProgmanIcon::ControlPanel => self.assets.icon_control_panel.as_ref(),
+                ProgmanIcon::Printer => self.assets.icon_printer.as_ref(),
+                ProgmanIcon::Clipboard => self.assets.icon_clipboard.as_ref(),
+                ProgmanIcon::MsDos => self.assets.icon_msdos.as_ref(),
+                ProgmanIcon::Setup => self.assets.icon_setup.as_ref(),
+                ProgmanIcon::PifEdit => self.assets.icon_pifedit.as_ref(),
+                ProgmanIcon::Notepad => self.assets.icon_notepad.as_ref(),
+                ProgmanIcon::Calc => self.assets.icon_calc.as_ref(),
+                ProgmanIcon::Paint => self.assets.icon_mspaint.as_ref(),
+            };
+            if let Some(sp) = icon_sprite {
+                blit_sprite_scaled(surf, sp, ix + 40, iy + 2, 32, 32);
+            } else {
+                surf.fill_rect(DwmRect::new(ix + 40, iy + 2, 32, 32), Rgba8::new(192, 192, 192, 255));
+                draw_bevel_3d(surf, DwmRect::new(ix + 40, iy + 2, 32, 32), true);
+            }
+            let selected = win.progman.selected_icon == Some(idx);
+            let (lw, _, _) = measure_text_ft(FontStyle::UiRegular, 11.5, item.label);
+            let tx = (ix + ((112.0 - lw) * 0.5).round() as i32).max(ix);
+            if selected {
+                surf.fill_rect(DwmRect::new(tx - 3, iy + 38, lw.round() as i32 + 6, 16), Rgba8::new(0, 0, 128, 255));
+                draw_text_ft(surf, tx, iy + 39, FontStyle::UiRegular, 11.5, item.label, Rgba8::new(255, 255, 255, 255), ix + 136);
+            } else {
+                draw_text_ft(surf, tx, iy + 39, FontStyle::UiRegular, 11.5, item.label, Rgba8::new(0, 0, 0, 255), ix + 136);
+            }
+        }
+
+        // 4. Minimized Program Group icons along bottom of Program Manager
+        let groups_y = client.bottom() - 62;
+        for (g_idx, label) in ["Accessories", "Games", "StartUp"].iter().enumerate() {
+            let gx = client.x + 18 + (g_idx as i32) * 96;
+            if let Some(sp) = self.assets.icon_progman_group.as_ref() {
+                blit_sprite_scaled(surf, sp, gx + 24, groups_y, 32, 32);
+            }
+            let (lw, _, _) = measure_text_ft(FontStyle::UiRegular, 11.5, label);
+            let tx = (gx + ((80.0 - lw) * 0.5).round() as i32).max(gx);
+            draw_text_ft(surf, tx, groups_y + 36, FontStyle::UiRegular, 11.5, label, Rgba8::new(0, 0, 0, 255), gx + 92);
+        }
+    }
+
+    fn draw_popup_menu(&self, surf: &mut Surface) {
+        let Some(ref menu) = self.popup_menu else {
+            return;
+        };
+        let mr = menu.rect();
+        if menu.dark {
+            draw_drop_shadow(surf, mr, 6.0, 12, 120);
+            fill_rounded_rect_aa(surf, mr, 6.0, 6.0, 6.0, 6.0, Rgba8::new(40, 44, 52, 248));
+            stroke_rounded_rect_aa(surf, mr, 6.0, 6.0, 6.0, 6.0, Rgba8::new(255, 255, 255, 34));
+        } else if menu.rounded {
+            draw_drop_shadow(surf, mr, 3.0, 10, 90);
+            fill_rounded_rect_aa(surf, mr, 3.0, 3.0, 3.0, 3.0, Rgba8::new(244, 245, 247, 255));
+            stroke_rounded_rect_aa(surf, mr, 3.0, 3.0, 3.0, 3.0, Rgba8::new(152, 156, 164, 255));
+            // Classic Win7 left icon gutter line
+            surf.fill_rect(DwmRect::new(mr.x + 26, mr.y + 3, 1, mr.h - 6), Rgba8::new(220, 224, 230, 255));
+        } else {
+            draw_drop_shadow(surf, mr, 0.0, 6, 70);
+            surf.fill_rect(mr, Rgba8::new(255, 255, 255, 255));
+            stroke_rect(surf, mr, Rgba8::new(128, 128, 128, 255));
+        }
+
+        for (idx, it) in menu.items.iter().enumerate() {
+            let ir = menu.item_rect(idx);
+            if it.separator {
+                let sy = ir.y + ir.h / 2;
+                let sep_c = if menu.dark { Rgba8::new(255, 255, 255, 26) } else { Rgba8::new(212, 214, 218, 255) };
+                surf.fill_rect(DwmRect::new(ir.x + 6, sy, ir.w - 12, 1), sep_c);
+                continue;
+            }
+            let hover = it.enabled && ir.contains(self.mouse_x, self.mouse_y);
+            if hover {
+                if menu.dark {
+                    fill_rounded_rect_aa(surf, ir, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 28));
+                } else if menu.rounded {
+                    fill_rounded_rect_aa(surf, ir, 3.0, 3.0, 3.0, 3.0, Rgba8::new(212, 232, 252, 255));
+                    stroke_rounded_rect_aa(surf, ir, 3.0, 3.0, 3.0, 3.0, Rgba8::new(124, 174, 226, 255));
+                } else {
+                    surf.fill_rect(ir, Rgba8::new(49, 106, 197, 255));
+                }
+            }
+            let fg = if !it.enabled {
+                if menu.dark { Rgba8::new(112, 118, 128, 255) } else { Rgba8::new(148, 152, 158, 255) }
+            } else if menu.dark {
+                Rgba8::new(242, 245, 250, 255)
+            } else if hover && !menu.rounded {
+                Rgba8::new(255, 255, 255, 255)
+            } else {
+                Rgba8::new(20, 24, 30, 255)
+            };
+            let tx = if menu.rounded && !menu.dark { ir.x + 30 } else { ir.x + 10 };
+            draw_text_ft(surf, tx, ir.y + 5, FontStyle::UiRegular, 12.0, &it.label, fg, ir.right() - 48);
+            if !it.shortcut.is_empty() {
+                let (sw, _, _) = measure_text_ft(FontStyle::UiRegular, 11.0, it.shortcut);
+                let sx = (ir.right() - 8 - sw.round() as i32).max(tx + 60);
+                let sc = if hover && !menu.dark && !menu.rounded { Rgba8::new(230, 236, 248, 255) } else { Rgba8::new(128, 134, 146, 255) };
+                draw_text_ft(surf, sx, ir.y + 6, FontStyle::UiRegular, 11.0, it.shortcut, sc, ir.right() - 4);
+            }
+        }
+    }
+
     fn draw_start_menu(&self, surf: &mut Surface) {
         if !self.is_start_menu_open() {
             return;
         }
         let menu = self.start_menu_rect();
+        let user = self.active_username();
         match self.edition {
             WindowsEdition::Win11 => {
-                draw_drop_shadow(surf, menu, 8.0, 20, 120);
-                fill_rounded_rect_aa(surf, menu, 8.0, 8.0, 8.0, 8.0, Rgba8::new(30, 34, 44, 244));
+                draw_drop_shadow(surf, menu, 8.0, 22, 130);
+                fill_rounded_rect_aa(surf, menu, 8.0, 8.0, 8.0, 8.0, Rgba8::new(30, 34, 44, 246));
                 stroke_rounded_rect_aa(surf, menu, 8.0, 8.0, 8.0, 8.0, Rgba8::new(255, 255, 255, 36));
-                let search = DwmRect::new(menu.x + 20, menu.y + 18, menu.w - 40, 32);
-                fill_rounded_rect_aa(surf, search, 16.0, 16.0, 16.0, 16.0, Rgba8::new(20, 24, 32, 255));
-                stroke_rounded_rect_aa(surf, search, 16.0, 16.0, 16.0, 16.0, Rgba8::new(76, 194, 255, 160));
-                draw_text_ft(surf, search.x + 14, search.y + 9, FontStyle::UiRegular, 12.5, "Search for apps, settings, and documents", Rgba8::new(168, 178, 194, 255), search.right() - 10);
-                draw_text_ft(surf, menu.x + 22, menu.y + 56, FontStyle::UiBold, 12.5, "Pinned", Rgba8::new(236, 240, 248, 255), menu.right() - 12);
+                // Search pill
+                let search = DwmRect::new(menu.x + 24, menu.y + 20, menu.w - 48, 34);
+                fill_rounded_rect_aa(surf, search, 17.0, 17.0, 17.0, 17.0, Rgba8::new(20, 24, 32, 255));
+                stroke_rounded_rect_aa(surf, search, 17.0, 17.0, 17.0, 17.0, Rgba8::new(76, 194, 255, 160));
+                if let Some(sp) = self.assets.icon_search.as_ref() {
+                    blit_sprite_tinted(surf, sp, search.x + 14, search.y + 9, 15, 15, Rgba8::new(190, 200, 218, 255));
+                }
+                draw_text_ft(surf, search.x + 36, search.y + 10, FontStyle::UiRegular, 12.5, "Search for apps, settings, and documents", Rgba8::new(168, 178, 194, 255), search.right() - 10);
+
+                // Pinned section header + All apps pill
+                draw_text_ft(surf, menu.x + 26, menu.y + 66, FontStyle::UiBold, 12.5, "Pinned", Rgba8::new(240, 244, 252, 255), menu.right() - 110);
+                let all_pill = DwmRect::new(menu.right() - 96, menu.y + 62, 72, 22);
+                fill_rounded_rect_aa(surf, all_pill, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 18));
+                draw_text_ft(surf, all_pill.x + 10, all_pill.y + 4, FontStyle::UiRegular, 11.0, "All apps >", Rgba8::new(224, 230, 240, 255), all_pill.right() - 4);
+
+                // Row 1 of Pinned: start_items (4 centered icon tiles)
+                for (idx, item) in self.start_items.iter().enumerate() {
+                    let r = self.start_item_rect(idx);
+                    if r.contains(self.mouse_x, self.mouse_y) {
+                        fill_rounded_rect_aa(surf, r, 5.0, 5.0, 5.0, 5.0, Rgba8::new(255, 255, 255, 24));
+                    }
+                    if let Some(sp) = self.sprite_for_app(item.app) {
+                        blit_sprite_scaled(surf, sp, r.x + (r.w - 30) / 2, r.y + 10, 30, 30);
+                    }
+                    let (lw, _, _) = measure_text_ft(FontStyle::UiRegular, 11.0, item.label);
+                    let tx = (r.x + ((r.w as f32 - lw) * 0.5).round() as i32).max(r.x + 2);
+                    draw_text_ft(surf, tx, r.y + 46, FontStyle::UiRegular, 11.0, item.label, Rgba8::new(236, 240, 248, 255), r.right() - 2);
+                }
+
+                // Row 2 of Pinned: Control Panel, Recycle Bin
+                let cell_w = (menu.w - 48) / 4;
+                for (i, (label, sp)) in [
+                    ("Control Panel", self.assets.icon_control_panel.as_ref()),
+                    ("Recycle Bin", self.assets.icon_recycle_bin.as_ref()),
+                ].iter().enumerate() {
+                    let r = DwmRect::new(menu.x + 24 + (i as i32) * cell_w, menu.y + 170, cell_w - 6, 70);
+                    if r.contains(self.mouse_x, self.mouse_y) {
+                        fill_rounded_rect_aa(surf, r, 5.0, 5.0, 5.0, 5.0, Rgba8::new(255, 255, 255, 24));
+                    }
+                    if let Some(sp) = sp {
+                        blit_sprite_scaled(surf, sp, r.x + (r.w - 30) / 2, r.y + 10, 30, 30);
+                    }
+                    let (lw, _, _) = measure_text_ft(FontStyle::UiRegular, 11.0, label);
+                    let tx = (r.x + ((r.w as f32 - lw) * 0.5).round() as i32).max(r.x + 2);
+                    draw_text_ft(surf, tx, r.y + 46, FontStyle::UiRegular, 11.0, label, Rgba8::new(236, 240, 248, 255), r.right() - 2);
+                }
+
+                // Recommended section
+                draw_text_ft(surf, menu.x + 26, menu.y + 258, FontStyle::UiBold, 12.5, "Recommended", Rgba8::new(240, 244, 252, 255), menu.right() - 90);
+                let rec_y = menu.y + 286;
+                let hw = (menu.w - 56) / 2;
+                let recs = [
+                    (0, 0, "notes.txt", "Recently opened", self.assets.icon_notepad.as_ref()),
+                    (1, 0, "Local Disk (C:)", "System drive", self.assets.icon_system_drive.as_ref()),
+                    (0, 1, "Control Panel", "System settings", self.assets.icon_control_panel.as_ref()),
+                    (1, 1, "System32", "C:\\Windows\\System32", self.assets.icon_folder.as_ref()),
+                ];
+                for (col, row, title, sub, sp) in recs {
+                    let r = DwmRect::new(menu.x + 24 + col * (hw + 8), rec_y + row * 46, hw, 42);
+                    if r.contains(self.mouse_x, self.mouse_y) {
+                        fill_rounded_rect_aa(surf, r, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 22));
+                    }
+                    if let Some(sp) = sp {
+                        blit_sprite_scaled(surf, sp, r.x + 8, r.y + 9, 22, 22);
+                    }
+                    draw_text_ft(surf, r.x + 38, r.y + 6, FontStyle::UiRegular, 11.5, title, Rgba8::new(240, 244, 250, 255), r.right() - 4);
+                    draw_text_ft(surf, r.x + 38, r.y + 22, FontStyle::UiRegular, 10.5, sub, Rgba8::new(158, 166, 180, 255), r.right() - 4);
+                }
+
+                // Bottom User + Power footer
+                let footer = DwmRect::new(menu.x, menu.bottom() - 52, menu.w, 52);
+                fill_rounded_rect_aa(surf, footer, 0.0, 0.0, 8.0, 8.0, Rgba8::new(22, 26, 34, 248));
+                surf.fill_rect(DwmRect::new(footer.x, footer.y, footer.w, 1), Rgba8::new(255, 255, 255, 20));
+                fill_rounded_rect_aa(surf, DwmRect::new(footer.x + 26, footer.y + 12, 28, 28), 14.0, 14.0, 14.0, 14.0, Rgba8::new(0, 120, 212, 255));
+                draw_text_ft(surf, footer.x + 35, footer.y + 18, FontStyle::UiBold, 12.5, &user[..1.min(user.len())], Rgba8::new(255, 255, 255, 255), footer.x + 54);
+                draw_text_ft(surf, footer.x + 64, footer.y + 19, FontStyle::UiRegular, 12.5, user, Rgba8::new(236, 240, 248, 255), footer.right() - 60);
+                // Power icon circle
+                let pwr = DwmRect::new(footer.right() - 48, footer.y + 14, 24, 24);
+                stroke_rounded_rect_aa(surf, pwr, 12.0, 12.0, 12.0, 12.0, Rgba8::new(220, 226, 238, 220));
+                surf.fill_rect(DwmRect::new(pwr.x + 11, pwr.y + 5, 2, 8), Rgba8::new(235, 240, 248, 255));
+                return;
             }
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
-                draw_drop_shadow(surf, menu, 0.0, 16, 110);
+                draw_drop_shadow(surf, menu, 0.0, 16, 120);
                 fill_rect_alpha(surf, menu, Rgba8::new(28, 32, 40, 246));
                 stroke_rect(surf, menu, Rgba8::new(72, 82, 98, 180));
-                draw_text_ft(surf, menu.x + 16, menu.y + 14, FontStyle::UiBold, 13.5, "All apps", Rgba8::new(240, 244, 250, 255), menu.right() - 12);
-                let tile = DwmRect::new(menu.x + 224, menu.y + 44, 140, 96);
-                surf.fill_rect(tile, Rgba8::new(0, 120, 215, 255));
-                if let Some(sp) = self.assets.icon_explorer.as_ref() {
-                    blit_sprite_scaled(surf, sp, tile.x + 52, tile.y + 20, 36, 36);
+                // Left 48px icon rail
+                let rail = DwmRect::new(menu.x, menu.y, 48, menu.h);
+                fill_rect_alpha(surf, rail, Rgba8::new(22, 25, 32, 248));
+                // Hamburger lines at top
+                for i in 0..3 {
+                    surf.fill_rect(DwmRect::new(rail.x + 15, rail.y + 16 + i * 5, 18, 2), Rgba8::new(228, 232, 240, 255));
                 }
-                draw_text_ft(surf, tile.x + 10, tile.y + 72, FontStyle::UiRegular, 12.0, "File Explorer", Rgba8::new(255, 255, 255, 255), tile.right() - 8);
+                // User / Documents / Settings / Power on bottom of rail
+                fill_rounded_rect_aa(surf, DwmRect::new(rail.x + 12, rail.bottom() - 140, 24, 24), 12.0, 12.0, 12.0, 12.0, Rgba8::new(0, 120, 215, 255));
+                if let Some(sp) = self.assets.icon_folder.as_ref() {
+                    blit_sprite_scaled(surf, sp, rail.x + 15, rail.bottom() - 104, 18, 18);
+                }
+                if let Some(sp) = self.assets.icon_settings.as_ref() {
+                    blit_sprite_scaled(surf, sp, rail.x + 15, rail.bottom() - 70, 18, 18);
+                }
+                stroke_rounded_rect_aa(surf, DwmRect::new(rail.x + 14, rail.bottom() - 36, 20, 20), 10.0, 10.0, 10.0, 10.0, Rgba8::new(224, 230, 240, 220));
+
+                // Middle alphabetical app list
+                draw_text_ft(surf, menu.x + 58, menu.y + 14, FontStyle::UiBold, 12.5, "Recently added", Rgba8::new(204, 212, 224, 255), menu.x + 250);
+                for (idx, item) in self.start_items.iter().enumerate() {
+                    let r = self.start_item_rect(idx);
+                    if r.contains(self.mouse_x, self.mouse_y) {
+                        fill_rect_alpha(surf, r, Rgba8::new(255, 255, 255, 28));
+                    }
+                    if let Some(sp) = self.sprite_for_app(item.app) {
+                        blit_sprite_scaled(surf, sp, r.x + 8, r.y + 8, 24, 24);
+                    }
+                    draw_text_ft(surf, r.x + 40, r.y + 12, FontStyle::UiRegular, 12.5, item.label, Rgba8::new(244, 246, 250, 255), r.right() - 6);
+                }
+
+                // Right Live Tiles grid
+                let tx = menu.x + 266;
+                draw_text_ft(surf, tx, menu.y + 14, FontStyle::UiBold, 12.5, "Productivity", Rgba8::new(204, 212, 224, 255), menu.right() - 12);
+                let tiles: [(DwmRect, Rgba8, &str, Option<&RgbaSprite>); 5] = [
+                    (DwmRect::new(tx, menu.y + 44, 114, 92), Rgba8::new(0, 120, 215, 255), "File Explorer", self.assets.icon_explorer.as_ref()),
+                    (DwmRect::new(tx + 120, menu.y + 44, 114, 92), Rgba8::new(42, 82, 138, 255), "Command Prompt", self.assets.icon_cmd.as_ref()),
+                    (DwmRect::new(tx, menu.y + 142, 114, 92), Rgba8::new(16, 124, 16, 255), "Notepad", self.assets.icon_notepad.as_ref()),
+                    (DwmRect::new(tx + 120, menu.y + 142, 114, 92), Rgba8::new(116, 77, 169, 255), "Control Panel", self.assets.icon_control_panel.as_ref()),
+                    (DwmRect::new(tx, menu.y + 240, 234, 82), Rgba8::new(0, 99, 177, 255), "Task Manager", self.assets.icon_taskmgr.as_ref()),
+                ];
+                for (tr, bg, label, sp) in tiles {
+                    surf.fill_rect(tr, bg);
+                    if tr.contains(self.mouse_x, self.mouse_y) {
+                        stroke_rect(surf, tr, Rgba8::new(255, 255, 255, 220));
+                    }
+                    if let Some(sp) = sp {
+                        blit_sprite_scaled(surf, sp, tr.x + (tr.w - 32) / 2, tr.y + 16, 32, 32);
+                    }
+                    draw_text_ft(surf, tr.x + 10, tr.bottom() - 22, FontStyle::UiRegular, 11.5, label, Rgba8::new(255, 255, 255, 255), tr.right() - 8);
+                }
+                return;
             }
             WindowsEdition::Win7 | WindowsEdition::WinVista => {
-                draw_drop_shadow(surf, menu, 7.0, 18, 120);
-                fill_rounded_rect_aa(surf, menu, 7.0, 7.0, 0.0, 0.0, Rgba8::new(26, 48, 78, 240));
-                stroke_rounded_rect_aa(surf, menu, 7.0, 7.0, 0.0, 0.0, Rgba8::new(164, 212, 250, 220));
-                fill_rounded_rect_aa(surf, DwmRect::new(menu.x + 8, menu.y + 8, 212, menu.h - 46), 4.0, 4.0, 4.0, 4.0, Rgba8::new(252, 253, 255, 255));
-                draw_text_ft(surf, menu.x + 232, menu.y + 22, FontStyle::UiBold, 13.0, "User", Rgba8::new(255, 255, 255, 255), menu.right() - 8);
-                draw_text_ft(surf, menu.x + 232, menu.y + 48, FontStyle::UiRegular, 12.0, "Documents", Rgba8::new(214, 232, 252, 255), menu.right() - 8);
-                draw_text_ft(surf, menu.x + 232, menu.y + 70, FontStyle::UiRegular, 12.0, "Computer", Rgba8::new(214, 232, 252, 255), menu.right() - 8);
-                draw_text_ft(surf, menu.x + 232, menu.y + 92, FontStyle::UiRegular, 12.0, "Control Panel", Rgba8::new(214, 232, 252, 255), menu.right() - 8);
-                let sb = DwmRect::new(menu.x + 10, menu.y + menu.h - 30, 208, 22);
+                draw_drop_shadow(surf, menu, 7.0, 20, 130);
+                fill_rounded_rect_aa(surf, menu, 7.0, 7.0, 0.0, 0.0, Rgba8::new(24, 48, 82, 242));
+                stroke_rounded_rect_aa(surf, menu, 7.0, 7.0, 0.0, 0.0, Rgba8::new(178, 220, 255, 225));
+                // White left column
+                let left_col = DwmRect::new(menu.x + 8, menu.y + 8, 232, menu.h - 48);
+                fill_rounded_rect_aa(surf, left_col, 4.0, 4.0, 4.0, 4.0, Rgba8::new(252, 253, 255, 255));
+                stroke_rounded_rect_aa(surf, left_col, 4.0, 4.0, 4.0, 4.0, Rgba8::new(150, 172, 198, 255));
+                // All Programs bar at bottom of white column
+                surf.fill_rect(DwmRect::new(left_col.x + 8, left_col.bottom() - 32, left_col.w - 16, 1), Rgba8::new(214, 222, 232, 255));
+                draw_text_ft(surf, left_col.x + 16, left_col.bottom() - 24, FontStyle::UiBold, 12.0, "All Programs   >", Rgba8::new(24, 32, 46, 255), left_col.right() - 8);
+                // Search programs and files box
+                let sb = DwmRect::new(menu.x + 10, menu.bottom() - 32, 228, 24);
                 surf.fill_rect(sb, Rgba8::new(255, 255, 255, 255));
-                draw_text_ft(surf, sb.x + 8, sb.y + 4, FontStyle::UiRegular, 11.5, "Search programs and files", Rgba8::new(110, 120, 134, 255), sb.right() - 6);
+                stroke_rect(surf, sb, Rgba8::new(112, 146, 184, 255));
+                draw_text_ft(surf, sb.x + 8, sb.y + 5, FontStyle::UiRegular, 11.5, "Search programs and files", Rgba8::new(110, 120, 134, 255), sb.right() - 22);
+                if let Some(sp) = self.assets.icon_search.as_ref() {
+                    blit_sprite_tinted(surf, sp, sb.right() - 20, sb.y + 5, 14, 14, Rgba8::new(66, 118, 186, 255));
+                }
+
+                // Right translucent Aero column: framed user avatar + places + Shut down split button
+                let rx = menu.x + 248;
+                let rw = menu.w - 256;
+                // User avatar tile
+                let av = DwmRect::new(rx + (rw - 44) / 2, menu.y + 6, 44, 44);
+                fill_rounded_rect_aa(surf, av, 4.0, 4.0, 4.0, 4.0, Rgba8::new(72, 136, 212, 255));
+                stroke_rounded_rect_aa(surf, av, 4.0, 4.0, 4.0, 4.0, Rgba8::new(235, 245, 255, 235));
+                draw_text_ft(surf, av.x + 15, av.y + 12, FontStyle::UiBold, 18.0, &user[..1.min(user.len())], Rgba8::new(255, 255, 255, 255), av.right());
+
+                let right_places = [
+                    (54, user),
+                    (82, "Documents"),
+                    (110, "Pictures"),
+                    (138, "Music"),
+                    (174, "Computer"),
+                    (210, "Control Panel"),
+                    (238, "Devices and Printers"),
+                    (266, "Default Programs"),
+                    (294, "Help and Support"),
+                ];
+                surf.fill_rect(DwmRect::new(rx + 4, menu.y + 168, rw - 8, 1), Rgba8::new(255, 255, 255, 42));
+                surf.fill_rect(DwmRect::new(rx + 4, menu.y + 204, rw - 8, 1), Rgba8::new(255, 255, 255, 42));
+                for (dy, label) in right_places {
+                    let pr = DwmRect::new(rx, menu.y + dy, rw, 24);
+                    if pr.contains(self.mouse_x, self.mouse_y) {
+                        fill_rounded_rect_aa(surf, pr, 3.0, 3.0, 3.0, 3.0, Rgba8::new(255, 255, 255, 42));
+                        stroke_rounded_rect_aa(surf, pr, 3.0, 3.0, 3.0, 3.0, Rgba8::new(255, 255, 255, 110));
+                    }
+                    draw_text_shadow_ft(surf, pr.x + 8, pr.y + 5, FontStyle::UiRegular, 12.0, label, Rgba8::new(244, 248, 255, 255), Rgba8::new(0, 0, 0, 160), pr.right() - 4);
+                }
+
+                // Shut down split button
+                let sd_btn = DwmRect::new(rx + 8, menu.bottom() - 32, rw - 16, 24);
+                let sd_stops = [
+                    (0.0, Rgba8::new(92, 134, 184, 230)),
+                    (0.48, Rgba8::new(56, 98, 148, 230)),
+                    (0.52, Rgba8::new(36, 74, 124, 235)),
+                    (1.0, Rgba8::new(48, 88, 138, 235)),
+                    (1.0, Rgba8::new(48, 88, 138, 235)),
+                ];
+                fill_rounded_multistop_vgrad_aa(surf, sd_btn, 3.0, 3.0, 3.0, 3.0, &sd_stops);
+                stroke_rounded_rect_aa(surf, sd_btn, 3.0, 3.0, 3.0, 3.0, Rgba8::new(196, 224, 252, 210));
+                draw_text_shadow_ft(surf, sd_btn.x + 12, sd_btn.y + 5, FontStyle::UiRegular, 11.5, "Shut down", Rgba8::new(255, 255, 255, 255), Rgba8::new(0, 0, 0, 150), sd_btn.right() - 22);
+                surf.fill_rect(DwmRect::new(sd_btn.right() - 20, sd_btn.y + 2, 1, sd_btn.h - 4), Rgba8::new(196, 224, 252, 160));
+                draw_text_ft(surf, sd_btn.right() - 13, sd_btn.y + 5, FontStyle::UiBold, 11.0, ">", Rgba8::new(255, 255, 255, 255), sd_btn.right());
             }
             WindowsEdition::WinXp => {
-                draw_drop_shadow(surf, menu, 7.0, 14, 110);
+                draw_drop_shadow(surf, menu, 7.0, 16, 120);
                 fill_rounded_rect_aa(surf, menu, 7.0, 7.0, 0.0, 0.0, Rgba8::new(211, 229, 250, 255));
+                // Glossy blue Luna top header (54px)
                 let header_stops = [
-                    (0.00, Rgba8::new(24, 102, 222, 255)),
-                    (0.50, Rgba8::new(48, 134, 242, 255)),
-                    (1.00, Rgba8::new(24, 96, 214, 255)),
-                    (1.00, Rgba8::new(24, 96, 214, 255)),
-                    (1.00, Rgba8::new(24, 96, 214, 255)),
+                    (0.00, Rgba8::new(20, 94, 216, 255)),
+                    (0.20, Rgba8::new(56, 146, 252, 255)),
+                    (0.50, Rgba8::new(34, 118, 234, 255)),
+                    (0.85, Rgba8::new(24, 96, 214, 255)),
+                    (1.00, Rgba8::new(18, 82, 198, 255)),
                 ];
-                fill_rounded_multistop_vgrad_aa(surf, DwmRect::new(menu.x, menu.y, menu.w, 46), 7.0, 7.0, 0.0, 0.0, &header_stops);
-                draw_text_shadow_ft(surf, menu.x + 18, menu.y + 15, FontStyle::UiBold, 15.0, "User", Rgba8::new(255, 255, 255, 255), Rgba8::new(12, 42, 110, 200), menu.right() - 12);
-                surf.fill_rect(DwmRect::new(menu.x + 2, menu.y + 46, 198, menu.h - 76), Rgba8::new(255, 255, 255, 255));
-                draw_text_ft(surf, menu.x + 210, menu.y + 62, FontStyle::UiBold, 12.0, "My Documents", Rgba8::new(16, 48, 112, 255), menu.right() - 8);
-                draw_text_ft(surf, menu.x + 210, menu.y + 84, FontStyle::UiBold, 12.0, "My Computer", Rgba8::new(16, 48, 112, 255), menu.right() - 8);
-                draw_text_ft(surf, menu.x + 210, menu.y + 106, FontStyle::UiRegular, 12.0, "Control Panel", Rgba8::new(16, 48, 112, 255), menu.right() - 8);
-                fill_vgradient(surf, DwmRect::new(menu.x, menu.y + menu.h - 30, menu.w, 30), Rgba8::new(56, 134, 240, 255), Rgba8::new(24, 90, 206, 255));
+                fill_rounded_multistop_vgrad_aa(surf, DwmRect::new(menu.x, menu.y, menu.w, 54), 7.0, 7.0, 0.0, 0.0, &header_stops);
+                // Framed user avatar + username
+                let av = DwmRect::new(menu.x + 10, menu.y + 7, 40, 40);
+                fill_rounded_rect_aa(surf, av, 4.0, 4.0, 4.0, 4.0, Rgba8::new(112, 178, 252, 255));
+                stroke_rounded_rect_aa(surf, av, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 240));
+                draw_text_ft(surf, av.x + 13, av.y + 10, FontStyle::UiBold, 17.0, &user[..1.min(user.len())], Rgba8::new(255, 255, 255, 255), av.right());
+                draw_text_shadow_ft(surf, menu.x + 60, menu.y + 17, FontStyle::UiBold, 15.5, user, Rgba8::new(255, 255, 255, 255), Rgba8::new(10, 38, 108, 220), menu.right() - 12);
+                // Signature orange accent line under header
+                surf.fill_rect(DwmRect::new(menu.x + 2, menu.y + 54, menu.w - 4, 2), Rgba8::new(230, 144, 48, 255));
+
+                // Left white column + All Programs bar
+                let left_col = DwmRect::new(menu.x + 2, menu.y + 56, 196, menu.h - 94);
+                surf.fill_rect(left_col, Rgba8::new(255, 255, 255, 255));
+                surf.fill_rect(DwmRect::new(left_col.x + 10, left_col.bottom() - 34, left_col.w - 20, 1), Rgba8::new(210, 214, 224, 255));
+                draw_text_ft(surf, left_col.x + 36, left_col.bottom() - 24, FontStyle::UiBold, 12.0, "All Programs", Rgba8::new(24, 24, 24, 255), left_col.right() - 32);
+                fill_rounded_rect_aa(surf, DwmRect::new(left_col.right() - 28, left_col.bottom() - 26, 18, 18), 9.0, 9.0, 9.0, 9.0, Rgba8::new(56, 168, 56, 255));
+                draw_text_ft(surf, left_col.right() - 22, left_col.bottom() - 24, FontStyle::UiBold, 11.5, ">", Rgba8::new(255, 255, 255, 255), left_col.right());
+
+                // Right light-blue column
+                surf.fill_rect(DwmRect::new(menu.x + 198, menu.y + 56, 1, menu.h - 94), Rgba8::new(150, 182, 226, 255));
+                let rx = menu.x + 202;
+                let rw = menu.w - 208;
+                let xp_places = [
+                    (62, "My Documents", true, self.assets.icon_folder.as_ref()),
+                    (90, "My Pictures", true, self.assets.icon_folder.as_ref()),
+                    (118, "My Music", true, self.assets.icon_folder.as_ref()),
+                    (146, "My Computer", true, self.assets.icon_computer.as_ref()),
+                    (182, "Control Panel", false, self.assets.icon_control_panel.as_ref()),
+                    (210, "My Network Places", false, self.assets.icon_network.as_ref()),
+                    (246, "Help and Support", false, self.assets.icon_settings.as_ref()),
+                    (274, "Search", false, self.assets.icon_search.as_ref()),
+                    (302, "Run...", false, self.assets.icon_cmd.as_ref()),
+                ];
+                surf.fill_rect(DwmRect::new(rx + 6, menu.y + 176, rw - 12, 1), Rgba8::new(154, 188, 232, 255));
+                surf.fill_rect(DwmRect::new(rx + 6, menu.y + 240, rw - 12, 1), Rgba8::new(154, 188, 232, 255));
+                for (dy, label, bold, sp) in xp_places {
+                    let pr = DwmRect::new(rx, menu.y + dy, rw, 26);
+                    let hover = pr.contains(self.mouse_x, self.mouse_y);
+                    if hover {
+                        surf.fill_rect(pr, Rgba8::new(49, 106, 197, 255));
+                    }
+                    if let Some(sp) = sp {
+                        blit_sprite_scaled(surf, sp, pr.x + 6, pr.y + 5, 16, 16);
+                    }
+                    let fg = if hover { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(12, 42, 104, 255) };
+                    let st = if bold { FontStyle::UiBold } else { FontStyle::UiRegular };
+                    draw_text_ft(surf, pr.x + 28, pr.y + 6, st, 11.5, label, fg, pr.right() - 4);
+                }
+
+                // Glossy blue footer (38px) with Log Off & Turn Off Computer
+                let ftr = DwmRect::new(menu.x, menu.bottom() - 38, menu.w, 38);
+                fill_vgradient(surf, ftr, Rgba8::new(56, 134, 240, 255), Rgba8::new(22, 86, 202, 255));
+                // Yellow Log Off button
+                fill_rounded_rect_aa(surf, DwmRect::new(ftr.right() - 242, ftr.y + 8, 22, 22), 4.0, 4.0, 4.0, 4.0, Rgba8::new(238, 178, 36, 255));
+                stroke_rounded_rect_aa(surf, DwmRect::new(ftr.right() - 242, ftr.y + 8, 22, 22), 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 220));
+                draw_text_shadow_ft(surf, ftr.right() - 214, ftr.y + 12, FontStyle::UiRegular, 12.0, "Log Off", Rgba8::new(255, 255, 255, 255), Rgba8::new(12, 42, 110, 180), ftr.right() - 160);
+                // Red Turn Off Computer button
+                fill_rounded_rect_aa(surf, DwmRect::new(ftr.right() - 154, ftr.y + 8, 22, 22), 4.0, 4.0, 4.0, 4.0, Rgba8::new(222, 62, 34, 255));
+                stroke_rounded_rect_aa(surf, DwmRect::new(ftr.right() - 154, ftr.y + 8, 22, 22), 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 220));
+                draw_text_shadow_ft(surf, ftr.right() - 126, ftr.y + 12, FontStyle::UiRegular, 12.0, "Turn Off Computer", Rgba8::new(255, 255, 255, 255), Rgba8::new(12, 42, 110, 180), ftr.right() - 6);
+
                 stroke_rounded_rect_aa(surf, menu, 7.0, 7.0, 0.0, 0.0, Rgba8::new(18, 72, 186, 255));
             }
             _ => {
@@ -2102,31 +4324,21 @@ impl NativeWinEngine {
             }
         }
 
+        // Left-column pinned items for XP, Win7, and Classic
         for (idx, item) in self.start_items.iter().enumerate() {
             let r = self.start_item_rect(idx);
             let hover = r.contains(self.mouse_x, self.mouse_y);
-            let dark_menu = matches!(
-                self.edition,
-                WindowsEdition::Win11 | WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81
-            );
             if hover {
-                fill_rounded_rect_aa(
-                    surf,
-                    r,
-                    4.0, 4.0, 4.0, 4.0,
-                    if dark_menu { Rgba8::new(76, 194, 255, 64) } else { Rgba8::new(49, 106, 197, 255) },
-                );
-            } else if self.edition == WindowsEdition::Win11 {
-                fill_rounded_rect_aa(surf, r, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 16));
+                fill_rounded_rect_aa(surf, r, 3.0, 3.0, 3.0, 3.0, Rgba8::new(49, 106, 197, 255));
             }
             if let Some(sp) = self.sprite_for_app(item.app) {
                 blit_sprite_scaled(surf, sp, r.x + 8, r.y + (r.h - 24) / 2, 24, 24);
             }
-            let text_col = if dark_menu || hover { Rgba8::new(248, 250, 255, 255) } else { Rgba8::new(20, 24, 32, 255) };
-            let sub_col = if dark_menu || hover { Rgba8::new(186, 200, 220, 255) } else { Rgba8::new(92, 102, 118, 255) };
-            draw_text_ft(surf, r.x + 40, r.y + 7, FontStyle::UiBold, 12.5, item.label, text_col, r.right() - 6);
+            let text_col = if hover { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(20, 24, 32, 255) };
+            let sub_col = if hover { Rgba8::new(212, 226, 248, 255) } else { Rgba8::new(92, 102, 118, 255) };
+            draw_text_ft(surf, r.x + 38, r.y + 6, FontStyle::UiBold, 12.0, item.label, text_col, r.right() - 6);
             if r.h >= 40 {
-                draw_text_ft(surf, r.x + 40, r.y + 23, FontStyle::UiRegular, 11.0, item.subtitle, sub_col, r.right() - 6);
+                draw_text_ft(surf, r.x + 38, r.y + 22, FontStyle::UiRegular, 10.5, item.subtitle, sub_col, r.right() - 6);
             }
         }
     }
@@ -2186,7 +4398,9 @@ impl Engine for NativeWinEngine {
             return;
         }
         if code == 0x01 {
-            if self.is_start_menu_open() {
+            if self.popup_menu.is_some() {
+                self.popup_menu = None;
+            } else if self.is_start_menu_open() {
                 self.set_start_menu_open(false);
             }
             return;
@@ -2213,8 +4427,12 @@ impl Engine for NativeWinEngine {
 
         let left_now = (buttons & 1) != 0;
         let left_prev = (self.prev_buttons & 1) != 0;
+        let right_now = (buttons & 2) != 0;
+        let right_prev = (self.prev_buttons & 2) != 0;
 
-        if left_now && !left_prev {
+        if right_now && !right_prev {
+            self.handle_right_down(self.mouse_x, self.mouse_y);
+        } else if left_now && !left_prev {
             self.handle_left_down(self.mouse_x, self.mouse_y);
         } else if left_now && left_prev {
             if let Some((win_id, ox, oy)) = self.drag_win {
@@ -2241,6 +4459,7 @@ impl Engine for NativeWinEngine {
         self.draw_windows(&mut frame);
         self.draw_taskbar(&mut frame);
         self.draw_start_menu(&mut frame);
+        self.draw_popup_menu(&mut frame);
         self.draw_cursor(&mut frame);
 
         let pixel_count = (self.width as usize) * (self.height as usize);
@@ -2348,8 +4567,7 @@ fn build_wallpaper(edition: WindowsEdition, width: u32, height: u32, assets: &Wi
         return Surface { width: scaled.width, height: scaled.height, pixels: scaled.pixels };
     }
     match edition {
-        WindowsEdition::Win31 => Surface::new(width, height, Rgba8::new(192, 192, 192, 255)),
-        WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinMe | WindowsEdition::WinNt4 => {
+        WindowsEdition::Win31 | WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinMe | WindowsEdition::WinNt4 => {
             Surface::new(width, height, Rgba8::new(0, 128, 128, 255))
         }
         WindowsEdition::Win2000 => Surface::new(width, height, Rgba8::new(58, 110, 165, 255)),
@@ -2843,6 +5061,332 @@ fn scancode_to_char(code: u8, shift: bool) -> Option<char> {
     Some(if shift { pair.1 } else { pair.0 })
 }
 
+// ---------------------------------------------------------------------------
+// Explorer & Program Manager layout, data, and capacity bar helpers
+// ---------------------------------------------------------------------------
+
+fn xp_explorer_menubar_rects(client: DwmRect) -> [(&'static str, DwmRect); 6] {
+    let labels = [("File", 38), ("Edit", 38), ("View", 42), ("Favorites", 64), ("Tools", 46), ("Help", 42)];
+    let mut x = client.x + 2;
+    let mut out = [("", DwmRect::new(0, 0, 0, 0)); 6];
+    for (i, (label, w)) in labels.into_iter().enumerate() {
+        out[i] = (label, DwmRect::new(x, client.y + 1, w, 22));
+        x += w;
+    }
+    out
+}
+
+fn progman_menubar_rects(client: DwmRect) -> [(&'static str, DwmRect); 4] {
+    let labels = [("File", 40), ("Options", 60), ("Window", 60), ("Help", 44)];
+    let mut x = client.x + 2;
+    let mut out = [("", DwmRect::new(0, 0, 0, 0)); 4];
+    for (i, (label, w)) in labels.into_iter().enumerate() {
+        out[i] = (label, DwmRect::new(x, client.y + 1, w, 20));
+        x += w;
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ProgmanIcon {
+    FileManager,
+    ControlPanel,
+    Printer,
+    Clipboard,
+    MsDos,
+    Setup,
+    PifEdit,
+    Notepad,
+    Calc,
+    Paint,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ProgmanItemAction {
+    App(NativeAppKind),
+    Explorer(ExplorerLocation),
+    None,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ProgmanGroupItem {
+    label: &'static str,
+    icon: ProgmanIcon,
+    action: ProgmanItemAction,
+}
+
+fn progman_group_items(group: usize) -> Vec<ProgmanGroupItem> {
+    match group {
+        0 => vec![
+            ProgmanGroupItem { label: "File Manager", icon: ProgmanIcon::FileManager, action: ProgmanItemAction::App(NativeAppKind::Explorer) },
+            ProgmanGroupItem { label: "Control Panel", icon: ProgmanIcon::ControlPanel, action: ProgmanItemAction::Explorer(ExplorerLocation::ControlPanel) },
+            ProgmanGroupItem { label: "Print Manager", icon: ProgmanIcon::Printer, action: ProgmanItemAction::None },
+            ProgmanGroupItem { label: "Clipboard Viewer", icon: ProgmanIcon::Clipboard, action: ProgmanItemAction::None },
+            ProgmanGroupItem { label: "MS-DOS Prompt", icon: ProgmanIcon::MsDos, action: ProgmanItemAction::App(NativeAppKind::CmdPrompt) },
+            ProgmanGroupItem { label: "Windows Setup", icon: ProgmanIcon::Setup, action: ProgmanItemAction::Explorer(ExplorerLocation::ControlPanel) },
+            ProgmanGroupItem { label: "PIF Editor", icon: ProgmanIcon::PifEdit, action: ProgmanItemAction::App(NativeAppKind::Notepad) },
+            ProgmanGroupItem { label: "Read Me", icon: ProgmanIcon::Notepad, action: ProgmanItemAction::App(NativeAppKind::Notepad) },
+        ],
+        1 => vec![
+            ProgmanGroupItem { label: "Notepad", icon: ProgmanIcon::Notepad, action: ProgmanItemAction::App(NativeAppKind::Notepad) },
+            ProgmanGroupItem { label: "Paintbrush", icon: ProgmanIcon::Paint, action: ProgmanItemAction::None },
+            ProgmanGroupItem { label: "Calculator", icon: ProgmanIcon::Calc, action: ProgmanItemAction::None },
+            ProgmanGroupItem { label: "Terminal", icon: ProgmanIcon::MsDos, action: ProgmanItemAction::App(NativeAppKind::CmdPrompt) },
+        ],
+        2 => vec![
+            ProgmanGroupItem { label: "Solitaire", icon: ProgmanIcon::Setup, action: ProgmanItemAction::None },
+            ProgmanGroupItem { label: "Minesweeper", icon: ProgmanIcon::Setup, action: ProgmanItemAction::None },
+        ],
+        _ => vec![
+            ProgmanGroupItem { label: "MS-DOS Prompt", icon: ProgmanIcon::MsDos, action: ProgmanItemAction::App(NativeAppKind::CmdPrompt) },
+        ],
+    }
+}
+
+fn xp_task_pane_links(pane: DwmRect) -> Vec<(DwmRect, ExplorerLocation)> {
+    let card_x = pane.x + 10;
+    let card_w = (pane.w - 20).max(80);
+    vec![
+        // System Tasks card
+        (DwmRect::new(card_x + 6, pane.y + 36, card_w - 12, 20), ExplorerLocation::ControlPanel),
+        (DwmRect::new(card_x + 6, pane.y + 57, card_w - 12, 20), ExplorerLocation::ControlPanel),
+        (DwmRect::new(card_x + 6, pane.y + 78, card_w - 12, 20), ExplorerLocation::ControlPanel),
+        // Other Places card
+        (DwmRect::new(card_x + 6, pane.y + 144, card_w - 12, 20), ExplorerLocation::Network),
+        (DwmRect::new(card_x + 6, pane.y + 165, card_w - 12, 20), ExplorerLocation::Documents),
+        (DwmRect::new(card_x + 6, pane.y + 186, card_w - 12, 20), ExplorerLocation::UsersDir),
+        (DwmRect::new(card_x + 6, pane.y + 207, card_w - 12, 20), ExplorerLocation::ControlPanel),
+    ]
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ExplorerEntryIcon {
+    Computer,
+    SystemDrive,
+    HardDisk,
+    CdDrive,
+    Floppy,
+    Folder,
+    UserFolder,
+    Cmd,
+    Notepad,
+    Explorer,
+    TaskMgr,
+    ControlPanel,
+    Network,
+    CplSystem,
+    CplNetwork,
+    CplHardware,
+    CplPrograms,
+    CplUsers,
+    CplAppearance,
+    CplClock,
+    CplEase,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct NavTreeEntry {
+    label: &'static str,
+    icon: ExplorerEntryIcon,
+    target: Option<ExplorerLocation>,
+    indented: bool,
+    bold: bool,
+}
+
+fn nav_tree_entries(edition: WindowsEdition) -> Vec<NavTreeEntry> {
+    match edition {
+        WindowsEdition::Win11 => vec![
+            NavTreeEntry { label: "Home", icon: ExplorerEntryIcon::Computer, target: Some(ExplorerLocation::Computer), indented: false, bold: true },
+            NavTreeEntry { label: "Gallery", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Pictures), indented: false, bold: false },
+            NavTreeEntry { label: "Desktop", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Desktop), indented: false, bold: false },
+            NavTreeEntry { label: "Downloads", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Downloads), indented: false, bold: false },
+            NavTreeEntry { label: "Documents", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Documents), indented: false, bold: false },
+            NavTreeEntry { label: "Pictures", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Pictures), indented: false, bold: false },
+            NavTreeEntry { label: "This PC", icon: ExplorerEntryIcon::Computer, target: Some(ExplorerLocation::Computer), indented: false, bold: true },
+            NavTreeEntry { label: "Local Disk (C:)", icon: ExplorerEntryIcon::SystemDrive, target: Some(ExplorerLocation::DriveC), indented: true, bold: false },
+            NavTreeEntry { label: "Network", icon: ExplorerEntryIcon::Network, target: Some(ExplorerLocation::Network), indented: false, bold: false },
+        ],
+        WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => vec![
+            NavTreeEntry { label: "Quick access", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Computer), indented: false, bold: true },
+            NavTreeEntry { label: "Desktop", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Desktop), indented: true, bold: false },
+            NavTreeEntry { label: "Downloads", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Downloads), indented: true, bold: false },
+            NavTreeEntry { label: "Documents", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Documents), indented: true, bold: false },
+            NavTreeEntry { label: "Pictures", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Pictures), indented: true, bold: false },
+            NavTreeEntry { label: "This PC", icon: ExplorerEntryIcon::Computer, target: Some(ExplorerLocation::Computer), indented: false, bold: true },
+            NavTreeEntry { label: "Local Disk (C:)", icon: ExplorerEntryIcon::SystemDrive, target: Some(ExplorerLocation::DriveC), indented: true, bold: false },
+            NavTreeEntry { label: "Network", icon: ExplorerEntryIcon::Network, target: Some(ExplorerLocation::Network), indented: false, bold: false },
+        ],
+        WindowsEdition::Win7 | WindowsEdition::WinVista => vec![
+            NavTreeEntry { label: "Favorites", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Desktop), indented: false, bold: true },
+            NavTreeEntry { label: "Desktop", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Desktop), indented: true, bold: false },
+            NavTreeEntry { label: "Downloads", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Downloads), indented: true, bold: false },
+            NavTreeEntry { label: "Libraries", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Documents), indented: false, bold: true },
+            NavTreeEntry { label: "Documents", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Documents), indented: true, bold: false },
+            NavTreeEntry { label: "Pictures", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Pictures), indented: true, bold: false },
+            NavTreeEntry { label: "Computer", icon: ExplorerEntryIcon::Computer, target: Some(ExplorerLocation::Computer), indented: false, bold: true },
+            NavTreeEntry { label: "Local Disk (C:)", icon: ExplorerEntryIcon::SystemDrive, target: Some(ExplorerLocation::DriveC), indented: true, bold: false },
+            NavTreeEntry { label: "Network", icon: ExplorerEntryIcon::Network, target: Some(ExplorerLocation::Network), indented: false, bold: false },
+        ],
+        _ => vec![
+            NavTreeEntry { label: "Desktop", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Desktop), indented: false, bold: true },
+            NavTreeEntry { label: "My Documents", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::Documents), indented: true, bold: false },
+            NavTreeEntry { label: "My Computer", icon: ExplorerEntryIcon::Computer, target: Some(ExplorerLocation::Computer), indented: true, bold: true },
+            NavTreeEntry { label: "Local Disk (C:)", icon: ExplorerEntryIcon::HardDisk, target: Some(ExplorerLocation::DriveC), indented: true, bold: false },
+            NavTreeEntry { label: "Control Panel", icon: ExplorerEntryIcon::ControlPanel, target: Some(ExplorerLocation::ControlPanel), indented: true, bold: false },
+            NavTreeEntry { label: "My Network Places", icon: ExplorerEntryIcon::Network, target: Some(ExplorerLocation::Network), indented: true, bold: false },
+            NavTreeEntry { label: "Recycle Bin", icon: ExplorerEntryIcon::Folder, target: Some(ExplorerLocation::RecycleBin), indented: true, bold: false },
+        ],
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ExplorerEntry {
+    label: String,
+    sublabel: String,
+    icon: ExplorerEntryIcon,
+    group: &'static str,
+    target_loc: Option<ExplorerLocation>,
+    target_app: Option<NativeAppKind>,
+    capacity_pct: Option<f32>,
+    type_str: &'static str,
+    size_str: &'static str,
+}
+
+fn explorer_content_entries(loc: ExplorerLocation, edition: WindowsEdition, user: &str) -> Vec<ExplorerEntry> {
+    match loc {
+        ExplorerLocation::Computer => match edition {
+            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => vec![
+                ExplorerEntry { label: "Desktop".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, group: "Folders (6)", target_loc: Some(ExplorerLocation::Desktop), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Documents".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, group: "Folders (6)", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Downloads".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, group: "Folders (6)", target_loc: Some(ExplorerLocation::Downloads), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Music".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, group: "Folders (6)", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Pictures".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, group: "Folders (6)", target_loc: Some(ExplorerLocation::Pictures), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Videos".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, group: "Folders (6)", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Local Disk (C:)".into(), sublabel: "38.4 GB free of 64.0 GB".into(), icon: ExplorerEntryIcon::SystemDrive, group: "Devices and drives (1)", target_loc: Some(ExplorerLocation::DriveC), target_app: None, capacity_pct: Some(0.40), type_str: "Local Disk", size_str: "64.0 GB" },
+            ],
+            WindowsEdition::Win11 => vec![
+                ExplorerEntry { label: "Local Disk (C:)".into(), sublabel: "38.4 GB free of 64.0 GB".into(), icon: ExplorerEntryIcon::SystemDrive, group: "Devices and drives", target_loc: Some(ExplorerLocation::DriveC), target_app: None, capacity_pct: Some(0.40), type_str: "Local Disk", size_str: "64.0 GB" },
+                ExplorerEntry { label: "Desktop".into(), sublabel: "Pinned folder".into(), icon: ExplorerEntryIcon::Folder, group: "Folders", target_loc: Some(ExplorerLocation::Desktop), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Documents".into(), sublabel: "Pinned folder".into(), icon: ExplorerEntryIcon::Folder, group: "Folders", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Downloads".into(), sublabel: "Pinned folder".into(), icon: ExplorerEntryIcon::Folder, group: "Folders", target_loc: Some(ExplorerLocation::Downloads), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Pictures".into(), sublabel: "Pinned folder".into(), icon: ExplorerEntryIcon::Folder, group: "Folders", target_loc: Some(ExplorerLocation::Pictures), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ],
+            WindowsEdition::Win7 | WindowsEdition::WinVista => vec![
+                ExplorerEntry { label: "Local Disk (C:)".into(), sublabel: "38.4 GB free of 64.0 GB".into(), icon: ExplorerEntryIcon::SystemDrive, group: "Hard Disk Drives (1)", target_loc: Some(ExplorerLocation::DriveC), target_app: None, capacity_pct: Some(0.40), type_str: "Local Disk", size_str: "64.0 GB" },
+                ExplorerEntry { label: "DVD RW Drive (D:)".into(), sublabel: "CD-ROM".into(), icon: ExplorerEntryIcon::CdDrive, group: "Devices with Removable Storage (1)", target_loc: None, target_app: None, capacity_pct: None, type_str: "CD Drive", size_str: "" },
+            ],
+            _ => vec![
+                ExplorerEntry { label: "Shared Documents".into(), sublabel: "File Folder".into(), icon: ExplorerEntryIcon::Folder, group: "Files Stored on This Computer", target_loc: Some(ExplorerLocation::UsersDir), target_app: None, capacity_pct: None, type_str: "File Folder", size_str: "" },
+                ExplorerEntry { label: format!("{user}'s Documents"), sublabel: "File Folder".into(), icon: ExplorerEntryIcon::UserFolder, group: "Files Stored on This Computer", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File Folder", size_str: "" },
+                ExplorerEntry { label: "Local Disk (C:)".into(), sublabel: "Local Disk".into(), icon: ExplorerEntryIcon::HardDisk, group: "Hard Disk Drives", target_loc: Some(ExplorerLocation::DriveC), target_app: None, capacity_pct: None, type_str: "Local Disk", size_str: "64.0 GB" },
+                ExplorerEntry { label: "3.5 Floppy (A:)".into(), sublabel: "3.5-Inch Floppy Disk".into(), icon: ExplorerEntryIcon::Floppy, group: "Devices with Removable Storage", target_loc: None, target_app: None, capacity_pct: None, type_str: "Floppy", size_str: "1.44 MB" },
+                ExplorerEntry { label: "CD Drive (D:)".into(), sublabel: "CD Drive".into(), icon: ExplorerEntryIcon::CdDrive, group: "Devices with Removable Storage", target_loc: None, target_app: None, capacity_pct: None, type_str: "CD Drive", size_str: "" },
+            ],
+        },
+        ExplorerLocation::DriveC => vec![
+            ExplorerEntry { label: "Program Files".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Folder, group: "", target_loc: None, target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: ExplorerLocation::UsersDir.display_title(edition, user), sublabel: "File folder".into(), icon: ExplorerEntryIcon::UserFolder, group: "", target_loc: Some(ExplorerLocation::UsersDir), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Windows".into(), sublabel: "System folder".into(), icon: ExplorerEntryIcon::Folder, group: "", target_loc: Some(ExplorerLocation::WindowsDir), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+        ],
+        ExplorerLocation::WindowsDir => vec![
+            ExplorerEntry { label: "System32".into(), sublabel: "System folder".into(), icon: ExplorerEntryIcon::Folder, group: "", target_loc: Some(ExplorerLocation::System32Dir), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "explorer.exe".into(), sublabel: "4,482 KB".into(), icon: ExplorerEntryIcon::Explorer, group: "", target_loc: None, target_app: Some(NativeAppKind::Explorer), capacity_pct: None, type_str: "Application", size_str: "4,482 KB" },
+            ExplorerEntry { label: "notepad.exe".into(), sublabel: "201 KB".into(), icon: ExplorerEntryIcon::Notepad, group: "", target_loc: None, target_app: Some(NativeAppKind::Notepad), capacity_pct: None, type_str: "Application", size_str: "201 KB" },
+        ],
+        ExplorerLocation::System32Dir => vec![
+            ExplorerEntry { label: "cmd.exe".into(), sublabel: "289 KB".into(), icon: ExplorerEntryIcon::Cmd, group: "", target_loc: None, target_app: Some(NativeAppKind::CmdPrompt), capacity_pct: None, type_str: "Application", size_str: "289 KB" },
+            ExplorerEntry { label: "notepad.exe".into(), sublabel: "201 KB".into(), icon: ExplorerEntryIcon::Notepad, group: "", target_loc: None, target_app: Some(NativeAppKind::Notepad), capacity_pct: None, type_str: "Application", size_str: "201 KB" },
+            ExplorerEntry { label: "taskmgr.exe".into(), sublabel: "1,128 KB".into(), icon: ExplorerEntryIcon::TaskMgr, group: "", target_loc: None, target_app: Some(NativeAppKind::TaskManager), capacity_pct: None, type_str: "Application", size_str: "1,128 KB" },
+            ExplorerEntry { label: "kernel32.dll".into(), sublabel: "768 KB".into(), icon: ExplorerEntryIcon::ControlPanel, group: "", target_loc: None, target_app: None, capacity_pct: None, type_str: "Application extension", size_str: "768 KB" },
+            ExplorerEntry { label: "user32.dll".into(), sublabel: "1,692 KB".into(), icon: ExplorerEntryIcon::ControlPanel, group: "", target_loc: None, target_app: None, capacity_pct: None, type_str: "Application extension", size_str: "1,692 KB" },
+            ExplorerEntry { label: "shell32.dll".into(), sublabel: "7,420 KB".into(), icon: ExplorerEntryIcon::ControlPanel, group: "", target_loc: None, target_app: None, capacity_pct: None, type_str: "Application extension", size_str: "7,420 KB" },
+        ],
+        ExplorerLocation::UsersDir => vec![
+            ExplorerEntry { label: user.to_string(), sublabel: "User Profile".into(), icon: ExplorerEntryIcon::UserFolder, group: "", target_loc: Some(ExplorerLocation::UserHome), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Public".into(), sublabel: "Shared folder".into(), icon: ExplorerEntryIcon::Folder, group: "", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+        ],
+        ExplorerLocation::UserHome => vec![
+            ExplorerEntry { label: "Desktop".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Folder, group: "", target_loc: Some(ExplorerLocation::Desktop), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Documents".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Folder, group: "", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Downloads".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Folder, group: "", target_loc: Some(ExplorerLocation::Downloads), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Pictures".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Folder, group: "", target_loc: Some(ExplorerLocation::Pictures), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+        ],
+        ExplorerLocation::Desktop | ExplorerLocation::Documents | ExplorerLocation::Downloads | ExplorerLocation::Pictures => vec![
+            ExplorerEntry { label: "notes.txt".into(), sublabel: "Text Document".into(), icon: ExplorerEntryIcon::Notepad, group: "", target_loc: None, target_app: Some(NativeAppKind::Notepad), capacity_pct: None, type_str: "Text Document", size_str: "1 KB" },
+        ],
+        ExplorerLocation::ControlPanel => vec![
+            ExplorerEntry { label: "System and Security".into(), sublabel: "Review computer status".into(), icon: ExplorerEntryIcon::CplSystem, group: "Adjust your computer's settings", target_loc: None, target_app: Some(NativeAppKind::TaskManager), capacity_pct: None, type_str: "Control Panel", size_str: "" },
+            ExplorerEntry { label: "Network and Internet".into(), sublabel: "View network status".into(), icon: ExplorerEntryIcon::CplNetwork, group: "Adjust your computer's settings", target_loc: Some(ExplorerLocation::Network), target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
+            ExplorerEntry { label: "Hardware and Sound".into(), sublabel: "View devices and printers".into(), icon: ExplorerEntryIcon::CplHardware, group: "Adjust your computer's settings", target_loc: None, target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
+            ExplorerEntry { label: "Programs".into(), sublabel: "Uninstall a program".into(), icon: ExplorerEntryIcon::CplPrograms, group: "Adjust your computer's settings", target_loc: None, target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
+            ExplorerEntry { label: "User Accounts".into(), sublabel: format!("Active user: {user}"), icon: ExplorerEntryIcon::CplUsers, group: "Adjust your computer's settings", target_loc: Some(ExplorerLocation::UserHome), target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
+            ExplorerEntry { label: "Appearance and Personalization".into(), sublabel: "Change theme and desktop".into(), icon: ExplorerEntryIcon::CplAppearance, group: "Adjust your computer's settings", target_loc: None, target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
+            ExplorerEntry { label: "Clock and Region".into(), sublabel: "Change date and time".into(), icon: ExplorerEntryIcon::CplClock, group: "Adjust your computer's settings", target_loc: None, target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
+            ExplorerEntry { label: "Ease of Access".into(), sublabel: "Optimize visual display".into(), icon: ExplorerEntryIcon::CplEase, group: "Adjust your computer's settings", target_loc: None, target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
+        ],
+        ExplorerLocation::RecycleBin => Vec::new(),
+        ExplorerLocation::Network => vec![
+            ExplorerEntry { label: "USER-PC".into(), sublabel: "Workgroup: WORKGROUP".into(), icon: ExplorerEntryIcon::Computer, group: "Computer (1)", target_loc: Some(ExplorerLocation::Computer), target_app: None, capacity_pct: None, type_str: "Computer", size_str: "" },
+        ],
+    }
+}
+
+fn layout_explorer_entries(content: DwmRect, exp: &ExplorerState, entries: &[ExplorerEntry]) -> Vec<DwmRect> {
+    if exp.view_mode == ExplorerViewMode::Details && exp.location != ExplorerLocation::Computer && exp.location != ExplorerLocation::ControlPanel {
+        return entries
+            .iter()
+            .enumerate()
+            .map(|(i, _)| DwmRect::new(content.x + 8, content.y + 30 + (i as i32) * 24, (content.w - 16).max(60), 22))
+            .collect();
+    }
+    let tile_w = if exp.location == ExplorerLocation::ControlPanel {
+        250.min((content.w - 28).max(160))
+    } else {
+        214.min((content.w - 28).max(150))
+    };
+    let tile_h = 56;
+    let cols = ((content.w - 24) / (tile_w + 10)).max(1) as usize;
+    let mut out = Vec::with_capacity(entries.len());
+    let mut y = content.y + 12;
+    let mut col = 0usize;
+    let mut last_group = "";
+
+    for entry in entries {
+        if !entry.group.is_empty() && entry.group != last_group {
+            if col > 0 {
+                y += tile_h + 10;
+                col = 0;
+            }
+            if !last_group.is_empty() {
+                y += 10;
+            }
+            y += 24;
+            last_group = entry.group;
+        }
+        let x = content.x + 14 + (col as i32) * (tile_w + 10);
+        out.push(DwmRect::new(x, y, tile_w, tile_h));
+        col += 1;
+        if col >= cols {
+            col = 0;
+            y += tile_h + 8;
+        }
+    }
+    out
+}
+
+fn draw_capacity_bar(surf: &mut Surface, r: DwmRect, pct: f32, dark: bool) {
+    let pct = pct.clamp(0.0, 1.0);
+    let track = if dark { Rgba8::new(56, 62, 74, 255) } else { Rgba8::new(230, 230, 230, 255) };
+    let border = if dark { Rgba8::new(82, 90, 106, 255) } else { Rgba8::new(188, 188, 188, 255) };
+    let rad = if dark { 4.0 } else { 2.0 };
+    fill_rounded_rect_aa(surf, r, rad, rad, rad, rad, track);
+    let fill_w = ((r.w - 2) as f32 * pct).round().max(2.0) as i32;
+    let fill_r = DwmRect::new(r.x + 1, r.y + 1, fill_w, (r.h - 2).max(1));
+    let fill_col = if dark { Rgba8::new(76, 194, 255, 255) } else { Rgba8::new(38, 160, 218, 255) };
+    fill_rounded_rect_aa(surf, fill_r, rad, rad, rad, rad, fill_col);
+    stroke_rounded_rect_aa(surf, r, rad, rad, rad, rad, border);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2950,5 +5494,120 @@ mod tests {
         let (rw2, rh2) = eng.render(&mut px);
         assert_eq!((rw2, rh2), (800, 600));
         assert_eq!(px.len(), 800 * 600);
+    }
+
+    fn save_rgba_u32_png(path: &str, w: u32, h: u32, px: &[u32]) {
+        let mut bytes = Vec::with_capacity(px.len() * 4);
+        for &p in px {
+            let b = p.to_le_bytes();
+            bytes.extend_from_slice(&[b[0], b[1], b[2], 255]);
+        }
+        let sp = RgbaSprite::new(w, h, bytes).expect("valid sprite");
+        sp.save_png(std::path::Path::new(path)).expect("save png");
+    }
+
+    #[test]
+    fn explorer_navigation_menus_context_and_multi_user() {
+        let mut xp = NativeWinEngine::from_preset("winxp", "");
+        assert_eq!(xp.active_username(), "User");
+        assert_eq!(xp.active_profile_dir(), "C:\\Documents and Settings\\User");
+
+        let wid = xp.open_app(NativeAppKind::Explorer);
+        assert_eq!(xp.explorer_location(wid), Some(ExplorerLocation::Computer));
+
+        // Click File menu in XP Explorer menubar
+        let bounds = xp.windows.iter().find(|w| w.id == wid).unwrap().bounds;
+        let (_, _, _, client, _) = xp.window_layout(bounds);
+        let file_r = xp_explorer_menubar_rects(client)[0].1;
+        xp.mouse_abs(file_r.x + 8, file_r.y + 8, 1);
+        xp.mouse_abs(file_r.x + 8, file_r.y + 8, 0);
+        assert!(xp.has_popup_menu(), "clicking File must open Explorer dropdown");
+
+        // Click "Open" (first item) to navigate to Local Disk (C:)
+        let open_r = xp.popup_menu.as_ref().unwrap().item_rect(0);
+        xp.mouse_abs(open_r.x + 12, open_r.y + 10, 1);
+        xp.mouse_abs(open_r.x + 12, open_r.y + 10, 0);
+        assert!(!xp.has_popup_menu());
+        assert_eq!(xp.explorer_location(wid), Some(ExplorerLocation::DriveC));
+
+        // Click Back button to return to My Computer
+        xp.mouse_abs(client.x + 20, client.y + 36, 1);
+        xp.mouse_abs(client.x + 20, client.y + 36, 0);
+        assert_eq!(xp.explorer_location(wid), Some(ExplorerLocation::Computer));
+
+        // Right-click desktop opens context menu
+        xp.mouse_abs(900, 100, 2);
+        xp.mouse_abs(900, 100, 0);
+        assert!(xp.has_popup_menu(), "right-clicking desktop must open context menu");
+    }
+
+    #[test]
+    fn win31_progman_renders_and_opens_menus() {
+        let mut w31 = NativeWinEngine::from_preset("win31", "");
+        assert_eq!(w31.open_window_count(), 1);
+        let bounds = w31.windows[0].bounds;
+        let (_, _, _, client, _) = w31.window_layout(bounds);
+        let win_menu_r = progman_menubar_rects(client)[2].1; // Window menu
+        w31.mouse_abs(win_menu_r.x + 10, win_menu_r.y + 8, 1);
+        w31.mouse_abs(win_menu_r.x + 10, win_menu_r.y + 8, 0);
+        assert!(w31.has_popup_menu(), "Program Manager Window menu should open");
+    }
+
+    #[test]
+    fn renders_parity_screenshots_for_all_eras() {
+        // 1. Win 3.1 Program Manager
+        {
+            let mut eng = NativeWinEngine::from_preset("win31", "");
+            let mut px = Vec::new();
+            let (w, h) = eng.render(&mut px);
+            save_rgba_u32_png("/tmp/parity-win31-progman.png", w, h, &px);
+        }
+        // 2. Win XP Explorer (My Computer) + Luna Start Menu
+        {
+            let mut eng = NativeWinEngine::from_preset("winxp", "");
+            let wid = eng.open_app(NativeAppKind::Explorer);
+            if let Some(w) = eng.windows.iter_mut().find(|w| w.id == wid) {
+                w.bounds.x = 240;
+                w.bounds.y = 32;
+            }
+            eng.toggle_start_menu();
+            let mut px = Vec::new();
+            let (w, h) = eng.render(&mut px);
+            save_rgba_u32_png("/tmp/parity-winxp-explorer.png", w, h, &px);
+        }
+        // 3. Win 7 Aero Explorer (Computer) + Aero Start Menu
+        {
+            let mut eng = NativeWinEngine::from_preset("tiny7", "");
+            let wid = eng.open_app(NativeAppKind::Explorer);
+            if let Some(w) = eng.windows.iter_mut().find(|w| w.id == wid) {
+                w.bounds.x = 246;
+                w.bounds.y = 28;
+            }
+            eng.toggle_start_menu();
+            let mut px = Vec::new();
+            let (w, h) = eng.render(&mut px);
+            save_rgba_u32_png("/tmp/parity-win7-explorer.png", w, h, &px);
+        }
+        // 4. Win 10 Explorer (This PC) + Ribbon
+        {
+            let mut eng = NativeWinEngine::from_preset("tiny10", "");
+            eng.open_app(NativeAppKind::Explorer);
+            let mut px = Vec::new();
+            let (w, h) = eng.render(&mut px);
+            save_rgba_u32_png("/tmp/parity-win10-explorer.png", w, h, &px);
+        }
+        // 5. Win 11 Mica Explorer (This PC) + Centered Start Menu
+        {
+            let mut eng = NativeWinEngine::from_preset("tiny11", "");
+            let wid = eng.open_app(NativeAppKind::Explorer);
+            if let Some(w) = eng.windows.iter_mut().find(|w| w.id == wid) {
+                w.bounds.x = 132;
+                w.bounds.y = 20;
+            }
+            eng.toggle_start_menu();
+            let mut px = Vec::new();
+            let (w, h) = eng.render(&mut px);
+            save_rgba_u32_png("/tmp/parity-win11-explorer.png", w, h, &px);
+        }
     }
 }
