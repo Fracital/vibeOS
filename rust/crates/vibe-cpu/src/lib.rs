@@ -223,6 +223,26 @@ impl Cpu {
 			Ok(()) => true,
 			Err(f) => {
 				let ok = !f.unimplemented;
+				if f.vector == vector::UD {
+					#[cfg(not(target_arch = "wasm32"))]
+					{
+						static LOG_UD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+						if *LOG_UD.get_or_init(|| std::env::var_os("VIBE_LOG_UD").is_some()) {
+							let desc = exec::describe(self, bus);
+							eprintln!(
+								"[UD] unimpl={} cpl={} mode={:?} cr0={:#x} cr4={:#x} xcr0={:#x} mxcsr={:#x} {}",
+								f.unimplemented,
+								self.sys.cpl,
+								self.mode,
+								self.sys.cr0,
+								self.sys.cr4,
+								self.sys.xcr0,
+								self.fpu.mxcsr,
+								desc
+							);
+						}
+					}
+				}
 				if f.unimplemented {
 					self.sys.exit = Some(system::Exit::Unimplemented);
 					self.sys.unimplemented = Some(exec::describe(self, bus));

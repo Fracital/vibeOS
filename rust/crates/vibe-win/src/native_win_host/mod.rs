@@ -9,6 +9,9 @@
 
 use std::collections::BTreeMap;
 
+mod extended_dlls;
+use extended_dlls::WAVE_124_145_DLLS;
+
 /// Functional subsystem owning a built-in native Rust DLL implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NativeDllSubsystem {
@@ -26,6 +29,12 @@ pub enum NativeDllSubsystem {
     InstallerUi,
     Wireless,
     Win16Compat,
+    Win9xVxd,
+    ModernWinRt,
+    StorageFs,
+    AccessibilityIme,
+    DiagnosticsPnp,
+    PrintingColor,
 }
 
 /// Metadata for a built-in Windows DLL implemented natively in Rust.
@@ -1063,6 +1072,25 @@ const APISET_EXACT_ALIASES: &[(&str, &str)] = &[
     ("ext-ms-win-gdi-draw-l1-1-0.dll", "gdi32.dll"),
     ("ext-ms-win-uxtheme-themes-l1-1-0.dll", "uxtheme.dll"),
     ("ext-ms-win-dwmapi-ext-l1-1-0.dll", "dwmapi.dll"),
+    ("supervga.drv", "display.drv"),
+    ("xinput1_3.dll", "xinput1_4.dll"),
+    ("d3d10.dll", "d3d10_1.dll"),
+    ("d3dcompiler_43.dll", "d3dcompiler_47.dll"),
+    ("api-ms-win-core-winrt-l1-1-1.dll", "combase.dll"),
+    ("api-ms-win-core-winrt-string-l1-1-1.dll", "combase.dll"),
+    ("api-ms-win-security-credentials-l1-1-0.dll", "credui.dll"),
+    ("api-ms-win-security-cryptoapi-l1-1-0.dll", "cryptsp.dll"),
+    ("api-ms-win-security-lsalookup-l2-1-0.dll", "sechost.dll"),
+    ("api-ms-win-eventing-consumer-l1-1-0.dll", "wevtapi.dll"),
+    ("api-ms-win-power-base-l1-1-0.dll", "powrprof.dll"),
+    ("api-ms-win-power-setting-l1-1-0.dll", "powrprof.dll"),
+    ("api-ms-win-devices-config-l1-1-1.dll", "cfgmgr32.dll"),
+    ("api-ms-win-mm-mme-l1-1-0.dll", "mmsystem.dll"),
+    ("ext-ms-win-wer-reporting-l1-1-0.dll", "wer.dll"),
+    ("ext-ms-win-setupapi-classinstallers-l1-1-0.dll", "setupapi.dll"),
+    ("ext-ms-win-printer-winspool-l1-1-0.dll", "winspool.drv"),
+    ("ext-ms-win-direct3d-d3d11-l1-1-0.dll", "d3d11.dll"),
+    ("ext-ms-win-http-api-l1-1-0.dll", "httpapi.dll"),
 ];
 
 /// Prefix rules for any API-Set v6 revision (`-l1-1-x`, `-l1-2-x`, etc.).
@@ -1080,12 +1108,20 @@ const APISET_PREFIX_RULES: &[(&str, &str)] = &[
     ("api-ms-win-shell-", "shell32.dll"),
     ("api-ms-win-power-", "powrprof.dll"),
     ("api-ms-win-devices-config-", "cfgmgr32.dll"),
+    ("api-ms-win-devices-query-", "cfgmgr32.dll"),
+    ("api-ms-win-net-isolation-", "fwpuclnt.dll"),
     ("ext-ms-win-ntuser-", "user32.dll"),
     ("ext-ms-win-gdi-", "gdi32.dll"),
     ("ext-ms-win-uxtheme-", "uxtheme.dll"),
     ("ext-ms-win-dwmapi-", "dwmapi.dll"),
     ("ext-ms-win-shell-", "shell32.dll"),
     ("ext-ms-win-com-", "combase.dll"),
+    ("ext-ms-win-wer-", "wer.dll"),
+    ("ext-ms-win-setupapi-", "setupapi.dll"),
+    ("ext-ms-win-printer-", "winspool.drv"),
+    ("ext-ms-win-direct3d-", "d3d11.dll"),
+    ("ext-ms-win-http-", "httpapi.dll"),
+    ("ext-ms-win-ui-uiautomation-", "uiautomationcore.dll"),
 ];
 
 /// Registry of all built-in Rust Windows DLLs and API-Set v6 aliases.
@@ -1105,7 +1141,7 @@ impl NativeDllRegistry {
     /// Builds the registry with every built-in Rust Windows DLL and API-Set v6 alias.
     pub fn new() -> Self {
         let mut dlls = BTreeMap::new();
-        for entry in BUILTIN_DLLS {
+        for entry in BUILTIN_DLLS.iter().chain(WAVE_124_145_DLLS.iter()) {
             dlls.insert(entry.canonical_name, *entry);
         }
         let mut apiset_aliases = BTreeMap::new();
@@ -1144,6 +1180,9 @@ impl NativeDllRegistry {
             || basename.ends_with(".cpl")
             || basename.ends_with(".drv")
             || basename.ends_with(".ocx")
+            || basename.ends_with(".vxd")
+            || basename.ends_with(".tlb")
+            || basename.ends_with(".sys")
         {
             basename
         } else {
@@ -1233,6 +1272,8 @@ pub enum NativeExeCategory {
     AdminTool,
     ClassicGame,
     SystemCli,
+    BackgroundService,
+    AccessibilityApp,
 }
 
 /// Native Rust handler variant for every built-in Windows `.exe` / `.com` program.
@@ -1301,6 +1342,34 @@ pub enum NativeExeKind {
     CertUtil,
     GpUpdate,
     W32Tm,
+    // Wave 131: sys_services_exes (22 new; sihost.exe & fontdrvhost.exe already present)
+    SearchIndexer,
+    SearchHost,
+    SpoolSv,
+    DllHost,
+    TaskHostW,
+    TaskHost,
+    AudioDg,
+    WmiPrvSe,
+    TrustedInstaller,
+    TiWorker,
+    SppSvc,
+    Vds,
+    VsSvc,
+    Alg,
+    MsDtc,
+    LsaIso,
+    ShellExperienceHost,
+    StartMenuExperienceHost,
+    ApplicationFrameHost,
+    TextInputHost,
+    LockApp,
+    WidgetService,
+    // Wave 144: accessibility_ime_dlls (4 new; ctfmon.exe already present)
+    TabTip,
+    Osk,
+    Narrator,
+    Magnify,
 }
 
 /// Descriptor for a built-in Windows executable intercepted natively in Rust.
@@ -1964,6 +2033,314 @@ const BUILTIN_EXES: &[NativeExeDescriptor] = &[
         required_dlls: &["kernel32.dll", "advapi32.dll", "ws2_32.dll"],
         is_gui: false,
     },
+    // =========================================================================
+    // Wave 131: sys_services_exes (22 new; sihost.exe & fontdrvhost.exe above)
+    // =========================================================================
+    NativeExeDescriptor {
+        canonical_name: "searchindexer.exe",
+        kind: NativeExeKind::SearchIndexer,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::searchindexer_main",
+        required_dlls: &["ntdll.dll", "kernel32.dll", "advapi32.dll", "esent.dll", "ole32.dll"],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "searchhost.exe",
+        kind: NativeExeKind::SearchHost,
+        category: NativeExeCategory::DesktopShell,
+        rust_handler: "vibe_win::sys_services_exes::searchhost_main",
+        required_dlls: &[
+            "kernel32.dll",
+            "user32.dll",
+            "combase.dll",
+            "coremessaging.dll",
+            "windows.ui.xaml.dll",
+        ],
+        is_gui: true,
+    },
+    NativeExeDescriptor {
+        canonical_name: "spoolsv.exe",
+        kind: NativeExeKind::SpoolSv,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::spoolsv_main",
+        required_dlls: &[
+            "ntdll.dll",
+            "kernel32.dll",
+            "advapi32.dll",
+            "rpcrt4.dll",
+            "winspool.drv",
+            "localspl.dll",
+            "spoolss.dll",
+        ],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "dllhost.exe",
+        kind: NativeExeKind::DllHost,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::dllhost_main",
+        required_dlls: &["kernel32.dll", "ole32.dll", "combase.dll", "rpcrt4.dll", "comsvcs.dll"],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "taskhostw.exe",
+        kind: NativeExeKind::TaskHostW,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::taskhostw_main",
+        required_dlls: &["ntdll.dll", "kernel32.dll", "advapi32.dll", "combase.dll", "sechost.dll"],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "taskhost.exe",
+        kind: NativeExeKind::TaskHost,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::taskhost_main",
+        required_dlls: &["ntdll.dll", "kernel32.dll", "advapi32.dll", "ole32.dll"],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "audiodg.exe",
+        kind: NativeExeKind::AudioDg,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::audiodg_main",
+        required_dlls: &[
+            "ntdll.dll",
+            "kernel32.dll",
+            "avrt.dll",
+            "mmdevapi.dll",
+            "audioses.dll",
+        ],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "wmiprvse.exe",
+        kind: NativeExeKind::WmiPrvSe,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::wmiprvse_main",
+        required_dlls: &[
+            "kernel32.dll",
+            "ole32.dll",
+            "oleaut32.dll",
+            "wbemprox.dll",
+            "wbemcomn.dll",
+            "wbemsvc.dll",
+            "fastprox.dll",
+        ],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "trustedinstaller.exe",
+        kind: NativeExeKind::TrustedInstaller,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::trustedinstaller_main",
+        required_dlls: &["ntdll.dll", "kernel32.dll", "advapi32.dll", "sechost.dll", "cabinet.dll"],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "tiworker.exe",
+        kind: NativeExeKind::TiWorker,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::tiworker_main",
+        required_dlls: &["ntdll.dll", "kernel32.dll", "advapi32.dll", "cabinet.dll", "setupapi.dll"],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "sppsvc.exe",
+        kind: NativeExeKind::SppSvc,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::sppsvc_main",
+        required_dlls: &["ntdll.dll", "kernel32.dll", "advapi32.dll", "slc.dll", "sppc.dll"],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "vds.exe",
+        kind: NativeExeKind::Vds,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::vds_main",
+        required_dlls: &["ntdll.dll", "kernel32.dll", "ole32.dll", "vdsutil.dll", "virtdisk.dll"],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "vssvc.exe",
+        kind: NativeExeKind::VsSvc,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::vssvc_main",
+        required_dlls: &["ntdll.dll", "kernel32.dll", "advapi32.dll", "ole32.dll", "vssapi.dll"],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "alg.exe",
+        kind: NativeExeKind::Alg,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::alg_main",
+        required_dlls: &["kernel32.dll", "advapi32.dll", "ws2_32.dll", "fwpuclnt.dll"],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "msdtc.exe",
+        kind: NativeExeKind::MsDtc,
+        category: NativeExeCategory::BackgroundService,
+        rust_handler: "vibe_win::sys_services_exes::msdtc_main",
+        required_dlls: &["kernel32.dll", "advapi32.dll", "ole32.dll", "comsvcs.dll", "rpcrt4.dll"],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "lsaiso.exe",
+        kind: NativeExeKind::LsaIso,
+        category: NativeExeCategory::SessionCore,
+        rust_handler: "vibe_win::sys_services_exes::lsaiso_main",
+        required_dlls: &[
+            "ntdll.dll",
+            "kernel32.dll",
+            "bcrypt.dll",
+            "ncrypt.dll",
+            "kerberos.dll",
+            "keyiso.dll",
+        ],
+        is_gui: false,
+    },
+    NativeExeDescriptor {
+        canonical_name: "shellexperiencehost.exe",
+        kind: NativeExeKind::ShellExperienceHost,
+        category: NativeExeCategory::DesktopShell,
+        rust_handler: "vibe_win::sys_services_exes::shellexperiencehost_main",
+        required_dlls: &[
+            "kernel32.dll",
+            "user32.dll",
+            "combase.dll",
+            "twinapi.appcore.dll",
+            "windows.ui.xaml.dll",
+        ],
+        is_gui: true,
+    },
+    NativeExeDescriptor {
+        canonical_name: "startmenuexperiencehost.exe",
+        kind: NativeExeKind::StartMenuExperienceHost,
+        category: NativeExeCategory::DesktopShell,
+        rust_handler: "vibe_win::sys_services_exes::startmenuexperiencehost_main",
+        required_dlls: &[
+            "kernel32.dll",
+            "user32.dll",
+            "combase.dll",
+            "twinapi.appcore.dll",
+            "windows.ui.xaml.dll",
+        ],
+        is_gui: true,
+    },
+    NativeExeDescriptor {
+        canonical_name: "applicationframehost.exe",
+        kind: NativeExeKind::ApplicationFrameHost,
+        category: NativeExeCategory::DesktopShell,
+        rust_handler: "vibe_win::sys_services_exes::applicationframehost_main",
+        required_dlls: &[
+            "kernel32.dll",
+            "user32.dll",
+            "dwmapi.dll",
+            "dcomp.dll",
+            "twinapi.appcore.dll",
+        ],
+        is_gui: true,
+    },
+    NativeExeDescriptor {
+        canonical_name: "textinputhost.exe",
+        kind: NativeExeKind::TextInputHost,
+        category: NativeExeCategory::DesktopShell,
+        rust_handler: "vibe_win::sys_services_exes::textinputhost_main",
+        required_dlls: &[
+            "kernel32.dll",
+            "user32.dll",
+            "textinputframework.dll",
+            "inputhost.dll",
+            "coremessaging.dll",
+        ],
+        is_gui: true,
+    },
+    NativeExeDescriptor {
+        canonical_name: "lockapp.exe",
+        kind: NativeExeKind::LockApp,
+        category: NativeExeCategory::DesktopShell,
+        rust_handler: "vibe_win::sys_services_exes::lockapp_main",
+        required_dlls: &[
+            "kernel32.dll",
+            "user32.dll",
+            "combase.dll",
+            "windows.ui.dll",
+            "credui.dll",
+        ],
+        is_gui: true,
+    },
+    NativeExeDescriptor {
+        canonical_name: "widgetservice.exe",
+        kind: NativeExeKind::WidgetService,
+        category: NativeExeCategory::DesktopShell,
+        rust_handler: "vibe_win::sys_services_exes::widgetservice_main",
+        required_dlls: &[
+            "kernel32.dll",
+            "combase.dll",
+            "winhttp.dll",
+            "twinapi.appcore.dll",
+        ],
+        is_gui: false,
+    },
+    // =========================================================================
+    // Wave 144: accessibility_ime_dlls (4 new; ctfmon.exe already above)
+    // =========================================================================
+    NativeExeDescriptor {
+        canonical_name: "tabtip.exe",
+        kind: NativeExeKind::TabTip,
+        category: NativeExeCategory::AccessibilityApp,
+        rust_handler: "vibe_win::accessibility_ime_dlls::langbar_daemons::tabtip_main",
+        required_dlls: &[
+            "kernel32.dll",
+            "user32.dll",
+            "msctf.dll",
+            "msutb.dll",
+            "textinputframework.dll",
+        ],
+        is_gui: true,
+    },
+    NativeExeDescriptor {
+        canonical_name: "osk.exe",
+        kind: NativeExeKind::Osk,
+        category: NativeExeCategory::AccessibilityApp,
+        rust_handler: "vibe_win::accessibility_ime_dlls::a11y_apps::osk_main",
+        required_dlls: &[
+            "kernel32.dll",
+            "user32.dll",
+            "gdi32.dll",
+            "oleacc.dll",
+            "uiautomationcore.dll",
+        ],
+        is_gui: true,
+    },
+    NativeExeDescriptor {
+        canonical_name: "narrator.exe",
+        kind: NativeExeKind::Narrator,
+        category: NativeExeCategory::AccessibilityApp,
+        rust_handler: "vibe_win::accessibility_ime_dlls::a11y_apps::narrator_main",
+        required_dlls: &[
+            "kernel32.dll",
+            "user32.dll",
+            "oleacc.dll",
+            "uiautomationcore.dll",
+            "mmdevapi.dll",
+        ],
+        is_gui: true,
+    },
+    NativeExeDescriptor {
+        canonical_name: "magnify.exe",
+        kind: NativeExeKind::Magnify,
+        category: NativeExeCategory::AccessibilityApp,
+        rust_handler: "vibe_win::accessibility_ime_dlls::a11y_apps::magnify_main",
+        required_dlls: &[
+            "kernel32.dll",
+            "user32.dll",
+            "gdi32.dll",
+            "dwmapi.dll",
+            "uiautomationcore.dll",
+        ],
+        is_gui: true,
+    },
 ];
 
 /// Intercepts Windows `.exe` / `.com` command lines and maps them to native Rust handlers.
@@ -2217,8 +2594,12 @@ pub struct SessionSummary {
     pub active_processes: usize,
     pub registered_dll_count: usize,
     pub registered_exe_count: usize,
+    pub total_native_binary_count: usize,
     pub zero_exe_clean: bool,
 }
+
+/// Alias for `NativeWindowsSession` as the unified native Rust Windows host.
+pub type NativeWindowsHost = NativeWindowsSession;
 
 /// Unified zero-exe native Rust Windows session.
 ///
@@ -2352,8 +2733,31 @@ impl NativeWindowsSession {
         Some(target)
     }
 
+    /// Resolves an entire PE import table slice `(dll_name, export_name)` natively.
+    /// Returns `Err((dll, proc_name))` on the first unresolved import.
+    pub fn resolve_pe_imports(
+        &mut self,
+        imports: &[(&str, &str)],
+    ) -> Result<Vec<NativeExportTarget>, (String, String)> {
+        let mut resolved = Vec::with_capacity(imports.len());
+        for &(dll, proc_name) in imports {
+            match self.resolve_import(dll, proc_name) {
+                Some(target) => resolved.push(target),
+                None => return Err((dll.to_string(), proc_name.to_string())),
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// Total count of native Rust DLL/driver/VxD/TLB modules plus intercepted EXEs/COMs.
+    pub fn total_native_binary_count(&self) -> usize {
+        self.dll_registry.dll_count() + self.exe_interceptor.exe_count()
+    }
+
     /// Returns a summary of launches, fallback counts, and native DLL binds.
     pub fn session_summary(&self) -> SessionSummary {
+        let registered_dll_count = self.dll_registry.dll_count();
+        let registered_exe_count = self.exe_interceptor.exe_count();
         SessionSummary {
             edition: self.edition,
             booted: self.booted,
@@ -2362,8 +2766,9 @@ impl NativeWindowsSession {
             dll_binds_native: self.dll_binds_native,
             dll_binds_disk: self.dll_binds_disk,
             active_processes: self.processes.iter().filter(|p| p.running).count(),
-            registered_dll_count: self.dll_registry.dll_count(),
-            registered_exe_count: self.exe_interceptor.exe_count(),
+            registered_dll_count,
+            registered_exe_count,
+            total_native_binary_count: registered_dll_count + registered_exe_count,
             zero_exe_clean: self.real_exe_fallbacks == 0 && self.dll_binds_disk == 0,
         }
     }
@@ -2761,5 +3166,462 @@ mod tests {
         let summary = session.session_summary();
         assert_eq!(summary.real_exe_fallbacks, 0);
         assert!(summary.zero_exe_clean);
+    }
+
+    #[test]
+    fn registry_integrity_unique_names_unique_bases_and_accurate_coverage_counts() {
+        use std::collections::BTreeSet;
+
+        let host = NativeWindowsHost::new(WindowsEdition::Win11);
+        let all_dll_entries: Vec<&NativeDllEntry> = BUILTIN_DLLS
+            .iter()
+            .chain(WAVE_124_145_DLLS.iter())
+            .collect();
+
+        let mut seen_dll_names = BTreeSet::new();
+        let mut seen_bases = BTreeSet::new();
+        for entry in &all_dll_entries {
+            assert!(
+                seen_dll_names.insert(entry.canonical_name),
+                "duplicate DLL canonical_name: {}",
+                entry.canonical_name
+            );
+            assert!(
+                seen_bases.insert(entry.image_base),
+                "duplicate DLL image_base 0x{:x} on {}",
+                entry.image_base,
+                entry.canonical_name
+            );
+            assert!(
+                !entry.exports.is_empty(),
+                "DLL {} must declare at least one export",
+                entry.canonical_name
+            );
+        }
+
+        let mut seen_exe_names = BTreeSet::new();
+        for desc in BUILTIN_EXES {
+            assert!(
+                seen_exe_names.insert(desc.canonical_name),
+                "duplicate EXE canonical_name: {}",
+                desc.canonical_name
+            );
+            for &req_dll in desc.required_dlls {
+                assert!(
+                    host.dll_registry().contains_dll(req_dll),
+                    "EXE {} requires unregistered DLL {}",
+                    desc.canonical_name,
+                    req_dll
+                );
+            }
+        }
+
+        assert_eq!(host.dll_registry().dll_count(), all_dll_entries.len());
+        assert_eq!(host.exe_interceptor().exe_count(), BUILTIN_EXES.len());
+        assert_eq!(host.dll_registry().dll_count(), 250);
+        assert_eq!(host.exe_interceptor().exe_count(), 89);
+        assert_eq!(host.total_native_binary_count(), 339);
+
+        let summary = host.session_summary();
+        assert_eq!(summary.registered_dll_count, 250);
+        assert_eq!(summary.registered_exe_count, 89);
+        assert_eq!(summary.total_native_binary_count, 339);
+        assert!(summary.zero_exe_clean);
+    }
+
+    #[test]
+    fn all_14_wave_124_145_suites_binaries_registered_and_resolved_natively() {
+        let mut host = NativeWindowsHost::new(WindowsEdition::Win11);
+
+        let suite_dlls: &[(&str, &[&str])] = &[
+            (
+                "csrss_subsystems",
+                &["csrsrv.dll", "basesrv.dll", "winsrv.dll", "sxssrv.dll", "conhostv2.dll"],
+            ),
+            (
+                "net_sec_core_dlls",
+                &[
+                    "dhcpcsvc.dll", "dhcpcsvc6.dll", "mswsock.dll", "mpr.dll", "netlogon.dll",
+                    "rsaenh.dll", "dssenh.dll", "msasn1.dll", "mspriv.dll", "ntmarta.dll",
+                    "scesrv.dll", "netapi32.dll", "samlib.dll", "schannel.dll", "cryptsp.dll",
+                    "ncrypt.dll", "fwpuclnt.dll", "rasapi32.dll",
+                ],
+            ),
+            (
+                "shell_ui_legacy_dlls",
+                &[
+                    "shdocvw.dll", "ntshrui.dll", "browseui.dll", "imagehlp.dll", "dbghelp.dll",
+                    "mlang.dll", "msctf.dll", "dui70.dll", "duser.dll", "explorerframe.dll",
+                    "thumbcache.dll", "themeui.dll", "stobject.dll", "actxprxy.dll",
+                ],
+            ),
+            (
+                "win16_win9x_drivers",
+                &[
+                    "comm.drv", "system.drv", "keyboard.drv", "mouse.drv", "display.drv",
+                    "vga.drv", "sound.drv", "mmsystem.dll", "fonts.dll", "shell.dll",
+                    "commdlg.dll", "ddeml.dll", "lzexpand.dll", "ver.dll",
+                    "vmm.vxd", "vpicd.vxd", "vtd.vxd", "vkd.vxd", "vmouse.vxd",
+                    "vdd.vxd", "ifsmgr.vxd", "ios.vxd", "configmg.vxd", "vfat.vxd",
+                    "vcache.vxd", "vwin32.vxd", "vxdldr.vxd", "ntkern.vxd",
+                ],
+            ),
+            (
+                "modern_win10_11_dlls",
+                &[
+                    "twinapi.dll", "twinapi.appcore.dll", "windows.storage.dll",
+                    "coremessaging.dll", "coreuicomponents.dll", "wintypes.dll",
+                    "rometadata.dll", "apphelp.dll", "profapi.dll", "devobj.dll",
+                    "winsta.dll", "umpdc.dll", "slc.dll", "sppc.dll", "policymanager.dll",
+                    "textinputframework.dll", "inputhost.dll", "windows.ui.dll",
+                    "windows.ui.xaml.dll",
+                ],
+            ),
+            (
+                "media_codec_dlls",
+                &[
+                    "avrt.dll", "mmdevapi.dll", "audioses.dll", "wdmaud.drv", "msacm32.dll",
+                    "midimap.dll", "avifil32.dll", "msvfw32.dll", "quartz.dll", "mfplat.dll",
+                    "mf.dll", "winspool.drv", "localspl.dll", "spoolss.dll", "mscms.dll",
+                    "icm32.dll",
+                ],
+            ),
+            (
+                "crypto_cert_pki_dlls",
+                &[
+                    "crypt32.dll", "cryptui.dll", "cryptnet.dll", "cryptbase.dll", "dpapi.dll",
+                    "vaultcli.dll", "winscard.dll", "credui.dll", "sspicli.dll", "secur32.dll",
+                    "kerberos.dll", "msv1_0.dll", "wdigest.dll", "negotiat.dll", "pku2u.dll",
+                    "tspkg.dll", "ncryptprov.dll", "keyiso.dll",
+                ],
+            ),
+            (
+                "com_ole_rpc_dlls",
+                &[
+                    "clbcatq.dll", "comsvcs.dll", "oleacc.dll", "olepro32.dll", "oledlg.dll",
+                    "msxml3.dll", "msxml6.dll", "scrrun.dll", "vbscript.dll", "jscript.dll",
+                    "dispex.dll", "stdole2.tlb", "rpcns4.dll", "esent.dll",
+                ],
+            ),
+            (
+                "storage_disk_fs_dlls",
+                &[
+                    "fmifs.dll", "ifsutil.dll", "untfs.dll", "ufat.dll", "vdsutil.dll",
+                    "vssapi.dll", "virtdisk.dll", "fveapi.dll", "srclient.dll", "wbengine.dll",
+                    "zipfldr.dll", "cabview.dll", "cscapi.dll", "davclnt.dll", "efsadu.dll",
+                    "wevtfwd.dll",
+                ],
+            ),
+            (
+                "directx_gpu_dlls",
+                &[
+                    "d3d11.dll", "d3d10_1.dll", "d3d10core.dll", "d3d10warp.dll",
+                    "d3dcompiler_47.dll", "dxcore.dll", "dxva2.dll", "dcomp.dll",
+                    "dinput.dll", "dinput8.dll", "xinput1_4.dll", "xinput9_1_0.dll",
+                    "ddraw.dll", "opengl32.dll", "glu32.dll", "d3dx9_43.dll",
+                ],
+            ),
+            (
+                "net_web_mgmt_dlls",
+                &[
+                    "httpapi.dll", "webio.dll", "websocket.dll", "nsi.dll", "netprofm.dll",
+                    "nlaapi.dll", "wcmapi.dll", "dot3api.dll", "eappprxy.dll", "icmp.dll",
+                    "snmpapi.dll", "tdh.dll", "pla.dll", "wsmsvc.dll",
+                    "ondemandconnroutehelper.dll", "winnsi.dll",
+                ],
+            ),
+            (
+                "accessibility_ime_dlls",
+                &[
+                    "oleacc.dll", "uiautomationcore.dll", "msctf.dll", "imm32.dll",
+                    "textinputframework.dll", "inputhost.dll", "coremessaging.dll",
+                    "coreuicomponents.dll", "msutb.dll",
+                ],
+            ),
+            (
+                "wmi_pnp_diag_dlls",
+                &[
+                    "wbemprox.dll", "wbemcomn.dll", "wbemsvc.dll", "fastprox.dll",
+                    "powrprof.dll", "umpdc.dll", "cfgmgr32.dll", "devobj.dll", "devrtl.dll",
+                    "setupapi.dll", "newdev.dll", "wer.dll", "faultrep.dll", "wevtapi.dll",
+                ],
+            ),
+        ];
+
+        for &(suite_name, dlls) in suite_dlls {
+            for &dll in dlls {
+                let entry = host
+                    .dll_registry()
+                    .get_dll(dll)
+                    .unwrap_or_else(|| panic!("suite {suite_name}: missing DLL {dll}"));
+                let first_export = entry.exports[0];
+                let target = host
+                    .resolve_import(dll, first_export)
+                    .unwrap_or_else(|| panic!("suite {suite_name}: failed to resolve {dll}!{first_export}"));
+                assert_eq!(target.canonical_dll, dll);
+                assert!(target.exact_export_match);
+                assert!(!target.loaded_from_disk);
+                assert!(!target.resolved_via_apiset);
+            }
+        }
+
+        let suite_exes: &[(&str, &[&str])] = &[
+            ("csrss_subsystems", &["conhost.exe"]),
+            (
+                "sys_services_exes",
+                &[
+                    "searchindexer.exe", "searchhost.exe", "spoolsv.exe", "dllhost.exe",
+                    "taskhostw.exe", "taskhost.exe", "audiodg.exe", "wmiprvse.exe",
+                    "trustedinstaller.exe", "tiworker.exe", "sppsvc.exe", "vds.exe",
+                    "vssvc.exe", "alg.exe", "msdtc.exe", "lsaiso.exe",
+                    "shellexperiencehost.exe", "startmenuexperiencehost.exe",
+                    "applicationframehost.exe", "textinputhost.exe", "lockapp.exe",
+                    "widgetservice.exe", "sihost.exe", "fontdrvhost.exe",
+                ],
+            ),
+            (
+                "accessibility_ime_dlls",
+                &["ctfmon.exe", "tabtip.exe", "osk.exe", "narrator.exe", "magnify.exe"],
+            ),
+        ];
+
+        for &(suite_name, exes) in suite_exes {
+            for &exe in exes {
+                let outcome = host.launch(exe);
+                assert!(
+                    !outcome.real_exe_loaded,
+                    "suite {suite_name}: {exe} fell back to real EXE load"
+                );
+                assert_eq!(outcome.executable_name, exe);
+                assert!(outcome.kind.is_some());
+                assert!(outcome.rust_handler.is_some());
+                assert!(!outcome.bound_dlls.is_empty());
+            }
+        }
+
+        let summary = host.session_summary();
+        assert_eq!(summary.real_exe_fallbacks, 0);
+        assert_eq!(summary.dll_binds_disk, 0);
+        assert!(summary.zero_exe_clean);
+    }
+
+    #[test]
+    fn cross_edition_wave_124_145_dispatch_zero_real_exes() {
+        let edition_scenarios: &[(WindowsEdition, &[(&str, &str)], &[&str])] = &[
+            (
+                WindowsEdition::Win31,
+                &[
+                    ("comm.drv", "OpenComm"),
+                    ("display.drv", "BitBlt"),
+                    ("mmsystem.dll", "timeGetTime"),
+                    ("commdlg.dll", "GetOpenFileName"),
+                    ("shell.dll", "ShellExecute"),
+                    ("ver.dll", "GetFileVersionInfo"),
+                ],
+                &["progman.exe", "winfile.exe"],
+            ),
+            (
+                WindowsEdition::Win95,
+                &[
+                    ("vmm.vxd", "Get_VMM_Version"),
+                    ("ifsmgr.vxd", "IFSMgr_RegisterMount"),
+                    ("vfat.vxd", "VFAT_MountVolume"),
+                    ("vwin32.vxd", "VWIN32_Get_Version"),
+                    ("ddraw.dll", "DirectDrawCreate"),
+                ],
+                &["explorer.exe", "command.com"],
+            ),
+            (
+                WindowsEdition::Win98,
+                &[
+                    ("ntkern.vxd", "IoCreateDevice"),
+                    ("configmg.vxd", "CONFIGMG_Locate_DevNode"),
+                    ("vxdldr.vxd", "VXDLDR_LoadDevice"),
+                    ("dinput.dll", "DirectInputCreateA"),
+                    ("opengl32.dll", "wglCreateContext"),
+                ],
+                &["explorer.exe", "spoolsv.exe"],
+            ),
+            (
+                WindowsEdition::WinMe,
+                &[
+                    ("ios.vxd", "IOS_SendCommand"),
+                    ("vcache.vxd", "VCACHE_FindBlock"),
+                    ("srclient.dll", "SRSetRestorePointW"),
+                    ("msvfw32.dll", "ICDecompress"),
+                    ("avifil32.dll", "AVIFileOpenW"),
+                ],
+                &["explorer.exe", "dllhost.exe"],
+            ),
+            (
+                WindowsEdition::WinNt4,
+                &[
+                    ("csrsrv.dll", "CsrServerInitialization"),
+                    ("basesrv.dll", "BaseSrvCreateProcess"),
+                    ("winsrv.dll", "UserServerDllInitialization"),
+                    ("netapi32.dll", "NetUserEnum"),
+                    ("winspool.drv", "OpenPrinterW"),
+                    ("rpcns4.dll", "RpcNsBindingExportW"),
+                ],
+                &["spoolsv.exe", "msdtc.exe"],
+            ),
+            (
+                WindowsEdition::Win2000,
+                &[
+                    ("crypt32.dll", "CertOpenSystemStoreW"),
+                    ("secur32.dll", "GetUserNameExW"),
+                    ("kerberos.dll", "SpLsaModeInitialize"),
+                    ("esent.dll", "JetCreateInstanceW"),
+                    ("msxml3.dll", "DllGetClassObject"),
+                    ("setupapi.dll", "SetupDiGetClassDevsW"),
+                ],
+                &["dllhost.exe", "wmiprvse.exe", "osk.exe"],
+            ),
+            (
+                WindowsEdition::WinXp,
+                &[
+                    ("sxssrv.dll", "BaseSrvSxsCreateActivationContext"),
+                    ("shdocvw.dll", "IEWinMain"),
+                    ("dbghelp.dll", "MiniDumpWriteDump"),
+                    ("msctf.dll", "TF_CreateThreadMgr"),
+                    ("faultrep.dll", "ReportFault"),
+                    ("wbemprox.dll", "DllGetClassObject"),
+                    ("dinput8.dll", "DirectInput8Create"),
+                ],
+                &["alg.exe", "vssvc.exe", "magnify.exe", "narrator.exe"],
+            ),
+            (
+                WindowsEdition::Win7,
+                &[
+                    ("d3d11.dll", "D3D11CreateDevice"),
+                    ("d3dcompiler_47.dll", "D3DCompile"),
+                    ("mfplat.dll", "MFStartup"),
+                    ("mmdevapi.dll", "ActivateAudioInterfaceAsync"),
+                    ("httpapi.dll", "HttpInitialize"),
+                    ("wevtapi.dll", "EvtQuery"),
+                    ("wer.dll", "WerReportCreate"),
+                    ("virtdisk.dll", "OpenVirtualDisk"),
+                ],
+                &[
+                    "audiodg.exe",
+                    "searchindexer.exe",
+                    "trustedinstaller.exe",
+                    "taskhost.exe",
+                    "vds.exe",
+                    "sppsvc.exe",
+                ],
+            ),
+            (
+                WindowsEdition::Win81,
+                &[
+                    ("dcomp.dll", "DCompositionCreateDevice"),
+                    ("xinput1_4.dll", "XInputGetState"),
+                    ("websocket.dll", "WebSocketCreateClientHandle"),
+                    ("fveapi.dll", "FveOpenVolumeW"),
+                    ("vaultcli.dll", "VaultEnumerateVaults"),
+                    ("tdh.dll", "TdhGetEventInformation"),
+                ],
+                &["taskhostw.exe", "tiworker.exe", "tabtip.exe"],
+            ),
+            (
+                WindowsEdition::Win10,
+                &[
+                    ("twinapi.appcore.dll", "GetCoreWindowForCurrentThread"),
+                    ("windows.storage.dll", "StorageFileGetFileFromPathAsync"),
+                    ("coremessaging.dll", "CreateDispatcherQueueController"),
+                    ("textinputframework.dll", "TextInputHostCreate"),
+                    ("slc.dll", "SLGetWindowsInformationDWORD"),
+                    ("policymanager.dll", "PolicyManager_GetPolicyInt"),
+                    ("umpdc.dll", "PdcPortOpen"),
+                ],
+                &[
+                    "shellexperiencehost.exe",
+                    "applicationframehost.exe",
+                    "lockapp.exe",
+                    "lsaiso.exe",
+                    "textinputhost.exe",
+                ],
+            ),
+            (
+                WindowsEdition::Win11,
+                &[
+                    ("conhostv2.dll", "ConsoleCreateServerHandle"),
+                    ("windows.ui.xaml.dll", "XamlApplicationStart"),
+                    ("dxcore.dll", "DXCoreCreateAdapterFactory"),
+                    ("wsmsvc.dll", "WSManInitialize"),
+                    ("newdev.dll", "DiInstallDriverW"),
+                    ("msutb.dll", "ClosePopupTipbar"),
+                    ("stdole2.tlb", "StdOleLoadTypeLib"),
+                ],
+                &[
+                    "startmenuexperiencehost.exe",
+                    "searchhost.exe",
+                    "widgetservice.exe",
+                    "tabtip.exe",
+                    "narrator.exe",
+                ],
+            ),
+        ];
+
+        for &(edition, imports, exes) in edition_scenarios {
+            let mut host = NativeWindowsHost::boot(edition);
+            let resolved = host
+                .resolve_pe_imports(imports)
+                .unwrap_or_else(|(dll, proc_name)| {
+                    panic!(
+                        "{}: failed to resolve PE import {dll}!{proc_name}",
+                        edition.display_name()
+                    )
+                });
+            assert_eq!(resolved.len(), imports.len());
+            for target in &resolved {
+                assert!(!target.loaded_from_disk);
+                assert!(target.exact_export_match);
+            }
+
+            for &exe in exes {
+                let outcome = host.launch(exe);
+                assert!(
+                    !outcome.real_exe_loaded,
+                    "{}: {exe} loaded real EXE",
+                    edition.display_name()
+                );
+                assert!(!outcome.bound_dlls.is_empty());
+            }
+
+            let summary = host.session_summary();
+            assert!(summary.booted);
+            assert_eq!(summary.real_exe_fallbacks, 0);
+            assert_eq!(summary.dll_binds_disk, 0);
+            assert!(summary.zero_exe_clean);
+            assert_eq!(summary.total_native_binary_count, 339);
+        }
+    }
+
+    #[test]
+    fn wave_124_145_compat_and_apiset_forwarders_resolve_natively() {
+        let mut host = NativeWindowsHost::new(WindowsEdition::Win11);
+        let aliases = [
+            ("supervga.drv", "BitBlt", "display.drv"),
+            ("xinput1_3.dll", "XInputGetState", "xinput1_4.dll"),
+            ("d3d10.dll", "D3D10CreateDevice1", "d3d10_1.dll"),
+            ("d3dcompiler_43.dll", "D3DCompile", "d3dcompiler_47.dll"),
+            ("api-ms-win-security-credentials-l1-1-0.dll", "CredUIParseUserNameW", "credui.dll"),
+            ("api-ms-win-eventing-consumer-l1-1-0.dll", "EvtQuery", "wevtapi.dll"),
+            ("ext-ms-win-wer-reporting-l1-1-0.dll", "WerReportCreate", "wer.dll"),
+            ("ext-ms-win-printer-winspool-l1-1-0.dll", "OpenPrinterW", "winspool.drv"),
+            ("ext-ms-win-direct3d-d3d11-l1-1-0.dll", "D3D11CreateDevice", "d3d11.dll"),
+            ("ext-ms-win-http-api-l1-1-0.dll", "HttpInitialize", "httpapi.dll"),
+            ("ext-ms-win-ui-uiautomation-l1-1-0.dll", "UiaClientsAreListening", "uiautomationcore.dll"),
+        ];
+
+        for (dll, proc_name, expected_canonical) in aliases {
+            let target = host
+                .resolve_import(dll, proc_name)
+                .unwrap_or_else(|| panic!("failed forwarder resolve for {dll}!{proc_name}"));
+            assert_eq!(target.canonical_dll, expected_canonical);
+            assert!(target.resolved_via_apiset);
+            assert!(!target.loaded_from_disk);
+        }
     }
 }

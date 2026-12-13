@@ -23,6 +23,8 @@ mod engine;
 mod hot_rust;
 mod legacy;
 mod native;
+mod native_win_engine;
+mod pe_rsrc_loader;
 mod profile;
 mod snapcache;
 mod theme;
@@ -102,6 +104,7 @@ in $VIBEBOX_CACHE/aot or ~/.cache/vibebox/aot); the interpreter runs what vibe-j
 
 engines:
   --engine=rust            vibe-dev on vibe-cpu (default)
+  --engine=native          100% Rust zero-emulation Windows engine (vibe-win + vibe-kernel, 0% MS EXE)
   --engine=legacy          the TypeScript vibeDOS engine (src/dos) in embedded V8 (--legacy is short)
   --engine=node            the TypeScript engine through node, for comparison
 
@@ -131,6 +134,7 @@ steps (run in order):
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EngineKind {
 	Rust,
+	Native,
 	Legacy,
 	Node,
 }
@@ -305,9 +309,10 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 			"--engine" => {
 				o.engine = match val()?.as_str() {
 					"rust" => EngineKind::Rust,
+					"native" => EngineKind::Native,
 					"legacy" | "v8" => EngineKind::Legacy,
 					"node" => EngineKind::Node,
-					e => return Err(format!("unknown engine {e}: rust, legacy or node")),
+					e => return Err(format!("unknown engine {e}: rust, native, legacy or node")),
 				}
 			}
 			"--legacy" => o.engine = EngineKind::Legacy,
@@ -478,6 +483,17 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				m.executor = Some(Box::new(vibe_jit::machine::JitExecutor::with_config(jc)));
 			}
 			Ok(Box::new(RustEngine::new(m)))
+		}
+		EngineKind::Native => {
+			let eng = engine::NativeWinEngine::from_preset(&o.title, &o.snapshot);
+			println!(
+				"[native] booted {} in {:.2} ms (0% MS EXE, {} native procs, {} native DLLs)",
+				eng.edition().display_name(),
+				eng.boot_elapsed().as_secs_f64() * 1e3,
+				eng.native_launches(),
+				eng.dll_count()
+			);
+			Ok(Box::new(eng))
 		}
 		EngineKind::Legacy => {
 			let mut l = legacy::Legacy::new()?;
@@ -658,7 +674,10 @@ pub(crate) fn run(mut o: RunOpts) -> Result<(), String> {
 	let t0 = Instant::now();
 	let has_disk = !o.disks.is_empty() || o.vext.is_some();
 	let restored_from_hot = o.restore_hot.is_some();
-	let vds = if let Some(hot_path) = o.restore_hot.take() {
+	let vds = if o.engine == EngineKind::Native {
+		// 100% Rust native Windows engine needs no .vds snapshot or disk download.
+		Some(snapcache::SnapBytes::Owned(Vec::new()))
+	} else if let Some(hot_path) = o.restore_hot.take() {
 		let bytes = std::fs::read(&hot_path).map_err(|e| format!("--restore-hot {}: {e}", hot_path.display()))?;
 		let _ = std::fs::remove_file(&hot_path);
 		println!("[hot-rust] restored live state from {} ({:.1} MB)", hot_path.display(), bytes.len() as f64 / 1e6);

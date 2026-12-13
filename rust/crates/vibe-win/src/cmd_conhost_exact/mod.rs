@@ -40,7 +40,7 @@ ECHO expr=!EXPR!
 ENDLOCAL
 ECHO after=%SUM%
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\dev\\sum.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\User\\sum.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
         let lines: Vec<&str> = res.stdout.lines().collect();
         assert_eq!(
@@ -81,7 +81,7 @@ ECHO after=%SUM%
         rt.host
             .fs
             .write_file(
-                "C:\\Users\\dev\\data.txt",
+                "C:\\Users\\User\\data.txt",
                 b"# header comment\nalpha,10,first item\nbeta,20,second item\n",
             )
             .unwrap();
@@ -94,7 +94,7 @@ FOR /F "eol=# tokens=1,2* delims=," %%a IN (data.txt) DO (
 FOR /F "tokens=2 delims=:" %%x IN ("foo:bar:baz") DO ECHO STR=%%x
 FOR /F "usebackq tokens=1" %%p IN (`ECHO hello world`) DO ECHO CMD=%%p
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\dev\\parse.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\User\\parse.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
         let lines: Vec<&str> = res.stdout.lines().collect();
         assert_eq!(
@@ -113,7 +113,7 @@ FOR /F "usebackq tokens=1" %%p IN (`ECHO hello world`) DO ECHO CMD=%%p
         let mut rt = CmdRuntime::new();
         rt.host
             .fs
-            .write_file("C:\\Users\\dev\\flag.txt", b"ok")
+            .write_file("C:\\Users\\User\\flag.txt", b"ok")
             .unwrap();
 
         let script = r#"
@@ -133,7 +133,7 @@ IF %NUM% GTR 10 (
 )
 IF %NUM% NEQ 99 ECHO not-99
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\dev\\cond.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\User\\cond.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
         let lines: Vec<&str> = res.stdout.lines().collect();
         assert_eq!(
@@ -165,13 +165,13 @@ SHIFT
 ECHO a1=%1 a2=%2
 EXIT /B 42
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\dev\\main.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\User\\main.bat", &[]);
         assert_eq!(res.exit_code, 42, "stderr: {}", res.stderr);
         let lines: Vec<&str> = res.stdout.lines().collect();
         assert_eq!(
             lines,
             vec![
-                "script=C:\\Users\\dev\\main.bat",
+                "script=C:\\Users\\User\\main.bat",
                 "name=app.exe",
                 "a1=first a2=second",
                 "rc=42",
@@ -193,7 +193,7 @@ TYPE nonexistent.txt 2>NUL || ECHO recovered
 TYPE nonexistent.txt 2>&1 > combined.txt
 TYPE combined.txt
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\dev\\io.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\User\\io.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
         assert!(res.stderr.is_empty(), "expected empty stderr, got: {}", res.stderr);
         assert!(res.stdout.contains("line two\n"));
@@ -227,14 +227,14 @@ DEL work\a_ren.txt
 RD /S /Q work
 IF NOT EXIST work ECHO cleaned
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\dev\\fs.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\User\\fs.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
-        assert!(res.stdout.contains("C:\\Users\\dev\\backup\\a.txt"));
-        assert!(res.stdout.contains("C:\\Users\\dev\\backup\\sub\\b.txt"));
+        assert!(res.stdout.contains("C:\\Users\\User\\backup\\a.txt"));
+        assert!(res.stdout.contains("C:\\Users\\User\\backup\\sub\\b.txt"));
         assert!(res.stdout.contains("1:hello beta"));
         assert!(res.stdout.contains("C:\\Windows\\System32\\cmd.exe"));
-        assert!(res.stdout.contains("C:\\Users\\dev\\work\n"));
-        assert!(res.stdout.contains("C:\\Users\\dev\n"));
+        assert!(res.stdout.contains("C:\\Users\\User\\work\n"));
+        assert!(res.stdout.contains("C:\\Users\\User\n"));
         assert!(res.stdout.contains("cleaned\n"));
     }
 
@@ -256,13 +256,13 @@ HOSTNAME
 IPCONFIG
 NETSTAT -ano
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\dev\\sys.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\User\\sys.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
         assert!(res.stdout.contains("Version    REG_SZ    1.0"));
         assert!(res.stdout.contains("STATE              : 4  RUNNING"));
         assert!(res.stdout.contains("\"notepad.exe\""));
         assert!(res.stdout.contains("SUCCESS: The process \"notepad.exe\""));
-        assert!(res.stdout.contains("vibeos\\dev"));
+        assert!(res.stdout.contains("vibeos\\User"));
         assert!(res.stdout.contains("VIBEOS"));
         assert!(res.stdout.contains("10.0.2.15"));
         assert!(res.stdout.contains("0.0.0.0:135"));
@@ -300,7 +300,7 @@ NETSTAT -ano
         let mut rt = CmdRuntime::new();
         let res = rt.run_batch(
             "rundll32.exe shell32.dll,Control_RunDLL desk.cpl\nmsiexec.exe /x {1234-5678} /q\n",
-            "C:\\Users\\dev\\deploy.bat",
+            "C:\\Users\\User\\deploy.bat",
             &[],
         );
         assert_eq!(res.exit_code, 0);
@@ -325,7 +325,7 @@ ECHO slice2=%STR:~-4%
 ECHO slice3=%STR:~0,-5%
 ECHO star=%STR:*_=after_%
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\dev\\str.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\User\\str.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
         let lines: Vec<&str> = res.stdout.lines().collect();
         assert_eq!(
@@ -407,9 +407,9 @@ ECHO star=%STR:*_=after_%
 
         // PROMPT, PAUSE, CHOICE, TIMEOUT
         let _ = rt.run_command("PROMPT [$N]$S$P$G");
-        assert_eq!(rt.format_prompt(), "[C] C:\\Users\\dev>");
+        assert_eq!(rt.format_prompt(), "[C] C:\\Users\\User>");
         let _ = rt.run_command("PROMPT");
-        assert_eq!(rt.format_prompt(), "C:\\Users\\dev>");
+        assert_eq!(rt.format_prompt(), "C:\\Users\\User>");
 
         let r = rt.run_command("PAUSE");
         assert_eq!(r.exit_code, 0);
@@ -422,5 +422,71 @@ ECHO star=%STR:*_=after_%
         let r = rt.run_command("TIMEOUT /T 5 /NOBREAK");
         assert_eq!(r.exit_code, 0);
         assert!(r.stdout.contains("Waiting for 5 seconds, press CTRL+C to quit"));
+    }
+
+    #[test]
+    fn test_multi_user_cmd_for_user_whoami_net_user_and_quser() {
+        let mut rt = CmdRuntime::for_user("Alice", "C:\\Users\\Alice");
+        assert_eq!(rt.cwd, "C:\\Users\\Alice");
+        assert_eq!(rt.host.env.get("USERNAME"), Some("Alice"));
+        assert_eq!(rt.host.env.get("USERPROFILE"), Some("C:\\Users\\Alice"));
+        assert_eq!(rt.host.env.get("HOMEPATH"), Some("\\Users\\Alice"));
+        assert_eq!(
+            rt.host.env.get("TEMP"),
+            Some("C:\\Users\\Alice\\AppData\\Local\\Temp")
+        );
+        assert!(rt.host.fs.is_dir("C:\\Users\\Alice\\Desktop"));
+        assert!(rt.host.fs.is_dir("C:\\Users\\Alice\\Documents"));
+
+        let who = rt.run_command("whoami");
+        assert_eq!(who.exit_code, 0);
+        assert_eq!(who.stdout.trim(), "vibeos\\Alice");
+
+        let who_user = rt.run_command("whoami /user");
+        assert_eq!(who_user.exit_code, 0);
+        assert!(who_user.stdout.contains("S-1-5-21-3623811015-3361044348-30300820-"));
+
+        let who_groups = rt.run_command("whoami /groups");
+        assert_eq!(who_groups.exit_code, 0);
+        assert!(who_groups.stdout.contains("GROUP INFORMATION"));
+        assert!(who_groups.stdout.contains("BUILTIN\\Users"));
+        assert!(who_groups.stdout.contains("S-1-5-32-545"));
+
+        // net user add, list, inspect, delete
+        let add = rt.run_command("net user Bob Secret123 /add");
+        assert_eq!(add.exit_code, 0, "stderr: {}", add.stderr);
+        let list = rt.run_command("net user");
+        assert_eq!(list.exit_code, 0);
+        assert!(list.stdout.contains("Administrator"));
+        assert!(list.stdout.contains("Alice"));
+        assert!(list.stdout.contains("Bob"));
+
+        let detail = rt.run_command("net user Bob");
+        assert_eq!(detail.exit_code, 0);
+        assert!(detail.stdout.contains("User name                    Bob"));
+        assert!(detail.stdout.contains("*Users"));
+
+        // Built-in delete rejected
+        let del_admin = rt.run_command("net user Administrator /delete");
+        assert_eq!(del_admin.exit_code, 2);
+
+        let del_bob = rt.run_command("net user Bob /delete");
+        assert_eq!(del_bob.exit_code, 0);
+
+        // quser / query user / query session / qwinsta
+        let qu = rt.run_command("quser");
+        assert_eq!(qu.exit_code, 0);
+        assert!(qu.stdout.contains("alice"));
+        assert!(qu.stdout.contains("Active"));
+
+        let qs = rt.run_command("query session");
+        assert_eq!(qs.exit_code, 0);
+        assert!(qs.stdout.contains("services"));
+        assert!(qs.stdout.contains("console"));
+        assert!(qs.stdout.contains("alice"));
+
+        let qw = rt.run_command("qwinsta");
+        assert_eq!(qw.exit_code, 0);
+        assert_eq!(qw.stdout, qs.stdout);
     }
 }

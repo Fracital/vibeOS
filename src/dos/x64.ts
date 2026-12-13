@@ -3384,14 +3384,20 @@ export class X64Engine {
 				return;
 			}
 			case 0xAE: {
-				// Fences, FXSAVE/FXRSTOR, LDMXCSR/STMXCSR, CLFLUSH
+				// Fences, FXSAVE/FXRSTOR, LDMXCSR/STMXCSR, XSAVE/XRSTOR/XSAVEOPT, CLFLUSH/CLFLUSHOPT/CLWB
 				const m = this.decodeModRm(p);
 				if (!m.isMem) return; // LFENCE / MFENCE / SFENCE
 				const sub = m.reg & 7;
-				// FXSAVE, FXRSTOR, LDMXCSR, STMXCSR and the XSAVE forms take no 66, F2 or F3 prefix
-				// (66 /6 and 66 /7 are CLWB and CLFLUSHOPT, which this CPU does not advertise)
-				if ((p.p66 || p.rep !== 0) && sub !== 7) throw new X64Fault(VEC_UD);
+				if (p.rep !== 0) throw new X64Fault(VEC_UD);
 				const addr = this.resolveAddr(m, p);
+				if (p.p66) {
+					// 66 0F AE /6 = CLWB, 66 0F AE /7 = CLFLUSHOPT
+					if (sub === 6 || sub === 7) {
+						this.readV8(addr, 'read', this.cpl, m.isStack);
+						return;
+					}
+					throw new X64Fault(VEC_UD);
+				}
 				// FXSAVE and FXRSTOR need a 16-byte aligned area, the XSAVE forms a 64-byte one
 				if ((sub === 0 || sub === 1) && (addr & 15n) !== 0n) throw new X64Fault(VEC_GP, 0);
 				if ((sub === 4 || sub === 5 || sub === 6) && (addr & 63n) !== 0n) throw new X64Fault(VEC_GP, 0);
@@ -3460,6 +3466,21 @@ export class X64Engine {
 				} else {
 					this.setReg(REG_RAX, sz, dst, p.hasRex);
 				}
+				return;
+			}
+			case 0xB2:
+			case 0xB4:
+			case 0xB5: {
+				// LSS (0F B2) / LFS (0F B4) / LGS (0F B5) r, m16:16/32/64
+				const sz = this.opSize(p);
+				const m = this.decodeModRm(p);
+				if (!m.isMem) throw new X64Fault(VEC_UD);
+				const addr = this.resolveAddr(m, p);
+				const off = this.readV(addr, sz, m.isStack);
+				const sel = this.readV16((addr + BigInt(sz)) & MASK64, 'read', this.cpl, m.isStack);
+				const sregIdx = op === 0xB2 ? 2 : op === 0xB4 ? 4 : 5;
+				this.loadDataSreg(sregIdx, sel);
+				this.setReg(m.reg, sz, off, p.hasRex);
 				return;
 			}
 			case 0xB6:
@@ -3797,6 +3818,18 @@ export class X64Engine {
 		const m = this.decodeModRm(p);
 		if (!m.isMem) {
 			const rawModRm = (m.mod << 6) | ((m.reg & 7) << 3) | (m.rm & 7);
+			if (rawModRm === 0xCA) {
+				// CLAC (SMAP): CPL 0 only, clears RFLAGS.AC (bit 18)
+				if (this.cpl !== 0) throw new X64Fault(VEC_UD);
+				this.rflags &= ~(1n << 18n);
+				return;
+			}
+			if (rawModRm === 0xCB) {
+				// STAC (SMAP): CPL 0 only, sets RFLAGS.AC (bit 18)
+				if (this.cpl !== 0) throw new X64Fault(VEC_UD);
+				this.rflags |= 1n << 18n;
+				return;
+			}
 			if (rawModRm === 0xD0) {
 				// XGETBV
 				if ((this.cr4 & CR4_OSXSAVE) === 0n) throw new X64Fault(VEC_UD);

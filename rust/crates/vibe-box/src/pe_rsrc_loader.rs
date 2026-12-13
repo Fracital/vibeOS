@@ -1,0 +1,1061 @@
+//! PE32 / PE32+ `.rsrc` resource loader and real Windows sprite/icon/wallpaper cache.
+//!
+//! Parses standard Windows PE resource directories (`RT_BITMAP`, `RT_ICON`, `RT_GROUP_ICON`,
+//! and custom `IMAGE`/`PNG` resources used by `luna.msstyles`, `aero.msstyles`, `shell32.dll`,
+//! `imageres.dll`, and `explorer.exe`), caches extracted sprites under
+//! `~/.cache/vibebox/rsrc/<edition>/`, and loads pre-extracted real Windows icons, Aero chrome,
+//! and wallpapers from `public/icons/windows-real/` when present.
+
+use std::collections::HashMap;
+use std::ffi::{c_int, c_void};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use vibe_win::native_win_host::WindowsEdition;
+
+use crate::native::ffi::{stbi_image_free, stbi_load_from_memory};
+
+pub const RT_BITMAP: u32 = 2;
+pub const RT_ICON: u32 = 3;
+pub const RT_GROUP_ICON: u32 = 14;
+
+/// Decoded RGBA8 sprite with straight alpha.
+#[derive(Clone, Debug)]
+pub struct RgbaSprite {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+impl RgbaSprite {
+    pub fn new(width: u32, height: u32, pixels: Vec<u8>) -> Option<Self> {
+        let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+        if width == 0 || height == 0 || pixels.len() != expected {
+            return None;
+        }
+        Some(Self { width, height, pixels })
+    }
+
+    /// Decodes PNG, JPEG, BMP, GIF, or TGA bytes into RGBA8 via `stb_image`.
+    pub fn decode_image_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.is_empty() || bytes.len() > c_int::MAX as usize {
+            return None;
+        }
+        let (mut w, mut h, mut comp) = (0 as c_int, 0 as c_int, 0 as c_int);
+        let ptr = unsafe {
+            stbi_load_from_memory(bytes.as_ptr(), bytes.len() as c_int, &mut w, &mut h, &mut comp, 4)
+        };
+        if ptr.is_null() || w <= 0 || h <= 0 {
+            if !ptr.is_null() {
+                unsafe { stbi_image_free(ptr as *mut c_void) };
+            }
+            return None;
+        }
+        let len = (w as usize) * (h as usize) * 4;
+        let pixels = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+        unsafe { stbi_image_free(ptr as *mut c_void) };
+        Some(Self { width: w as u32, height: h as u32, pixels })
+    }
+
+    pub fn load_file(path: &Path) -> Option<Self> {
+        let bytes = fs::read(path).ok()?;
+        Self::decode_image_bytes(&bytes)
+    }
+
+    #[allow(dead_code)]
+    pub fn save_png(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
+        }
+        let file = fs::File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
+        let mut enc = png::Encoder::new(file, self.width, self.height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().map_err(|e| format!("png header: {e}"))?;
+        writer.write_image_data(&self.pixels).map_err(|e| format!("png data: {e}"))
+    }
+
+    /// Bilinear resize in premultiplied alpha space to avoid dark fringes around transparent icons.
+    pub fn resize_bilinear(&self, dst_w: u32, dst_h: u32) -> Self {
+        if dst_w == self.width && dst_h == self.height {
+            return self.clone();
+        }
+        let dst_w = dst_w.max(1);
+        let dst_h = dst_h.max(1);
+        let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+        let sx_scale = self.width as f32 / dst_w as f32;
+        let sy_scale = self.height as f32 / dst_h as f32;
+
+        for dy in 0..dst_h {
+            let fy = ((dy as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (self.height - 1) as f32);
+            let y0 = fy.floor() as u32;
+            let y1 = (y0 + 1).min(self.height - 1);
+            let ty = fy - y0 as f32;
+
+            for dx in 0..dst_w {
+                let fx = ((dx as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (self.width - 1) as f32);
+                let x0 = fx.floor() as u32;
+                let x1 = (x0 + 1).min(self.width - 1);
+                let tx = fx - x0 as f32;
+
+                let p00 = self.pixel_premul(x0, y0);
+                let p10 = self.pixel_premul(x1, y0);
+                let p01 = self.pixel_premul(x0, y1);
+                let p11 = self.pixel_premul(x1, y1);
+
+                let w00 = (1.0 - tx) * (1.0 - ty);
+                let w10 = tx * (1.0 - ty);
+                let w01 = (1.0 - tx) * ty;
+                let w11 = tx * ty;
+
+                let pr = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
+                let pg = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
+                let pb = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
+                let pa = p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11;
+
+                let off = ((dy * dst_w + dx) * 4) as usize;
+                if pa > 1e-4 {
+                    out[off] = (pr / pa * 255.0).clamp(0.0, 255.0).round() as u8;
+                    out[off + 1] = (pg / pa * 255.0).clamp(0.0, 255.0).round() as u8;
+                    out[off + 2] = (pb / pa * 255.0).clamp(0.0, 255.0).round() as u8;
+                    out[off + 3] = (pa * 255.0).clamp(0.0, 255.0).round() as u8;
+                }
+            }
+        }
+        Self { width: dst_w, height: dst_h, pixels: out }
+    }
+
+    /// Aspect-preserving center-crop ("cover") resize for wallpapers.
+    pub fn resize_cover(&self, dst_w: u32, dst_h: u32) -> Self {
+        let dst_w = dst_w.max(1);
+        let dst_h = dst_h.max(1);
+        if dst_w == self.width && dst_h == self.height {
+            return self.clone();
+        }
+        let src_aspect = self.width as f32 / self.height as f32;
+        let dst_aspect = dst_w as f32 / dst_h as f32;
+        let (crop_x, crop_y, crop_w, crop_h) = if src_aspect > dst_aspect {
+            let cw = (self.height as f32 * dst_aspect).min(self.width as f32);
+            ((self.width as f32 - cw) * 0.5, 0.0, cw, self.height as f32)
+        } else {
+            let ch = (self.width as f32 / dst_aspect).min(self.height as f32);
+            (0.0, (self.height as f32 - ch) * 0.5, self.width as f32, ch)
+        };
+
+        let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+        let sx_scale = crop_w / dst_w as f32;
+        let sy_scale = crop_h / dst_h as f32;
+
+        for dy in 0..dst_h {
+            let fy = (crop_y + (dy as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (self.height - 1) as f32);
+            let y0 = fy.floor() as u32;
+            let y1 = (y0 + 1).min(self.height - 1);
+            let ty = fy - y0 as f32;
+
+            for dx in 0..dst_w {
+                let fx = (crop_x + (dx as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (self.width - 1) as f32);
+                let x0 = fx.floor() as u32;
+                let x1 = (x0 + 1).min(self.width - 1);
+                let tx = fx - x0 as f32;
+
+                let o00 = ((y0 * self.width + x0) * 4) as usize;
+                let o10 = ((y0 * self.width + x1) * 4) as usize;
+                let o01 = ((y1 * self.width + x0) * 4) as usize;
+                let o11 = ((y1 * self.width + x1) * 4) as usize;
+
+                let w00 = (1.0 - tx) * (1.0 - ty);
+                let w10 = tx * (1.0 - ty);
+                let w01 = (1.0 - tx) * ty;
+                let w11 = tx * ty;
+
+                let off = ((dy * dst_w + dx) * 4) as usize;
+                for c in 0..3 {
+                    let v = self.pixels[o00 + c] as f32 * w00
+                        + self.pixels[o10 + c] as f32 * w10
+                        + self.pixels[o01 + c] as f32 * w01
+                        + self.pixels[o11 + c] as f32 * w11;
+                    out[off + c] = v.clamp(0.0, 255.0).round() as u8;
+                }
+                out[off + 3] = 255;
+            }
+        }
+        Self { width: dst_w, height: dst_h, pixels: out }
+    }
+
+    #[inline]
+    fn pixel_premul(&self, x: u32, y: u32) -> [f32; 4] {
+        let off = ((y * self.width + x) * 4) as usize;
+        let a = self.pixels[off + 3] as f32 / 255.0;
+        [
+            (self.pixels[off] as f32 / 255.0) * a,
+            (self.pixels[off + 1] as f32 / 255.0) * a,
+            (self.pixels[off + 2] as f32 / 255.0) * a,
+            a,
+        ]
+    }
+}
+
+/// Decodes a Windows `BITMAPINFOHEADER` DIB (`RT_BITMAP` or `RT_ICON` payload).
+///
+/// When `is_icon` is true, `biHeight` is twice the icon height (XOR color image followed by 1bpp
+/// AND transparency mask). Supports 32bpp BGRA, 24bpp BGR, 8bpp paletted, and 4bpp paletted DIBs.
+pub fn decode_dib_bitmap(dib: &[u8], is_icon: bool) -> Option<RgbaSprite> {
+    if dib.len() >= 8 && &dib[..8] == b"\x89PNG\r\n\x1a\n" {
+        return RgbaSprite::decode_image_bytes(dib);
+    }
+    if dib.len() < 40 {
+        return None;
+    }
+    let header_size = u32_le(dib, 0)? as usize;
+    if header_size < 40 || header_size > dib.len() {
+        return None;
+    }
+    let width = i32_le(dib, 4)?;
+    let raw_height = i32_le(dib, 8)?;
+    let bpp = u16_le(dib, 14)?;
+    let compression = u32_le(dib, 16)?;
+    let clr_used = u32_le(dib, 32)? as usize;
+
+    // Only uncompressed RGB (0) or BITFIELDS (3) are supported here.
+    if compression != 0 && compression != 3 {
+        return None;
+    }
+    if width <= 0 || raw_height == 0 {
+        return None;
+    }
+    let top_down = raw_height < 0;
+    let total_h = raw_height.unsigned_abs();
+    let height = if is_icon { (total_h / 2).max(1) } else { total_h };
+    let w = width as u32;
+    let h = height;
+    if w > 4096 || h > 4096 {
+        return None;
+    }
+
+    let palette_entries = if bpp <= 8 {
+        if clr_used > 0 { clr_used } else { 1usize << bpp }
+    } else if compression == 3 && header_size == 40 {
+        3 // 3 DWORD bitfield masks
+    } else {
+        0
+    };
+    let palette_off = header_size;
+    let pixel_off = palette_off.checked_add(palette_entries.checked_mul(4)?)?;
+    if pixel_off > dib.len() {
+        return None;
+    }
+
+    let xor_stride = ((w as usize * bpp as usize + 31) / 32) * 4;
+    let xor_size = xor_stride.checked_mul(h as usize)?;
+    if pixel_off.checked_add(xor_size)? > dib.len() {
+        return None;
+    }
+    let and_off = pixel_off + xor_size;
+    let and_stride = ((w as usize + 31) / 32) * 4;
+    let has_and_mask = is_icon && and_off.checked_add(and_stride * h as usize).is_some_and(|e| e <= dib.len());
+
+    let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+    let mut any_alpha = false;
+
+    for row in 0..h {
+        let dst_y = if top_down { row } else { h - 1 - row };
+        let src_row = &dib[pixel_off + (row as usize) * xor_stride..];
+        for x in 0..w {
+            let (r, g, b, a) = match bpp {
+                32 => {
+                    let o = (x as usize) * 4;
+                    let a = src_row[o + 3];
+                    if a != 0 {
+                        any_alpha = true;
+                    }
+                    (src_row[o + 2], src_row[o + 1], src_row[o], a)
+                }
+                24 => {
+                    let o = (x as usize) * 3;
+                    (src_row[o + 2], src_row[o + 1], src_row[o], 255)
+                }
+                8 => {
+                    let idx = src_row[x as usize] as usize;
+                    let po = palette_off + idx.min(palette_entries.saturating_sub(1)) * 4;
+                    (dib[po + 2], dib[po + 1], dib[po], 255)
+                }
+                4 => {
+                    let byte = src_row[(x as usize) / 2];
+                    let idx = if (x & 1) == 0 { (byte >> 4) as usize } else { (byte & 0x0F) as usize };
+                    let po = palette_off + idx.min(palette_entries.saturating_sub(1)) * 4;
+                    (dib[po + 2], dib[po + 1], dib[po], 255)
+                }
+                _ => return None,
+            };
+            let dst_off = ((dst_y * w + x) * 4) as usize;
+            pixels[dst_off] = r;
+            pixels[dst_off + 1] = g;
+            pixels[dst_off + 2] = b;
+            pixels[dst_off + 3] = a;
+        }
+    }
+
+    // For 32bpp DIBs with all-zero alpha bytes (older Win32 bitmaps) or paletted/24bpp icons,
+    // apply the 1bpp AND mask if present, else treat pixels as opaque.
+    if bpp == 32 && !any_alpha {
+        for px in pixels.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    }
+    if has_and_mask && (bpp < 32 || !any_alpha) {
+        for row in 0..h {
+            let dst_y = if top_down { row } else { h - 1 - row };
+            let mask_row = &dib[and_off + (row as usize) * and_stride..];
+            for x in 0..w {
+                let bit = (mask_row[(x as usize) / 8] >> (7 - (x & 7))) & 1;
+                if bit != 0 {
+                    let dst_off = ((dst_y * w + x) * 4) as usize;
+                    pixels[dst_off + 3] = 0;
+                }
+            }
+        }
+    }
+
+    RgbaSprite::new(w, h, pixels)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ResourceKey {
+    Id(u32),
+    Name(String),
+}
+
+impl ResourceKey {
+    fn matches_name(&self, name: &str) -> bool {
+        matches!(self, Self::Name(n) if n.eq_ignore_ascii_case(name))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PeResourceEntry {
+    pub rtype: ResourceKey,
+    pub name: ResourceKey,
+    pub lang: u32,
+    pub data_offset: usize,
+    pub data_size: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PeSection {
+    va: u32,
+    vsize: u32,
+    raw_ptr: u32,
+    raw_size: u32,
+}
+
+/// Parsed PE32 / PE32+ `.rsrc` resource directory table.
+pub struct PeResourceTable<'a> {
+    bytes: &'a [u8],
+    sections: Vec<PeSection>,
+    rsrc_rva: u32,
+    rsrc_off: usize,
+    entries: Vec<PeResourceEntry>,
+}
+
+impl<'a> PeResourceTable<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, String> {
+        if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
+            return Err("not a PE image (missing MZ header)".into());
+        }
+        let pe_off = u32_le(bytes, 0x3C).ok_or("truncated e_lfanew")? as usize;
+        if pe_off + 24 > bytes.len() || &bytes[pe_off..pe_off + 4] != b"PE\0\0" {
+            return Err("missing PE\\0\\0 signature".into());
+        }
+        let num_sections = u16_le(bytes, pe_off + 6).ok_or("truncated COFF header")? as usize;
+        let opt_size = u16_le(bytes, pe_off + 20).ok_or("truncated SizeOfOptionalHeader")? as usize;
+        let opt_off = pe_off + 24;
+        if opt_off + opt_size > bytes.len() || opt_size < 0x70 {
+            return Err("truncated optional header".into());
+        }
+        let magic = u16_le(bytes, opt_off).ok_or("truncated optional magic")?;
+        let data_dir_off = match magic {
+            0x010B => opt_off + 96,  // PE32
+            0x020B => opt_off + 112, // PE32+
+            _ => return Err(format!("unsupported PE optional header magic 0x{magic:04x}")),
+        };
+        // Entry index 2 = IMAGE_DIRECTORY_ENTRY_RESOURCE
+        let rsrc_dir_entry = data_dir_off + 2 * 8;
+        if rsrc_dir_entry + 8 > opt_off + opt_size {
+            return Err("optional header has no resource data directory".into());
+        }
+        let rsrc_rva = u32_le(bytes, rsrc_dir_entry).ok_or("truncated rsrc RVA")?;
+        let rsrc_size = u32_le(bytes, rsrc_dir_entry + 4).ok_or("truncated rsrc size")?;
+        if rsrc_rva == 0 || rsrc_size == 0 {
+            return Err("PE image has no .rsrc directory".into());
+        }
+
+        let sec_off = opt_off + opt_size;
+        let mut sections = Vec::with_capacity(num_sections);
+        for i in 0..num_sections {
+            let o = sec_off + i * 40;
+            if o + 40 > bytes.len() {
+                break;
+            }
+            sections.push(PeSection {
+                vsize: u32_le(bytes, o + 8).unwrap_or(0),
+                va: u32_le(bytes, o + 12).unwrap_or(0),
+                raw_size: u32_le(bytes, o + 16).unwrap_or(0),
+                raw_ptr: u32_le(bytes, o + 20).unwrap_or(0),
+            });
+        }
+
+        let rsrc_off = rva_to_offset(&sections, rsrc_rva)
+            .ok_or_else(|| format!("resource RVA 0x{rsrc_rva:x} not mapped in any section"))?;
+
+        let mut table = Self {
+            bytes,
+            sections,
+            rsrc_rva,
+            rsrc_off,
+            entries: Vec::new(),
+        };
+        table.walk_dir(0, 0, None, None)?;
+        Ok(table)
+    }
+
+    pub fn list_resources(&self) -> &[PeResourceEntry] {
+        &self.entries
+    }
+
+    pub fn extract_raw(&self, rtype: &ResourceKey, name: &ResourceKey) -> Option<&'a [u8]> {
+        let entry = self.entries.iter().find(|e| {
+            keys_eq(&e.rtype, rtype) && keys_eq(&e.name, name)
+        })?;
+        self.bytes.get(entry.data_offset..entry.data_offset + entry.data_size)
+    }
+
+    pub fn extract_bitmap(&self, name: &ResourceKey) -> Option<RgbaSprite> {
+        let raw = self.extract_raw(&ResourceKey::Id(RT_BITMAP), name)?;
+        decode_dib_bitmap(raw, false)
+    }
+
+    pub fn extract_image_resource(&self, type_name: &str, name: &ResourceKey) -> Option<RgbaSprite> {
+        let entry = self.entries.iter().find(|e| {
+            e.rtype.matches_name(type_name) && keys_eq(&e.name, name)
+        })?;
+        let raw = self.bytes.get(entry.data_offset..entry.data_offset + entry.data_size)?;
+        RgbaSprite::decode_image_bytes(raw).or_else(|| decode_dib_bitmap(raw, false))
+    }
+
+    /// Extracts the best-matching icon from an `RT_GROUP_ICON` resource for `preferred_size`.
+    pub fn extract_icon_group(&self, name: &ResourceKey, preferred_size: u32) -> Option<RgbaSprite> {
+        let grp = self.extract_raw(&ResourceKey::Id(RT_GROUP_ICON), name)?;
+        if grp.len() < 6 {
+            return None;
+        }
+        let count = u16_le(grp, 4)? as usize;
+        let mut best: Option<(i32, u16)> = None;
+        for i in 0..count {
+            let o = 6 + i * 14;
+            if o + 14 > grp.len() {
+                break;
+            }
+            let w = if grp[o] == 0 { 256 } else { grp[o] as i32 };
+            let bpp = u16_le(grp, o + 6).unwrap_or(0) as i32;
+            let icon_id = u16_le(grp, o + 12).unwrap_or(0);
+            // Score: prefer size closest to preferred_size (slightly preferring larger over smaller)
+            // and higher bit depth (32bpp > 24bpp > 8bpp > 4bpp).
+            let size_penalty = if w >= preferred_size as i32 {
+                (w - preferred_size as i32) * 2
+            } else {
+                (preferred_size as i32 - w) * 4
+            };
+            let score = bpp * 8 - size_penalty;
+            if best.is_none_or(|(bs, _)| score > bs) {
+                best = Some((score, icon_id));
+            }
+        }
+        let (_, icon_id) = best?;
+        let icon_raw = self.extract_raw(&ResourceKey::Id(RT_ICON), &ResourceKey::Id(icon_id as u32))?;
+        decode_dib_bitmap(icon_raw, true)
+    }
+
+    fn walk_dir(
+        &mut self,
+        rel_off: usize,
+        depth: u8,
+        cur_type: Option<ResourceKey>,
+        cur_name: Option<ResourceKey>,
+    ) -> Result<(), String> {
+        if depth > 3 {
+            return Ok(());
+        }
+        let dir_off = self.rsrc_off.checked_add(rel_off).ok_or("rsrc dir overflow")?;
+        if dir_off + 16 > self.bytes.len() {
+            return Ok(());
+        }
+        let n_named = u16_le(self.bytes, dir_off + 12).unwrap_or(0) as usize;
+        let n_id = u16_le(self.bytes, dir_off + 14).unwrap_or(0) as usize;
+        let total = (n_named + n_id).min(4096);
+
+        for i in 0..total {
+            let e_off = dir_off + 16 + i * 8;
+            if e_off + 8 > self.bytes.len() {
+                break;
+            }
+            let name_or_id = u32_le(self.bytes, e_off).unwrap_or(0);
+            let data_or_sub = u32_le(self.bytes, e_off + 4).unwrap_or(0);
+
+            let key = if (name_or_id & 0x8000_0000) != 0 {
+                let str_rel = (name_or_id & 0x7FFF_FFFF) as usize;
+                ResourceKey::Name(self.read_rsrc_string(str_rel).unwrap_or_default())
+            } else {
+                ResourceKey::Id(name_or_id)
+            };
+
+            if (data_or_sub & 0x8000_0000) != 0 {
+                let sub_rel = (data_or_sub & 0x7FFF_FFFF) as usize;
+                match depth {
+                    0 => self.walk_dir(sub_rel, 1, Some(key), None)?,
+                    1 => self.walk_dir(sub_rel, 2, cur_type.clone(), Some(key))?,
+                    _ => {}
+                }
+            } else if depth == 2 {
+                let data_entry_off = self.rsrc_off + data_or_sub as usize;
+                if data_entry_off + 16 <= self.bytes.len() {
+                    let data_rva = u32_le(self.bytes, data_entry_off).unwrap_or(0);
+                    let data_size = u32_le(self.bytes, data_entry_off + 4).unwrap_or(0) as usize;
+                    if let Some(data_offset) = rva_to_offset(&self.sections, data_rva) {
+                        if data_offset + data_size <= self.bytes.len() {
+                            let lang = match key {
+                                ResourceKey::Id(id) => id,
+                                ResourceKey::Name(_) => 0,
+                            };
+                            if let (Some(rt), Some(rn)) = (cur_type.clone(), cur_name.clone()) {
+                                self.entries.push(PeResourceEntry {
+                                    rtype: rt,
+                                    name: rn,
+                                    lang,
+                                    data_offset,
+                                    data_size,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = self.rsrc_rva;
+        Ok(())
+    }
+
+    fn read_rsrc_string(&self, rel_off: usize) -> Option<String> {
+        let off = self.rsrc_off.checked_add(rel_off)?;
+        let len = u16_le(self.bytes, off)? as usize;
+        let start = off + 2;
+        let end = start.checked_add(len * 2)?;
+        if end > self.bytes.len() {
+            return None;
+        }
+        let units: Vec<u16> = (0..len)
+            .map(|i| u16_le(self.bytes, start + i * 2).unwrap_or(0))
+            .collect();
+        Some(String::from_utf16_lossy(&units))
+    }
+}
+
+fn keys_eq(a: &ResourceKey, b: &ResourceKey) -> bool {
+    match (a, b) {
+        (ResourceKey::Id(x), ResourceKey::Id(y)) => x == y,
+        (ResourceKey::Name(x), ResourceKey::Name(y)) => x.eq_ignore_ascii_case(y),
+        _ => false,
+    }
+}
+
+fn rva_to_offset(sections: &[PeSection], rva: u32) -> Option<usize> {
+    for s in sections {
+        let span = s.vsize.max(s.raw_size);
+        if rva >= s.va && rva < s.va.saturating_add(span) {
+            let delta = rva - s.va;
+            if delta < s.raw_size {
+                return Some((s.raw_ptr + delta) as usize);
+            }
+        }
+    }
+    None
+}
+
+#[inline]
+fn u16_le(b: &[u8], off: usize) -> Option<u16> {
+    let s = b.get(off..off + 2)?;
+    Some(u16::from_le_bytes([s[0], s[1]]))
+}
+
+#[inline]
+fn u32_le(b: &[u8], off: usize) -> Option<u32> {
+    let s = b.get(off..off + 4)?;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+#[inline]
+fn i32_le(b: &[u8], off: usize) -> Option<i32> {
+    let s = b.get(off..off + 4)?;
+    Some(i32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+/// Real Windows sprites, icons, tray glyphs, Aero chrome, and wallpaper for a `WindowsEdition`.
+#[derive(Default)]
+pub struct WindowsAssetPack {
+    pub wallpaper: Option<RgbaSprite>,
+    pub icon_computer: Option<RgbaSprite>,
+    pub icon_recycle_bin: Option<RgbaSprite>,
+    pub icon_cmd: Option<RgbaSprite>,
+    pub icon_notepad: Option<RgbaSprite>,
+    pub icon_explorer: Option<RgbaSprite>,
+    pub icon_folder: Option<RgbaSprite>,
+    pub icon_taskmgr: Option<RgbaSprite>,
+    pub icon_control_panel: Option<RgbaSprite>,
+    pub icon_network: Option<RgbaSprite>,
+    pub icon_browser: Option<RgbaSprite>,
+    pub icon_calc: Option<RgbaSprite>,
+    pub icon_mspaint: Option<RgbaSprite>,
+    pub icon_settings: Option<RgbaSprite>,
+    pub tray_volume: Option<RgbaSprite>,
+    pub tray_wifi: Option<RgbaSprite>,
+    pub tray_security: Option<RgbaSprite>,
+    pub tray_chevron_light: Option<RgbaSprite>,
+    pub tray_chevron_dark: Option<RgbaSprite>,
+    pub icon_search: Option<RgbaSprite>,
+    pub icon_task_view: Option<RgbaSprite>,
+    // Windows 7 Aero Glass real extracted sprites
+    pub aero_start_orb_normal: Option<RgbaSprite>,
+    pub aero_start_orb_hover: Option<RgbaSprite>,
+    pub aero_start_orb_pressed: Option<RgbaSprite>,
+    pub aero_cap_min: Option<RgbaSprite>,
+    pub aero_cap_min_hover: Option<RgbaSprite>,
+    pub aero_cap_max: Option<RgbaSprite>,
+    pub aero_cap_max_hover: Option<RgbaSprite>,
+    pub aero_cap_close: Option<RgbaSprite>,
+    pub aero_cap_close_hover: Option<RgbaSprite>,
+    pub aero_reflection: Option<RgbaSprite>,
+}
+
+fn edition_slug(edition: WindowsEdition) -> &'static str {
+    match edition {
+        WindowsEdition::Win31 => "win31",
+        WindowsEdition::Win95 => "win95",
+        WindowsEdition::Win98 => "win98",
+        WindowsEdition::WinMe => "winme",
+        WindowsEdition::WinNt4 => "winnt4",
+        WindowsEdition::Win2000 => "win2k",
+        WindowsEdition::WinXp => "winxp",
+        WindowsEdition::WinVista | WindowsEdition::Win7 => "win7",
+        WindowsEdition::Win8 | WindowsEdition::Win81 => "win81",
+        WindowsEdition::Win10 => "win10",
+        WindowsEdition::Win11 => "win11",
+    }
+}
+
+/// Locates the `public/` directory of the vibeOS repository.
+pub fn find_public_dir() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("public"));
+        candidates.push(cwd.join("../public"));
+        candidates.push(cwd.join("../../public"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors().take(6) {
+            candidates.push(anc.join("public"));
+        }
+    }
+    if let Some(manifest) = option_env!("CARGO_MANIFEST_DIR") {
+        let p = PathBuf::from(manifest);
+        candidates.push(p.join("../../../public"));
+        candidates.push(p.join("../../public"));
+    }
+    candidates.push(PathBuf::from("/home/dev/src/vibeos/public"));
+    candidates.into_iter().find(|p| p.join("icons").is_dir())
+}
+
+pub fn rsrc_cache_dir(edition: WindowsEdition) -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    home.join(".cache").join("vibebox").join("rsrc").join(edition_slug(edition))
+}
+
+/// Extracts cached icon/bitmap sprites from any real Windows PE binaries placed in
+/// `~/.cache/vibebox/rsrc/<edition>/pe/` (e.g. `shell32.dll`, `imageres.dll`, `explorer.exe`).
+fn extract_pe_cache_if_present(cache_dir: &Path) {
+    let pe_dir = cache_dir.join("pe");
+    let Ok(entries) = fs::read_dir(&pe_dir) else {
+        return;
+    };
+    for ent in entries.flatten() {
+        let path = ent.path();
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let lower = fname.to_ascii_lowercase();
+        let out_name = match lower.as_str() {
+            "cmd.exe" => Some(("cmd.png", ResourceKey::Id(1))),
+            "notepad.exe" => Some(("notepad.png", ResourceKey::Id(2))),
+            "explorer.exe" => Some(("explorer.png", ResourceKey::Id(100))),
+            "taskmgr.exe" => Some(("taskmgr.png", ResourceKey::Id(107))),
+            _ => None,
+        };
+        if let Some((png_name, key)) = out_name {
+            let out_path = cache_dir.join(png_name);
+            if !out_path.exists() {
+                if let Ok(bytes) = fs::read(&path) {
+                    if let Ok(table) = PeResourceTable::parse(&bytes) {
+                        if let Some(sprite) = table.extract_icon_group(&key, 48) {
+                            let _ = sprite.save_png(&out_path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+static PACK_CACHE: OnceLock<Mutex<HashMap<WindowsEdition, Arc<WindowsAssetPack>>>> = OnceLock::new();
+
+impl WindowsAssetPack {
+    /// Loads and caches the real Windows sprite/icon/wallpaper pack for `edition`.
+    pub fn load(edition: WindowsEdition) -> Arc<Self> {
+        let cache = PACK_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = cache.lock() {
+            if let Some(pack) = guard.get(&edition) {
+                return Arc::clone(pack);
+            }
+        }
+        let pack = Arc::new(Self::load_uncached(edition));
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(edition, Arc::clone(&pack));
+        }
+        pack
+    }
+
+    fn load_uncached(edition: WindowsEdition) -> Self {
+        let mut pack = Self::default();
+        let slug = edition_slug(edition);
+        let cache_dir = rsrc_cache_dir(edition);
+        extract_pe_cache_if_present(&cache_dir);
+
+        let public_dir = find_public_dir();
+        let real_root = public_dir.as_ref().map(|p| p.join("icons").join("windows-real"));
+        let ed_dir = real_root.as_ref().map(|r| r.join(slug));
+        let common_dir = real_root.as_ref().map(|r| r.join("common"));
+        let xp_icons_dir = public_dir.as_ref().map(|p| p.join("icons").join("windows-xp"));
+
+        let load_from = |name: &str| -> Option<RgbaSprite> {
+            let cached = cache_dir.join(name);
+            if cached.is_file() {
+                if let Some(s) = RgbaSprite::load_file(&cached) {
+                    return Some(s);
+                }
+            }
+            if let Some(ref d) = ed_dir {
+                let p = d.join(name);
+                if p.is_file() {
+                    if let Some(s) = RgbaSprite::load_file(&p) {
+                        return Some(s);
+                    }
+                }
+            }
+            None
+        };
+
+        let load_common = |name: &str| -> Option<RgbaSprite> {
+            common_dir.as_ref().and_then(|d| RgbaSprite::load_file(&d.join(name)))
+        };
+
+        let load_xp_extra = |name: &str| -> Option<RgbaSprite> {
+            xp_icons_dir.as_ref().and_then(|d| RgbaSprite::load_file(&d.join(name)))
+        };
+
+        // Real Windows wallpaper
+        if let Some(ref r) = real_root {
+            let wp_name = match edition {
+                WindowsEdition::WinXp => Some("winxp-bliss.jpg"),
+                WindowsEdition::WinVista | WindowsEdition::Win7 => Some("win7-img0.jpg"),
+                WindowsEdition::Win8 | WindowsEdition::Win81 => Some("win81-img0.jpg"),
+                WindowsEdition::Win10 => Some("win10-img0.jpg"),
+                WindowsEdition::Win11 => Some("win11-img0.jpg"),
+                _ => None,
+            };
+            if let Some(wp) = wp_name {
+                pack.wallpaper = RgbaSprite::load_file(&r.join("wallpapers").join(wp));
+            }
+        }
+
+        // Core desktop & app icons
+        pack.icon_computer = load_from("computer.png");
+        pack.icon_recycle_bin = load_from("recycle-bin-empty.png").or_else(|| load_from("recycle-bin-full.png"));
+        pack.icon_cmd = load_from("cmd.png");
+        pack.icon_notepad = load_from("notepad.png");
+        pack.icon_explorer = load_from("explorer.png").or_else(|| load_from("folder.png"));
+        pack.icon_folder = load_from("folder.png");
+        pack.icon_control_panel = load_from("control-panel.png");
+        pack.icon_network = load_from("network.png");
+        pack.icon_calc = load_from("calc.png");
+        pack.icon_mspaint = load_from("mspaint.png");
+        pack.icon_taskmgr = load_from("taskmgr.png")
+            .or_else(|| load_xp_extra("utilities-system-monitor.png"))
+            .or_else(|| pack.icon_control_panel.clone());
+        pack.icon_browser = load_from("browser.png")
+            .or_else(|| load_xp_extra("web-browser.png"))
+            .or_else(|| pack.icon_network.clone());
+        pack.icon_settings = load_common("settings.png").or_else(|| pack.icon_control_panel.clone());
+
+        // Tray icons
+        pack.tray_volume = load_from("volume-tray.png").or_else(|| load_xp_extra("audio-volume-high.png"));
+        pack.tray_wifi = load_from("wifi-tray.png")
+            .or_else(|| load_xp_extra("preferences-system-network.png"))
+            .or_else(|| pack.icon_network.clone());
+        pack.tray_security = load_xp_extra("security-high.png");
+        pack.tray_chevron_light = load_common("tray-chevron-light.png");
+        pack.tray_chevron_dark = load_common("tray-chevron-dark.png");
+        pack.icon_search = load_common("search.png");
+        pack.icon_task_view = load_common("task-view.png");
+
+        // Windows 7 Aero Glass real sprites
+        if matches!(edition, WindowsEdition::WinVista | WindowsEdition::Win7) {
+            if let Some(ref r) = real_root {
+                let aero = r.join("win7-aero");
+                pack.aero_start_orb_normal = RgbaSprite::load_file(&aero.join("start-orb-normal.png"));
+                pack.aero_start_orb_hover = RgbaSprite::load_file(&aero.join("start-orb-hover.png"));
+                pack.aero_start_orb_pressed = RgbaSprite::load_file(&aero.join("start-orb-pressed.png"));
+                pack.aero_cap_min = RgbaSprite::load_file(&aero.join("caption-min-normal.png"));
+                pack.aero_cap_min_hover = RgbaSprite::load_file(&aero.join("caption-min-hover.png"));
+                pack.aero_cap_max = RgbaSprite::load_file(&aero.join("caption-max-normal.png"));
+                pack.aero_cap_max_hover = RgbaSprite::load_file(&aero.join("caption-max-hover.png"));
+                pack.aero_cap_close = RgbaSprite::load_file(&aero.join("caption-close-normal.png"));
+                pack.aero_cap_close_hover = RgbaSprite::load_file(&aero.join("caption-close-hover.png"));
+                pack.aero_reflection = RgbaSprite::load_file(&aero.join("aero-reflection.png"));
+            }
+        }
+
+        pack
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Constructs a valid minimal PE32 or PE32+ image in memory with a single `.rsrc` section.
+    fn build_minimal_pe(is_pe64: bool, rsrc_section: &[u8]) -> Vec<u8> {
+        let mut pe = vec![0u8; 0x200];
+        pe[0] = b'M';
+        pe[1] = b'Z';
+        let pe_off: usize = 0x80;
+        pe[0x3C..0x40].copy_from_slice(&(pe_off as u32).to_le_bytes());
+        pe[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
+        // COFF header
+        let machine: u16 = if is_pe64 { 0x8664 } else { 0x014C };
+        pe[pe_off + 4..pe_off + 6].copy_from_slice(&machine.to_le_bytes());
+        pe[pe_off + 6..pe_off + 8].copy_from_slice(&1u16.to_le_bytes()); // 1 section
+        let opt_size: u16 = if is_pe64 { 0xF0 } else { 0xE0 };
+        pe[pe_off + 20..pe_off + 22].copy_from_slice(&opt_size.to_le_bytes());
+        let opt_off = pe_off + 24;
+        let magic: u16 = if is_pe64 { 0x020B } else { 0x010B };
+        pe[opt_off..opt_off + 2].copy_from_slice(&magic.to_le_bytes());
+        let dd_off = opt_off + if is_pe64 { 112 } else { 96 };
+        // Resource directory (entry 2): RVA = 0x1000, size = rsrc_section.len()
+        pe[dd_off + 16..dd_off + 20].copy_from_slice(&0x1000u32.to_le_bytes());
+        pe[dd_off + 20..dd_off + 24].copy_from_slice(&(rsrc_section.len() as u32).to_le_bytes());
+        // Section table right after optional header
+        let sec_off = opt_off + opt_size as usize;
+        if pe.len() < sec_off + 40 {
+            pe.resize(0x400, 0);
+        }
+        pe[sec_off..sec_off + 5].copy_from_slice(b".rsrc");
+        let raw_ptr: u32 = 0x400;
+        let rsrc_len = rsrc_section.len() as u32;
+        pe[sec_off + 8..sec_off + 12].copy_from_slice(&rsrc_len.to_le_bytes()); // VirtualSize
+        pe[sec_off + 12..sec_off + 16].copy_from_slice(&0x1000u32.to_le_bytes()); // VirtualAddress
+        pe[sec_off + 16..sec_off + 20].copy_from_slice(&rsrc_len.to_le_bytes()); // SizeOfRawData
+        pe[sec_off + 20..sec_off + 24].copy_from_slice(&raw_ptr.to_le_bytes()); // PointerToRawData
+        pe.resize(raw_ptr as usize, 0);
+        pe.extend_from_slice(rsrc_section);
+        pe
+    }
+
+    /// Builds a 2x2 32-bit BGRA DIB (top-down if `is_icon` is false, or double-height for icon).
+    fn make_2x2_dib(is_icon: bool) -> Vec<u8> {
+        let mut dib = vec![0u8; 40];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
+        dib[4..8].copy_from_slice(&2i32.to_le_bytes()); // width = 2
+        let h = if is_icon { 4i32 } else { 2i32 };
+        dib[8..12].copy_from_slice(&h.to_le_bytes()); // bottom-up height
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // planes
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes()); // 32bpp
+        // Row 0 (bottom row): blue, green (BGRA)
+        dib.extend_from_slice(&[255, 0, 0, 255, 0, 255, 0, 255]);
+        // Row 1 (top row): red, white (BGRA)
+        dib.extend_from_slice(&[0, 0, 255, 255, 255, 255, 255, 255]);
+        if is_icon {
+            // 2 rows of 1bpp AND mask, each padded to 4 bytes
+            dib.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+        }
+        dib
+    }
+
+    fn push_dir(buf: &mut Vec<u8>, named: &[(u32, u32)], ids: &[(u32, u32)]) -> usize {
+        let off = buf.len();
+        buf.extend_from_slice(&[0u8; 12]);
+        buf.extend_from_slice(&(named.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&(ids.len() as u16).to_le_bytes());
+        for &(k, v) in named.iter().chain(ids.iter()) {
+            buf.extend_from_slice(&k.to_le_bytes());
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        off
+    }
+
+    #[test]
+    fn parses_pe32_bitmap_and_group_icon() {
+        let bmp_dib = make_2x2_dib(false);
+        let icon_dib = make_2x2_dib(true);
+        let mut grp = Vec::new();
+        grp.extend_from_slice(&0u16.to_le_bytes()); // reserved
+        grp.extend_from_slice(&1u16.to_le_bytes()); // type = icon
+        grp.extend_from_slice(&1u16.to_le_bytes()); // count = 1
+        // GRPICONDIRENTRY (14 bytes): 2x2, 32bpp, nID = 7
+        grp.extend_from_slice(&[2, 2, 0, 0]);
+        grp.extend_from_slice(&1u16.to_le_bytes());
+        grp.extend_from_slice(&32u16.to_le_bytes());
+        grp.extend_from_slice(&(icon_dib.len() as u32).to_le_bytes());
+        grp.extend_from_slice(&7u16.to_le_bytes());
+
+        // Build `.rsrc` tree: root -> [RT_BITMAP(2), RT_ICON(3), RT_GROUP_ICON(14)]
+        let mut rsrc = Vec::new();
+        // Reserve root (16 + 3*8 = 40 bytes)
+        rsrc.resize(40, 0);
+        // Name dirs (each 16 + 8 = 24 bytes)
+        let bmp_name_dir = push_dir(&mut rsrc, &[], &[(100, 0)]);
+        let ico_name_dir = push_dir(&mut rsrc, &[], &[(7, 0)]);
+        let grp_name_dir = push_dir(&mut rsrc, &[], &[(1, 0)]);
+        // Lang dirs (each 16 + 8 = 24 bytes)
+        let bmp_lang_dir = push_dir(&mut rsrc, &[], &[(0x0409, 0)]);
+        let ico_lang_dir = push_dir(&mut rsrc, &[], &[(0x0409, 0)]);
+        let grp_lang_dir = push_dir(&mut rsrc, &[], &[(0x0409, 0)]);
+        // Data entries (16 bytes each)
+        let bmp_de = rsrc.len();
+        rsrc.resize(rsrc.len() + 16, 0);
+        let ico_de = rsrc.len();
+        rsrc.resize(rsrc.len() + 16, 0);
+        let grp_de = rsrc.len();
+        rsrc.resize(rsrc.len() + 16, 0);
+        // Payloads
+        let bmp_data_off = rsrc.len();
+        rsrc.extend_from_slice(&bmp_dib);
+        let ico_data_off = rsrc.len();
+        rsrc.extend_from_slice(&icon_dib);
+        let grp_data_off = rsrc.len();
+        rsrc.extend_from_slice(&grp);
+
+        // Patch root
+        rsrc[14..16].copy_from_slice(&3u16.to_le_bytes());
+        let root_entries = [
+            (RT_BITMAP, 0x8000_0000 | bmp_name_dir as u32),
+            (RT_ICON, 0x8000_0000 | ico_name_dir as u32),
+            (RT_GROUP_ICON, 0x8000_0000 | grp_name_dir as u32),
+        ];
+        for (i, (k, v)) in root_entries.into_iter().enumerate() {
+            rsrc[16 + i * 8..20 + i * 8].copy_from_slice(&k.to_le_bytes());
+            rsrc[20 + i * 8..24 + i * 8].copy_from_slice(&v.to_le_bytes());
+        }
+        // Patch name dirs -> lang dirs
+        rsrc[bmp_name_dir + 20..bmp_name_dir + 24].copy_from_slice(&(0x8000_0000 | bmp_lang_dir as u32).to_le_bytes());
+        rsrc[ico_name_dir + 20..ico_name_dir + 24].copy_from_slice(&(0x8000_0000 | ico_lang_dir as u32).to_le_bytes());
+        rsrc[grp_name_dir + 20..grp_name_dir + 24].copy_from_slice(&(0x8000_0000 | grp_lang_dir as u32).to_le_bytes());
+        // Patch lang dirs -> data entries
+        rsrc[bmp_lang_dir + 20..bmp_lang_dir + 24].copy_from_slice(&(bmp_de as u32).to_le_bytes());
+        rsrc[ico_lang_dir + 20..ico_lang_dir + 24].copy_from_slice(&(ico_de as u32).to_le_bytes());
+        rsrc[grp_lang_dir + 20..grp_lang_dir + 24].copy_from_slice(&(grp_de as u32).to_le_bytes());
+        // Patch data entries (RVA = 0x1000 + offset)
+        for (de, off, len) in [
+            (bmp_de, bmp_data_off, bmp_dib.len()),
+            (ico_de, ico_data_off, icon_dib.len()),
+            (grp_de, grp_data_off, grp.len()),
+        ] {
+            rsrc[de..de + 4].copy_from_slice(&(0x1000 + off as u32).to_le_bytes());
+            rsrc[de + 4..de + 8].copy_from_slice(&(len as u32).to_le_bytes());
+        }
+
+        let pe = build_minimal_pe(false, &rsrc);
+        let table = PeResourceTable::parse(&pe).expect("parse PE32 .rsrc");
+        assert_eq!(table.list_resources().len(), 3);
+
+        let bmp = table.extract_bitmap(&ResourceKey::Id(100)).expect("extract RT_BITMAP");
+        assert_eq!((bmp.width, bmp.height), (2, 2));
+        // Top-left pixel (row 1 in bottom-up DIB) is red (255, 0, 0, 255)
+        assert_eq!(&bmp.pixels[0..4], &[255, 0, 0, 255]);
+        // Bottom-left pixel (row 0 in bottom-up DIB) is blue (0, 0, 255, 255)
+        assert_eq!(&bmp.pixels[8..12], &[0, 0, 255, 255]);
+
+        let icon = table.extract_icon_group(&ResourceKey::Id(1), 32).expect("extract RT_GROUP_ICON");
+        assert_eq!((icon.width, icon.height), (2, 2));
+        assert_eq!(&icon.pixels[0..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn parses_pe64_named_bitmap_resource() {
+        let dib = make_2x2_dib(false);
+        let mut rsrc = Vec::new();
+        // Root dir: 1 id entry (RT_BITMAP)
+        rsrc.resize(24, 0);
+        // Name dir: 1 named entry ("BLUE_STARTBUTTON_BMP")
+        let name_dir = push_dir(&mut rsrc, &[(0, 0)], &[]);
+        // Lang dir: 1 id entry (0x0409)
+        let lang_dir = push_dir(&mut rsrc, &[], &[(0x0409, 0)]);
+        // Data entry
+        let de = rsrc.len();
+        rsrc.resize(rsrc.len() + 16, 0);
+        // UTF-16LE string
+        let str_off = rsrc.len();
+        let label: Vec<u16> = "BLUE_STARTBUTTON_BMP".encode_utf16().collect();
+        rsrc.extend_from_slice(&(label.len() as u16).to_le_bytes());
+        for u in label {
+            rsrc.extend_from_slice(&u.to_le_bytes());
+        }
+        let data_off = rsrc.len();
+        rsrc.extend_from_slice(&dib);
+
+        rsrc[14..16].copy_from_slice(&1u16.to_le_bytes());
+        rsrc[16..20].copy_from_slice(&RT_BITMAP.to_le_bytes());
+        rsrc[20..24].copy_from_slice(&(0x8000_0000 | name_dir as u32).to_le_bytes());
+        rsrc[name_dir + 16..name_dir + 20].copy_from_slice(&(0x8000_0000 | str_off as u32).to_le_bytes());
+        rsrc[name_dir + 20..name_dir + 24].copy_from_slice(&(0x8000_0000 | lang_dir as u32).to_le_bytes());
+        rsrc[lang_dir + 20..lang_dir + 24].copy_from_slice(&(de as u32).to_le_bytes());
+        rsrc[de..de + 4].copy_from_slice(&(0x1000 + data_off as u32).to_le_bytes());
+        rsrc[de + 4..de + 8].copy_from_slice(&(dib.len() as u32).to_le_bytes());
+
+        let pe = build_minimal_pe(true, &rsrc);
+        let table = PeResourceTable::parse(&pe).expect("parse PE32+ .rsrc");
+        let bmp = table
+            .extract_bitmap(&ResourceKey::Name("BLUE_STARTBUTTON_BMP".into()))
+            .expect("extract named RT_BITMAP");
+        assert_eq!((bmp.width, bmp.height), (2, 2));
+        assert_eq!(&bmp.pixels[0..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn loads_real_windows_assets_from_repo() {
+        for ed in [
+            WindowsEdition::WinXp,
+            WindowsEdition::Win7,
+            WindowsEdition::Win10,
+            WindowsEdition::Win11,
+        ] {
+            let pack = WindowsAssetPack::load(ed);
+            assert!(pack.wallpaper.is_some(), "{ed:?} should load real wallpaper");
+            assert!(pack.icon_computer.is_some(), "{ed:?} should load real computer icon");
+            assert!(pack.icon_cmd.is_some(), "{ed:?} should load real cmd icon");
+            assert!(pack.icon_notepad.is_some(), "{ed:?} should load real notepad icon");
+        }
+        let win7 = WindowsAssetPack::load(WindowsEdition::Win7);
+        assert!(win7.aero_start_orb_normal.is_some(), "Win7 should load real Aero Start orb");
+        assert!(win7.aero_cap_close.is_some(), "Win7 should load real Aero close button");
+    }
+}

@@ -360,6 +360,26 @@ thread_local! {
 	static GUARD: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
 }
 
+pub(crate) fn with_engine_lock<R>(f: impl FnOnce() -> R) -> R {
+	let d = DEPTH.get();
+	if d == 0 {
+		let g = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+		GUARD.with(|s| *s.borrow_mut() = Some(g));
+	}
+	DEPTH.set(d + 1);
+	struct Exit(u32);
+	impl Drop for Exit {
+		fn drop(&mut self) {
+			DEPTH.set(self.0);
+			if self.0 == 0 {
+				GUARD.with(|s| s.borrow_mut().take());
+			}
+		}
+	}
+	let _exit = Exit(d);
+	f()
+}
+
 pub(crate) fn with_doc<R>(doc: *mut ffi::VibeHtmlDoc, f: impl FnOnce() -> R) -> R {
 	let d = DEPTH.get();
 	if d == 0 {

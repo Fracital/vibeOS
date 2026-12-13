@@ -1,10 +1,12 @@
-//! The engine interface vibebox drives: the Rust engine (vibe-dev on vibe-cpu) and the legacy
-//! TypeScript engine in V8 (legacy.rs) implement it, so the window, the steps and the dev tools
-//! (breakpoints, --diff, rewind) work the same on both.
+//! The engine interface vibebox drives: the Rust x86 engine (vibe-dev on vibe-cpu), the
+//! 100% Rust zero-emulation Windows engine (native_win_engine.rs), and the legacy TypeScript
+//! engine in V8 (legacy.rs) all implement it, so the window, steps, and dev tools work the same.
 
 use std::time::{Duration, Instant};
 
 use vibe_dev::machine::Machine;
+
+pub use crate::native_win_engine::NativeWinEngine;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RunStats {

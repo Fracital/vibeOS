@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::multi_user::{MultiUserSessionManager, ProfileLayout};
+
 use super::batch_parser::{
     ArithEnv, CommandNode, CompareOp, ExpansionContext, ForKind, IfCondition, PathMeta, RedirKind,
     RedirTarget, Redirection, SimpleCommand, eval_set_a, expand_delayed, expand_for_vars,
@@ -58,10 +60,10 @@ impl VirtualFs {
             "C:\\Windows",
             "C:\\Windows\\System32",
             "C:\\Users",
-            "C:\\Users\\dev",
-            "C:\\Users\\dev\\AppData",
-            "C:\\Users\\dev\\AppData\\Local",
-            "C:\\Users\\dev\\AppData\\Local\\Temp",
+            "C:\\Users\\User",
+            "C:\\Users\\User\\AppData",
+            "C:\\Users\\User\\AppData\\Local",
+            "C:\\Users\\User\\AppData\\Local\\Temp",
             "C:\\Program Files",
         ] {
             fs.mkdir_all(dir);
@@ -82,6 +84,10 @@ impl VirtualFs {
             "C:\\Windows\\System32\\ipconfig.exe",
             "C:\\Windows\\System32\\netstat.exe",
             "C:\\Windows\\System32\\whoami.exe",
+            "C:\\Windows\\System32\\net.exe",
+            "C:\\Windows\\System32\\quser.exe",
+            "C:\\Windows\\System32\\query.exe",
+            "C:\\Windows\\System32\\qwinsta.exe",
             "C:\\Windows\\System32\\hostname.exe",
             "C:\\Windows\\System32\\systeminfo.exe",
             "C:\\Windows\\System32\\xcopy.exe",
@@ -457,17 +463,17 @@ impl EnvStore {
         for (k, v) in [
             ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
             ("OS", "Windows_NT"),
-            ("USERNAME", "dev"),
+            ("USERNAME", "User"),
             ("USERDOMAIN", "VIBEOS"),
             ("COMPUTERNAME", "VIBEOS"),
-            ("USERPROFILE", "C:\\Users\\dev"),
+            ("USERPROFILE", "C:\\Users\\User"),
             ("HOMEDRIVE", "C:"),
-            ("HOMEPATH", "\\Users\\dev"),
+            ("HOMEPATH", "\\Users\\User"),
             ("SYSTEMDRIVE", "C:"),
             ("SYSTEMROOT", "C:\\Windows"),
             ("WINDIR", "C:\\Windows"),
-            ("TEMP", "C:\\Users\\dev\\AppData\\Local\\Temp"),
-            ("TMP", "C:\\Users\\dev\\AppData\\Local\\Temp"),
+            ("TEMP", "C:\\Users\\User\\AppData\\Local\\Temp"),
+            ("TMP", "C:\\Users\\User\\AppData\\Local\\Temp"),
             ("PATH", "C:\\Windows\\System32;C:\\Windows"),
             ("PATHEXT", ".COM;.EXE;.BAT;.CMD"),
             ("PROMPT", "$P$G"),
@@ -689,6 +695,7 @@ pub struct VirtualHost {
     pub random_seed: u32,
     pub volume_label: String,
     pub volume_serial: String,
+    pub multi_user: MultiUserSessionManager,
 }
 
 impl Default for VirtualHost {
@@ -804,6 +811,9 @@ impl VirtualHost {
         ftypes.insert("batfile".to_string(), "\"%1\" %*".to_string());
         ftypes.insert("cmdfile".to_string(), "\"%1\" %*".to_string());
 
+        let mut multi_user = MultiUserSessionManager::new(ProfileLayout::Users);
+        let _ = multi_user.logon_user_w("User", "VIBEOS", "");
+
         Self {
             fs: VirtualFs::new(),
             env: EnvStore::new(),
@@ -822,6 +832,7 @@ impl VirtualHost {
             random_seed: 1337,
             volume_label: "VIBEOS".to_string(),
             volume_serial: "A1B2-C3D4".to_string(),
+            multi_user,
         }
     }
 
@@ -1172,10 +1183,10 @@ impl Default for CmdRuntime {
 impl CmdRuntime {
     pub fn new() -> Self {
         let mut drive_cwds = BTreeMap::new();
-        drive_cwds.insert('C', "C:\\Users\\dev".to_string());
+        drive_cwds.insert('C', "C:\\Users\\User".to_string());
         Self {
             host: VirtualHost::new(),
-            cwd: "C:\\Users\\dev".to_string(),
+            cwd: "C:\\Users\\User".to_string(),
             drive_cwds,
             dir_stack: Vec::new(),
             echo_on: true,
@@ -1198,6 +1209,85 @@ impl CmdRuntime {
             step_count: 0,
             max_steps: 200_000,
         }
+    }
+
+    /// Creates a `CmdRuntime` bound to a specific Windows user account and profile directory.
+    pub fn for_user(username: &str, profile_dir: &str) -> Self {
+        let mut rt = Self::new();
+        let norm_profile = normalize_windows_path(profile_dir);
+        let drive_char = norm_profile
+            .chars()
+            .next()
+            .unwrap_or('C')
+            .to_ascii_uppercase();
+        let homedrive = format!("{}:", drive_char);
+        let homepath = norm_profile
+            .strip_prefix(&homedrive)
+            .unwrap_or(&norm_profile)
+            .to_string();
+
+        let is_nt5_layout = norm_profile
+            .to_ascii_lowercase()
+            .contains("\\documents and settings\\");
+        let (appdata, localappdata, temp) = if is_nt5_layout {
+            (
+                format!("{}\\Application Data", norm_profile),
+                format!("{}\\Local Settings\\Application Data", norm_profile),
+                format!("{}\\Local Settings\\Temp", norm_profile),
+            )
+        } else {
+            (
+                format!("{}\\AppData\\Roaming", norm_profile),
+                format!("{}\\AppData\\Local", norm_profile),
+                format!("{}\\AppData\\Local\\Temp", norm_profile),
+            )
+        };
+
+        rt.host.env.set("USERNAME", username);
+        rt.host.env.set("USERPROFILE", &norm_profile);
+        rt.host.env.set("HOMEDRIVE", &homedrive);
+        rt.host.env.set("HOMEPATH", &homepath);
+        rt.host.env.set("APPDATA", &appdata);
+        rt.host.env.set("LOCALAPPDATA", &localappdata);
+        rt.host.env.set("TEMP", &temp);
+        rt.host.env.set("TMP", &temp);
+
+        rt.cwd = norm_profile.clone();
+        rt.drive_cwds.insert(drive_char, norm_profile.clone());
+
+        for dir in [
+            norm_profile.clone(),
+            format!("{}\\Desktop", norm_profile),
+            format!("{}\\Documents", norm_profile),
+            format!("{}\\Downloads", norm_profile),
+            appdata,
+            localappdata,
+            temp,
+        ] {
+            rt.host.fs.mkdir_all(&dir);
+        }
+
+        if rt.host.multi_user.sam.get_user(username).is_none() {
+            let _ = rt
+                .host
+                .multi_user
+                .sam
+                .create_user(username, "", username, false);
+        }
+        let existing_sid = rt
+            .host
+            .multi_user
+            .wts_enumerate_sessions()
+            .into_iter()
+            .find(|s| s.session_id > 0 && s.username.eq_ignore_ascii_case(username))
+            .map(|s| s.session_id);
+        if let Some(sid) = existing_sid {
+            let _ = rt.host.multi_user.switch_active_session(sid);
+        } else {
+            let _ = rt.host.multi_user.logon_user_w(username, "VIBEOS", "");
+        }
+
+        rt
     }
 
     pub fn fg_hex(&self) -> &'static str {
@@ -2271,6 +2361,22 @@ impl CmdRuntime {
             }
             "whoami" => {
                 self.cmd_whoami(args_raw, io);
+                FlowControl::None
+            }
+            "net" => {
+                self.cmd_net(args_raw, io);
+                FlowControl::None
+            }
+            "quser" => {
+                self.cmd_quser(io);
+                FlowControl::None
+            }
+            "qwinsta" => {
+                self.cmd_query_session(io);
+                FlowControl::None
+            }
+            "query" => {
+                self.cmd_query(args_raw, io);
                 FlowControl::None
             }
             "hostname" => {
@@ -3710,23 +3816,381 @@ impl CmdRuntime {
     }
 
     fn cmd_whoami(&mut self, args: &str, io: &mut ExecIo) {
-        let domain = self.host.env.get("USERDOMAIN").unwrap_or("VIBEOS");
-        let user = self.host.env.get("USERNAME").unwrap_or("dev");
+        let domain = self
+            .host
+            .env
+            .get("USERDOMAIN")
+            .unwrap_or("VIBEOS")
+            .to_string();
+        let user = self
+            .host
+            .env
+            .get("USERNAME")
+            .unwrap_or("User")
+            .to_string();
         let upper = args.trim().to_ascii_uppercase();
-        if upper.contains("/USER") {
-            io.stdout.push_str(&format!(
-                "USER INFORMATION\n----------------\n\nUser Name      SID\n============== ============================================\n{}\\{} S-1-5-21-1000-1000-1000-1001\n",
-                domain.to_ascii_lowercase(),
-                user
-            ));
+
+        let (sid_str, groups, privileges) = if let Some(sess) = self.host.multi_user.active_session()
+        {
+            if sess.token.username.eq_ignore_ascii_case(&user) {
+                (
+                    sess.token.user_sid.as_str().to_string(),
+                    sess.token.groups.clone(),
+                    sess.token.privileges.clone(),
+                )
+            } else if let Some(acct) = self.host.multi_user.sam.get_user(&user) {
+                let tok = crate::multi_user::AccessToken::create_for_account(
+                    acct,
+                    &self.host.multi_user.sam,
+                    1,
+                    self.host.multi_user.uac_enabled,
+                    0,
+                );
+                (tok.user_sid.as_str().to_string(), tok.groups, tok.privileges)
+            } else {
+                (
+                    format!("{}-1001", crate::multi_user::MACHINE_SID),
+                    Vec::new(),
+                    Vec::new(),
+                )
+            }
         } else {
+            (
+                format!("{}-1001", crate::multi_user::MACHINE_SID),
+                Vec::new(),
+                Vec::new(),
+            )
+        };
+
+        let show_all = upper.contains("/ALL");
+        let show_user = show_all || upper.contains("/USER");
+        let show_groups = show_all || upper.contains("/GROUPS");
+        let show_priv = show_all || upper.contains("/PRIV");
+
+        if !show_user && !show_groups && !show_priv {
             io.stdout.push_str(&format!(
                 "{}\\{}\n",
                 domain.to_ascii_lowercase(),
                 user
             ));
+            self.errorlevel = 0;
+            return;
+        }
+
+        if show_user {
+            io.stdout.push_str(&format!(
+                "USER INFORMATION\n----------------\n\nUser Name      SID\n============== ============================================\n{}\\{} {}\n",
+                domain.to_ascii_lowercase(),
+                user,
+                sid_str
+            ));
+        }
+        if show_groups {
+            if show_user {
+                io.stdout.push('\n');
+            }
+            io.stdout.push_str(
+                "GROUP INFORMATION\n-----------------\n\nGroup Name                             Type             SID          Attributes\n====================================== ================ ============ ==================================================\n",
+            );
+            for grp in &groups {
+                let gtype = if grp.name.starts_with("BUILTIN\\") {
+                    "Alias"
+                } else {
+                    "Well-known group"
+                };
+                let attrs = if grp.use_for_deny_only {
+                    "Group used for deny only"
+                } else if grp.enabled {
+                    "Mandatory group, Enabled by default, Enabled group"
+                } else {
+                    "Disabled group"
+                };
+                io.stdout.push_str(&format!(
+                    "{:<38} {:<16} {:<12} {}\n",
+                    grp.name,
+                    gtype,
+                    grp.sid.as_str(),
+                    attrs
+                ));
+            }
+        }
+        if show_priv {
+            if show_user || show_groups {
+                io.stdout.push('\n');
+            }
+            io.stdout.push_str(
+                "PRIVILEGES INFORMATION\n----------------------\n\nPrivilege Name                State\n============================= ========\n",
+            );
+            for p in &privileges {
+                io.stdout.push_str(&format!(
+                    "{:<29} {}\n",
+                    p.privilege.as_str(),
+                    if p.enabled { "Enabled" } else { "Disabled" }
+                ));
+            }
         }
         self.errorlevel = 0;
+    }
+
+    fn cmd_net(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        if toks.is_empty() {
+            io.stdout.push_str("The syntax of this command is:\n\nNET [ USER | LOCALGROUP ]\n");
+            self.errorlevel = 1;
+            return;
+        }
+        match toks[0].to_ascii_lowercase().as_str() {
+            "user" => self.cmd_net_user(&toks[1..], io),
+            "localgroup" => self.cmd_net_localgroup(&toks[1..], io),
+            other => {
+                io.stderr
+                    .push_str(&format!("NET subcommand '{}' is not supported.\n", other));
+                self.errorlevel = 1;
+            }
+        }
+    }
+
+    fn cmd_net_user(&mut self, args: &[String], io: &mut ExecIo) {
+        if args.is_empty() {
+            let computer = self.host.multi_user.sam.computer_name.clone();
+            io.stdout.push_str(&format!(
+                "\nUser accounts for \\\\{}\n\n-------------------------------------------------------------------------------\n",
+                computer
+            ));
+            let users: Vec<String> = self
+                .host
+                .multi_user
+                .sam
+                .list_local_users()
+                .into_iter()
+                .map(|u| u.username.clone())
+                .collect();
+            for chunk in users.chunks(3) {
+                for name in chunk {
+                    io.stdout.push_str(&format!("{:<25}", name));
+                }
+                io.stdout.push('\n');
+            }
+            io.stdout.push_str("The command completed successfully.\n");
+            self.errorlevel = 0;
+            return;
+        }
+
+        let username = unquote(&args[0]);
+        let has_add = args.iter().any(|a| a.eq_ignore_ascii_case("/add"));
+        let has_delete = args.iter().any(|a| a.eq_ignore_ascii_case("/delete"));
+        let active_flag = args.iter().find_map(|a| {
+            let lower = a.to_ascii_lowercase();
+            lower.strip_prefix("/active:").map(str::to_string)
+        });
+
+        if has_add {
+            let password = args
+                .get(1)
+                .filter(|a| !a.starts_with('/'))
+                .map(|s| unquote(s))
+                .unwrap_or_default();
+            match self
+                .host
+                .multi_user
+                .sam
+                .create_user(&username, &password, &username, false)
+            {
+                Ok(_) => {
+                    io.stdout.push_str("The command completed successfully.\n");
+                    self.errorlevel = 0;
+                }
+                Err(e) => {
+                    io.stderr.push_str(&format!("{}\n", e));
+                    self.errorlevel = 2;
+                }
+            }
+            return;
+        }
+
+        if has_delete {
+            match self.host.multi_user.sam.delete_user(&username) {
+                Ok(()) => {
+                    io.stdout.push_str("The command completed successfully.\n");
+                    self.errorlevel = 0;
+                }
+                Err(e) => {
+                    io.stderr.push_str(&format!("{}\n", e));
+                    self.errorlevel = 2;
+                }
+            }
+            return;
+        }
+
+        if let Some(val) = active_flag {
+            let enabled = val.eq_ignore_ascii_case("yes");
+            match self.host.multi_user.sam.set_enabled(&username, enabled) {
+                Ok(()) => {
+                    io.stdout.push_str("The command completed successfully.\n");
+                    self.errorlevel = 0;
+                }
+                Err(e) => {
+                    io.stderr.push_str(&format!("{}\n", e));
+                    self.errorlevel = 2;
+                }
+            }
+            return;
+        }
+
+        if let Some(acct) = self.host.multi_user.sam.get_user(&username) {
+            let groups: Vec<String> = self
+                .host
+                .multi_user
+                .sam
+                .groups_for_sid(&acct.sid)
+                .into_iter()
+                .map(|g| format!("*{}", g.name))
+                .collect();
+            io.stdout.push_str(&format!(
+                "User name                    {}\n\
+                 Full Name                    {}\n\
+                 Comment                      {}\n\
+                 Account active               {}\n\
+                 Local Group Memberships      {}\n\
+                 The command completed successfully.\n",
+                acct.username,
+                acct.full_name,
+                acct.comment,
+                if acct.enabled { "Yes" } else { "No" },
+                groups.join(" ")
+            ));
+            self.errorlevel = 0;
+        } else {
+            io.stderr
+                .push_str(&format!("The user name '{}' could not be found.\n", username));
+            self.errorlevel = 2;
+        }
+    }
+
+    fn cmd_net_localgroup(&mut self, args: &[String], io: &mut ExecIo) {
+        if args.is_empty() {
+            let computer = self.host.multi_user.sam.computer_name.clone();
+            io.stdout.push_str(&format!(
+                "\nAliases for \\\\{}\n\n-------------------------------------------------------------------------------\n",
+                computer
+            ));
+            for grp in self.host.multi_user.sam.list_groups() {
+                io.stdout.push_str(&format!("*{}\n", grp.name));
+            }
+            io.stdout.push_str("The command completed successfully.\n");
+            self.errorlevel = 0;
+            return;
+        }
+
+        let group_name = unquote(&args[0]);
+        let has_add = args.iter().any(|a| a.eq_ignore_ascii_case("/add"));
+        let has_delete = args.iter().any(|a| a.eq_ignore_ascii_case("/delete"));
+
+        if (has_add || has_delete) && args.len() >= 2 {
+            let member = unquote(&args[1]);
+            let res = if has_add {
+                self.host.multi_user.sam.add_to_group(&member, &group_name)
+            } else {
+                self.host
+                    .multi_user
+                    .sam
+                    .remove_from_group(&member, &group_name)
+            };
+            match res {
+                Ok(()) => {
+                    io.stdout.push_str("The command completed successfully.\n");
+                    self.errorlevel = 0;
+                }
+                Err(e) => {
+                    io.stderr.push_str(&format!("{}\n", e));
+                    self.errorlevel = 2;
+                }
+            }
+            return;
+        }
+
+        if let Some(grp) = self.host.multi_user.sam.get_group(&group_name) {
+            io.stdout.push_str(&format!(
+                "Alias name     {}\nComment        {}\n\nMembers\n\n-------------------------------------------------------------------------------\n",
+                grp.name, grp.description
+            ));
+            for sid in &grp.members {
+                if let Some(u) = self.host.multi_user.sam.get_user_by_sid(sid) {
+                    io.stdout.push_str(&format!("{}\n", u.username));
+                }
+            }
+            io.stdout.push_str("The command completed successfully.\n");
+            self.errorlevel = 0;
+        } else {
+            io.stderr
+                .push_str(&format!("The local group '{}' does not exist.\n", group_name));
+            self.errorlevel = 2;
+        }
+    }
+
+    fn cmd_quser(&mut self, io: &mut ExecIo) {
+        let active_id = self.host.multi_user.active_console_session_id();
+        io.stdout.push_str(
+            " USERNAME              SESSIONNAME        ID  STATE   IDLE TIME  LOGON TIME\n",
+        );
+        for s in self.host.multi_user.wts_enumerate_sessions() {
+            if s.session_id == 0 {
+                continue;
+            }
+            let prefix = if active_id == Some(s.session_id) {
+                ">"
+            } else {
+                " "
+            };
+            io.stdout.push_str(&format!(
+                "{}{:<21} {:<18} {:<3} {:<7} {:<10} {}\n",
+                prefix,
+                s.username.to_ascii_lowercase(),
+                s.win_station_name.to_ascii_lowercase(),
+                s.session_id,
+                s.state.as_str(),
+                "none",
+                "12/12/2026 12:00 PM"
+            ));
+        }
+        self.errorlevel = 0;
+    }
+
+    fn cmd_query_session(&mut self, io: &mut ExecIo) {
+        let active_id = self.host.multi_user.active_console_session_id();
+        io.stdout.push_str(
+            " SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE\n",
+        );
+        for s in self.host.multi_user.wts_enumerate_sessions() {
+            let prefix = if active_id == Some(s.session_id) {
+                ">"
+            } else {
+                " "
+            };
+            io.stdout.push_str(&format!(
+                "{}{:<17} {:<24} {:<3} {:<7} {:<11}\n",
+                prefix,
+                s.win_station_name.to_ascii_lowercase(),
+                s.username.to_ascii_lowercase(),
+                s.session_id,
+                s.state.as_str(),
+                if s.session_id == 0 { "" } else { "wdcon" }
+            ));
+        }
+        self.errorlevel = 0;
+    }
+
+    fn cmd_query(&mut self, args: &str, io: &mut ExecIo) {
+        let toks = tokenize_args(args);
+        match toks.first().map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("user") => self.cmd_quser(io),
+            Some("session") => self.cmd_query_session(io),
+            _ => {
+                io.stderr
+                    .push_str("Usage: QUERY { SESSION | USER }\n");
+                self.errorlevel = 1;
+            }
+        }
     }
 
     fn cmd_systeminfo(&mut self, io: &mut ExecIo) {

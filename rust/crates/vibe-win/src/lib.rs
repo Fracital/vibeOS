@@ -44,6 +44,7 @@
 pub mod accessibility;
 pub mod accessibility_ime_dlls;
 pub mod advapi32_hot;
+pub mod app_compat_installer_dlls;
 pub mod auth_sec;
 pub mod boot;
 pub mod boot_runtimes;
@@ -81,8 +82,10 @@ pub mod input_io;
 pub mod kernel32_hot;
 pub mod logon;
 pub mod media_codec_dlls;
+pub mod media_imaging_fonts_dlls;
 pub mod modern_win10_11_dlls;
 pub mod msi_ucrt;
+pub mod multi_user;
 pub mod multimedia;
 pub mod native_win_host;
 pub mod net_dlls;

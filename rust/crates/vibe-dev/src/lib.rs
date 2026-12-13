@@ -33,6 +33,7 @@ pub mod raster;
 pub mod serial_mouse;
 pub mod snapshot;
 pub mod svga;
+pub mod ud_intercept;
 pub mod usb_tablet;
 pub mod vbox_vmmdev;
 pub mod vga;
@@ -41,3 +42,4 @@ pub mod wisp_net;
 
 pub use machine::Machine;
 pub use mouse::modern_mouse_sync;
+pub use ud_intercept::{UdInterceptTelemetry, UdInterceptor, UdRecord};

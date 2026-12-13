@@ -193,6 +193,163 @@ fn exhaustive_isa_sweep_has_no_unimplemented_opcodes() {
 }
 
 #[test]
+fn hintable_nops_and_mpx_do_not_ud() {
+	let mut bus = FlatBus::new(1 << 20);
+	let cases: &[(&str, &[u8])] = &[
+		// MPX BND* (0F 1A / 0F 1B) are architectural NOPs on CPUs without MPX
+		("bndmk", &[0xF3, 0x0F, 0x1B, 0x00]),
+		("bndmov_ld", &[0x66, 0x0F, 0x1A, 0x00]),
+		("bndmov_st", &[0x66, 0x0F, 0x1B, 0x00]),
+		("bndcl", &[0xF3, 0x0F, 0x1A, 0x00]),
+		("bndcu", &[0xF2, 0x0F, 0x1A, 0x00]),
+		("bndcn", &[0xF2, 0x0F, 0x1B, 0x00]),
+		("bndldx", &[0x0F, 0x1A, 0x00]),
+		("bndstx", &[0x0F, 0x1B, 0x00]),
+		// Multi-byte NOPs in 0F 19..0F 1F
+		("nop_0f19", &[0x0F, 0x19, 0x00]),
+		("nop_0f1c", &[0x0F, 0x1C, 0x00]),
+		("nop_0f1d", &[0x0F, 0x1D, 0x00]),
+		("nop_0f1e", &[0x0F, 0x1E, 0x00]),
+		("nop_0f1f", &[0x0F, 0x1F, 0x00]),
+		("endbr64", &[0xF3, 0x0F, 0x1E, 0xFA]),
+		("endbr32", &[0xF3, 0x0F, 0x1E, 0xFB]),
+		("rdsspd", &[0xF3, 0x0F, 0x1E, 0xC8]),
+	];
+	for mode in [Mode::Bits32, Mode::Bits64] {
+		for (name, bytes) in cases {
+			let mut cpu = new_cpu(mode, 3);
+			cpu.gpr[0] = 0x2000;
+			let r = step_one(&mut cpu, &mut bus, bytes);
+			assert!(r.is_ok(), "mode={mode:?} {name} faulted with {r:?}");
+		}
+	}
+}
+
+#[test]
+fn advertised_instructions_never_spurious_ud() {
+	use iced_x86::{CpuidFeature, EncodingKind, Mnemonic};
+	let is_adv = |f: CpuidFeature| -> bool {
+		use CpuidFeature::*;
+		matches!(
+			f,
+			INTEL8086 | INTEL8086_ONLY | INTEL186 | INTEL286 | INTEL286_ONLY | INTEL386 | INTEL386_ONLY | INTEL486
+				| MULTIBYTENOP | CPUID | CMOV | CX8 | CMPXCHG16B | TSC | RDTSCP | MSR | SEP | SYSCALL | PAUSE
+				| CLFSH | CLFLUSHOPT | FXSR | XSAVE | XSAVEOPT | XSAVEC | XSAVES | FPU | FPU287 | FPU287XL_ONLY
+				| FPU387 | FPU387SL_ONLY | MMX | SSE | SSE2 | SSE3 | SSSE3 | SSE4_1 | SSE4_2 | POPCNT | LZCNT
+				| MOVBE | BMI1 | BMI2 | ADX | AES | PCLMULQDQ | SHA | AVX | AVX2 | FMA | F16C | RDRAND | RDSEED
+				| RDPID | FSGSBASE | INVPCID | SMAP | PREFETCHW | X64 | MONITOR
+		)
+	};
+	let mut bus = FlatBus::new(1 << 20);
+	let prefixes: &[Option<u8>] = &[None, Some(0x66), Some(0xF2), Some(0xF3)];
+	let maps: &[&[u8]] = &[&[0x0F], &[0x0F, 0x38], &[0x0F, 0x3A]];
+	let mut spurious: Vec<String> = Vec::new();
+	for mode in [Mode::Bits32, Mode::Bits64] {
+		let mut seen: BTreeMap<Code, bool> = BTreeMap::new();
+		let mut buf = [0u8; 15];
+		let mut check = |bytes: &[u8]| {
+			let mut dec = Decoder::with_ip(mode.bitness(), bytes, 0x1000, DecoderOptions::NONE);
+			let ins = dec.decode();
+			if ins.is_invalid() || seen.contains_key(&ins.code()) {
+				return;
+			}
+			if matches!(ins.encoding(), EncodingKind::EVEX | EncodingKind::XOP | EncodingKind::D3NOW) {
+				return;
+			}
+			if !ins.cpuid_features().iter().all(|&f| is_adv(f)) {
+				return;
+			}
+			// Skip architectural #UD instructions
+			if matches!(
+				ins.mnemonic(),
+				Mnemonic::Ud0 | Mnemonic::Ud1 | Mnemonic::Ud2
+					| Mnemonic::Vpgatherdd | Mnemonic::Vpgatherdq | Mnemonic::Vpgatherqd | Mnemonic::Vpgatherqq
+					| Mnemonic::Vgatherdps | Mnemonic::Vgatherdpd | Mnemonic::Vgatherqps | Mnemonic::Vgatherqpd
+					| Mnemonic::Syscall | Mnemonic::Sysret | Mnemonic::Sysretq | Mnemonic::Swapgs
+					| Mnemonic::Rdfsbase | Mnemonic::Rdgsbase | Mnemonic::Wrfsbase | Mnemonic::Wrgsbase
+					| Mnemonic::Reservednop | Mnemonic::Mov
+			) {
+				return;
+			}
+			seen.insert(ins.code(), true);
+			let mut cpu = new_cpu(mode, 0);
+			for g in cpu.gpr.iter_mut() {
+				*g = 0x10000;
+			}
+			let len = ins.len();
+			bus.mem[0x1000..0x1000 + len].copy_from_slice(&bytes[..len]);
+			if let Err(f) = cpu.step(&mut bus) {
+				if f.vector == vector::UD {
+					let hex = bytes[..len].iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
+					spurious.push(format!("{mode:?} {:?} unimpl={} [{hex}] {:?}", ins.code(), f.unimplemented, ins.cpuid_features()));
+				}
+			}
+		};
+		for &pfx in prefixes {
+			for &map in maps {
+				for op in 0u8..=255 {
+					if map.len() == 1 && matches!(op, 0x38 | 0x3A) {
+						continue;
+					}
+					for &rex in if mode == Mode::Bits64 { [0x00, 0x48].as_slice() } else { [0x00].as_slice() } {
+						for modrm in [0x00u8, 0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0xC0, 0xC8, 0xD0, 0xD8, 0xE0, 0xE8, 0xF0, 0xF8] {
+							buf.fill(0);
+							let mut i = 0;
+							if let Some(p) = pfx { buf[i] = p; i += 1; }
+							if rex != 0 { buf[i] = rex; i += 1; }
+							buf[i..i + map.len()].copy_from_slice(map);
+							i += map.len();
+							buf[i] = op;
+							buf[i + 1] = modrm;
+							check(&buf);
+						}
+					}
+				}
+			}
+		}
+		// VEX 2-byte (C5) and 3-byte (C4)
+		for pp in 0u8..=3 {
+			for l in 0u8..=1 {
+				for vvvv in [0xFu8, 0xEu8] {
+					for op in 0u8..=255 {
+						for modrm in [0x00u8, 0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0xC2, 0xCA, 0xD2, 0xDA, 0xE2, 0xEA, 0xF2, 0xFA] {
+							buf.fill(0);
+							buf[0] = 0xC5;
+							buf[1] = 0x80 | (vvvv << 3) | (l << 2) | pp;
+							buf[2] = op;
+							buf[3] = modrm;
+							check(&buf);
+						}
+					}
+				}
+			}
+		}
+		for mmmmm in 1u8..=3 {
+			for pp in 0u8..=3 {
+				for l in 0u8..=1 {
+					for w in 0u8..=1 {
+						for vvvv in [0xFu8, 0xEu8] {
+							for op in 0u8..=255 {
+								for modrm in [0x00u8, 0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0xC2, 0xCA, 0xD2, 0xDA, 0xE2, 0xEA, 0xF2, 0xFA] {
+									buf.fill(0);
+									buf[0] = 0xC4;
+									buf[1] = 0xE0 | mmmmm;
+									buf[2] = (w << 7) | (vvvv << 3) | (l << 2) | pp;
+									buf[3] = op;
+									buf[4] = modrm;
+									check(&buf);
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	assert!(spurious.is_empty(), "found {} spurious #UD on advertised instructions:\n{}", spurious.len(), spurious.join("\n"));
+}
+
+#[test]
 fn vmaskmovdqu_writes_masked_bytes_only() {
 	for mode in [Mode::Bits32, Mode::Bits64] {
 		let mut bus = FlatBus::new(1 << 20);

@@ -989,3 +989,41 @@ test('10. cpl 3 popfq and iretq cannot clear IF (wow64cpu irets to cs 0x23 with 
 	assert.equal(vm.cpu.cpl, 3);
 	assert.equal(vm.cpu.halted, false);
 });
+
+test('11. 64-bit long mode CPUID(1).OSXSAVE and CPUID(0x0D, 0) reflect live x64 CR4 and XCR0 within one burst', () => {
+	const vm = new VibeDosMachine({ memoryMb: 16 });
+	const mem = vm.memory;
+
+	// Boot directly into 64-bit mode via setupCompatWorld's 64-bit entry, or simpler:
+	// enable CR4.OSXSAVE and XSETBV(0, 7) in 64-bit kernel code, then immediately run CPUID(1) and CPUID(0x0D, 0).
+	setupCompatWorld(vm, {
+		gates: [],
+		userCode: [0xEB, 0xFE],
+	});
+	// Overwrite the 64-bit kernel entry (0x8000) to run our test in CPL 0 64-bit mode
+	const K64 = 0x8000;
+	writeBytes(mem, K64, [
+		0x0F, 0x20, 0xE0,                         // mov rax, cr4
+		0x48, 0x0D, 0x00, 0x00, 0x04, 0x00,       // or rax, 1<<18 (CR4.OSXSAVE)
+		0x0F, 0x22, 0xE0,                         // mov cr4, rax
+		0x31, 0xC9,                               // xor ecx, ecx
+		0xB8, 0x07, 0x00, 0x00, 0x00,             // mov eax, 7 (x87|SSE|AVX)
+		0x31, 0xD2,                               // xor edx, edx
+		0x0F, 0x01, 0xD1,                         // xsetbv
+		0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax, 1
+		0x0F, 0xA2,                               // cpuid
+		0x89, 0x0C, 0x25, ...u32le(0x9FC0),       // mov [0x9fc0], ecx
+		0xB8, 0x0D, 0x00, 0x00, 0x00,             // mov eax, 0x0D
+		0x31, 0xC9,                               // xor ecx, ecx
+		0x0F, 0xA2,                               // cpuid
+		0x89, 0x1C, 0x25, ...u32le(0x9FC4),       // mov [0x9fc4], ebx
+		0xF4,                                     // hlt
+	]);
+	vm.cpu.run(5000);
+
+	assert.equal(vm.cpu.halted, true);
+	const l1Ecx = mem.read32(0x9FC0) >>> 0;
+	const d0Ebx = mem.read32(0x9FC4) >>> 0;
+	assert.notEqual(l1Ecx & (1 << 27), 0, 'CPUID(1).ECX bit 27 (OSXSAVE) reflects live x64.cr4');
+	assert.equal(d0Ebx, 832, 'CPUID(0x0D, 0).EBX reflects live x64.xcr0 = 7 (832 bytes)');
+});

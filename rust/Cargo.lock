@@ -2484,6 +2484,8 @@ dependencies = [
  "v8",
  "vibe-dev",
  "vibe-jit",
+ "vibe-kernel",
+ "vibe-win",
 ]
 
 [[package]]
@@ -2591,6 +2593,10 @@ dependencies = [
  "rustc-hash",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "vibe-kernel"
+version = "0.1.0"
 
 [[package]]
 name = "vibe-mc-core"

@@ -566,3 +566,57 @@ test('7. 32-bit PAE paging mode (CR4.PAE=1, EFER.LMA=0) and RDTSCP', () => {
 	assert.equal(cpu.getReg32(REG_RDX), 0x2);
 	assert.equal(cpu.getReg32(REG_RCX), 0x3);
 });
+
+test('8. STAC/CLAC, CLWB/CLFLUSHOPT, LFS/LGS, ENDBR64/32, PREFETCHW, multi-byte NOP', () => {
+	const phys = new SimplePhysMemory(1 * 1024 * 1024);
+	const cpu = new X64Engine(phys);
+	cpu.cr0 = CR0_PE;
+	cpu.msr.efer = EFER_LME | EFER_LMA;
+	cpu.syncMmu();
+	cpu.rethrowUnhandledFaults = true;
+
+	// Build a minimal GDT at 0x2000 with a valid data descriptor at selector 0x10
+	phys.writeU64(0x2000n, 0n);
+	phys.writeU64(0x2010n, 0x00CF92000000FFFFn); // flat RW data, DPL=0, P=1
+	cpu.gdtr = { base: 0x2000n, limit: 0x1F };
+
+	// Far pointer at 0x3000: offset 0x12345678, selector 0x0010
+	phys.writeU32(0x3000n, 0x12345678);
+	phys.writeU16(0x3004n, 0x0010);
+	cpu.setReg64(REG_RDI, 0x3000n);
+
+	// Execute STAC, ENDBR64, ENDBR32, PREFETCHW [rdi], 5-byte NOP, CLWB [rdi], CLFLUSHOPT [rdi], LFS eax, [rdi], HLT
+	const code = [
+		0x0F, 0x01, 0xCB,                   // STAC
+		0xF3, 0x0F, 0x1E, 0xFA,             // ENDBR64
+		0xF3, 0x0F, 0x1E, 0xFB,             // ENDBR32
+		0x0F, 0x0D, 0x0F,                   // PREFETCHW [rdi]
+		0x0F, 0x1F, 0x44, 0x00, 0x00,       // NOP dword ptr [rax + rax + 0]
+		0x66, 0x0F, 0xAE, 0x37,             // CLWB [rdi]
+		0x66, 0x0F, 0xAE, 0x3F,             // CLFLUSHOPT [rdi]
+		0x0F, 0xB4, 0x07,                   // LFS eax, [rdi]
+		0xF4,                               // HLT
+	];
+	phys.loadBytes(0x1000n, code);
+	cpu.rip = 0x1000n;
+	cpu.run(50);
+
+	assert.equal(cpu.halted, true);
+	assert.equal((cpu.rflags & (1n << 18n)) !== 0n, true, 'STAC sets RFLAGS.AC');
+	assert.equal(cpu.getReg32(REG_RAX), 0x12345678, 'LFS loaded 32-bit offset');
+	assert.equal(cpu.fs, 0x0010, 'LFS loaded selector');
+
+	// CLAC clears RFLAGS.AC
+	cpu.halted = false;
+	phys.loadBytes(0x1100n, [0x0F, 0x01, 0xCA, 0xF4]); // CLAC; HLT
+	cpu.rip = 0x1100n;
+	cpu.run(10);
+	assert.equal((cpu.rflags & (1n << 18n)) !== 0n, false, 'CLAC clears RFLAGS.AC');
+
+	// STAC at CPL 3 raises #UD
+	cpu.halted = false;
+	cpu.cpl = 3;
+	phys.loadBytes(0x1200n, [0x0F, 0x01, 0xCB]); // STAC
+	cpu.rip = 0x1200n;
+	assert.throws(() => cpu.step(), (err) => err?.vector === 6, 'STAC at CPL 3 raises #UD');
+});

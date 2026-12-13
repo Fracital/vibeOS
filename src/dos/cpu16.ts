@@ -936,8 +936,8 @@ export class Cpu16 {
 			cpuCount: this._cpuCount,
 			maxBasicLeaf: this._cpuidMaxBasicLeaf,
 			getApicId: () => this.apicId,
-			getCr4: () => BigInt(this.mmu.cr4 >>> 0),
-			getXcr0: () => this.xsaveState.xcr0,
+			getCr4: () => (this.longMode64Active ? this.x64.cr4 : BigInt(this.mmu.cr4 >>> 0)),
+			getXcr0: () => (this.longMode64Active ? this.x64.xcr0 : this.xsaveState.xcr0),
 			getXss: () => this.msrBank.xss,
 			hypervisorPresent: false,
 			onHyperVCpuid: (leaf) => this.hyperv?.cpuid(leaf) ?? null,
@@ -4788,8 +4788,16 @@ export class Cpu16 {
 						this.writeMem32(m.segIdx, (m.off + 2) >>> 0, this.gdtr.base >>> 0);
 						return;
 					}
-					case 1: { // SIDT m
-						if (m.mod === 3) throw new CpuException(EXC_UD);
+					case 1: { // SIDT m or CLAC (0F 01 CA) / STAC (0F 01 CB)
+						if (m.mod === 3) {
+							if (m.rm === 2 || m.rm === 3) {
+								if (this.v86 || (this.pmode && this.cpl !== 0)) throw new CpuException(EXC_UD);
+								if (m.rm === 2) this.eflags = (this.eflags & ~(1 << 18)) >>> 0;
+								else this.eflags = (this.eflags | (1 << 18)) >>> 0;
+								return;
+							}
+							throw new CpuException(EXC_UD);
+						}
 						this.writeMem16(m.segIdx, m.off, this.idtr.limit & 0xFFFF);
 						this.writeMem32(m.segIdx, (m.off + 2) >>> 0, this.idtr.base >>> 0);
 						return;
@@ -5138,6 +5146,11 @@ export class Cpu16 {
 					// LFENCE (5), MFENCE (6), SFENCE (7)
 					if (m.reg >= 5 && m.reg <= 7) return;
 					throw new CpuException(EXC_UD);
+				}
+				if (this.has66Prefix && this.repPrefix === 0 && (m.reg === 6 || m.reg === 7)) {
+					// CLWB (66 0F AE /6) / CLFLUSHOPT (66 0F AE /7)
+					this.readMem8(m.segIdx, m.off);
+					return;
 				}
 				if (m.reg === 2) {
 					// LDMXCSR m32

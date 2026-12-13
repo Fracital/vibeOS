@@ -52,6 +52,7 @@ use crate::vbox_vmmdev::VBoxVmmDev;
 use crate::vga::Vga;
 use crate::hle64::{GuestPhysMem64, Hle64Bridge, Hle64Telemetry};
 use crate::display_resize::{CB_DISPLAY_RESIZE, CB_DISPLAY_RESIZE_RET, DisplayResizer};
+use crate::ud_intercept::{UdInterceptTelemetry, UdInterceptor, UdRecord};
 use crate::win32k_hle::{Win32kHle, CB_GUEST_HLE};
 
 pub use vibe_cpu::{CS, DS, ES, FS, GS, SS};
@@ -1219,6 +1220,8 @@ pub struct Machine {
 	/// True while an AP is in Intel wait-for-SIPI state (after reset/INIT, before first SIPI).
 	ap_wait_for_sipi: Vec<bool>,
 	pub board: Board,
+	/// Ring 3 `#UD` illegal instruction guard and fallback emulator.
+	pub ud_intercept: UdInterceptor,
 	/// The last unimplemented instructions met (deduplicated), for the host to report.
 	pub unimplemented: Vec<String>,
 	/// Host time the PIT was last advanced to, and the fractional PIT clocks owed.
@@ -1678,6 +1681,42 @@ fn reset_ap_cpu(apic_id: u32, cpu_count: u32, sipi_vector: Option<u8>, tsc: u64)
 	cpu
 }
 
+/// Steps one instruction on `cpu`, intercepting Ring 3 `#UD` faults before vector 6 is
+/// dispatched to the guest IDT. Non-Ring-3 steps go straight through `Cpu::run_step`.
+fn step_cpu_with_ud_guard(
+	cpu: &mut Cpu,
+	board: &mut Board,
+	ud: &mut UdInterceptor,
+	unimplemented: &mut Vec<String>,
+) {
+	if (cpu.seg[CS].selector & 3) == 3 {
+		let saved_inhibit = cpu.sys.inhibit;
+		cpu.sys.inhibit = false;
+		cpu.sys.icount += 1;
+		match cpu.step(board) {
+			Ok(()) => return,
+			Err(f) if f.vector == vibe_cpu::vector::UD => {
+				if ud.try_handle(cpu, board) {
+					return;
+				}
+				cpu.sys.icount -= 1;
+				cpu.sys.inhibit = saved_inhibit;
+			}
+			Err(_) => {
+				cpu.sys.icount -= 1;
+				cpu.sys.inhibit = saved_inhibit;
+			}
+		}
+	}
+	if !cpu.run_step(board) {
+		if let Some(u) = cpu.sys.unimplemented.take() {
+			if !unimplemented.contains(&u) {
+				unimplemented.push(u);
+			}
+		}
+	}
+}
+
 impl Machine {
 	/// Restores a VDS1 snapshot (already brotli-decoded).
 	pub fn restore(vds: &[u8], cfg: MachineConfig) -> Result<Machine, String> {
@@ -2022,6 +2061,7 @@ impl Machine {
 			ap_cpus,
 			ap_wait_for_sipi,
 			board: Board { hw, bios, win32k: Win32kHle::default(), hle64: Hle64Bridge::new(), display_resize: DisplayResizer::default() },
+			ud_intercept: UdInterceptor::new(),
 			unimplemented: Vec::new(),
 			pit_time: now,
 			pit_frac: 0.0,
@@ -2365,13 +2405,12 @@ impl Machine {
 					continue;
 				}
 			}
-			if !self.ap_cpus[i].run_step(&mut self.board) {
-				if let Some(u) = self.ap_cpus[i].sys.unimplemented.take() {
-					if !self.unimplemented.contains(&u) {
-						self.unimplemented.push(u);
-					}
-				}
-			}
+			step_cpu_with_ud_guard(
+				&mut self.ap_cpus[i],
+				&mut self.board,
+				&mut self.ud_intercept,
+				&mut self.unimplemented,
+			);
 			done += 1;
 			if self.board.hw.reset_requested || self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset) {
 				break;
@@ -2587,13 +2626,12 @@ impl Machine {
 					continue;
 				}
 			}
-			if !self.cpu.run_step(&mut self.board) {
-				if let Some(u) = self.cpu.sys.unimplemented.take() {
-					if !self.unimplemented.contains(&u) {
-						self.unimplemented.push(u);
-					}
-				}
-			}
+			step_cpu_with_ud_guard(
+				&mut self.cpu,
+				&mut self.board,
+				&mut self.ud_intercept,
+				&mut self.unimplemented,
+			);
 			done += 1;
 			if self.board.hw.reset_requested
 				|| self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset)
@@ -2781,6 +2819,22 @@ impl Machine {
 
 	pub fn hle64_telemetry(&self) -> Hle64Telemetry {
 		self.board.hle64.telemetry()
+	}
+
+	pub fn ud_intercepted_count(&self) -> u64 {
+		self.ud_intercept.ud_intercepted_count
+	}
+
+	pub fn ud_forwarded_count(&self) -> u64 {
+		self.ud_intercept.ud_forwarded_count
+	}
+
+	pub fn last_intercepted_ud(&self) -> &[UdRecord] {
+		self.ud_intercept.last_intercepted_opcodes()
+	}
+
+	pub fn ud_telemetry(&self) -> UdInterceptTelemetry {
+		self.ud_intercept.telemetry()
 	}
 
 	/// True while win32k's mouse reader is trapped and the guest's PS/2 mouse reports, so
