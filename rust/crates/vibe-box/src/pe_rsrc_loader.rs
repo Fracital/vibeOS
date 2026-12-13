@@ -1369,32 +1369,61 @@ impl WindowsAssetPack {
         pack.icon_task_view = load_common("task-view.png");
 
         // Real per-version Windows arrow cursor from public/vibedos-boot/cursors-<era>/
-        if let Some(ref pub_dir) = public_dir {
-            let boot_dir = pub_dir.join("vibedos-boot");
-            let (cursor_dir, names): (&str, &[&str]) = match edition {
-                WindowsEdition::Win31
-                | WindowsEdition::Win95
-                | WindowsEdition::Win98
-                | WindowsEdition::WinMe
-                | WindowsEdition::WinNt4 => ("cursors-nt4", &["arrow.png"]),
-                WindowsEdition::Win2000 => ("cursors-win2k", &["arrow.png"]),
-                WindowsEdition::WinXp => ("cursors-xp", &["arrow.png"]),
-                WindowsEdition::WinVista | WindowsEdition::Win7 => {
-                    ("cursors-win7", &["aero_arrow.png", "arrow.png"])
-                }
-                WindowsEdition::Win8 | WindowsEdition::Win81 => {
-                    ("cursors-win81", &["aero_arrow.png", "arrow.png"])
-                }
-                WindowsEdition::Win10 => ("cursors-win10", &["aero_arrow.png", "arrow.png"]),
-                WindowsEdition::Win11 => ("cursors-win11", &["aero_arrow.png", "arrow.png"]),
-            };
-            let dir = boot_dir.join(cursor_dir);
-            for &name in names {
-                let p = dir.join(name);
-                if p.is_file() {
-                    if let Some(sp) = RgbaSprite::load_file(&p) {
-                        pack.cursor_arrow = Some(sp);
-                        break;
+        // with authentic era drop shadow (Windows 2000+ SPI_SETCURSORSHADOW) when not baked in.
+        let cursor_era = match edition {
+            WindowsEdition::Win31
+            | WindowsEdition::Win95
+            | WindowsEdition::Win98
+            | WindowsEdition::WinMe
+            | WindowsEdition::WinNt4 => "nt4",
+            WindowsEdition::Win2000 => "win2k",
+            WindowsEdition::WinXp => "xp",
+            WindowsEdition::WinVista | WindowsEdition::Win7 => "win7",
+            WindowsEdition::Win8 | WindowsEdition::Win81 => "win81",
+            WindowsEdition::Win10 => "win10",
+            WindowsEdition::Win11 => "win11",
+        };
+        if let Some(decoded) = crate::win_cursors::load_cursor_rgba(cursor_era, "arrow") {
+            let shadowed = crate::win_cursors::apply_era_cursor_shadow(cursor_era, &decoded);
+            pack.cursor_arrow = RgbaSprite::new(shadowed.width, shadowed.height, shadowed.rgba);
+        }
+        if pack.cursor_arrow.is_none() {
+            if let Some(ref pub_dir) = public_dir {
+                let boot_dir = pub_dir.join("vibedos-boot");
+                let (cursor_dir, names): (&str, &[&str]) = match edition {
+                    WindowsEdition::Win31
+                    | WindowsEdition::Win95
+                    | WindowsEdition::Win98
+                    | WindowsEdition::WinMe
+                    | WindowsEdition::WinNt4 => ("cursors-nt4", &["arrow.png"]),
+                    WindowsEdition::Win2000 => ("cursors-win2k", &["arrow.png"]),
+                    WindowsEdition::WinXp => ("cursors-xp", &["arrow.png"]),
+                    WindowsEdition::WinVista | WindowsEdition::Win7 => {
+                        ("cursors-win7", &["aero_arrow.png", "arrow.png"])
+                    }
+                    WindowsEdition::Win8 | WindowsEdition::Win81 => {
+                        ("cursors-win81", &["aero_arrow.png", "arrow.png"])
+                    }
+                    WindowsEdition::Win10 => ("cursors-win10", &["aero_arrow.png", "arrow.png"]),
+                    WindowsEdition::Win11 => ("cursors-win11", &["aero_arrow.png", "arrow.png"]),
+                };
+                let dir = boot_dir.join(cursor_dir);
+                for &name in names {
+                    let p = dir.join(name);
+                    if p.is_file() {
+                        if let Some(sp) = RgbaSprite::load_file(&p) {
+                            let dec = crate::win_cursors::DecodedCursor {
+                                width: sp.width,
+                                height: sp.height,
+                                hot_x: 0,
+                                hot_y: 0,
+                                rgba: sp.pixels,
+                            };
+                            let shadowed = crate::win_cursors::apply_era_cursor_shadow(cursor_era, &dec);
+                            pack.cursor_arrow =
+                                RgbaSprite::new(shadowed.width, shadowed.height, shadowed.rgba);
+                            break;
+                        }
                     }
                 }
             }

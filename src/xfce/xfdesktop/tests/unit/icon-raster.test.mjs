@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { applyIconState, pixbufSurface, rasterIconUrl, decodeIconRaster } from '../../icon-raster.ts';
+import { applyIconState, applySymbolicRecolor, pixbufSurface, rasterIconUrl, decodeIconRaster, scalePixbufTwoStage } from '../../icon-raster.ts';
 import { encodePixbufPng } from '../../../../vgtk/theme/pixbufPng.ts';
 
 test('all eight state flag combinations match host Cairo ARGB32, including self masks', () => {
@@ -24,4 +24,24 @@ test('actual PNG raster encodes physical dimensions and preserves opaque colors'
 	const result = await decodeIconRaster(Buffer.from(url.split(',')[1],'base64'));
 	assert.equal(result.width,4); assert.equal(result.height,2);
 	assert.deepEqual([...result.data],Array.from({length:8},()=>[200,100,50,255]).flat());
+});
+test('two-stage thumbnail scaling executes stage1 before final scale', () => {
+	const data = new Uint8Array(8 * 4 * 4);
+	for (let i = 0; i < 8 * 4; i++) {
+		data[i * 4] = 180; data[i * 4 + 1] = 120; data[i * 4 + 2] = 60; data[i * 4 + 3] = 255;
+	}
+	const src = { width: 8, height: 4, hasAlpha: true, data };
+	const out = scalePixbufTwoStage(src, 2, 1, { width: 4, height: 2 });
+	assert.equal(out.width, 2);
+	assert.equal(out.height, 1);
+	assert.equal(out.data[0], 180);
+	assert.equal(out.data[3], 255);
+});
+test('symbolic icon compositing recolors monochrome alpha with theme foreground', () => {
+	const dest = Uint32Array.of(0xff000000, 0x00000000);
+	applySymbolicRecolor(dest, 2, [0.2, 0.4, 0.8, 1]);
+	assert.equal(dest[1], 0);
+	assert.equal((dest[0] >>> 24) & 255, 255);
+	assert.ok(((dest[0] >>> 16) & 255) > 40 && ((dest[0] >>> 16) & 255) < 60);
+	assert.ok((dest[0] & 255) > 195 && (dest[0] & 255) < 215);
 });

@@ -1,0 +1,574 @@
+{
+  "schema_version": 1,
+  "generated_by": "ida-pro-mcp (Wave 311)",
+  "generated_at": "2026-12-13",
+  "scope": "Win7 ExplorerFrame.dll, Win10 explorer.exe, Win11 explorer.exe (WinXP skipped per rule)",
+  "binaries": {
+    "win10_explorer": {
+      "path": "/home/dev/.cache/vibebox/rsrc/win10/pe/explorer.exe",
+      "module": "explorer.exe",
+      "arch": "x86",
+      "imagebase": "0x400000",
+      "sha256": "0d7cb0b75cd61cdffe0e53910829ffa5c02c8759ebd27a49e2ef7a907a10e506",
+      "segments": {
+        ".text": { "start": "0x401000", "end": "0x654000", "permissions": "rx" },
+        ".data": { "start": "0x655000", "end": "0x65a000", "permissions": "rw" },
+        ".idata": { "start": "0x65a000", "end": "0x662384", "permissions": "r/rw" }
+      },
+      "functions": [
+        {
+          "segment": ".text",
+          "va": "0x4812d0",
+          "name": "TrayUI::GetMinSize",
+          "mangled": "?GetMinSize@TrayUI@@UAGXPAUHMONITOR__@@PAUtagSIZE@@@Z",
+          "constants": {
+            "vertical_min_width_px_96dpi": 62,
+            "normal_taskbar_height_px_96dpi": 40,
+            "small_taskbar_height_px_96dpi": 30,
+            "base_dpi": 96
+          },
+          "box_sizing_math": "cx = MulDiv(62, dpi, 96); cy = MulDiv(smallIcons ? 30 : 40, dpi, 96)",
+          "api_calls": ["GetDpiForMonitor", "MulDiv"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x47ef50",
+          "name": "CTrayButton::v_GetMinimumFitSize",
+          "mangled": "?v_GetMinimumFitSize@CTrayButton@@MAEXPAUtagSIZE@@@Z",
+          "constants": {
+            "normal_width_px_96dpi": 48,
+            "tablet_width_px_96dpi": 56,
+            "normal_height_px_96dpi": 40,
+            "small_width_px_96dpi": 36,
+            "small_height_px_96dpi": 30
+          },
+          "box_sizing_math": "if (ShouldUseSmallIcons) { cx=36; cy=30; } else { cy=40; cx=(tabletMode ? 56 : 48); } scaled by MulDiv(val, dpi, 96)",
+          "api_calls": ["GetDpiForMonitor", "MulDiv"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x481686",
+          "name": "CPearl::GetMinimumFitSize",
+          "mangled": "?GetMinimumFitSize@CPearl@@QAEXPAUtagSIZE@@@Z",
+          "role": "Start button sizing",
+          "constants": {
+            "normal_width_px_96dpi": 48,
+            "tablet_width_px_96dpi": 56,
+            "normal_height_px_96dpi": 40,
+            "small_width_px_96dpi": 36,
+            "small_height_px_96dpi": 30
+          },
+          "box_sizing_math": "if (ShouldUseSmallIcons) { cx=36; cy=30; } else { cy=40; cx=48 + 8*(tabletMode!=0); } scaled by MulDiv(val, dpi, 96)",
+          "api_calls": ["GetDpiForMonitor", "MulDiv"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x468608",
+          "name": "CPearl::_OnPaintInternal",
+          "mangled": "?_OnPaintInternal@CPearl@@AAEXPAUHWND__@@PAUHDC__@@@Z",
+          "role": "Start button paint",
+          "draw_calls": ["DrawThemeParentBackground", "DrawThemeBackground", "FillRectARGB", "FillRectWithOutlineARGB", "GdiAlphaBlend", "DrawFocusRect"],
+          "color_math": "Hover/press animation uses 0..1000 scale mapped via MulDiv; High Contrast (ColorTheme 4/5) uses GetSysColor + FillRectWithOutlineARGB; normal mode uses CImmersiveColor::GetColor + FillRectARGB"
+        },
+        {
+          "segment": ".text",
+          "va": "0x4cd68d",
+          "name": "TrayButtonHelpers::GetTrayButtonPadding",
+          "mangled": "?GetTrayButtonPadding@TrayButtonHelpers@@YGHI@Z",
+          "constants": {
+            "desktop_padding_px": 0,
+            "tablet_padding_px_96dpi": 16
+          },
+          "box_sizing_math": "tabletMode ? (16 * dpi / 96) : 0"
+        },
+        {
+          "segment": ".text",
+          "va": "0x475ce0",
+          "name": "IconUtils::GetIconSize",
+          "mangled": "?GetIconSize@IconUtils@@YGX_NW4IconType@1@PAUtagSIZE@@@Z",
+          "constants": {
+            "ImmersiveIconBackgroundSize_default": 24,
+            "ImmersiveIconSize_default": 16,
+            "ImmersiveIconBackgroundSizeSmall_default": 16,
+            "ImmersiveIconSizeSmall_default": 12
+          },
+          "api_calls": ["SHRegGetUSDWORDW", "GetSystemMetrics", "MulDiv"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x45ff80",
+          "name": "CTaskListWnd::GetButtonHeight",
+          "mangled": "?GetButtonHeight@CTaskListWnd@@UAGHPAH@Z",
+          "box_sizing_math": "topMargin + bottomMargin + MulDiv(MulDiv(iconCy, 96, sysDpi), monitorDpi, 96)",
+          "api_calls": ["CTaskBand::GetIconSize", "MulDiv"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x5ca763",
+          "name": "CTaskListWnd::_ComputeSingleButtonWidth",
+          "mangled": "?_ComputeSingleButtonWidth@CTaskListWnd@@IAEHW4eTBGROUPTYPE@@PAH@Z",
+          "box_sizing_math": "base = iconCx + leftContentMargin + rightContentMargin + extraPadding; uncombined button width = max(5 * iconCx, g_cxMinimized); icon-only uses theme content margins",
+          "api_calls": ["IconUtils::GetIconSize", "TrayDPIHelpers::ScaleByDPI"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x49ffdf",
+          "name": "CTaskListWnd::_InitFonts",
+          "mangled": "?_InitFonts@CTaskListWnd@@IAEXXZ",
+          "font_aliasing": {
+            "source": "SystemParametersInfoW(SPI_GETNONCLIENTMETRICS=0x29, 0x1F8)",
+            "active_weight": 700,
+            "normal_weight": 400
+          },
+          "api_calls": ["SystemParametersInfoW", "CreateFontIndirectW"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x478640",
+          "name": "CTaskBtnGroup::_ComputeRenderPropsBar",
+          "mangled": "?_ComputeRenderPropsBar@CTaskBtnGroup@@AAEXAAUBUTTONRENDERINFO@@@Z",
+          "role": "Taskbar button active/running underline bar geometry",
+          "constants": {
+            "normal_underline_thickness_px_96dpi": 2,
+            "normal_vertical_anim_max_px_96dpi": 4,
+            "high_contrast_underline_thickness_px_96dpi": 4,
+            "high_contrast_vertical_anim_max_px_96dpi": 7,
+            "inactive_horizontal_inset_px_96dpi": 4,
+            "animation_scale": 1000
+          },
+          "box_sizing_math": "barThickness = MulDiv(isHighContrast ? 4 : 2, dpi, 96); bottom taskbar: barRect.top = btnRect.bottom - barThickness; inactive bar shrinks horizontally by MulDiv(4, dpi, 96) on each side when anim < 1000",
+          "api_calls": ["MulDiv", "InflateRect", "CopyRect"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x4703f0",
+          "name": "CTaskBtnGroup::_DrawIndicator",
+          "mangled": "?_DrawIndicator@CTaskBtnGroup@@AAEXPAUHDC__@@ABUBUTTONRENDERINFO@@ABUBUTTONRENDERINFOSTATES@@@Z",
+          "draw_calls": ["DrawThemeParentBackground", "CreateDIBSection", "StretchDIBits", "GdiAlphaBlend", "BlendRectARGB", "FillRectWithOutlineARGB"],
+          "color_math": "ColorTheme==3 translucent alpha = 128 else 255; final alpha = min(255, MulDiv(baseAlpha, colorAlpha, 255)); 1x1 32bpp top-down DIB (biHeight=-1) blended over indicator rect"
+        },
+        {
+          "segment": ".text",
+          "va": "0x470930",
+          "name": "CTaskBtnGroup::_DrawBar",
+          "mangled": "?_DrawBar@CTaskBtnGroup@@AAEXPAUHDC__@@ABUBUTTONRENDERINFO@@ABUBUTTONRENDERINFOSTATES@@@Z",
+          "draw_calls": ["CreateDIBSection", "StretchDIBits", "GdiAlphaBlend", "BlendRectARGB", "FillRectARGB", "FillRectWithOutlineARGB"],
+          "constants": {
+            "progress_normal_argb": "0xFF39E64D",
+            "progress_paused_argb": "0xFF00F0FF",
+            "progress_error_argb": "0xFF0000FF"
+          }
+        },
+        {
+          "segment": ".text",
+          "va": "0x46fa30",
+          "name": "CTrayButton::v_Paint",
+          "mangled": "?v_Paint@CTrayButton@@MAEXPAUHDC__@@@Z",
+          "draw_calls": ["DrawThemeBackground", "DrawThemeParentBackground", "FillRectARGB", "DrawPlateCentered", "DrawFocusRect"],
+          "constants": {
+            "theme_part_id": 5,
+            "state_normal": 1,
+            "state_hover": 2,
+            "state_pressed": 3
+          }
+        },
+        {
+          "segment": ".text",
+          "va": "0x54c954",
+          "name": "ClockButton::ClockButtonImage::DrawTextW",
+          "mangled": "?DrawTextW@ClockButtonImage@ClockButton@@AAEXPAUHDC__@@PBGHHHHH@Z",
+          "draw_calls": ["DrawThemeTextEx"],
+          "font_aliasing": {
+            "dttopts_dwSize": 64,
+            "dttopts_dwFlags": "0x2000 (DTT_COMPOSITED)",
+            "iPartId": 5,
+            "dwTextFlags": 0
+          }
+        },
+        {
+          "segment": ".text",
+          "va": "0x46ff6d",
+          "name": "ClockButton::ClockButtonImage::PaintOwner",
+          "mangled": "?PaintOwner@ClockButtonImage@ClockButton@@AAEXPAUHDC__@@UtagSIZE@@_N2@Z",
+          "draw_calls": ["DrawThemeTextEx"],
+          "box_sizing_math": "x = max(0, (int)(width * 0.5 - textWidth * 0.5)); y = max(0, (int)((height - totalLinesHeight) * 0.5)); iStateId = pressed ? 3 : (hover + 1)"
+        },
+        {
+          "segment": ".text",
+          "va": "0x47f010",
+          "name": "ClockButton::CalculateMinimumSize",
+          "mangled": "?CalculateMinimumSize@ClockButton@@QAE?AUtagSIZE@@U2@@Z",
+          "box_sizing_math": "verticalPadding = 2 * MulDiv(MulDiv(GetSystemMetrics(SM_CYBORDER=6), 96, sysDpi), monitorDpi, 96); Rect.bottom = textTotalHeight + verticalPadding; AdjustWindowRectEx(&Rect, style, false, exStyle)",
+          "api_calls": ["GetSystemMetrics", "GetDpiForMonitor", "MulDiv", "AdjustWindowRectEx"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x46a360",
+          "name": "CTraySearchControl::_LoadGlyphFont",
+          "mangled": "?_LoadGlyphFont@CTraySearchControl@@AAEPAUHFONT__@@PAUHMONITOR__@@@Z",
+          "font_aliasing": {
+            "lfFaceName": "Segoe MDL2 Assets",
+            "lfHeight_96dpi": -16,
+            "lfWeight": 500,
+            "lfCharSet": 0,
+            "lfQuality": "4 (ANTIALIASED_QUALITY)"
+          },
+          "api_calls": ["MulDiv", "CreateFontIndirectW"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x48187e",
+          "name": "CTraySearchControl::_IsTraySearchWide",
+          "mangled": "?_IsTraySearchWide@CTraySearchControl@@AAEJPA_N@Z",
+          "constants": {
+            "wide_monitor_threshold_px": 1196
+          },
+          "box_sizing_math": "isWide = (monitorWidth >= 1196)"
+        },
+        {
+          "segment": ".text",
+          "va": "0x46c0c5",
+          "name": "CortanaFeatureConfiguration::GetAlphaBlendedColor",
+          "mangled": "?GetAlphaBlendedColor@CortanaFeatureConfiguration@@YGKKKI@Z",
+          "color_math": "t = alphaPercent / 100.0; outChannel = (uint8)(bgChannel * (1.0 - t) + fgChannel * t)"
+        },
+        {
+          "segment": ".text",
+          "va": "0x467fe7",
+          "name": "CShowDesktopButton::_Paint",
+          "mangled": "?_Paint@CShowDesktopButton@@AAEXPAUHWND__@@PAUHDC__@@@Z",
+          "draw_calls": ["DrawThemeParentBackground", "FillRectARGB", "FillRectWithOutlineARGB", "DrawFocusRect"],
+          "color_math": "Pressed alpha = 0x80 (128); Hover alpha = MulDiv(255, animVal, 1000); finalAlpha = min(255, MulDiv(stateAlpha, colorAlpha, 255)); High Contrast uses GetSysColor(8, 13, 26)"
+        },
+        {
+          "segment": ".text",
+          "va": "0x4afbd5",
+          "name": "CShowDesktopButton::_HandleThemeChanged",
+          "mangled": "?_HandleThemeChanged@CShowDesktopButton@@AAEXXZ",
+          "constants": {
+            "tmt_width_prop_id": 2416,
+            "tmt_height_prop_id": 2417
+          },
+          "api_calls": ["OpenThemeDataForDpi", "GetThemeMetric", "GetThemeMargins"]
+        }
+      ]
+    },
+    "win7_explorerframe": {
+      "path": "/home/dev/.cache/vibebox/rsrc/win7/pe/ExplorerFrame.dll",
+      "module": "ExplorerFrame.dll",
+      "arch": "x86",
+      "imagebase": "0x22900000",
+      "sha256": "e36e027d5411cb76057ffe68471c0656d3ee0f27e957c661b655168d8c9d6a79",
+      "notes": "CCommandModule (Folder Band / Command Bar) resides in shell32.dll on Windows 7, not ExplorerFrame.dll. ExplorerFrame.dll owns CExplorerFrame, CNavBar, CTravelBand, CAddressBand, CBreadcrumbBar, and CSearchControl.",
+      "segments": {
+        ".idata_rx": { "start": "0x22901000", "end": "0x229022f8", "permissions": "rx" },
+        ".text": { "start": "0x229022f8", "end": "0x229fd000", "permissions": "rx" },
+        ".data": { "start": "0x229fd254", "end": "0x229ff000", "permissions": "rw" }
+      },
+      "functions": [
+        {
+          "segment": ".text",
+          "va": "0x2296eb0f",
+          "name": "CTravelBand::_ThemeTravelBand",
+          "mangled": "?_ThemeTravelBand@CTravelBand@@AAEXXZ",
+          "role": "Back/Forward circular pill geometry and toolbar metrics",
+          "constants": {
+            "theme_class": "TOOLBAR",
+            "pill_bg_width_96dpi": 70,
+            "pill_bg_width_hidpi": 87,
+            "pill_bg_width_unthemed": 72,
+            "pill_bg_height_96dpi": 32,
+            "pill_bg_height_hidpi": 38,
+            "back_fwd_button_size_96dpi": [27, 27],
+            "back_fwd_button_size_hidpi": [34, 34],
+            "back_fwd_button_size_unthemed": [25, 32],
+            "tb_padding_themed": [1, 0],
+            "tb_padding_unthemed": [3, 4],
+            "dropdown_button_id": 258,
+            "dropdown_button_width_96dpi": 18,
+            "dropdown_button_width_hidpi": 23,
+            "bg_bitmap_res_96dpi": 280,
+            "bg_bitmap_res_hidpi": 589,
+            "bg_bitmap_res_unthemed": 281,
+            "imagelist_mask_rgb": "0xFF00FF"
+          },
+          "api_calls": ["OpenThemeData", "SendMessageW(TB_SETBUTTONSIZE=0x41F)", "SendMessageW(TB_SETPADDING=0x457)", "SendMessageW(TB_SETBUTTONINFO=0x440)", "ImageList_LoadImageW"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x22914783",
+          "name": "CTravelBand::_DrawTravelBackground",
+          "mangled": "?_DrawTravelBackground@CTravelBand@@AAEXPAUHDC__@@PBUtagRECT@@@Z",
+          "draw_calls": ["ImageList_Draw"],
+          "constants": {
+            "offset_x": 1,
+            "offset_y_themed": 2,
+            "offset_y_unthemed": 3,
+            "ild_flags": "1 (ILD_TRANSPARENT)"
+          }
+        },
+        {
+          "segment": ".text",
+          "va": "0x229146f8",
+          "name": "CTravelBand::_OnCustomDraw",
+          "mangled": "?_OnCustomDraw@CTravelBand@@AAEJPAUtagNMCUSTOMDRAWINFO@@@Z",
+          "constants": {
+            "cdrf_notifyitemdraw": 32,
+            "back_id": "0x100",
+            "forward_id": "0x101",
+            "dropdown_id": "0x102 (258)",
+            "tbcdrf_nobackground_flags": "0x410000 | 0x40000"
+          }
+        },
+        {
+          "segment": ".text",
+          "va": "0x22950aa7",
+          "name": "CTravelBand::GetBandInfo",
+          "mangled": "?GetBandInfo@CTravelBand@@UAGJKKPAUDESKBANDINFO@@@Z",
+          "constants": {
+            "dwModeFlags": 2561
+          },
+          "box_sizing_math": "ptMinSize = ptActual = ptMaxSize = (cachedWidth, cachedHeight)"
+        },
+        {
+          "segment": ".text",
+          "va": "0x2295118c",
+          "name": "CAddressBand::_CalculateBandHeight",
+          "mangled": "?_CalculateBandHeight@CAddressBand@@AAEIXZ",
+          "box_sizing_math": "height = max(_GetFontHeight(SPI_GETICONTITLELOGFONT=0x1F), GetSystemMetrics(SM_CYSMICON=50)) + 2 * GetSystemMetrics(SM_CYFIXEDFRAME=8) + GetThemePartSize(hTheme, NULL, part=1, state=1, TS_MIN).cy",
+          "api_calls": ["SystemParametersInfoW", "CreateFontIndirectW", "GetSystemMetrics", "GetThemePartSize"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x22950eea",
+          "name": "CAddressBand::_ResizeToolbar",
+          "mangled": "?_ResizeToolbar@CAddressBand@@AAEHPBUtagRECT@@@Z",
+          "role": "Address bar Refresh/Stop/Go and Dropdown chevron toolbar sizing (table at 0x22950b3c)",
+          "constants": {
+            "toolbar_table_va": "0x22950b3c",
+            "button_height_px": 21,
+            "refresh_go_button_width_px": 25,
+            "dropdown_chevron_id": "0xCA",
+            "dropdown_chevron_width_px": 19,
+            "tb_horizontal_padding_px": 4,
+            "bitmap_res_themed": 290,
+            "bitmap_res_unthemed": 288
+          },
+          "api_calls": ["SendMessageW(TB_SETBUTTONINFO=0x440)", "SendMessageW(TB_SETPADDING=0x457)", "SendMessageW(TB_SETBUTTONSIZE=0x41F)", "SetWindowPos"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x22951218",
+          "name": "CAddressBand::_ApplyStateBasedChildThemeChanges",
+          "mangled": "?_ApplyStateBasedChildThemeChanges@CAddressBand@@AAEXXZ",
+          "constants": {
+            "theme_subclasses": [
+              "AddressComposited",
+              "GoComposited",
+              "MaxAddressComposited",
+              "InactiveAddressComposited",
+              "MaxInactiveAddressComposited"
+            ]
+          },
+          "api_calls": ["IsCompositionActive", "Comctl32_SetWindowTheme", "SendMessageW(CCM_SETWINDOWTHEME=0x200B)"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x22914976",
+          "name": "CAddressBand::_OnCustomDraw",
+          "mangled": "?_OnCustomDraw@CAddressBand@@AAEJPAUtagNMCUSTOMDRAWINFO@@@Z",
+          "draw_calls": ["DrawTransparentBackground"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x229147e4",
+          "name": "CBreadcrumbBar::_OnCustomDraw",
+          "mangled": "?_OnCustomDraw@CBreadcrumbBar@@AAEJPAUtagNMCUSTOMDRAWINFO@@@Z",
+          "draw_calls": ["DrawThemeParentBackground", "DrawThemeBackground"],
+          "constants": {
+            "chevron_overflow_item_id": 1280,
+            "theme_part_id": 1
+          }
+        },
+        {
+          "segment": ".text",
+          "va": "0x229515e4",
+          "name": "CNavBar::_SetTheme",
+          "mangled": "?_SetTheme@CNavBar@@IAEXXZ",
+          "constants": {
+            "rebar_theme_classes": [
+              "NavbarComposited",
+              "MaxNavbarComposited",
+              "InactiveNavbarComposited",
+              "MaxInactiveNavbarComposited"
+            ]
+          },
+          "api_calls": ["IsCompositionActive", "CNavBar::_UpdateGlass", "SendMessageW(CCM_SETWINDOWTHEME=0x200B)"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x22951958",
+          "name": "CNavBar::_UpdateGlass",
+          "mangled": "?_UpdateGlass@CNavBar@@IAEXXZ",
+          "role": "Extends DWM Aero glass frame down through NavBar height",
+          "constants": {
+            "cxLeftWidth": 0,
+            "cxRightWidth": 0,
+            "cyBottomHeight": 0,
+            "cyTopHeight": "Rect.bottom (NavBar client height)"
+          },
+          "api_calls": ["GetClientRect", "GetAncestor(GA_ROOT=2)", "DwmExtendFrameIntoClientArea"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x22977781",
+          "name": "CExplorerFrame::_SetNonClientAttributes",
+          "mangled": "?_SetNonClientAttributes@CExplorerFrame@@AAEXXZ",
+          "role": "Suppresses standard titlebar caption text and icon so Aero glass hosts NavBar",
+          "constants": {
+            "dwMask": "0x3 (WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON)",
+            "dwAttributes": "0x3 (WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON)"
+          },
+          "api_calls": ["SetWindowThemeNonClientAttributes -> SetWindowThemeAttribute(WTA_NONCLIENT)"]
+        }
+      ]
+    },
+    "win11_explorer": {
+      "path": "/home/dev/.cache/vibebox/rsrc/win11/pe/explorer.exe",
+      "module": "explorer.exe",
+      "arch": "x64",
+      "imagebase": "0x140000000",
+      "sha256": "5ebf42724f7ae6ea208d80ba0623ae4ebe794dff09eb8d49372bb1006c25cdce",
+      "notes": "On Windows 11, explorer.exe delegates the 48px centered XAML taskbar and 6px/16px pill indicators to WindowsUdk::UI::Shell::TaskbarControllerExtension (Taskbar.dll / Taskbar.View.dll, via TrayUI::GetTaskbarController at 0x14005c520 and TrayUI::GetTaskbarHost at 0x1401651f0). explorer.exe directly enforces Win11 DWM rounded corners (DWMWA_WINDOW_CORNER_PREFERENCE=33, DWMWCP_ROUNDSMALL=3 for 4px menus) and retains the Win10-derived GDI/uxtheme fallback (40px/30px) plus exact ARGB progress and HSB color threshold math.",
+      "segments": {
+        ".text": { "start": "0x140001000", "end": "0x1402c3000", "permissions": "rx" },
+        ".rdata": { "start": "0x1402c4000", "end": "0x140365000", "permissions": "r" },
+        ".data": { "start": "0x140365000", "end": "0x14036b000", "permissions": "rw" }
+      },
+      "functions": [
+        {
+          "segment": ".text",
+          "va": "0x140068814",
+          "name": "ImmersiveContextMenuOwnerDrawHelper::EnumMenusLambda",
+          "mangled": "<lambda_7aef544c2ef8fcf7f748a6b9d7ba14cb>::operator()",
+          "role": "Applies Win11 small rounded corners (4px) and theme border color to #32768 context menus",
+          "constants": {
+            "target_class": "#32768",
+            "dwAttribute": "0x21 (33 = DWMWA_WINDOW_CORNER_PREFERENCE)",
+            "pvAttribute": "3 (DWMWCP_ROUNDSMALL = 4px radius; DWMWCP_ROUND = 2 = 8px radius)",
+            "theme_part_id": 10,
+            "theme_prop_id": "3821 (TMT_BORDERCOLORHINT)"
+          },
+          "api_calls": ["GetThemeColor", "DwmSetWindowAttribute"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x14005c520",
+          "name": "TrayUI::GetTaskbarController",
+          "mangled": "?GetTaskbarController@TrayUI@@UEAA?AUTaskbarControllerExtension@Shell@UI@WindowsUdk@winrt@@AEBUTaskbarModel@3456@@Z",
+          "role": "XAML Taskbar extension bridge (hosts 48px centered Win11 taskbar and 6px/16px pill indicators in Taskbar.dll / Taskbar.View.dll)"
+        },
+        {
+          "segment": ".text",
+          "va": "0x1401649e0",
+          "name": "TrayUI::GetMinSize",
+          "mangled": "?GetMinSize@TrayUI@@UEAAXPEAUHMONITOR__@@PEAUtagSIZE@@@Z",
+          "role": "Legacy GDI fallback taskbar minimum size",
+          "constants": {
+            "vertical_min_width_px_96dpi": 62,
+            "legacy_normal_height_px_96dpi": 40,
+            "legacy_small_height_px_96dpi": 30
+          },
+          "box_sizing_math": "cx = ScaleByDPI(62, dpi); cy = ScaleByDPI(smallIcons ? 30 : 40, dpi)",
+          "api_calls": ["TrayDPIHelpers::GetDPIForMonitor", "TrayDPIHelpers::ScaleByDPI"]
+        },
+        {
+          "segment": ".text",
+          "va": "0x1401961f8",
+          "name": "GetMinimumTrayButtonSize",
+          "mangled": "?GetMinimumTrayButtonSize@@YA?AUtagSIZE@@PEAUITrayComponentHost@@PEAUHWND__@@@Z",
+          "constants": {
+            "normal_width_px_96dpi": 48,
+            "tablet_width_px_96dpi": 56,
+            "normal_height_px_96dpi": 40,
+            "small_width_px_96dpi": 36,
+            "small_height_px_96dpi": 30
+          },
+          "box_sizing_math": "smallIcons ? (36, 30) : (tabletMode ? (56, 40) : (48, 40)), scaled via TrayDPIHelpers::ScaleByDPI"
+        },
+        {
+          "segment": ".text",
+          "va": "0x14017a4e4",
+          "name": "CTraySearchControl::_GetDefaultSize",
+          "mangled": "?_GetDefaultSize@CTraySearchControl@@AEAA?AUtagSIZE@@XZ",
+          "constants": {
+            "wide_width_px_96dpi": 344,
+            "narrow_width_px_96dpi": 320,
+            "height_px_96dpi": 40
+          },
+          "box_sizing_math": "cx = ScaleByDPI(isWide ? 344 : 320, dpi); cy = ScaleByDPI(40, dpi)"
+        },
+        {
+          "segment": ".text",
+          "va": "0x140207cf0",
+          "name": "CTaskBtnGroup::_ComputeRenderPropsBar",
+          "mangled": "?_ComputeRenderPropsBar@CTaskBtnGroup@@AEAAXAEAUBUTTONRENDERINFO@@@Z",
+          "constants": {
+            "normal_underline_thickness_px_96dpi": 2,
+            "high_contrast_underline_thickness_px_96dpi": 4,
+            "inactive_horizontal_inset_px_96dpi": 4
+          },
+          "box_sizing_math": "barThickness = ScaleByDPI(isHighContrast ? 4 : 2, dpi); inactive inset = ScaleByDPI(4, dpi)"
+        },
+        {
+          "segment": ".text",
+          "va": "0x140094e7a",
+          "name": "CTaskBtnGroup::_DrawBar",
+          "mangled": "?_DrawBar@CTaskBtnGroup@@AEAAXPEAUHDC__@@AEBUBUTTONRENDERINFO@@AEBUBUTTONRENDERINFOSTATES@@@Z",
+          "draw_calls": ["BlendRectARGB", "FillRectWithOutlineARGB", "FillRectARGB"],
+          "constants": {
+            "progress_normal_argb": "0xFF39E64D",
+            "progress_paused_argb": "0xFF00F0FF",
+            "progress_error_argb": "0xFF0000FF",
+            "hsb_sat_threshold_light": 255,
+            "hsb_sat_threshold_dark": 179,
+            "hsb_lum_threshold_accent": 89,
+            "hsb_lum_threshold_default": 140
+          },
+          "color_math": "ApplyColorHSBThreshold(CImmersiveColor::GetColor(2 - isLight), isLight ? 255 : 179, colorTheme==3 ? 89 : 140)"
+        },
+        {
+          "segment": ".text",
+          "va": "0x140195148",
+          "name": "ApplyColorHSBThreshold",
+          "mangled": "?ApplyColorHSBThreshold@@YAKKHH@Z",
+          "color_math": "Converts RGB/255.0 to HSB via CColorizationColor::ConvertRGBtoHSB; B' = max(a2/255.0, B); S' = min(a3/255.0, S); converts back to 0xFFBBGGRR"
+        },
+        {
+          "segment": ".text",
+          "va": "0x1400d7390",
+          "name": "ClockButton::ClockButtonImage::DrawTextW",
+          "mangled": "?DrawTextW@ClockButtonImage@ClockButton@@AEAAXPEAUHDC__@@PEBGHHHHH@Z",
+          "draw_calls": ["DrawThemeTextEx"],
+          "font_aliasing": {
+            "dttopts_dwSize": 72,
+            "dttopts_dwFlags": "0x2000 (DTT_COMPOSITED)",
+            "iPartId": 5,
+            "dwTextFlags": 0
+          }
+        },
+        {
+          "segment": ".text",
+          "va": "0x140200f08",
+          "name": "CTaskListThumbnailWnd::_HandleCreate",
+          "mangled": "?_HandleCreate@CTaskListThumbnailWnd@@AEAA_JXZ",
+          "draw_calls": ["BufferedPaintInit", "SetLayeredWindowAttributes", "SetWindowCompositionAttribute", "DwmSetWindowAttribute"],
+          "constants": {
+            "wca_attribute": 15,
+            "dwm_attribute": "0xC (12 = DWMWA_EXCLUDED_FROM_PEEK)"
+          }
+        }
+      ]
+    }
+  }
+}

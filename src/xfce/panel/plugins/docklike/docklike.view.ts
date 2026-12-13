@@ -7,7 +7,7 @@
 // GtkOverlay is not in vgtk: the window_count label is placed over the
 // image by absolute positioning, with pointer events passed through as
 // gtk_overlay_set_overlay_pass_through does.
-import { GtkBox, GtkButton, GtkCheckMenuItem, GtkDialog, GtkFileChooserDialog, GtkGrid, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkSeparator, GtkWindow } from '../../../../vgtk/index.ts';
+import { GtkBox, GtkButton, GtkCheckMenuItem, GtkCssProvider, GtkDialog, GtkFileChooserDialog, GtkGrid, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkSeparator, GtkWindow, GTK_STYLE_PROVIDER_PRIORITY_USER, gtkStyleContextAddProviderForScreen, gtkStyleContextRemoveProviderForScreen } from '../../../../vgtk/index.ts';
 import type { MonitorInfo } from '../../../../vgtk/display.ts';
 import type { GuestFileEntry } from '../../../../vgtk/platform/choosers.ts';
 import type { DockGroupState, DockMenuItemState, DockSettingName, DockState } from './docklike.ts';
@@ -758,9 +758,25 @@ export class DocklikeView extends GtkBox {
 		this.update(state);
 	}
 
+	private userCssProvider?: GtkCssProvider;
+	private lastThemeFile: string | null = null;
+
 	// DEFAULT_THEME applies when there is no readable gtk.css
 	defaultTheme(): boolean {
 		return this.state.themeFile === null;
+	}
+
+	private syncUserCssProvider(themeFile: string | null): void {
+		if (themeFile === this.lastThemeFile) return;
+		this.lastThemeFile = themeFile;
+		const doc = this.element.ownerDocument;
+		if (themeFile !== null) {
+			if (!this.userCssProvider) this.userCssProvider = new GtkCssProvider();
+			this.userCssProvider.loadFromData(themeFile);
+			gtkStyleContextAddProviderForScreen(this.userCssProvider, GTK_STYLE_PROVIDER_PRIORITY_USER, doc);
+		} else if (this.userCssProvider) {
+			gtkStyleContextRemoveProviderForScreen(this.userCssProvider, doc);
+		}
 	}
 
 	// the GtkMenu's normal "color" of indicatorColorFromTheme; vgtk menus
@@ -771,6 +787,7 @@ export class DocklikeView extends GtkBox {
 
 	update(state: DockState): boolean {
 		this.state = state;
+		this.syncUserCssProvider(state.themeFile);
 		let layoutChanged = false;
 		if (this.lastOrientation !== state.orientation) {
 			this.lastOrientation = state.orientation;
@@ -822,6 +839,10 @@ export class DocklikeView extends GtkBox {
 	// gtk_drag_begin_with_coordinates of a Ctrl+press: the drag follows the
 	// pointer until release, and Ctrl held over a button cancels it
 	beginDrag(source: DockGroupView, event: PointerEvent): void {
+		if (this.userCssProvider) {
+			gtkStyleContextRemoveProviderForScreen(this.userCssProvider, this.element.ownerDocument);
+			this.userCssProvider = undefined;
+		}
 		this.endDrag();
 		// onDragBegin: the group icon at GTK_ICON_SIZE_DND (32)
 		const icon = document.createElement('img');
@@ -842,7 +863,11 @@ export class DocklikeView extends GtkBox {
 			}
 			if (target && e.ctrlKey) {
 				cleanup();
-				this.endDrag();
+				if (this.userCssProvider) {
+			gtkStyleContextRemoveProviderForScreen(this.userCssProvider, this.element.ownerDocument);
+			this.userCssProvider = undefined;
+		}
+		this.endDrag();
 			}
 		};
 		const up = (e: PointerEvent) => {
@@ -891,6 +916,9 @@ export class DocklikeView extends GtkBox {
 			dialog.destroy();
 		});
 		this.host.presentDialog(dialog);
+		for (const folder of this.state.launcherShortcuts ?? []) {
+			dialog.addShortcutFolder(folder);
+		}
 		dialog.requestFolder(this.state.launcherFolder);
 	}
 
@@ -939,6 +967,10 @@ export class DocklikeView extends GtkBox {
 		this.dirtyDraw.clear();
 		document.removeEventListener('pointermove', this.trackPointer, true);
 		this.element.ownerDocument.removeEventListener('vgtk:theme-changed', this.onThemeChanged);
+		if (this.userCssProvider) {
+			gtkStyleContextRemoveProviderForScreen(this.userCssProvider, this.element.ownerDocument);
+			this.userCssProvider = undefined;
+		}
 		this.endDrag();
 		this.settingsDialog?.destroy();
 		this.chooser?.destroy();

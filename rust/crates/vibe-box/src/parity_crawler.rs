@@ -1195,12 +1195,17 @@ impl ParityCrawler {
         right_click(&mut eng, click_x, click_y);
         let menu_opened = eng.has_popup_menu();
 
-        // Desktop context menu has 7 normal items (24px) + 2 separators (9px) + 8px padding = 194px.
-        // Clamped X is min(click_x, w - 196 - 4). Last item is Display Settings / Personalize / Properties.
-        let menu_x = click_x.min(w as i32 - 196 - 4).max(4);
-        let menu_h = 8 + 7 * 24 + 2 * 9;
-        let last_item_y = click_y + menu_h - 16;
-        click(&mut eng, menu_x + 40, last_item_y);
+        // Click Properties / Personalize / Display settings using the live popup rect.
+        // On Win 11, Personalize sits above Open in Terminal + Show more options (pr.bottom() - 80).
+        let (click_item_x, last_item_y) = if let Some(pr) = eng.popup_menu_rect() {
+            let y_off = if edition == DesktopEdition::Win11 { 80 } else { 14 };
+            (pr.x + 40, pr.bottom() - y_off)
+        } else {
+            let menu_x = click_x.min(w as i32 - 208 - 4).max(4);
+            let menu_h = 8 + 7 * 24 + 2 * 9;
+            (menu_x + 40, click_y + menu_h - 16)
+        };
+        click(&mut eng, click_item_x, last_item_y);
 
         let wins_after = eng.open_window_count();
         let (after, aw, ah) = render_rgba(&mut eng);
@@ -3318,7 +3323,10 @@ fn expected_start_menu_rect(edition: DesktopEdition, w: u32, h: u32) -> DwmRect 
             let mh = 446.min(work_h - 16);
             DwmRect::new((w as i32 - mw) / 2, work_h - mh - 10, mw, mh)
         }
-        DesktopEdition::Win10 | DesktopEdition::Win81 => {
+        DesktopEdition::Win81 => {
+            DwmRect::new(0, 0, w as i32, work_h)
+        }
+        DesktopEdition::Win10 => {
             let mw = 636.min(w as i32 - 16);
             let mh = 468.min(work_h - 8);
             DwmRect::new(0, work_h - mh, mw, mh)
@@ -3488,7 +3496,8 @@ fn expected_explorer_content_rect(edition: DesktopEdition, client: DwmRect) -> (
             )
         }
         DesktopEdition::Win7 | DesktopEdition::WinVista => {
-            let body_top = client.y + 36 + 30;
+            // Aero glass nav bar sits in the extended titlebar (nav_bottom = client.y + 6) + 30px command bar.
+            let body_top = client.y + 6 + 30;
             let body_h = (client.bottom() - 52 - body_top).max(40);
             let nav_w = 190;
             (
@@ -3613,7 +3622,7 @@ fn expected_first_pinned_rect(
             let x = start.x + start.w + 6 + 136 + 6 + 40 + 4;
             Some(DwmRect::new(x, ty + 4, 40, 40))
         }
-        DesktopEdition::Win10 => Some(DwmRect::new(48 + 232 + 44 + 4, ty, 44, th)),
+        DesktopEdition::Win10 => Some(DwmRect::new(48 + 240 + 48, ty, 48, th)),
         DesktopEdition::Win81 => Some(DwmRect::new(52, ty, 44, th)),
         DesktopEdition::Win7 | DesktopEdition::WinVista => {
             let bar = DwmRect::new(0, ty, w as i32, th);
@@ -3641,8 +3650,8 @@ fn expected_notepad_taskbar_rect(
             DwmRect::new(x, ty + 4, 40, 40)
         }
         DesktopEdition::Win10 => {
-            // Notepad is pinned at index 1.
-            DwmRect::new(48 + 232 + 44 + 4 + 44, ty, 44, th)
+            // Notepad is pinned at index 1 (48x40 slots starting at x=336).
+            DwmRect::new(48 + 240 + 48 + 48, ty, 48, th)
         }
         DesktopEdition::Win81 => {
             // Notepad is pinned at index 1.

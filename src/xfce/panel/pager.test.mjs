@@ -22,6 +22,7 @@ test('Broadway dummy single workspace uses its upstream name without mutating th
 	assert.deepEqual(broadwayWorkspaceNames(original),[{id:0,name:'Workspace 0'}]);
 	assert.equal(original[0].name,'Workspace 1');
 	assert.deepEqual(broadwayWorkspaceNames([{id:0,name:''}]),[{id:0,name:'Workspace 0'}]);
+	assert.deepEqual(broadwayWorkspaceNames([{id:0,name:'   '}]),[{id:0,name:'Workspace 0'}]);
 	assert.deepEqual(broadwayWorkspaceNames([{id:0,name:'Development'}]),[{id:0,name:'Development'}]);
 	const multiple=[{id:0,name:'Workspace 1'},{id:1,name:'Workspace 2'}];
 	assert.deepEqual(broadwayWorkspaceNames(multiple),multiple);

@@ -11,6 +11,7 @@ interface CursorBitmap {
 	height: number;
 	hotX: number;
 	hotY: number;
+	name?: string;
 }
 
 interface CursorEntry {
@@ -35,6 +36,79 @@ const SHADOW_ERAS = new Set(['win2k', 'xp', 'win7', 'win81', 'win10', 'win11']);
 export function eraUsesCursorShadow(era: string | null): boolean {
 	if (!era) return false;
 	return SHADOW_ERAS.has(era.trim().toLowerCase());
+}
+
+// Real Windows XOR-inverts ibeam and cross over black CMD windows; CSS url() cannot XOR-invert,
+// so composite a crisp 1px white outer halo (#FFFFFF, alpha 220/255) around opaque dark pixels.
+export function cursorNeedsWhiteHalo(name: string | null | undefined): boolean {
+	if (!name) return false;
+	const n = name.trim().toLowerCase();
+	return n === 'ibeam' || n === 'cross';
+}
+
+export function applyWhiteCursorHalo(
+	rgba: Uint8ClampedArray | Uint8Array,
+	width: number,
+	height: number
+): Uint8ClampedArray<ArrayBuffer> {
+	const pixelCount = width * height;
+	const out = new Uint8ClampedArray(rgba);
+	if (width <= 0 || height <= 0 || rgba.length !== pixelCount * 4) return out;
+
+	const darkMask = new Uint8Array(pixelCount);
+	for (let i = 0; i < pixelCount; i++) {
+		const off = i * 4;
+		if (rgba[off + 3] >= 128 && rgba[off] < 96 && rgba[off + 1] < 96 && rgba[off + 2] < 96) {
+			darkMask[i] = 1;
+		}
+	}
+
+	const HALO_ALPHA = 220;
+	const haF = HALO_ALPHA / 255;
+
+	for (let y = 0; y < height; y++) {
+		const y0 = y > 0 ? y - 1 : 0;
+		const y1 = y + 1 < height ? y + 1 : height - 1;
+		for (let x = 0; x < width; x++) {
+			const idx = y * width + x;
+			const off = idx * 4;
+			const fa = rgba[off + 3];
+			if (fa === 255) continue;
+
+			const x0 = x > 0 ? x - 1 : 0;
+			const x1 = x + 1 < width ? x + 1 : width - 1;
+			let nearDark = false;
+			for (let ny = y0; ny <= y1 && !nearDark; ny++) {
+				const row = ny * width;
+				for (let nx = x0; nx <= x1; nx++) {
+					if (darkMask[row + nx]) {
+						nearDark = true;
+						break;
+					}
+				}
+			}
+			if (!nearDark) continue;
+
+			if (fa === 0) {
+				out[off] = 255;
+				out[off + 1] = 255;
+				out[off + 2] = 255;
+				out[off + 3] = HALO_ALPHA;
+			} else {
+				const faF = fa / 255;
+				const backW = haF * (1 - faF);
+				const outA = Math.min(1, Math.max(0, faF + backW));
+				if (outA > 0) {
+					out[off] = Math.round((rgba[off] * faF + 255 * backW) / outA);
+					out[off + 1] = Math.round((rgba[off + 1] * faF + 255 * backW) / outA);
+					out[off + 2] = Math.round((rgba[off + 2] * faF + 255 * backW) / outA);
+					out[off + 3] = Math.round(outA * 255);
+				}
+			}
+		}
+	}
+
+	return out;
 }
 
 export function hasBakedCursorShadow(rgba: Uint8ClampedArray | Uint8Array): boolean {
@@ -161,7 +235,9 @@ export class RustCursor {
 			if (seq !== this.seq) return;
 			const e = entries?.[name];
 			this.known = Boolean(e);
-			this.current = e ? { url: `/vibedos-boot/cursors-${set}/${e.file ?? `${name}.png`}`, width: e.width, height: e.height, hotX: e.hotX, hotY: e.hotY } : null;
+			this.current = e
+				? { url: `/vibedos-boot/cursors-${set}/${e.file ?? `${name}.png`}`, width: e.width, height: e.height, hotX: e.hotX, hotY: e.hotY, name }
+				: null;
 			this.apply();
 		});
 	}
@@ -238,9 +314,11 @@ export class RustCursor {
 		const h = Math.max(1, Math.min(CSS_CURSOR_MAX, Math.round(bmp.height * effScale)));
 		const hx = Math.max(0, Math.min(w - 1, Math.round(bmp.hotX * effScale)));
 		const hy = Math.max(0, Math.min(h - 1, Math.round(bmp.hotY * effScale)));
+		const wantsHalo = cursorNeedsWhiteHalo(bmp.name);
 		const wantsShadow = eraUsesCursorShadow(this.era);
+		const haloKey = wantsHalo ? 'halo' : '';
 		const shadowKey = wantsShadow ? (this.era ?? '') : '';
-		const key = `${w}x${h}|${hx},${hy}|${shadowKey}|${bmp.url}`;
+		const key = `${w}x${h}|${hx},${hy}|${haloKey}|${shadowKey}|${bmp.url}`;
 		const hit = this.css.get(key);
 		if (hit !== undefined) {
 			this.setElementCursor(el, hit ?? 'default');
@@ -248,7 +326,7 @@ export class RustCursor {
 		}
 		// Fast synchronous path for 1:1 data URL bitmaps (e.g. Win16 decoded cursors) so cursor
 		// switches never flicker waiting on an async Image decode.
-		if (w === bmp.width && h === bmp.height && bmp.url.startsWith('data:')) {
+		if (!wantsHalo && w === bmp.width && h === bmp.height && bmp.url.startsWith('data:')) {
 			const value = `url("${bmp.url}") ${hx} ${hy}, default`;
 			if (this.css.size > 64) this.css.clear();
 			this.css.set(key, value);
@@ -259,6 +337,26 @@ export class RustCursor {
 		const appliedScale = this.scale;
 		const img = new Image();
 		img.onload = () => {
+			let source: CanvasImageSource = img;
+			if (wantsHalo) {
+				const nw = Math.max(1, bmp.width);
+				const nh = Math.max(1, bmp.height);
+				const hc = document.createElement('canvas');
+				hc.width = nw;
+				hc.height = nh;
+				const hcx = hc.getContext('2d');
+				if (hcx) {
+					hcx.drawImage(img, 0, 0, nw, nh);
+					try {
+						const imgData = hcx.getImageData(0, 0, nw, nh);
+						const haloed = applyWhiteCursorHalo(imgData.data, nw, nh);
+						hcx.putImageData(new ImageData(haloed, nw, nh), 0, 0);
+						source = hc;
+					} catch {
+						// Ignore pixel read errors and fall back to the original image.
+					}
+				}
+			}
 			const c = document.createElement('canvas');
 			c.width = w;
 			c.height = h;
@@ -271,7 +369,7 @@ export class RustCursor {
 				if (effScale < 1 && 'imageSmoothingQuality' in cx) {
 					cx.imageSmoothingQuality = 'high';
 				}
-				cx.drawImage(img, 0, 0, w, h);
+				cx.drawImage(source, 0, 0, w, h);
 				if (wantsShadow) {
 					let alreadyShadowed = false;
 					try {
@@ -287,7 +385,7 @@ export class RustCursor {
 						cx.shadowOffsetX = 2 * effScale;
 						cx.shadowOffsetY = 3 * effScale;
 						cx.shadowBlur = 2 * effScale;
-						cx.drawImage(img, 0, 0, w, h);
+						cx.drawImage(source, 0, 0, w, h);
 						cx.restore();
 					}
 				}

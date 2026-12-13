@@ -1155,14 +1155,18 @@ export class XfdesktopIconView extends GObject {
 				const icon = this.model.get(iter, this.pixbufColumn) as string | null;
 				if (icon !== null && icon !== '') {
 					const scaleFactor = this.backend.getScaleFactor();
-					const isFile = this.model.row(iter)?.imageIsFile === true;
+					const row = this.model.row(iter);
+					const isFile = row?.imageIsFile === true;
+					const symbolic = Boolean((row as { symbolic?: boolean } | undefined)?.symbolic || icon.includes('-symbolic'));
 					let pix: { width: number; height: number } | null = null;
+					let stage1: { width: number; height: number } | undefined;
 					if (isFile) {
 						const loaded = this.backend.loadIcon(icon, Math.trunc(this.iconWidth), scaleFactor, true);
 						if (loaded !== null) {
 							pix = { ...loaded };
 							if (pix.height > this.iconSize * scaleFactor) {
 								if (pix.height < pix.width) {
+									stage1 = { width: loaded.width, height: loaded.height };
 									pix = xfceGdkPixbufScaleDown(pix, true, this.iconWidth * scaleFactor, this.iconSize * scaleFactor);
 								} else {
 									pix = null;
@@ -1182,6 +1186,8 @@ export class XfdesktopIconView extends GObject {
 						surface = {
 							url: icon, width: pix.width / scaleFactor, height: pix.height / scaleFactor, deviceScale: scaleFactor,
 							opacity, effects: { insensitive: false, selected: false, prelit: false },
+							...(stage1 ? { stage1 } : {}),
+							...(symbolic ? { symbolic: true } : {}),
 						};
 					}
 				}

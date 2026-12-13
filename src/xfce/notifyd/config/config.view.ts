@@ -95,22 +95,24 @@ export function createConfigView(context: ViewContext): ViewProgram {
 		return bind(path, new gtk.GtkCheckButton({ ...visible, name, label: text, 'use-underline': text.includes('_') }), 'active');
 	}
 	function combo(path: ConfigProperty, name: string, choices: readonly (readonly [string, string])[]) {
-		const widget = new gtk.GtkComboBoxText({ ...visible, name });
+		const widget = new gtk.GtkComboBoxText({ ...visible, name, hexpand: true, valign: 'center' });
+		widget.element.style.minWidth = '0';
 		for (const [id, text] of choices) widget.append(id, text);
 		return bind(path, widget, 'active-id');
 	}
 	function spin(path: ConfigProperty, name: string, lower: number, upper: number, value: number) {
 		const adj = new gtk.GtkAdjustment({ lower, upper, value, 'step-increment': 1, 'page-increment': 10 });
-		return bind(path, new gtk.GtkSpinButton({ ...visible, name, numeric: true, adjustment: adj }), 'value');
+		return bind(path, new gtk.GtkSpinButton({ ...visible, name, numeric: true, valign: 'center', adjustment: adj }), 'value');
 	}
 	function attach(g: gtk.GtkGrid, row: number, text: string, widget: gtk.GtkWidget, props: gtk.WidgetProperties = {}) {
-		const l = label(text, { 'margin-start': 12, 'use-underline': text.includes('_'), ...props });
+		const l = label(text, { 'margin-start': 12, valign: 'center', 'use-underline': text.includes('_'), ...props });
 		g.attach(l, 0, row); g.attach(widget, 1, row);
 		return l;
 	}
 
 	const general = grid({ name: 'general', 'column-homogeneous': true });
 	general.element.style.alignContent = 'start';
+	general.element.style.gridTemplateColumns = 'repeat(2, minmax(0, 1fr))';
 	general.attach(markup('<b>Behavior</b>'), 0, 0);
 	attach(general, 1, 'When displaying notifications, show', combo('/notification-display-fields', 'display_fields', [
 		['full', 'icon, summary, and body'], ['icon-summary', 'icon and summary'], ['icon-appname', 'icon and application name'],
@@ -132,22 +134,23 @@ export function createConfigView(context: ViewContext): ViewProgram {
 
 	const appearance = grid({ name: 'appearance', 'column-homogeneous': true });
 	appearance.element.style.alignContent = 'start';
+	appearance.element.style.gridTemplateColumns = 'repeat(2, minmax(0, 1fr))';
 	const themes = combo('/theme', 'theme_combo', []);
 	attach(appearance, 0, '_Theme', themes);
 	attach(appearance, 1, 'Default _position', combo('/notify-location', 'position_combo', [
 		['top-left', 'Top left'], ['bottom-left', 'Bottom left'], ['top-right', 'Top right'], ['bottom-right', 'Bottom right'], ['top-center', 'Top center'], ['bottom-center', 'Bottom center'],
 	]));
 	const minEnabled = check('/min-width-enabled', '_Minimum notification width');
-	minEnabled.setProperty('margin-start', 12); appearance.attach(minEnabled, 0, 2);
+	minEnabled.setProperty('margin-start', 12); minEnabled.setProperty('valign', 'center'); appearance.attach(minEnabled, 0, 2);
 	const min = spin('/min-width', 'min_width', 1, 1000, 150);
 	const minBox = box('horizontal', 6); minBox.packEnd(min, false, false); appearance.attach(minBox, 1, 2);
-	const opacity = bind('/initial-opacity', new gtk.GtkScale({ ...visible, name: 'opacity_slider', min: 0, max: 1, step: 0.01, value: 0.9, digits: 2, 'value-pos': 'right' }), 'value');
+	const opacity = bind('/initial-opacity', new gtk.GtkScale({ ...visible, name: 'opacity_slider', min: 0, max: 1, step: 0.01, value: 0.9, digits: 2, 'value-pos': 'right', valign: 'center' }), 'value');
 	opacity.connect('format-value', (_, value) => Math.trunc(Number(value) * 100) + '%'); opacity.refreshValue();
 	attach(appearance, 3, '_Opacity', opacity);
-	const expires = check('/expire-timeout-enabled', '_Disappear after'); expires.setProperty('margin-start', 12);
+	const expires = check('/expire-timeout-enabled', '_Disappear after'); expires.setProperty('margin-start', 12); expires.setProperty('valign', 'center');
 	appearance.attach(expires, 0, 4);
 	const duration = spin('/expire-timeout', 'expire_timeout_sbtn', 1, 480, 10);
-	const durationBox = box('horizontal', 6); durationBox.packEnd(label('seconds')); durationBox.packEnd(duration, false, false); appearance.attach(durationBox, 1, 4);
+	const durationBox = box('horizontal', 6); durationBox.packEnd(label('seconds', { valign: 'center' })); durationBox.packEnd(duration, false, false); appearance.attach(durationBox, 1, 4);
 	attach(appearance, 5, 'Honor app-requested "Disappear after" time', toggle('/expire-timeout-allow-override'), {
 		'use-underline': true,
 		wrap: true,
@@ -158,7 +161,9 @@ export function createConfigView(context: ViewContext): ViewProgram {
 		'tooltip-text': 'Show the notification summary and body when the notification is a percent value, such as audio volume or screen brightness',
 	});
 	const date = combo('/date-time-format', 'datetime_format', [['locale-default', 'Locale default'], ['relative-times', 'Relative times'], ['iso8601', 'ISO8601'], ['custom', 'Custom']]);
-	const custom = bind('/date-time-custom-format', new gtk.GtkEntry({ ...visible, name: 'custom_datetime_format' }), 'text');
+	date.setProperty('hexpand', false);
+	const custom = bind('/date-time-custom-format', new gtk.GtkEntry({ ...visible, name: 'custom_datetime_format', valign: 'center' }), 'text');
+	custom.element.style.minWidth = '0';
 	const dateBox = box('horizontal', 6); dateBox.packStart(date); dateBox.packStart(custom, true, true);
 	attach(appearance, 7, 'Date/time _format', dateBox, { 'mnemonic-widget': date });
 	const preview = new gtk.GtkButton({ ...visible, name: 'preview_button', label: 'Show _Preview', 'use-underline': true, 'margin-top': 6 });
@@ -176,17 +181,18 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	const log = grid({ name: 'log' });
 	log.element.style.gridTemplateColumns = 'auto minmax(0, 1fr) auto';
 	log.element.style.gridTemplateRows = 'auto auto auto minmax(0, 1fr)';
-	const logLevelLabel = label('Log notifications');
+	const logLevelLabel = label('Log notifications', { valign: 'center' });
 	log.attach(logLevelLabel, 0, 0);
 	const level = combo('/log-level', 'log_level', [['not-fully-shown', 'only during "Do not disturb", or when notification bodies are not shown'], ['always', 'always']]);
 	level.setProperty('hexpand', true);
 	log.attach(level, 1, 0); log.attach(toggle('/notification-log', 'log_switch'), 2, 0);
-	const appsLabel = label('Log applications');
+	const appsLabel = label('Log applications', { valign: 'center' });
 	log.attach(appsLabel, 0, 1);
 	const logApps = combo('/log-level-apps', 'log_level_apps', [['all', 'all'], ['except-blocked', 'all except blocked'], ['only-blocked', 'only blocked']]);
 	logApps.setProperty('hexpand', true);
 	log.attach(logApps, 1, 1);
 	const sizeEnabled = check('/log-max-size-enabled', 'Log size limit');
+	sizeEnabled.setProperty('valign', 'center');
 	const limit = spin('/log-max-size', 'log_max_size', 1, 100000, 1000);
 	for (const widget of [sizeEnabled, limit]) widget.setProperty('tooltip-text', 'The maximum number of entries to be retained in the log.');
 	limit.setProperty('halign', 'end');

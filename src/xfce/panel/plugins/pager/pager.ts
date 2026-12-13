@@ -43,7 +43,7 @@ export interface PagerRowsWrite { id: number; rows: number }
 // support; project the default single Broadway workspace name at this seam.
 export function broadwayWorkspaceNames(workspaces:WorkspaceInfo[]):WorkspaceInfo[] {
 	const workspace=workspaces[0];
-	if(workspaces.length===1&&workspace.id===0&&(!workspace.name||workspace.name==='Workspace 1'))
+	if(workspaces.length===1&&workspace.id===0&&(!workspace.name?.trim()||workspace.name==='Workspace 1'))
 		return [{...workspace,name:'Workspace 0'}];
 	return workspaces;
 }

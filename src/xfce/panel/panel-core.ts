@@ -30,6 +30,8 @@ export interface PanelCoreWorker {
 	showDialog(kind: 'preferences' | 'items', panelId: number): void;
 	// panel_dbus_service_exit_panel's gtk_main_quit, with the restart flag
 	quit(restart: boolean): void;
+	// xfce_session_client_get () when connected
+	sessionClient?(): { requestShutdown(): Promise<void> } | null;
 }
 
 type DialogRequest = CoreDialogRequest extends infer R ? R extends { request: number } ? Omit<R, 'request'> : never : never;
@@ -124,6 +126,7 @@ export class PanelCore {
 			beginPluginMove: (windowId, uniqueId, iconName) => this.ctx.send('panel-plugin-move', { id: windowId, plugin: uniqueId, icon: iconName }),
 			exitPanel: restart => { void PanelDBusService.exitPanel(restart, { quit: () => this.worker.quit(restart) }); },
 			spawnCommandLine: async command => { await services.launcher.spawn(shellParseArgv(command)); },
+			sessionClient: () => this.worker.sessionClient?.() ?? null,
 			spawnCommandLineSync: async command => {
 				const result = await services.launcher.spawnCapture(shellParseArgv(command));
 				// a wait status of 127 << 8 is the shell's "command not found"

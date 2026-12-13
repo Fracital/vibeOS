@@ -29,6 +29,8 @@ export interface PanelOptions {
 	socketId: number;
 	arguments: string[];
 	help: 'main' | 'all' | 'gtk' | 'sm-client' | null;
+	smClientId: string | null;
+	smClientDisable: boolean;
 }
 
 // option_entries[]: long name, short name, argument kind, description, argument description
@@ -65,6 +67,7 @@ export function parsePanelOptions(argv: readonly string[]): PanelOptions {
 	const options: PanelOptions = {
 		preferences: -1, addItems: -1, save: false, add: null, restart: false, quit: false, version: false,
 		disableWmCheck: false, pluginEvent: null, socketId: 0, arguments: [], help: null,
+		smClientId: null, smClientDisable: false,
 	};
 	const set = (entry: OptionEntry, value: string | null, name: string) => {
 		switch (entry.long) {
@@ -84,6 +87,8 @@ export function parsePanelOptions(argv: readonly string[]): PanelOptions {
 				options.socketId = n;
 				break;
 			}
+			case 'sm-client-id': options.smClientId = value; break;
+			case 'sm-client-disable': options.smClientDisable = true; break;
 		}
 	};
 	for (let i = 1; i < argv.length; i++) {
@@ -202,6 +207,7 @@ async function runPopupApplicationsMenu(invocation: PanelCliInvocation, getBus: 
 		await print(panelVersion({
 			preferences: -1, addItems: -1, save: false, add: null, restart: false, quit: false, version: true,
 			disableWmCheck: false, pluginEvent: null, socketId: 0, arguments: [prog], help: null,
+			smClientId: null, smClientDisable: false,
 		}));
 		return 0;
 	}

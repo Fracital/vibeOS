@@ -160,6 +160,10 @@ export interface IconSurface {
 	/** xfce_gdk_pixbuf_lucent percentage over 100, or 1. */
 	opacity: number;
 	effects: { insensitive: boolean; selected: boolean; prelit: boolean };
+	/** Intermediate stage-1 thumbnail dimensions (physical px) for two-stage scaling. */
+	stage1?: { width: number; height: number };
+	/** Whether the icon is a GTK symbolic icon requiring foreground tint compositing. */
+	symbolic?: boolean;
 }
 
 /** GtkCellRendererPixbuf with a surface, the subset the icon view uses. */

@@ -34,8 +34,38 @@ export async function fetchIconRaster(url: string): Promise<Pixbuf> {
 	return decodeIconRaster(new Uint8Array(await response.arrayBuffer()));
 }
 
-export function pixbufSurface(source: Pixbuf, width: number, height: number, opacity: number): Uint32Array {
-	const scaled = scalePixbuf(source, width, height, 'bilinear');
+/**
+ * Two-stage thumbnail scaling matching xfdesktop_icon_view_get_surface_for_item:
+ * stage 1 scales the decoded file to (iconWidth * scaleFactor) preserving aspect ratio,
+ * and stage 2 scales down via xfce_gdk_pixbuf_scale_down to the final physical size.
+ */
+export function scalePixbufTwoStage(
+	source: Pixbuf,
+	width: number,
+	height: number,
+	stage1?: { width: number; height: number },
+): Pixbuf {
+	if (
+		stage1 &&
+		stage1.width > 0 &&
+		stage1.height > 0 &&
+		(stage1.width !== width || stage1.height !== height) &&
+		(stage1.width !== source.width || stage1.height !== source.height)
+	) {
+		const mid = scalePixbuf(source, stage1.width, stage1.height, 'bilinear');
+		return scalePixbuf(mid, width, height, 'bilinear');
+	}
+	return scalePixbuf(source, width, height, 'bilinear');
+}
+
+export function pixbufSurface(
+	source: Pixbuf,
+	width: number,
+	height: number,
+	opacity: number,
+	stage1?: { width: number; height: number },
+): Uint32Array {
+	const scaled = scalePixbufTwoStage(source, width, height, stage1);
 	const dest = new Uint32Array(width * height);
 	const percent = Math.round(opacity * 100);
 	for (let i = 0; i < dest.length; i++) {
@@ -44,6 +74,16 @@ export function pixbufSurface(source: Pixbuf, width: number, height: number, opa
 		dest[i] = ((alpha << 24) | (mulUn8(d[offset], alpha) << 16) | (mulUn8(d[offset + 1], alpha) << 8) | mulUn8(d[offset + 2], alpha)) >>> 0;
 	}
 	return dest;
+}
+
+/**
+ * GTK3 symbolic icon foreground compositing (gtk_icon_info_load_symbolic_for_context):
+ * tints monochrome symbolic alpha silhouettes with the theme foreground RGBA
+ * using CAIRO_OPERATOR_IN (operator 14) masked by the icon's own alpha channel.
+ */
+export function applySymbolicRecolor(dest: Uint32Array, width: number, foreground: SolidRgba): void {
+	const mask = Uint8Array.from(dest, word => word >>> 24);
+	compositeImage(dest, solidSource(foreground), 14, mask, false, 1, width);
 }
 
 export function applyIconState(dest: Uint32Array, width: number, effects: IconSurface['effects'], insensitive: SolidRgba, active: SolidRgba): void {
@@ -73,9 +113,16 @@ export function surfaceToPixbuf(dest: Uint32Array, width: number, height: number
 	return { width, height, data, hasAlpha: true };
 }
 
-export async function rasterIconUrl(source: Pixbuf, surface: IconSurface, insensitive: SolidRgba, active: SolidRgba): Promise<string> {
+export async function rasterIconUrl(
+	source: Pixbuf,
+	surface: IconSurface,
+	insensitive: SolidRgba,
+	active: SolidRgba,
+	foreground?: SolidRgba,
+): Promise<string> {
 	const width = Math.round(surface.width * surface.deviceScale), height = Math.round(surface.height * surface.deviceScale);
-	const pixels = pixbufSurface(source, width, height, surface.opacity);
+	const pixels = pixbufSurface(source, width, height, surface.opacity, surface.stage1);
+	if (surface.symbolic) applySymbolicRecolor(pixels, width, foreground ?? active);
 	applyIconState(pixels, width, surface.effects, insensitive, active);
 	const png = await encodePixbufPng(surfaceToPixbuf(pixels, width, height), { fast: true });
 	let binary = '';

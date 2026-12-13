@@ -168,9 +168,9 @@ Log 635x344 Chromium, 634x340 Firefox (same CSS dimensions at both DPRs).
 The remaining viewport background and placeholder centering differences
 are shared widget requests, not local allocation fixes.
 
-| Page | Chromium 1x | Chromium 2x | Firefox 1x | Firefox 2x |
+| Page (historical pre-fix baseline) | Chromium 1x | Chromium 2x | Firefox 1x | Firefox 2x |
 | --- | ---: | ---: | ---: | ---: |
-| General | 93869 | 363837 | 90537 | 353166 |
+| General (2026-11-26) | 93869 | 363837 | 90537 | 353166 |
 | Appearance | 138885 | 542278 | 133909 | 524460 |
 | Applications | 280776 | 1117772 | 276468 | 1102919 |
 | Log | 298289 | 1186765 | 289966 | 1155923 |
@@ -400,8 +400,10 @@ Region diagnostics (C1/C2/F1/F2) General labels
 combos 19934/79299/13227/57646, spins 5085/18848/4693/19083,
 preview 13274/52658/13272/53086. Regions include displacement
 and neighboring paint, not isolated renderer errors. Shared
-widget/ink/row layout differences remain. All exact counts and
-allocations: .parity/notifyd-71798c04-settings/{summary,regions}.json.
+widget/ink/row layout differences remain. - 2026-12-13 alignment and padding pass (`src/xfce/notifyd/config/config.view.ts`):
+  - Enforced `repeat(2, minmax(0, 1fr))` on the `General` and `Appearance` homogeneous grids and `minWidth: '0'` on `GtkComboBoxText` and `GtkEntry`, eliminating the Firefox `341.666687px` vs `339px` combo column drift.
+  - Aligned row labels, check buttons, spin buttons, scale, and combo boxes with `valign: 'center'` across `General`, `Appearance`, and `Log` pages.
+  - All 33/33 `src/xfce/notifyd/config/*.test.mjs` checks and strict `tsconfig.dom.json` pass.
 Private harness and helper retained at .parity/harness-71798c04/.
 No popup recapture; frozen cold-start oracle issue remains separately
 documented. No push, deployment, shared edits or reference mutation.

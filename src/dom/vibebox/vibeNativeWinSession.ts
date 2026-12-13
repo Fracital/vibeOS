@@ -31,6 +31,7 @@ interface NativeWinWasmExports {
 	vibe_native_win_cursor_name?(handle: number): number | string;
 	vibe_native_win_cursor_name_len?(handle: number): number;
 	vibe_native_win_set_wallpaper_rgba?(handle: number, ptr: number, width: number, height: number): number;
+	vibe_native_win_set_icon_rgba?(handle: number, iconId: number, ptr: number, width: number, height: number): number;
 }
 
 export function nativeWinEditionIdForVm(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): number {
@@ -104,6 +105,172 @@ export function wallpaperUrlForEdition(editionId: number): string | null {
 		default:
 			return null;
 	}
+}
+
+export interface NativeIconSpec {
+	iconId: number;
+	name: string;
+	urls: string[];
+}
+
+export function iconSlugForEdition(editionId: number): string {
+	switch (editionId) {
+		case 0:
+			return 'win31';
+		case 1:
+			return 'win95';
+		case 2:
+			return 'win98';
+		case 3:
+			return 'winme';
+		case 4:
+			return 'winnt4';
+		case 5:
+			return 'win2k';
+		case 6:
+			return 'winxp';
+		case 7:
+		case 8:
+			return 'win7';
+		case 9:
+		case 10:
+			return 'win81';
+		case 12:
+			return 'win11';
+		case 11:
+		default:
+			return 'win10';
+	}
+}
+
+export function iconSpecsForEdition(editionId: number): NativeIconSpec[] {
+	const slug = iconSlugForEdition(editionId);
+	const isClassic32 =
+		slug === 'win95' || slug === 'win98' || slug === 'winme' || slug === 'winnt4' || slug === 'win2k';
+	const isWin31 = slug === 'win31';
+	const p = (dir: string, file: string): string => `/icons/windows-real/${dir}/${file}`;
+	const uniq = (list: string[]): string[] => Array.from(new Set(list));
+
+	const standard = (base: string, classicBase = base): string[] =>
+		isClassic32
+			? uniq([p(slug, `${classicBase}-32.png`), p(slug, `${base}.png`), p('winxp', `${base}.png`), p('win7', `${base}.png`)])
+			: uniq([p(slug, `${base}.png`), p(slug, `${classicBase}-32.png`), p('win7', `${base}.png`), p('winxp', `${base}.png`)]);
+
+	return [
+		{ iconId: 0, name: 'computer', urls: standard('computer') },
+		{
+			iconId: 1,
+			name: 'recycle-bin-empty',
+			urls: isClassic32
+				? uniq([p(slug, 'recycle-bin-32.png'), p(slug, 'recycle-bin-empty.png'), p('winxp', 'recycle-bin-empty.png')])
+				: uniq([p(slug, 'recycle-bin-empty.png'), p(slug, 'recycle-bin-32.png'), p('win7', 'recycle-bin-empty.png'), p('winxp', 'recycle-bin-empty.png')]),
+		},
+		{
+			iconId: 2,
+			name: 'cmd',
+			urls: isWin31
+				? uniq([p('win31', 'ms-dos.png'), p('win95', 'ms-dos-32.png'), p('winxp', 'cmd.png')])
+				: slug === 'winnt4' || slug === 'win2k'
+					? uniq([p(slug, 'command-prompt-32.png'), p(slug, 'cmd.png'), p('winxp', 'cmd.png')])
+					: isClassic32
+						? uniq([p(slug, 'ms-dos-32.png'), p(slug, 'command-prompt-32.png'), p('winxp', 'cmd.png')])
+						: uniq([p(slug, 'cmd.png'), p(slug, 'cmd-32.png'), p('win7', 'cmd.png'), p('winxp', 'cmd.png')]),
+		},
+		{ iconId: 3, name: 'notepad', urls: standard('notepad') },
+		{
+			iconId: 4,
+			name: 'explorer',
+			urls: isWin31
+				? uniq([p('win31', 'file-manager.png'), p('win31', 'folder.png'), p('win7', 'explorer.png')])
+				: isClassic32
+					? uniq([p(slug, 'explorer-32.png'), p(slug, 'explorer.png'), p('win7', 'explorer.png')])
+					: uniq([p(slug, 'explorer.png'), p(slug, 'explorer-32.png'), p('win7', 'explorer.png'), p('winxp', 'folder.png')]),
+		},
+		{ iconId: 5, name: 'folder', urls: standard('folder') },
+		{ iconId: 6, name: 'control-panel', urls: standard('control-panel') },
+		{ iconId: 7, name: 'network', urls: standard('network') },
+		{ iconId: 8, name: 'calc', urls: standard('calc') },
+		{
+			iconId: 9,
+			name: 'mspaint',
+			urls: isWin31
+				? uniq([p('win31', 'paintbrush.png'), p('win95', 'paint-32.png'), p('winxp', 'mspaint.png')])
+				: isClassic32
+					? uniq([p(slug, 'paint-32.png'), p(slug, 'mspaint.png'), p('winxp', 'mspaint.png')])
+					: uniq([p(slug, 'mspaint.png'), p(slug, 'paint-32.png'), p('win7', 'mspaint.png'), p('winxp', 'mspaint.png')]),
+		},
+		{
+			iconId: 10,
+			name: 'taskmgr',
+			urls: isClassic32
+				? uniq([p(slug, 'taskmgr-32.png'), p(slug, 'taskmgr.png'), p('win2k', 'taskmgr-32.png')])
+				: uniq([p(slug, 'taskmgr.png'), p(slug, 'taskmgr-32.png'), p('win2k', 'taskmgr-32.png')]),
+		},
+		{
+			iconId: 11,
+			name: 'browser',
+			urls: isClassic32
+				? uniq([p(slug, 'iexplore-32.png'), p(slug, 'browser.png'), p('win2k', 'iexplore-32.png')])
+				: uniq([p(slug, 'browser.png'), p(slug, 'iexplore-32.png'), p('win2k', 'iexplore-32.png')]),
+		},
+		{
+			iconId: 12,
+			name: 'run',
+			urls: isClassic32
+				? uniq([p(slug, 'run-32.png'), p(slug, 'run.png'), p('win2k', 'run-32.png')])
+				: uniq([p(slug, 'run.png'), p(slug, 'run-32.png'), p('win2k', 'run-32.png')]),
+		},
+		{
+			iconId: 13,
+			name: 'help',
+			urls: isWin31
+				? uniq([p('win31', 'winhelp.png'), p('win2k', 'help-32.png')])
+				: isClassic32
+					? uniq([p(slug, 'help-32.png'), p(slug, 'help.png'), p('win2k', 'help-32.png')])
+					: uniq([p(slug, 'help.png'), p(slug, 'help-32.png'), p('win2k', 'help-32.png')]),
+		},
+		{
+			iconId: 14,
+			name: 'search',
+			urls: isClassic32
+				? uniq([p(slug, 'find-menu-32.png'), p(slug, 'search.png'), p('common', 'search.png')])
+				: uniq([p(slug, 'search.png'), p('common', 'search.png'), p('win2k', 'find-menu-32.png')]),
+		},
+		{
+			iconId: 15,
+			name: 'favorites',
+			urls: uniq([p(slug, 'favorites.png'), p(slug, 'favorites-32.png'), p(slug, 'user-folder.png'), p('win7', 'user-folder.png'), p('win2k', 'folder-open-32.png')]),
+		},
+		{
+			iconId: 16,
+			name: 'libraries',
+			urls: uniq([p(slug, 'libraries.png'), p(slug, 'libraries-32.png'), p(slug, 'user-folder.png'), p('win7', 'user-folder.png'), p(slug, 'folder.png'), p(slug, 'folder-32.png')]),
+		},
+		{
+			iconId: 17,
+			name: 'hard-disk',
+			urls: isWin31
+				? uniq([p('win31', 'hard-disk.png'), p('win95', 'hard-disk-32.png')])
+				: isClassic32
+					? uniq([p(slug, 'hard-disk-32.png'), p(slug, 'hard-disk-16.png'), p('win7', 'hard-disk-16.png')])
+					: uniq([p(slug, 'hard-disk.png'), p(slug, 'hard-disk-16.png'), p('win7', 'hard-disk-16.png'), p('winxp', 'hard-disk-16.png')]),
+		},
+		{
+			iconId: 18,
+			name: 'cd-drive',
+			urls: uniq([p(slug, 'cd-drive.png'), p(slug, 'cd-drive-32.png'), p(slug, 'cd-drive-16.png'), p('win7', 'cd-drive-16.png'), p('winxp', 'cd-drive-16.png')]),
+		},
+		{
+			iconId: 19,
+			name: 'floppy',
+			urls: uniq([p(slug, 'floppy.png'), p(slug, 'floppy-32.png'), p(slug, 'floppy-16.png'), p('win7', 'floppy-16.png'), p('winxp', 'floppy-16.png')]),
+		},
+		{
+			iconId: 20,
+			name: 'user_avatar',
+			urls: ['/electron-apps/claude/avatar.png'],
+		},
+	];
 }
 
 export function mapNativeCursorName(raw: string | null | undefined): string {
@@ -200,13 +367,18 @@ const NATIVE_TEXT_KEYS: ReadonlyMap<string, { code: string; shift: boolean }> = 
 	return m;
 })();
 
-let cachedNativeModule: Promise<WebAssembly.Module> | null = null;
-const cachedWallpapers = new Map<string, Promise<{ width: number; height: number; rgba: Uint8Array } | null>>();
+interface DecodedRgbaImage {
+	width: number;
+	height: number;
+	rgba: Uint8Array;
+}
 
-function loadWallpaperRgba(url: string): Promise<{ width: number; height: number; rgba: Uint8Array } | null> {
-	let p = cachedWallpapers.get(url);
-	if (p) return p;
-	p = new Promise((resolve) => {
+let cachedNativeModule: Promise<WebAssembly.Module> | null = null;
+const cachedWallpapers = new Map<string, Promise<DecodedRgbaImage | null>>();
+const cachedIcons = new Map<string, Promise<DecodedRgbaImage | null>>();
+
+function decodeImageRgba(url: string, maxW: number, maxH: number): Promise<DecodedRgbaImage | null> {
+	return new Promise((resolve) => {
 		if (typeof Image === 'undefined' || typeof document === 'undefined') {
 			resolve(null);
 			return;
@@ -215,8 +387,6 @@ function loadWallpaperRgba(url: string): Promise<{ width: number; height: number
 		img.crossOrigin = 'anonymous';
 		img.onload = () => {
 			try {
-				const maxW = 1280;
-				const maxH = 720;
 				const nw = img.naturalWidth || img.width;
 				const nh = img.naturalHeight || img.height;
 				if (nw <= 0 || nh <= 0) {
@@ -244,8 +414,30 @@ function loadWallpaperRgba(url: string): Promise<{ width: number; height: number
 		img.onerror = () => resolve(null);
 		img.src = assetUrl(url);
 	});
+}
+
+function loadWallpaperRgba(url: string): Promise<DecodedRgbaImage | null> {
+	let p = cachedWallpapers.get(url);
+	if (p) return p;
+	p = decodeImageRgba(url, 1280, 720);
 	cachedWallpapers.set(url, p);
 	return p;
+}
+
+function loadIconRgba(url: string): Promise<DecodedRgbaImage | null> {
+	let p = cachedIcons.get(url);
+	if (p) return p;
+	p = decodeImageRgba(url, 48, 48);
+	cachedIcons.set(url, p);
+	return p;
+}
+
+async function loadFirstIconRgba(urls: string[]): Promise<DecodedRgbaImage | null> {
+	for (const url of urls) {
+		const decoded = await loadIconRgba(url);
+		if (decoded) return decoded;
+	}
+	return null;
 }
 
 function loadNativeWinWasmModule(): Promise<WebAssembly.Module> {
@@ -280,6 +472,7 @@ export class VibeNativeWinSession implements VmSession {
 	private ctx: CanvasRenderingContext2D | null = null;
 	private cleanup: (() => void)[] = [];
 	private rafId = 0;
+	private paintRafId = 0;
 	private lastTickMs = 0;
 	private running = false;
 	private paused = false;
@@ -371,6 +564,7 @@ export class VibeNativeWinSession implements VmSession {
 			this.paused = false;
 			this.paintFrame(true);
 			this.uploadRealWallpaper(editionId);
+			this.uploadRealIcons(editionId);
 			this.callbacks.onScreenSize?.(this.width, this.height, true);
 			this.scheduleLoop();
 			callbacks.onProgress?.('Running', 1);
@@ -406,7 +600,25 @@ export class VibeNativeWinSession implements VmSession {
 		});
 	}
 
+	private schedulePaint(): void {
+		if (this.paintRafId || this.destroyed || !this.running) return;
+		if (typeof requestAnimationFrame !== 'function') {
+			this.paintFrame(false);
+			return;
+		}
+		this.paintRafId = requestAnimationFrame(() => {
+			this.paintRafId = 0;
+			if (!this.destroyed && this.running) {
+				this.paintFrame(false);
+			}
+		});
+	}
+
 	private paintFrame(force: boolean, notifySize = true): void {
+		if (this.paintRafId) {
+			cancelAnimationFrame(this.paintRafId);
+			this.paintRafId = 0;
+		}
 		const wasm = this.wasm;
 		const canvas = this.canvas;
 		const ctx = this.ctx;
@@ -462,6 +674,42 @@ export class VibeNativeWinSession implements VmSession {
 					// Ignore free errors if WASM instance was torn down.
 				}
 			}
+		});
+	}
+
+	private uploadRealIcons(editionId: number): void {
+		const wasm = this.wasm;
+		const handle = this.handle;
+		if (!wasm || !handle || typeof wasm.vibe_native_win_set_icon_rgba !== 'function') return;
+		const specs = iconSpecsForEdition(editionId);
+		void Promise.allSettled(
+			specs.map(async (spec) => {
+				const decoded = await loadFirstIconRgba(spec.urls);
+				if (!decoded || this.destroyed || this.wasm !== wasm || this.handle !== handle) return false;
+				const setIcon = wasm.vibe_native_win_set_icon_rgba;
+				if (typeof setIcon !== 'function') return false;
+				const len = decoded.rgba.byteLength;
+				if (len === 0) return false;
+				const ptr = wasm.vibe_alloc(len);
+				if (!ptr) return false;
+				try {
+					new Uint8Array(wasm.memory.buffer, ptr, len).set(decoded.rgba);
+					setIcon(handle, spec.iconId, ptr, decoded.width, decoded.height);
+					return true;
+				} catch {
+					return false;
+				} finally {
+					try {
+						wasm.vibe_free(ptr, len);
+					} catch {
+						// Ignore free errors if WASM instance was torn down.
+					}
+				}
+			})
+		).then((results) => {
+			if (this.destroyed || this.wasm !== wasm || this.handle !== handle || !this.running) return;
+			const uploaded = results.some((r) => r.status === 'fulfilled' && r.value);
+			if (uploaded) this.paintFrame(false);
 		});
 	}
 
@@ -612,25 +860,82 @@ export class VibeNativeWinSession implements VmSession {
 			return mapClientToGuestCoords(ev.clientX, ev.clientY, rect, this.width, this.height, fitMode());
 		};
 		const pointerButtonBit = (button: number): number => (button === 0 ? 1 : button === 2 ? 2 : button === 1 ? 4 : 0);
-		const sendMouse = (ev: PointerEvent, nextButtons: number): void => {
+		let windowDragBound = false;
+		let lastGuestX = 0;
+		let lastGuestY = 0;
+		let lastSentX = -1;
+		let lastSentY = -1;
+		let lastSentButtons = -1;
+
+		const sendMouse = (ev: MouseEvent, nextButtons: number, immediatePaint: boolean): void => {
 			if (!this.mouseEnabled || !this.wasm || !this.handle || !this.running || this.paused) return;
 			const p = guestXY(ev);
 			if (!p) return;
-			if (!p.inside && nextButtons === 0) return;
-			if (this.wasm.vibe_native_win_mouse(this.handle, Math.round(p.x), Math.round(p.y), nextButtons) !== 0) {
-				this.paintFrame(false);
+			if (!p.inside && nextButtons === 0 && !windowDragBound) return;
+			const maxX = Math.max(0, this.width - 1);
+			const maxY = Math.max(0, this.height - 1);
+			const gx = Math.max(0, Math.min(maxX, Math.round(p.x)));
+			const gy = Math.max(0, Math.min(maxY, Math.round(p.y)));
+			if (gx === lastSentX && gy === lastSentY && nextButtons === lastSentButtons) return;
+			lastGuestX = gx;
+			lastGuestY = gy;
+			lastSentX = gx;
+			lastSentY = gy;
+			lastSentButtons = nextButtons;
+			if (this.wasm.vibe_native_win_mouse(this.handle, gx, gy, nextButtons) !== 0) {
+				if (immediatePaint) {
+					this.paintFrame(false);
+				} else {
+					this.schedulePaint();
+				}
 			}
 			this.syncWasmCursor();
 		};
+		const onWindowMove = (ev: MouseEvent): void => {
+			if (this.buttons === 0) {
+				detachWindowDrag();
+				return;
+			}
+			if (typeof ev.buttons === 'number' && (ev.buttons & 7) === 0) {
+				this.buttons = 0;
+				detachWindowDrag();
+				sendMouse(ev, 0, true);
+				return;
+			}
+			const nextButtons = typeof ev.buttons === 'number' ? ev.buttons & 7 : this.buttons;
+			this.buttons = nextButtons;
+			sendMouse(ev, nextButtons, false);
+		};
+		const onWindowUp = (ev: MouseEvent): void => {
+			let nextButtons = typeof ev.buttons === 'number' ? ev.buttons & 7 : this.buttons;
+			nextButtons &= ~pointerButtonBit(ev.button);
+			this.buttons = nextButtons;
+			if (nextButtons === 0) detachWindowDrag();
+			sendMouse(ev, nextButtons, true);
+		};
+		const attachWindowDrag = (): void => {
+			if (windowDragBound) return;
+			windowDragBound = true;
+			window.addEventListener('mousemove', onWindowMove);
+			window.addEventListener('mouseup', onWindowUp);
+		};
+		const detachWindowDrag = (): void => {
+			if (!windowDragBound) return;
+			windowDragBound = false;
+			window.removeEventListener('mousemove', onWindowMove);
+			window.removeEventListener('mouseup', onWindowUp);
+		};
 		const onMove = (ev: PointerEvent): void => {
 			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
-			sendMouse(ev, this.buttons);
+			if (this.buttons === 0 && windowDragBound) detachWindowDrag();
+			sendMouse(ev, this.buttons, false);
 		};
 		const onButtons = (ev: PointerEvent): void => {
 			let nextButtons = typeof ev.buttons === 'number' ? ev.buttons & 7 : this.buttons;
 			if (ev.type === 'pointerdown') {
 				container.focus({ preventScroll: true });
 				nextButtons |= pointerButtonBit(ev.button);
+				attachWindowDrag();
 				try {
 					canvas.setPointerCapture?.(ev.pointerId);
 				} catch {
@@ -638,6 +943,7 @@ export class VibeNativeWinSession implements VmSession {
 				}
 			} else if (ev.type === 'pointerup') {
 				nextButtons &= ~pointerButtonBit(ev.button);
+				if (nextButtons === 0) detachWindowDrag();
 				try {
 					if (canvas.hasPointerCapture?.(ev.pointerId)) canvas.releasePointerCapture?.(ev.pointerId);
 				} catch {
@@ -645,13 +951,17 @@ export class VibeNativeWinSession implements VmSession {
 				}
 			}
 			this.buttons = nextButtons;
-			sendMouse(ev, nextButtons);
+			sendMouse(ev, nextButtons, true);
 		};
 		const releaseButtons = (): void => {
+			detachWindowDrag();
 			if (this.buttons === 0) return;
 			this.buttons = 0;
+			lastSentButtons = 0;
 			if (this.mouseEnabled && this.wasm && this.handle && this.running && !this.paused) {
-				this.wasm.vibe_native_win_mouse(this.handle, 0, 0, 0);
+				if (this.wasm.vibe_native_win_mouse(this.handle, lastGuestX, lastGuestY, 0) !== 0) {
+					this.schedulePaint();
+				}
 			}
 		};
 		const onWheel = (ev: WheelEvent): void => {
@@ -689,6 +999,7 @@ export class VibeNativeWinSession implements VmSession {
 		}
 
 		this.cleanup.push(() => {
+			detachWindowDrag();
 			ro?.disconnect();
 			window.removeEventListener('keydown', keydown, true);
 			window.removeEventListener('keyup', keyup, true);
@@ -713,6 +1024,10 @@ export class VibeNativeWinSession implements VmSession {
 		if (this.rafId) {
 			cancelAnimationFrame(this.rafId);
 			this.rafId = 0;
+		}
+		if (this.paintRafId) {
+			cancelAnimationFrame(this.paintRafId);
+			this.paintRafId = 0;
 		}
 		this.resetCursor();
 		vibeBoxStore.setState(this.vmId, 'powered-off');
@@ -759,6 +1074,7 @@ export class VibeNativeWinSession implements VmSession {
 			if (this.handle) {
 				this.paintFrame(true);
 				this.uploadRealWallpaper(editionId);
+				this.uploadRealIcons(editionId);
 			}
 		} catch {
 			this.handle = 0;
@@ -985,6 +1301,10 @@ export class VibeNativeWinSession implements VmSession {
 		if (this.rafId) {
 			cancelAnimationFrame(this.rafId);
 			this.rafId = 0;
+		}
+		if (this.paintRafId) {
+			cancelAnimationFrame(this.paintRafId);
+			this.paintRafId = 0;
 		}
 		this.detachDisplay();
 		if (this.wasm && this.handle) {

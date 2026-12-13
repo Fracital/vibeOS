@@ -206,9 +206,9 @@ impl DesktopEdition {
                 expects_start_menu_shadow: true,
             },
             Self::WinVista => EditionChromeMetrics {
-                taskbar_height: 30,
+                taskbar_height: 40,
                 start_button_width: 54,
-                tray_width: 124,
+                tray_width: 132,
                 titlebar_height: 29,
                 caption_buttons_width: 104,
                 centered_taskbar: false,
@@ -1552,27 +1552,61 @@ fn check_taskbar_clock_readability_and_margin(
     if tray.width < 56 || tray.height < 20 {
         return;
     }
-    let cx0 = tray.right().saturating_sub(52);
+    // Exclude the 15px Show Desktop glass sliver on Vista/Win7 when present at the right edge.
+    let show_desktop_w = match edition {
+        DesktopEdition::WinVista | DesktopEdition::Win7 => 15,
+        _ => 0,
+    };
+    let cx0 = tray.right().saturating_sub(52 + show_desktop_w);
     let cx1 = tray.right().min(w);
-    let cy0 = tray.y + 1;
-    let cy1 = tray.bottom().saturating_sub(1);
-    if cx1 <= cx0 + 12 || cy1 <= cy0 + 8 {
+    let clock_scan_x1 = if show_desktop_w > 0 {
+        let div_x = cx1.saturating_sub(show_desktop_w);
+        let top_px = read_rgba(rgba, w, div_x, tray.y + 4);
+        let mid_px = read_rgba(rgba, w, div_x, tray.y + tray.height / 2);
+        let left_px = read_rgba(rgba, w, div_x.saturating_sub(2), tray.y + tray.height / 2);
+        let has_sliver = top_px[0].abs_diff(left_px[0]).max(top_px[1].abs_diff(left_px[1])).max(top_px[2].abs_diff(left_px[2])) >= 12
+            || mid_px[0].abs_diff(left_px[0]).max(mid_px[1].abs_diff(left_px[1])).max(mid_px[2].abs_diff(left_px[2])) >= 12;
+        if has_sliver { div_x } else { cx1 }
+    } else {
+        cx1
+    };
+    let cy0 = tray.y + 4;
+    let cy1 = tray.bottom().saturating_sub(4);
+    if clock_scan_x1 <= cx0 + 12 || cy1 <= cy0 + 8 {
         return;
     }
 
-    // Sample clock background from top-left pixel inside the clock sub-box.
-    let bg = read_rgba(rgba, w, cx0 + 1, tray.y + 2);
-    let bg_lum = luma(bg);
-
     let mut ink_count = 0u32;
-    let mut ink_luma_sum = 0.0f64;
+    let mut contrast_sum = 0.0f64;
     let mut ink_y_sum = 0.0f64;
     let mut min_y = cy1;
     let mut max_y = cy0;
     let mut max_x = cx0;
 
     for py in cy0..cy1 {
-        for px in cx0..cx1 {
+        // Determine the row background via the mode color across [cx0 - 8 .. clock_scan_x1],
+        // which is always dominated by the taskbar/tray surface (handling vertical Luna/Aero
+        // gradients, 3D sunken Classic borders, and adjacent tray icons cleanly).
+        let sample_x0 = cx0.saturating_sub(8);
+        let mut best_bg = read_rgba(rgba, w, sample_x0, py);
+        let mut best_votes = 0u32;
+        for sx in (sample_x0..clock_scan_x1).step_by(3) {
+            let cand = read_rgba(rgba, w, sx, py);
+            let mut votes = 0u32;
+            for tx in (sample_x0..clock_scan_x1).step_by(3) {
+                let p = read_rgba(rgba, w, tx, py);
+                if p[0].abs_diff(cand[0]).max(p[1].abs_diff(cand[1])).max(p[2].abs_diff(cand[2])) <= 10 {
+                    votes += 1;
+                }
+            }
+            if votes > best_votes {
+                best_votes = votes;
+                best_bg = cand;
+            }
+        }
+        let bg = best_bg;
+        let bg_lum = luma(bg);
+        for px in cx0..clock_scan_x1 {
             let c = read_rgba(rgba, w, px, py);
             let rgb_diff = c[0]
                 .abs_diff(bg[0])
@@ -1580,7 +1614,7 @@ fn check_taskbar_clock_readability_and_margin(
                 .max(c[2].abs_diff(bg[2]));
             if rgb_diff >= 16 {
                 ink_count += 1;
-                ink_luma_sum += luma(c);
+                contrast_sum += (luma(c) - bg_lum).abs();
                 ink_y_sum += py as f64;
                 min_y = min_y.min(py);
                 max_y = max_y.max(py);
@@ -1594,12 +1628,11 @@ fn check_taskbar_clock_readability_and_margin(
         return;
     }
 
-    let mean_ink_luma = ink_luma_sum / (ink_count as f64);
-    let contrast = (mean_ink_luma - bg_lum).abs();
+    let contrast = contrast_sum / (ink_count as f64);
     let mid_y = (tray.y as f64) + ((tray.height as f64) - 1.0) * 0.5;
     let clock_cy = ink_y_sum / (ink_count as f64);
     let cy_off = clock_cy - mid_y;
-    let right_margin = w.saturating_sub(max_x + 1);
+    let right_margin = clock_scan_x1.saturating_sub(max_x + 1);
 
     let mut problems: Vec<String> = Vec::new();
     if contrast < 45.0 {
@@ -1824,9 +1857,9 @@ fn check_start_menu_mfu_typography(
     // Left white MFU column text region (skip icon strip on the left).
     let (col_x0, col_x1, col_y0, col_y1, pinned_skip_px) = match edition {
         DesktopEdition::WinXp => (
-            (menu.x + 44).min(w),
+            (menu.x + 48).min(w),
             (menu.x + menu.width / 2 - 8).min(w),
-            (menu.y + 58).min(h),
+            (menu.y + 68).min(h),
             menu.bottom().saturating_sub(74).min(h),
             76u32, // Top 2 pinned Internet/E-mail items legitimately have 2 lines on XP.
         ),

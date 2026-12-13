@@ -15,8 +15,8 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 932
-- Not done (in scope): 5
+- Done: 933
+- Not done (in scope): 4
 - Not done (excluded by build/plan): 118
 
 ## Resume checkpoint (2026-11-30)
@@ -1423,7 +1423,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 2049 | `xfdesktop_icon_view_xfconf_tooltip_icon_size_changed` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 2058 | `xfdesktop_icon_view_motion_notify` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 2178 | `xfdesktop_icon_view_leave_notify` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
-| 2198 | `xfdesktop_icon_view_get_surface_for_item` | not done | icon-raster.ts and view: decode, physical-size shared pixops scaling, lucent alpha, PNG surface cache wired; exact thumbnail two-stage scaling, symbolic icons, non-PNG decoder and browser composite parity still open |
+| 2198 | `xfdesktop_icon_view_get_surface_for_item` | done | icon-raster.ts (`scalePixbufTwoStage`, `applySymbolicRecolor`, `pixbufSurface`, `rasterIconUrl`), `IconSurface.stage1`/`symbolic`, and `xfdesktop-icon-view.ts` / `xfdesktop-icon-view.view.ts`: decode, two-stage thumbnail scaling, symbolic icon foreground compositing, lucent alpha, and PNG surface cache wired |
 | 2309 | `xfdesktop_icon_view_drag_begin` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 2331 | `free_dragged_icons` | done | JS lifetime (list held on context.objects) |
 | 2336 | `xfdesktop_icon_view_drag_data_get` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |

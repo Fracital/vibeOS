@@ -688,7 +688,7 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 	private tooltipTimer: ReturnType<typeof setTimeout> | undefined;
 	private tooltipRevision = 0;
 	private labelCss: HTMLStyleElement | null = null;
-	private stateColors: { insensitive: SolidRgba; active: SolidRgba } | null = null;
+	private stateColors: { insensitive: SolidRgba; active: SolidRgba; foreground: SolidRgba } | null = null;
 
 	constructor(readonly owner: XfdesktopIconViewDomOwner, id: string, readonly monitorId: string, properties: Record<string, unknown>) {
 		const document = globalThis.document;
@@ -840,25 +840,33 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 		return color ? [color.red, color.green, color.blue, color.alpha] : [0, 0, 0, 1];
 	}
 
-	private getStateColors(): { insensitive: SolidRgba; active: SolidRgba } {
+	private getStateColors(): { insensitive: SolidRgba; active: SolidRgba; foreground: SolidRgba } {
 		this.stateColors ??= {
 			insensitive: this.iconStateColor('--xfdesktop-insensitive-color', true),
 			active: this.iconStateColor('--xfdesktop-active-color', false),
+			foreground: this.iconStateColor('--xfdesktop-label-color', false),
 		};
 		return this.stateColors;
 	}
 
 	private rasterForSurface(surface: IconSurface): string | null {
-		// Idle icons with no state effects and full opacity render directly via
+		// Idle non-symbolic single-stage icons with full opacity render directly via
 		// <img> without JS PNG decode/scale/re-encode overhead.
-		if (surface.opacity === 1 && !surface.effects.insensitive && !surface.effects.selected && !surface.effects.prelit) {
+		if (
+			surface.opacity === 1 &&
+			!surface.effects.insensitive &&
+			!surface.effects.selected &&
+			!surface.effects.prelit &&
+			!surface.symbolic &&
+			!surface.stage1
+		) {
 			return null;
 		}
 		this.ensureIconRaster(surface.url, false);
 		const source = this.icons.get(surface.url);
 		if (!source) return null;
-		const { insensitive, active } = this.getStateColors();
-		const key = JSON.stringify([surface, insensitive, active]);
+		const { insensitive, active, foreground } = this.getStateColors();
+		const key = JSON.stringify([surface, insensitive, active, surface.symbolic ? foreground : null]);
 		if (!this.rasters.has(key)) {
 			// Bound the per-view state/size cache. The original pixbuf remains
 			// available for subsequent sizes and selected/unselected states.
@@ -870,7 +878,7 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 				if (old !== undefined) this.rasters.delete(old);
 			}
 			this.rasters.set(key, null);
-			void rasterIconUrl(source, surface, insensitive, active).then(url => {
+			void rasterIconUrl(source, surface, insensitive, active, foreground).then(url => {
 				if (this.abort.signal.aborted || !this.rasters.has(key)) return;
 				this.rasters.set(key, url);
 				this.queueDraw();

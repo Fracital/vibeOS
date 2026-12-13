@@ -101,6 +101,7 @@ export interface DockState {
 	// Theme::load's file part, null for DEFAULT_THEME
 	themeFile: string | null;
 	launcherFolder: string;
+	launcherShortcuts?: string[];
 	// the XfwWindowActionMenu images
 	actionIcons: XfwActionMenuIcons;
 }
@@ -123,6 +124,7 @@ export class DocklikePlugin implements DocklikeContext {
 	private outputName: string | null = null;
 	private themeFile: string | null = null;
 	private launcherFolder = '/';
+	private launcherShortcuts: string[] = [];
 	private readonly icons = new Map<string, { url: string; symbolic: boolean }>();
 	private readonly pendingIcons = new Set<string>();
 	private queued = false;
@@ -160,7 +162,9 @@ export class DocklikePlugin implements DocklikeContext {
 			});
 			if (this.disposed) return;
 			this.xfw.desktopEntries = this.appInfos.entries;
-			this.launcherFolder = (await this.appInfos.launcherFolders()).current;
+			const folders = await this.appInfos.launcherFolders();
+			this.launcherFolder = folders.current;
+			this.launcherShortcuts = folders.shortcuts;
 		};
 		if (hasPinned) {
 			await loadAppInfos();
@@ -370,6 +374,7 @@ export class DocklikePlugin implements DocklikeContext {
 			},
 			themeFile: this.themeFile,
 			launcherFolder: this.launcherFolder,
+			launcherShortcuts: [...this.launcherShortcuts],
 			actionIcons: this.actionIcons(),
 		};
 	}

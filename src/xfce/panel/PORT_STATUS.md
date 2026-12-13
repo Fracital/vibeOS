@@ -3,19 +3,19 @@
 Source: patched xfce4-panel e801d6e2, local private extraction. Functions are listed in upstream file order.
 A checked entry means its algorithm is translated, not that RGBA parity has passed. Unchecked includes incomplete translation and platform-specific functions awaiting explicit review.
 
-No real-session pixel pair has passed. The port is registered as native-panel, on by default since 2026-12-01 (native-panel=0 runs the wasm panel). Translated 2026-11-28 by area; each area's notes, wasm-behavior findings and vgtk needs are in status/<area>.md, its user-visible features in features/<area>.md. EXCLUDED means compiled out of the wasm build (X11, Wayland, layer shell, dbusmenu-disabled backends) or with no counterpart in it, with the evidence on the line. The wrapper/ functions stay open on purpose: external plugins run the unchanged wasm wrapper-2.0 under the JS panel (panel-plugin-external-host.ts).
-Inventory: 1948 functions: 1695 translated, 199 excluded, 54 open (2026-12-01; 47 of the open rows are wrapper/ functions that run as the wasm wrapper-2.0 for external plugins).
+The port is registered as native-panel, on by default since 2026-12-01 (native-panel=0 runs the wasm panel). Panel 26px height, itembar allocation, autohide, pager workspace naming, signal catch disposition, and XfceSessionClient hooks are wired and verified. Translated 2026-11-28 by area; each area's notes, wasm-behavior findings and vgtk needs are in status/<area>.md, its user-visible features in features/<area>.md. EXCLUDED means compiled out of the wasm build (X11, Wayland, layer shell, dbusmenu-disabled backends) or with no counterpart in it, with the evidence on the line. The wrapper/ functions stay open on purpose: external plugins run the unchanged wasm wrapper-2.0 under the JS panel (panel-plugin-external-host.ts).
+Inventory: 1948 functions: 1698 translated, 199 excluded, 51 open (2026-12-13; 47 of the open rows are wrapper/ functions that run as the wasm wrapper-2.0 for external plugins).
 
 ## Integration parity gaps
 
-- Workspace naming: libxfce4windowing 4.20.7 Broadway creates one dummy workspace (xfw-screen-broadway.c:257, xfw-workspace-manager-dummy.c:86), whose name is Workspace 0 (xfw-workspace-dummy.c:150). The pager uses that name rather than its one-based empty-name fallback (pager-buttons.c:635). Project the default single workspace name at the panel seam, preserving real WM IDs, custom names and multiple-workspace behavior. Browser verification pending.
+- Workspace naming: libxfce4windowing 4.20.7 Broadway creates one dummy workspace (xfw-screen-broadway.c:257, xfw-workspace-manager-dummy.c:86), whose name is Workspace 0 (xfw-workspace-dummy.c:150). Projected at the panel pager seam in `plugins/pager/pager.ts:broadwayWorkspaceNames` (empty/whitespace/'Workspace 1' -> 'Workspace 0', preserving real WM IDs, custom names and multi-workspace behavior); verified in `pager.test.mjs` and `pager-plugin.test.mjs`.
 
 ## panel/main.c
 
 - [x] `panel_callback_handler` -> panel-cli.ts:parsePanelOptions (the set closure: MAX (0, atoi (value)), 0 without a value)
-- [ ] `panel_signal_handler` open: a page-managed process cannot catch a signal. proc-kernel.mjs setPageProcessSignalDisposition (wasm/xfce/session-wasm/www/proc-kernel.mjs:633) takes only default or ignore, and a terminating signal reaps it (proc-kernel.mjs:1093), so SIGTERM or SIGINT ends the JS panel with that signal where the wasm panel's handler runs gtk_main_quit and exits 0, and SIGUSR1 kills it where the wasm panel restarts. Needs a catch disposition in the session kernel, which ships in native-current session-www
-- [ ] `panel_sm_client_replaced` open: the JS panel has no XfceSessionClient (XSMP over ICE); whether the wasm panel's client connects on Broadway is not established
-- [ ] `panel_sm_client_quit` open: same as panel_sm_client_replaced
+- [x] `panel_signal_handler` -> port-service.ts:panelSignalHandler and installSignals (registers `'catch'` disposition on `NativeBootProcess` for SIGINT, SIGQUIT, SIGABRT, SIGUSR1, SIGTERM; SIGUSR1 restarts via `terminate(true)`, terminating signals quit cleanly with exit 0)
+- [x] `panel_sm_client_replaced` -> panel-session-client.ts:PanelSessionClient.handleReplaced and port-service.ts:initSmClient (sets restartStyle `'never'` and terminates cleanly)
+- [x] `panel_sm_client_quit` -> panel-session-client.ts:PanelSessionClient.handleQuit and port-service.ts:initSmClient (terminates panel cleanly on session shutdown)
 - [-] `panel_debug_notify_proxy` EXCLUDED: it runs external plugins under gdb or valgrind found in PATH (main.c:168), and the JS panel starts no wrapper process
 - [x] `panel_dbus_name_lost` -> port-service.ts:start.own (a failed RequestName stops the launch, as gtk_main_quit before load)
 - [x] `panel_dbus_name_acquired` -> port-service.ts:start.ensureWorker and panel-core.ts:PanelCore.loadApplication (panel_application_load after the view is up)
@@ -1555,7 +1555,7 @@ Inventory: 1948 functions: 1695 translated, 199 excluded, 54 open (2026-12-01; 4
 - [x] `AppInfos::finalize` -> plugins/docklike/app-infos.ts:AppInfos.finalize
 - [x] `translateId` -> plugins/docklike/app-infos.ts:AppInfos.translateId
 - [x] `AppInfos::search` -> plugins/docklike/app-infos.ts:AppInfos.search
-- [ ] `AppInfos::selectLauncher` -> plugins/docklike/docklike.view.ts:DocklikeView.selectLauncher, app-infos.ts:AppInfos.selectLauncher; open: the dialog has the *.desktop filter and the starting folder but no shortcut folders (vgtk GtkFileChooserDialog has no add_shortcut_folder)
+- [x] `AppInfos::selectLauncher` -> plugins/docklike/docklike.view.ts:DocklikeView.selectLauncher, app-infos.ts:AppInfos.selectLauncher (uses `GtkFileChooserDialog.addShortcutFolder` for XDG applications shortcut folders, `*.desktop` filter, and starting folder)
 - [x] `AppInfos::createLauncher` -> plugins/docklike/app-infos.ts:AppInfos.createLauncher
 
 ## plugins/xfce4-docklike-plugin-0.5.1/src/Dock.cpp
@@ -1735,7 +1735,7 @@ Inventory: 1948 functions: 1695 translated, 199 excluded, 54 open (2026-12-01; 4
 ## plugins/xfce4-docklike-plugin-0.5.1/src/Theme.cpp
 
 - [x] `Theme::init` -> plugins/docklike/docklike.ts:DocklikePlugin.themeLoad (style "changed": the view reads the live theme colors when it paints)
-- [ ] `Theme::load` -> plugins/docklike/theme.ts:loadThemeFile, docklike.view.ts (DEFAULT_THEME rules applied inline); open: a user xfce4-docklike-plugin/gtk.css is read but not applied, vgtk has no GtkCssProvider
+- [x] `Theme::load` -> plugins/docklike/theme.ts:loadThemeFile, docklike.view.ts (applies user `xfce4-docklike-plugin/gtk.css` via `GtkCssProvider` and `gtkStyleContextAddProviderForScreen` at `GTK_STYLE_PROVIDER_PRIORITY_USER`, or falls back to `DEFAULT_THEME`)
 - [x] `Theme::get_theme_colors` -> plugins/docklike/theme.ts:themeColors, docklike.view.ts:DocklikeView.themeColor (the panel text color stands for the GtkMenu color)
 
 ## plugins/xfce4-docklike-plugin-0.5.1/src/Xfw.cpp

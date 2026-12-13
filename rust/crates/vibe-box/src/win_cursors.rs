@@ -271,6 +271,103 @@ pub fn load_cursor_rgba(era: &str, win_name: &str) -> Option<DecodedCursor> {
 	decode_cursor_png(&dir.join(&meta.file), meta).ok()
 }
 
+/// Returns true when the canonical Windows cursor (`ibeam` or `cross`) normally relies on
+/// Windows XOR inversion and therefore needs a 1px white outer halo to stay visible over
+/// pure-black `#000000` Command Prompt windows.
+pub fn cursor_needs_white_halo(win_name: &str) -> bool {
+	matches!(win_name.trim().to_ascii_lowercase().as_str(), "ibeam" | "cross")
+}
+
+/// Composites a crisp 1px white outer halo (`#FFFFFF`, alpha `220/255`) around every opaque dark
+/// pixel in `rgba` so XOR-style cursors (`ibeam`, `cross`) remain legible on both black CMD and
+/// white Notepad backgrounds.
+pub fn apply_white_cursor_halo(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+	let width = w as usize;
+	let height = h as usize;
+	let pixel_count = width.saturating_mul(height);
+	if width == 0 || height == 0 || rgba.len() != pixel_count * 4 {
+		return rgba.to_vec();
+	}
+
+	let mut dark_mask = vec![false; pixel_count];
+	for i in 0..pixel_count {
+		let off = i * 4;
+		if rgba[off + 3] >= 128 && rgba[off] < 96 && rgba[off + 1] < 96 && rgba[off + 2] < 96 {
+			dark_mask[i] = true;
+		}
+	}
+
+	const HALO_ALPHA: u8 = 220;
+	let ha_f = HALO_ALPHA as f32 / 255.0;
+	let mut out = rgba.to_vec();
+
+	for y in 0..height {
+		let y0 = y.saturating_sub(1);
+		let y1 = (y + 1).min(height - 1);
+		for x in 0..width {
+			let idx = y * width + x;
+			let off = idx * 4;
+			let fa = rgba[off + 3];
+			if fa == 255 {
+				continue;
+			}
+			let x0 = x.saturating_sub(1);
+			let x1 = (x + 1).min(width - 1);
+			let mut near_dark = false;
+			'neighbors: for ny in y0..=y1 {
+				let row = ny * width;
+				for nx in x0..=x1 {
+					if dark_mask[row + nx] {
+						near_dark = true;
+						break 'neighbors;
+					}
+				}
+			}
+			if !near_dark {
+				continue;
+			}
+			if fa == 0 {
+				out[off] = 255;
+				out[off + 1] = 255;
+				out[off + 2] = 255;
+				out[off + 3] = HALO_ALPHA;
+			} else {
+				let fa_f = fa as f32 / 255.0;
+				let back_w = ha_f * (1.0 - fa_f);
+				let out_a = (fa_f + back_w).clamp(0.0, 1.0);
+				if out_a > 0.0 {
+					out[off] = ((rgba[off] as f32 * fa_f + 255.0 * back_w) / out_a)
+						.round()
+						.clamp(0.0, 255.0) as u8;
+					out[off + 1] = ((rgba[off + 1] as f32 * fa_f + 255.0 * back_w) / out_a)
+						.round()
+						.clamp(0.0, 255.0) as u8;
+					out[off + 2] = ((rgba[off + 2] as f32 * fa_f + 255.0 * back_w) / out_a)
+						.round()
+						.clamp(0.0, 255.0) as u8;
+					out[off + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+				}
+			}
+		}
+	}
+
+	out
+}
+
+/// Applies the 1px white outer halo when `win_name` is `"ibeam"` or `"cross"`.
+pub fn apply_cursor_halo_if_needed(win_name: &str, decoded: &DecodedCursor) -> DecodedCursor {
+	if !cursor_needs_white_halo(win_name) {
+		return decoded.clone();
+	}
+	DecodedCursor {
+		width: decoded.width,
+		height: decoded.height,
+		hot_x: decoded.hot_x,
+		hot_y: decoded.hot_y,
+		rgba: apply_white_cursor_halo(&decoded.rgba, decoded.width, decoded.height),
+	}
+}
+
 /// Returns true if the given Windows cursor era renders an OS cursor drop shadow
 /// (`SPI_SETCURSORSHADOW`, introduced in Windows 2000).
 ///
@@ -505,7 +602,8 @@ impl WinCursorCache {
 			.and_then(|set| {
 				let meta = set.metas.get(win_name)?;
 				let decoded = decode_cursor_png(&set.dir.join(&meta.file), meta).ok()?;
-				let shadowed = apply_era_cursor_shadow(era, &decoded);
+				let haloed = apply_cursor_halo_if_needed(win_name, &decoded);
+				let shadowed = apply_era_cursor_shadow(era, &haloed);
 				let scaled = scale_cursor_rgba(&shadowed, s);
 				let bytes = glib::Bytes::from(&scaled.rgba[..]);
 				let tex = gdk::MemoryTexture::new(
@@ -752,5 +850,55 @@ mod tests {
 		assert_ne!(ibeam_result.rgba, ibeam.rgba, "win7 ibeam.png should receive a soft drop shadow");
 		assert_eq!((ibeam_result.hot_x, ibeam_result.hot_y), (ibeam.hot_x, ibeam.hot_y));
 		assert!(has_baked_shadow(&ibeam_result.rgba), "win7 shadowed ibeam should have soft shadow");
+	}
+
+	#[test]
+	fn ibeam_and_cross_get_crisp_white_halo_for_dark_cmd_visibility() {
+		assert!(cursor_needs_white_halo("ibeam"));
+		assert!(cursor_needs_white_halo("cross"));
+		assert!(!cursor_needs_white_halo("arrow"));
+		assert!(!cursor_needs_white_halo("hand"));
+
+		let arrow = load_cursor_rgba("win10", "arrow").expect("win10 arrow should load");
+		let arrow_halo = apply_cursor_halo_if_needed("arrow", &arrow);
+		assert_eq!(arrow_halo.rgba, arrow.rgba, "arrow must not receive white halo");
+
+		for era in ["nt4", "xp", "win7", "win10", "win11"] {
+			let ibeam = load_cursor_rgba(era, "ibeam")
+				.unwrap_or_else(|| panic!("{era} ibeam should load"));
+			let haloed = apply_cursor_halo_if_needed("ibeam", &ibeam);
+			assert_eq!((haloed.width, haloed.height), (ibeam.width, ibeam.height));
+			assert_eq!((haloed.hot_x, haloed.hot_y), (ibeam.hot_x, ibeam.hot_y));
+			assert_ne!(haloed.rgba, ibeam.rgba, "{era} ibeam must gain white halo pixels");
+
+			// Every opaque dark pixel of the I-beam stays intact, and adjacent transparent pixels
+			// receive the crisp (255, 255, 255, 220) white halo so it is visible on #000000 CMD.
+			let mut white_halo_pixels = 0usize;
+			for (src, dst) in ibeam.rgba.chunks_exact(4).zip(haloed.rgba.chunks_exact(4)) {
+				if src[3] == 255 {
+					assert_eq!(dst, src, "{era} opaque ibeam pixel must remain untouched");
+				} else if src[3] == 0 && dst == [255, 255, 255, 220] {
+					white_halo_pixels += 1;
+				}
+			}
+			assert!(
+				white_halo_pixels >= 16,
+				"{era} ibeam expected crisp white halo pixels around stem/serifs, got {white_halo_pixels}"
+			);
+		}
+
+		// Crosshair also receives white halo pixels around its dark arms.
+		let cross = load_cursor_rgba("xp", "cross").expect("xp cross should load");
+		let cross_halo = apply_cursor_halo_if_needed("cross", &cross);
+		let cross_white_pixels = cross
+			.rgba
+			.chunks_exact(4)
+			.zip(cross_halo.rgba.chunks_exact(4))
+			.filter(|(src, dst)| src[3] == 0 && *dst == [255, 255, 255, 220])
+			.count();
+		assert!(
+			cross_white_pixels >= 16,
+			"xp cross expected white halo pixels around dark arms, got {cross_white_pixels}"
+		);
 	}
 }

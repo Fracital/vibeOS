@@ -20,7 +20,7 @@ use vibe_win::dwm_exact::win7_udwm_exact::{
     CGlassColorizationParameters, GaussianBlurScratch, WIN7_SHOW_DESKTOP_W,
     WIN7_START_ORB_H, WIN7_START_ORB_W, Win7AeroSpriteAtlas, Win7FrameMetrics, Win7HitTest,
     Win7TaskbarButton, Win7TaskbarSpec, Win7WindowSpec, compute_win7_taskbar_metrics,
-    draw_tray_chevron, draw_win7_title_glow_clipped, gaussian_blur_2pass_dirty,
+    draw_win7_title_glow_clipped, gaussian_blur_2pass_dirty,
     render_win7_taskbar_with_sprites, render_win7_udwm_window_with_sprites,
     shade_win7_glass_pixel,
 };
@@ -54,8 +54,9 @@ use crate::native_win_fx::{
     render_snap_preview_overlay,
 };
 use crate::tray_flyouts_render::{
-    ClockCalendarState, FlyoutEra, FlyoutFontStyle, NetworkFlyoutState, TrayOverflowState,
-    VolumeFlyoutState, render_clock_calendar_flyout, render_network_flyout,
+    ClockCalendarState, FlyoutEra, FlyoutFontStyle, FlyoutRect, NetworkFlyoutState,
+    TrayOverflowState, TraySlotIcon, TraySlotParams, TraySlotState, VolumeFlyoutState,
+    render_clock_calendar_flyout, render_network_flyout, render_tray_icon_slot_rgba32,
     render_tray_overflow_flyout, render_volume_flyout,
 };
 use crate::system_dialogs_render::{
@@ -94,9 +95,17 @@ use vibe_win::taskbar_preview_exact::{
 use vibe_win::window_snap_aero_fx::{Rect as FxRect, SnapLayoutKind, layout_slot_rects};
 use vibe_win::desktop_icons_exact::{
     DesktopContextMenuItem, DesktopDragState, DesktopIconItem, DesktopIconManager,
-    DesktopIconSize, DesktopIconVisualState, DesktopItemKind, DesktopMenuCommand, DesktopRect,
-    DesktopSortBy, WindowsEdition as DesktopIconsEdition, desktop_context_menu_for_edition,
+    DesktopIconVisualState, DesktopItemKind, DesktopMenuCommand, DesktopRect,
+    WindowsEdition as DesktopIconsEdition, desktop_context_menu_for_edition,
     render_desktop_icon_selection_rgba32, render_marquee_selection_rgba32,
+};
+use vibe_win::conhost_properties_exact::{
+    ConhostConfig, ConhostPropertiesDialog, DialogAction as ConhostDialogAction,
+    PROPERTIES_DIALOG_HEIGHT, PROPERTIES_DIALOG_WIDTH, render_conhost_properties_rgba32,
+};
+use vibe_win::win81_metro_exact::{
+    Win81CaptionButtonState, Win81StartHit, Win81StartScreen, Win81WindowFrameParams,
+    render_win81_start_screen_rgba32, render_win81_window_frame_rgba32,
 };
 use vibe_win::win7_hover_transitions_exact::{
     HoverTransitionMap, ItemVisualState, NavButtonVisualState, Win7ControlKind,
@@ -2325,6 +2334,7 @@ enum PopupMenuAction {
     RegeditNewStringValue(u32),
     RegeditEditValue(u32),
     RegeditDelete(u32),
+    OpenConhostProperties(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -3424,6 +3434,9 @@ pub struct NativeWinEngine {
     hovered_taskbar_btn: Option<usize>,
     active_preview_layout: Option<PreviewLayout>,
     active_preview_btn_idx: Option<usize>,
+    win81_start_screen: Win81StartScreen,
+    conhost_config: ConhostConfig,
+    conhost_props_dialog: Option<(u32, ConhostPropertiesDialog)>,
     host_cursor_active: bool,
     ticks: u64,
 }
@@ -3712,6 +3725,9 @@ impl NativeWinEngine {
             hovered_taskbar_btn: None,
             active_preview_layout: None,
             active_preview_btn_idx: None,
+            win81_start_screen: Win81StartScreen::new(width as i32, (height as i32 - 40).max(160)),
+            conhost_config: ConhostConfig::default(),
+            conhost_props_dialog: None,
             host_cursor_active: false,
             ticks: 0,
         };
@@ -3911,7 +3927,7 @@ impl NativeWinEngine {
         let right = self.width as i32;
         match self.edition {
             WindowsEdition::Win11 => DwmRect::new(right - 90, ty + 4, 84, th - 8),
-            WindowsEdition::Win10 => DwmRect::new(right - 132, ty, 88, th),
+            WindowsEdition::Win10 => DwmRect::new(right - 114, ty, 68, th),
             WindowsEdition::Win8 | WindowsEdition::Win81 => DwmRect::new(right - 96, ty, 90, th),
             WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(right - 98, ty, 84, th),
             WindowsEdition::WinXp => DwmRect::new(right - 64, ty, 62, th),
@@ -3928,7 +3944,7 @@ impl NativeWinEngine {
         let right = self.width as i32;
         match self.edition {
             WindowsEdition::Win11 => DwmRect::new(right - 160, ty + 8, 66, 32),
-            WindowsEdition::Win10 => DwmRect::new(right - 190, ty, 58, th),
+            WindowsEdition::Win10 => DwmRect::new(right - 138, ty, 24, th),
             WindowsEdition::Win8 | WindowsEdition::Win81 => DwmRect::new(right - 156, ty, 58, th),
             WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(right - 154, ty, 54, th),
             WindowsEdition::WinXp => DwmRect::new(right - 112, ty, 48, th),
@@ -3945,7 +3961,7 @@ impl NativeWinEngine {
         let right = self.width as i32;
         match self.edition {
             WindowsEdition::Win11 => DwmRect::new(right - 160, ty + 8, 28, 32),
-            WindowsEdition::Win10 => DwmRect::new(right - 190, ty, 24, th),
+            WindowsEdition::Win10 => DwmRect::new(right - 162, ty, 24, th),
             WindowsEdition::Win8 | WindowsEdition::Win81 => DwmRect::new(right - 190, ty, 24, th),
             WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(right - 150, ty, 22, th),
             WindowsEdition::WinXp => DwmRect::new(right - 106, ty, 18, th),
@@ -4127,13 +4143,13 @@ impl NativeWinEngine {
                     .collect()
             }
             WindowsEdition::Win10 => {
-                // Start(48) + SearchBox(232) + TaskView(44)
-                let mut x = 48 + 232 + 44 + 4;
+                // Start(48) + SearchBox(240) + TaskView(48) = 336; each app slot is 48x40
+                let mut x = 48 + 240 + 48;
                 self.pinned_items
                     .iter()
                     .map(|&item| {
-                        let r = DwmRect::new(x, ty, 44, th);
-                        x += 44;
+                        let r = DwmRect::new(x, ty, 48, th);
+                        x += 48;
                         (item, r)
                     })
                     .collect()
@@ -4198,6 +4214,11 @@ impl NativeWinEngine {
     #[allow(dead_code)]
     pub fn has_popup_menu(&self) -> bool {
         self.popup_menu.is_some()
+    }
+
+    #[allow(dead_code)]
+    pub fn popup_menu_rect(&self) -> Option<DwmRect> {
+        self.popup_menu.as_ref().map(|m| m.rect())
     }
 
     #[allow(dead_code)]
@@ -4440,7 +4461,10 @@ impl NativeWinEngine {
                 let h = 446.min((work_h - 16).max(120));
                 DwmRect::new((self.width as i32 - w) / 2, (taskbar_y - h - 10).max(0), w, h)
             }
-            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+            WindowsEdition::Win81 => {
+                DwmRect::new(0, 0, self.width as i32, taskbar_y)
+            }
+            WindowsEdition::Win10 | WindowsEdition::Win8 => {
                 let w = 636.min(self.width as i32 - 16);
                 let h = 468.min((work_h - 8).max(120));
                 DwmRect::new(0, (taskbar_y - h).max(0), w, h)
@@ -4988,6 +5012,7 @@ impl NativeWinEngine {
     }
 
     /// Alias for `tick(dt_ms)` so callers driving fixed-step animation loops can use `step()`.
+    #[allow(dead_code)]
     pub fn step(&mut self, dt_ms: f32) -> bool {
         self.tick(dt_ms)
     }
@@ -5986,7 +6011,17 @@ impl NativeWinEngine {
                     }
                 }
             }
+            PopupMenuAction::OpenConhostProperties(win_id) => {
+                let dlg = ConhostPropertiesDialog::new(self.conhost_config.clone());
+                self.conhost_props_dialog = Some((win_id, dlg));
+            }
         }
+    }
+
+    fn apply_conhost_config(&mut self, _cmd_win_id: u32, cfg: ConhostConfig) {
+        self.cmd_runtime.color_attr =
+            ((cfg.screen_bg & 0x0F) << 4) | (cfg.screen_fg & 0x0F);
+        self.conhost_config = cfg;
     }
 
     fn open_explorer_dropdown(&mut self, win_id: u32, menu_idx: usize, x: i32, y: i32) {
@@ -6280,6 +6315,35 @@ impl NativeWinEngine {
                     });
                     return;
                 }
+                NativeAppKind::CmdPrompt => {
+                    let is_titlebar = self
+                        .windows
+                        .iter()
+                        .find(|w| w.id == win_id)
+                        .is_some_and(|w| {
+                            let (_, _, _, _, tb_h) = self.window_layout(w.bounds);
+                            y < w.bounds.y + tb_h
+                        });
+                    if is_titlebar {
+                        let items = vec![
+                            PopupMenuItem::item("Defaults", "", PopupMenuAction::OpenConhostProperties(win_id)),
+                            PopupMenuItem::item("Properties...", "", PopupMenuAction::OpenConhostProperties(win_id)),
+                            PopupMenuItem::sep(),
+                            PopupMenuItem::item("Close", "Alt+F4", PopupMenuAction::CloseWindow(win_id)),
+                        ];
+                        self.open_popup_clamped(PopupMenu {
+                            x,
+                            y,
+                            w: 184,
+                            items,
+                            dark,
+                            rounded,
+                            source_win: Some(win_id),
+                            source_menu_idx: None,
+                        });
+                    }
+                    return;
+                }
                 _ => return,
             }
         }
@@ -6336,6 +6400,31 @@ impl NativeWinEngine {
                 self.snap_layouts_win = None;
                 self.snap_layouts_hover = None;
             }
+        }
+
+        // 0b. Check active Conhost Properties dialog (Wave 300)
+        if let Some((cmd_win_id, mut dlg)) = self.conhost_props_dialog.take() {
+            let ox = ((self.width as i32) - (PROPERTIES_DIALOG_WIDTH as i32)) / 2;
+            let oy = ((self.height as i32 - self.taskbar_height()) - (PROPERTIES_DIALOG_HEIGHT as i32)) / 2;
+            let dr = DwmRect::new(ox, oy, PROPERTIES_DIALOG_WIDTH as i32, PROPERTIES_DIALOG_HEIGHT as i32);
+            if dr.contains(x, y) {
+                match dlg.hit_test_click(x - ox, y - oy) {
+                    ConhostDialogAction::Apply(cfg) => {
+                        self.apply_conhost_config(cmd_win_id, cfg);
+                        if dlg.open {
+                            self.conhost_props_dialog = Some((cmd_win_id, dlg));
+                        }
+                    }
+                    ConhostDialogAction::Cancel => {}
+                    ConhostDialogAction::None | ConhostDialogAction::Redraw => {
+                        if dlg.open {
+                            self.conhost_props_dialog = Some((cmd_win_id, dlg));
+                        }
+                    }
+                }
+                return;
+            }
+            self.conhost_props_dialog = Some((cmd_win_id, dlg));
         }
 
         // 1. Check active cascading popup submenu first, then main popup / dropdown / context menu
@@ -6426,6 +6515,51 @@ impl NativeWinEngine {
                 }
             }
             if menu_rect.contains(x, y) {
+                if self.edition == WindowsEdition::Win81 {
+                    let taskbar_y = (self.height as i32 - self.taskbar_height()).max(160);
+                    self.win81_start_screen.resize(self.width as i32, taskbar_y);
+                    match self.win81_start_screen.handle_click(x, y) {
+                        Win81StartHit::Tile(id) => {
+                            self.set_start_menu_open(false);
+                            match id.as_str() {
+                                "desktop" => {}
+                                "explorer" | "pc" => {
+                                    self.open_explorer_at(ExplorerLocation::Computer);
+                                }
+                                "ie" | "browser" => {
+                                    self.open_app(NativeAppKind::InternetExplorer);
+                                }
+                                "notepad" => {
+                                    self.open_app(NativeAppKind::Notepad);
+                                }
+                                "calc" | "calculator" => {
+                                    self.open_app(NativeAppKind::Calculator);
+                                }
+                                "paint" => {
+                                    self.open_app(NativeAppKind::Paint);
+                                }
+                                "cmd" => {
+                                    self.open_app(NativeAppKind::CmdPrompt);
+                                }
+                                "settings" | "control" => {
+                                    self.open_explorer_at(ExplorerLocation::ControlPanel);
+                                }
+                                _ => {
+                                    self.open_explorer_at(ExplorerLocation::Computer);
+                                }
+                            }
+                        }
+                        Win81StartHit::DesktopTile => {
+                            self.set_start_menu_open(false);
+                        }
+                        Win81StartHit::PowerButton => {
+                            self.set_start_menu_open(false);
+                            self.open_app(NativeAppKind::TurnOffComputer);
+                        }
+                        Win81StartHit::AllAppsToggle | Win81StartHit::SearchButton | Win81StartHit::Background => {}
+                    }
+                    return;
+                }
                 if self.is_classic_start_menu() {
                     for (r, _, sub_opt, is_sep, action_opt) in self.classic_start_rows() {
                         if !is_sep && r.contains(x, y) {
@@ -6496,7 +6630,9 @@ impl NativeWinEngine {
                 }
                 for (rect, action) in self.start_menu_extra_targets() {
                     if rect.contains(x, y) {
-                        self.set_start_menu_open(false);
+                        if !matches!(action, PopupMenuAction::OpenAllProgramsMenu(..)) {
+                            self.set_start_menu_open(false);
+                        }
                         self.execute_popup_action(action);
                         return;
                     }
@@ -7987,7 +8123,7 @@ impl NativeWinEngine {
             return false;
         }
         let classic_tree = is_classic_edition(self.edition) || self.edition == WindowsEdition::WinXp;
-        let row_h = if classic_tree { 18 } else { 21 };
+        let row_h = if classic_tree { 20 } else { 21 };
         let row_step = row_h;
         let collapsed = self
             .windows
@@ -8319,7 +8455,17 @@ impl NativeWinEngine {
     }
 
     fn handle_char_input(&mut self, ch: char) {
-        if self.is_start_menu_open() && matches!(self.edition, WindowsEdition::Win7 | WindowsEdition::WinVista) {
+        if self.is_start_menu_open()
+            && matches!(
+                self.edition,
+                WindowsEdition::Win7
+                    | WindowsEdition::WinVista
+                    | WindowsEdition::Win8
+                    | WindowsEdition::Win81
+                    | WindowsEdition::Win10
+                    | WindowsEdition::Win11
+            )
+        {
             match ch {
                 '\r' | '\n' => {
                     if let Some((_, app)) = self.win7_start_search_matches().first().copied() {
@@ -9773,33 +9919,26 @@ impl NativeWinEngine {
                     }
                 }
                 WindowsEdition::Win8 | WindowsEdition::Win81 => {
-                    // Authentic Windows 8.1 flat colored frame (#9BC4E2 / #4694D8) with centered title and flat #C75050 close button
+                    // Wave 306: authentic Windows 8.1 flat colored frame via `win81_metro_exact::render_win81_window_frame_rgba32`
+                    // (horizontally centered title, 8px flat colored borders, 45x20 always-red Close + 26x20 Min/Max).
                     draw_drop_shadow(surf, b, 0.0, 14, if active { 86 } else { 46 });
-                    let frame_col = if active { Rgba8::new(142, 186, 224, 255) } else { Rgba8::new(232, 232, 232, 255) };
-                    let border_col = if active { Rgba8::new(72, 124, 172, 255) } else { Rgba8::new(150, 150, 150, 255) };
-                    surf.fill_rect(b, frame_col);
-                    stroke_rect(surf, b, border_col);
-
+                    let to_win81_btn = |st: ButtonState| match st {
+                        ButtonState::Pressed => Win81CaptionButtonState::Pressed,
+                        ButtonState::Hover => Win81CaptionButtonState::Hovered,
+                        _ => Win81CaptionButtonState::Normal,
+                    };
+                    let mut params = Win81WindowFrameParams::new(0, 0, b.w, b.h, &win.title, active);
+                    params.min_state = to_win81_btn(min_state);
+                    params.max_state = to_win81_btn(max_state);
+                    params.close_state = to_win81_btn(close_state);
+                    with_argb32_rect(surf, b, |fb, fb_w, fb_h, ox, oy| {
+                        params.x = b.x - ox;
+                        params.y = b.y - oy;
+                        render_win81_window_frame_rgba32(fb, fb_w, fb_h, &params);
+                    });
                     if let Some(sp) = self.sprite_for_app(win.app) {
                         blit_sprite_scaled(surf, sp, b.x + 8, b.y + 7, 16, 16);
                     }
-                    let title_col = if active { Rgba8::new(16, 16, 16, 255) } else { Rgba8::new(112, 112, 112, 255) };
-                    let (tw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.5, &win.title);
-                    let tx = (b.x + ((b.w as f32 - tw) * 0.5).round() as i32).max(b.x + 30);
-                    draw_text_ft(surf, tx, b.y + 7, FontStyle::UiRegular, 12.5, &win.title, title_col, min_btn.x - 8);
-
-                    draw_modern_caption_btn(surf, min_btn, 0, min_state, false);
-                    draw_modern_caption_btn(surf, max_btn, 1, max_state, false);
-                    // Win 8.1 signature always-red close button (#C75050 normal, #E04343 hover, #993333 pressed)
-                    let close_bg = match close_state {
-                        ButtonState::Pressed => Rgba8::new(153, 51, 51, 255),
-                        ButtonState::Hover => Rgba8::new(224, 67, 67, 255),
-                        _ if active => Rgba8::new(199, 80, 80, 255),
-                        _ => Rgba8::new(186, 186, 186, 255),
-                    };
-                    let close_r = DwmRect::new(close_btn.x, close_btn.y, close_btn.w, 22);
-                    surf.fill_rect(close_r, close_bg);
-                    draw_caption_glyph(surf, close_r, 2, Rgba8::new(255, 255, 255, 255));
                 }
                 WindowsEdition::Win10 => {
                     draw_drop_shadow(surf, b, 0.0, 16, if active { 96 } else { 50 });
@@ -12589,20 +12728,30 @@ impl NativeWinEngine {
                 self.draw_modern_pinned_icons(surf, true);
 
                 // Right-side Win11 Light Mica system tray with live dynamic clock,
-                // every tray element centered on the vertical centerline of the 48px taskbar.
+                // every tray element centered on the vertical centerline of the 48px taskbar
+                // via Wave 302 `render_tray_icon_slot_rgba32`.
                 let right = self.width as i32;
-                let tray_cy = ty + th / 2;
+                let bw = surf.width as usize;
+                let bh = surf.height as usize;
                 let chev_hit = self.taskbar_chevron_rect();
-                let chev_active = self.tray_overflow_open || chev_hit.contains(self.mouse_x, self.mouse_y);
-                draw_tray_chevron(
+                let chev_state = if self.tray_overflow_open {
+                    TraySlotState::Pressed
+                } else if chev_hit.contains(self.mouse_x, self.mouse_y) {
+                    TraySlotState::Hovered
+                } else {
+                    TraySlotState::Normal
+                };
+                render_tray_icon_slot_rgba32(
                     &mut surf.pixels,
-                    surf.width,
-                    surf.height,
-                    right - 176,
-                    tray_cy,
-                    !self.tray_overflow_open,
-                    0xFF242424,
-                    chev_active,
+                    bw,
+                    bh,
+                    FlyoutRect::new(right - 188, ty, 24, th),
+                    &TraySlotParams {
+                        era: FlyoutEra::Win11,
+                        icon: TraySlotIcon::HiddenIcons { open: self.tray_overflow_open },
+                        state: chev_state,
+                        dark_taskbar: false,
+                    },
                 );
                 let qs_h = 32;
                 let qs_y = ty + (th - qs_h) / 2;
@@ -12610,45 +12759,66 @@ impl NativeWinEngine {
                 if qs_pill.contains(self.mouse_x, self.mouse_y) || self.volume_flyout_open || self.network_flyout_open {
                     fill_rounded_rect_aa(surf, qs_pill, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 160));
                 }
-                let icon_y = ty + (th - 16) / 2;
-                self.draw_tray_ethernet_or_pe(surf, DwmRect::new(qs_pill.x + 8, icon_y, 16, 16), Rgba8::new(28, 28, 28, 255), false);
-                draw_icon_glyph_ft_or_sdf(
-                    surf,
-                    FontStyle::SegoeFluentIcons,
-                    0xE767,
-                    UiGlyph::Speaker,
-                    DwmRect::new(qs_pill.x + 36, icon_y, 16, 16),
-                    14.0,
-                    1.4,
-                    Rgba8::new(28, 28, 28, 255),
+                let net_state = if self.network_flyout_open {
+                    TraySlotState::Pressed
+                } else if self.taskbar_network_rect().contains(self.mouse_x, self.mouse_y) {
+                    TraySlotState::Hovered
+                } else {
+                    TraySlotState::Normal
+                };
+                let vol_state = if self.volume_flyout_open {
+                    TraySlotState::Pressed
+                } else if self.taskbar_volume_rect().contains(self.mouse_x, self.mouse_y) {
+                    TraySlotState::Hovered
+                } else {
+                    TraySlotState::Normal
+                };
+                render_tray_icon_slot_rgba32(
+                    &mut surf.pixels,
+                    bw,
+                    bh,
+                    FlyoutRect::new(qs_pill.x + 2, ty, 28, th),
+                    &TraySlotParams {
+                        era: FlyoutEra::Win11,
+                        icon: TraySlotIcon::Network { connected: true },
+                        state: net_state,
+                        dark_taskbar: false,
+                    },
                 );
-                let clock_block_h = 28;
-                let clock_top = ty + (th - clock_block_h) / 2;
+                render_tray_icon_slot_rgba32(
+                    &mut surf.pixels,
+                    bw,
+                    bh,
+                    FlyoutRect::new(qs_pill.x + 30, ty, 28, th),
+                    &TraySlotParams {
+                        era: FlyoutEra::Win11,
+                        icon: TraySlotIcon::Volume { volume: self.volume_pct, muted: self.volume_muted },
+                        state: vol_state,
+                        dark_taskbar: false,
+                    },
+                );
+                let clock_top = ty + (th - 28) / 2 - 2;
                 draw_text_ft(surf, right - 82, clock_top, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(26, 26, 26, 255), right - 8);
-                draw_text_ft(surf, right - 82, clock_top + 15, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(64, 64, 64, 255), right - 8);
+                draw_text_ft(surf, right - 82, clock_top + 13, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(42, 42, 42, 255), right - 8);
             }
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
-                // Replay real captured Win10 taskbar, Start logo, and tray when resolution matches.
-                let used_captured = self.edition == WindowsEdition::Win10
-                    && self.replay_captured_taskbar_draw_calls(surf, true);
-                if !used_captured {
-                    // 40px Dark Acrylic taskbar with alpha-blended 1px rgba(255,255,255,0.06) top edge
-                    fill_rect_alpha(surf, bar, Rgba8::new(16, 16, 16, 236));
-                    fill_rect_alpha(surf, DwmRect::new(0, ty, self.width as i32, 1), tb_metrics.top_border.outer);
-                    let logo_col = if start_hover || start_open {
-                        Rgba8::new(76, 194, 255, 255)
-                    } else {
-                        Rgba8::new(245, 247, 250, 255)
-                    };
-                    draw_win10_flag_aa(surf, start.x + 15, start.y + 11, 18, logo_col);
-                }
+                // Live Windows 10 40px Dark Acrylic taskbar: #101010/#1E1E1E translucent + 1px rgba(255,255,255,0.08) top highlight.
+                fill_rect_alpha(surf, bar, Rgba8::new(16, 16, 16, 236));
+                fill_rect_alpha(surf, DwmRect::new(0, ty, self.width as i32, 1), Rgba8::new(255, 255, 255, 20));
                 if start_open || start_hover {
                     fill_rect_alpha(surf, start, Rgba8::new(255, 255, 255, 26));
                 }
+                let logo_col = if start_hover || start_open {
+                    Rgba8::new(0x42, 0x9C, 0xE3, 255)
+                } else {
+                    Rgba8::new(255, 255, 255, 255)
+                };
+                draw_win10_flag_aa(surf, start.x + 16, start.y + 12, 16, logo_col);
 
-                if self.edition == WindowsEdition::Win10 {
-                    // Authentic white "Type here to search" box
-                    let sb = DwmRect::new(48, ty + 1, 232, th - 2);
+                let is_win10 = self.edition == WindowsEdition::Win10;
+                if is_win10 {
+                    // Authentic 240x36 white "Type here to search" box at x=48, y=ty+2
+                    let sb = DwmRect::new(48, ty + 2, 240, 36);
                     surf.fill_rect(sb, Rgba8::new(255, 255, 255, 255));
                     stroke_rect(surf, sb, Rgba8::new(212, 212, 212, 255));
                     draw_icon_glyph_ft_or_sdf(
@@ -12656,81 +12826,122 @@ impl NativeWinEngine {
                         FontStyle::SegoeMdl2,
                         0xE721,
                         UiGlyph::SearchMagnifier,
-                        DwmRect::new(sb.x + 11, sb.y + 10, 18, 18),
+                        DwmRect::new(sb.x + 12, sb.y + 9, 18, 18),
                         14.0,
                         1.5,
                         Rgba8::new(56, 56, 56, 255),
                     );
-                    draw_text_ft(surf, sb.x + 36, sb.y + 11, FontStyle::UiRegular, 13.0, "Type here to search", Rgba8::new(92, 92, 92, 255), sb.right() - 8);
+                    draw_text_ft(surf, sb.x + 38, sb.y + 10, FontStyle::UiRegular, 13.0, "Type here to search", Rgba8::new(92, 92, 92, 255), sb.right() - 8);
 
-                    // Task View button
-                    let tv = DwmRect::new(280, ty, 44, th);
+                    // 48x40 Task View button at x=288
+                    let tv = DwmRect::new(288, ty, 48, th);
                     if tv.contains(self.mouse_x, self.mouse_y) {
                         fill_rect_alpha(surf, tv, Rgba8::new(255, 255, 255, 24));
                     }
                     if let Some(sp) = self.assets.icon_task_view.as_ref() {
-                        blit_sprite_tinted(surf, sp, tv.x + 13, tv.y + 11, 18, 18, Rgba8::new(238, 240, 244, 255));
+                        blit_sprite_tinted(surf, sp, tv.x + 15, tv.y + 11, 18, 18, Rgba8::new(238, 240, 244, 255));
                     }
                 }
 
-                // Pinned taskbar icons + running indicators
+                // Pinned 48x40 taskbar icons + running indicators (#76B9ED bottom bar: 40px inactive, 48px active + rgba(255,255,255,0.12) fill)
                 self.draw_modern_pinned_icons(surf, false);
 
-                // Right-side Win10 system tray with live dynamic clock overlay
+                // Right-to-left Win 10 system tray:
+                // 5px Show Desktop + 1px #404040 divider | 40x40 Action Center | 68x40 2-line clock/date | 24x40 Speaker | 24x40 Ethernet | 24x40 ^ chevron
                 let right = self.width as i32;
-                if used_captured {
-                    // Sample captured taskbar background and clear the entire static tray area
-                    // (up to the 6px Show Desktop sliver) so the live dynamic clock and Action
-                    // Center glyph render cleanly with zero baked-in timestamp bleed.
-                    let bg_px = surf.get_pixel((right - 140).max(0), ty + th / 2);
-                    surf.fill_rect(DwmRect::new(right - 132, ty + 2, 124, th - 4), bg_px);
-                }
-                let tray_cy = ty + th / 2;
-                let icon_y = ty + (th - 16) / 2;
-                let chev_hit = self.taskbar_chevron_rect();
-                let chev_active = self.tray_overflow_open || chev_hit.contains(self.mouse_x, self.mouse_y);
-                draw_tray_chevron(
-                    &mut surf.pixels,
-                    surf.width,
-                    surf.height,
-                    right - 203,
-                    tray_cy,
-                    !self.tray_overflow_open,
-                    0xFFE8ECF2,
-                    chev_active,
-                );
-                self.draw_tray_ethernet_or_pe(surf, DwmRect::new(right - 184, icon_y, 16, 16), Rgba8::new(240, 244, 250, 255), false);
-                if let Some(sp) = self.assets.tray_volume.as_ref() {
-                    blit_sprite_scaled(surf, sp, right - 156, icon_y, 16, 16);
+                let bw = surf.width as usize;
+                let bh = surf.height as usize;
+                let chev_state = if self.tray_overflow_open {
+                    TraySlotState::Pressed
+                } else if self.taskbar_chevron_rect().contains(self.mouse_x, self.mouse_y) {
+                    TraySlotState::Hovered
                 } else {
-                    draw_ui_glyph_centered(surf, UiGlyph::Speaker, DwmRect::new(right - 156, icon_y, 16, 16), 14, 1.4, Rgba8::new(240, 244, 250, 255));
-                }
-                let is_win10 = self.edition == WindowsEdition::Win10;
-                let clock_top = ty + (th - 28) / 2;
+                    TraySlotState::Normal
+                };
+                let net_state = if self.network_flyout_open {
+                    TraySlotState::Pressed
+                } else if self.taskbar_network_rect().contains(self.mouse_x, self.mouse_y) {
+                    TraySlotState::Hovered
+                } else {
+                    TraySlotState::Normal
+                };
+                let vol_state = if self.volume_flyout_open {
+                    TraySlotState::Pressed
+                } else if self.taskbar_volume_rect().contains(self.mouse_x, self.mouse_y) {
+                    TraySlotState::Hovered
+                } else {
+                    TraySlotState::Normal
+                };
+                let (chev_x, net_x, vol_x) = if is_win10 {
+                    (right - 186, right - 162, right - 138)
+                } else {
+                    (right - 180, right - 156, right - 132)
+                };
+                render_tray_icon_slot_rgba32(
+                    &mut surf.pixels,
+                    bw,
+                    bh,
+                    FlyoutRect::new(chev_x, ty, 24, th),
+                    &TraySlotParams {
+                        era: FlyoutEra::Win10,
+                        icon: TraySlotIcon::HiddenIcons { open: self.tray_overflow_open },
+                        state: chev_state,
+                        dark_taskbar: true,
+                    },
+                );
+                render_tray_icon_slot_rgba32(
+                    &mut surf.pixels,
+                    bw,
+                    bh,
+                    FlyoutRect::new(net_x, ty, 24, th),
+                    &TraySlotParams {
+                        era: FlyoutEra::Win10,
+                        icon: TraySlotIcon::Network { connected: true },
+                        state: net_state,
+                        dark_taskbar: true,
+                    },
+                );
+                render_tray_icon_slot_rgba32(
+                    &mut surf.pixels,
+                    bw,
+                    bh,
+                    FlyoutRect::new(vol_x, ty, 24, th),
+                    &TraySlotParams {
+                        era: FlyoutEra::Win10,
+                        icon: TraySlotIcon::Volume { volume: self.volume_pct, muted: self.volume_muted },
+                        state: vol_state,
+                        dark_taskbar: true,
+                    },
+                );
+                let clock_top = ty + (th - 28) / 2 - 3;
                 if is_win10 {
-                    draw_text_ft(surf, right - 124, clock_top, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(244, 246, 250, 255), right - 44);
-                    draw_text_ft(surf, right - 128, clock_top + 14, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(224, 228, 236, 255), right - 44);
-                    // Action Center notification icon (Segoe MDL2 / SDF glyph) centered vertically
+                    // 68x40 2-line vertically centered white clock/date at right - 114 .. right - 46
+                    let clk_x = right - 110;
+                    draw_text_ft(surf, clk_x, clock_top, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(255, 255, 255, 255), right - 48);
+                    draw_text_ft(surf, clk_x - 2, clock_top + 13, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(236, 240, 246, 255), right - 48);
+                    // 40x40 Action Center speech-bubble icon at right - 46 .. right - 6
+                    let ac_rect = DwmRect::new(right - 46, ty, 40, th);
+                    if ac_rect.contains(self.mouse_x, self.mouse_y) {
+                        fill_rect_alpha(surf, ac_rect, Rgba8::new(255, 255, 255, 24));
+                    }
                     let ac_y = ty + (th - 18) / 2;
                     draw_icon_glyph_ft_or_sdf(
                         surf,
                         FontStyle::SegoeMdl2,
                         0xE7E7,
                         UiGlyph::ActionCenter,
-                        DwmRect::new(right - 36, ac_y, 18, 18),
+                        DwmRect::new(right - 35, ac_y, 18, 18),
                         14.0,
                         1.3,
-                        Rgba8::new(236, 240, 246, 255),
+                        Rgba8::new(255, 255, 255, 255),
                     );
                 } else {
-                    // Win 8 / 8.1 tray clock sits flush next to Show Desktop sliver (no Win 10 Action Center)
-                    draw_text_ft(surf, right - 88, clock_top, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(244, 246, 250, 255), right - 10);
-                    draw_text_ft(surf, right - 92, clock_top + 14, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(224, 228, 236, 255), right - 10);
+                    // Win 8 / 8.1 tray clock sits cleanly left of the 6px Show Desktop sliver (no Win 10 Action Center)
+                    draw_text_ft(surf, right - 74, clock_top, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(255, 255, 255, 255), right - 12);
+                    draw_text_ft(surf, right - 78, clock_top + 13, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(236, 240, 246, 255), right - 12);
                 }
-                if !used_captured {
-                    // Show Desktop sliver
-                    fill_rect_alpha(surf, DwmRect::new(right - 6, ty, 1, th), Rgba8::new(255, 255, 255, 64));
-                }
+                // 1px #404040 vertical divider + 5px Show Desktop strip at far right
+                surf.fill_rect(DwmRect::new(right - 6, ty, 1, th), Rgba8::new(0x40, 0x40, 0x40, 255));
             }
             WindowsEdition::Win7 | WindowsEdition::WinVista => {
                 let mouse_down = (self.prev_buttons & 1) != 0;
@@ -12905,31 +13116,72 @@ impl NativeWinEngine {
                     }
                 });
 
-                // Win7 system tray icons + live dynamic clock centered on the 40px taskbar vertical centerline.
+                // Win7/Vista system tray icons + live dynamic clock centered on the 40px taskbar vertical centerline
+                // via Wave 302 `render_tray_icon_slot_rgba32`.
                 let right = self.width as i32;
-                let tray_cy = ty + th / 2;
-                let icon_y = ty + (th - 16) / 2;
-                let chev_hit = self.taskbar_chevron_rect();
-                let chev_active = self.tray_overflow_open || chev_hit.contains(self.mouse_x, self.mouse_y);
-                draw_tray_chevron(
-                    &mut surf.pixels,
-                    surf.width,
-                    surf.height,
-                    right - 162,
-                    tray_cy,
-                    !self.tray_overflow_open,
-                    0xFFF2F8FF,
-                    chev_active,
-                );
-                self.draw_tray_ethernet_or_pe(surf, DwmRect::new(right - 146, icon_y, 16, 16), Rgba8::new(242, 248, 255, 255), true);
-                if let Some(sp) = self.assets.tray_volume.as_ref() {
-                    blit_sprite_scaled(surf, sp, right - 122, icon_y, 16, 16);
+                let bw = surf.width as usize;
+                let bh = surf.height as usize;
+                let chev_state = if self.tray_overflow_open {
+                    TraySlotState::Pressed
+                } else if self.taskbar_chevron_rect().contains(self.mouse_x, self.mouse_y) {
+                    TraySlotState::Hovered
                 } else {
-                    draw_ui_glyph_centered(surf, UiGlyph::Speaker, DwmRect::new(right - 122, icon_y, 16, 16), 14, 1.4, Rgba8::new(242, 248, 255, 255));
-                }
-                let clock_top = ty + (th - 28) / 2;
-                draw_text_shadow_ft(surf, right - 92, clock_top, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(255, 255, 255, 255), Rgba8::new(0, 0, 0, 165), right - WIN7_SHOW_DESKTOP_W - 4);
-                draw_text_shadow_ft(surf, right - 96, clock_top + 14, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(240, 246, 255, 255), Rgba8::new(0, 0, 0, 165), right - WIN7_SHOW_DESKTOP_W - 4);
+                    TraySlotState::Normal
+                };
+                let net_state = if self.network_flyout_open {
+                    TraySlotState::Pressed
+                } else if self.taskbar_network_rect().contains(self.mouse_x, self.mouse_y) {
+                    TraySlotState::Hovered
+                } else {
+                    TraySlotState::Normal
+                };
+                let vol_state = if self.volume_flyout_open {
+                    TraySlotState::Pressed
+                } else if self.taskbar_volume_rect().contains(self.mouse_x, self.mouse_y) {
+                    TraySlotState::Hovered
+                } else {
+                    TraySlotState::Normal
+                };
+                render_tray_icon_slot_rgba32(
+                    &mut surf.pixels,
+                    bw,
+                    bh,
+                    FlyoutRect::new(right - 174, ty, 24, th),
+                    &TraySlotParams {
+                        era: FlyoutEra::Win7,
+                        icon: TraySlotIcon::HiddenIcons { open: self.tray_overflow_open },
+                        state: chev_state,
+                        dark_taskbar: true,
+                    },
+                );
+                render_tray_icon_slot_rgba32(
+                    &mut surf.pixels,
+                    bw,
+                    bh,
+                    FlyoutRect::new(right - 150, ty, 24, th),
+                    &TraySlotParams {
+                        era: FlyoutEra::Win7,
+                        icon: TraySlotIcon::Network { connected: true },
+                        state: net_state,
+                        dark_taskbar: true,
+                    },
+                );
+                render_tray_icon_slot_rgba32(
+                    &mut surf.pixels,
+                    bw,
+                    bh,
+                    FlyoutRect::new(right - 126, ty, 24, th),
+                    &TraySlotParams {
+                        era: FlyoutEra::Win7,
+                        icon: TraySlotIcon::Volume { volume: self.volume_pct, muted: self.volume_muted },
+                        state: vol_state,
+                        dark_taskbar: true,
+                    },
+                );
+                let clock_top = ty + (th - 28) / 2 - 3;
+                let clock_max_x = right - WIN7_SHOW_DESKTOP_W - 8;
+                draw_text_shadow_ft(surf, right - 94, clock_top, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(255, 255, 255, 255), Rgba8::new(0, 0, 0, 165), clock_max_x);
+                draw_text_shadow_ft(surf, right - 98, clock_top + 13, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(255, 255, 255, 255), Rgba8::new(0, 0, 0, 165), clock_max_x);
             }
             WindowsEdition::WinXp => {
                 if self.replay_captured_taskbar_draw_calls(surf, true) {
@@ -13290,6 +13542,15 @@ impl NativeWinEngine {
         let cursor_x = self.mouse_x;
         let cursor_y = self.mouse_y;
         let pinned = self.pinned_taskbar_rects();
+        if win11 {
+            // Win 11 Light Mica hover pill: crisp translucent white fill + subtle 1px border on hover.
+            for (_, rect) in &pinned {
+                if rect.contains(cursor_x, cursor_y) {
+                    fill_rounded_rect_aa(surf, *rect, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 215));
+                    stroke_rounded_rect_aa(surf, *rect, 4.0, 4.0, 4.0, 4.0, Rgba8::new(0, 0, 0, 32));
+                }
+            }
+        }
         with_argb32_strip(surf, ty, th, |fb, fb_w, fb_h| {
             for (item, rect) in &pinned {
                 let count = self.windows.iter().filter(|w| w.app == item.app).count();
@@ -13334,6 +13595,7 @@ impl NativeWinEngine {
         });
     }
 
+    #[allow(dead_code)]
     fn draw_tray_ethernet_or_pe(&self, surf: &mut Surface, r: DwmRect, fg: Rgba8, dark_shadow: bool) {
         if let Some(sp) = self.assets.icon_ethernet_tray.as_ref() {
             blit_sprite_scaled(surf, sp, r.x, r.y, r.w as u32, r.h as u32);
@@ -14819,7 +15081,7 @@ impl NativeWinEngine {
             })
             .collect();
 
-        let row_h = 18;
+        let row_h = 20;
         let indent = 19;
         let dot_col = Rgba8::new(128, 128, 128, 255);
         let box_border = Rgba8::new(128, 128, 128, 255);
@@ -14830,7 +15092,7 @@ impl NativeWinEngine {
             let y_start = y0.max(tree.y);
             let y_end = y1.min(tree.bottom());
             for py in y_start..y_end {
-                if ((lx + py) & 1) == 0 {
+                if (py % 3) == 0 {
                     surf.set_pixel(lx, py, dot_col);
                 }
             }
@@ -14918,11 +15180,12 @@ impl NativeWinEngine {
             let (tw, _, _) = measure_text_ft(ui_reg, ui_px, &entry.label);
             let label_w = (tw.ceil() as i32 + 4).min((text_max_x - text_x).max(8));
             let label_r = DwmRect::new(text_x - 2, cy + 1, label_w, row_h - 2);
+            let label_ty = center_text_y(DwmRect::new(text_x, cy, label_w, row_h), ui_reg, ui_px);
             if is_cur {
                 surf.fill_rect(label_r, sel_bg);
-                draw_text_ft(surf, text_x, cy + 3, ui_reg, ui_px, &entry.label, white, text_max_x);
+                draw_text_ft(surf, text_x, label_ty, ui_reg, ui_px, &entry.label, white, text_max_x);
             } else {
-                draw_text_ft(surf, text_x, cy + 3, ui_reg, ui_px, &entry.label, Rgba8::new(0, 0, 0, 255), text_max_x);
+                draw_text_ft(surf, text_x, label_ty, ui_reg, ui_px, &entry.label, Rgba8::new(0, 0, 0, 255), text_max_x);
             }
             cy += row_h;
         }
@@ -15583,11 +15846,12 @@ impl NativeWinEngine {
             return;
         }
         let menu = self.start_menu_rect();
+        let taskbar_y = (self.height as i32 - self.taskbar_height()).max(0);
         let user = self.active_username();
         match self.edition {
             WindowsEdition::Win11 => {
                 // Light Mica Start Menu (#F3F3F3 / #FFFFFF rounded card) matching Light Bloom desktop
-                draw_drop_shadow(surf, menu, 8.0, 22, 105);
+                draw_drop_shadow_above_y(surf, menu, 8.0, 22, 105, taskbar_y);
                 fill_rounded_rect_aa(surf, menu, 8.0, 8.0, 8.0, 8.0, Rgba8::new(243, 243, 243, 246));
                 stroke_rounded_rect_aa(surf, menu, 8.0, 8.0, 8.0, 8.0, Rgba8::new(0, 0, 0, 28));
                 // White rounded Search pill
@@ -15604,7 +15868,27 @@ impl NativeWinEngine {
                     1.5,
                     Rgba8::new(0, 103, 192, 255),
                 );
-                draw_text_ft(surf, search.x + 36, search.y + 10, FontStyle::UiRegular, 12.0, "Search for apps, settings, and documents", Rgba8::new(98, 102, 110, 255), search.right() - 10);
+                if self.start_search_query.is_empty() {
+                    draw_text_ft(surf, search.x + 36, search.y + 10, FontStyle::UiRegular, 12.0, "Search for apps, settings, and documents", Rgba8::new(98, 102, 110, 255), search.right() - 10);
+                } else {
+                    let q = format!("{}|", self.start_search_query);
+                    draw_text_ft(surf, search.x + 36, search.y + 10, FontStyle::UiRegular, 12.0, &q, Rgba8::new(20, 24, 32, 255), search.right() - 10);
+                    let matches = self.win7_start_search_matches();
+                    let hdr = format!("Best match ({})", matches.len());
+                    draw_text_ft(surf, menu.x + 26, menu.y + 66, FontStyle::UiBold, 12.5, &hdr, Rgba8::new(26, 26, 26, 255), menu.right() - 26);
+                    for (idx, (label, app)) in matches.iter().take(7).enumerate() {
+                        let r = DwmRect::new(menu.x + 24, menu.y + 92 + (idx as i32) * 38, menu.w - 48, 34);
+                        if idx == 0 || r.contains(self.mouse_x, self.mouse_y) {
+                            fill_rounded_rect_aa(surf, r, 5.0, 5.0, 5.0, 5.0, Rgba8::new(255, 255, 255, 225));
+                            stroke_rounded_rect_aa(surf, r, 5.0, 5.0, 5.0, 5.0, Rgba8::new(0, 103, 192, 64));
+                        }
+                        if let Some(sp) = self.sprite_for_app(*app) {
+                            blit_sprite_scaled(surf, sp, r.x + 10, r.y + 6, 22, 22);
+                        }
+                        draw_text_ft(surf, r.x + 42, r.y + 9, FontStyle::UiRegular, 12.0, label, Rgba8::new(24, 24, 24, 255), r.right() - 10);
+                    }
+                    return;
+                }
 
                 // Pinned section header + All apps pill (with SDF ChevronRight, zero ASCII '>')
                 draw_text_ft(surf, menu.x + 26, menu.y + 66, FontStyle::UiBold, 12.5, "Pinned", Rgba8::new(26, 26, 26, 255), menu.right() - 110);
@@ -15689,10 +15973,68 @@ impl NativeWinEngine {
                 draw_icon_glyph_ft_or_sdf(surf, FontStyle::SegoeFluentIcons, 0xE7E8, UiGlyph::Power, pwr, 16.0, 1.5, Rgba8::new(26, 26, 26, 255));
                 return;
             }
-            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
-                draw_drop_shadow(surf, menu, 0.0, 18, 128);
+            WindowsEdition::Win81 => {
+                // Wave 306: full-screen Windows 8.1 Metro Start Screen above the taskbar
+                // rendered via `vibe_win::win81_metro_exact::render_win81_start_screen_rgba32`.
+                let mut screen = self.win81_start_screen.clone();
+                screen.resize(self.width as i32, taskbar_y.max(160));
+                screen.user_name = user.to_string();
+                let area = DwmRect::new(0, 0, self.width as i32, taskbar_y.max(160));
+                with_argb32_rect(surf, area, |fb, fb_w, fb_h, _ox, _oy| {
+                    render_win81_start_screen_rgba32(fb, fb_w, fb_h, &screen);
+                });
+                if !self.start_search_query.is_empty() {
+                    // Right-side Win 8.1 Search charm flyout pane with live query & filtered apps
+                    let pane_w = 340.min(self.width as i32 - 40);
+                    let pane = DwmRect::new(self.width as i32 - pane_w, 0, pane_w, taskbar_y);
+                    surf.fill_rect(pane, Rgba8::new(24, 24, 32, 248));
+                    surf.fill_rect(DwmRect::new(pane.x, pane.y, 1, pane.h), Rgba8::new(0, 120, 215, 255));
+                    draw_text_ft(surf, pane.x + 24, 24, FontStyle::UiRegular, 20.0, "Search", Rgba8::new(255, 255, 255, 255), pane.right() - 24);
+                    let sb = DwmRect::new(pane.x + 24, 62, pane.w - 48, 32);
+                    surf.fill_rect(sb, Rgba8::new(255, 255, 255, 255));
+                    stroke_rect(surf, sb, Rgba8::new(0, 120, 215, 255));
+                    let q = format!("{}|", self.start_search_query);
+                    draw_text_ft(surf, sb.x + 10, sb.y + 8, FontStyle::UiRegular, 13.0, &q, Rgba8::new(16, 16, 16, 255), sb.right() - 10);
+                    let matches = self.win7_start_search_matches();
+                    for (idx, (label, app)) in matches.iter().take(10).enumerate() {
+                        let r = DwmRect::new(pane.x + 24, 110 + (idx as i32) * 38, pane.w - 48, 34);
+                        if idx == 0 || r.contains(self.mouse_x, self.mouse_y) {
+                            surf.fill_rect(r, Rgba8::new(0, 120, 215, 255));
+                        }
+                        if let Some(sp) = self.sprite_for_app(*app) {
+                            blit_sprite_scaled(surf, sp, r.x + 6, r.y + 5, 24, 24);
+                        }
+                        draw_text_ft(surf, r.x + 38, r.y + 9, FontStyle::UiRegular, 12.5, label, Rgba8::new(255, 255, 255, 255), r.right() - 8);
+                    }
+                }
+                return;
+            }
+            WindowsEdition::Win10 | WindowsEdition::Win8 => {
+                draw_drop_shadow_above_y(surf, menu, 0.0, 18, 128, taskbar_y);
                 fill_rect_alpha(surf, menu, Rgba8::new(28, 32, 40, 248));
                 stroke_rect(surf, menu, Rgba8::new(72, 82, 98, 180));
+                if !self.start_search_query.is_empty() {
+                    // Win 10 live Start Menu search overlay inside the Start panel
+                    let sb = DwmRect::new(menu.x + 56, menu.y + 12, menu.w - 72, 30);
+                    surf.fill_rect(sb, Rgba8::new(255, 255, 255, 255));
+                    stroke_rect(surf, sb, Rgba8::new(0, 120, 215, 255));
+                    let q = format!("{}|", self.start_search_query);
+                    draw_text_ft(surf, sb.x + 10, sb.y + 7, FontStyle::UiRegular, 12.5, &q, Rgba8::new(16, 16, 16, 255), sb.right() - 10);
+                    let matches = self.win7_start_search_matches();
+                    let hdr = format!("Best match ({})", matches.len());
+                    draw_text_ft(surf, menu.x + 60, menu.y + 54, FontStyle::UiBold, 12.0, &hdr, Rgba8::new(230, 236, 244, 255), menu.right() - 16);
+                    for (idx, (label, app)) in matches.iter().take(9).enumerate() {
+                        let r = DwmRect::new(menu.x + 56, menu.y + 78 + (idx as i32) * 38, menu.w - 72, 34);
+                        if idx == 0 || r.contains(self.mouse_x, self.mouse_y) {
+                            fill_rect_alpha(surf, r, Rgba8::new(0, 120, 215, 220));
+                        }
+                        if let Some(sp) = self.sprite_for_app(*app) {
+                            blit_sprite_scaled(surf, sp, r.x + 8, r.y + 5, 24, 24);
+                        }
+                        draw_text_ft(surf, r.x + 40, r.y + 9, FontStyle::UiRegular, 12.0, label, Rgba8::new(255, 255, 255, 255), r.right() - 8);
+                    }
+                    return;
+                }
                 // 1. Left 48px hamburger icon rail (Hamburger, User, Documents, Settings, Power)
                 let rail = DwmRect::new(menu.x, menu.y, 48, menu.h);
                 fill_rect_alpha(surf, rail, Rgba8::new(22, 25, 32, 250));
@@ -15800,7 +16142,7 @@ impl NativeWinEngine {
                 return;
             }
             WindowsEdition::Win7 | WindowsEdition::WinVista => {
-                draw_drop_shadow(surf, menu, 7.0, 18, 118);
+                draw_drop_shadow_above_y(surf, menu, 7.0, 18, 118, taskbar_y);
                 fill_rounded_rect_aa(surf, menu, 7.0, 7.0, 0.0, 0.0, Rgba8::new(24, 48, 82, 242));
                 // Crisp 1px inner Aero glass highlight + 1px dark outer hairline
                 let inner_menu = DwmRect::new(menu.x + 1, menu.y + 1, (menu.w - 2).max(1), (menu.h - 1).max(1));
@@ -15958,7 +16300,7 @@ impl NativeWinEngine {
                 let xp_reg = edition_ui_regular(self.edition);
                 let xp_bold = edition_ui_bold(self.edition);
                 let luna_real = real_xp_luna_sprites();
-                draw_drop_shadow(surf, menu, 6.0, 14, 96);
+                draw_drop_shadow_above_y(surf, menu, 6.0, 14, 96, taskbar_y);
                 let hdr_h = 64; // Exact blue.ini [StartPanel.UserPane] height
                 let footer_h = 40; // Exact blue.ini [StartPanel.Logoff] height
                 let has_real_hdr = luna_real.and_then(|lr| lr.start_user_panel.as_ref()).is_some();
@@ -16397,22 +16739,22 @@ impl NativeWinEngine {
                 draw_text_ft(surf, text_x, ty, edition_ui_regular(self.edition), 11.5, item.label, text_col, r.right() - 6);
             } else if is_xp {
                 // Authentic XP Start Menu: ONLY top 2 pinned apps have bold title + gray subtitle;
-                // all lower MFU items render in REGULAR weight, #373738, single-line vertically centered.
-                let text_col = if hover { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(55, 55, 56, 255) };
-                let sub_col = if hover { Rgba8::new(212, 226, 248, 255) } else { Rgba8::new(128, 128, 128, 255) };
+                // all lower MFU items render in light REGULAR weight, single-line vertically centered.
+                let text_col = if hover { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(62, 62, 64, 255) };
+                let sub_col = if hover { Rgba8::new(212, 226, 248, 255) } else { Rgba8::new(136, 136, 136, 255) };
                 if idx < 2 && !item.subtitle.is_empty() {
-                    draw_text_ft(surf, text_x, r.y + 4, edition_ui_bold(self.edition), 11.0, item.label, text_col, r.right() - 4);
-                    draw_text_ft(surf, text_x, r.y + 19, edition_ui_regular(self.edition), 10.0, item.subtitle, sub_col, r.right() - 4);
+                    draw_text_ft(surf, text_x, r.y + 4, FontStyle::UiRegular, 12.0, item.label, text_col, r.right() - 4);
+                    draw_text_ft(surf, text_x, r.y + 19, FontStyle::UiRegular, 10.5, item.subtitle, sub_col, r.right() - 4);
                 } else {
-                    let ty = center_text_y(r, edition_ui_regular(self.edition), 11.0);
-                    draw_text_ft(surf, text_x, ty, edition_ui_regular(self.edition), 11.0, item.label, text_col, r.right() - 4);
+                    let ty = center_text_y(r, FontStyle::UiRegular, 12.0);
+                    draw_text_ft(surf, text_x, ty, FontStyle::UiRegular, 12.0, item.label, text_col, r.right() - 4);
                 }
             } else {
                 // Authentic Windows 7 / Vista Start Menu: ALL left-column MFU items are REGULAR weight,
-                // #1E1E1E, single-line vertically centered next to their 32x32 icon (NO bolding, NO subtext).
-                let text_col = Rgba8::new(0x1E, 0x1E, 0x1E, 255);
-                let ty = center_text_y(r, FontStyle::UiRegular, 11.5);
-                draw_text_ft(surf, text_x, ty, FontStyle::UiRegular, 11.5, item.label, text_col, r.right() - 6);
+                // 9pt (12px) Segoe UI single-line vertically centered next to their 32x32 icon.
+                let text_col = Rgba8::new(62, 62, 64, 255);
+                let ty = center_text_y(r, FontStyle::UiRegular, 12.0);
+                draw_text_ft(surf, text_x, ty, FontStyle::UiRegular, 12.0, item.label, text_col, r.right() - 6);
             }
         }
     }
@@ -16609,6 +16951,35 @@ impl Engine for NativeWinEngine {
         if released {
             return;
         }
+        // Route Escape / Enter / Ctrl+Tab to active Conhost Properties dialog (Wave 300)
+        if let Some((cmd_win_id, mut dlg)) = self.conhost_props_dialog.take() {
+            let action = match code {
+                0x01 => dlg.handle_key_escape(),
+                0x1C => dlg.handle_key_enter(),
+                0x0F if self.ctrl_down => dlg.handle_ctrl_tab(self.shift_down),
+                _ => ConhostDialogAction::None,
+            };
+            match action {
+                ConhostDialogAction::Apply(cfg) => {
+                    self.apply_conhost_config(cmd_win_id, cfg);
+                    if dlg.open {
+                        self.conhost_props_dialog = Some((cmd_win_id, dlg));
+                    }
+                    return;
+                }
+                ConhostDialogAction::Cancel => {
+                    return;
+                }
+                ConhostDialogAction::None | ConhostDialogAction::Redraw => {
+                    if dlg.open {
+                        self.conhost_props_dialog = Some((cmd_win_id, dlg));
+                        if matches!(code, 0x01 | 0x1C | 0x0F) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
         if self.alt_down {
             self.alt_used_combo = true;
             // Alt+F4 closes active window
@@ -16617,6 +16988,35 @@ impl Engine for NativeWinEngine {
                     self.close_window(fid);
                 }
                 return;
+            }
+            // Alt+Space opens system menu (with Properties...) for focused Command Prompt
+            if code == 0x39 {
+                if let Some(fid) = self.focused_win {
+                    if let Some(b) = self
+                        .windows
+                        .iter()
+                        .find(|w| w.id == fid && w.app == NativeAppKind::CmdPrompt)
+                        .map(|w| w.bounds)
+                    {
+                        let items = vec![
+                            PopupMenuItem::item("Defaults", "", PopupMenuAction::OpenConhostProperties(fid)),
+                            PopupMenuItem::item("Properties...", "", PopupMenuAction::OpenConhostProperties(fid)),
+                            PopupMenuItem::sep(),
+                            PopupMenuItem::item("Close", "Alt+F4", PopupMenuAction::CloseWindow(fid)),
+                        ];
+                        self.open_popup_clamped(PopupMenu {
+                            x: b.x + 8,
+                            y: b.y + 30,
+                            w: 184,
+                            items,
+                            dark: false,
+                            rounded: matches!(self.edition, WindowsEdition::Win11 | WindowsEdition::Win7 | WindowsEdition::WinVista),
+                            source_win: Some(fid),
+                            source_menu_idx: None,
+                        });
+                        return;
+                    }
+                }
             }
             // Alt+Enter opens File Properties for active Explorer or selected desktop icon
             if code == 0x1C {
@@ -17719,8 +18119,10 @@ impl Engine for NativeWinEngine {
             }
         }
         // Draw Start Menu BEFORE Taskbar so Start Menu drop shadow NEVER bleeds over the taskbar border.
-        self.draw_start_menu(&mut frame);
+        // Draw taskbar before Start Menu so Win7/Vista Aero Glass taskbar blur samples
+        // wallpaper/windows instead of bleeding the dark Start Menu into y >= taskbar_y.
         self.draw_taskbar(&mut frame);
+        self.draw_start_menu(&mut frame);
         self.draw_taskbar_hover_preview(&mut frame);
         let work_h = (self.height as i32 - self.taskbar_height()).max(120);
         let ui_font = edition_ui_regular(self.edition);
@@ -17853,6 +18255,15 @@ impl Engine for NativeWinEngine {
                 &state,
                 Some(&mut draw_flyout_text),
             );
+        }
+        if let Some((_, ref dlg)) = self.conhost_props_dialog {
+            if dlg.open {
+                let ox = ((self.width as i32) - (PROPERTIES_DIALOG_WIDTH as i32)) / 2;
+                let oy = ((self.height as i32 - self.taskbar_height()) - (PROPERTIES_DIALOG_HEIGHT as i32)) / 2;
+                let fw = frame.width as usize;
+                let fh = frame.height as usize;
+                render_conhost_properties_rgba32(dlg, &mut frame.pixels, fw, fh, ox, oy);
+            }
         }
         self.draw_popup_menu(&mut frame);
         if self.alt_tab_active && !self.windows.is_empty() {
@@ -19861,6 +20272,17 @@ fn sprite_dominant_color(sp: Option<&RgbaSprite>, fallback: Rgba8) -> Rgba8 {
 /// Smooth multi-ring Gaussian diffused DWM drop shadow (tight contact ring + wide
 /// softly offset penumbra with C1-continuous taper so zero rectangular banding appears).
 fn draw_drop_shadow(surf: &mut Surface, r: DwmRect, radius: f32, spread: i32, max_alpha: u8) {
+    draw_drop_shadow_above_y(surf, r, radius, spread, max_alpha, surf.height as i32);
+}
+
+fn draw_drop_shadow_above_y(
+    surf: &mut Surface,
+    r: DwmRect,
+    radius: f32,
+    spread: i32,
+    max_alpha: u8,
+    max_y: i32,
+) {
     if spread <= 0 || max_alpha == 0 || r.w <= 0 || r.h <= 0 {
         return;
     }
@@ -19872,13 +20294,14 @@ fn draw_drop_shadow(surf: &mut Surface, r: DwmRect, radius: f32, spread: i32, ma
         r.h + spread * 2 + y_ofs,
     );
     let clamped = shadow_rect.clamp_to_bounds(surf.width, surf.height);
+    let max_y_clamped = clamped.bottom().min(max_y.max(0));
     let spread_f = spread as f32;
     let inv_s = 1.0 / spread_f;
     let inv_2s_tight = 1.0 / (2.0 * (spread_f * 0.17).powi(2));
     let inv_2s_wide = 1.0 / (2.0 * (spread_f * 0.44).powi(2));
     let max_a = max_alpha as f32;
 
-    for py in clamped.y..clamped.bottom() {
+    for py in clamped.y..max_y_clamped {
         for px in clamped.x..clamped.right() {
             if px >= r.x + 2 && px < r.right() - 2 && py >= r.y + 2 && py < r.bottom() - 2 {
                 continue;
@@ -20207,6 +20630,7 @@ fn draw_win7_user_avatar_frame(surf: &mut Surface, av: DwmRect) {
     stroke_rounded_rect_aa(surf, tile, 2.5, 2.5, 2.5, 2.5, Rgba8::new(22, 54, 96, 200));
 }
 
+#[allow(dead_code)]
 fn draw_modern_caption_btn(surf: &mut Surface, r: DwmRect, kind: u8, state: ButtonState, dark: bool) {
     let hover = state == ButtonState::Hover;
     let pressed = state == ButtonState::Pressed;
@@ -21011,8 +21435,8 @@ fn explorer_content_entries(loc: ExplorerLocation, edition: WindowsEdition, user
             | WindowsEdition::WinMe
             | WindowsEdition::WinNt4
             | WindowsEdition::Win2000 => vec![
-                ExplorerEntry { label: "3½ Floppy (A:)".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Floppy, cpl_icon_key: None, group: "", target_loc: None, target_app: None, capacity_pct: None, type_str: "3½-Inch Floppy Disk", size_str: "1.44 MB" },
                 ExplorerEntry { label: "Local Disk (C:)".into(), sublabel: "".into(), icon: ExplorerEntryIcon::HardDisk, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::DriveC), target_app: None, capacity_pct: None, type_str: "Local Disk", size_str: "64.0 GB" },
+                ExplorerEntry { label: "3½ Floppy (A:)".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Floppy, cpl_icon_key: None, group: "", target_loc: None, target_app: None, capacity_pct: None, type_str: "3½-Inch Floppy Disk", size_str: "1.44 MB" },
                 ExplorerEntry { label: "CD Drive (D:)".into(), sublabel: "".into(), icon: ExplorerEntryIcon::CdDrive, cpl_icon_key: None, group: "", target_loc: None, target_app: None, capacity_pct: None, type_str: "CD Drive", size_str: "" },
                 ExplorerEntry { label: "Control Panel".into(), sublabel: "".into(), icon: ExplorerEntryIcon::ControlPanel, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::ControlPanel), target_app: None, capacity_pct: None, type_str: "System Folder", size_str: "" },
             ],
@@ -23288,7 +23712,7 @@ mod tests {
             let large_r = w7.popup_submenu.as_ref().unwrap().1.item_rect(0);
             w7.mouse_abs(large_r.x + 10, large_r.y + 10, 1);
             w7.mouse_abs(large_r.x + 10, large_r.y + 10, 0);
-            assert_eq!(w7.desktop_icon_mgr.icon_size, DesktopIconSize::Large);
+            assert_eq!(w7.desktop_icon_mgr.icon_size, vibe_win::desktop_icons_exact::DesktopIconSize::Large);
 
             // Execute Sort, AutoArrange, AlignToGrid, ShowDesktopIcons, NewFolder, NewTextDocument, Personalize.
             let before_count = w7.desktop_icon_mgr.icons.len();
@@ -23296,7 +23720,7 @@ mod tests {
             w7.execute_desktop_menu_command(DesktopMenuCommand::NewTextDocument);
             assert_eq!(w7.desktop_icon_mgr.icons.len(), before_count + 2);
             w7.execute_desktop_menu_command(DesktopMenuCommand::SortBySize);
-            assert_eq!(w7.desktop_icon_mgr.sort_by, DesktopSortBy::Size);
+            assert_eq!(w7.desktop_icon_mgr.sort_by, vibe_win::desktop_icons_exact::DesktopSortBy::Size);
             w7.execute_desktop_menu_command(DesktopMenuCommand::AutoArrange);
             assert!(w7.desktop_icon_mgr.auto_arrange);
             w7.execute_desktop_menu_command(DesktopMenuCommand::ShowDesktopIcons);

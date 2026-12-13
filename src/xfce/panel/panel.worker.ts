@@ -107,6 +107,8 @@ export class PanelWorker implements WorkerProgram {
 	private postPaintStarted = false;
 	// panel_dbus_service_exit_panel, installed by port-service.ts
 	onQuit?: (restart: boolean) => void;
+	// xfce_session_client_get, installed by port-service.ts
+	sessionClient?: () => { requestShutdown(): Promise<void> } | null;
 
 	constructor(private readonly ctx: WorkerContext,private readonly applyDarkMode?:(dark:boolean)=>Promise<void>) {
 		this.channel = ctx.services.xfconf.channel('xfce4-panel');
@@ -141,6 +143,7 @@ export class PanelWorker implements WorkerProgram {
 			removed: async id => { await this.launchers.get(id)?.removed(); },
 			showDialog: (kind, panelId) => this.showDialog(kind, panelId),
 			quit: restart => this.onQuit?.(restart),
+			sessionClient: () => this.sessionClient?.() ?? null,
 		}).then(core => {
 			if (this.disposed) {
 				void core.dispose().catch(() => {});

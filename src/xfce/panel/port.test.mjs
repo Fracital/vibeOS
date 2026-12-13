@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {start,parsePanelEvent,methods} from './port-service.js';
+import {start,parsePanelEvent,methods,PANEL_SIGNALS,panelSignalHandler,PanelSessionClient} from './port-service.js';
 
 test('panel plugin-event parser preserves GVariant signature and values',()=>{
 	assert.deepEqual(parsePanelEvent('showdesktop:show'),['showdesktop','show',{signature:'y',value:0}]);
@@ -40,4 +40,75 @@ test('native descriptor exports real panel bus contract and cleans up its view a
 	assert.deepEqual(writes,[['/plugins/plugin-2','showdesktop','s'],['/panels/panel-1/plugin-ids',[2],'av','i'],['/panels',[1],'av','i']]);
 	await handlers.Terminate([true]);assert.deepEqual(trace.slice(-2),['close','dock']);
 	await handle.dispose();assert.deepEqual(trace.slice(-3),['close','unexport','release:org.xfce.Panel']);
+});
+
+test('panelSignalHandler restarts on SIGUSR1 and quits cleanly on SIGTERM/SIGINT/SIGQUIT/SIGABRT',()=>{
+	const events=[];
+	assert.equal(panelSignalHandler(PANEL_SIGNALS.SIGUSR1,r=>events.push(['usr1',r])),true);
+	assert.equal(panelSignalHandler(PANEL_SIGNALS.SIGTERM,r=>events.push(['term',r])),true);
+	assert.equal(panelSignalHandler(PANEL_SIGNALS.SIGINT,r=>events.push(['int',r])),true);
+	assert.equal(panelSignalHandler(PANEL_SIGNALS.SIGQUIT,r=>events.push(['quit',r])),true);
+	assert.equal(panelSignalHandler(PANEL_SIGNALS.SIGABRT,r=>events.push(['abrt',r])),true);
+	assert.equal(panelSignalHandler(12,r=>events.push(['other',r])),false);
+	assert.deepEqual(events,[['usr1',true],['term',false],['int',false],['quit',false],['abrt',false]]);
+});
+
+test('PanelSessionClient handles replaced, quit and requestShutdown',async()=>{
+	const calls=[],events=[];
+	let onBusSignal;
+	const bus={
+		call:async(dest,path,iface,member,sig,args)=>{calls.push({dest,path,iface,member,sig,args});return [];},
+		subscribe:(_match,cb)=>{onBusSignal=cb;return()=>{onBusSignal=undefined;};},
+	};
+	const sm=new PanelSessionClient({
+		bus,
+		env:{SESSION_MANAGER:'local/unix:@/tmp/.ICE-unix/1'},
+		clientId:'panel-1',
+		onReplaced:()=>events.push('replaced'),
+		onQuit:()=>events.push('quit'),
+	});
+	assert.equal(await sm.connect(),true);
+	assert.equal(sm.isConnected(),true);
+	await sm.requestShutdown();
+	assert.equal(calls.length,1);
+	assert.equal(calls[0].member,'Logout');
+	onBusSignal({member:'ClientReplaced',signature:'s',args:['panel-1']});
+	assert.equal(sm.restartStyle,'never');
+	onBusSignal({member:'StateChanged',signature:'uu',args:[1,4]});
+	assert.deepEqual(events,['replaced','quit']);
+	sm.dispose();
+	assert.equal(sm.isConnected(),false);
+});
+
+test('panel start installs catch dispositions for SIGTERM/SIGINT/SIGUSR1 and handles signals',async()=>{
+	const dispositions=[],exits=[],trace=[];
+	let signalCb;
+	const config={'/configver':2,'/panels':[1],'/panels/panel-1/position':'p=8;x=0;y=0','/panels/panel-1/plugin-ids':[]};
+	const services={
+		bus:{exportObject:()=>()=>trace.push('unexport'),requestName:async name=>trace.push('own:'+name),releaseName:async name=>trace.push('release:'+name)},
+		xfconf:{channel:()=>({getProperties:async()=>config,getProperty:async(p,f)=>p in config?config[p]:f,hasProperty:async p=>p in config,setProperty:async()=>{},resetProperty:async()=>{},connect:()=>1,disconnect:()=>{}})},
+		icons:{lookup:async()=>({url:''}),subscribe:()=>()=>{}},garcon:{subscribe:()=>()=>{}},
+		display:{monitors:()=>[{primary:true,scale:1}]},launcher:{spawn:async()=>1,openUri:async()=>{}},
+		windows:{list:()=>[],getShowingDesktop:()=>false,showDesktop:async()=>{},subscribe:()=>()=>{}},
+	};
+	const host={openView:async opts=>trace.push(opts.kind),setPreferDark:async()=>{},closeView:async()=>trace.push('close')};
+	const proc={
+		pid:77,
+		stdout:async()=>{},
+		stderr:async()=>{},
+		setSignalDisposition:async(sig,disp)=>dispositions.push([sig,disp]),
+		onSignal:cb=>{signalCb=cb;return()=>{signalCb=undefined;};},
+		exit:async code=>exits.push(code),
+	};
+	const handle=await start(host,{argv:['xfce4-panel'],id:'panel',services,process:proc,send:()=>{}});
+	assert.ok(dispositions.some(([s,d])=>s===PANEL_SIGNALS.SIGTERM&&d==='catch'));
+	assert.ok(dispositions.some(([s,d])=>s===PANEL_SIGNALS.SIGINT&&d==='catch'));
+	assert.ok(dispositions.some(([s,d])=>s===PANEL_SIGNALS.SIGUSR1&&d==='catch'));
+	signalCb(PANEL_SIGNALS.SIGUSR1);
+	await new Promise(resolve=>setTimeout(resolve,20));
+	assert.deepEqual(trace.slice(-2),['close','dock']);
+	signalCb(PANEL_SIGNALS.SIGTERM);
+	await new Promise(resolve=>setTimeout(resolve,20));
+	assert.deepEqual(exits,[0]);
+	await handle.dispose();
 });
