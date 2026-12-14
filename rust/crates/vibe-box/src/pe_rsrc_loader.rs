@@ -724,10 +724,14 @@ fn i32_le(b: &[u8], off: usize) -> Option<i32> {
 #[derive(Default)]
 pub struct WindowsAssetPack {
     pub wallpaper: Option<RgbaSprite>,
+    pub about_banner: Option<RgbaSprite>,
     pub icon_computer: Option<RgbaSprite>,
     pub icon_recycle_bin: Option<RgbaSprite>,
     pub icon_cmd: Option<RgbaSprite>,
     pub icon_notepad: Option<RgbaSprite>,
+    pub icon_wordpad: Option<RgbaSprite>,
+    pub icon_charmap: Option<RgbaSprite>,
+    pub icon_regedit: Option<RgbaSprite>,
     pub icon_explorer: Option<RgbaSprite>,
     pub icon_folder: Option<RgbaSprite>,
     pub icon_taskmgr: Option<RgbaSprite>,
@@ -1163,7 +1167,7 @@ impl WindowsAssetPack {
             common_dir.as_ref().and_then(|d| RgbaSprite::load_file(&d.join(name)))
         };
 
-        // Real Windows wallpaper
+        // Real Windows wallpaper and About Windows (winver) banner
         if let Some(ref r) = real_root {
             let wp_name = match edition {
                 WindowsEdition::WinXp => Some("winxp-bliss.jpg"),
@@ -1175,6 +1179,16 @@ impl WindowsAssetPack {
             };
             if let Some(wp) = wp_name {
                 pack.wallpaper = RgbaSprite::load_file(&r.join("wallpapers").join(wp));
+            }
+            let banner_name = match edition {
+                WindowsEdition::WinVista | WindowsEdition::Win7 => Some("win7-about-banner.png"),
+                WindowsEdition::Win8 | WindowsEdition::Win81 => Some("win81-about-banner.png"),
+                WindowsEdition::Win10 => Some("win10-about-banner.png"),
+                WindowsEdition::Win11 => Some("win11-about-banner.png"),
+                _ => None,
+            };
+            if let Some(bn) = banner_name {
+                pack.about_banner = RgbaSprite::load_file(&r.join("banners").join(bn));
             }
         }
 
@@ -1189,6 +1203,24 @@ impl WindowsAssetPack {
         ]);
         pack.icon_cmd = load_from_any(&["cmd.png", "command-prompt-32.png", "ms-dos-32.png", "ms-dos.png"]);
         pack.icon_notepad = load_from_any(&["notepad.png", "notepad-32.png"]);
+        pack.icon_wordpad = load_from_any(&["wordpad.png", "wordpad-32.png", "wordpad-16.png"]).or_else(|| {
+            real_root.as_ref().and_then(|r| {
+                RgbaSprite::load_file(&r.join("winxp").join("wordpad.png"))
+                    .or_else(|| RgbaSprite::load_file(&r.join("win2k").join("wordpad-32.png")))
+            })
+        });
+        pack.icon_charmap = load_from_any(&["charmap.png", "charmap-32.png", "charmap-16.png"]).or_else(|| {
+            real_root.as_ref().and_then(|r| {
+                RgbaSprite::load_file(&r.join("winxp").join("charmap.png"))
+                    .or_else(|| RgbaSprite::load_file(&r.join("win2k").join("charmap-32.png")))
+            })
+        });
+        pack.icon_regedit = load_from_any(&["regedit.png", "regedit-32.png", "regedit-16.png"]).or_else(|| {
+            real_root.as_ref().and_then(|r| {
+                RgbaSprite::load_file(&r.join("winxp").join("regedit.png"))
+                    .or_else(|| RgbaSprite::load_file(&r.join("win2k").join("regedit-32.png")))
+            })
+        });
         pack.icon_explorer = load_from_any(&["explorer.png", "explorer-32.png", "folder.png", "folder-32.png"]);
         pack.icon_folder = load_from_any(&["folder.png", "folder-32.png"]);
         pack.icon_control_panel = load_from_any(&["control-panel.png", "control-panel-32.png"]);
@@ -1296,56 +1328,137 @@ impl WindowsAssetPack {
         pack.icon_progman = load_from_any(&["progman.png", "progman-32.png"])
             .or_else(|| pack.icon_computer.clone());
 
-        // Control Panel category / applet icons
-        let cpl_dir = real_root.as_ref().map(|r| r.join("cpl").join(slug));
+        // Control Panel category / applet icons with edition-appropriate fallback order:
+        // Win10 falls back to Win11 and Win7 before WinXP so modern applets (network-and-sharing-center,
+        // ease-of-access-center) never downgrade to WinXP icons.
+        let cpl_fallback_slugs: &[&str] = match edition {
+            WindowsEdition::Win10 => &[slug, "win11", "win7", "winxp"],
+            WindowsEdition::Win11 => &[slug, "win10", "win7", "winxp"],
+            WindowsEdition::Win8 | WindowsEdition::Win81 => &[slug, "win7", "win10", "winxp"],
+            WindowsEdition::WinVista | WindowsEdition::Win7 => &[slug, "winxp"],
+            _ => &[slug, "winxp"],
+        };
+        let cpl_dirs: Vec<PathBuf> = real_root
+            .as_ref()
+            .map(|r| {
+                let mut dirs = Vec::new();
+                for &s in cpl_fallback_slugs {
+                    let d = r.join("cpl").join(s);
+                    if !dirs.contains(&d) {
+                        dirs.push(d);
+                    }
+                }
+                dirs
+            })
+            .unwrap_or_default();
         let load_cpl = |names: &[&str]| -> Option<RgbaSprite> {
-            let dir = cpl_dir.as_ref()?;
-            for name in names {
-                let p = dir.join(name);
-                if p.is_file() {
-                    if let Some(s) = RgbaSprite::load_file(&p) {
-                        return Some(s);
+            for dir in &cpl_dirs {
+                for name in names {
+                    let p = dir.join(name);
+                    if p.is_file() {
+                        if let Some(s) = RgbaSprite::load_file(&p) {
+                            return Some(s);
+                        }
                     }
                 }
             }
             None
         };
-        pack.cpl_system = load_cpl(&["category-system-security-48.png", "category-system-security-32.png", "system-32.png"])
-            .or_else(|| pack.icon_computer.clone());
-        pack.cpl_network = load_cpl(&["category-network-internet-48.png", "category-network-internet-32.png", "network-and-sharing-center-32.png", "network-connections-32.png"])
-            .or_else(|| pack.icon_network.clone());
-        pack.cpl_hardware = load_cpl(&["category-printers-hardware-48.png", "category-printers-hardware-32.png", "devices-and-printers-32.png", "device-manager-32.png"])
-            .or_else(|| pack.icon_control_panel.clone());
-        pack.cpl_programs = load_cpl(&["category-programs-48.png", "category-programs-32.png", "programs-and-features-32.png", "add-or-remove-programs-32.png"])
-            .or_else(|| pack.icon_explorer.clone());
-        pack.cpl_users = load_cpl(&["category-user-accounts-48.png", "category-user-accounts-32.png", "user-accounts-32.png"])
-            .or_else(|| pack.icon_user_folder.clone());
-        pack.cpl_appearance = load_cpl(&["category-appearance-48.png", "category-appearance-32.png", "personalization-32.png", "display-32.png"])
-            .or_else(|| pack.icon_mspaint.clone());
-        pack.cpl_clock = load_cpl(&["category-clock-region-48.png", "category-clock-region-32.png", "date-and-time-32.png", "region-32.png"])
-            .or_else(|| pack.icon_control_panel.clone());
-        pack.cpl_ease = load_cpl(&["category-accessibility-48.png", "category-accessibility-32.png", "ease-of-access-center-32.png", "accessibility-options-32.png"])
-            .or_else(|| pack.icon_settings.clone());
+        pack.cpl_system = load_cpl(&[
+            "category-system-security-48.png",
+            "category-system-security-32.png",
+            "system-32.png",
+        ])
+        .or_else(|| pack.icon_computer.clone());
+        pack.cpl_network = load_cpl(&[
+            "category-network-internet-48.png",
+            "category-network-internet-32.png",
+            "network-and-sharing-center-32.png",
+            "network-and-dial-up-connections-32.png",
+            "network-connections-32.png",
+        ])
+        .or_else(|| pack.icon_network.clone());
+        pack.cpl_hardware = load_cpl(&[
+            "category-printers-hardware-48.png",
+            "category-printers-hardware-32.png",
+            "devices-and-printers-32.png",
+            "device-manager-32.png",
+            "add-remove-hardware-32.png",
+            "sounds-and-multimedia-32.png",
+        ])
+        .or_else(|| pack.icon_control_panel.clone());
+        pack.cpl_programs = load_cpl(&[
+            "category-programs-48.png",
+            "category-programs-32.png",
+            "programs-and-features-32.png",
+            "add-remove-programs-32.png",
+            "add-or-remove-programs-32.png",
+        ])
+        .or_else(|| pack.icon_explorer.clone());
+        pack.cpl_users = load_cpl(&[
+            "category-user-accounts-48.png",
+            "category-user-accounts-32.png",
+            "user-accounts-32.png",
+            "users-and-passwords-32.png",
+        ])
+        .or_else(|| pack.icon_user_folder.clone());
+        pack.cpl_appearance = load_cpl(&[
+            "category-appearance-48.png",
+            "category-appearance-32.png",
+            "personalization-32.png",
+            "display-32.png",
+        ])
+        .or_else(|| pack.icon_mspaint.clone());
+        pack.cpl_clock = load_cpl(&[
+            "category-clock-region-48.png",
+            "category-clock-region-32.png",
+            "date-and-time-32.png",
+            "date-time-32.png",
+            "region-32.png",
+            "regional-options-32.png",
+        ])
+        .or_else(|| pack.icon_control_panel.clone());
+        pack.cpl_ease = load_cpl(&[
+            "category-accessibility-48.png",
+            "category-accessibility-32.png",
+            "ease-of-access-center-32.png",
+            "accessibility-options-32.png",
+        ])
+        .or_else(|| pack.icon_settings.clone());
 
-        // Populate all classic Control Panel applet icons (`*-32.png`) for this edition,
-        // falling back to `cpl/winxp` for any missing classic applet.
-        for dir_opt in [
-            cpl_dir.as_ref(),
-            real_root.as_ref().map(|r| r.join("cpl").join("winxp")).as_ref(),
-        ] {
-            if let Some(dir) = dir_opt {
-                if let Ok(entries) = fs::read_dir(dir) {
-                    for ent in entries.flatten() {
-                        let path = ent.path();
-                        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-                            continue;
-                        };
-                        if let Some(stem) = name.strip_suffix("-32.png") {
-                            if !pack.cpl_icons.contains_key(stem) {
-                                if let Some(sp) = RgbaSprite::load_file(&path) {
-                                    pack.cpl_icons.insert(stem.to_string(), sp);
-                                }
+        // Populate all Control Panel applet icons (`*-32.png`) in edition-priority order.
+        // Apply Win2k filename aliases right after loading the edition's own directory so
+        // Win2k uses its authentic win2k icons rather than falling back to WinXP.
+        const WIN2K_CPL_ALIASES: &[(&str, &str)] = &[
+            ("add-remove-programs", "add-or-remove-programs"),
+            ("add-remove-hardware", "add-hardware"),
+            ("date-time", "date-and-time"),
+            ("network-and-dial-up-connections", "network-connections"),
+            ("regional-options", "regional-and-language-options"),
+            ("sounds-and-multimedia", "sounds-and-audio-devices"),
+            ("users-and-passwords", "user-accounts"),
+        ];
+        for (idx, dir) in cpl_dirs.iter().enumerate() {
+            if let Ok(entries) = fs::read_dir(dir) {
+                for ent in entries.flatten() {
+                    let path = ent.path();
+                    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if let Some(stem) = name.strip_suffix("-32.png") {
+                        if !pack.cpl_icons.contains_key(stem) {
+                            if let Some(sp) = RgbaSprite::load_file(&path) {
+                                pack.cpl_icons.insert(stem.to_string(), sp);
                             }
+                        }
+                    }
+                }
+            }
+            if idx == 0 {
+                for &(src_stem, dst_stem) in WIN2K_CPL_ALIASES {
+                    if !pack.cpl_icons.contains_key(dst_stem) {
+                        if let Some(sp) = pack.cpl_icons.get(src_stem).cloned() {
+                            pack.cpl_icons.insert(dst_stem.to_string(), sp);
                         }
                     }
                 }
@@ -2198,6 +2311,77 @@ mod tests {
             assert!(p.icon_run.is_some(), "{ed:?} should load classic icon_run");
             assert!(p.icon_taskmgr.is_some(), "{ed:?} should load classic icon_taskmgr");
             assert!(p.cursor_arrow.is_some(), "{ed:?} should load classic cursor_arrow");
+        }
+    }
+
+    #[test]
+    fn loads_real_about_banners_app_icons_and_win2k_win10_cpl_icons() {
+        for ed in [
+            WindowsEdition::WinVista,
+            WindowsEdition::Win7,
+            WindowsEdition::Win8,
+            WindowsEdition::Win81,
+            WindowsEdition::Win10,
+            WindowsEdition::Win11,
+        ] {
+            let pack = WindowsAssetPack::load(ed);
+            let banner = pack
+                .about_banner
+                .as_ref()
+                .unwrap_or_else(|| panic!("{ed:?} should load real about_banner"));
+            assert_eq!((banner.width, banner.height), (458, 72));
+        }
+
+        for ed in [
+            WindowsEdition::Win95,
+            WindowsEdition::Win2000,
+            WindowsEdition::WinXp,
+            WindowsEdition::Win7,
+            WindowsEdition::Win10,
+            WindowsEdition::Win11,
+        ] {
+            let pack = WindowsAssetPack::load(ed);
+            let wp = pack.icon_wordpad.as_ref().expect("icon_wordpad");
+            let cm = pack.icon_charmap.as_ref().expect("icon_charmap");
+            let re = pack.icon_regedit.as_ref().expect("icon_regedit");
+            if let Some(np) = pack.icon_notepad.as_ref() {
+                assert_ne!(wp.pixels, np.pixels, "{ed:?} icon_wordpad must not reuse icon_notepad");
+            }
+            if let Some(cc) = pack.icon_calc.as_ref() {
+                assert_ne!(cm.pixels, cc.pixels, "{ed:?} icon_charmap must not reuse icon_calc");
+            }
+            if let Some(st) = pack.icon_settings.as_ref() {
+                assert_ne!(re.pixels, st.pixels, "{ed:?} icon_regedit must not reuse icon_settings");
+            }
+        }
+
+        // Win2k CPL stems resolve to real win2k files, not WinXP fallbacks.
+        let win2k = WindowsAssetPack::load(WindowsEdition::Win2000);
+        let winxp = WindowsAssetPack::load(WindowsEdition::WinXp);
+        for (win2k_stem, canonical_stem) in [
+            ("add-remove-programs", "add-or-remove-programs"),
+            ("add-remove-hardware", "add-hardware"),
+            ("date-time", "date-and-time"),
+            ("network-and-dial-up-connections", "network-connections"),
+            ("regional-options", "regional-and-language-options"),
+            ("sounds-and-multimedia", "sounds-and-audio-devices"),
+            ("users-and-passwords", "user-accounts"),
+        ] {
+            let w2k_src = win2k.cpl_icons.get(win2k_stem).expect(win2k_stem);
+            let w2k_dst = win2k.cpl_icons.get(canonical_stem).expect(canonical_stem);
+            assert_eq!(w2k_src.pixels, w2k_dst.pixels, "Win2k {canonical_stem} should alias {win2k_stem}");
+            if let Some(xp_dst) = winxp.cpl_icons.get(canonical_stem) {
+                assert_ne!(w2k_dst.pixels, xp_dst.pixels, "Win2k {canonical_stem} must not fall back to WinXP");
+            }
+        }
+
+        // Win10 missing CPL icons resolve from Win11/Win7 before WinXP.
+        let win10 = WindowsAssetPack::load(WindowsEdition::Win10);
+        let win11 = WindowsAssetPack::load(WindowsEdition::Win11);
+        for stem in ["network-and-sharing-center", "ease-of-access-center"] {
+            let w10 = win10.cpl_icons.get(stem).unwrap_or_else(|| panic!("Win10 missing {stem}"));
+            let w11 = win11.cpl_icons.get(stem).unwrap_or_else(|| panic!("Win11 missing {stem}"));
+            assert_eq!(w10.pixels, w11.pixels, "Win10 {stem} should fall back to Win11 before WinXP");
         }
     }
 }

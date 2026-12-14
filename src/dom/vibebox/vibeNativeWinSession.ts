@@ -32,6 +32,22 @@ interface NativeWinWasmExports {
 	vibe_native_win_cursor_name_len?(handle: number): number;
 	vibe_native_win_set_wallpaper_rgba?(handle: number, ptr: number, width: number, height: number): number;
 	vibe_native_win_set_icon_rgba?(handle: number, iconId: number, ptr: number, width: number, height: number): number;
+	vibe_native_win_set_font_atlas_rgba?(
+		handle: number,
+		ptr: number,
+		atlasW: number,
+		atlasH: number,
+		widthsPtr: number
+	): number;
+	vibe_native_win_wallpaper_preset?(handle: number): number;
+	vibe_native_win_set_clock?(
+		handle: number,
+		year: number,
+		month: number,
+		day: number,
+		hour: number,
+		minute: number
+	): number;
 }
 
 export function nativeWinEditionIdForVm(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): number {
@@ -107,10 +123,33 @@ export function wallpaperUrlForEdition(editionId: number): string | null {
 	}
 }
 
+export function wallpaperUrlForPreset(presetId: number, editionId: number): string | null {
+	switch (presetId) {
+		case 0:
+			return wallpaperUrlForEdition(editionId);
+		case 1:
+			return null;
+		case 2:
+			return '/icons/windows-real/wallpapers/winxp-bliss.jpg';
+		case 3:
+			return '/icons/windows-real/wallpapers/win7-img0.jpg';
+		case 4:
+			return '/icons/windows-real/wallpapers/win81-img0.jpg';
+		case 5:
+			return '/icons/windows-real/wallpapers/win10-img0.jpg';
+		case 6:
+			return '/icons/windows-real/wallpapers/win11-img0.jpg';
+		default:
+			return wallpaperUrlForEdition(editionId);
+	}
+}
+
 export interface NativeIconSpec {
 	iconId: number;
 	name: string;
 	urls: string[];
+	maxW?: number;
+	maxH?: number;
 }
 
 export function iconSlugForEdition(editionId: number): string {
@@ -270,6 +309,48 @@ export function iconSpecsForEdition(editionId: number): NativeIconSpec[] {
 			name: 'user_avatar',
 			urls: ['/electron-apps/claude/avatar.png'],
 		},
+		{
+			iconId: 21,
+			name: 'start-orb-normal',
+			urls: ['/icons/windows-real/win7-aero/start-orb-normal.png'],
+			maxW: 54,
+			maxH: 54,
+		},
+		{
+			iconId: 22,
+			name: 'start-orb-hover',
+			urls: ['/icons/windows-real/win7-aero/start-orb-hover.png'],
+			maxW: 54,
+			maxH: 54,
+		},
+		{
+			iconId: 23,
+			name: 'start-orb-pressed',
+			urls: ['/icons/windows-real/win7-aero/start-orb-pressed.png'],
+			maxW: 54,
+			maxH: 54,
+		},
+		{
+			iconId: 24,
+			name: 'start-flag',
+			urls: uniq([p(slug, 'start-flag.png'), p('win2k', 'start-flag.png'), p('win95', 'start-flag.png')]),
+			maxW: 48,
+			maxH: 48,
+		},
+		{
+			iconId: 25,
+			name: 'about-banner',
+			urls:
+				slug === 'win11'
+					? ['/icons/windows-real/banners/win11-about-banner.png']
+					: slug === 'win10'
+						? ['/icons/windows-real/banners/win10-about-banner.png']
+						: slug === 'win81'
+							? ['/icons/windows-real/banners/win81-about-banner.png']
+							: ['/icons/windows-real/banners/win7-about-banner.png'],
+			maxW: 414,
+			maxH: 96,
+		},
 	];
 }
 
@@ -373,9 +454,126 @@ interface DecodedRgbaImage {
 	rgba: Uint8Array;
 }
 
+interface RasterizedFontAtlas {
+	atlasW: number;
+	atlasH: number;
+	rgba: Uint8Array;
+	widths: Uint8Array;
+}
+
+interface EraFontSpec {
+	key: string;
+	family: string;
+	url: string;
+	sizePx: number;
+	fallback: string;
+}
+
+function eraFontSpecForEdition(editionId: number): EraFontSpec | null {
+	if (editionId <= 0) return null;
+	if (editionId <= 4) {
+		return {
+			key: 'micross-11',
+			family: 'VibeWinMicross',
+			url: '/fonts/win/micross.ttf',
+			sizePx: 11,
+			fallback: '"Microsoft Sans Serif", sans-serif',
+		};
+	}
+	if (editionId <= 6) {
+		return {
+			key: 'tahoma-11',
+			family: 'VibeWinTahoma',
+			url: '/fonts/win/tahoma.ttf',
+			sizePx: 11,
+			fallback: '"Tahoma", sans-serif',
+		};
+	}
+	return {
+		key: 'segoeui-12',
+		family: 'VibeWinSegoeUI',
+		url: '/fonts/win/segoeui.ttf',
+		sizePx: 12,
+		fallback: '"Segoe UI", "Tahoma", sans-serif',
+	};
+}
+
 let cachedNativeModule: Promise<WebAssembly.Module> | null = null;
+const cachedFontFaces = new Map<string, Promise<boolean>>();
+const cachedFontAtlases = new Map<string, Promise<RasterizedFontAtlas | null>>();
 const cachedWallpapers = new Map<string, Promise<DecodedRgbaImage | null>>();
 const cachedIcons = new Map<string, Promise<DecodedRgbaImage | null>>();
+
+function loadEraFontFace(spec: EraFontSpec): Promise<boolean> {
+	let p = cachedFontFaces.get(spec.key);
+	if (p) return p;
+	p = (async () => {
+		if (typeof FontFace === 'undefined' || typeof document === 'undefined' || !document.fonts) {
+			return false;
+		}
+		try {
+			const face = new FontFace(spec.family, `url("${assetUrl(spec.url)}")`);
+			const loaded = await face.load();
+			document.fonts.add(loaded);
+			return true;
+		} catch {
+			return false;
+		}
+	})();
+	cachedFontFaces.set(spec.key, p);
+	return p;
+}
+
+function getOrBuildFontAtlas(editionId: number): Promise<RasterizedFontAtlas | null> {
+	const spec = eraFontSpecForEdition(editionId);
+	if (!spec) return Promise.resolve(null);
+	let p = cachedFontAtlases.get(spec.key);
+	if (p) return p;
+	p = (async () => {
+		if (typeof document === 'undefined') return null;
+		const loaded = await loadEraFontFace(spec);
+		try {
+			const cellW = 16;
+			const cellH = 20;
+			const count = 95;
+			const atlasW = count * cellW;
+			const atlasH = cellH;
+			const canvas = document.createElement('canvas');
+			canvas.width = atlasW;
+			canvas.height = atlasH;
+			const ctx = canvas.getContext('2d');
+			if (!ctx) return null;
+			ctx.clearRect(0, 0, atlasW, atlasH);
+			ctx.font = loaded
+				? `${spec.sizePx}px "${spec.family}", ${spec.fallback}`
+				: `${spec.sizePx}px ${spec.fallback}`;
+			ctx.fillStyle = '#ffffff';
+			ctx.textBaseline = 'alphabetic';
+			ctx.textAlign = 'left';
+			const widths = new Uint8Array(count);
+			for (let i = 0; i < count; i++) {
+				const ch = String.fromCharCode(32 + i);
+				const m = ctx.measureText(ch);
+				const adv = Math.max(2, Math.min(cellW, Math.round(m.width)));
+				widths[i] = adv;
+				if (i > 0) {
+					ctx.fillText(ch, i * cellW, 12);
+				}
+			}
+			const img = ctx.getImageData(0, 0, atlasW, atlasH).data;
+			return {
+				atlasW,
+				atlasH,
+				rgba: new Uint8Array(img.buffer, img.byteOffset, img.byteLength),
+				widths,
+			};
+		} catch {
+			return null;
+		}
+	})();
+	cachedFontAtlases.set(spec.key, p);
+	return p;
+}
 
 function decodeImageRgba(url: string, maxW: number, maxH: number): Promise<DecodedRgbaImage | null> {
 	return new Promise((resolve) => {
@@ -424,17 +622,18 @@ function loadWallpaperRgba(url: string): Promise<DecodedRgbaImage | null> {
 	return p;
 }
 
-function loadIconRgba(url: string): Promise<DecodedRgbaImage | null> {
-	let p = cachedIcons.get(url);
+function loadIconRgba(url: string, maxW = 48, maxH = 48): Promise<DecodedRgbaImage | null> {
+	const key = `${url}@${maxW}x${maxH}`;
+	let p = cachedIcons.get(key);
 	if (p) return p;
-	p = decodeImageRgba(url, 48, 48);
-	cachedIcons.set(url, p);
+	p = decodeImageRgba(url, maxW, maxH);
+	cachedIcons.set(key, p);
 	return p;
 }
 
-async function loadFirstIconRgba(urls: string[]): Promise<DecodedRgbaImage | null> {
+async function loadFirstIconRgba(urls: string[], maxW = 48, maxH = 48): Promise<DecodedRgbaImage | null> {
 	for (const url of urls) {
-		const decoded = await loadIconRgba(url);
+		const decoded = await loadIconRgba(url, maxW, maxH);
 		if (decoded) return decoded;
 	}
 	return null;
@@ -495,6 +694,8 @@ export class VibeNativeWinSession implements VmSession {
 	private readonly cursorEraSet: WinCursorEraSet;
 	private readonly cursor: RustCursor;
 	private lastCursorShape: string | null = null;
+	private editionId = 11;
+	private lastWallpaperPreset = 0;
 
 	constructor(config: VmConfig) {
 		this.vmId = config.id;
@@ -547,6 +748,8 @@ export class VibeNativeWinSession implements VmSession {
 			const wasm = exportsObj as NativeWinWasmExports;
 			this.wasm = wasm;
 			const editionId = nativeWinEditionIdForVm(this.config);
+			this.editionId = editionId;
+			this.lastWallpaperPreset = 0;
 			this.handle = wasm.vibe_native_win_create(editionId, this.width, this.height);
 			if (!this.handle) {
 				throw new Error('vibe_native_win_create returned null handle');
@@ -563,8 +766,10 @@ export class VibeNativeWinSession implements VmSession {
 			this.running = true;
 			this.paused = false;
 			this.paintFrame(true);
-			this.uploadRealWallpaper(editionId);
+			this.uploadFontAtlas(editionId);
+			this.uploadRealWallpaper(editionId, 0);
 			this.uploadRealIcons(editionId);
+			this.syncWallClock();
 			this.callbacks.onScreenSize?.(this.width, this.height, true);
 			this.scheduleLoop();
 			callbacks.onProgress?.('Running', 1);
@@ -647,14 +852,55 @@ export class VibeNativeWinSession implements VmSession {
 		}
 	}
 
-	private uploadRealWallpaper(editionId: number): void {
+	private uploadFontAtlas(editionId: number): void {
+		const wasm = this.wasm;
+		const handle = this.handle;
+		if (!wasm || !handle || typeof wasm.vibe_native_win_set_font_atlas_rgba !== 'function') return;
+		void getOrBuildFontAtlas(editionId).then((atlas) => {
+			if (!atlas || this.destroyed || this.wasm !== wasm || this.handle !== handle) return;
+			const setFontAtlas = wasm.vibe_native_win_set_font_atlas_rgba;
+			if (typeof setFontAtlas !== 'function') return;
+			if (atlas.rgba.byteLength === 0 || atlas.widths.byteLength !== 95) return;
+			const rgbaLen = atlas.rgba.byteLength;
+			const widthsLen = atlas.widths.byteLength;
+			const rgbaPtr = wasm.vibe_alloc(rgbaLen);
+			if (!rgbaPtr) return;
+			const widthsPtr = wasm.vibe_alloc(widthsLen);
+			if (!widthsPtr) {
+				try {
+					wasm.vibe_free(rgbaPtr, rgbaLen);
+				} catch {
+					// Ignore free errors if WASM instance was torn down.
+				}
+				return;
+			}
+			try {
+				new Uint8Array(wasm.memory.buffer, rgbaPtr, rgbaLen).set(atlas.rgba);
+				new Uint8Array(wasm.memory.buffer, widthsPtr, widthsLen).set(atlas.widths);
+				setFontAtlas(handle, rgbaPtr, atlas.atlasW, atlas.atlasH, widthsPtr);
+				if (this.running) this.paintFrame(false);
+			} catch {
+				// Ignore font atlas upload failures if WASM memory was torn down.
+			} finally {
+				try {
+					wasm.vibe_free(widthsPtr, widthsLen);
+					wasm.vibe_free(rgbaPtr, rgbaLen);
+				} catch {
+					// Ignore free errors if WASM instance was torn down.
+				}
+			}
+		});
+	}
+
+	private uploadRealWallpaper(editionId: number, presetId = 0): void {
 		const wasm = this.wasm;
 		const handle = this.handle;
 		if (!wasm || !handle || typeof wasm.vibe_native_win_set_wallpaper_rgba !== 'function') return;
-		const url = wallpaperUrlForEdition(editionId);
+		const url = wallpaperUrlForPreset(presetId, editionId);
 		if (!url) return;
 		void loadWallpaperRgba(url).then((decoded) => {
 			if (!decoded || this.destroyed || this.wasm !== wasm || this.handle !== handle) return;
+			if (this.lastWallpaperPreset !== presetId) return;
 			const setWallpaper = wasm.vibe_native_win_set_wallpaper_rgba;
 			if (typeof setWallpaper !== 'function') return;
 			const len = decoded.rgba.byteLength;
@@ -677,6 +923,29 @@ export class VibeNativeWinSession implements VmSession {
 		});
 	}
 
+	private syncWallpaperPreset(): void {
+		const wasm = this.wasm;
+		if (!wasm || !this.handle || typeof wasm.vibe_native_win_wallpaper_preset !== 'function') return;
+		const nextPreset = wasm.vibe_native_win_wallpaper_preset(this.handle) | 0;
+		if (nextPreset === this.lastWallpaperPreset) return;
+		this.lastWallpaperPreset = nextPreset;
+		this.uploadRealWallpaper(this.editionId, nextPreset);
+	}
+
+	private syncWallClock(): void {
+		const wasm = this.wasm;
+		if (!wasm || !this.handle || typeof wasm.vibe_native_win_set_clock !== 'function') return;
+		const now = new Date();
+		wasm.vibe_native_win_set_clock(
+			this.handle,
+			now.getFullYear(),
+			now.getMonth() + 1,
+			now.getDate(),
+			now.getHours(),
+			now.getMinutes()
+		);
+	}
+
 	private uploadRealIcons(editionId: number): void {
 		const wasm = this.wasm;
 		const handle = this.handle;
@@ -684,7 +953,7 @@ export class VibeNativeWinSession implements VmSession {
 		const specs = iconSpecsForEdition(editionId);
 		void Promise.allSettled(
 			specs.map(async (spec) => {
-				const decoded = await loadFirstIconRgba(spec.urls);
+				const decoded = await loadFirstIconRgba(spec.urls, spec.maxW ?? 48, spec.maxH ?? 48);
 				if (!decoded || this.destroyed || this.wasm !== wasm || this.handle !== handle) return false;
 				const setIcon = wasm.vibe_native_win_set_icon_rgba;
 				if (typeof setIcon !== 'function') return false;
@@ -890,6 +1159,7 @@ export class VibeNativeWinSession implements VmSession {
 				}
 			}
 			this.syncWasmCursor();
+			this.syncWallpaperPreset();
 		};
 		const onWindowMove = (ev: MouseEvent): void => {
 			if (this.buttons === 0) {
@@ -1072,8 +1342,11 @@ export class VibeNativeWinSession implements VmSession {
 			this.fpsWindowStart = this.lastTickMs;
 			this.fpsWindowTicks = 0;
 			if (this.handle) {
+				this.editionId = editionId;
+				this.lastWallpaperPreset = 0;
 				this.paintFrame(true);
-				this.uploadRealWallpaper(editionId);
+				this.uploadFontAtlas(editionId);
+				this.uploadRealWallpaper(editionId, 0);
 				this.uploadRealIcons(editionId);
 			}
 		} catch {

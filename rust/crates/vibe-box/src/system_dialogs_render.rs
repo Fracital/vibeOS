@@ -12,6 +12,11 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::pe_rsrc_loader::{find_public_dir, RgbaSprite};
+
 // ============================================================================
 // Core Types, Eras, Palettes, and Text Callback
 // ============================================================================
@@ -2977,9 +2982,86 @@ impl DisplaySettingsDialog {
     }
 }
 
-/// Procedural miniature wallpaper renderer for `DisplaySettingsDialog` previews.
+fn cached_wallpaper_thumbnail(preset: WallpaperPreset) -> Option<Arc<RgbaSprite>> {
+    static THUMB_CACHE: OnceLock<Mutex<HashMap<WallpaperPreset, Option<Arc<RgbaSprite>>>>> =
+        OnceLock::new();
+    let cache = THUMB_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard.get(&preset) {
+            return entry.clone();
+        }
+    }
+    let filenames: &[&str] = match preset {
+        WallpaperPreset::Bliss => &["winxp-bliss.jpg", "winxp-bliss.png"],
+        WallpaperPreset::HarmonyWin7 => &["win7-img0.jpg", "win7-img0.png"],
+        WallpaperPreset::HeroWin10 => &["win10-img0.jpg", "win10-img0.png"],
+        WallpaperPreset::BloomWin11 => &["win11-img0.jpg", "win11-img0.png"],
+        _ => &[],
+    };
+    let loaded = if filenames.is_empty() {
+        None
+    } else {
+        find_public_dir().and_then(|pub_dir| {
+            let root = pub_dir.join("icons").join("windows-real");
+            for subdir in ["thumbnails", "wallpapers"] {
+                let dir = root.join(subdir);
+                for &name in filenames {
+                    let p = dir.join(name);
+                    if p.is_file() {
+                        if let Some(sp) = RgbaSprite::load_file(&p) {
+                            let scaled = sp.resize_cover(192, 144);
+                            return Some(Arc::new(scaled));
+                        }
+                    }
+                }
+            }
+            None
+        })
+    };
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(preset, loaded.clone());
+    }
+    loaded
+}
+
+fn blit_wallpaper_sprite(rgba: &mut [u8], w: usize, h: usize, r: DialogRect, sp: &RgbaSprite) {
+    if r.w <= 0 || r.h <= 0 || sp.width == 0 || sp.height == 0 {
+        return;
+    }
+    let fitted = sp.resize_cover(r.w as u32, r.h as u32);
+    for dy in 0..r.h {
+        let py = r.y + dy;
+        if py < 0 || py >= h as i32 {
+            continue;
+        }
+        let src_row = (dy as usize) * (fitted.width as usize);
+        let dst_row = (py as usize) * w;
+        for dx in 0..r.w {
+            let px = r.x + dx;
+            if px < 0 || px >= w as i32 {
+                continue;
+            }
+            let so = (src_row + dx as usize) * 4;
+            let doff = (dst_row + px as usize) * 4;
+            if so + 3 < fitted.pixels.len() && doff + 3 < rgba.len() {
+                rgba[doff] = fitted.pixels[so];
+                rgba[doff + 1] = fitted.pixels[so + 1];
+                rgba[doff + 2] = fitted.pixels[so + 2];
+                rgba[doff + 3] = 255;
+            }
+        }
+    }
+}
+
+/// Wallpaper preview renderer for `DisplaySettingsDialog`: prefers real downscaled Windows
+/// wallpapers from `public/icons/windows-real/{thumbnails,wallpapers}/`, falling back to
+/// procedural previews only for solid colors or presets without an image on disk.
 fn draw_wallpaper_art(rgba: &mut [u8], w: usize, h: usize, r: DialogRect, preset: WallpaperPreset) {
     if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    if let Some(thumb) = cached_wallpaper_thumbnail(preset) {
+        blit_wallpaper_sprite(rgba, w, h, r, &thumb);
         return;
     }
     match preset {
@@ -5485,5 +5567,19 @@ mod tests {
         };
         dlg.render(&mut buf, w, h, Some(&mut cb));
         assert!(calls > 10, "expected custom DialogTextFn to be called many times, got {}", calls);
+    }
+
+    #[test]
+    fn loads_real_wallpaper_thumbnails_for_display_preview() {
+        for preset in [
+            WallpaperPreset::Bliss,
+            WallpaperPreset::HarmonyWin7,
+            WallpaperPreset::HeroWin10,
+            WallpaperPreset::BloomWin11,
+        ] {
+            let thumb = cached_wallpaper_thumbnail(preset)
+                .unwrap_or_else(|| panic!("expected real wallpaper thumbnail for {preset:?}"));
+            assert_eq!((thumb.width, thumb.height), (192, 144));
+        }
     }
 }

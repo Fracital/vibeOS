@@ -363,6 +363,7 @@ pub enum ExplorerLocation {
     Computer,
     DriveC,
     DvdDrive,
+    ProgramFiles,
     WindowsDir,
     System32Dir,
     UsersDir,
@@ -391,6 +392,7 @@ impl ExplorerLocation {
             },
             Self::DriveC => "Local Disk (C:)".into(),
             Self::DvdDrive => "DVD RW Drive (D:)".into(),
+            Self::ProgramFiles => "Program Files".into(),
             Self::WindowsDir => "Windows".into(),
             Self::System32Dir => "System32".into(),
             Self::UsersDir => match edition {
@@ -434,6 +436,7 @@ impl ExplorerLocation {
             Self::Computer => self.display_title(edition, user),
             Self::DriveC => "C:\\".into(),
             Self::DvdDrive => "D:\\".into(),
+            Self::ProgramFiles => "C:\\Program Files".into(),
             Self::WindowsDir => "C:\\Windows".into(),
             Self::System32Dir => "C:\\Windows\\System32".into(),
             Self::UsersDir => {
@@ -489,6 +492,11 @@ impl ExplorerLocation {
             Self::Computer => vec![(comp, Self::Computer)],
             Self::DriveC => vec![(comp, Self::Computer), ("Local Disk (C:)".into(), Self::DriveC)],
             Self::DvdDrive => vec![(comp, Self::Computer), ("DVD RW Drive (D:)".into(), Self::DvdDrive)],
+            Self::ProgramFiles => vec![
+                (comp, Self::Computer),
+                ("Local Disk (C:)".into(), Self::DriveC),
+                ("Program Files".into(), Self::ProgramFiles),
+            ],
             Self::WindowsDir => vec![
                 (comp, Self::Computer),
                 ("Local Disk (C:)".into(), Self::DriveC),
@@ -543,7 +551,7 @@ impl ExplorerLocation {
             | Self::ControlPanel
             | Self::RecycleBin
             | Self::Network => Some(Self::Computer),
-            Self::WindowsDir | Self::UsersDir => Some(Self::DriveC),
+            Self::ProgramFiles | Self::WindowsDir | Self::UsersDir => Some(Self::DriveC),
             Self::System32Dir => Some(Self::WindowsDir),
             Self::UserHome => Some(Self::UsersDir),
         }
@@ -3399,6 +3407,9 @@ pub struct NativeWinEngine {
     active_scrollbar_drag: Option<ScrollbarDrag>,
     mouse_x: i32,
     mouse_y: i32,
+    tooltip_delay_ms: f32,
+    hover_elapsed_ms: f32,
+    has_ticked: bool,
     prev_buttons: u8,
     drag_win: Option<(u32, i32, i32)>,
     captured_caption_btn: Option<(u32, CaptionBtn)>,
@@ -3690,6 +3701,9 @@ impl NativeWinEngine {
             active_scrollbar_drag: None,
             mouse_x: (width as i32) / 2,
             mouse_y: (height as i32) / 2,
+            tooltip_delay_ms: 500.0,
+            hover_elapsed_ms: 0.0,
+            has_ticked: false,
             prev_buttons: 0,
             drag_win: None,
             captured_caption_btn: None,
@@ -4996,9 +5010,16 @@ impl NativeWinEngine {
         self.popup_submenu = Some((parent_idx, sub));
     }
 
-    /// Advances smooth Win 7 hover/selection transitions and Win 11 scrollbar pill expansion by `dt_ms`.
+    /// Advances smooth Win 7 hover/selection transitions, Win 11 scrollbar pill expansion,
+    /// and the Win32 `TTDT_INITIAL` (500ms) tooltip hover timer by `dt_ms`.
     pub fn tick(&mut self, dt_ms: f32) -> bool {
+        self.has_ticked = true;
+        let prev_hover = self.hover_elapsed_ms;
+        self.hover_elapsed_ms = (self.hover_elapsed_ms + dt_ms.max(0.0)).min(10_000.0);
         let mut active = self.hover_transitions.tick(dt_ms);
+        if prev_hover < self.tooltip_delay_ms && self.hover_elapsed_ms >= self.tooltip_delay_ms {
+            active = true;
+        }
         let sb_ed = to_scrollbar_edition(self.edition);
         for w in &mut self.windows {
             if w.vscroll_state.tick(sb_ed, dt_ms) {
@@ -5009,6 +5030,16 @@ impl NativeWinEngine {
             }
         }
         active
+    }
+
+    #[allow(dead_code)]
+    pub fn set_tooltip_delay_ms(&mut self, delay_ms: f32) {
+        self.tooltip_delay_ms = delay_ms.max(0.0);
+    }
+
+    #[allow(dead_code)]
+    pub fn hover_elapsed_ms(&self) -> f32 {
+        self.hover_elapsed_ms
     }
 
     /// Alias for `tick(dt_ms)` so callers driving fixed-step animation loops can use `step()`.
@@ -8204,6 +8235,14 @@ impl NativeWinEngine {
                 self.open_app(NativeAppKind::MsInfo32);
                 return;
             }
+            if lbl.contains("program") {
+                self.explorer_navigate(win_id, ExplorerLocation::ProgramFiles);
+                return;
+            }
+            if lbl.contains("ease") || lbl.contains("accessibility") {
+                self.open_app(NativeAppKind::DisplaySettings);
+                return;
+            }
             if lbl.contains("user accounts") {
                 self.explorer_navigate(win_id, ExplorerLocation::UserHome);
                 return;
@@ -9399,23 +9438,47 @@ impl NativeWinEngine {
     fn sprite_for_app(&self, app: NativeAppKind) -> Option<&RgbaSprite> {
         match app {
             NativeAppKind::CmdPrompt | NativeAppKind::PowerShell => self.assets.icon_cmd.as_ref(),
-            NativeAppKind::Notepad | NativeAppKind::WordPad => self.assets.icon_notepad.as_ref(),
+            NativeAppKind::Notepad => self.assets.icon_notepad.as_ref(),
+            NativeAppKind::WordPad => self.assets.icon_wordpad.as_ref().or(self.assets.icon_notepad.as_ref()),
             NativeAppKind::Explorer => self.assets.icon_explorer.as_ref().or(self.assets.icon_computer.as_ref()),
             NativeAppKind::TaskManager | NativeAppKind::PerfMon => self.assets.icon_taskmgr.as_ref(),
             NativeAppKind::ProgramManager | NativeAppKind::MsDosExecutive | NativeAppKind::MsInfo32 => {
                 self.assets.icon_computer.as_ref()
             }
             NativeAppKind::Paint => self.assets.icon_mspaint.as_ref(),
-            NativeAppKind::Calculator | NativeAppKind::CharMap => self.assets.icon_calc.as_ref(),
+            NativeAppKind::Calculator => self.assets.icon_calc.as_ref(),
+            NativeAppKind::CharMap => self.assets.icon_charmap.as_ref().or(self.assets.icon_calc.as_ref()),
             NativeAppKind::InternetExplorer => self.assets.icon_browser.as_ref().or(self.assets.icon_network.as_ref()),
-            NativeAppKind::DisplaySettings
-            | NativeAppKind::FolderOptions
-            | NativeAppKind::TaskbarProperties
-            | NativeAppKind::FileProperties => self.assets.icon_control_panel.as_ref().or(self.assets.icon_settings.as_ref()),
+            NativeAppKind::DisplaySettings => self
+                .assets
+                .cpl_icons
+                .get("display")
+                .or_else(|| self.assets.cpl_icons.get("personalization"))
+                .or(self.assets.cpl_appearance.as_ref())
+                .or(self.assets.icon_control_panel.as_ref()),
+            NativeAppKind::FolderOptions => self
+                .assets
+                .cpl_icons
+                .get("folder-options")
+                .or_else(|| self.assets.cpl_icons.get("file-explorer-options"))
+                .or(self.assets.icon_folder.as_ref())
+                .or(self.assets.icon_control_panel.as_ref()),
+            NativeAppKind::TaskbarProperties => self
+                .assets
+                .cpl_icons
+                .get("taskbar-and-navigation")
+                .or_else(|| self.assets.cpl_icons.get("taskbar-and-start-menu"))
+                .or(self.assets.icon_control_panel.as_ref()),
+            NativeAppKind::FileProperties => self.assets.icon_control_panel.as_ref().or(self.assets.icon_settings.as_ref()),
             NativeAppKind::TurnOffComputer => self.assets.icon_shutdown.as_ref().or(self.assets.icon_computer.as_ref()),
-            NativeAppKind::RunDialog | NativeAppKind::Regedit | NativeAppKind::EventVwr => {
-                self.assets.icon_settings.as_ref().or(self.assets.icon_control_panel.as_ref()).or(self.assets.icon_cmd.as_ref())
-            }
+            NativeAppKind::RunDialog => self.assets.icon_run.as_ref().or(self.assets.icon_explorer.as_ref()),
+            NativeAppKind::Regedit => self.assets.icon_regedit.as_ref().or(self.assets.icon_control_panel.as_ref()),
+            NativeAppKind::EventVwr => self
+                .assets
+                .cpl_icons
+                .get("administrative-tools")
+                .or(self.assets.icon_control_panel.as_ref())
+                .or(self.assets.icon_computer.as_ref()),
             NativeAppKind::AboutWindows | NativeAppKind::DxDiag => {
                 self.assets.icon_computer.as_ref().or(self.assets.icon_start_flag.as_ref())
             }
@@ -11311,7 +11374,7 @@ impl NativeWinEngine {
 
         // Run icon (32x32) on top-left
         let icon_r = DwmRect::new(client.x + 14, client.y + 14, 32, 32);
-        if let Some(sp) = self.assets.icon_cmd.as_ref().or(self.assets.icon_explorer.as_ref()) {
+        if let Some(sp) = self.assets.icon_run.as_ref().or(self.assets.icon_explorer.as_ref()) {
             blit_sprite_scaled(surf, sp, icon_r.x, icon_r.y, 32, 32);
         } else {
             surf.fill_rect(icon_r, Rgba8::new(0, 120, 215, 255));
@@ -11436,34 +11499,46 @@ impl NativeWinEngine {
         let fg = Rgba8::new(16, 16, 16, 255);
         let (banner_title, ver_line, copyright) = winver_details(self.edition, self.sub_edition);
 
-        // Top Windows banner (72px)
+        // Top Windows banner (72px): blit real extracted Windows About banner when available.
         let banner = DwmRect::new(client.x, client.y, client.w, 72);
-        match self.edition {
-            WindowsEdition::Win11 => {
-                surf.fill_rect(banner, Rgba8::new(255, 255, 255, 255));
-                draw_win11_logo_aa(surf, banner.x + 28, banner.y + 20, 32);
-                draw_text_ft(surf, banner.x + 72, banner.y + 22, FontStyle::UiBold, 24.0, banner_title, WIN11_ACCENT_BLUE, banner.right() - 16);
-            }
-            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
-                surf.fill_rect(banner, Rgba8::new(255, 255, 255, 255));
-                draw_win10_flag_aa(surf, banner.x + 28, banner.y + 20, 30, WIN10_ACCENT_BLUE);
-                draw_text_ft(surf, banner.x + 70, banner.y + 22, FontStyle::UiBold, 23.0, banner_title, WIN10_ACCENT_BLUE, banner.right() - 16);
-            }
-            WindowsEdition::Win7 | WindowsEdition::WinVista => {
-                fill_hgradient(surf, banner, Rgba8::new(20, 74, 146, 255), WIN7_AERO_BLUE);
-                draw_xp_waving_flag_aa(surf, banner.x + 24, banner.y + 18, 32);
-                draw_text_shadow_ft(surf, banner.x + 68, banner.y + 22, FontStyle::UiBold, 22.0, banner_title, Rgba8::new(255, 255, 255, 255), Rgba8::new(0, 24, 64, 180), banner.right() - 16);
-            }
-            WindowsEdition::WinXp => {
-                fill_hgradient(surf, banner, Rgba8::new(10, 56, 168, 255), Rgba8::new(72, 148, 246, 255));
-                draw_xp_waving_flag_aa(surf, banner.x + 24, banner.y + 18, 32);
-                draw_text_shadow_ft(surf, banner.x + 68, banner.y + 22, bold_f, 20.0, banner_title, Rgba8::new(255, 255, 255, 255), Rgba8::new(8, 26, 92, 180), banner.right() - 16);
-                surf.fill_rect(DwmRect::new(banner.x, banner.bottom() - 3, banner.w, 3), Rgba8::new(236, 148, 42, 255));
-            }
-            _ => {
-                fill_hgradient(surf, banner, Rgba8::new(0, 0, 128, 255), Rgba8::new(16, 132, 208, 255));
-                draw_xp_waving_flag_aa(surf, banner.x + 20, banner.y + 20, 28);
-                draw_text_ft(surf, banner.x + 60, banner.y + 24, bold_f, 18.0, banner_title, Rgba8::new(255, 255, 255, 255), banner.right() - 12);
+        if let Some(sp) = self.assets.about_banner.as_ref() {
+            surf.fill_rect(banner, Rgba8::new(255, 255, 255, 255));
+            let scale = (banner.w as f32 / sp.width.max(1) as f32)
+                .min(banner.h as f32 / sp.height.max(1) as f32)
+                .min(1.0);
+            let draw_w = ((sp.width as f32) * scale).round().max(1.0) as u32;
+            let draw_h = ((sp.height as f32) * scale).round().max(1.0) as u32;
+            let bx = banner.x + (banner.w - draw_w as i32) / 2;
+            let by = banner.y + (banner.h - draw_h as i32) / 2;
+            blit_sprite_scaled(surf, sp, bx, by, draw_w, draw_h);
+        } else {
+            match self.edition {
+                WindowsEdition::Win11 => {
+                    surf.fill_rect(banner, Rgba8::new(255, 255, 255, 255));
+                    draw_win11_logo_aa(surf, banner.x + 28, banner.y + 20, 32);
+                    draw_text_ft(surf, banner.x + 72, banner.y + 22, FontStyle::UiBold, 24.0, banner_title, WIN11_ACCENT_BLUE, banner.right() - 16);
+                }
+                WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+                    surf.fill_rect(banner, Rgba8::new(255, 255, 255, 255));
+                    draw_win10_flag_aa(surf, banner.x + 28, banner.y + 20, 30, WIN10_ACCENT_BLUE);
+                    draw_text_ft(surf, banner.x + 70, banner.y + 22, FontStyle::UiBold, 23.0, banner_title, WIN10_ACCENT_BLUE, banner.right() - 16);
+                }
+                WindowsEdition::Win7 | WindowsEdition::WinVista => {
+                    fill_hgradient(surf, banner, Rgba8::new(20, 74, 146, 255), WIN7_AERO_BLUE);
+                    draw_xp_waving_flag_aa(surf, banner.x + 24, banner.y + 18, 32);
+                    draw_text_shadow_ft(surf, banner.x + 68, banner.y + 22, FontStyle::UiBold, 22.0, banner_title, Rgba8::new(255, 255, 255, 255), Rgba8::new(0, 24, 64, 180), banner.right() - 16);
+                }
+                WindowsEdition::WinXp => {
+                    fill_hgradient(surf, banner, Rgba8::new(10, 56, 168, 255), Rgba8::new(72, 148, 246, 255));
+                    draw_xp_waving_flag_aa(surf, banner.x + 24, banner.y + 18, 32);
+                    draw_text_shadow_ft(surf, banner.x + 68, banner.y + 22, bold_f, 20.0, banner_title, Rgba8::new(255, 255, 255, 255), Rgba8::new(8, 26, 92, 180), banner.right() - 16);
+                    surf.fill_rect(DwmRect::new(banner.x, banner.bottom() - 3, banner.w, 3), Rgba8::new(236, 148, 42, 255));
+                }
+                _ => {
+                    fill_hgradient(surf, banner, Rgba8::new(0, 0, 128, 255), Rgba8::new(16, 132, 208, 255));
+                    draw_xp_waving_flag_aa(surf, banner.x + 20, banner.y + 20, 28);
+                    draw_text_ft(surf, banner.x + 60, banner.y + 24, bold_f, 18.0, banner_title, Rgba8::new(255, 255, 255, 255), banner.right() - 12);
+                }
             }
         }
         surf.fill_rect(DwmRect::new(client.x + 12, banner.bottom() + 2, client.w - 24, 1), Rgba8::new(160, 160, 160, 255));
@@ -12773,30 +12848,50 @@ impl NativeWinEngine {
                 } else {
                     TraySlotState::Normal
                 };
-                render_tray_icon_slot_rgba32(
-                    &mut surf.pixels,
-                    bw,
-                    bh,
-                    FlyoutRect::new(qs_pill.x + 2, ty, 28, th),
-                    &TraySlotParams {
-                        era: FlyoutEra::Win11,
-                        icon: TraySlotIcon::Network { connected: true },
-                        state: net_state,
-                        dark_taskbar: false,
-                    },
-                );
-                render_tray_icon_slot_rgba32(
-                    &mut surf.pixels,
-                    bw,
-                    bh,
-                    FlyoutRect::new(qs_pill.x + 30, ty, 28, th),
-                    &TraySlotParams {
-                        era: FlyoutEra::Win11,
-                        icon: TraySlotIcon::Volume { volume: self.volume_pct, muted: self.volume_muted },
-                        state: vol_state,
-                        dark_taskbar: false,
-                    },
-                );
+                if let Some(sp) = self.assets.icon_ethernet_tray.as_ref() {
+                    let net_slot = DwmRect::new(qs_pill.x + 2, qs_y, 28, qs_h);
+                    match net_state {
+                        TraySlotState::Pressed => fill_rounded_rect_aa(surf, net_slot, 4.0, 4.0, 4.0, 4.0, Rgba8::new(0, 0, 0, 20)),
+                        TraySlotState::Hovered => fill_rounded_rect_aa(surf, net_slot, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 190)),
+                        TraySlotState::Normal => {}
+                    }
+                    blit_sprite_scaled(surf, sp, net_slot.x + (net_slot.w - 16) / 2, ty + (th - 16) / 2, 16, 16);
+                } else {
+                    render_tray_icon_slot_rgba32(
+                        &mut surf.pixels,
+                        bw,
+                        bh,
+                        FlyoutRect::new(qs_pill.x + 2, ty, 28, th),
+                        &TraySlotParams {
+                            era: FlyoutEra::Win11,
+                            icon: TraySlotIcon::Network { connected: true },
+                            state: net_state,
+                            dark_taskbar: false,
+                        },
+                    );
+                }
+                if let Some(sp) = self.assets.tray_volume.as_ref() {
+                    let vol_slot = DwmRect::new(qs_pill.x + 30, qs_y, 28, qs_h);
+                    match vol_state {
+                        TraySlotState::Pressed => fill_rounded_rect_aa(surf, vol_slot, 4.0, 4.0, 4.0, 4.0, Rgba8::new(0, 0, 0, 20)),
+                        TraySlotState::Hovered => fill_rounded_rect_aa(surf, vol_slot, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 190)),
+                        TraySlotState::Normal => {}
+                    }
+                    blit_sprite_scaled(surf, sp, vol_slot.x + (vol_slot.w - 16) / 2, ty + (th - 16) / 2, 16, 16);
+                } else {
+                    render_tray_icon_slot_rgba32(
+                        &mut surf.pixels,
+                        bw,
+                        bh,
+                        FlyoutRect::new(qs_pill.x + 30, ty, 28, th),
+                        &TraySlotParams {
+                            era: FlyoutEra::Win11,
+                            icon: TraySlotIcon::Volume { volume: self.volume_pct, muted: self.volume_muted },
+                            state: vol_state,
+                            dark_taskbar: false,
+                        },
+                    );
+                }
                 let clock_top = ty + (th - 28) / 2 - 2;
                 draw_text_ft(surf, right - 82, clock_top, FontStyle::UiRegular, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(26, 26, 26, 255), right - 8);
                 draw_text_ft(surf, right - 82, clock_top + 13, FontStyle::UiRegular, tb_metrics.clock_date_font_px, &clock_date, Rgba8::new(42, 42, 42, 255), right - 8);
@@ -12889,30 +12984,50 @@ impl NativeWinEngine {
                         dark_taskbar: true,
                     },
                 );
-                render_tray_icon_slot_rgba32(
-                    &mut surf.pixels,
-                    bw,
-                    bh,
-                    FlyoutRect::new(net_x, ty, 24, th),
-                    &TraySlotParams {
-                        era: FlyoutEra::Win10,
-                        icon: TraySlotIcon::Network { connected: true },
-                        state: net_state,
-                        dark_taskbar: true,
-                    },
-                );
-                render_tray_icon_slot_rgba32(
-                    &mut surf.pixels,
-                    bw,
-                    bh,
-                    FlyoutRect::new(vol_x, ty, 24, th),
-                    &TraySlotParams {
-                        era: FlyoutEra::Win10,
-                        icon: TraySlotIcon::Volume { volume: self.volume_pct, muted: self.volume_muted },
-                        state: vol_state,
-                        dark_taskbar: true,
-                    },
-                );
+                if let Some(sp) = self.assets.icon_ethernet_tray.as_ref() {
+                    let net_slot = DwmRect::new(net_x, ty, 24, th);
+                    match net_state {
+                        TraySlotState::Pressed => fill_rect_alpha(surf, net_slot, Rgba8::new(255, 255, 255, 42)),
+                        TraySlotState::Hovered => fill_rect_alpha(surf, net_slot, Rgba8::new(255, 255, 255, 24)),
+                        TraySlotState::Normal => {}
+                    }
+                    blit_sprite_scaled(surf, sp, net_x + 4, ty + (th - 16) / 2, 16, 16);
+                } else {
+                    render_tray_icon_slot_rgba32(
+                        &mut surf.pixels,
+                        bw,
+                        bh,
+                        FlyoutRect::new(net_x, ty, 24, th),
+                        &TraySlotParams {
+                            era: FlyoutEra::Win10,
+                            icon: TraySlotIcon::Network { connected: true },
+                            state: net_state,
+                            dark_taskbar: true,
+                        },
+                    );
+                }
+                if let Some(sp) = self.assets.tray_volume.as_ref() {
+                    let vol_slot = DwmRect::new(vol_x, ty, 24, th);
+                    match vol_state {
+                        TraySlotState::Pressed => fill_rect_alpha(surf, vol_slot, Rgba8::new(255, 255, 255, 42)),
+                        TraySlotState::Hovered => fill_rect_alpha(surf, vol_slot, Rgba8::new(255, 255, 255, 24)),
+                        TraySlotState::Normal => {}
+                    }
+                    blit_sprite_scaled(surf, sp, vol_x + 4, ty + (th - 16) / 2, 16, 16);
+                } else {
+                    render_tray_icon_slot_rgba32(
+                        &mut surf.pixels,
+                        bw,
+                        bh,
+                        FlyoutRect::new(vol_x, ty, 24, th),
+                        &TraySlotParams {
+                            era: FlyoutEra::Win10,
+                            icon: TraySlotIcon::Volume { volume: self.volume_pct, muted: self.volume_muted },
+                            state: vol_state,
+                            dark_taskbar: true,
+                        },
+                    );
+                }
                 let clock_top = ty + (th - 28) / 2 - 3;
                 if is_win10 {
                     // 68x40 2-line vertically centered white clock/date at right - 114 .. right - 46
@@ -13454,7 +13569,11 @@ impl NativeWinEngine {
                     draw_classic_edge_raised(surf, start, face, false);
                 }
                 let start_ofs = if start_open { 1 } else { 0 };
-                draw_classic_win95_2000_flag_16x16(surf, start.x + 4 + start_ofs, start.y + 3 + start_ofs);
+                if let Some(sp) = self.assets.icon_start_flag.as_ref() {
+                    blit_sprite_scaled(surf, sp, start.x + 4 + start_ofs, start.y + 3 + start_ofs, 16, 16);
+                } else {
+                    draw_classic_win95_2000_flag_16x16(surf, start.x + 4 + start_ofs, start.y + 3 + start_ofs);
+                }
                 draw_text_ft(surf, start.x + 22 + start_ofs, center_text_y(start, bold_f, 11.0) + start_ofs, bold_f, 11.0, "Start", Rgba8::new(0, 0, 0, 255), start.right() - 2);
 
                 // 2px vertical etched separator + 3px raised gripper bar
@@ -13512,14 +13631,18 @@ impl NativeWinEngine {
                 surf.fill_rect(tray_rect, face);
                 draw_classic_sunken_1px(surf, tray_rect);
                 let spk_y = tray_rect.y + (tray_rect.h - 16) / 2;
-                draw_ui_glyph_centered(
-                    surf,
-                    UiGlyph::Speaker,
-                    DwmRect::new(tray_rect.x + 8, spk_y, 16, 16),
-                    13,
-                    1.3,
-                    Rgba8::new(32, 32, 32, 255),
-                );
+                if let Some(sp) = self.assets.tray_volume.as_ref() {
+                    blit_sprite_scaled(surf, sp, tray_rect.x + 8, spk_y, 16, 16);
+                } else {
+                    draw_ui_glyph_centered(
+                        surf,
+                        UiGlyph::Speaker,
+                        DwmRect::new(tray_rect.x + 8, spk_y, 16, 16),
+                        13,
+                        1.3,
+                        Rgba8::new(32, 32, 32, 255),
+                    );
+                }
                 let clk_y = center_text_y(tray_rect, reg_f, 11.0);
                 draw_text_ft(surf, tray_rect.x + 8 + 16 + 6, clk_y, reg_f, 11.0, &clock_time, Rgba8::new(0, 0, 0, 255), tray_rect.right() - 10 + 4);
             }
@@ -13865,6 +13988,12 @@ impl NativeWinEngine {
             ExplorerEntryIcon::RecycleBin => self.assets.icon_recycle_bin.as_ref().or(self.assets.icon_folder.as_ref()),
             ExplorerEntryIcon::Cmd => self.assets.icon_cmd.as_ref(),
             ExplorerEntryIcon::Notepad => self.assets.icon_notepad.as_ref(),
+            ExplorerEntryIcon::WordPad => self.assets.icon_wordpad.as_ref().or(self.assets.icon_notepad.as_ref()),
+            ExplorerEntryIcon::CharMap => self.assets.icon_charmap.as_ref().or(self.assets.icon_calc.as_ref()),
+            ExplorerEntryIcon::RegEdit => self.assets.icon_regedit.as_ref().or(self.assets.icon_control_panel.as_ref()),
+            ExplorerEntryIcon::Paint => self.assets.icon_mspaint.as_ref(),
+            ExplorerEntryIcon::Calc => self.assets.icon_calc.as_ref(),
+            ExplorerEntryIcon::Browser => self.assets.icon_browser.as_ref().or(self.assets.icon_network.as_ref()),
             ExplorerEntryIcon::Explorer => self.assets.icon_explorer.as_ref().or(self.assets.icon_computer.as_ref()),
             ExplorerEntryIcon::TaskMgr => self.assets.icon_taskmgr.as_ref(),
             ExplorerEntryIcon::ControlPanel => self.assets.icon_control_panel.as_ref(),
@@ -16061,7 +16190,13 @@ impl NativeWinEngine {
                     fill_rounded_rect_aa(surf, user_r, 12.0, 12.0, 12.0, 12.0, Rgba8::new(0, 120, 215, 255));
                     draw_text_ft(surf, user_r.x + 8, user_r.y + 5, FontStyle::UiBold, 12.0, &user[..1.min(user.len())], Rgba8::new(255, 255, 255, 255), user_r.right());
                 }
-                if let Some(sp) = self.assets.icon_folder.as_ref() {
+                if let Some(sp) = self
+                    .assets
+                    .icon_documents
+                    .as_ref()
+                    .or(self.assets.icon_user_folder.as_ref())
+                    .or(self.assets.icon_folder.as_ref())
+                {
                     blit_sprite_scaled(surf, sp, rail.x + 15, rail.bottom() - 111, 18, 18);
                 }
                 draw_icon_glyph_ft_or_sdf(
@@ -16760,6 +16895,11 @@ impl NativeWinEngine {
     }
 
     fn draw_hover_tooltip(&self, surf: &mut Surface) {
+        // Enforce Win32 TTDT_INITIAL (500ms) hover delay in live ticked sessions while still
+        // allowing immediate single-frame programmatic hover tests when tick() has not run.
+        if self.has_ticked && self.hover_elapsed_ms < self.tooltip_delay_ms {
+            return;
+        }
         if self.is_start_menu_open()
             || self.popup_menu.is_some()
             || self.drag_win.is_some()
@@ -16781,6 +16921,14 @@ impl NativeWinEngine {
             })
         } else if self.taskbar_clock_rect().contains(mx, my) {
             Some("Sunday, December 13, 2026".to_string())
+        } else if self.taskbar_volume_rect().contains(mx, my) {
+            Some(if self.volume_muted {
+                "Speakers: Muted".to_string()
+            } else {
+                format!("Speakers: {}%", self.volume_pct)
+            })
+        } else if self.taskbar_network_rect().w > 0 && self.taskbar_network_rect().contains(mx, my) {
+            Some("Network: Internet access".to_string())
         } else {
             // Desktop icon tooltip only if not covered by a window or taskbar
             let th = self.taskbar_height();
@@ -17653,8 +17801,13 @@ impl Engine for NativeWinEngine {
     }
 
     fn mouse_abs(&mut self, x: i32, y: i32, buttons: u8) {
-        self.mouse_x = x.clamp(0, self.width as i32 - 1);
-        self.mouse_y = y.clamp(0, self.height as i32 - 1);
+        let nx = x.clamp(0, self.width as i32 - 1);
+        let ny = y.clamp(0, self.height as i32 - 1);
+        if nx != self.mouse_x || ny != self.mouse_y || buttons != self.prev_buttons {
+            self.hover_elapsed_ms = 0.0;
+        }
+        self.mouse_x = nx;
+        self.mouse_y = ny;
 
         if let ShellHost::Modern { tray, .. } = &mut self.shell {
             let _ = tray.pointer_move(self.mouse_x, self.mouse_y);
@@ -21167,6 +21320,12 @@ enum ExplorerEntryIcon {
     RecycleBin,
     Cmd,
     Notepad,
+    WordPad,
+    CharMap,
+    RegEdit,
+    Paint,
+    Calc,
+    Browser,
     Explorer,
     TaskMgr,
     ControlPanel,
@@ -21410,20 +21569,20 @@ fn explorer_content_entries(loc: ExplorerLocation, edition: WindowsEdition, user
     match loc {
         ExplorerLocation::Computer => match edition {
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => vec![
-                ExplorerEntry { label: "Desktop".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Folders (6)", target_loc: Some(ExplorerLocation::Desktop), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-                ExplorerEntry { label: "Documents".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Folders (6)", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-                ExplorerEntry { label: "Downloads".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Folders (6)", target_loc: Some(ExplorerLocation::Downloads), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-                ExplorerEntry { label: "Music".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Folders (6)", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-                ExplorerEntry { label: "Pictures".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Folders (6)", target_loc: Some(ExplorerLocation::Pictures), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-                ExplorerEntry { label: "Videos".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Folders (6)", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Desktop".into(), sublabel: "".into(), icon: ExplorerEntryIcon::DesktopFolder, cpl_icon_key: None, group: "Folders (6)", target_loc: Some(ExplorerLocation::Desktop), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Documents".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Documents, cpl_icon_key: None, group: "Folders (6)", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Downloads".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Downloads, cpl_icon_key: None, group: "Folders (6)", target_loc: Some(ExplorerLocation::Downloads), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Music".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Music, cpl_icon_key: None, group: "Folders (6)", target_loc: Some(ExplorerLocation::Music), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Pictures".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Pictures, cpl_icon_key: None, group: "Folders (6)", target_loc: Some(ExplorerLocation::Pictures), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Videos".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Videos, cpl_icon_key: None, group: "Folders (6)", target_loc: Some(ExplorerLocation::Videos), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
                 ExplorerEntry { label: "Local Disk (C:)".into(), sublabel: "38.4 GB free of 64.0 GB".into(), icon: ExplorerEntryIcon::SystemDrive, cpl_icon_key: None, group: "Devices and drives (1)", target_loc: Some(ExplorerLocation::DriveC), target_app: None, capacity_pct: Some(0.40), type_str: "Local Disk", size_str: "64.0 GB" },
             ],
             WindowsEdition::Win11 => vec![
                 ExplorerEntry { label: "Local Disk (C:)".into(), sublabel: "38.4 GB free of 64.0 GB".into(), icon: ExplorerEntryIcon::SystemDrive, cpl_icon_key: None, group: "Devices and drives", target_loc: Some(ExplorerLocation::DriveC), target_app: None, capacity_pct: Some(0.40), type_str: "Local Disk", size_str: "64.0 GB" },
-                ExplorerEntry { label: "Desktop".into(), sublabel: "Pinned folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Folders", target_loc: Some(ExplorerLocation::Desktop), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-                ExplorerEntry { label: "Documents".into(), sublabel: "Pinned folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Folders", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-                ExplorerEntry { label: "Downloads".into(), sublabel: "Pinned folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Folders", target_loc: Some(ExplorerLocation::Downloads), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-                ExplorerEntry { label: "Pictures".into(), sublabel: "Pinned folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Folders", target_loc: Some(ExplorerLocation::Pictures), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Desktop".into(), sublabel: "Pinned folder".into(), icon: ExplorerEntryIcon::DesktopFolder, cpl_icon_key: None, group: "Folders", target_loc: Some(ExplorerLocation::Desktop), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Documents".into(), sublabel: "Pinned folder".into(), icon: ExplorerEntryIcon::Documents, cpl_icon_key: None, group: "Folders", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Downloads".into(), sublabel: "Pinned folder".into(), icon: ExplorerEntryIcon::Downloads, cpl_icon_key: None, group: "Folders", target_loc: Some(ExplorerLocation::Downloads), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+                ExplorerEntry { label: "Pictures".into(), sublabel: "Pinned folder".into(), icon: ExplorerEntryIcon::Pictures, cpl_icon_key: None, group: "Folders", target_loc: Some(ExplorerLocation::Pictures), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
             ],
             WindowsEdition::Win7 | WindowsEdition::WinVista => vec![
                 ExplorerEntry { label: "Local Disk (C:)".into(), sublabel: "38.4 GB free of 64.0 GB".into(), icon: ExplorerEntryIcon::SystemDrive, cpl_icon_key: None, group: "Hard Disk Drives (1)", target_loc: Some(ExplorerLocation::DriveC), target_app: None, capacity_pct: Some(0.40), type_str: "Local Disk", size_str: "64.0 GB" },
@@ -21449,9 +21608,21 @@ fn explorer_content_entries(loc: ExplorerLocation, edition: WindowsEdition, user
             ],
         },
         ExplorerLocation::DriveC => vec![
-            ExplorerEntry { label: "Program Files".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "", target_loc: None, target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Program Files".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::ProgramFiles), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
             ExplorerEntry { label: ExplorerLocation::UsersDir.display_title(edition, user), sublabel: "File folder".into(), icon: ExplorerEntryIcon::UserFolder, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::UsersDir), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
             ExplorerEntry { label: "Windows".into(), sublabel: "System folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::WindowsDir), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+        ],
+        ExplorerLocation::ProgramFiles => vec![
+            ExplorerEntry { label: "Internet Explorer".into(), sublabel: "Web Browser".into(), icon: ExplorerEntryIcon::Browser, cpl_icon_key: None, group: "Installed Programs", target_loc: None, target_app: Some(NativeAppKind::InternetExplorer), capacity_pct: None, type_str: "Application", size_str: "2,140 KB" },
+            ExplorerEntry { label: "WordPad".into(), sublabel: "Rich Text Editor".into(), icon: ExplorerEntryIcon::WordPad, cpl_icon_key: None, group: "Installed Programs", target_loc: None, target_app: Some(NativeAppKind::WordPad), capacity_pct: None, type_str: "Application", size_str: "312 KB" },
+            ExplorerEntry { label: "Paint".into(), sublabel: "Image Editor".into(), icon: ExplorerEntryIcon::Paint, cpl_icon_key: None, group: "Installed Programs", target_loc: None, target_app: Some(NativeAppKind::Paint), capacity_pct: None, type_str: "Application", size_str: "428 KB" },
+            ExplorerEntry { label: "Calculator".into(), sublabel: "Desktop Calculator".into(), icon: ExplorerEntryIcon::Calc, cpl_icon_key: None, group: "Installed Programs", target_loc: None, target_app: Some(NativeAppKind::Calculator), capacity_pct: None, type_str: "Application", size_str: "184 KB" },
+            ExplorerEntry { label: "Character Map".into(), sublabel: "Unicode Character Utility".into(), icon: ExplorerEntryIcon::CharMap, cpl_icon_key: None, group: "Installed Programs", target_loc: None, target_app: Some(NativeAppKind::CharMap), capacity_pct: None, type_str: "Application", size_str: "168 KB" },
+            ExplorerEntry { label: "Notepad".into(), sublabel: "Text Editor".into(), icon: ExplorerEntryIcon::Notepad, cpl_icon_key: None, group: "Installed Programs", target_loc: None, target_app: Some(NativeAppKind::Notepad), capacity_pct: None, type_str: "Application", size_str: "201 KB" },
+            ExplorerEntry { label: "Command Prompt".into(), sublabel: "Command Line Shell".into(), icon: ExplorerEntryIcon::Cmd, cpl_icon_key: None, group: "Installed Programs", target_loc: None, target_app: Some(NativeAppKind::CmdPrompt), capacity_pct: None, type_str: "Application", size_str: "289 KB" },
+            ExplorerEntry { label: "Registry Editor".into(), sublabel: "System Configuration".into(), icon: ExplorerEntryIcon::RegEdit, cpl_icon_key: None, group: "Installed Programs", target_loc: None, target_app: Some(NativeAppKind::Regedit), capacity_pct: None, type_str: "Application", size_str: "398 KB" },
+            ExplorerEntry { label: "Task Manager".into(), sublabel: "Process Monitor".into(), icon: ExplorerEntryIcon::TaskMgr, cpl_icon_key: None, group: "Installed Programs", target_loc: None, target_app: Some(NativeAppKind::TaskManager), capacity_pct: None, type_str: "Application", size_str: "1,128 KB" },
+            ExplorerEntry { label: "System Information".into(), sublabel: "Hardware & OS Summary".into(), icon: ExplorerEntryIcon::Computer, cpl_icon_key: None, group: "Installed Programs", target_loc: None, target_app: Some(NativeAppKind::MsInfo32), capacity_pct: None, type_str: "Application", size_str: "372 KB" },
         ],
         ExplorerLocation::WindowsDir => vec![
             ExplorerEntry { label: "System32".into(), sublabel: "System folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::System32Dir), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
@@ -21462,9 +21633,9 @@ fn explorer_content_entries(loc: ExplorerLocation, edition: WindowsEdition, user
             ExplorerEntry { label: "cmd.exe".into(), sublabel: "289 KB".into(), icon: ExplorerEntryIcon::Cmd, cpl_icon_key: None, group: "", target_loc: None, target_app: Some(NativeAppKind::CmdPrompt), capacity_pct: None, type_str: "Application", size_str: "289 KB" },
             ExplorerEntry { label: "powershell.exe".into(), sublabel: "452 KB".into(), icon: ExplorerEntryIcon::Cmd, cpl_icon_key: None, group: "", target_loc: None, target_app: Some(NativeAppKind::PowerShell), capacity_pct: None, type_str: "Application", size_str: "452 KB" },
             ExplorerEntry { label: "notepad.exe".into(), sublabel: "201 KB".into(), icon: ExplorerEntryIcon::Notepad, cpl_icon_key: None, group: "", target_loc: None, target_app: Some(NativeAppKind::Notepad), capacity_pct: None, type_str: "Application", size_str: "201 KB" },
-            ExplorerEntry { label: "wordpad.exe".into(), sublabel: "312 KB".into(), icon: ExplorerEntryIcon::Notepad, cpl_icon_key: None, group: "", target_loc: None, target_app: Some(NativeAppKind::WordPad), capacity_pct: None, type_str: "Application", size_str: "312 KB" },
-            ExplorerEntry { label: "regedit.exe".into(), sublabel: "398 KB".into(), icon: ExplorerEntryIcon::ControlPanel, cpl_icon_key: None, group: "", target_loc: None, target_app: Some(NativeAppKind::Regedit), capacity_pct: None, type_str: "Application", size_str: "398 KB" },
-            ExplorerEntry { label: "charmap.exe".into(), sublabel: "168 KB".into(), icon: ExplorerEntryIcon::ControlPanel, cpl_icon_key: None, group: "", target_loc: None, target_app: Some(NativeAppKind::CharMap), capacity_pct: None, type_str: "Application", size_str: "168 KB" },
+            ExplorerEntry { label: "wordpad.exe".into(), sublabel: "312 KB".into(), icon: ExplorerEntryIcon::WordPad, cpl_icon_key: None, group: "", target_loc: None, target_app: Some(NativeAppKind::WordPad), capacity_pct: None, type_str: "Application", size_str: "312 KB" },
+            ExplorerEntry { label: "regedit.exe".into(), sublabel: "398 KB".into(), icon: ExplorerEntryIcon::RegEdit, cpl_icon_key: None, group: "", target_loc: None, target_app: Some(NativeAppKind::Regedit), capacity_pct: None, type_str: "Application", size_str: "398 KB" },
+            ExplorerEntry { label: "charmap.exe".into(), sublabel: "168 KB".into(), icon: ExplorerEntryIcon::CharMap, cpl_icon_key: None, group: "", target_loc: None, target_app: Some(NativeAppKind::CharMap), capacity_pct: None, type_str: "Application", size_str: "168 KB" },
             ExplorerEntry { label: "msinfo32.exe".into(), sublabel: "372 KB".into(), icon: ExplorerEntryIcon::ControlPanel, cpl_icon_key: None, group: "", target_loc: None, target_app: Some(NativeAppKind::MsInfo32), capacity_pct: None, type_str: "Application", size_str: "372 KB" },
             ExplorerEntry { label: "dxdiag.exe".into(), sublabel: "296 KB".into(), icon: ExplorerEntryIcon::ControlPanel, cpl_icon_key: None, group: "", target_loc: None, target_app: Some(NativeAppKind::DxDiag), capacity_pct: None, type_str: "Application", size_str: "296 KB" },
             ExplorerEntry { label: "eventvwr.exe".into(), sublabel: "224 KB".into(), icon: ExplorerEntryIcon::ControlPanel, cpl_icon_key: None, group: "", target_loc: None, target_app: Some(NativeAppKind::EventVwr), capacity_pct: None, type_str: "Application", size_str: "224 KB" },
@@ -21479,10 +21650,12 @@ fn explorer_content_entries(loc: ExplorerLocation, edition: WindowsEdition, user
             ExplorerEntry { label: "Public".into(), sublabel: "Shared folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
         ],
         ExplorerLocation::UserHome => vec![
-            ExplorerEntry { label: "Desktop".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::Desktop), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-            ExplorerEntry { label: "Documents".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-            ExplorerEntry { label: "Downloads".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::Downloads), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-            ExplorerEntry { label: "Pictures".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::Pictures), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Desktop".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::DesktopFolder, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::Desktop), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Documents".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Documents, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Downloads".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Downloads, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::Downloads), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Music".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Music, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::Music), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Pictures".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Pictures, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::Pictures), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Videos".into(), sublabel: "File folder".into(), icon: ExplorerEntryIcon::Videos, cpl_icon_key: None, group: "", target_loc: Some(ExplorerLocation::Videos), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
         ],
         ExplorerLocation::Desktop | ExplorerLocation::Documents | ExplorerLocation::Downloads | ExplorerLocation::Pictures => vec![
             ExplorerEntry { label: "notes.txt".into(), sublabel: "Text Document".into(), icon: ExplorerEntryIcon::Notepad, cpl_icon_key: None, group: "", target_loc: None, target_app: Some(NativeAppKind::Notepad), capacity_pct: None, type_str: "Text Document", size_str: "1 KB" },
@@ -21520,34 +21693,34 @@ fn explorer_content_entries(loc: ExplorerLocation, edition: WindowsEdition, user
                 ]
             } else {
                 vec![
-                    ExplorerEntry { label: "System and Security".into(), sublabel: "Review computer status".into(), icon: ExplorerEntryIcon::CplSystem, cpl_icon_key: None, group: "Adjust your computer's settings", target_loc: None, target_app: Some(NativeAppKind::TaskManager), capacity_pct: None, type_str: "Control Panel", size_str: "" },
+                    ExplorerEntry { label: "System and Security".into(), sublabel: "Review computer status".into(), icon: ExplorerEntryIcon::CplSystem, cpl_icon_key: None, group: "Adjust your computer's settings", target_loc: None, target_app: Some(NativeAppKind::MsInfo32), capacity_pct: None, type_str: "Control Panel", size_str: "" },
                     ExplorerEntry { label: "Network and Internet".into(), sublabel: "View network status".into(), icon: ExplorerEntryIcon::CplNetwork, cpl_icon_key: None, group: "Adjust your computer's settings", target_loc: Some(ExplorerLocation::Network), target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
                     ExplorerEntry { label: "Hardware and Sound".into(), sublabel: "View devices and printers".into(), icon: ExplorerEntryIcon::CplHardware, cpl_icon_key: None, group: "Adjust your computer's settings", target_loc: None, target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
-                    ExplorerEntry { label: "Programs".into(), sublabel: "Uninstall a program".into(), icon: ExplorerEntryIcon::CplPrograms, cpl_icon_key: None, group: "Adjust your computer's settings", target_loc: None, target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
+                    ExplorerEntry { label: "Programs".into(), sublabel: "Uninstall a program".into(), icon: ExplorerEntryIcon::CplPrograms, cpl_icon_key: None, group: "Adjust your computer's settings", target_loc: Some(ExplorerLocation::ProgramFiles), target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
                     ExplorerEntry { label: "User Accounts".into(), sublabel: format!("Active user: {user}"), icon: ExplorerEntryIcon::CplUsers, cpl_icon_key: None, group: "Adjust your computer's settings", target_loc: Some(ExplorerLocation::UserHome), target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
-                    ExplorerEntry { label: "Appearance and Personalization".into(), sublabel: "Change theme and desktop".into(), icon: ExplorerEntryIcon::CplAppearance, cpl_icon_key: None, group: "Adjust your computer's settings", target_loc: None, target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
+                    ExplorerEntry { label: "Appearance and Personalization".into(), sublabel: "Change theme and desktop".into(), icon: ExplorerEntryIcon::CplAppearance, cpl_icon_key: None, group: "Adjust your computer's settings", target_loc: None, target_app: Some(NativeAppKind::DisplaySettings), capacity_pct: None, type_str: "Control Panel", size_str: "" },
                     ExplorerEntry { label: "Clock and Region".into(), sublabel: "Change date and time".into(), icon: ExplorerEntryIcon::CplClock, cpl_icon_key: None, group: "Adjust your computer's settings", target_loc: None, target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
-                    ExplorerEntry { label: "Ease of Access".into(), sublabel: "Optimize visual display".into(), icon: ExplorerEntryIcon::CplEase, cpl_icon_key: None, group: "Adjust your computer's settings", target_loc: None, target_app: None, capacity_pct: None, type_str: "Control Panel", size_str: "" },
+                    ExplorerEntry { label: "Ease of Access".into(), sublabel: "Optimize visual display".into(), icon: ExplorerEntryIcon::CplEase, cpl_icon_key: None, group: "Adjust your computer's settings", target_loc: None, target_app: Some(NativeAppKind::DisplaySettings), capacity_pct: None, type_str: "Control Panel", size_str: "" },
                 ]
             }
         }
         ExplorerLocation::RecycleBin => Vec::new(),
         ExplorerLocation::DvdDrive => Vec::new(),
         ExplorerLocation::RecentPlaces => vec![
-            ExplorerEntry { label: "Desktop".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Recent Places", target_loc: Some(ExplorerLocation::Desktop), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-            ExplorerEntry { label: "Documents".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Recent Places", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-            ExplorerEntry { label: "Downloads".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Recent Places", target_loc: Some(ExplorerLocation::Downloads), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Desktop".into(), sublabel: "".into(), icon: ExplorerEntryIcon::DesktopFolder, cpl_icon_key: None, group: "Recent Places", target_loc: Some(ExplorerLocation::Desktop), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Documents".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Documents, cpl_icon_key: None, group: "Recent Places", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Downloads".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Downloads, cpl_icon_key: None, group: "Recent Places", target_loc: Some(ExplorerLocation::Downloads), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
         ],
         ExplorerLocation::Music => vec![
-            ExplorerEntry { label: "Sample Music".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Music", target_loc: None, target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Sample Music".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Music, cpl_icon_key: None, group: "Music", target_loc: None, target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
         ],
         ExplorerLocation::Videos => vec![
-            ExplorerEntry { label: "Sample Videos".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "Videos", target_loc: None, target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Sample Videos".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Videos, cpl_icon_key: None, group: "Videos", target_loc: None, target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
         ],
         ExplorerLocation::Homegroup => Vec::new(),
         ExplorerLocation::OneDrive => vec![
-            ExplorerEntry { label: "Documents".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "OneDrive", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
-            ExplorerEntry { label: "Pictures".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Folder, cpl_icon_key: None, group: "OneDrive", target_loc: Some(ExplorerLocation::Pictures), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Documents".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Documents, cpl_icon_key: None, group: "OneDrive", target_loc: Some(ExplorerLocation::Documents), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
+            ExplorerEntry { label: "Pictures".into(), sublabel: "".into(), icon: ExplorerEntryIcon::Pictures, cpl_icon_key: None, group: "OneDrive", target_loc: Some(ExplorerLocation::Pictures), target_app: None, capacity_pct: None, type_str: "File folder", size_str: "" },
         ],
         ExplorerLocation::Network => vec![
             ExplorerEntry { label: "USER-PC".into(), sublabel: "Workgroup: WORKGROUP".into(), icon: ExplorerEntryIcon::Computer, cpl_icon_key: None, group: "Computer (1)", target_loc: Some(ExplorerLocation::Computer), target_app: None, capacity_pct: None, type_str: "Computer", size_str: "" },
@@ -22785,8 +22958,8 @@ mod tests {
                 entries.iter().all(|e| e.group.is_empty()),
                 "{ed:?} My Computer must not have XP group headers"
             );
-            assert_eq!(entries[0].label, "3½ Floppy (A:)");
-            assert_eq!(entries[1].label, "Local Disk (C:)");
+            assert_eq!(entries[0].label, "Local Disk (C:)");
+            assert_eq!(entries[1].label, "3½ Floppy (A:)");
             assert_eq!(entries[2].label, "CD Drive (D:)");
             assert_eq!(entries[3].label, "Control Panel");
         }
@@ -23888,5 +24061,78 @@ mod tests {
             let (fw, fh) = eng.render(&mut fb);
             assert_eq!(fb.len(), (fw * fh) as usize);
         }
+    }
+
+    #[test]
+    fn wave324_icons_program_files_cpl_links_and_tooltip_delay() {
+        let mut eng = NativeWinEngine::new(WindowsEdition::Win10);
+        eng.set_host_cursor_active(true);
+
+        // 1. Distinct app icons (no Notepad/Calc/Settings/Cmd reuse).
+        let run_sp = eng.sprite_for_app(NativeAppKind::RunDialog).expect("RunDialog sprite");
+        let cmd_sp = eng.sprite_for_app(NativeAppKind::CmdPrompt).expect("CmdPrompt sprite");
+        let wp_sp = eng.sprite_for_app(NativeAppKind::WordPad).expect("WordPad sprite");
+        let np_sp = eng.sprite_for_app(NativeAppKind::Notepad).expect("Notepad sprite");
+        let cm_sp = eng.sprite_for_app(NativeAppKind::CharMap).expect("CharMap sprite");
+        let calc_sp = eng.sprite_for_app(NativeAppKind::Calculator).expect("Calculator sprite");
+        let reg_sp = eng.sprite_for_app(NativeAppKind::Regedit).expect("Regedit sprite");
+        let disp_sp = eng.sprite_for_app(NativeAppKind::DisplaySettings).expect("DisplaySettings sprite");
+        let fo_sp = eng.sprite_for_app(NativeAppKind::FolderOptions).expect("FolderOptions sprite");
+        let tb_sp = eng.sprite_for_app(NativeAppKind::TaskbarProperties).expect("TaskbarProperties sprite");
+        assert_ne!(run_sp.pixels, cmd_sp.pixels);
+        assert_ne!(wp_sp.pixels, np_sp.pixels);
+        assert_ne!(cm_sp.pixels, calc_sp.pixels);
+        assert_ne!(reg_sp.pixels, eng.assets.icon_settings.as_ref().unwrap().pixels);
+        assert_ne!(disp_sp.pixels, fo_sp.pixels);
+        assert_ne!(fo_sp.pixels, tb_sp.pixels);
+
+        // 2. DriveC -> Program Files is browsable and lists real apps.
+        let exp_id = eng.open_explorer_at(ExplorerLocation::DriveC);
+        let user = eng.active_username().to_string();
+        let c_entries = explorer_content_entries(ExplorerLocation::DriveC, eng.edition, &user);
+        let pf_entry = c_entries.iter().find(|e| e.label == "Program Files").expect("Program Files entry");
+        eng.open_explorer_entry(exp_id, ExplorerLocation::DriveC, pf_entry);
+        assert_eq!(eng.explorer_location(exp_id), Some(ExplorerLocation::ProgramFiles));
+        let pf_entries = explorer_content_entries(ExplorerLocation::ProgramFiles, eng.edition, &user);
+        assert!(pf_entries.len() >= 8 && pf_entries.iter().all(|e| e.target_app.is_some()));
+
+        // 3. Every Win10 Control Panel category link is wired (none dead).
+        let cpl_entries = explorer_content_entries(ExplorerLocation::ControlPanel, eng.edition, &user);
+        assert_eq!(cpl_entries.len(), 8);
+        for entry in &cpl_entries {
+            let mut e = NativeWinEngine::new(WindowsEdition::Win10);
+            let wid = e.open_explorer_at(ExplorerLocation::ControlPanel);
+            let wins_before = e.windows.len();
+            e.open_explorer_entry(wid, ExplorerLocation::ControlPanel, entry);
+            let navigated = e.explorer_location(wid) != Some(ExplorerLocation::ControlPanel);
+            let opened_win = e.windows.len() > wins_before;
+            let opened_flyout = e.clock_flyout_open || e.volume_flyout_open || e.network_flyout_open;
+            assert!(
+                navigated || opened_win || opened_flyout,
+                "Control Panel category '{}' must not be a dead link",
+                entry.label
+            );
+        }
+
+        // 4. 500ms TTDT_INITIAL tooltip delay on Classic Start button.
+        let mut w2k = NativeWinEngine::new(WindowsEdition::Win2000);
+        w2k.set_host_cursor_active(true);
+        let sb = w2k.start_button_rect();
+        w2k.mouse_abs(400, 300, 0);
+        w2k.tick(16.67);
+        let mut base_fb = Vec::new();
+        w2k.render(&mut base_fb);
+
+        w2k.mouse_abs(sb.x + sb.w / 2, sb.y + sb.h / 2, 0);
+        w2k.tick(200.0);
+        let mut early_fb = Vec::new();
+        w2k.render(&mut early_fb);
+        assert_eq!(base_fb, early_fb, "tooltip must not appear before 500ms TTDT_INITIAL");
+
+        let became_active = w2k.tick(350.0);
+        assert!(became_active, "crossing 500ms TTDT_INITIAL should request repaint");
+        let mut late_fb = Vec::new();
+        w2k.render(&mut late_fb);
+        assert_ne!(base_fb, late_fb, "tooltip must appear once hover >= 500ms");
     }
 }

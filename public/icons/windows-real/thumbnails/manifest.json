@@ -1,0 +1,2633 @@
+{
+  "version": 1,
+  "root": "/icons/windows-real/thumbnails",
+  "count": 185,
+  "wallpaperCount": 5,
+  "iconCount": 180,
+  "totalBytes": 232598,
+  "entries": {
+    "wallpapers/win10-img0.jpg": {
+      "source": "/icons/windows-real/wallpapers/win10-img0.jpg",
+      "kind": "wallpaper",
+      "sourceWidth": 1920,
+      "sourceHeight": 1200,
+      "sourceBytes": 111809,
+      "thumbnails": {
+        "256x144": {
+          "path": "/icons/windows-real/thumbnails/win10-img0-256.jpg",
+          "width": 256,
+          "height": 144,
+          "bytes": 5530,
+          "format": "jpeg",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "wallpapers/win11-img0.jpg": {
+      "source": "/icons/windows-real/wallpapers/win11-img0.jpg",
+      "kind": "wallpaper",
+      "sourceWidth": 1920,
+      "sourceHeight": 1200,
+      "sourceBytes": 169888,
+      "thumbnails": {
+        "256x144": {
+          "path": "/icons/windows-real/thumbnails/win11-img0-256.jpg",
+          "width": 256,
+          "height": 144,
+          "bytes": 8868,
+          "format": "jpeg",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "wallpapers/win7-img0.jpg": {
+      "source": "/icons/windows-real/wallpapers/win7-img0.jpg",
+      "kind": "wallpaper",
+      "sourceWidth": 1920,
+      "sourceHeight": 1200,
+      "sourceBytes": 103800,
+      "thumbnails": {
+        "256x144": {
+          "path": "/icons/windows-real/thumbnails/win7-img0-256.jpg",
+          "width": 256,
+          "height": 144,
+          "bytes": 5453,
+          "format": "jpeg",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "wallpapers/win81-img0.jpg": {
+      "source": "/icons/windows-real/wallpapers/win81-img0.jpg",
+      "kind": "wallpaper",
+      "sourceWidth": 1920,
+      "sourceHeight": 1200,
+      "sourceBytes": 369752,
+      "thumbnails": {
+        "256x144": {
+          "path": "/icons/windows-real/thumbnails/win81-img0-256.jpg",
+          "width": 256,
+          "height": 144,
+          "bytes": 13814,
+          "format": "jpeg",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "wallpapers/winxp-bliss.jpg": {
+      "source": "/icons/windows-real/wallpapers/winxp-bliss.jpg",
+      "kind": "wallpaper",
+      "sourceWidth": 800,
+      "sourceHeight": 600,
+      "sourceBytes": 37946,
+      "thumbnails": {
+        "256x144": {
+          "path": "/icons/windows-real/thumbnails/winxp-bliss-256.jpg",
+          "width": 256,
+          "height": 144,
+          "bytes": 5281,
+          "format": "jpeg",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "common/search.png": {
+      "source": "/icons/windows-real/common/search.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 287,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/common/search-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 349,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "common/settings.png": {
+      "source": "/icons/windows-real/common/settings.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 383,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/common/settings-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 377,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "common/task-view.png": {
+      "source": "/icons/windows-real/common/task-view.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 147,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/common/task-view-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 344,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "cpl/winxp/category-accessibility-48.png": {
+      "source": "/icons/windows-real/cpl/winxp/category-accessibility-48.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 9332,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/cpl/winxp/category-accessibility-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 779,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "cpl/winxp/category-appearance-48.png": {
+      "source": "/icons/windows-real/cpl/winxp/category-appearance-48.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 9332,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/cpl/winxp/category-appearance-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 972,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "cpl/winxp/category-clock-region-48.png": {
+      "source": "/icons/windows-real/cpl/winxp/category-clock-region-48.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 9332,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/cpl/winxp/category-clock-region-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 909,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "cpl/winxp/category-network-internet-48.png": {
+      "source": "/icons/windows-real/cpl/winxp/category-network-internet-48.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 9332,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/cpl/winxp/category-network-internet-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 895,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "cpl/winxp/category-printers-hardware-48.png": {
+      "source": "/icons/windows-real/cpl/winxp/category-printers-hardware-48.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 9332,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/cpl/winxp/category-printers-hardware-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 932,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "cpl/winxp/category-programs-48.png": {
+      "source": "/icons/windows-real/cpl/winxp/category-programs-48.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 9332,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/cpl/winxp/category-programs-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 983,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "cpl/winxp/category-sounds-48.png": {
+      "source": "/icons/windows-real/cpl/winxp/category-sounds-48.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 9332,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/cpl/winxp/category-sounds-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 920,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "cpl/winxp/category-system-security-48.png": {
+      "source": "/icons/windows-real/cpl/winxp/category-system-security-48.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 9332,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/cpl/winxp/category-system-security-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 888,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "cpl/winxp/category-user-accounts-48.png": {
+      "source": "/icons/windows-real/cpl/winxp/category-user-accounts-48.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 9332,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/cpl/winxp/category-user-accounts-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 914,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/calc.png": {
+      "source": "/icons/windows-real/win10/calc.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3040,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/calc-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 684,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win10/calc-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2097,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/cmd.png": {
+      "source": "/icons/windows-real/win10/cmd.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 683,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/cmd-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 535,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win10/cmd-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1079,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/computer.png": {
+      "source": "/icons/windows-real/win10/computer.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 1996,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/computer-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 801,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win10/computer-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1930,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/control-panel.png": {
+      "source": "/icons/windows-real/win10/control-panel.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 1614,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/control-panel-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 643,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win10/control-panel-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1542,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/explorer.png": {
+      "source": "/icons/windows-real/win10/explorer.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 2216,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/explorer-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 701,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win10/explorer-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1701,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/folder.png": {
+      "source": "/icons/windows-real/win10/folder.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 962,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/folder-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 504,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win10/folder-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1028,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/mspaint.png": {
+      "source": "/icons/windows-real/win10/mspaint.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 4038,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/mspaint-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 945,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win10/mspaint-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2691,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/network.png": {
+      "source": "/icons/windows-real/win10/network.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 2762,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/network-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 824,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win10/network-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2267,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/notepad.png": {
+      "source": "/icons/windows-real/win10/notepad.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3932,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/notepad-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 824,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win10/notepad-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2367,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/recycle-bin-empty.png": {
+      "source": "/icons/windows-real/win10/recycle-bin-empty.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 1846,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/recycle-bin-empty-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 804,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win10/recycle-bin-empty-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2108,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/recycle-bin-full.png": {
+      "source": "/icons/windows-real/win10/recycle-bin-full.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3317,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/recycle-bin-full-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 825,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win10/recycle-bin-full-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2262,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/user-folder.png": {
+      "source": "/icons/windows-real/win10/user-folder.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 2139,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/user-folder-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 750,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win10/user-folder-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1804,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/volume-tray.png": {
+      "source": "/icons/windows-real/win10/volume-tray.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 521,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/volume-tray-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 378,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win10/wifi-tray.png": {
+      "source": "/icons/windows-real/win10/wifi-tray.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 646,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win10/wifi-tray-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 413,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/calc.png": {
+      "source": "/icons/windows-real/win11/calc.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3040,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/calc-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 684,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win11/calc-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2097,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/cmd.png": {
+      "source": "/icons/windows-real/win11/cmd.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 683,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/cmd-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 535,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win11/cmd-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1079,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/computer.png": {
+      "source": "/icons/windows-real/win11/computer.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 1640,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/computer-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 616,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win11/computer-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1323,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/control-panel.png": {
+      "source": "/icons/windows-real/win11/control-panel.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 2554,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/control-panel-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 724,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win11/control-panel-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1826,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/explorer.png": {
+      "source": "/icons/windows-real/win11/explorer.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 2216,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/explorer-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 701,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win11/explorer-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1701,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/folder.png": {
+      "source": "/icons/windows-real/win11/folder.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 1160,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/folder-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 522,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win11/folder-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1001,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/mspaint.png": {
+      "source": "/icons/windows-real/win11/mspaint.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 4038,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/mspaint-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 945,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win11/mspaint-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2691,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/network.png": {
+      "source": "/icons/windows-real/win11/network.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 2985,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/network-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 791,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win11/network-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2001,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/notepad.png": {
+      "source": "/icons/windows-real/win11/notepad.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3932,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/notepad-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 824,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win11/notepad-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2367,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/recycle-bin-empty.png": {
+      "source": "/icons/windows-real/win11/recycle-bin-empty.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 2786,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/recycle-bin-empty-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 805,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win11/recycle-bin-empty-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1981,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/recycle-bin-full.png": {
+      "source": "/icons/windows-real/win11/recycle-bin-full.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3434,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/recycle-bin-full-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 834,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win11/recycle-bin-full-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2253,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/user-folder.png": {
+      "source": "/icons/windows-real/win11/user-folder.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 1160,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/user-folder-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 522,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win11/user-folder-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1001,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/volume-tray.png": {
+      "source": "/icons/windows-real/win11/volume-tray.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 521,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/volume-tray-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 378,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win11/wifi-tray.png": {
+      "source": "/icons/windows-real/win11/wifi-tray.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 646,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win11/wifi-tray-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 413,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win31/blank-page.png": {
+      "source": "/icons/windows-real/win31/blank-page.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 157,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/blank-page-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 179,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/calc.png": {
+      "source": "/icons/windows-real/win31/calc.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 205,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/calc-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 249,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/calendar.png": {
+      "source": "/icons/windows-real/win31/calendar.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 221,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/calendar-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 261,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/cardfile.png": {
+      "source": "/icons/windows-real/win31/cardfile.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 259,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/cardfile-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 295,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/charmap.png": {
+      "source": "/icons/windows-real/win31/charmap.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 287,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/charmap-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 407,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/clipboard.png": {
+      "source": "/icons/windows-real/win31/clipboard.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 209,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/clipboard-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 245,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/clock.png": {
+      "source": "/icons/windows-real/win31/clock.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 233,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/clock-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 252,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/color.png": {
+      "source": "/icons/windows-real/win31/color.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 247,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/color-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 272,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/computer.png": {
+      "source": "/icons/windows-real/win31/computer.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 326,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/computer-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 440,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/control-panel.png": {
+      "source": "/icons/windows-real/win31/control-panel.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 315,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/control-panel-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 445,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/desktop.png": {
+      "source": "/icons/windows-real/win31/desktop.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 292,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/desktop-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 340,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/directory-window.png": {
+      "source": "/icons/windows-real/win31/directory-window.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 227,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/directory-window-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 302,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/dos-app.png": {
+      "source": "/icons/windows-real/win31/dos-app.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 257,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/dos-app-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 288,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/exit-door.png": {
+      "source": "/icons/windows-real/win31/exit-door.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 307,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/exit-door-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 373,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/file-manager.png": {
+      "source": "/icons/windows-real/win31/file-manager.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 241,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/file-manager-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 283,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/folder.png": {
+      "source": "/icons/windows-real/win31/folder.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 220,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/folder-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 233,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/hard-disk.png": {
+      "source": "/icons/windows-real/win31/hard-disk.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 175,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/hard-disk-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 182,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/information.png": {
+      "source": "/icons/windows-real/win31/information.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 218,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/information-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 298,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/international.png": {
+      "source": "/icons/windows-real/win31/international.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 378,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/international-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 486,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/minesweeper.png": {
+      "source": "/icons/windows-real/win31/minesweeper.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 282,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/minesweeper-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 349,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/mplayer.png": {
+      "source": "/icons/windows-real/win31/mplayer.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 281,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/mplayer-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 368,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/ms-dos.png": {
+      "source": "/icons/windows-real/win31/ms-dos.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 421,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/ms-dos-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 504,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/ms-dos-editor.png": {
+      "source": "/icons/windows-real/win31/ms-dos-editor.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 368,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/ms-dos-editor-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 437,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/network.png": {
+      "source": "/icons/windows-real/win31/network.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 247,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/network-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 310,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/notepad.png": {
+      "source": "/icons/windows-real/win31/notepad.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 274,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/notepad-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 327,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/packager.png": {
+      "source": "/icons/windows-real/win31/packager.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 368,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/packager-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 442,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/paintbrush.png": {
+      "source": "/icons/windows-real/win31/paintbrush.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 439,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/paintbrush-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 557,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/pifedit.png": {
+      "source": "/icons/windows-real/win31/pifedit.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 231,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/pifedit-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 248,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/printer.png": {
+      "source": "/icons/windows-real/win31/printer.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 247,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/printer-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 328,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/progman.png": {
+      "source": "/icons/windows-real/win31/progman.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 298,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/progman-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 349,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/progman-group.png": {
+      "source": "/icons/windows-real/win31/progman-group.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 272,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/progman-group-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 309,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/qbasic.png": {
+      "source": "/icons/windows-real/win31/qbasic.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 368,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/qbasic-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 449,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/recorder.png": {
+      "source": "/icons/windows-real/win31/recorder.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 316,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/recorder-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 408,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/regedit.png": {
+      "source": "/icons/windows-real/win31/regedit.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 281,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/regedit-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 401,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/setup.png": {
+      "source": "/icons/windows-real/win31/setup.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 326,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/setup-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 440,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/skifree.png": {
+      "source": "/icons/windows-real/win31/skifree.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 380,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/skifree-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 448,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/solitaire.png": {
+      "source": "/icons/windows-real/win31/solitaire.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 232,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/solitaire-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 317,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/sound.png": {
+      "source": "/icons/windows-real/win31/sound.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 296,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/sound-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 386,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/soundrec.png": {
+      "source": "/icons/windows-real/win31/soundrec.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 294,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/soundrec-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 385,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/terminal.png": {
+      "source": "/icons/windows-real/win31/terminal.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 343,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/terminal-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 417,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/windows-app.png": {
+      "source": "/icons/windows-real/win31/windows-app.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 196,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/windows-app-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 228,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/windows-logo.png": {
+      "source": "/icons/windows-real/win31/windows-logo.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 300,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/windows-logo-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 303,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/winhelp.png": {
+      "source": "/icons/windows-real/win31/winhelp.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 275,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/winhelp-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 371,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win31/write.png": {
+      "source": "/icons/windows-real/win31/write.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 253,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win31/write-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 235,
+          "format": "png",
+          "resampling": "box"
+        }
+      }
+    },
+    "win7/calc.png": {
+      "source": "/icons/windows-real/win7/calc.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3040,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/calc-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 684,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win7/calc-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2097,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win7/cmd.png": {
+      "source": "/icons/windows-real/win7/cmd.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 683,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/cmd-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 535,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win7/cmd-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1079,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win7/computer.png": {
+      "source": "/icons/windows-real/win7/computer.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 4114,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/computer-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 884,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win7/computer-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2573,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win7/control-panel.png": {
+      "source": "/icons/windows-real/win7/control-panel.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3389,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/control-panel-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 796,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win7/control-panel-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2217,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win7/explorer.png": {
+      "source": "/icons/windows-real/win7/explorer.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 2216,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/explorer-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 701,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win7/explorer-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1701,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win7/folder.png": {
+      "source": "/icons/windows-real/win7/folder.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 2422,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/folder-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 688,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win7/folder-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1719,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win7/mspaint.png": {
+      "source": "/icons/windows-real/win7/mspaint.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 4038,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/mspaint-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 945,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win7/mspaint-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2691,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win7/network.png": {
+      "source": "/icons/windows-real/win7/network.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 5041,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/network-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 970,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win7/network-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2894,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win7/notepad.png": {
+      "source": "/icons/windows-real/win7/notepad.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3932,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/notepad-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 824,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win7/notepad-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2367,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win7/recycle-bin-empty.png": {
+      "source": "/icons/windows-real/win7/recycle-bin-empty.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 4091,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/recycle-bin-empty-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 898,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win7/recycle-bin-empty-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2503,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win7/recycle-bin-full.png": {
+      "source": "/icons/windows-real/win7/recycle-bin-full.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 4469,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/recycle-bin-full-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 889,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win7/recycle-bin-full-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2555,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win7/user-folder.png": {
+      "source": "/icons/windows-real/win7/user-folder.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3314,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/user-folder-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 810,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win7/user-folder-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2152,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win7/volume-tray.png": {
+      "source": "/icons/windows-real/win7/volume-tray.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 766,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/volume-tray-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 612,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win7/wifi-tray.png": {
+      "source": "/icons/windows-real/win7/wifi-tray.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 222,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win7/wifi-tray-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 569,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/calc.png": {
+      "source": "/icons/windows-real/win81/calc.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3040,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/calc-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 684,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win81/calc-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2097,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/cmd.png": {
+      "source": "/icons/windows-real/win81/cmd.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 683,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/cmd-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 535,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win81/cmd-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1079,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/computer.png": {
+      "source": "/icons/windows-real/win81/computer.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 4114,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/computer-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 884,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win81/computer-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2573,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/control-panel.png": {
+      "source": "/icons/windows-real/win81/control-panel.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3389,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/control-panel-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 796,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win81/control-panel-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2217,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/explorer.png": {
+      "source": "/icons/windows-real/win81/explorer.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 2216,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/explorer-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 701,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win81/explorer-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1701,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/folder.png": {
+      "source": "/icons/windows-real/win81/folder.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 2422,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/folder-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 688,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win81/folder-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1719,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/mspaint.png": {
+      "source": "/icons/windows-real/win81/mspaint.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 4038,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/mspaint-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 945,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win81/mspaint-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2691,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/network.png": {
+      "source": "/icons/windows-real/win81/network.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 5041,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/network-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 970,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win81/network-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2894,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/notepad.png": {
+      "source": "/icons/windows-real/win81/notepad.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3932,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/notepad-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 824,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win81/notepad-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2367,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/recycle-bin-empty.png": {
+      "source": "/icons/windows-real/win81/recycle-bin-empty.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 4091,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/recycle-bin-empty-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 898,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win81/recycle-bin-empty-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2503,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/recycle-bin-full.png": {
+      "source": "/icons/windows-real/win81/recycle-bin-full.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 4469,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/recycle-bin-full-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 889,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win81/recycle-bin-full-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2555,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/user-folder.png": {
+      "source": "/icons/windows-real/win81/user-folder.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3314,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/user-folder-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 810,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/win81/user-folder-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2152,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/volume-tray.png": {
+      "source": "/icons/windows-real/win81/volume-tray.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 766,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/volume-tray-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 612,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "win81/wifi-tray.png": {
+      "source": "/icons/windows-real/win81/wifi-tray.png",
+      "kind": "icon",
+      "sourceWidth": 32,
+      "sourceHeight": 32,
+      "sourceBytes": 160,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/win81/wifi-tray-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 396,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "winxp/calc.png": {
+      "source": "/icons/windows-real/winxp/calc.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3623,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/winxp/calc-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 764,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/winxp/calc-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2262,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "winxp/cmd.png": {
+      "source": "/icons/windows-real/winxp/cmd.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 1545,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/winxp/cmd-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 609,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/winxp/cmd-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1257,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "winxp/computer.png": {
+      "source": "/icons/windows-real/winxp/computer.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 4046,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/winxp/computer-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 915,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/winxp/computer-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2771,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "winxp/control-panel.png": {
+      "source": "/icons/windows-real/winxp/control-panel.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 2775,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/winxp/control-panel-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 861,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/winxp/control-panel-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2338,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "winxp/folder.png": {
+      "source": "/icons/windows-real/winxp/folder.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 1837,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/winxp/folder-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 708,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/winxp/folder-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 1676,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "winxp/mspaint.png": {
+      "source": "/icons/windows-real/winxp/mspaint.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3708,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/winxp/mspaint-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 833,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/winxp/mspaint-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2261,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "winxp/network.png": {
+      "source": "/icons/windows-real/winxp/network.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 4415,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/winxp/network-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 942,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/winxp/network-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2784,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "winxp/notepad.png": {
+      "source": "/icons/windows-real/winxp/notepad.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3869,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/winxp/notepad-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 879,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/winxp/notepad-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2619,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "winxp/recycle-bin-empty.png": {
+      "source": "/icons/windows-real/winxp/recycle-bin-empty.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3033,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/winxp/recycle-bin-empty-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 906,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/winxp/recycle-bin-empty-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2502,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    },
+    "winxp/recycle-bin-full.png": {
+      "source": "/icons/windows-real/winxp/recycle-bin-full.png",
+      "kind": "icon",
+      "sourceWidth": 48,
+      "sourceHeight": 48,
+      "sourceBytes": 3752,
+      "thumbnails": {
+        "16x16": {
+          "path": "/icons/windows-real/thumbnails/winxp/recycle-bin-full-16.png",
+          "width": 16,
+          "height": 16,
+          "bytes": 927,
+          "format": "png",
+          "resampling": "lanczos"
+        },
+        "32x32": {
+          "path": "/icons/windows-real/thumbnails/winxp/recycle-bin-full-32.png",
+          "width": 32,
+          "height": 32,
+          "bytes": 2775,
+          "format": "png",
+          "resampling": "lanczos"
+        }
+      }
+    }
+  }
+}
